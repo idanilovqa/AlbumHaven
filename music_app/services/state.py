@@ -571,6 +571,19 @@ def _run_scan_cover_lookup(library_state: dict[str, object], config: dict[str, o
 _UNSUCCESSFUL_COVER_CANDIDATE_PAGE_ALBUMS = 500
 
 
+def selected_album_entries(config: dict[str, object], track_paths: set[str]) -> dict[str, dict[str, object]]:
+    """The file entries of every track of the albums holding `track_paths`, read by those paths from Postgres."""
+    repository = PostgresLibraryBrowseRepository(config)
+    paths = {str(path) for path in track_paths if str(path)}
+    paths.update(
+        path
+        for album in repository.build_album_payloads_by_track_paths(paths)
+        for track in album.get("tracks") or ()
+        if isinstance(track, dict) and (path := str(track.get("path") or "").strip())
+    )
+    return repository.build_track_file_entries_by_paths(paths) if paths else {}
+
+
 def unsuccessful_cover_candidate_entries(config: dict[str, object]) -> dict[str, dict[str, object]]:
     """The file entries Fetch unsuccessful covers plans from (audit 2026-12-09, L15): the albums of the 0311 index
     whose art is missing or shorter than the repair edge, read a page at a time by key, never every file. The
@@ -1701,6 +1714,7 @@ def refresh_cover_artwork_for_track_paths_for_state(
         logger=logger,
         log_app_event=log_app_event,
         track_paths=track_paths,
+        load_album_entries=lambda: selected_album_entries(config, track_paths),
         force_search=force_search,
         select_manual_track_cover_refresh_jobs=select_manual_track_cover_refresh_jobs,
         build_cover_jobs=build_cover_refresh_jobs,

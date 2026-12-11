@@ -7,7 +7,6 @@ from functools import partial
 import time
 
 from music_app.services.cover_provider_cache import CoverSearchCache, cover_search_cache_for
-from music_app.services.library_album_index import library_album_index
 from music_app.services.scan_cache_persistence import select_scan_cache_adapter
 
 
@@ -181,22 +180,6 @@ def _start_cover_refresh_progress(
     library_state["covers_current_folder"] = current_folder
 
 
-def _selected_album_file_cache(
-    library_state: dict[str, object],
-    track_paths: set[str],
-) -> dict[str, dict[str, object]]:
-    """The cache entries of the albums holding `track_paths`, read by key."""
-    paths = {str(path) for path in track_paths}
-    for album in library_album_index(library_state).albums_with_any_track(paths):
-        tracks = album.get("tracks", []) if isinstance(album, dict) else getattr(album, "tracks", [])
-        for track in tracks or []:
-            path = track.get("path") if isinstance(track, dict) else getattr(track, "path", None)
-            if str(path or "").strip():
-                paths.add(str(path))
-    file_cache = library_state.get("file_cache") or {}
-    return {path: entry for path in sorted(paths) if isinstance(entry := file_cache.get(path), dict)}
-
-
 def build_cover_refresh_context(
     *,
     get_state: StateGetter,
@@ -214,13 +197,10 @@ def build_selected_album_cover_refresh_context(
     *,
     get_state: StateGetter,
     config,
-    track_paths: set[str],
+    entries: dict[str, dict[str, object]],
 ) -> CoverRefreshContext:
-    """The context of a refresh of the albums holding `track_paths`, read by key (audit 2026-12-09)."""
-    library_state = get_state()
-    return _cover_refresh_context(
-        library_state, config, _selected_album_file_cache(library_state, track_paths), bump_cover_generation=True,
-    )
+    """The context of a refresh of the selected albums, from their `entries` (audit 2026-12-09)."""
+    return _cover_refresh_context(get_state(), config, entries, bump_cover_generation=True)
 
 
 def _cover_refresh_context(
@@ -853,13 +833,15 @@ def refresh_cover_artwork_for_track_paths_request(
     logger,
     log_app_event,
     track_paths: set[str],
+    load_album_entries: FileCacheSnapshotGetter,
     force_search: bool,
     select_manual_track_cover_refresh_jobs: CoverRefreshJobSelector,
     build_cover_jobs: BuildCoverJobs,
     run_cover_jobs: CoverRefreshExecutor,
     log_cover_refresh_completion: CoverRefreshLogger,
 ) -> dict[str, object]:
-    context = build_selected_album_cover_refresh_context(get_state=get_state, config=config, track_paths=track_paths)
+    """Fetch cover for the albums holding `track_paths`, planned from `load_album_entries()`: their entries."""
+    context = build_selected_album_cover_refresh_context(get_state=get_state, config=config, entries=load_album_entries())
     jobs = select_manual_track_cover_refresh_jobs(
         file_cache=context.file_cache,
         track_paths=track_paths,

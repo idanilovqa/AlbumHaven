@@ -388,7 +388,7 @@ def _clone_first_album_rows(connection, albums):
                 select {", ".join(values)}
                 from ({template}) template
                 cross join lateral (
-                  select 'Artist ' || lpad((i %% 1500)::text, 4, '0') as artist, 'Album ' || lpad(i::text, 5, '0') as album
+                  select 'Artist ' || lpad((i %% 1500)::text, 4, '0') as artist, 'Album ' || lpad(i::text, greatest(5, length(i::text)), '0') as album
                   from generate_series(1, %(last)s) i
                 ) copy""",
             {"last": last},

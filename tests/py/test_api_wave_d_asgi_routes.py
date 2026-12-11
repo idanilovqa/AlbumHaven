@@ -5873,18 +5873,22 @@ def test_asgi_cover_refresh_routes_preserve_manual_payloads_and_cancel_status(ap
         ),
         raising=False,
     )
-    detail_calls: list[str] = []
+    detail_calls: list[set[str]] = []
 
-    def fake_build_problematic_album_detail_payload(album_key, **_kwargs):
-        detail_calls.append(album_key)
-        return {"key": album_key}
+    class AlbumsByTrackPaths:
+        """The fetched album and its Problematic Files detail, read from Postgres by the requested paths."""
 
-    monkeypatch.setattr(
-        asgi_routes,
-        "build_problematic_album_detail_payload",
-        fake_build_problematic_album_detail_payload,
-        raising=False,
-    )
+        def __init__(self, config):
+            assert config is app.config
+
+        def build_album_payloads_by_track_paths(self, track_paths):
+            return [{"key": "album-1"}] if track_paths == {str(track_path)} else []
+
+        def build_problematic_album_payload_by_track_paths(self, track_paths):
+            detail_calls.append(set(track_paths))
+            return {"key": "album-1"}
+
+    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", AlbumsByTrackPaths)
     asgi_app = _make_wave_d_app(app)
     asgi_app.state.flask_app = _FatalFlaskBridge("manual cover-refresh routes must use ASGI state")
 
@@ -5914,7 +5918,7 @@ def test_asgi_cover_refresh_routes_preserve_manual_payloads_and_cancel_status(ap
     assert single_payload["job_result"] == {"path": str(track_path), "status": "downloaded"}
     assert single_payload["updated_album"]["key"] == "album-1"
     assert single_payload["updated_problematic_album"] == {"key": "album-1"}
-    assert detail_calls == ["album-1"]
+    assert detail_calls == [{str(track_path)}]
     assert single_refresh_calls == [
         {
             "library_state": asgi_app.state.library_state,

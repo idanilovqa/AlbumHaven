@@ -595,6 +595,16 @@ def test_scan_added_album_cover_lookup_searches_only_the_added_albums_at_two_lib
     assert small.returned_rows == large.returned_rows, "keyed reads stay the same as the library grows"
 
 
+def _album_entries_by_key(monkeypatch, library_state) -> None:
+    """Stands in for the Postgres read of the selected albums' entries: those paths, by key, from the state."""
+    from music_app.services import state as state_service
+
+    monkeypatch.setattr(state_service, "selected_album_entries", lambda _config, paths: {
+        path: dict.get(library_state["file_cache"], path) for path in paths
+        if dict.get(library_state["file_cache"], path) is not None
+    })
+
+
 @pytest.mark.parametrize("interaction_id", [
     "py:services/state.py#refresh_cover_artwork_for_track_paths_for_state",
     "py:services/cover_refresh_runtime.py#refresh_cover_artwork_for_track_paths_request",
@@ -650,6 +660,7 @@ def test_fetch_cover_refresh_contract_reads_and_republishes_only_the_selected_al
         library_state["file_cache"] = file_cache
         counts = OperationCounts()
         file_cache.counts = library_state["albums"].counts = counts
+        _album_entries_by_key(monkeypatch, library_state)
 
         result = state_service.refresh_cover_artwork_for_track_paths_for_state(
             library_state, config, logger, {selected_path}, force_search=True,
@@ -795,6 +806,7 @@ def test_fetch_cover_keeps_a_missing_cover_selection_and_writes_nothing_at_produ
         library_state = app.state.library_state
         library_state.update({"covers_in_progress": False, "scan_in_progress": False, "file_cache": {**library, **selected}})
         publish_library_albums(library_state, build_albums_from_file_cache(library_state["file_cache"]))
+        _album_entries_by_key(monkeypatch, library_state)
 
         result = state_service.refresh_cover_artwork_for_track_paths_for_state(
             library_state, config, logger, {selected_path}, force_search=True,

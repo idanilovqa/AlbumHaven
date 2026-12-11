@@ -16102,10 +16102,10 @@
       ]
     },
     {
-      "id": "py:services/scoped_relation_projection.py#_published_aliases",
-      "action": "Run publisher _published_aliases",
+      "id": "py:services/scoped_relation_projection.py#published_aliases",
+      "action": "Run publisher published_aliases",
       "entrypoints": [
-        "py:music_app/services/scoped_relation_projection.py#_published_aliases:publisher:name"
+        "py:music_app/services/scoped_relation_projection.py#published_aliases:publisher:name"
       ],
       "owners": [
         "music_app/services/scoped_relation_projection.py"

@@ -177,6 +177,7 @@ def test_album_details_route_contract_probes_one_artist_folder_at_production_art
 
 
 def test_fetch_cover_route_contract_probes_one_artist_folder_at_production_artist_count(library_app, tmp_path, monkeypatch):
+    from music_app.routes import api_wave_d_asgi_routes
     from music_app.services import problematic_albums
     from music_app.services import state as state_service
 
@@ -190,9 +191,25 @@ def test_fetch_cover_route_contract_probes_one_artist_folder_at_production_artis
         return {"processed": 1, "downloaded": 0, "skipped": 1, "failed": 0, "job_results": []}
 
     monkeypatch.setattr(state_service, "refresh_cover_artwork_for_track_paths_for_state", refresh_cover_artwork)
+    selected: list[dict] = []
+
+    class AlbumsByTrackPaths:
+        """Stands in for the Postgres reads of the fetched album and its Problematic Files detail by track paths."""
+
+        def __init__(self, _config):
+            pass
+
+        def build_album_payloads_by_track_paths(self, _track_paths):
+            return list(selected)
+
+        def build_problematic_album_payload_by_track_paths(self, _track_paths):
+            return None
+
+    monkeypatch.setattr(api_wave_d_asgi_routes, "PostgresLibraryBrowseRepository", AlbumsByTrackPaths)
 
     def run(artist_count: int) -> OperationCounts:
         album, _main_root = _arrival_library(library_app, tmp_path / f"scale-{artist_count}", artist_count)
+        selected[:] = [{"key": album.key}]
         tracks = [{"path": str(track.path)} for track in album.tracks]
 
         def request():

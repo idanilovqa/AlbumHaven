@@ -738,6 +738,7 @@ def test_refresh_cover_artwork_for_track_paths_request_logs_no_jobs_found(runtim
         logger=logger,
         log_app_event=lambda *args, **kwargs: None,
         track_paths={"track-1"},
+        load_album_entries=lambda: {},
         force_search=True,
         select_manual_track_cover_refresh_jobs=lambda **kwargs: [],
         build_cover_jobs=lambda current_file_cache, **kwargs: [],

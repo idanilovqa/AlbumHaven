@@ -149,8 +149,14 @@ def test_live_move_album_reads_the_album_by_key_without_walking_the_library(
             assert connection.execute(
                 "select count(*) as n from library.local_track_files where private_path = %s", (str(destination),),
             ).fetchone()["n"] == 1
-        # A move of an album the mirror does not hold leaves the mirror alone.
+        # A move of an album the mirror does not hold leaves the mirror alone, and the moved album the response
+        # names is the one Postgres now holds at its new path.
         assert str(destination) not in app.state.library_state["file_cache"]
+        updated = payload["updated_album"]
+        assert updated and [track["path"] for track in updated["tracks"]] == [str(destination)], [
+            {field: track.get(field) for field in ("key", "path", "title", "missing", "is_missing", "status")}
+            for track in updated["tracks"]
+        ]
         print_scan_breakdown("move-album", album_count, counts)
         measured[album_count] = counts
         shutil.rmtree(destination.parent.parent)  # the next run moves the same album to the same place

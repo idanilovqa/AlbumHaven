@@ -1214,7 +1214,11 @@ def _asgi_selected_postgres_structural_tag_edit_queue_finalize_save_task_builder
 def _repair_album_embedded_response_matchers(request: Request, payload: Mapping[str, object]):
     if not _is_postgres_repair_album_embedded_response_request(request, payload):
         return _asgi_problematic_album_by_track_paths_finder(request), _asgi_albums_by_track_paths_finder(request)
+    return _postgres_track_path_album_finders(request)
 
+
+def _postgres_track_path_album_finders(request: Request):
+    """The problematic album and the albums holding given track paths, read by those paths from Postgres."""
     repository: PostgresLibraryBrowseRepository | None = None
 
     def repo() -> PostgresLibraryBrowseRepository:
@@ -1755,6 +1759,8 @@ def _utilities_move_album_response(request: Request, payload: JsonDict) -> JSONR
         if track_error is not None:
             return _json_response(track_error)
 
+    # The moved album as Postgres holds it after the publication, read by its new track paths.
+    find_problematic_album, find_albums = _postgres_track_path_album_finders(request)
     try:
         return _json_response(
             execute_album_move(
@@ -1765,8 +1771,8 @@ def _utilities_move_album_response(request: Request, payload: JsonDict) -> JSONR
                 logger=_asgi_logger(request),
                 get_state=lambda: _library_state(request),
                 rebuild_affected_albums_in_state=_rebuild_affected_albums_in_state,
-                find_albums_by_track_paths=_asgi_albums_by_track_paths_finder(request),
-                find_problematic_album_by_track_paths=_asgi_problematic_album_by_track_paths_finder(request),
+                find_albums_by_track_paths=find_albums,
+                find_problematic_album_by_track_paths=find_problematic_album,
                 load_source_album=lambda _st, key, paths, separate_release_keys: load_move_source_album(
                     _app_config(request), album_key=key, requested_track_paths=paths,
                     separate_release_keys=separate_release_keys,

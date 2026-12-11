@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping
 from types import SimpleNamespace
 
 from music_app.services.postgres_connections import leased_connection
-from music_app.services.scoped_relation_projection import _published_aliases
+from music_app.services.scoped_relation_projection import published_aliases
 
 _ALBUMS_BY_KEY_SQL = """
     select albums.library_id, albums.album_key, albums.metadata ->> 'album_artist' as album_artist,
@@ -47,5 +47,5 @@ def load_version_link_albums(
                 album_artist=str(row["album_artist"] or ""), artists=[str(name) for name in artists],
             )
         names = {name for album in albums.values() for name in (album.album_artist, *album.artists) if name.strip()}
-        aliases = _published_aliases(connection, rows[0]["library_id"], names) if rows else {}
+        aliases = published_aliases(connection, rows[0]["library_id"], names) if rows else {}
     return albums, {str(alias): str(canonical) for alias, canonical in aliases.items() if canonical}

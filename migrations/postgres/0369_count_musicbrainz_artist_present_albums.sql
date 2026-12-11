@@ -14,8 +14,12 @@
 -- Artists that exist when this migration runs are counted once by the application's background backfill
 -- (library.backfill_musicbrainz_artist_attention, in batches, with progress) recorded in
 -- library.musicbrainz_artist_attention_backfills; its completed_at is the completion marker. A library with no
--- backfill row has no artist older than the triggers. Rollback: drop the triggers, the two functions, both tables
--- and metadata_enrichment_jobs_artist_latest_idx; nothing else changes.
+-- backfill row has no artist older than the triggers.
+--
+-- The owner's MusicBrainz sync enqueued every eligible artist inside its request. It now writes one keyed row of
+-- library.musicbrainz_artist_syncs; a background batch enqueues the eligible artists by id range and records its
+-- progress there, and completed_at marks the sync done. Rollback: drop the triggers, the functions, the three
+-- tables and metadata_enrichment_jobs_artist_latest_idx; nothing else changes.
 
 create table if not exists library.musicbrainz_artist_attention (
   library_id bigint not null,
@@ -399,19 +403,35 @@ from library.local_artists artists
 group by artists.library_id
 on conflict (library_id) do nothing;
 
+-- The owner's "Sync MusicBrainz" request, one row per library: a background batch enqueues the eligible
+-- artists by id range, so the request itself writes one keyed row. A request while one runs joins it.
+create table if not exists library.musicbrainz_artist_syncs (
+  library_id bigint primary key references library.libraries(id) on delete cascade,
+  reason text not null,
+  retry_recent_unresolved boolean not null,
+  requested_at timestamptz not null,
+  next_artist_id bigint not null default 0,
+  enqueued_count integer not null default 0,
+  completed_at timestamptz
+);
+create index if not exists musicbrainz_artist_syncs_pending_idx
+  on library.musicbrainz_artist_syncs (requested_at, library_id)
+  where completed_at is null;
+
 do $$
 begin
   if exists (select 1 from pg_roles where rolname = 'album_haven_app') then
     grant select on library.musicbrainz_artist_attention, library.musicbrainz_artist_attention_backfills
       to album_haven_app;
+    grant select, insert, update on library.musicbrainz_artist_syncs to album_haven_app;
     grant execute on function library.backfill_musicbrainz_artist_attention(integer) to album_haven_app;
   end if;
   if exists (select 1 from pg_roles where rolname = 'album_haven_readonly') then
-    grant select on library.musicbrainz_artist_attention, library.musicbrainz_artist_attention_backfills
-      to album_haven_readonly;
+    grant select on library.musicbrainz_artist_attention, library.musicbrainz_artist_attention_backfills,
+      library.musicbrainz_artist_syncs to album_haven_readonly;
   end if;
   if exists (select 1 from pg_roles where rolname = 'album_haven_migrator') then
-    grant all privileges on library.musicbrainz_artist_attention, library.musicbrainz_artist_attention_backfills
-      to album_haven_migrator;
+    grant all privileges on library.musicbrainz_artist_attention, library.musicbrainz_artist_attention_backfills,
+      library.musicbrainz_artist_syncs to album_haven_migrator;
   end if;
 end $$;

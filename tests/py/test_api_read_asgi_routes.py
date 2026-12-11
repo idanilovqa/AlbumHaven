@@ -5634,26 +5634,7 @@ def test_asgi_problematic_files_use_postgres_repository_without_fixture_env_or_r
             repository_configs.append(config)
 
         def build_problematic_files_payload(self):
-            return {
-                "count": 1,
-                "items": [
-                    {
-                        "key": "broken-album",
-                        "detail_loaded": False,
-                    }
-                ],
-                "initial_detail": {
-                    "key": "broken-album",
-                    "detail_loaded": True,
-                    "track_problem_rows": [{"filename": "01.flac"}],
-                    "persistence_backend": "postgres",
-                    "persistence_seam": "library_browse",
-                    "view_data_source": "postgres_library_browse",
-                },
-                "persistence_backend": "postgres",
-                "persistence_seam": "library_browse",
-                "view_data_source": "postgres_library_browse",
-            }
+            raise AssertionError("a request without a limit gets one page, never the whole list")
 
         def build_problematic_files_page(self, *, limit, cursor="", reasons=()):
             assert limit == 50
@@ -5744,7 +5725,7 @@ def test_asgi_problematic_files_use_postgres_repository_without_fixture_env_or_r
         query={"limit": "50", "reason": " Missing year "},
     )
     assert filtered_status == 200
-    assert page_reasons == [(), ("Missing year",)]
+    assert page_reasons == [(), (), ("Missing year",)]
     invalid_limit_status, _invalid_limit_headers, invalid_limit_body = _run_asgi_request(
         asgi_app,
         "GET",
@@ -5796,30 +5777,7 @@ def test_asgi_problematic_files_use_postgres_repository_without_fixture_env_or_r
     assert _decode_json(track_detail_body)["focused_path"] == InMemoryTrackReferences.reference("D:/Music/Art Zoyd/01.flac")
     assert missing_track_status == 404
     assert list_status == 200
-    list_payload = _decode_json(list_body)
-    assert list_payload == {
-        "count": 1,
-        "items": [
-            {
-                "key": "broken-album",
-                "detail_loaded": False,
-            }
-        ],
-        "initial_detail": {
-            "key": "broken-album",
-            "detail_loaded": True,
-            "track_problem_rows": [{"filename": "01.flac"}],
-            "persistence_backend": "postgres",
-            "persistence_seam": "library_browse",
-            "view_data_source": "postgres_library_browse",
-        },
-        "persistence_backend": "postgres",
-        "persistence_seam": "library_browse",
-        "view_data_source": "postgres_library_browse",
-        "watcher_health": {"state": "healthy", "problems": []},
-        "operational_items": [],
-        "operational_count": 0,
-    }
+    assert _decode_json(list_body) == _decode_json(bounded_body), "no limit means the default page"
     assert bounded_status == 200
     assert _decode_json(bounded_body) == {
         "count": 1,

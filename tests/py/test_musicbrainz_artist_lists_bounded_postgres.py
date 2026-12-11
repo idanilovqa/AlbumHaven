@@ -1,8 +1,10 @@
 """Audit 2026-12-09 H14/H15 (BI-20): the MusicBrainz artist review list, the Gallery's artist status and
 the Problematic Files Artist rows read one keyset page of the per-artist attention rows (migration 0369),
-and an unchanged status poll is a bodiless 304 after keyed reads. Measured on real Postgres: the table
-rows Postgres reads (scanned_rows) stay within an absolute budget that a whole-library read cannot meet,
-and every page is the whole list's next slice, in the order the whole-list reads gave."""
+and an unchanged status poll is a bodiless 304 after keyed reads. The per-artist routes (validate, match,
+retry) read and write one artist by key, and the owner's sync writes one keyed row that a background batch
+works through by artist id. Measured on real Postgres: the table rows Postgres reads (scanned_rows, writes
+included) stay within an absolute budget that a whole-library read cannot meet, and every page is the whole
+list's next slice, in the order the whole-list reads gave."""
 from __future__ import annotations
 
 import json
@@ -21,6 +23,14 @@ REVIEW_ID = "py:routes/musicbrainz_enrichment_asgi.py#list_artist_review"
 STATUS_ID = "py:routes/musicbrainz_enrichment_asgi.py#list_artist_status"
 DETAIL_ID = "py:routes/musicbrainz_enrichment_asgi.py#get_artist_problem"
 PROBLEMATIC_ID = "py:routes/musicbrainz_enrichment_asgi.py#load_problematic_artist_items"
+VALIDATE_ID = "py:routes/musicbrainz_enrichment_asgi.py#validate_artist"
+ASSIGN_ID = "py:routes/musicbrainz_enrichment_asgi.py#assign_artist_match"
+RETRY_ID = "py:routes/musicbrainz_enrichment_asgi.py#retry_artist"
+SYNC_ID = "py:routes/musicbrainz_enrichment_asgi.py#sync_artists"
+SYNC_PROGRESS_ID = "py:routes/musicbrainz_enrichment_asgi.py#read_artist_sync"
+SYNC_BATCH_ID = "py:services/musicbrainz_artist_sync.py#MusicBrainzArtistSync.run"
+SYNC_BATCH = 500
+MBID = "00000000-0000-4000-8000-000000000369"
 
 # The whole lists as the reads before migration 0369 gave them: present artists (an album with a
 # track) in lower(name), id order; attention adds the latest active problem, else a pending job.
@@ -59,20 +69,35 @@ class _Resolver:
         return self.actor
 
 
-def _owner():
+def _owner(account_id=7):
     from music_app.services.current_actor import ActorState, CapabilityGrant, CurrentActor, LibraryRelationship
 
     return CurrentActor(
-        state=ActorState.ACTIVE, account_id=7, session_id=11, current_library_id=23,
+        state=ActorState.ACTIVE, account_id=account_id, session_id=11, current_library_id=23,
         library_relationships=(LibraryRelationship(23, "owner", True),),
-        capability_grants=(CapabilityGrant("library.problems.read", "library", 23),),
+        capability_grants=tuple(
+            CapabilityGrant(action, "library", 23)
+            for action in ("library.problems.read", "catalogue.enrichment.request", "library.metadata_matches.review")
+        ),
     )
+
+
+class _VerifiedClient:
+    """The MusicBrainz mirror's answer for any MBID: a verified group (no provider call in a contract)."""
+
+    def lookup_artist(self, mbid):
+        return {"classification": "matched", "artist": {
+            "mbid": mbid, "canonical_name": "Verified Band", "preferred_native_name": None,
+            "country_code": "DE", "artist_type": "Group",
+        }}
 
 
 @pytest.fixture
 def library(monkeypatch):
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
     isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
+
+    library_state = SimpleNamespace(owner_account_id=7)
 
     def seed(size):
         """``size`` present artists, one album and track each, plus one artist whose album has no track.
@@ -120,6 +145,9 @@ def library(monkeypatch):
                 {"library": library_id},
             )
             whole = [dict(row) for row in connection.execute(_WHOLE_ATTENTION_SQL).fetchall()]
+            library_state.owner_account_id = connection.execute(
+                "select owner_account_id from library.libraries where id = %s", (library_id,)
+            ).fetchone()["owner_account_id"]
         with isolatedPostgres._connect(setup_url) as connection:
             # Fresh planner statistics, as a running library has: a fixture's empty-table stats seq-scan.
             connection.autocommit = True
@@ -128,11 +156,11 @@ def library(monkeypatch):
                     connection.execute(f"analyze {table}")
         return library_id, whole
 
-    yield SimpleNamespace(setup_url=setup_url, runtime_url=runtime_url, seed=seed)
+    yield SimpleNamespace(setup_url=setup_url, runtime_url=runtime_url, seed=seed, state=library_state)
     isolatedPostgres.reset_application_tables(setup_url)
 
 
-def _counted_app(runtime_url, counts):
+def _counted_app(runtime_url, counts, *, owner_account_id=7):
     from music_app import create_asgi_app
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
     from music_app.services.musicbrainz_enrichment_api import MusicBrainzEnrichmentApiService
@@ -141,13 +169,13 @@ def _counted_app(runtime_url, counts):
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}
 
     def connect(_url=None, **_options):
-        return CountingConnection(isolatedPostgres._connect(runtime_url), counts, scan_rows=True)
+        return CountingConnection(isolatedPostgres._connect(runtime_url), counts, scan_writes=True)
 
     repository = MusicBrainzEnrichmentPostgresRepository(config, connect=connect)
     app = create_asgi_app()
-    app.state.current_actor_resolver = _Resolver(_owner())
+    app.state.current_actor_resolver = _Resolver(_owner(owner_account_id))
     app.state.musicbrainz_enrichment_api_service = MusicBrainzEnrichmentApiService(
-        repository, None,
+        repository, _VerifiedClient(),
         gallery_artist_names=PostgresLibraryBrowseRepository(config, connect=connect).canonical_gallery_artist_names,
     )
     return app, repository
@@ -259,12 +287,17 @@ def test_live_problematic_artist_pages_are_the_whole_problem_list_in_order(libra
 def _measured(library, size, interaction):
     _library_id, whole = library.seed(size)
     counts = OperationCounts()
-    app, repository = _counted_app(library.runtime_url, counts)
+    app, repository = _counted_app(library.runtime_url, counts, owner_account_id=library.state.owner_account_id)
     interaction(app, repository, whole)
     measured = OperationCounts()
-    app, repository = _counted_app(library.runtime_url, measured)
+    app, repository = _counted_app(library.runtime_url, measured, owner_account_id=library.state.owner_account_id)
     interaction(app, repository, whole)
     return measured
+
+
+def _send(app, method, path, body):
+    status, _headers, response = run_asgi_request(app, method, path, json_body=body)
+    return status, (decode_json(response) if response else None)
 
 
 def _review_first_page(app, _repository, _whole):
@@ -293,6 +326,58 @@ def _problematic_first_page(app, _repository, _whole):
     assert load_problematic_artist_items(request, limit=51, after_id=0)
 
 
+def _problem_artist(whole):
+    return next(row for row in whole if row["problem_occurrence_id"] is not None)["local_artist_id"]
+
+
+def _validate(app, _repository, whole):
+    status, payload = _send(app, "POST", f"/api/musicbrainz/artists/{_problem_artist(whole)}/validate",
+                            {"artist_reference": MBID})
+    assert status == 200 and payload["candidate"]["artist_mbid"] == MBID, payload
+
+
+def _assign(app, _repository, whole):
+    status, payload = _send(app, "PUT", f"/api/musicbrainz/artists/{_problem_artist(whole)}/match",
+                            {"artist_mbid": MBID, "evidence_summary": "Owner chose the verified band."})
+    assert (status, payload) == (200, {"assigned": True}), payload
+
+
+def _retry(app, _repository, whole):
+    # Each run retries another artist with no queued lookup (the seed queues odd ids), so it inserts a job.
+    unqueued = [row["local_artist_id"] for row in whole if not row["job"]]
+    queued = _RETRIED.setdefault(id(whole), [])
+    artist_id = unqueued[len(queued)]
+    queued.append(artist_id)
+    status, payload = _send(app, "POST", f"/api/musicbrainz/artists/{artist_id}/retry", {})
+    assert (status, payload) == (202, {"enqueued": True}), payload
+
+
+_RETRIED: dict[int, list[int]] = {}
+
+
+def _sync_request(app, _repository, _whole):
+    status, payload = _send(app, "POST", "/api/musicbrainz/artists/sync", {})
+    assert status == 202 and set(payload) == {"enqueued_count", "completed"}, payload
+
+
+def _sync_progress(app, _repository, _whole):
+    status, payload = _send(app, "GET", "/api/musicbrainz/artists/sync", None)
+    assert status == 200 and set(payload) == {"enqueued_count", "completed"}, payload
+
+
+def _sync_batch(_app, repository, _whole):
+    from music_app.services.musicbrainz_artist_sync import MusicBrainzArtistSync
+
+    repository.request_artist_sync(reason="library_menu_sync", observed_at=_now())
+    assert MusicBrainzArtistSync(repository, batch_size=SYNC_BATCH).run_batch() is not None
+
+
+def _now():
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc)
+
+
 def _budgets(interaction_id):
     from tests.py.bounded_interactions import _checked_in_entries
 
@@ -306,6 +391,12 @@ def _budgets(interaction_id):
     (STATUS_ID, _status_first_page_and_unchanged_poll),
     (DETAIL_ID, _problem_detail),
     (PROBLEMATIC_ID, _problematic_first_page),
+    (VALIDATE_ID, _validate),
+    (ASSIGN_ID, _assign),
+    (RETRY_ID, _retry),
+    (SYNC_ID, _sync_request),
+    (SYNC_PROGRESS_ID, _sync_progress),
+    (SYNC_BATCH_ID, _sync_batch),
 ])
 def test_live_musicbrainz_artist_lists_read_one_page_of_rows(library, interaction_id, interaction):
     budgets, growth = _budgets(interaction_id)
@@ -316,3 +407,39 @@ def test_live_musicbrainz_artist_lists_read_one_page_of_rows(library, interactio
     )
     print(interaction_id, "small", small.sql_statements, small.scanned_rows, "large", large.sql_statements,
           large.scanned_rows)
+def test_live_background_sync_queues_what_the_whole_library_enqueue_queued(library):
+    """The owner's sync, worked through in batches, queues exactly the artists the one-statement enqueue did,
+    and the progress the client follows reaches its count."""
+    from music_app.services.musicbrainz_artist_sync import MusicBrainzArtistSync
+
+    _library_id, whole = library.seed(PAGED)
+    counts = OperationCounts()
+    app, repository = _counted_app(library.runtime_url, counts, owner_account_id=library.state.owner_account_id)
+    status, started = _send(app, "POST", "/api/musicbrainz/artists/sync", {})
+    assert (status, started) == (202, {"enqueued_count": 0, "completed": False})
+    assert _send(app, "POST", "/api/musicbrainz/artists/sync", {})[1] == started, "a running sync is joined"
+    worker = MusicBrainzArtistSync(repository, batch_size=50)
+    batches = 0
+    while worker.run_batch() is not None:
+        batches += 1
+    assert batches > len(whole) // 50, "the sync works in batches of 50 artists"
+    status, progress = _send(app, "GET", "/api/musicbrainz/artists/sync", None)
+    unqueued = [row["local_artist_id"] for row in whole if not row["job"]]
+    assert (status, progress) == (200, {"enqueued_count": len(unqueued), "completed": True})
+    batched = _queued_artist_keys(library.setup_url)
+    assert {row["local_artist_id"] for row in whole} <= set(batched.values()), "every present artist is queued"
+
+    # The one-statement enqueue on the same seed queues the same artists.
+    library.seed(PAGED)
+    _app, repository = _counted_app(library.runtime_url, OperationCounts())
+    assert repository.enqueue_eligible_artists(reason="library_menu_sync", observed_at=_now()) == {
+        "enqueued_count": len(unqueued)}
+    assert set(_queued_artist_keys(library.setup_url)) == set(batched)
+
+
+def _queued_artist_keys(setup_url):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return {row["artist_key"]: row["id"] for row in connection.execute(
+            """select artists.artist_key, artists.id from ops.metadata_enrichment_jobs jobs
+               join library.local_artists artists on artists.id = jobs.local_artist_id
+               where jobs.state = 'queued'""").fetchall()}

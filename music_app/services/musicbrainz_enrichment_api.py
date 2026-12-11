@@ -70,8 +70,12 @@ class MusicBrainzEnrichmentApiService:
     def get_artist_problem(self, *, local_artist_id: int) -> dict[str, object] | None:
         return self._repository.get_artist_problem(local_artist_id=local_artist_id)
 
-    def enqueue_eligible_artists(self, *, reason: str) -> dict[str, int]:
-        return self._repository.enqueue_eligible_artists(reason=reason, observed_at=self._now())
+    def request_artist_sync(self, *, reason: str) -> dict[str, object] | None:
+        """Starts the owner's sync (a background batch enqueues the artists); its progress."""
+        return self._repository.request_artist_sync(reason=reason, observed_at=self._now())
+
+    def read_artist_sync(self) -> dict[str, object]:
+        return self._repository.read_artist_sync()
 
     def enqueue_artist(self, *, local_artist_id: int, reason: str) -> dict[str, bool]:
         return self._scheduler.schedule(reason, local_artist_id=local_artist_id)

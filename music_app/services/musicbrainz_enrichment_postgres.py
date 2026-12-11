@@ -101,111 +101,68 @@ class MusicBrainzEnrichmentPostgresRepository:
         self._connect = connect or _connect
 
     def enqueue_eligible_artists(self, *, reason: str, observed_at: datetime) -> dict[str, int]:
+        """Every eligible artist of the current library, in one statement (scan and startup triggers)."""
+        params = {
+            **_enqueue_params(reason, observed_at, retry_recent_unresolved=reason == _OWNER_SYNC_REASON),
+            "after_artist_id": 0,
+            "through_artist_id": _MAX_ARTIST_ID,
+        }
+        row = self._execute_one(_active_library_cte() + _ENQUEUE_ELIGIBLE_SQL, params)
+        return {"enqueued_count": _integer(row.get("enqueued_count"))}
+
+    def request_artist_sync(self, *, reason: str, observed_at: datetime) -> dict[str, object] | None:
+        """Starts the owner's sync of the current library (one keyed row) unless one is running; its progress."""
         params = {
             "reason": _bounded_text(reason, 128, required=True),
-            "observed_at": _aware_utc(observed_at),
-            "job_kind": _JOB_KIND,
-            # Background triggers re-try a recorded unresolved outcome only after
-            # a cool-off; the owner's explicit sync re-tries it immediately.
             "retry_recent_unresolved": reason == _OWNER_SYNC_REASON,
-            "matcher_version": MATCHER_VERSION,
-            "placeholder_names": list(_PLACEHOLDER_ARTIST_NAMES),
+            "observed_at": _aware_utc(observed_at),
         }
-        sql = _active_library_cte() + """
-            , placeholder_artists as (
-              select artists.id as local_artist_id, active_library.library_id
-              from active_library
-              join library.local_artists artists
-                on artists.library_id = active_library.library_id
-              where not (""" + _NOT_PLACEHOLDER_ARTIST_SQL + """)
-            ), retired_candidates as (
-              delete from library.local_artist_musicbrainz_candidates candidates
-              using placeholder_artists
-              where candidates.library_id = placeholder_artists.library_id
-                and candidates.local_artist_id = placeholder_artists.local_artist_id
-                and not exists (
-                  select 1 from library.local_artist_musicbrainz_matches manual
-                  where manual.library_id = candidates.library_id
-                    and manual.local_artist_id = candidates.local_artist_id
-                    and manual.decision_source = 'manual')
-              returning 1
-            ), retired_matches as (
-              -- "Various" or "Unknown Artist" is no artist identity: an automatic
-              -- outcome for one is withdrawn, an owner's own choice is kept.
-              update library.local_artist_musicbrainz_matches matches
-              set state = 'not_found', artist_mbid = null, confidence = 0, credit_name = null,
-                  album_evidence = null, associated_artist_mbids = null, selected_at = null, last_verified_at = null,
-                  evidence_summary = 'Not an artist: a display name such as Various Artists.',
-                  updated_at = %(observed_at)s
-              from placeholder_artists
-              where matches.library_id = placeholder_artists.library_id
-                and matches.local_artist_id = placeholder_artists.local_artist_id
-                and matches.decision_source <> 'manual'
-                and (matches.state <> 'not_found' or matches.artist_mbid is not null)
-              returning 1
-            ), retired_problems as (
-              update library.metadata_enrichment_problems problems
-              set lifecycle_state = 'resolved', resolved_at = %(observed_at)s,
-                  resolution_source = 'not_an_artist'
-              from placeholder_artists
-              where problems.library_id = placeholder_artists.library_id
-                and problems.local_artist_id = placeholder_artists.local_artist_id
-                and problems.target_kind = 'artist'
-                and problems.lifecycle_state = 'active'
-                and not exists (
-                  select 1 from library.local_artist_musicbrainz_matches manual
-                  where manual.library_id = problems.library_id
-                    and manual.local_artist_id = problems.local_artist_id
-                    and manual.decision_source = 'manual')
-              returning 1
-            ), eligible_artists as (
-              select distinct artists.id as local_artist_id, active_library.library_id
-              from active_library
-              join library.local_artists artists
-                on artists.library_id = active_library.library_id
-              left join library.local_artist_musicbrainz_matches matches
-                on matches.library_id = active_library.library_id
-               and matches.local_artist_id = artists.id
-              where """ + _PRESENT_ALBUM_ARTIST_SQL + """
-                and """ + _NOT_PLACEHOLDER_ARTIST_SQL + """
-                and (
-                  matches.id is null
-                  or (
-                    matches.decision_source <> 'manual'
-                    and matches.matcher_version < %(matcher_version)s
-                  )
-                  or (
-                    not (matches.decision_source = 'manual')
-                    and not (
-                      matches.state = 'matched'
-                      and matches.last_verified_at is not null
-                      and matches.last_verified_at >= %(observed_at)s - interval '30 days'
-                    )
-                    and (
-                      %(retry_recent_unresolved)s
-                      or matches.state in ('matched', 'pending')
-                      or matches.last_observed_at < %(observed_at)s - interval '7 days'
-                    )
-                  )
-                )
-            ), inserted as (
-              insert into ops.metadata_enrichment_jobs (
-                library_id, local_artist_id, target_kind, job_kind, reason,
-                state, next_attempt_at, created_at, updated_at
-              )
-              select library_id, local_artist_id, 'artist', %(job_kind)s,
-                     %(reason)s, 'queued', %(observed_at)s, %(observed_at)s,
-                     %(observed_at)s
-              from eligible_artists
-              on conflict (library_id, local_artist_id, job_kind)
-                where state in ('queued', 'leased', 'retry_wait')
-              do nothing
-              returning 1
-            )
-            select count(*)::integer as enqueued_count from inserted;
-        """
-        row = self._execute_one(sql, params)
-        return {"enqueued_count": _integer(row.get("enqueued_count"))}
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                connection.execute(_request_artist_sync_sql(), params)
+                row = connection.execute(_read_artist_sync_sql(), params).fetchone()
+        return _sync_progress(row)
+
+    def read_artist_sync(self) -> dict[str, object]:
+        """The current library's sync progress: one keyed row (none yet reads as complete)."""
+        with self._connect(self._database_url) as connection:
+            row = connection.execute(_read_artist_sync_sql(), {}).fetchone()
+        return _sync_progress(row) or {"enqueued_count": 0, "completed": True}
+
+    def run_artist_sync_batch(self, *, batch_size: int, observed_at: datetime) -> dict[str, object] | None:
+        """Enqueues the eligible artists among the next ``batch_size`` artists (by id) of the oldest
+        requested sync; its progress, or None when no sync is waiting."""
+        batch = max(1, int(batch_size))
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                sync = _row_mapping(connection.execute(_NEXT_ARTIST_SYNC_SQL).fetchone())
+                if not sync:
+                    return None
+                window = _row_mapping(connection.execute(_ARTIST_SYNC_WINDOW_SQL, {
+                    "library_id": sync["library_id"], "after_artist_id": sync["next_artist_id"], "batch": batch,
+                }).fetchone())
+                artist_count = _integer(window.get("artist_count"))
+                through_artist_id = window.get("through_artist_id") or sync["next_artist_id"]
+                enqueued = 0
+                if artist_count:
+                    params = {
+                        **_enqueue_params(sync["reason"], observed_at,
+                                          retry_recent_unresolved=bool(sync["retry_recent_unresolved"])),
+                        "library_id": sync["library_id"],
+                        "after_artist_id": sync["next_artist_id"],
+                        "through_artist_id": through_artist_id,
+                    }
+                    enqueued = _integer(_row_mapping(connection.execute(
+                        _SYNC_LIBRARY_CTE + _ENQUEUE_ELIGIBLE_SQL, params,
+                    ).fetchone()).get("enqueued_count"))
+                row = connection.execute(_ADVANCE_ARTIST_SYNC_SQL, {
+                    "library_id": sync["library_id"],
+                    "through_artist_id": through_artist_id,
+                    "enqueued": enqueued,
+                    "completed": artist_count < batch,
+                    "observed_at": _aware_utc(observed_at),
+                }).fetchone()
+        return {"library_id": sync["library_id"], **(_sync_progress(row) or {})}
 
     def enqueue_artist(
         self,
@@ -809,6 +766,173 @@ class MusicBrainzEnrichmentPostgresRepository:
         with self._connect(self._database_url) as connection:
             row = connection.execute(sql, params).fetchone()
         return _row_mapping(row)
+
+
+# The eligible-artist enqueue, after a library CTE named active_library, for the artists with ids in
+# (after_artist_id, through_artist_id]: it withdraws automatic outcomes of placeholder names and queues one
+# job per present artist whose identity is missing or due.
+_ENQUEUE_ELIGIBLE_SQL = """            , placeholder_artists as (
+              select artists.id as local_artist_id, active_library.library_id
+              from active_library
+              join library.local_artists artists
+                on artists.library_id = active_library.library_id
+               and artists.id > %(after_artist_id)s and artists.id <= %(through_artist_id)s
+              where not (""" + _NOT_PLACEHOLDER_ARTIST_SQL + """)
+            ), retired_candidates as (
+              delete from library.local_artist_musicbrainz_candidates candidates
+              using placeholder_artists
+              where candidates.library_id = placeholder_artists.library_id
+                and candidates.local_artist_id = placeholder_artists.local_artist_id
+                and not exists (
+                  select 1 from library.local_artist_musicbrainz_matches manual
+                  where manual.library_id = candidates.library_id
+                    and manual.local_artist_id = candidates.local_artist_id
+                    and manual.decision_source = 'manual')
+              returning 1
+            ), retired_matches as (
+              -- "Various" or "Unknown Artist" is no artist identity: an automatic
+              -- outcome for one is withdrawn, an owner's own choice is kept.
+              update library.local_artist_musicbrainz_matches matches
+              set state = 'not_found', artist_mbid = null, confidence = 0, credit_name = null,
+                  album_evidence = null, associated_artist_mbids = null, selected_at = null, last_verified_at = null,
+                  evidence_summary = 'Not an artist: a display name such as Various Artists.',
+                  updated_at = %(observed_at)s
+              from placeholder_artists
+              where matches.library_id = placeholder_artists.library_id
+                and matches.local_artist_id = placeholder_artists.local_artist_id
+                and matches.decision_source <> 'manual'
+                and (matches.state <> 'not_found' or matches.artist_mbid is not null)
+              returning 1
+            ), retired_problems as (
+              update library.metadata_enrichment_problems problems
+              set lifecycle_state = 'resolved', resolved_at = %(observed_at)s,
+                  resolution_source = 'not_an_artist'
+              from placeholder_artists
+              where problems.library_id = placeholder_artists.library_id
+                and problems.local_artist_id = placeholder_artists.local_artist_id
+                and problems.target_kind = 'artist'
+                and problems.lifecycle_state = 'active'
+                and not exists (
+                  select 1 from library.local_artist_musicbrainz_matches manual
+                  where manual.library_id = problems.library_id
+                    and manual.local_artist_id = problems.local_artist_id
+                    and manual.decision_source = 'manual')
+              returning 1
+            ), eligible_artists as (
+              select distinct artists.id as local_artist_id, active_library.library_id
+              from active_library
+              join library.local_artists artists
+                on artists.library_id = active_library.library_id
+               and artists.id > %(after_artist_id)s and artists.id <= %(through_artist_id)s
+              left join library.local_artist_musicbrainz_matches matches
+                on matches.library_id = active_library.library_id
+               and matches.local_artist_id = artists.id
+              where """ + _PRESENT_ALBUM_ARTIST_SQL + """
+                and """ + _NOT_PLACEHOLDER_ARTIST_SQL + """
+                and (
+                  matches.id is null
+                  or (
+                    matches.decision_source <> 'manual'
+                    and matches.matcher_version < %(matcher_version)s
+                  )
+                  or (
+                    not (matches.decision_source = 'manual')
+                    and not (
+                      matches.state = 'matched'
+                      and matches.last_verified_at is not null
+                      and matches.last_verified_at >= %(observed_at)s - interval '30 days'
+                    )
+                    and (
+                      %(retry_recent_unresolved)s
+                      or matches.state in ('matched', 'pending')
+                      or matches.last_observed_at < %(observed_at)s - interval '7 days'
+                    )
+                  )
+                )
+            ), inserted as (
+              insert into ops.metadata_enrichment_jobs (
+                library_id, local_artist_id, target_kind, job_kind, reason,
+                state, next_attempt_at, created_at, updated_at
+              )
+              select library_id, local_artist_id, 'artist', %(job_kind)s,
+                     %(reason)s, 'queued', %(observed_at)s, %(observed_at)s,
+                     %(observed_at)s
+              from eligible_artists
+              on conflict (library_id, local_artist_id, job_kind)
+                where state in ('queued', 'leased', 'retry_wait')
+              do nothing
+              returning 1
+            )
+            select count(*)::integer as enqueued_count from inserted;
+        """
+_MAX_ARTIST_ID = 9223372036854775807
+_SYNC_LIBRARY_CTE = "with active_library as (select %(library_id)s::bigint as library_id)"
+
+
+def _request_artist_sync_sql() -> str:
+    return _active_library_cte() + """
+        insert into library.musicbrainz_artist_syncs as syncs (library_id, reason, retry_recent_unresolved, requested_at)
+        select active_library.library_id, %(reason)s, %(retry_recent_unresolved)s, %(observed_at)s from active_library
+        on conflict (library_id) do update
+          set reason = excluded.reason, retry_recent_unresolved = excluded.retry_recent_unresolved,
+              requested_at = excluded.requested_at, next_artist_id = 0, enqueued_count = 0, completed_at = null
+          where syncs.completed_at is not null;
+    """
+
+
+def _read_artist_sync_sql() -> str:
+    return _active_library_cte() + """
+        select syncs.enqueued_count, syncs.completed_at is not null as completed
+        from library.musicbrainz_artist_syncs syncs
+        join active_library on active_library.library_id = syncs.library_id;
+    """
+
+
+_NEXT_ARTIST_SYNC_SQL = """
+        select syncs.library_id, syncs.reason, syncs.retry_recent_unresolved, syncs.next_artist_id
+        from library.musicbrainz_artist_syncs syncs
+        where syncs.completed_at is null
+        order by syncs.requested_at, syncs.library_id
+        limit 1
+        for update skip locked
+"""
+_ARTIST_SYNC_WINDOW_SQL = """
+        select max(window_artists.id) as through_artist_id, count(*)::integer as artist_count
+        from (
+          select artists.id from library.local_artists artists
+          where artists.library_id = %(library_id)s and artists.id > %(after_artist_id)s
+          order by artists.id
+          limit %(batch)s
+        ) window_artists
+"""
+_ADVANCE_ARTIST_SYNC_SQL = """
+        update library.musicbrainz_artist_syncs syncs
+        set next_artist_id = %(through_artist_id)s,
+            enqueued_count = syncs.enqueued_count + %(enqueued)s,
+            completed_at = case when %(completed)s then %(observed_at)s end
+        where syncs.library_id = %(library_id)s
+        returning syncs.enqueued_count, syncs.completed_at is not null as completed
+"""
+
+
+def _enqueue_params(reason: object, observed_at: datetime, *, retry_recent_unresolved: bool) -> dict[str, object]:
+    return {
+        "reason": _bounded_text(reason, 128, required=True),
+        "observed_at": _aware_utc(observed_at),
+        "job_kind": _JOB_KIND,
+        # Background triggers re-try a recorded unresolved outcome only after
+        # a cool-off; the owner's explicit sync re-tries it immediately.
+        "retry_recent_unresolved": retry_recent_unresolved,
+        "matcher_version": MATCHER_VERSION,
+        "placeholder_names": list(_PLACEHOLDER_ARTIST_NAMES),
+    }
+
+
+def _sync_progress(row: object) -> dict[str, object] | None:
+    progress = _row_mapping(row)
+    if not progress:
+        return None
+    return {"enqueued_count": _integer(progress.get("enqueued_count")), "completed": bool(progress.get("completed"))}
 
 
 def _connect(database_url: str) -> Any:

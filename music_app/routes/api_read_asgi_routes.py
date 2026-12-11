@@ -1479,6 +1479,9 @@ def _unsupported_postgres_non_album_modal_response(
     )
 
 
+_PROBLEMATIC_PAGE_SIZE = 50
+
+
 def _problematic_artist_page(request: Request, *, limit: int | None, cursor: str) -> dict[str, object] | JSONResponse:
     """One keyset page of the owner's Artist rows in name order, read from SQL; the cursor names the
     last artist shown. A cursor from before keyset paging restarts from the first page."""
@@ -1492,7 +1495,7 @@ def _problematic_artist_page(request: Request, *, limit: int | None, cursor: str
         if not isinstance(legacy, dict) or "fingerprint" not in legacy:
             return JSONResponse({"error": "Invalid Problematic Files Artist cursor."}, status_code=422)
         after_id, cursor_restarted = 0, True
-    page_limit = limit or 50
+    page_limit = limit or _PROBLEMATIC_PAGE_SIZE
     loaded = load_problematic_artist_items(request, limit=page_limit + 1, after_id=after_id)
     page_items = loaded[:page_limit]
     has_more = len(loaded) > page_limit
@@ -1525,40 +1528,30 @@ def utilities_problematic_files(
                 return artist_page
             return JSONResponse(_attach_library_watch_health(request, artist_page))
         repository = PostgresLibraryBrowseRepository(_app_config(request))
-        if limit is not None and not q.strip():
-            # The first page also carries the first page of Artist rows, so their filters arrive
-            # with the album filters; the client keeps one row per key when Artist paging repeats them.
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                artist_items = (
-                    None if cursor or reasons else pool.submit(load_problematic_artist_items, request, limit=limit)
-                )
-                try:
-                    payload = repository.build_problematic_files_page(limit=limit, cursor=cursor, reasons=reasons)
-                except ValueError as error:
-                    return JSONResponse({"error": str(error)}, status_code=422)
-                _project_missing_album_actions_for_request(request, payload)
-                if artist_items is not None:
-                    project_artist_problems_into_problematic_files(request, payload, artist_items.result())
+        # Every answer is one page: a request without a limit gets the default page, never the whole list.
+        page_limit = limit or _PROBLEMATIC_PAGE_SIZE
+        if q.strip():
+            # Artist rows have their own bounded client owner. Search combines those
+            # already-loaded rows locally, keeping this request on the SQL search path.
+            try:
+                payload = repository.build_problematic_files_search(q, limit=page_limit, cursor=cursor, reasons=reasons)
+            except ValueError as error:
+                return JSONResponse({"error": str(error)}, status_code=422)
+            _project_missing_album_actions_for_request(request, payload)
             return JSONResponse(_attach_library_watch_health(request, payload))
-        # Artist rows have their own bounded client owner. Search combines those
-        # already-loaded rows locally, keeping this request on the SQL search path.
+        # The first page also carries the first page of Artist rows, so their filters arrive
+        # with the album filters; the client keeps one row per key when Artist paging repeats them.
         with ThreadPoolExecutor(max_workers=1) as pool:
-            artist_items = None if q.strip() else pool.submit(load_problematic_artist_items, request)
-            if q.strip():
-                try:
-                    payload = repository.build_problematic_files_search(
-                        q,
-                        limit=limit or 50,
-                        cursor=cursor,
-                        reasons=reasons,
-                    )
-                except ValueError as error:
-                    return JSONResponse({"error": str(error)}, status_code=422)
-            else:
-                payload = repository.build_problematic_files_payload()
+            artist_items = (
+                None if cursor or reasons else pool.submit(load_problematic_artist_items, request, limit=page_limit)
+            )
+            try:
+                payload = repository.build_problematic_files_page(limit=page_limit, cursor=cursor, reasons=reasons)
+            except ValueError as error:
+                return JSONResponse({"error": str(error)}, status_code=422)
             _project_missing_album_actions_for_request(request, payload)
             if artist_items is not None:
-                project_artist_problems_into_problematic_files(request, payload, artist_items.result())
+                project_artist_problems_into_problematic_files(payload, artist_items.result())
         return JSONResponse(_attach_library_watch_health(request, payload))
     if (pending := _library_hydration_pending_for_asgi(request)) is not None:
         return pending

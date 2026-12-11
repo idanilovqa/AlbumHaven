@@ -146,6 +146,13 @@ def _if_none_match_revisions(request: Request) -> set[str]:
     }
 
 
+@router.get("/sync")
+async def read_artist_sync(request: Request):
+    """The owner's sync progress: one keyed read."""
+    await _require_current_library_owner(request)
+    return _sync_progress(await _call_service(request, "read_artist_sync"))
+
+
 @router.get("/{local_artist_id}")
 async def get_artist_problem(local_artist_id: int, request: Request):
     await _require_current_library_owner(request)
@@ -180,18 +187,23 @@ async def get_artist_problem(local_artist_id: int, request: Request):
 
 @router.post("/sync")
 async def sync_artists(request: Request):
+    """Starts the owner's sync: one keyed row; a background batch enqueues the artists. A sync that is
+    still running is joined, not restarted. The client follows its progress at GET /sync."""
     await _require_current_library_owner(request)
     if await _request_object(request) != {}:
         raise HTTPException(400, "Invalid MusicBrainz sync request.")
-    result = await _call_service(
-        request,
-        "enqueue_eligible_artists",
-        reason="library_menu_sync",
-    )
+    progress = _sync_progress(await _call_service(request, "request_artist_sync", reason="library_menu_sync"))
+    worker = getattr(request.app.state, "musicbrainz_artist_sync", None)
+    if worker is not None:
+        worker.wake()
+    return JSONResponse(progress, status_code=202)
+
+
+def _sync_progress(result: object) -> dict[str, object]:
     count = result.get("enqueued_count") if isinstance(result, Mapping) else None
     if isinstance(count, bool) or not isinstance(count, int) or count < 0:
         raise _unavailable()
-    return JSONResponse({"enqueued_count": count}, status_code=202)
+    return {"enqueued_count": count, "completed": result.get("completed") is True}
 
 
 @router.post("/{local_artist_id}/retry")
@@ -280,11 +292,9 @@ async def _require_current_library_owner(request: Request):
     return actor
 
 
-def load_problematic_artist_items(
-    request: Request, *, limit: int | None = None, after_id: int = 0,
-) -> list[dict[str, object]]:
+def load_problematic_artist_items(request: Request, *, limit: int, after_id: int = 0) -> list[dict[str, object]]:
     """The primary owner's unresolved artist identities as Problematic Files ``Artist`` rows, in
-    name order: ``limit`` of them (all without one) after the artist ``after_id``.
+    name order: one SQL page of ``limit`` of them after the artist ``after_id``.
 
     Owner-only, so they are added per request and never cached with the
     library-wide projection. A failure yields no rows.
@@ -293,7 +303,7 @@ def load_problematic_artist_items(
         return []
     service = getattr(request.app.state, "musicbrainz_enrichment_api_service", None)
     list_attention = getattr(service, "list_artist_attention", None)
-    page = {"limit": limit, "after_id": after_id, "problems_only": True} if limit is not None else {}
+    page = {"limit": limit, "after_id": after_id, "problems_only": True}
     try:
         rows = (
             list_attention(include_gallery_artist=False, **page)
@@ -314,16 +324,13 @@ def load_problematic_artist_items(
 
 
 def project_artist_problems_into_problematic_files(
-    request: Request,
     payload: object,
-    artist_items: list[dict[str, object]] | None = None,
+    artist_items: list[dict[str, object]],
 ) -> object:
-    """Merge the owner's ``Artist`` rows into every page, the bounded first one
-    included, so their filters are ready with the album filters."""
+    """Merge one page of the owner's ``Artist`` rows (``load_problematic_artist_items``) into the
+    first Problematic Files page, so their filters are ready with the album filters."""
     if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
         return payload
-    if artist_items is None:
-        artist_items = load_problematic_artist_items(request)
     if artist_items:
         # Stable sort by name keeps the existing Album/Folder order intact.
         payload["items"] = sorted(

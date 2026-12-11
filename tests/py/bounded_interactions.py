@@ -119,16 +119,33 @@ def scanned_table_rows(plan: Mapping[str, object]) -> int:
     return own + sum(scanned_table_rows(child) for child in plan.get("Plans", ()))
 
 
-def _count_scanned_rows(connection, counts: OperationCounts, query, params) -> None:
-    """Runs a read once more under EXPLAIN ANALYZE, in its own savepoint, and adds the table rows it read."""
+# A write that is safe to run once more inside a savepoint that is always rolled back: no session lock,
+# signal or sleep escapes the rollback.
+_WRITE_STATEMENT = re.compile(r"^\s*(?:--[^\n]*\n\s*|/\*.*?\*/\s*)*(?:insert|update|delete|merge)\b", re.IGNORECASE | re.DOTALL)
+_ESCAPES_ROLLBACK = re.compile(r"\b(?:pg_advisory_lock|pg_try_advisory_lock|pg_notify|pg_sleep|setval)\b", re.IGNORECASE)
+
+
+def _count_scanned_rows(connection, counts: OperationCounts, query, params, *, writes: bool = False) -> None:
+    """Runs a read once more under EXPLAIN ANALYZE, in its own savepoint, and adds the table rows it read.
+
+    With ``writes``, a write (or a read that writes) runs the same way in a savepoint that is always
+    rolled back, so the rows it reads to find its targets count too. Rows read by triggers it fires
+    are not in its plan.
+    """
     text = _query_text(query)
-    if text is None or not _READ_STATEMENT.match(text) or _NOT_REPEATABLE.search(text):
+    if text is None:
+        return
+    if writes and (_READ_STATEMENT.match(text) or _WRITE_STATEMENT.match(text)) and not _ESCAPES_ROLLBACK.search(text):
+        rollback = True
+    elif _READ_STATEMENT.match(text) and not _NOT_REPEATABLE.search(text):
+        rollback = False
+    else:
         return
     from psycopg import sql
     from psycopg.rows import tuple_row
 
     explained = sql.SQL("EXPLAIN (ANALYZE, FORMAT JSON) ") + (sql.SQL(text) if isinstance(query, (str, bytes)) else query)
-    with connection.transaction(), connection.cursor(row_factory=tuple_row) as cursor:
+    with connection.transaction(force_rollback=rollback), connection.cursor(row_factory=tuple_row) as cursor:
         cursor.execute(*_statement(explained, params))
         document = cursor.fetchone()[0]
     plan = (json.loads(document) if isinstance(document, str) else document)[0]["Plan"]
@@ -136,15 +153,16 @@ def _count_scanned_rows(connection, counts: OperationCounts, query, params) -> N
 
 
 class CountingCursor:
-    def __init__(self, cursor, counts: OperationCounts, scan_connection=None):
+    def __init__(self, cursor, counts: OperationCounts, scan_connection=None, *, scan_writes: bool = False):
         self._cursor = cursor
         self._counts = counts
         self._scan_connection = scan_connection
+        self._scan_writes = scan_writes
 
     def execute(self, query, params=None, *args, **kwargs):
         self._counts.sql_statements += 1
         if self._scan_connection is not None:
-            _count_scanned_rows(self._scan_connection, self._counts, query, params)
+            _count_scanned_rows(self._scan_connection, self._counts, query, params, writes=self._scan_writes)
         result = self._cursor.execute(*_statement(query, params), *args, **kwargs)
         self._count_affected()
         return self if result is self._cursor or result is None else result
@@ -196,19 +214,23 @@ class CountingCursor:
 class CountingConnection:
     """Delegates to a real connection while counting statements and rows."""
 
-    def __init__(self, connection, counts: OperationCounts, *, scan_rows: bool = False):
-        """`scan_rows` (a real psycopg connection only) also counts the table rows each read made Postgres read."""
+    def __init__(self, connection, counts: OperationCounts, *, scan_rows: bool = False, scan_writes: bool = False):
+        """`scan_rows` (a real psycopg connection only) also counts the table rows each read made Postgres read;
+        `scan_writes` counts the rows each write read as well, from a rolled-back rerun."""
         self._connection = connection
         self._counts = counts
-        self._scan_connection = connection if scan_rows else None
+        self._scan_connection = connection if scan_rows or scan_writes else None
+        self._scan_writes = scan_writes
 
     def cursor(self, *args, **kwargs):
-        return CountingCursor(self._connection.cursor(*args, **kwargs), self._counts, self._scan_connection)
+        return CountingCursor(
+            self._connection.cursor(*args, **kwargs), self._counts, self._scan_connection, scan_writes=self._scan_writes,
+        )
 
     def execute(self, query, params=None, *args, **kwargs):
         self._counts.sql_statements += 1
         if self._scan_connection is not None:
-            _count_scanned_rows(self._scan_connection, self._counts, query, params)
+            _count_scanned_rows(self._scan_connection, self._counts, query, params, writes=self._scan_writes)
         cursor = self._connection.execute(*_statement(query, params), *args, **kwargs)
         counted = CountingCursor(cursor, self._counts)
         counted._count_affected()

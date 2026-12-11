@@ -32,9 +32,9 @@ class FakeRepository:
         self.calls.append(("enqueue", kwargs))
         return {"enqueued": True}
 
-    def enqueue_eligible_artists(self, **kwargs):
+    def request_artist_sync(self, **kwargs):
         self.calls.append(("sync", kwargs))
-        return {"enqueued_count": 4}
+        return {"enqueued_count": 0, "completed": False}
 
 
 class FakeClient:
@@ -122,7 +122,8 @@ def test_retry_and_sync_schedule_idempotent_work():
     api = service(repository)
 
     assert api.enqueue_artist(local_artist_id=7, reason="authorized_retry") == {"enqueued": True}
-    assert api.enqueue_eligible_artists(reason="library_menu_sync") == {"enqueued_count": 4}
+    assert api.request_artist_sync(reason="library_menu_sync") == {"enqueued_count": 0, "completed": False}
+    assert ("sync", {"reason": "library_menu_sync", "observed_at": NOW}) in repository.calls
     assert ("enqueue", {"local_artist_id": 7, "reason": "authorized_retry", "observed_at": NOW}) in repository.calls
 
 

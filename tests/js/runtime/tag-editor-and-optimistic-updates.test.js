@@ -4562,6 +4562,43 @@ test('track-modal selected covers reuse the artbox and expose no source paths', 
   assert.doesNotMatch(cover.innerHTML, /data-selected-cover-index="[01]"/);
 });
 
+// FTC-COVERS-067: after a save, the album's details load again and name a selected cover by another address (the
+// saved preview instead of the Cover Look Up picture). The front keeps the decoded picture of the same selected cover
+// and loads nothing: loading the new address showed the same cover fetched again in the middle of a shuffle.
+test('a front cover drawn again for the same selected cover keeps its picture whatever its new address', async () => {
+  const album = {
+    key: 'ordered-cover-album',
+    name: 'Ordered Cover Album',
+    album_artist: 'Ordered Artist',
+    cover_ref: 'front-ref',
+    tracks: [],
+    selected_covers_loaded: true,
+    selected_covers: [
+      { selection_id: 'front', image_url: '/cover?selection_id=front' },
+      { selection_id: 'back', image_url: '/cover/lookup-back?v=1' },
+    ],
+  };
+  const { context, cover, loaderCalls } = createTrackModalCoverContext({
+    albums: [album],
+    resolvePreview: async () => ({ displayUrl: 'blob:back', cached: true }),
+  });
+  context.state.ui.trackModalSelectedCoverBrowser = { albumKey: album.key, index: 1 };
+  context.renderTrackModalRelease(album);
+  await flushTrackModalCoverWork();
+  const shown = cover.querySelector('.track-modal-cover-visual img');
+  shown.complete = true;
+  shown.naturalWidth = 480;
+  shown.setAttribute('data-cover-visual-state', 'ready');
+  assert.equal(loaderCalls.length, 1);
+
+  album.selected_covers[1] = { selection_id: 'back', image_url: '/cover?selection_id=back' };
+  context.renderTrackModalRelease(album);
+  await flushTrackModalCoverWork();
+
+  assert.equal(cover.querySelector('.track-modal-cover-visual img'), shown, 'the front keeps its decoded picture');
+  assert.deepEqual(loaderCalls.slice(1).map((call) => call.productionUrl), [], 'nothing loads again');
+});
+
 test('first track-modal cover render stays source-less until a shared-cache hit resolves', async () => {
   const cachedResult = createDeferred();
   const { context, cover, loaderCalls, directFetchCalls } = createTrackModalCoverContext({

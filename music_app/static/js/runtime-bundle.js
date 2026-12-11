@@ -57192,6 +57192,25 @@ function renderTrackModalRelease(album) {
       shuffledRearImage.removeAttribute('loading');
       shuffledRearImage.setAttribute('data-cover-visual-state', 'ready');
     }
+    const canInspectHtmlElements = typeof HTMLElement !== 'undefined' && typeof HTMLImageElement !== 'undefined';
+    // The front cover's own picture: a rear card's comes first in the stack and is another cover.
+    const existingCoverImage = canInspectHtmlElements && els.cover instanceof HTMLElement
+      ? els.cover.querySelector('.track-modal-cover-visual img')
+      : null;
+    const coverImageIsDecoded = (image) => canInspectHtmlElements && image instanceof HTMLImageElement
+      && image.getAttribute('data-cover-visual-state') === 'ready'
+      && image.complete
+      && image.naturalWidth > 0;
+    const shownSelectionId = activeSelectedCover?.imageUrl && !(selectedCoverIndex === 0 && albumHasDisplayCover(album))
+      ? String(activeSelectedCover.selectionId || '') : '';
+    // The same selected cover drawn again keeps its decoded picture whatever address the album now names it by (a
+    // save's Cover Look Up picture, then the loaded details' preview): loading the new address fetched the same cover
+    // again in the middle of a shuffle (FTC-COVERS-067).
+    const sameSelectionImage = !shuffledRearImage && shownSelectionId
+      && els.cover.dataset?.coverAlbumKey === resolvedAlbumKey
+      && coverImageIsDecoded(existingCoverImage)
+      && existingCoverImage.getAttribute('data-album-details-cover-selection') === shownSelectionId
+      ? existingCoverImage : null;
     const coverSrc = shuffledRearImage
       ? shuffledRearImage.getAttribute('src')
       : activeSelectedCover?.imageUrl && !(selectedCoverIndex === 0 && albumHasDisplayCover(album))
@@ -57200,15 +57219,10 @@ function renderTrackModalRelease(album) {
     // The address its full-size art is preloaded at (albumFullSizeArtUrl), so the viewer opens it at once.
     const lightboxSrc = (typeof albumFullSizeArtUrl === 'function' ? albumFullSizeArtUrl(album, activeSelectedCover) : '')
       || coverSrc;
-    const canInspectHtmlElements = typeof HTMLElement !== 'undefined' && typeof HTMLImageElement !== 'undefined';
-    // The front cover's own picture: a rear card's comes first in the stack and is another cover.
-    const existingCoverImage = canInspectHtmlElements && els.cover instanceof HTMLElement
-      ? els.cover.querySelector('.track-modal-cover-visual img')
-      : null;
     const existingProductionSrc = canInspectHtmlElements && existingCoverImage instanceof HTMLImageElement
       ? String(existingCoverImage.getAttribute('data-production-cover-src') || '').trim()
       : '';
-    const reusableCoverImage = shuffledRearImage || (canInspectHtmlElements && existingCoverImage instanceof HTMLImageElement
+    const reusableCoverImage = shuffledRearImage || sameSelectionImage || (canInspectHtmlElements && existingCoverImage instanceof HTMLImageElement
       && (
         existingProductionSrc === coverSrc
         // The preview loader records the absolute URL of the cover it loaded.
@@ -57218,10 +57232,6 @@ function renderTrackModalRelease(album) {
       )
       ? existingCoverImage
       : null);
-    const coverImageIsDecoded = (image) => canInspectHtmlElements && image instanceof HTMLImageElement
-      && image.getAttribute('data-cover-visual-state') === 'ready'
-      && image.complete
-      && image.naturalWidth > 0;
     const existingCoverIsDecoded = coverImageIsDecoded(existingCoverImage);
     const retainedCoverImage = !reusableCoverImage
       && existingCoverIsDecoded
@@ -57331,6 +57341,11 @@ function renderTrackModalRelease(album) {
         } else {
           loadTrackModalCoverImage(modalCoverImage, coverSrc, () => ownsModalCover(modalCoverImage));
         }
+      }
+      // The selected cover the front shows, so drawing it again keeps its picture (sameSelectionImage).
+      if (modalCoverImage instanceof HTMLImageElement) {
+        if (shownSelectionId) modalCoverImage.setAttribute('data-album-details-cover-selection', shownSelectionId);
+        else modalCoverImage.removeAttribute('data-album-details-cover-selection');
       }
       if (typeof applyCoverSourceBadgeTone === 'function') applyCoverSourceBadgeTone(els.cover);
     }

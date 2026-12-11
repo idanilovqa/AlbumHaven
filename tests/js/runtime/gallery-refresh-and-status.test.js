@@ -8737,6 +8737,47 @@ test('request capture: a sidebar window the tree does not hold is read once, how
   });
 });
 
+test('request capture: a first render past the page\'s first window reads the sidebar\'s window once, then never again', async () => {
+  // A page carries the tree's first 100 artists (ARTIST_TREE_FIRST_WINDOW); the sidebar mounts more rows than that,
+  // so a tree with more artists reads one 200-artist window from rank 0 after its first render. Every later render
+  // of the view already shown holds those rows and reads nothing.
+  const { createRequestCapture, jsonResponse, measureInteractionContract } = require('../helpers/request-capture');
+  const renderMarkupSource = fs.readFileSync(path.join(path.dirname(helperPath), 'render-markup-helpers.js'), 'utf8');
+  await measureInteractionContract('js:runtime/gallery-refresh-and-status.js#loadSidebarArtistWindow', {
+    setup(renders) {
+      const { context } = createContext();
+      vm.runInContext(navigationTreeSource, context);
+      vm.runInContext(renderMarkupSource, context);
+      const capture = createRequestCapture((url) => {
+        const start = Number(new URL(url, 'http://localhost').searchParams.get('start'));
+        return jsonResponse({ artists: treeRows(start, 200), start, artist_count: 20000 });
+      });
+      context.fetch = capture.fetch;
+      Object.assign(context.state.view, {
+        query: '', artists_sidebar: treeRows(0, 100), artists_sidebar_start: 0, artist_count: 20000,
+      });
+      return { capture, context, renders };
+    },
+    async act({ capture, context, renders }, pass) {
+      const before = capture.requests.length;
+      // Each render asks, as renderSidebar does, for the mounted rows its held window does not cover.
+      for (let render = 0; render < renders; render += 1) {
+        const view = context.state.view;
+        const list = context.resolveSidebarArtistList(view, view.artists_sidebar);
+        const mounted = context.resolveSidebarVirtualWindow(list, { scrollTop: 0, viewportHeight: 900 });
+        if (mounted.virtualized && !list.holds(mounted.start, mounted.end)) {
+          await context.loadSidebarArtistWindow(mounted.start, mounted.end);
+        }
+      }
+      const requests = capture.urls().slice(before);
+      assert.deepEqual(requests, pass === 1 ? ['/library/artist-tree?start=0&size=200'] : [],
+        pass === 1 ? 'the first render reads the sidebar\'s window once' : 'the view already shown reads nothing');
+      assert.equal(context.state.view.artists_sidebar.length, 200);
+      return { requests };
+    },
+  });
+});
+
 test('request capture: a library change re-reads the held tree window once', async () => {
   const { createRequestCapture, jsonResponse, measureInteractionContract } = require('../helpers/request-capture');
   await measureInteractionContract('js:runtime/gallery-refresh-and-status.js#refreshArtistTreeAfterInventoryMutation', {

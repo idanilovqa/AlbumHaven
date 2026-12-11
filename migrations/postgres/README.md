@@ -590,10 +590,12 @@ re-sorted artist changes block counts. A block that arrivals would take past
 256 is cut into parts of at most 128 before the write, so each artist is written
 once; a block left under 32 is merged afterwards. Headers carry
 `artist_tree_ready`, false until the scope's tree is built; readers answer
-pending meanwhile. Nothing is backfilled in SQL: the gallery builder version
-`root-gallery-v6` re-seeds every scope once at start-up behind the existing
-preparation state. The gallery header's sidebar now holds only the tree's first
-window (200 artists); `GET /library/artist-tree` reads any other window by rank
+pending meanwhile. Membership payloads also carry each album's eligible
+`track_count` and `total_duration_seconds`, so page cards and previews read no
+tracks or files; a keyed patch rewrites an album whose rollup changed. Nothing is
+backfilled in SQL: the gallery builder version `root-gallery-v7` re-seeds every
+scope once at start-up behind the existing preparation state. The gallery
+header's sidebar now holds only the tree's first window (100 artists); `GET /library/artist-tree` reads any other window by rank
 or around an artist. Rollback: re-run 0371's function, drop the two tree
 functions and both tables, then the two columns and the two artist indexes.
 

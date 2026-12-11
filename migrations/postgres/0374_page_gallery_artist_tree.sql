@@ -22,8 +22,12 @@
 -- 5. library.gallery_artist_tree_window and library.gallery_artist_tree_rank: the readers' two reads, planned with
 --    sequential scans off.
 --
--- Existing scopes get their tree at their next full seed: the gallery builder version moves to root-gallery-v6, so
--- start-up re-seeds every scope once behind the existing preparation state. No SQL backfill.
+-- 6. A membership payload may carry its album's eligible track_count and total_duration_seconds, which page cards
+--    and previews read instead of the album's tracks and files. A keyed patch compares payloads, so a track added,
+--    removed, made ineligible or re-timed rewrites its album's entries.
+--
+-- Existing scopes get their tree and rollups at their next full seed: the gallery builder version moves to
+-- root-gallery-v7, so start-up re-seeds every scope once behind the existing preparation state. No SQL backfill.
 --
 -- Rollback: re-run 0371's definition of the function, drop the four tree functions and both tree tables, then the
 -- two columns and the two indexes on the artists.
@@ -319,7 +323,8 @@ begin
      or exists (select 1 from jsonb_array_elements(membership_rows) item,
          lateral jsonb_object_keys(item->'payload') field
        where field not in ('artist_id','artist_name','artist_sort_name','album_id','album_key',
-         'album_title','album_release_year','featured_kind','missing_album_key')) then
+         'album_title','album_release_year','featured_kind','missing_album_key',
+         'track_count','total_duration_seconds')) then
     raise exception 'Invalid gallery membership item';
   end if;
   if not exists (select 1 from library.libraries l join app.bootstrap_owners b

@@ -467,7 +467,7 @@ def test_live_artist_tree_windows_are_the_trees_rows_in_gallery_order(published_
 
     page = _json(_request(app, "/view-data", {"surface": "albums", "gallery_page_size": "50"})[1])
     assert (page["artist_count"], page["artists_sidebar_start"]) == (artists, 0)
-    assert [row["artist"] for row in page["artists_sidebar"]] == names[:200]
+    assert [row["artist"] for row in page["artists_sidebar"]] == names[:100]
     selected = _json(_request(app, "/view-data", {"surface": "albums", "artist": "Artist 00250",
                                                    "root_sidebar": "1"})[1])
     assert selected["artist_count"] == artists

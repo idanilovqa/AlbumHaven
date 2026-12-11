@@ -916,7 +916,7 @@ class _PublishedGalleryDatabase:
     def execute(self, sql, params=None):
         text = " ".join(str(sql).split()).lower()
         params = params or {}
-        if text.startswith("set transaction"):
+        if text.startswith(("set transaction", "set local enable_seqscan")):
             return _Rows()
         if "bootstrap_context_ready" in text:
             return _Rows([{"bootstrap_context_ready": 1}])

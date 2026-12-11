@@ -5,7 +5,11 @@ Ranks count from 0 in gallery order (artist_sort, artist_id). A scope whose tree
 GalleryProjectionPending: nothing reads the whole tree instead. Connections return rows as dicts."""
 from __future__ import annotations
 
+# The most artists one windowed read returns (the artist tree route's size cap and the sidebar's window).
 ARTIST_TREE_WINDOW_LIMIT = 200
+# The artists a page or header carries from rank 0. Smaller than a window, so the first page reads fewer rows; a
+# sidebar that shows more reads its window once from the route after its first render.
+ARTIST_TREE_FIRST_WINDOW = 100
 
 _SCOPE = "library_id = %(library_id)s and scope_key = %(scope_key)s"
 

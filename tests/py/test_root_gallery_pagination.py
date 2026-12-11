@@ -278,15 +278,20 @@ def test_anchored_root_page_previous_cursor_reaches_complete_earlier_artists():
     assert first[3]["has_previous"] is False
     assert first[3]["previous_cursor"] is None
 
-def test_root_membership_checks_eligible_files_without_full_library_track_rollups():
+def test_root_membership_rolls_each_albums_eligible_tracks_up_once():
+    """root-gallery-v7: membership carries each album's eligible track count and duration, one row per track
+    (its longest file), so page cards and previews read no track or file."""
     from music_app.services.library_browse_postgres import _root_gallery_membership_sql
 
     sql = " ".join(_root_gallery_membership_sql().split()).lower()
-    assert "max(library.local_tracks.duration_seconds)" not in sql
-    assert "group by library.local_tracks.library_id, library.local_tracks.album_id, library.local_tracks.id" not in sql
+    assert "max(library.local_tracks.duration_seconds) as duration_seconds" in sql
+    assert "group by library.local_tracks.library_id, library.local_tracks.album_id, library.local_tracks.id" in sql
+    assert ("select library_id, album_id, count(*)::integer as track_count, "
+            "coalesce(sum(duration_seconds), 0)::integer as total_duration_seconds "
+            "from eligible_album_tracks group by library_id, album_id") in sql
     assert "library.local_track_files.scan_cache_stale is false" in sql
     assert "path_override.track_key = library.local_track_files.private_path" in sql
     assert "track_override.track_id = library.local_tracks.id" in sql
     assert "and path_override.id is null" in sql
     assert sql.index("when path_override.override_payload ? 'exception_type'") < sql.index("when track_override.override_payload ? 'exception_type'")
-    assert "eligible.library_id = album.library_id and eligible.album_id = album.id" in sql
+    assert "rollup.library_id = album.library_id and rollup.album_id = album.id" in sql

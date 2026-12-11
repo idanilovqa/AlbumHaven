@@ -5096,19 +5096,6 @@ def test_root_startup_preview_selects_the_canonical_sidebar_prefix(monkeypatch, 
     assert [group["artist"] for group in full_groups] == [item["artist"] for item in payload["artists_sidebar"]]
 
 
-def test_root_startup_known_artist_prefix_keeps_bounded_balanced_preview(monkeypatch):
-    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository, _SEARCH_PREVIEW_ALBUM_LIMIT
-
-    repository = PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"})
-    calls = []
-    monkeypatch.setattr(repository, "_load_selected_artist_preview_rows", lambda *args, **kwargs: calls.append((args, kwargs)) or [])
-    connection = object()
-    repository._load_root_startup_preview_rows({}, candidate_artists=["#2", "-"], connection=connection)
-    assert calls == [((["#2", "-"], {}), {
-        "album_limit": _SEARCH_PREVIEW_ALBUM_LIMIT, "balance_across_artists": True, "connection": connection,
-    })]
-
-
 def _published_root_page(monkeypatch, occurrences):
     """The root gallery's published projection answers one page of `occurrences` (audit 2026-12-09 H5: the root
     is only ever read by page)."""
@@ -5235,45 +5222,6 @@ def test_root_startup_preview_ignores_stale_relation_aliases(monkeypatch):
         "Live Artist"
     ]
     assert "Stale Canonical" not in str(payload)
-
-
-def test_selected_artist_preview_limits_album_ids_before_track_rollups():
-    from music_app.services.library_browse_postgres import (
-        _SEARCH_PREVIEW_ALBUM_LIMIT,
-        _selected_artist_preview_sql,
-    )
-
-    compact_sql = " ".join(
-        _selected_artist_preview_sql(_SEARCH_PREVIEW_ALBUM_LIMIT).lower().split()
-    )
-    candidate_start = compact_sql.index("search_candidate_album_ids as materialized (")
-    eligible_tracks_start = compact_sql.index("eligible_album_tracks as materialized (")
-    candidate_sql = compact_sql[candidate_start:eligible_tracks_start]
-
-    assert "limit 8" in candidate_sql
-    assert compact_sql.index("limit 8") < eligible_tracks_start
-    assert "join eligible_preview_album_ids" in candidate_sql
-    assert "limit 8" not in " ".join(_selected_artist_preview_sql().lower().split())
-
-
-def test_balanced_startup_preview_counts_shared_required_albums_once():
-    from music_app.services.library_browse_postgres import (
-        _SEARCH_PREVIEW_ALBUM_LIMIT,
-        _selected_artist_preview_sql,
-    )
-
-    compact_sql = " ".join(
-        _selected_artist_preview_sql(
-            _SEARCH_PREVIEW_ALBUM_LIMIT,
-            balance_across_artists=True,
-        ).lower().split()
-    )
-    supplemental_sql = compact_sql.split(
-        "supplemental_candidate_album_ids as materialized (",
-        1,
-    )[1].split("), search_candidate_album_ids", 1)[0]
-
-    assert "select count(distinct (library_id, album_id)) from required_artist_albums" in supplemental_sql
 
 
 def test_non_exact_search_preview_limits_album_ids_before_track_rollups():
@@ -5425,90 +5373,77 @@ def test_non_exact_search_preview_aggregates_many_credits_at_album_grain():
     } == {"Original Album Artist"}
 
 
-def test_root_startup_preview_caps_album_ids_before_track_rollups():
+def test_root_startup_preview_reads_payload_entries_then_the_chosen_albums_rows_without_tracks():
+    """The tree's first artists' preview albums come from their membership entries; the chosen albums' rows carry
+    the payloads' track counts and durations, and no statement reads a track or a file (root-gallery-v7)."""
     from music_app.services import library_browse_postgres as browse_module
 
     executions = []
-
-    class Cursor:
-        def __init__(self, rows):
-            self._rows = rows
-
-        def fetchall(self):
-            return list(self._rows)
-
-    class Connection:
-        def execute(self, sql, params=None):
-            executions.append((str(sql), dict(params or {})))
-            return Cursor([])
-
-    repository = browse_module.PostgresLibraryBrowseRepository(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
-        connect=lambda _database_url: Connection(),
-    )
-
-    # The tree's first six artists come from the published gallery header (audit 2026-12-09 H6); their preview
-    # albums are read by name in one bounded statement.
-    repository._load_root_startup_preview_rows(
-        browse_module._root_sidebar_view_state({"category": ["main_library"]}),
-        candidate_artists=[f"Candidate Artist {index:02d}" for index in range(6)],
-        connection=Connection(),
-    )
-
-    assert len(executions) == 1
-    preview_sql = " ".join(executions[0][0].casefold().split())
-    candidate_album_start = preview_sql.index(
-        "search_candidate_album_ids as materialized ("
-    )
-    eligible_tracks_start = preview_sql.index(
-        "eligible_album_tracks as materialized ("
-    )
-    bounded_album_sql = preview_sql[candidate_album_start:eligible_tracks_start]
-    assert "limit 8" in bounded_album_sql
-    assert preview_sql.index("limit 8", candidate_album_start) < eligible_tracks_start
-
-
-def test_root_startup_preview_balances_bounded_albums_across_six_artists():
-    from music_app.services import library_browse_postgres as browse_module
-
-    executions = []
-
-    class Cursor:
-        def __init__(self, rows):
-            self._rows = rows
-
-        def fetchall(self):
-            return list(self._rows)
-
-    class Connection:
-        def execute(self, sql, params=None):
-            executions.append((str(sql), dict(params or {})))
-            return Cursor([])
-
-    repository = browse_module.PostgresLibraryBrowseRepository(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
-        connect=lambda _database_url: Connection(),
-    )
-
-    # The tree's first six artists come from the published gallery header (audit 2026-12-09 H6); their preview
-    # albums are read by name in one bounded statement.
-    repository._load_root_startup_preview_rows(
-        browse_module._root_sidebar_view_state({"category": ["main_library"]}),
-        candidate_artists=[f"Candidate Artist {index:02d}" for index in range(6)],
-        connection=Connection(),
-    )
-
-    assert len(executions) == 1
-    preview_sql = " ".join(executions[0][0].casefold().split())
-    assert executions[0][1]["artist_keys"] == [
-        f"candidate artist {index:02d}" for index in range(6)
+    entries = [
+        {"artist_id": "name:first", "artist_name": "First", "album_id": 11, "album_key": "first-a",
+         "album_title": "A", "album_release_year": 2001, "track_count": 9, "total_duration_seconds": 2700},
+        {"artist_id": "name:second", "artist_name": "Second", "album_id": 21, "album_key": "second-a",
+         "album_title": "B", "album_release_year": 1999, "track_count": 4, "total_duration_seconds": 1200},
     ]
-    assert "partition by artist_candidate_albums.artist_id" in preview_sql
-    assert "where ranked_artist_candidate_albums.artist_album_rank = 1" in preview_sql
-    assert "required_artist_albums" in preview_sql
-    assert "supplemental_albums" in preview_sql
-    assert "bounded_candidate_albums" in preview_sql
-    assert "row_number() over" in preview_sql
+
+    class Cursor:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def fetchall(self):
+            return list(self._rows)
+
+        def fetchone(self):
+            return self._rows[0] if self._rows else None
+
+    class Connection:
+        def execute(self, sql, params=None):
+            executions.append((str(sql), dict(params or {})))
+            if "gallery_projection_state" in sql:
+                return Cursor([{"library_id": 1, "generation": 3, "incremental_membership": True}])
+            if "gallery_membership_entries" in sql:
+                return Cursor([{"payload": entry} for entry in entries])
+            return Cursor([{"album_id": 21, "artist_name": "Second"}, {"album_id": 11, "artist_name": "First"}])
+
+    repository = browse_module.PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _database_url: Connection(),
+    )
+    rows = repository._load_root_startup_preview_rows(
+        browse_module._root_sidebar_view_state({"category": ["main_library"]}),
+        candidate_artists=["First", "Second"],
+        connection=Connection(),
+    )
+
+    assert rows == [
+        {"album_id": 21, "artist_name": "Second", "track_count": 4, "total_duration_seconds": 1200},
+        {"album_id": 11, "artist_name": "First", "track_count": 9, "total_duration_seconds": 2700},
+    ]
+    assert executions[1][1]["artist_ids"] == ["name:first", "name:second"]
+    assert executions[1][1]["per_artist"] == browse_module._SEARCH_PREVIEW_ALBUM_LIMIT
+    assert executions[2][0] == browse_module._root_gallery_page_rows_sql(named_artists=True)
+    assert executions[2][1]["gallery_album_ids"] == [11, 21]
+    assert executions[2][1]["artist_keys"] == ["first", "second"]
+    for sql, _params in executions:
+        assert "local_tracks" not in sql and "local_track_files" not in sql
+
+
+def test_balanced_preview_entries_take_each_artists_first_album_then_the_earliest_others():
+    from music_app.services.library_browse_postgres import _balanced_preview_entries
+
+    def entry(artist, album_id, year, title):
+        return {"artist_id": artist, "album_id": album_id, "album_key": f"key-{album_id}",
+                "album_release_year": year, "album_title": title}
+
+    entries = [
+        entry("a", 1, 1990, "A1"), entry("a", 2, 1991, "A2"), entry("a", 3, None, "A3"),
+        entry("b", 4, 2005, "B1"), entry("b", 2, 1991, "A2"),
+        entry("c", 5, 2010, "C1"), entry("c", 6, 1980, "C0"),
+    ]
+
+    assert [item["album_id"] for item in _balanced_preview_entries(entries, 5)] == [1, 4, 5, 6, 2]
+    assert [item["album_id"] for item in _balanced_preview_entries(entries, 2)] == [1, 4]
+    assert [item["album_id"] for item in _balanced_preview_entries(entries, 8)] == [1, 4, 5, 6, 2, 3]
 
 
 def test_exact_alias_search_reuses_consolidated_missing_partition_with_complete_preview(
@@ -11129,12 +11064,10 @@ def test_selected_artist_preview_scopes_album_eligibility_to_the_requested_artis
         "where keyed.library_id = search_candidate_album_ids.library_id "
         "and keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
     ) in sql
-    # The requested artists' albums, each artist's credits read once by key.
     assert (
-        "artist_albums as materialized ( select distinct target_artists.id as artist_id, artist_album.* "
-        "from target_artists cross join lateral ("
+        "select distinct library.local_albums.library_id, "
+        "library.local_albums.id as album_id from target_artists"
     ) in sql
-    assert "where keyed.library_id = target_artists.library_id and keyed.artist_id = target_artists.id" in sql
 
 
 def test_postgres_album_payloads_by_track_paths_exclude_stale_track_files_from_both_joins():
@@ -18993,7 +18926,7 @@ def test_exact_artist_full_search_passes_guest_rows_for_featured_on_classificati
 def test_root_startup_membership_materializes_shared_eligibility_once():
     from music_app.services import library_browse_postgres as browse
     sql = browse._root_gallery_membership_sql()
-    assert browse._eligible_album_tracks_cte_sql(materialized=True, aggregate_tracks=False) in sql
+    assert browse._eligible_album_tracks_cte_sql(materialized=True) in sql
     assert 'eligible_album_tracks as not materialized' not in sql
 
 
@@ -20174,8 +20107,9 @@ def test_visible_album_clause_and_membership_sql_keep_their_exact_default_text()
     assert digest(browse._visible_album_clause("album")) == "97445fc2d17b87f4"
     assert digest(browse._visible_album_clause("library.local_albums")) == "1bbd452d9d7a4220"
     # FTC-LIBROOTS-026 (11-29): the shared eligibility skips files under an inactive (removed) root.
-    assert digest(browse._root_gallery_membership_sql())[:12] == "003107c63d85"
-    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "d170be9c8a84"
+    # root-gallery-v7 (12-11): membership rows carry each album's eligible track count and duration.
+    assert digest(browse._root_gallery_membership_sql())[:12] == "8dba9fed0c9a"
+    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "837b5c2d38e2"
 
 
 def test_rules_projection_marks_rules_whose_target_is_gone_and_names_failed_changes():

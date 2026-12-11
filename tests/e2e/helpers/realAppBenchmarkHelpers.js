@@ -312,7 +312,7 @@ export function expectPagedRootBrowseAuthority(payload, { accumulated = false, e
   expect(String(payload.selected_artist || '').trim()).toBe('');
   expect(Array.isArray(payload.artists_sidebar)).toBe(true);
   expect(payload.artist_count).toBeGreaterThan(0);
-  // The root tree is read a window at a time (0374): a page carries its first window, at most 200 artists from
+  // The root tree is read a window at a time (0374): a page carries its first window, at most 100 artists from
   // rank 0, with the whole tree's count; the embedded first screen carries only its first rows, flagged as
   // deferred, and reads that window after its first paint (waitForLibraryStartupEntryVisible waits for it). A
   // runtime view (accumulated) holds whichever window its sidebar last read.

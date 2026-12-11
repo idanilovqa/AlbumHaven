@@ -11,11 +11,11 @@ from threading import Lock
 
 from psycopg.types.json import Jsonb
 
-from music_app.services.gallery_artist_tree import ARTIST_TREE_WINDOW_LIMIT
+from music_app.services.gallery_artist_tree import ARTIST_TREE_FIRST_WINDOW
 from music_app.services.library_roots import library_category_slugs
 
 # v6 (0374): a full seed builds the scope's counted artist tree; every scope re-seeds once.
-BUILDER_VERSION = "root-gallery-v6"
+BUILDER_VERSION = "root-gallery-v7"
 _LOGGER = logging.getLogger(__name__)
 _PENDING = {}
 _PENDING_LOCK = Lock()
@@ -24,6 +24,8 @@ _PREPARATIONS_LOCK = Lock()
 _OCCURRENCE_FIELDS = frozenset({
     "artist_id", "artist_name", "artist_sort_name", "album_id", "album_key",
     "album_title", "album_release_year", "featured_kind", "missing_album_key",
+    # Each album's eligible track count and duration (v7): page cards and previews read them here.
+    "track_count", "total_duration_seconds",
 })
 
 
@@ -96,7 +98,7 @@ def _membership_header(connection, context, view_state, *, allow_stale=False, in
             from (select artist_name, artist_display, occurrence_count, artist_sort, artist_id
               from library.gallery_membership_artists artist
               where artist.library_id = header.library_id and artist.scope_key = header.scope_key
-              order by artist_sort, artist_id collate "C" limit {ARTIST_TREE_WINDOW_LIMIT}) first_window),
+              order by artist_sort, artist_id collate "C" limit {ARTIST_TREE_FIRST_WINDOW}) first_window),
             '[]'::jsonb)"""
     header = _first(connection.execute(f"""
         select source_generation, revision, album_count, occurrence_count, artist_count, {sidebar} as sidebar
@@ -396,7 +398,41 @@ def load_gallery_projection_sidebar(connection, view_state, *, context=None, all
     if not header:
         return None
     sidebar = [dict(item) for item in list(header.get("sidebar") or [])]
-    return sidebar[:ARTIST_TREE_WINDOW_LIMIT], int(header["album_count"]), _header_artist_count(header, sidebar)
+    return sidebar[:ARTIST_TREE_FIRST_WINDOW], int(header["album_count"]), _header_artist_count(header, sidebar)
+
+
+def load_gallery_projection_preview_entries(connection, view_state, artist_names, *, per_artist, context=None):
+    """Each named artist's first ``per_artist`` albums of the scope, in gallery order, from its membership entries:
+    their payloads, which carry each album's eligible track count and duration (v7). Each artist is one keyed read
+    of gallery_membership_order_idx; its missing albums are not among them. Empty without membership."""
+    from music_app.services import library_browse_postgres as browse
+
+    context = context if context is not None else gallery_projection_context(connection)
+    identities = list(dict.fromkeys(
+        identity for identity in (browse._row_artist_identity({"artist_name": name}) for name in artist_names)
+        if identity))
+    if not context or not context.get("incremental_membership") or not identities or per_artist <= 0:
+        return []
+    return [dict(row["payload"]) for row in connection.execute("""
+        select entry.payload
+        from unnest(%(artist_ids)s::text[]) with ordinality as wanted(artist_id, position)
+        cross join lateral (
+          -- One artist by its key (a limit keeps it a keyed lookup, never a read of the scope's artists).
+          select artist_sort from library.gallery_membership_artists
+          where library_id = %(library_id)s and scope_key = %(scope_key)s and artist_id = wanted.artist_id
+          limit 1
+        ) artist
+        cross join lateral (
+          select payload, album_year, album_sort, album_key from library.gallery_membership_entries
+          where library_id = %(library_id)s and scope_key = %(scope_key)s
+            and artist_sort = artist.artist_sort and artist_id = wanted.artist_id collate "C"
+            and not (payload ? 'missing_album_key')
+          order by album_year, album_sort, album_key collate "C"
+          limit %(per_artist)s
+        ) entry
+        order by wanted.position, entry.album_year, entry.album_sort, entry.album_key collate "C"
+    """, {"library_id": context["library_id"], "scope_key": gallery_projection_scope_key(view_state),
+          "artist_ids": identities, "per_artist": per_artist}).fetchall()]
 
 
 def _header_artist_count(header, sidebar):
@@ -409,7 +445,7 @@ def _header_artist_count(header, sidebar):
 def _page_sidebar(header):
     """A legacy snapshot's stored tree, cut to its first window as a membership header reads it."""
     sidebar = header.get("sidebar")
-    return None if sidebar is None else list(sidebar)[:ARTIST_TREE_WINDOW_LIMIT]
+    return None if sidebar is None else list(sidebar)[:ARTIST_TREE_FIRST_WINDOW]
 
 
 def _with_tree_count(result, header):

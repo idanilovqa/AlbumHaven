@@ -102,6 +102,10 @@ def test_live_album_projections_keep_exceptions_only_in_loose_tracks(watcher_rep
             "gallery_album_ids": [row["album_id"] for row in membership if row.get("album_id") is not None],
         }).fetchall()
     assert {row["album_key"] for row in membership} == expected
+    # The startup preview reads the scope's published membership (root-gallery-v7), as the route does once the
+    # scope's header answers: publish this scope as its owners do.
+    from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+    ensure_gallery_projection_ready(fixture.config, connect=isolatedPostgres._connect, view_state=state)
     surfaces = {
         "root page": page_rows,
         "startup": repository._load_root_startup_preview_rows(state, candidate_artists=["Owner"]),

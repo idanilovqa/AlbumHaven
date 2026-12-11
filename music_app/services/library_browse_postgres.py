@@ -1608,9 +1608,11 @@ class PostgresLibraryBrowseRepository:
                 if occurrence.get("missing_album_key"):
                     occurrence["missing_album"] = missing_by_key.get(occurrence["missing_album_key"])
             album_ids = list({row["album_id"] for row in page if row.get("album_id") is not None})
-            preview_rows = _canonicalize_artist_rows(_with_alias_names(relation_alias_maps, list(connection.execute(
-                _root_gallery_page_rows_sql(), {**_root_sidebar_params(view_state), "gallery_album_ids": album_ids}
-            ).fetchall())), root_alias_to_canonical) if album_ids else []
+            preview_rows = _canonicalize_artist_rows(_with_alias_names(relation_alias_maps, _with_track_rollups(
+                connection.execute(_root_gallery_page_rows_sql(), {
+                    **_root_sidebar_params(view_state), "gallery_album_ids": album_ids}).fetchall(),
+                page,
+            )), root_alias_to_canonical) if album_ids else []
             hydrated = {}
             hydrated_by_id = {}
             artist_musicbrainz_by_identity = {}
@@ -1942,7 +1944,6 @@ class PostgresLibraryBrowseRepository:
                 else _with_alias_names(relation_alias_maps, self._load_selected_artist_preview_rows(
                     selected_artist_scope,
                     view_state,
-                    album_limit=None,
                     connection=_connection,
                 ))
             )
@@ -4032,8 +4033,6 @@ class PostgresLibraryBrowseRepository:
         selected_artists: list[str],
         view_state: Mapping[str, object],
         *,
-        album_limit: int | None = None,
-        balance_across_artists: bool = False,
         connection: Any | None = None,
     ) -> list[object]:
         params = {
@@ -4041,23 +4040,9 @@ class PostgresLibraryBrowseRepository:
             **_root_sidebar_params(view_state),
         }
         if connection is not None:
-            cursor = connection.execute(
-                _selected_artist_preview_sql(
-                    album_limit,
-                    balance_across_artists=balance_across_artists,
-                ),
-                params,
-            )
-            return list(cursor.fetchall())
+            return list(connection.execute(_selected_artist_preview_sql(), params).fetchall())
         with self._connect_to_database() as owned_connection:
-            cursor = owned_connection.execute(
-                _selected_artist_preview_sql(
-                    album_limit,
-                    balance_across_artists=balance_across_artists,
-                ),
-                params,
-            )
-            return list(cursor.fetchall())
+            return list(owned_connection.execute(_selected_artist_preview_sql(), params).fetchall())
 
     def _load_artist_preview_rows(
         self,
@@ -4124,11 +4109,27 @@ class PostgresLibraryBrowseRepository:
         candidate_artists: list[str],
         connection: Any | None = None,
     ) -> list[object]:
-        """The preview albums of the tree's first artists, read by their names."""
-        return self._load_selected_artist_preview_rows(
-            candidate_artists, view_state, album_limit=_SEARCH_PREVIEW_ALBUM_LIMIT,
-            balance_across_artists=True, connection=connection,
-        ) if candidate_artists else []
+        """The preview albums of the tree's first artists, read by their names from the published membership: each
+        artist's first album, then the earliest of the others up to the preview's limit. Their track counts and
+        durations come from the membership payloads (root-gallery-v7); no track or file is read."""
+        from music_app.services.gallery_projection_postgres import load_gallery_projection_preview_entries
+
+        if not candidate_artists:
+            return []
+        if connection is None:
+            with self._browse_connection_context() as owned_connection:
+                return self._load_root_startup_preview_rows(
+                    view_state, candidate_artists=candidate_artists, connection=owned_connection)
+        entries = load_gallery_projection_preview_entries(
+            connection, view_state, candidate_artists, per_artist=_SEARCH_PREVIEW_ALBUM_LIMIT)
+        chosen = _balanced_preview_entries(entries, _SEARCH_PREVIEW_ALBUM_LIMIT)
+        album_ids = list(dict.fromkeys(entry["album_id"] for entry in chosen))
+        if not album_ids:
+            return []
+        return _with_track_rollups(connection.execute(_root_gallery_page_rows_sql(named_artists=True), {
+            **_root_sidebar_params(view_state), "gallery_album_ids": album_ids,
+            "artist_keys": [local_inventory_identity_key(artist) for artist in candidate_artists],
+        }).fetchall(), chosen)
 
     def _load_missing_album_rows(
         self,
@@ -11009,7 +11010,6 @@ def _eligible_album_tracks_cte_sql(
     materialized: bool = True,
     candidate_albums_only: bool = False,
     include_track_override_defaults: bool = True,
-    aggregate_tracks: bool = True,
 ) -> str:
     materialization = "materialized" if materialized else "not materialized"
     track_override_defaults = (
@@ -11033,20 +11033,19 @@ def _eligible_album_tracks_cte_sql(
         if include_track_override_defaults
         else ""
     )
-    duration_column = ", max(library.local_tracks.duration_seconds) as duration_seconds" if aggregate_tracks else ""
     track_grouping = """
           group by
             library.local_tracks.library_id,
             library.local_tracks.album_id,
             library.local_tracks.id
-    """ if aggregate_tracks else ""
+    """
     sql = f"""
         {track_override_defaults}
         eligible_album_tracks as {materialization} (
           select
             library.local_tracks.library_id,
             library.local_tracks.album_id,
-            library.local_tracks.id as track_id{duration_column}
+            library.local_tracks.id as track_id, max(library.local_tracks.duration_seconds) as duration_seconds
 {_LIBRARY_ELIGIBLE_TRACKS_FROM}
           left join lateral jsonb_to_record(
             case when library.local_track_files.scan_file_entry_is_object is true
@@ -11111,14 +11110,18 @@ _CANDIDATE_ELIGIBLE_TRACKS_FROM = """
 
 
 def _root_gallery_membership_sql(*, candidate_albums_only: bool = False) -> str:
-    # Reuse the exact eligibility predicate; membership returns only lightweight
-    # identities and ordering fields. EXISTS needs no per-track duration rollup.
-    # Album payload hydration stays page-bounded.
+    # Reuse the exact eligibility predicate; membership returns identities, ordering fields and each album's
+    # eligible track count and duration (root-gallery-v7), which page cards and previews read from the payload
+    # instead of the album's tracks and files.
     eligible_tracks = _eligible_album_tracks_cte_sql(
         materialized=True,
         candidate_albums_only=candidate_albums_only,
-        aggregate_tracks=False,
     )
+    album_rollups = """
+        select library_id, album_id, count(*)::integer as track_count,
+          coalesce(sum(duration_seconds), 0)::integer as total_duration_seconds
+        from eligible_album_tracks group by library_id, album_id
+    """
     candidate_albums = """
         search_candidate_album_ids as (
           select library_id, id as album_id from library.local_albums
@@ -11144,8 +11147,9 @@ def _root_gallery_membership_sql(*, candidate_albums_only: bool = False) -> str:
         select distinct artist.id as artist_id, artist.name as artist_name,
           artist.sort_name as artist_sort_name, featured.featured_kind,
           album.id as album_id, album.album_key,
-          album.title as album_title, album.release_year as album_release_year
-        from (select distinct library_id, album_id from eligible_album_tracks) candidate
+          album.title as album_title, album.release_year as album_release_year,
+          candidate.track_count, candidate.total_duration_seconds
+        from ({album_rollups}) candidate
         join bootstrap_context on bootstrap_context.library_id = candidate.library_id
         join lateral (
           select keyed.* from library.local_albums keyed
@@ -11175,17 +11179,17 @@ def _root_gallery_membership_sql(*, candidate_albums_only: bool = False) -> str:
         select distinct artist.id as artist_id, artist.name as artist_name,
           artist.sort_name as artist_sort_name, featured.featured_kind,
           album.id as album_id, album.album_key,
-          album.title as album_title, album.release_year as album_release_year
+          album.title as album_title, album.release_year as album_release_year,
+          rollup.track_count, rollup.total_duration_seconds
         from library.local_artists artist
         join bootstrap_context on bootstrap_context.library_id = artist.library_id
         join library.local_album_featured_artists featured
           on featured.library_id = artist.library_id and featured.artist_id = artist.id
         join library.local_albums album on album.id = featured.album_id
           and album.library_id = artist.library_id
-        where ({_visible_album_clause("album")}) and exists (
-          select 1 from eligible_album_tracks eligible
-          where eligible.library_id = album.library_id and eligible.album_id = album.id
-        );
+        join ({album_rollups}) rollup
+          on rollup.library_id = album.library_id and rollup.album_id = album.id
+        where ({_visible_album_clause("album")});
     """
 
 
@@ -11267,14 +11271,119 @@ def _plan_keyed_reads(connection) -> None:
     connection.execute("SET LOCAL enable_seqscan = off")
 
 
-def _root_gallery_page_rows_sql() -> str:
-    query = _root_album_browse_sql()
-    original = _eligible_album_tracks_cte_sql()
-    bounded = """search_candidate_album_ids as (
-        select library_id, id as album_id from library.local_albums
-        where id = any(%(gallery_album_ids)s::bigint[])
-    ), """ + _eligible_album_tracks_cte_sql(candidate_albums_only=True)
-    return query.replace(original, bounded, 1)
+def _balanced_preview_entries(entries, limit: int) -> list[dict[str, object]]:
+    """Each artist's first entry, then the earliest others by year, title and key, ``limit`` albums in all."""
+    first, others = {}, []
+    for entry in entries:
+        if entry.get("album_id") is None:
+            continue
+        if entry["artist_id"] not in first:
+            first[entry["artist_id"]] = entry
+        else:
+            others.append(entry)
+    required = list(first.values())[:limit]
+    taken = {entry["album_id"] for entry in required}
+    others.sort(key=lambda entry: (_coerce_int(entry.get("album_release_year")) or 9999,
+                                   str(entry.get("album_title") or "").casefold(), str(entry["album_key"])))
+    for entry in others:
+        if len(required) >= limit:
+            break
+        if entry["album_id"] not in taken:
+            taken.add(entry["album_id"])
+            required.append(entry)
+    return required
+
+
+def _with_track_rollups(rows, occurrences) -> list[dict[str, object]]:
+    """Album rows with the eligible track count and duration their membership payloads carry (root-gallery-v7)."""
+    rollups = {occurrence["album_id"]: occurrence for occurrence in occurrences if occurrence.get("album_id") is not None}
+    return [{**row, "track_count": int(rollups.get(row["album_id"], {}).get("track_count") or 0),
+             "total_duration_seconds": int(rollups.get(row["album_id"], {}).get("total_duration_seconds") or 0)}
+            for row in rows]
+
+
+def _root_gallery_page_rows_sql(*, named_artists: bool = False) -> str:
+    """The page's albums by key, with their artists, covers and MusicBrainz facts; with ``named_artists``, only
+    the artists whose keys ``artist_keys`` holds. Each album's eligible track count and duration ride in its
+    membership payload (root-gallery-v7): no track or file is read."""
+    artist_clause = (
+        "and library.local_artists.artist_key = any(%(artist_keys)s::text[])" if named_artists else "")
+    return f"""
+        with bootstrap_context as (
+          select library.libraries.id as library_id
+          from app.bootstrap_owners
+          join library.libraries
+            on library.libraries.owner_account_id = app.bootstrap_owners.account_id
+           and library.libraries.name = 'Local Library'
+           and library.libraries.library_kind = 'local'
+          where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+          limit 1
+        ),
+        album_rows as (
+          select distinct
+            library.local_artists.id as artist_id,
+            library.local_artists.name as artist_name,
+            library.local_artists.sort_name as artist_sort_name,
+            featured.featured_kind,
+            library.local_albums.library_id,
+            library.local_albums.id as album_id,
+            library.local_albums.album_key,
+            library.local_albums.title as album_title,
+            library.local_albums.release_year as album_release_year,
+            library.local_albums.cover_path as album_cover_path,
+            library.local_albums.metadata as album_metadata
+          from library.local_albums
+          join bootstrap_context
+            on bootstrap_context.library_id = library.local_albums.library_id
+          -- Each named album's artists by key: joined, the planner reads every album's artists once.
+          cross join lateral (
+            select keyed.* from library.local_album_featured_artists keyed
+            where keyed.library_id = library.local_albums.library_id and keyed.album_id = library.local_albums.id
+            offset 0
+          ) as featured
+          join library.local_artists
+            on library.local_artists.library_id = featured.library_id
+           and library.local_artists.id = featured.artist_id
+          where library.local_albums.id = any(%(gallery_album_ids)s::bigint[])
+            and ({_visible_album_clause("library.local_albums")})
+            {artist_clause}
+        )
+        select
+          album_rows.artist_id,
+          album_rows.artist_name,
+          album_rows.artist_sort_name,
+          album_rows.featured_kind,
+          album_rows.album_id,
+          album_rows.album_key,
+          album_rows.album_title,
+          album_rows.album_release_year,
+          album_rows.album_cover_path,
+          album_rows.album_metadata,
+          {_artist_musicbrainz_projection_columns_sql()}
+          case
+            when cover_candidate_snapshots.album_id is null then null
+            else jsonb_build_object(
+              'search_kind', cover_candidate_snapshots.search_kind,
+              'automatic_improvement_revision',
+                cover_candidate_snapshots.automatic_improvement_revision,
+              'seen_automatic_improvement_revision',
+                cover_candidate_snapshots.seen_automatic_improvement_revision
+            )
+          end as cover_candidate_snapshot
+        from album_rows
+        left join library.local_album_cover_candidate_snapshots cover_candidate_snapshots
+          on cover_candidate_snapshots.album_id = album_rows.album_id
+        {_artist_musicbrainz_projection_joins_sql(
+            library_id="album_rows.library_id",
+            artist_id="album_rows.artist_id",
+        )}
+        order by
+          coalesce(nullif(album_rows.artist_sort_name, ''), album_rows.artist_name),
+          album_rows.artist_name,
+          album_rows.album_release_year nulls last,
+          album_rows.album_title,
+          album_rows.album_key;
+    """
 
 
 def _selected_artist_sql() -> str:
@@ -11813,114 +11922,8 @@ def _exact_artist_match_sql() -> str:
     """
 
 
-def _selected_artist_preview_sql(
-    album_limit: int | None = None,
-    *,
-    balance_across_artists: bool = False,
-) -> str:
-    normalized_limit = max(int(album_limit or 0), 0)
-    balanced_candidate_album_ids_sql = f"""
-          artist_candidate_albums as materialized (
-            select artist_albums.*
-            from artist_albums
-            join eligible_preview_album_ids
-              on eligible_preview_album_ids.library_id = artist_albums.library_id
-             and eligible_preview_album_ids.album_id = artist_albums.album_id
-          ),
-          ranked_artist_candidate_albums as materialized (
-            select
-              artist_candidate_albums.*,
-              row_number() over (
-                partition by artist_candidate_albums.artist_id
-                order by
-                  artist_candidate_albums.release_year nulls last,
-                  artist_candidate_albums.title,
-                  artist_candidate_albums.album_key
-              ) as artist_album_rank
-            from artist_candidate_albums
-          ),
-          required_artist_albums as materialized (
-            select
-              ranked_artist_candidate_albums.artist_id,
-              ranked_artist_candidate_albums.library_id,
-              ranked_artist_candidate_albums.album_id
-            from ranked_artist_candidate_albums
-            where ranked_artist_candidate_albums.artist_album_rank = 1
-          ),
-          supplemental_candidate_album_ids as materialized (
-            select
-              supplemental_albums.library_id,
-              supplemental_albums.album_id
-            from (
-              select distinct
-                ranked_artist_candidate_albums.library_id,
-                ranked_artist_candidate_albums.album_id,
-                ranked_artist_candidate_albums.release_year,
-                ranked_artist_candidate_albums.title,
-                ranked_artist_candidate_albums.album_key
-              from ranked_artist_candidate_albums
-              where not exists (
-                select 1
-                from required_artist_albums
-                where required_artist_albums.library_id =
-                    ranked_artist_candidate_albums.library_id
-                  and required_artist_albums.album_id =
-                    ranked_artist_candidate_albums.album_id
-              )
-            ) as supplemental_albums
-            order by
-              supplemental_albums.release_year nulls last,
-              supplemental_albums.title,
-              supplemental_albums.album_key
-            limit greatest(
-              {normalized_limit} - (
-                select count(distinct (library_id, album_id)) from required_artist_albums
-              ),
-              0
-            )
-          ),
-    """
-    candidate_album_ids_sql = (
-        f"""
-          select
-            bounded_candidate_albums.library_id,
-            bounded_candidate_albums.album_id
-          from (
-            select
-              required_artist_albums.library_id,
-              required_artist_albums.album_id
-            from required_artist_albums
-            union
-            select
-              supplemental_candidate_album_ids.library_id,
-              supplemental_candidate_album_ids.album_id
-            from supplemental_candidate_album_ids
-          ) as bounded_candidate_albums
-          limit {normalized_limit}
-        """
-        if normalized_limit and balance_across_artists
-        else
-        f"""
-          select
-            candidate_albums.library_id,
-            candidate_albums.album_id
-          from (
-            select distinct library_id, album_id, release_year, title, album_key from artist_albums
-          ) as candidate_albums
-          join eligible_preview_album_ids
-            on eligible_preview_album_ids.library_id = candidate_albums.library_id
-           and eligible_preview_album_ids.album_id = candidate_albums.album_id
-          order by
-            candidate_albums.release_year nulls last,
-            candidate_albums.title,
-            candidate_albums.album_key
-          limit {normalized_limit}
-        """
-        if normalized_limit
-        else """
-          select library_id, album_id from preview_candidate_album_ids
-        """
-    )
+def _selected_artist_preview_sql() -> str:
+    """Every visible album of the selected artists with its eligible track count and duration."""
     return f"""
         with bootstrap_context as (
           select library.libraries.id as library_id
@@ -11943,83 +11946,19 @@ def _selected_artist_preview_sql(
             on bootstrap_context.library_id = library.local_artists.library_id
           where library.local_artists.artist_key = any(%(artist_keys)s::text[])
         ),
-        -- Each previewed artist's visible albums, read once by key: joined to every artist instead, a small
-        -- library's planner hashes all of its albums, and the balanced pick re-reads the credits per album.
-        artist_albums as materialized (
-          select distinct target_artists.id as artist_id, artist_album.*
-          from target_artists
-          cross join lateral (
-            select album.library_id, album.id as album_id, album.release_year, album.title, album.album_key
-            from library.local_album_featured_artists keyed
-            join library.local_albums album
-              on album.id = keyed.album_id
-             and ({_visible_album_clause("album")})
-            where keyed.library_id = target_artists.library_id and keyed.artist_id = target_artists.id
-            offset 0
-          ) as artist_album
-        ),
-        preview_candidate_album_ids as materialized (
-          select distinct library_id, album_id from artist_albums
-        ),
-        track_override_defaults as materialized (
-          select distinct on (
-            library.exception_overrides.library_id,
-            library.exception_overrides.track_id
-          )
-            library.exception_overrides.library_id,
-            library.exception_overrides.track_id,
-            library.exception_overrides.override_payload
-          from library.exception_overrides
-          where library.exception_overrides.track_id is not null
-          order by
-            library.exception_overrides.library_id,
-            library.exception_overrides.track_id,
-            library.exception_overrides.id
-        ),
-        eligible_preview_album_ids as materialized (
-          -- Each candidate album's own tracks, by album_id: a hash join over every track of the library is
-          -- never cheaper than these few keyed reads once the library is large (audit 2026-12-09 H6). EXISTS stops
-          -- at the album's first eligible track instead of reading all of them.
-          select
-            preview_candidate_album_ids.library_id,
-            preview_candidate_album_ids.album_id
-          from preview_candidate_album_ids
-          where exists (
-            select 1
-            from library.local_tracks
-            join library.local_track_files
-              on library.local_track_files.track_id = local_tracks.id
-             and library.local_track_files.scan_cache_stale is false
-            left join library.exception_overrides as path_override
-              on path_override.library_id = local_tracks.library_id
-             and path_override.track_key = library.local_track_files.private_path
-            left join track_override_defaults as track_override
-              on track_override.library_id = local_tracks.library_id
-             and track_override.track_id = local_tracks.id
-             and path_override.id is null
-            where lower(btrim(coalesce(
-              case
-                when path_override.override_payload ? 'exception_type'
-                then path_override.override_payload ->> 'exception_type'
-                when track_override.override_payload ? 'exception_type'
-                then track_override.override_payload ->> 'exception_type'
-                else library.local_track_files.metadata
-                  #>> '{{scan_cache,file_entry,exception_type}}'
-              end,
-              ''
-            ))) not in ('interview', 'non-album rarity', 'non album rarity', 'custom collection')
-              and local_tracks.album_id = preview_candidate_album_ids.album_id
-              and local_tracks.library_id = preview_candidate_album_ids.library_id
-          )
-        ),
-        {balanced_candidate_album_ids_sql if normalized_limit and balance_across_artists else ""}
         search_candidate_album_ids as materialized (
-          {candidate_album_ids_sql}
+          select distinct
+            library.local_albums.library_id,
+            library.local_albums.id as album_id
+          from target_artists
+          join library.local_album_featured_artists
+            on library.local_album_featured_artists.library_id = target_artists.library_id
+           and library.local_album_featured_artists.artist_id = target_artists.id
+          join library.local_albums
+            on library.local_albums.id = library.local_album_featured_artists.album_id
+           and ({_visible_album_clause("library.local_albums")})
         ),
-        {_eligible_album_tracks_cte_sql(
-            candidate_albums_only=True,
-            include_track_override_defaults=False,
-        )},
+        {_eligible_album_tracks_cte_sql(candidate_albums_only=True)},
         matched_album_rows as (
           select distinct
             target_artists.id as artist_id,

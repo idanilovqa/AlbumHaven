@@ -915,7 +915,10 @@ class VirtualArtistGrid {
       const layout = { top, height: this.labelHeight, labels: [] };
       sections.set(key, layout);
       if (section.kind === 'label') {
-        layout.height = this.pinchLabelHeight(preview, key, section);
+        const label = this.pinchLabelBox(preview, key, section);
+        // Only a label that starts the gallery keeps its top margin; below a section it folds into that section's.
+        layout.inset = index === 0 ? label.marginTop : 0;
+        layout.height = layout.inset + label.height;
         top += layout.height;
         continue;
       }
@@ -1037,25 +1040,28 @@ class VirtualArtistGrid {
     });
   }
 
-  // The Family label's height in the settled flow (owner 2026-12-11): its box and the margin under it, its top margin
-  // folding into the section above. Read once from the rendered label, which is shorter than the modeled
-  // labelHeight, so the preview keeps the settled distance from the label to the artist under it. A
-  // window whose label is not mounted renders one for the reading, before any label is placed.
-  pinchLabelHeight(preview, key, section) {
-    if (preview.labelHeight === undefined) {
+  // The Family label's place in the settled flow (owner 2026-12-11): its box and the margin under it, and its top
+  // margin. Read once from the rendered label, which is shorter than the modeled labelHeight, so the preview keeps
+  // the settled distance from the label to the artist under it. A window whose label is not mounted renders one for
+  // the reading, before any label is placed.
+  pinchLabelBox(preview, key, section) {
+    if (!preview.labelBox) {
       const mounted = preview.sections?.get(key);
       const node = mounted || this.createRenderedSectionNode({ key, html: this.renderSection(section, 0, 0) });
       if (!mounted) this.containerEl.appendChild(node);
-      preview.labelHeight = node.getBoundingClientRect().height
-        + (Number.parseFloat(window.getComputedStyle(node).marginBottom) || 0);
+      const style = window.getComputedStyle(node);
+      preview.labelBox = {
+        height: node.getBoundingClientRect().height + (Number.parseFloat(style.marginBottom) || 0),
+        marginTop: Number.parseFloat(style.marginTop) || 0,
+      };
       if (!mounted) node.remove();
     }
-    return preview.labelHeight;
+    return preview.labelBox;
   }
 
   // A header or label keeps the indent its stylesheet gives it (owner 2026-12-11: Featured On sits 28px in) and the
-  // top margin it has in the settled flow, so only its top follows the motion. The Family label's top margin folds
-  // into the section above it there, so it has none here.
+  // top margin it has in the settled flow, so only its top follows the motion. The Family label's top margin is
+  // its modeled inset instead.
   placePinchBlock(preview, node, top, width, { foldsTopMargin = false } = {}) {
     if (!preview.inlineMargins.has(node)) {
       const style = window.getComputedStyle(node);
@@ -1291,7 +1297,10 @@ class VirtualArtistGrid {
       if (!first || !second) return;
       const section = this.pinchSection(preview, key);
       const header = section.kind === 'label' ? node : node.querySelector(':scope > :not(.artist-rows)');
-      if (header) this.placePinchBlock(preview, header, mix(first.top, second.top), width, { foldsTopMargin: section.kind === 'label' });
+      if (header) {
+        this.placePinchBlock(preview, header, mix(first.top, second.top) + (first.inset || 0), width,
+          { foldsTopMargin: section.kind === 'label' });
+      }
       node.querySelectorAll('.artist-subsection-label').forEach((label, index) => {
         this.placePinchBlock(preview, label, mix(first.labels[index], second.labels[index]), width);
       });

@@ -13,7 +13,8 @@ const componentUrl = 'http://artist-tree-component.test/fold-sharpness';
 const FRAME = [255, 0, 255];
 
 // Artists [name, own albums, featured albums]: given primary and family artists, the gallery shows the primary
-// artists, then the Family label and the family artists; otherwise every artist without a label.
+// artists, then the Family label and the family artists; otherwise every artist without a label. An optional
+// cardMinWidth sets the card size (230px by default).
 const FALLBACK_ARTISTS = { fallback: [['Alpha Fixture Band', 12, 0], ['Beta Fixture Band', 12, 0]] };
 
 async function mountShellGallery(page, artists = FALLBACK_ARTISTS) {
@@ -82,7 +83,7 @@ async function mountShellGallery(page, artists = FALLBACK_ARTISTS) {
   }
   await page.addScriptTag({ content: `${gridSource.slice(0, gridSource.indexOf('const virtualGrid ='))}
     var virtualGrid = new VirtualArtistGrid();` });
-  await page.evaluate((artistsByKind) => {
+  await page.evaluate(({ cardMinWidth = 230, ...artistsByKind }) => {
     for (const method of ['activateGalleryCoverImages', 'scheduleSelectedFamilyCoverPrefetch', 'primeVisibleCoverImages', 'prewarmVisibleAlbumDetails']) {
       virtualGrid[method] = () => {};
     }
@@ -98,7 +99,7 @@ async function mountShellGallery(page, artists = FALLBACK_ARTISTS) {
       albums: Array.from({ length: own + featured }, (_, index) => ({ key: `${artist}-${index}`, name: `${artist} ${index}`,
         ...(index >= own ? { artist_relationship: 'featured' } : {}) })) }));
     virtualGrid.setGroups(groups('primary'), groups('family'), groups('fallback'), { showArtistSectionHeaders: true }, {
-      mode: 'cards', cardMinWidth: 230,
+      mode: 'cards', cardMinWidth,
       renderAlbumHtml: album => `<article class="album-card" data-gallery-card-key="${album.key}">
         <button type="button" class="cover album-card__artbox-trigger" data-open-tracklist="1" data-album-key="${album.key}"
           aria-label="Open ${album.name} tracklist"><img src="${cover}" alt=""></button>
@@ -278,12 +279,61 @@ function readIndentAndSpacing() {
       familyLabel: divider ? [left(divider)] : [],
       firstCard: cards.length ? [Math.min(...cards.map(left))] : [],
     },
+    // Where the Family label sits in the gallery's viewport.
+    familyLabelTop: divider ? Math.round((box(divider).top - scroll.top) * 100) / 100 : null,
     gap: {
       familyLabelToHeader: gap(divider, header("Spock's Beard")),
       headerToCards: gap(header('10cc'), card('10cc-0')) ?? gap(header("Spock's Beard"), card("Spock's Beard-0")),
       featuredLabelToCards: gap(featured, card('10cc-4')),
     },
   };
+}
+
+// Folds or unfolds the panel and reads every frame of the motion, the frame after it included. Mid-motion, it saves
+// a picture of the gallery for the record.
+async function recordMotion(page, picture) {
+  const frames = page.evaluate(source => new Promise((resolve) => {
+    const read = new Function(`return (${source})()`);
+    const samples = [];
+    let running = true;
+    const tick = () => { if (!running) return; samples.push(read()); requestAnimationFrame(tick); };
+    window.addEventListener('album-haven:artist-tree-settled', () => {
+      requestAnimationFrame(() => { running = false; samples.push(read()); resolve(samples); });
+    }, { once: true });
+    toggleArtistTreeFold();
+    requestAnimationFrame(tick);
+  }), readIndentAndSpacing.toString());
+  await page.waitForTimeout(500);
+  await holdMotion(page, true);
+  expect(await page.locator('#artist-groups').getAttribute('data-mobile-pinch-preview')).toBe('true');
+  await page.locator('#albums-scroll').screenshot({ path: test.info().outputPath(picture) });
+  await holdMotion(page, false);
+  const recorded = await frames;
+  expect(recorded.filter(frame => frame.preview).length).toBeGreaterThan(5);
+  expect(recorded[recorded.length - 1].preview).toBe(false);
+  return recorded;
+}
+
+// Every preview frame keeps the settled left edges and distances (0.5px), taken from `settled` or, for what was
+// off screen there, from the gallery settled after the motion. Returns the distances that were on screen.
+function expectSettledFrames(recorded, settled) {
+  const final = recorded[recorded.length - 1];
+  const seen = new Set();
+  for (const [index, frame] of recorded.filter(sample => sample.preview).entries()) {
+    for (const [name, lefts] of Object.entries(frame.left)) {
+      const settledLeft = settled.left[name][0] ?? final.left[name][0];
+      for (const value of lefts) {
+        expect(Math.abs(value - settledLeft), `frame ${index}: ${name} left ${value}, settled ${settledLeft}`).toBeLessThanOrEqual(0.5);
+      }
+    }
+    for (const [name, value] of Object.entries(frame.gap)) {
+      if (value === null) continue;
+      seen.add(name);
+      const settledGap = settled.gap[name] ?? final.gap[name];
+      expect(Math.abs(value - settledGap), `frame ${index}: ${name} ${value}, settled ${settledGap}`).toBeLessThanOrEqual(0.5);
+    }
+  }
+  return seen;
 }
 
 for (const [direction, scrolled] of [['collapse', false], ['expand', false], ['collapse', true], ['expand', true]]) {
@@ -309,46 +359,57 @@ for (const [direction, scrolled] of [['collapse', false], ['expand', false], ['c
     for (const name of exercised) expect(settled.gap[name], `settled ${name}`).not.toBeNull();
     expect(settled.left.header.length).toBeGreaterThan(0);
 
-    const frames = page.evaluate(source => new Promise((resolve) => {
-      const read = new Function(`return (${source})()`);
-      const samples = [];
-      let running = true;
-      const tick = () => { if (!running) return; samples.push(read()); requestAnimationFrame(tick); };
-      window.addEventListener('album-haven:artist-tree-settled', () => {
-        requestAnimationFrame(() => { running = false; samples.push(read()); resolve(samples); });
-      }, { once: true });
-      toggleArtistTreeFold();
-      requestAnimationFrame(tick);
-    }), readIndentAndSpacing.toString());
-    // A mid-motion picture of the gallery, for the record.
-    await page.waitForTimeout(500);
-    await holdMotion(page, true);
-    expect(await page.locator('#artist-groups').getAttribute('data-mobile-pinch-preview')).toBe('true');
-    await page.locator('#albums-scroll').screenshot({ path: test.info().outputPath(`${direction}-${scrolled ? 'family' : 'top'}-mid-motion.png`) });
-    await holdMotion(page, false);
-    const recorded = await frames;
-
-    const previewFrames = recorded.filter(frame => frame.preview);
-    expect(previewFrames.length).toBeGreaterThan(5);
-    const final = recorded[recorded.length - 1];
-    expect(final.preview).toBe(false);
-    const seen = new Set();
-    for (const [index, frame] of previewFrames.entries()) {
-      for (const [name, lefts] of Object.entries(frame.left)) {
-        const settledLeft = settled.left[name][0] ?? final.left[name][0];
-        for (const value of lefts) {
-          expect(Math.abs(value - settledLeft), `frame ${index}: ${name} left ${value}, settled ${settledLeft}`).toBeLessThanOrEqual(0.5);
-        }
-      }
-      for (const [name, value] of Object.entries(frame.gap)) {
-        if (value === null) continue;
-        seen.add(name);
-        const settledGap = settled.gap[name] ?? final.gap[name];
-        expect(Math.abs(value - settledGap), `frame ${index}: ${name} ${value}, settled ${settledGap}`).toBeLessThanOrEqual(0.5);
-      }
-    }
+    const recorded = await recordMotion(page, `${direction}-${scrolled ? 'family' : 'top'}-mid-motion.png`);
+    const seen = expectSettledFrames(recorded, settled);
     for (const name of exercised) expect(seen.has(name), `${name} was never on screen during the motion`).toBe(true);
     // The settled gallery after the motion keeps the same indent and spacing as before it.
+    const final = recorded[recorded.length - 1];
     for (const name of exercised) expect(Math.abs(final.gap[name] - settled.gap[name]), `final ${name}`).toBeLessThanOrEqual(0.5);
   });
 }
+
+// Owner 2026-12-11: a family view without primary artists starts with the Family label. Its top margin stays above it
+// in the settled gallery, and the preview keeps it there on every frame of fold and unfold. Then a Family label that
+// is not mounted when the motion starts, far enough below the viewport, rises into view as the gallery widens from
+// one column to two; the preview reads its height from a label it renders for the purpose, and that label keeps its
+// settled distance to the family artist under it.
+test('a family view that starts with the Family label, and a Family label off screen when the motion starts, keep their settled place, indent and spacing on every frame of fold and unfold', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mountShellGallery(page, { family: [["Spock's Beard", 8, 0], ['Neal Morse', 8, 0]] });
+  await page.evaluate(() => { document.documentElement.dataset.compactPlayerMotion = 'slow'; });
+  await page.evaluate(() => new Promise(resolve => setTimeout(() => requestAnimationFrame(resolve), 300)));
+  const settled = await page.evaluate(readIndentAndSpacing);
+  expect(settled.familyLabelTop, 'the Family label starts the gallery').not.toBeNull();
+  for (const name of ['familyLabelToHeader', 'headerToCards']) expect(settled.gap[name], `settled ${name}`).not.toBeNull();
+  for (const direction of ['collapse', 'expand']) {
+    const recorded = await recordMotion(page, `${direction}-first-label-mid-motion.png`);
+    const seen = expectSettledFrames(recorded, settled);
+    expect([...seen].sort()).toEqual(['familyLabelToHeader', 'headerToCards']);
+    for (const [index, frame] of recorded.entries()) {
+      expect(Math.abs(frame.familyLabelTop - settled.familyLabelTop),
+        `${direction} frame ${index}: Family label top ${frame.familyLabelTop}, settled ${settled.familyLabelTop}`).toBeLessThanOrEqual(0.5);
+    }
+  }
+
+  // One-column cards that become two. The last primary card sits at the top of the viewport, so the Family label
+  // under its row starts more than the overscan below the viewport, and the gallery mounts no extra section past
+  // the overscan. Widening to two columns lifts the label into view.
+  await mountShellGallery(page, { cardMinWidth: 600, primary: [['10cc', 3, 0]], family: [["Spock's Beard", 2, 0]] });
+  await page.evaluate(() => { document.documentElement.dataset.compactPlayerMotion = 'slow'; virtualGrid.bufferSectionsOverride = 0; });
+  const settle = () => page.evaluate(() => new Promise(resolve => setTimeout(() => requestAnimationFrame(resolve), 300)));
+  const scrollLastCardToTop = () => page.locator('#albums-scroll').evaluate((scroll) => {
+    const card = document.querySelector('#artist-groups .album-card[data-gallery-card-key="10cc-2"]');
+    const label = virtualGrid.sections.find(section => section.kind === 'label');
+    scroll.scrollTop = card ? Math.round(card.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop - 10)
+      : Math.round(label.top - 1200);
+    return Boolean(card);
+  });
+  if (!await scrollLastCardToTop()) { await settle(); expect(await scrollLastCardToTop()).toBe(true); }
+  await settle();
+  expect(await page.locator('#artist-groups .gallery-divider').count(), 'the Family label is not mounted').toBe(0);
+  const offScreen = await page.evaluate(readIndentAndSpacing);
+  const recorded = await recordMotion(page, 'collapse-unmounted-label-mid-motion.png');
+  // The distance a settled Family label keeps to the artist under it, from the first part.
+  const seen = expectSettledFrames(recorded, { ...offScreen, gap: { ...offScreen.gap, familyLabelToHeader: settled.gap.familyLabelToHeader } });
+  expect(seen.has('familyLabelToHeader'), 'the Family label never came on screen during the motion').toBe(true);
+});

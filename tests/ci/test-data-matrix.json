@@ -46426,7 +46426,7 @@
       "artist-tree-fold-preview-settled-indent",
       "artist-tree-fold-preview-settled-spacing"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -46442,7 +46442,7 @@
       "artist-tree-fold-preview-settled-indent",
       "artist-tree-fold-preview-settled-spacing"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -46458,7 +46458,7 @@
       "artist-tree-fold-preview-settled-indent",
       "artist-tree-fold-preview-settled-spacing"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -46474,7 +46474,23 @@
       "artist-tree-fold-preview-settled-indent",
       "artist-tree-fold-preview-settled-spacing"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeFoldCardSharpness.spec.js",
+    "case": "a family view that starts with the Family label, and a Family label off screen when the motion starts, keep their settled place, indent and spacing on every frame of fold and unfold",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-fold-preview-settled-indent",
+      "artist-tree-fold-preview-settled-spacing"
+    ],
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",

@@ -123,5 +123,9 @@ test('the matrix list check fails a batch whose selection differs from its membe
   const errors = validateSharedAppBatchSelections(runnerModule, { spawnSyncFn: fakeSpawn });
   assert.deepEqual(errors.map((error) => error.split(' selects')[0]), Object.keys(batch.SHARED_APP_BATCHES)
     .map((name) => `shared-app batch ${name}`));
-  assert.ok(calls.every((args) => args.includes('--config=playwright.synthetic-large-library.config.cjs')));
+  // Each batch lists under its own members' config: the synthetic browse batches and the isolated playback pair.
+  assert.deepEqual([...new Set(calls.map((args) => args.find((arg) => arg.startsWith('--config='))))].sort(), [
+    '--config=playwright.performance.config.cjs',
+    '--config=playwright.synthetic-large-library.config.cjs',
+  ]);
 });

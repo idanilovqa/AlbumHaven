@@ -77,7 +77,7 @@
         {
           "config": "playwright.performance.config.cjs",
           "project": "idle-memory",
-          "test": "tests/e2e/performance/playbackStart.spec.js",
+          "test": "tests/e2e/performance/albumPlaybackStart.spec.js",
           "case": "FTC-PLAYER-013 album-detail playback starts promptly regardless of song length or prior use"
         }
       ]

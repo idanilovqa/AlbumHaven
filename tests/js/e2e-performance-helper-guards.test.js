@@ -1576,7 +1576,7 @@ test('reload continuity E2E measures explicit Play startup and a long uninterrup
 });
 
 test('playback-start spec and report retain the owner-approved budget without the intentional gate', () => {
-  const spec = readRepoFile('tests/e2e/performance/playbackStart.spec.js');
+  const spec = readRepoFile('tests/e2e/performance/albumPlaybackStart.spec.js');
   const fixtures = readRepoFile('tests/e2e/support/performanceFixtures.js');
 
   assert.match(spec, /evaluatePlaybackStartBudget\(summary\)/);

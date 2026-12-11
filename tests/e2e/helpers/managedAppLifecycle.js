@@ -95,6 +95,8 @@ function readAcknowledgment(ackPath) {
     return JSON.parse(fs.readFileSync(ackPath, 'utf8'));
   } catch (error) {
     if (error?.code === 'ENOENT') return null;
+    // Windows briefly refuses a file the runner is replacing; the restart timeout bounds the wait.
+    if (error?.code === 'EPERM' || error?.code === 'EBUSY') return null;
     throw new Error(`Managed app restart acknowledgment is invalid: ${error?.message || error}`);
   }
 }

@@ -15,6 +15,9 @@ import {
   expectTimingBudget,
   formatTimingBudgetOutcome,
 } from '../helpers/timingBudget.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 const ARTIST = 'Neal Morse';
 const ALBUM = 'Joseph: Part One - The Dreamer';

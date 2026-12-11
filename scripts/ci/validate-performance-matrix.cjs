@@ -27,11 +27,13 @@ const CALIBRATION_POLICY = Object.freeze({
   exceptionsRequireOwnerApproval: true,
 });
 const SHARD_DEFINITIONS = Object.freeze([
-  { shard: 'synthetic-production-library-2', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'cover-lookup,search-all-artists,artist-family,artist-tree-scroll-navigation,edit-tags-api-consecutive,loose-tracks-open,search-during-scan' },
-  { shard: 'synthetic-production-library-1', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'selected-artist,edit-tags-post-edit,search-browse,notification-history,edit-tags-split-merge,cold-start' },
+  { shard: 'synthetic-production-library-3', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-tree-scroll-navigation' },
+  { shard: 'synthetic-production-library-2', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'edit-tags-post-edit,search-all-artists,artist-family,notification-history,search-during-scan' },
+  { shard: 'synthetic-production-library-1', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'selected-artist,cover-lookup,search-browse,edit-tags-split-merge,loose-tracks-open' },
+  { shard: 'synthetic-production-library-4', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'edit-tags-api-consecutive,cold-start' },
+  { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
   { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
   { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,app-open-all-artists,root-album-browse,paired-search-calibration,utility-rules,album-title-search,track-title-search,gallery-source-switch' },
-  { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
   { shard: 'utility-problematic-files', fixtureProfile: 'utility-problematic-files', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4253', targets: 'utility-problematic-files,problematic-files-focused' },
   { shard: 'playback-media', fixtureProfile: 'playback-media', fixtureMode: 'generated-isolated', harness: 'managed-app', basePort: '4213', targets: 'playback-start,gapless-playback' },
 ]);
@@ -39,6 +41,8 @@ const FIXTURE_DOWNLOAD_PROFILES = Object.freeze({
   'synthetic-large-library': 'synthetic-large-library',
   'synthetic-production-library-1': 'synthetic-large-library',
   'synthetic-production-library-2': 'synthetic-large-library',
+  'synthetic-production-library-3': 'synthetic-large-library',
+  'synthetic-production-library-4': 'synthetic-large-library',
   'utility-problematic-files': 'utility-problematic-files',
   'playback-media': 'synthetic-large-library',
   'scan-library': 'synthetic-large-library',
@@ -189,7 +193,6 @@ function validateWorkflowContract(workflow, contract, runnerModule, testDataMatr
     [/name:\s*["']E2E Performance: \$\{\{\s*matrix\.shard\s*\}\}["']/, 'visible shard job name'],
     [/runs-on:\s*windows-2025/, 'Windows 2025 runner'],
     [/fail-fast:\s*false/, 'fail-fast false'],
-    [/max-parallel:\s*4/, 'maximum parallel four'],
     [/github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository/, 'same-repository guard'],
     [/run-performance-shard\.ps1/, 'sequential shard runner'],
     [/Targets\s*=\s*["']\$\{\{\s*steps\.shard\.outputs\.targets\s*\}\}["']/, 'resolved shard targets'],
@@ -199,6 +202,8 @@ function validateWorkflowContract(workflow, contract, runnerModule, testDataMatr
   ];
   for (const [pattern, label] of patterns) if (!pattern.test(job)) errors.push(`performance workflow is missing ${label}`);
   if (/continue-on-error:/.test(job)) errors.push('performance process failures must not be hidden');
+  // Every performance job takes a runner at once, however many the plan has (owner, 2026-12-08).
+  if (/max-parallel:/.test(job)) errors.push('performance jobs must not be throttled by max-parallel');
   const trustedCheckout = namedWorkflowStep(job, 'Checkout trusted fixture downloader');
   const fixtureFetch = namedWorkflowStep(job, 'Fetch immutable performance fixture');
   if (/\n\s+if:/.test(trustedCheckout) || /\n\s+if:/.test(fixtureFetch)) errors.push('trusted fixture seed must be fetched for every performance shard');

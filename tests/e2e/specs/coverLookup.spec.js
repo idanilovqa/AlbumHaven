@@ -21,6 +21,9 @@ import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFi
 import { queryPersistedAlbumIdentity } from '../helpers/postgresAlbumIdentityHelpers.js';
 import { measureInteractionToPaint } from '../helpers/performanceHelpers.js';
 import { performanceTimingBudget } from '../helpers/timingBudget.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 const {
   cancelClear: CANCEL_CLEAR_TARGET,

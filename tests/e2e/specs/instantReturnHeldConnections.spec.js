@@ -9,6 +9,9 @@ import {
   albumNeverRequested, keptDataKeys, primeCopy, requestedAlbumKeys,
 } from '../helpers/instantReturnHelpers.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 // The library rail widens the navigation panel by 80 px; the window is 80 px wider so the gallery keeps
 // main's 1440 px geometry and the first never-requested album stays below the prewarmed window.

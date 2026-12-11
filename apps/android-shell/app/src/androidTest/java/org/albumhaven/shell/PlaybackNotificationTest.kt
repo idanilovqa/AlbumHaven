@@ -67,6 +67,9 @@ class PlaybackNotificationTest {
 
     @After
     fun tearDown() {
+        // First: the service reads the policy in onCreate, and one restarted during this teardown (a stale start
+        // intent after the stop) outlives it into the next test, which then got this test's plain card at 55 s.
+        PausedPlayerPolicy.hidesPausedPlayer = false
         connection?.let { bound ->
             onMain { handle.port.stop() }
             context.unbindService(bound)
@@ -75,7 +78,6 @@ class PlaybackNotificationTest {
         waitUntil("service stopped") { playbackService() == null }
         origin.close()
         context.getSharedPreferences("playback_restore", Context.MODE_PRIVATE).edit().clear().commit()
-        PausedPlayerPolicy.hidesPausedPlayer = false
     }
 
     @Test

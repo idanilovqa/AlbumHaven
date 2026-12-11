@@ -7,6 +7,9 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 // A short page, so the root gallery has more albums to load below the first ones.
 test.use({ serviceWorkers: 'allow', viewport: { width: 1024, height: 480 } });

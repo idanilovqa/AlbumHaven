@@ -3058,6 +3058,32 @@ test('browseScannedLibrarySnapshot restarts an in-flight identical browse reques
   await startupPromise;
 });
 
+test('browseScannedLibrarySnapshot interrupts a background view request in flight (FTC-OPS-014)', async () => {
+  const { context, pendingRequests } = createContext();
+  context.buildApiUrl = () => '/view-data?surface=albums';
+  context.isEffectivelyEmptyView = () => false;
+
+  // A next page of the gallery, still loading when the user presses Browse on the scan page.
+  const backgroundPromise = context.fetchAndRender('/view-data?surface=albums&gallery_cursor=page-2', false, {
+    preserveScroll: true,
+  });
+  assert.equal(pendingRequests.length, 1);
+
+  const browsePromise = context.browseScannedLibrarySnapshot();
+
+  assert.equal(pendingRequests.length, 2);
+  assert.equal(pendingRequests[0].options.signal.aborted, true, 'Browse restarts the background request');
+  assert.equal(pendingRequests[1].url, '/view-data?surface=albums');
+  pendingRequests[1].resolveWith({
+    surface: { active: 'albums', default: 'albums' },
+    artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'tender-buttons' }] }],
+    album_count: 1,
+  });
+  await browsePromise;
+  await flushMicrotasks();
+  await backgroundPromise;
+});
+
 test('browseScannedLibrarySnapshot leaves the loader as soon as a snapshot is returned', async () => {
   const { context, calls, pendingRequests } = createContext();
   context.buildApiUrl = () => '/view-data?surface=albums';
@@ -6908,6 +6934,21 @@ test(`search failure ${status} retains the gallery and redirects only an expired
   assert.deepEqual(navigations, status === 401 ? ['/login'] : []);
 });
 }
+
+test('an expired session keeps the page when an open appearance editor shows why (appearanceRecovery)', async () => {
+  for (const [editorOpen, expected] of [[true, []], [false, ['/login']]]) {
+    const { context, pendingRequests } = createSearchOwnerContext();
+    const navigations = [];
+    const expiries = [];
+    context.window.location.assign = url => navigations.push(url);
+    context.window.AlbumHavenAppearance = { instance: { sessionExpired: () => { expiries.push(1); return editorOpen; } } };
+    context.commitGallerySearchQuery('Neal Morse');
+    pendingRequests[0].resolveWith({ status: 401, responseOk: false, detail: 'Authentication required' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(expiries.length, 1);
+    assert.deepEqual(navigations, expected);
+  }
+});
 
 test('pollStatus preserves valid status when the server returns malformed JSON', async () => {
   const { context, calls } = createContext();

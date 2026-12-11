@@ -4,6 +4,9 @@ import { framesWhere, recordProblematicRequests, startProblematicFrameRecorder }
 import { evaluateTimingBudget, expectTimingBudgetOutcome, performanceTimingBudget } from '../helpers/index.js';
 import { MobileSettingsFeedbackPage } from '../poms/mobileSettingsFeedbackPage.js';
 import { withTrackPaths } from '../helpers/trackReferences.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 // Owner-raised Problematic Files defects (owner-approved E2E plan, 2026-11-29: S5, S-PF-2, S-PF-3, P4-P8).
 const OWNED_DIRECTORY = 'problematic-files-owner-defects';

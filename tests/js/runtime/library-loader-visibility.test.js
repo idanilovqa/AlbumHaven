@@ -974,6 +974,28 @@ test('revealing the gallery resolves the gallery bar context it skipped while hi
   assert.deepEqual(resolved, [false], 'an already visible gallery does not resolve again');
 });
 
+// FTC-OPS-014 (owner): a background view request in flight never greys out the scan page's Browse;
+// only Browse's own load does.
+test('scan page Browse stays enabled while a background view request is in flight', () => {
+  const { context, browseButton } = createLoaderRenderFixture();
+  vm.runInContext(`
+    state.view = {
+      album_count: 10, artists_sidebar: [{ artist: 'Scan Artist 001', count: 10 }],
+      artist_groups: [{ artist: 'Scan Artist 001', albums: [{ key: 'scan::one' }] }],
+      primary_artist_groups: [], family_artist_groups: [], query: '', selected_artist: '',
+    };
+    state.status = { scan_in_progress: true, scan_phase: 'indexing', scan_mode: 'background', album_total: 1000 };
+    state.awaitingInitialDataRefresh = false;
+    state.ui.pendingViewTransition = false;
+    state.ui.scanPageReturnContext = { view: state.view };
+    state.busy = true;
+    state.ui.browseScannedResultsLoading = false;
+    renderLibraryLoader(state.status, { scanPageVisible: true });
+  `, context);
+  assert.equal(browseButton.hidden, false);
+  assert.equal(browseButton.disabled, false);
+});
+
 for (const query of ['', 'Scan Artist 00']) {
   for (const phase of ['indexing', 'finalizing']) {
     test(`dedicated Scan Page exposes retained browsing during ${phase} with ${query ? 'a saved query' : 'the root gallery'}`, () => {

@@ -8,6 +8,8 @@ the ignored repairs already shows them, so a reload keeps the change.
 from __future__ import annotations
 
 import json
+import sys
+import traceback
 from time import monotonic
 
 import psycopg
@@ -70,10 +72,42 @@ def _timed(write):
     started = monotonic()
     writer = _Writer(write)
     writer.join(ANSWER_SECONDS * 3)
-    assert not writer.is_alive(), "The write is still waiting for the held publication."
+    assert not writer.is_alive(), f"The write is still waiting for the held publication.\n{_stuck_writer(writer)}"
     if writer.error is not None:
         raise writer.error
     return writer.result, monotonic() - started
+
+
+# The app role's URL (it sees its own sessions' queries), for _stuck_writer (set per test by _diagnostic_library).
+_DIAGNOSTIC_URL = None
+
+
+@pytest.fixture(autouse=True)
+def _diagnostic_library(request):
+    global _DIAGNOSTIC_URL
+    if "library" in request.fixturenames:
+        _DIAGNOSTIC_URL = request.getfixturevalue("library").fixture.runtime_url
+    yield
+    _DIAGNOSTIC_URL = None
+
+
+def _stuck_writer(writer):
+    """Where a writer that outlived its join is: its stack, and every other session's activity and locks."""
+    frame = sys._current_frames().get(writer.ident)
+    stack = "".join(traceback.format_stack(frame)) if frame is not None else "(the writer ended meanwhile)"
+    if _DIAGNOSTIC_URL is None:
+        return f"Writer stack:\n{stack}"
+    with psycopg.connect(_DIAGNOSTIC_URL, row_factory=psycopg.rows.dict_row) as connection:
+        sessions = connection.execute(
+            "select pid, usename, state, wait_event_type, wait_event, now() - xact_start as in_transaction, "
+            "pg_blocking_pids(pid) as blocked_by, left(query, 300) as query from pg_stat_activity "
+            "where datname = current_database() and pid <> pg_backend_pid()").fetchall()
+        locks = connection.execute(
+            "select pid, locktype, mode, granted, relation::regclass::text as relation, classid, objid "
+            "from pg_locks where database = (select oid from pg_database where datname = current_database()) "
+            "and pid <> pg_backend_pid() order by pid, granted").fetchall()
+    rows = "\n".join(map(str, sessions)) + "\nLocks:\n" + "\n".join(map(str, locks))
+    return f"Writer stack:\n{stack}\nSessions:\n{rows}"
 
 
 def _answered(write):

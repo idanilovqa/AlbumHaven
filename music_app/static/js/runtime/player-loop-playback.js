@@ -1186,6 +1186,8 @@ function togglePlayerPlayback(options = {}) {
       || typeof pauseStreamingPlayback !== 'function') return false;
   if (playback.paused) {
     const track = state.player.current;
+    // Focus at the press: a resume that sounds later never takes focus the user has since moved elsewhere.
+    const focusedAtPress = typeof document !== 'undefined' ? document.activeElement : null;
     const selectionToken = ++playerTrackSelectionToken;
     clearSelectedTrack();
     Promise.resolve().then(async () => {
@@ -1239,7 +1241,10 @@ function togglePlayerPlayback(options = {}) {
         playback.ended ? 0 : (Number(playback.currentTime) || 0),
       );
       updatePlayerUi();
-      if (focusTimelineOnResume) focusPlayerTimeline();
+      const focusedNow = typeof document !== 'undefined' ? document.activeElement : null;
+      if (focusTimelineOnResume && (!focusedNow || focusedNow === focusedAtPress || focusedNow === document.body)) {
+        focusPlayerTimeline();
+      }
     }).catch(() => {});
   } else {
     pausePlayerPlaybackForHandoff(playback);

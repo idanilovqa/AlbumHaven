@@ -1312,7 +1312,7 @@ function fetchGalleryViewResponse(url, signal) {
 
 async function readGalleryResponse(response, ownsResponse) {
   if (response.status === 401) {
-    if (ownsResponse()) window.location.assign('/login');
+    if (ownsResponse() && !window.AlbumHavenAppearance?.instance?.sessionExpired?.()) window.location.assign('/login');
     throw new Error('Sign in again to continue.');
   }
   const responsePayload = await response.json();

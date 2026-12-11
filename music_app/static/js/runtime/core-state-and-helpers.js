@@ -900,10 +900,12 @@ function renderLibraryLoader(data = {}, options = {}) {
   setDomPropertyIfChanged(backButton, 'hidden', false);
   setDomPropertyIfChanged(phaseGuide, 'hidden', !scanPageVisible);
   setDomPropertyIfChanged(browseButton, 'hidden', !canBrowseScanned);
+  // Only Browse's own load blocks it (owner, OPS-014): a background view request in flight (a live-scan
+  // refresh, a next page) never greys it out, because Browse interrupts that request.
   setDomPropertyIfChanged(
     browseButton,
     'disabled',
-    Boolean(canBrowseScanned && (state.busy || state.ui.browseScannedResultsLoading)),
+    Boolean(canBrowseScanned && state.ui.browseScannedResultsLoading),
   );
   setDomPropertyIfChanged(browseButton, 'textContent', 'Browse Library');
   if (cancelButton) {

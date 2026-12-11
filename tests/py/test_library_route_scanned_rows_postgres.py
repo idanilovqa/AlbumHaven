@@ -352,6 +352,9 @@ ROUTES = {
     "py:routes/api_read_asgi_routes.py#library_loose_tracks": ("/library/loose-tracks", {}),
     "py:routes/api_read_asgi_routes.py#album_details": ("/album-details", None),
     "py:routes/api_wave_a_asgi_routes.py#utility_rules": ("/utilities/rules", {}),
+    # A window from the middle of the tree (0374): its rank is walked over the counted blocks.
+    "py:routes/api_read_asgi_routes.py#library_artist_tree": (
+        "/library/artist-tree", lambda size: {"start": str(size // 2), "size": "200"}),
 }
 
 # What each entry's cardinalities count, and the library that holds that many of it (the rest at its small size).
@@ -366,6 +369,7 @@ UNITS = {
     "py:routes/api_read_asgi_routes.py#library_loose_tracks": "stored loose tracks",
     "py:routes/api_read_asgi_routes.py#album_details": "artists",
     "py:routes/api_wave_a_asgi_routes.py#utility_rules": "albums",
+    "py:routes/api_read_asgi_routes.py#library_artist_tree": "artists",
 }
 
 
@@ -413,6 +417,8 @@ def test_live_library_routes_read_a_bounded_number_of_table_rows(published_libra
             path, query = ROUTES[interaction_id]
             if query is None:
                 query = {"album_key": app.state.published["first_album_key"]}
+            elif callable(query):
+                query = query(size)
             counts = measure(monkeypatch, app, path, query)
             print(f"{interaction_id} at {size} {unit}: scanned_rows={counts.scanned_rows} "
                   f"unmeasured_reads={counts.unmeasured_reads} sql_statements={counts.sql_statements}")
@@ -431,6 +437,42 @@ def test_live_library_routes_read_a_bounded_number_of_table_rows(published_libra
         except AssertionError as error:
             failures.append(str(error))
     assert not failures, "\n".join(failures)
+
+
+# ---- Artist tree windows (0374) ---------------------------------------------------------------------------------
+
+def test_live_artist_tree_windows_are_the_trees_rows_in_gallery_order(published_library):
+    """A window from a rank and the window around an artist are the tree's own artists in gallery order, with the
+    whole tree's count; the root page and the root sidebar carry its first window, never the whole tree."""
+    artists = 300
+    app = published_library(albums=artists, artists=artists)
+    names = [f"Artist {number:05d}" for number in range(artists)]
+
+    def window(query, status=200):
+        return _json(_request(app, "/library/artist-tree", query, status=status)[1])
+
+    first = window({"start": "0"})
+    assert first["artist_count"] == artists
+    assert (first["start"], [row["artist"] for row in first["artists"]]) == (0, names[:200])
+    later = window({"start": "150", "size": "200"})
+    assert (later["start"], [row["artist"] for row in later["artists"]]) == (150, names[150:])
+    around = window({"artist": "Artist 00250", "before": "100", "size": "20"})
+    assert (around["artist_rank"], around["start"]) == (250, 150)
+    assert [row["artist"] for row in around["artists"]] == names[150:170]
+    assert all(row["count"] == 1 for row in around["artists"])
+    absent = window({"artist": "Nobody At All"})
+    assert (absent["artist_rank"], absent["start"]) == (None, 0)
+    assert window({"start": "-1"}, status=400)["ok"] is False
+    assert window({"size": "many"}, status=400)["ok"] is False
+
+    page = _json(_request(app, "/view-data", {"surface": "albums", "gallery_page_size": "50"})[1])
+    assert (page["artist_count"], page["artists_sidebar_start"]) == (artists, 0)
+    assert [row["artist"] for row in page["artists_sidebar"]] == names[:200]
+    selected = _json(_request(app, "/view-data", {"surface": "albums", "artist": "Artist 00250",
+                                                   "root_sidebar": "1"})[1])
+    assert selected["artist_count"] == artists
+    assert selected["artists_sidebar_start"] == 170, "the window around the selection, from 80 rows above it"
+    assert "Artist 00250" in [row["artist"] for row in selected["artists_sidebar"]]
 
 
 # ---- Loose Tracks pages (0373) ----------------------------------------------------------------------------------

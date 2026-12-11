@@ -67,6 +67,40 @@ test('large artist inventories render a bounded selection-aware window', () => {
   assert.match(html, />6000<\/span>/);
 });
 
+test('a window of the root tree renders the rows it holds at their ranks, spacers for the rest of the tree', () => {
+  const context = loadHelpers();
+  const held = artists(6000).slice(4221, 4421);
+  const view = {
+    surface: { active: 'albums' },
+    artist_count: 6000,
+    artists_sidebar: held,
+    artists_sidebar_start: 4221,
+    selected_artist: 'Artist 4321',
+    show_all_artists_sidebar_link: true,
+  };
+  const list = context.resolveSidebarArtistList(view, held);
+  const windowRange = context.resolveSidebarVirtualWindow(list, { selectedArtist: 'Artist 4321', forceSelected: true });
+  const html = context.buildSidebarHtml(view, list, { virtualWindow: windowRange });
+  const ranks = [...html.matchAll(/data-sidebar-virtual-index="(\d+)"/g)].map(match => Number(match[1]));
+  const spacer = side => Number(html.match(new RegExp(`data-sidebar-virtual-spacer="${side}"[^>]*height:(\\d+)px`))[1]);
+
+  assert.equal(list.length, 6000);
+  assert.ok(windowRange.start <= 4321 && windowRange.end > 4321);
+  assert.equal(ranks.length, 160);
+  assert.equal(ranks[0], windowRange.start);
+  assert.match(html, /data-sidebar-artist="Artist 4321"[^>]*data-sidebar-virtual-index="4321"|data-sidebar-virtual-index="4321"[^>]*data-sidebar-artist="Artist 4321"/);
+  assert.equal(spacer('before'), windowRange.start * 47 - 6);
+  assert.equal(spacer('after'), (6000 - windowRange.end) * 47 - 6);
+  assert.match(html, />6000<\/span>/, 'All artists counts the whole tree');
+
+  // Scrolled past the held rows: only spacers, sized for the whole tree, until their window arrives.
+  const away = context.resolveSidebarVirtualWindow(list, { scrollTop: 100 * 47, viewportHeight: 720 });
+  const awayHtml = context.buildSidebarHtml(view, list, { virtualWindow: away });
+  assert.equal(list.holds(away.start, away.end), false);
+  assert.equal((awayHtml.match(/data-sidebar-artist=/g) || []).length, 0);
+  assert.match(awayHtml, /data-sidebar-virtual-spacer="after"/);
+});
+
 test('scroll position advances the artist window while preserving canonical order', () => {
   const context = loadHelpers();
   const source = artists(6000);
@@ -193,6 +227,7 @@ test('sidebar scrolling advances the mounted window without changing scroll posi
   vm.runInContext(sources.at(-1), context);
   vm.runInContext(`${coreSource}\n;globalThis.__state = state; globalThis.__renderSidebar = renderSidebar;`, context);
   context.resolveSidebarArtists = () => source;
+  context.resolveSidebarArtistList = (_view, artists) => artists;
   context.resolveViewSurface = () => 'albums';
   context.buildSidebarHtml = (_view, _artists, options) => {
     ranges.push({ ...options.virtualWindow });

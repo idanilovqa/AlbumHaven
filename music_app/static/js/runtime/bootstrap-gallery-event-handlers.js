@@ -412,6 +412,8 @@ function handleGalleryBootstrapClick(event) {
       const holdsLibraryTree = Array.isArray(reusableHomeBrowseView?.artists_sidebar);
       if (holdsLibraryTree) {
         nextView.artists_sidebar = reusableHomeBrowseView.artists_sidebar;
+        nextView.artists_sidebar_start = reusableHomeBrowseView.artists_sidebar_start ?? null;
+        if (reusableHomeBrowseView.artist_count !== undefined) nextView.artist_count = reusableHomeBrowseView.artist_count;
         nextView.show_all_artists_sidebar_link = reusableHomeBrowseView.show_all_artists_sidebar_link;
       }
       applyViewPayload(nextView, { trackSidebarReveal: false });
@@ -730,7 +732,9 @@ function handleSidebarArtistSelectionClick(event) {
   const artist = sidebarArtistLink.getAttribute('data-sidebar-artist') || '';
   const usingSidebarOverride = Array.isArray(state.gallery.sidebarArtistsOverride)
     && state.gallery.sidebarArtistsOverride.length > 0;
-  if (!usingSidebarOverride) {
+  // A window of the root tree (0374) stays the view's own: every later view keeps or replaces it as the root tree,
+  // and a pinned copy would lose its place in the tree.
+  if (!usingSidebarOverride && !Number.isSafeInteger(state.view.artists_sidebar_start)) {
     state.gallery.sidebarArtistsOverride = Array.isArray(state.view.artists_sidebar)
       ? state.view.artists_sidebar
       : [];
@@ -1903,7 +1907,12 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
       related_filter_artists: [...(Array.isArray(state.view.related_filter_artists) ? state.view.related_filter_artists : [])],
       primary_filter_active: Boolean(state.view.primary_filter_active),
       ...(preSearchSidebar && preSearchSidebar.length
-        ? { artists_sidebar: preSearchSidebar }
+        ? {
+          artists_sidebar: preSearchSidebar,
+          ...(Number.isSafeInteger(state.view.artists_sidebar_start)
+            ? { artists_sidebar_start: state.view.artists_sidebar_start }
+            : {}),
+        }
         : {}),
       ...(Number.isFinite(Number(state.view?.artist_count))
         ? { artist_count: Number(state.view.artist_count) }
@@ -2176,11 +2185,12 @@ function buildClearedSearchView() {
   };
 }
 
-// The held tree itself, never a copy: artist trees are replaced, never edited in place.
-function buildRestoredSearchSidebar(cachedSidebar, selectedArtist) {
+// The held tree itself, never a copy: artist trees are replaced, never edited in place. A window of the root
+// tree (0374) is restored as it is: a selection outside it is revealed by reading the window around it.
+function buildRestoredSearchSidebar(cachedSidebar, selectedArtist, { windowed = false } = {}) {
   const restoredSidebar = Array.isArray(cachedSidebar) ? cachedSidebar : [];
   const normalizedSelectedArtist = String(selectedArtist || '').trim();
-  if (!normalizedSelectedArtist) {
+  if (!normalizedSelectedArtist || windowed) {
     return restoredSidebar;
   }
   if (restoredSidebar.some((item) => String(item?.artist || '').trim() === normalizedSelectedArtist)) {
@@ -2706,6 +2716,7 @@ function tryRestoreClearedSearchView(nextView, options = {}) {
     ? buildRestoredSearchSidebar(
       sidebarRestoreSource.artists_sidebar,
       nextView.selected_artist,
+      { windowed: Number.isSafeInteger(sidebarRestoreSource.artists_sidebar_start) },
     )
     : null;
   if (!cachedSidebar || !cachedSidebar.length) {
@@ -2762,6 +2773,9 @@ function tryRestoreClearedSearchView(nextView, options = {}) {
     ...state.view,
     ...nextView,
     artists_sidebar: cachedSidebar,
+    ...(Number.isSafeInteger(sidebarRestoreSource.artists_sidebar_start)
+      ? { artists_sidebar_start: sidebarRestoreSource.artists_sidebar_start }
+      : {}),
     ...(cachedRootGalleryGroups
       ? {
         artist_groups: cachedRootGalleryGroups,

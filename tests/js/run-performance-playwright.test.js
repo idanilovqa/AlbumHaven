@@ -2453,6 +2453,7 @@ test('artist scroll completion requires all navigation, restoration, presentatio
   const titles = [
     'far, consecutive, nearby, and reverse jumps retain exact artist ownership and complete groups',
     'root continuation starts eight viewports early and never reaches a hard stop during its real request',
+    'a deep tree scrolls, selects and reloads by window without reading the whole tree',
     'search and Home destinations do not rebound after settling',
     ...['Cards', 'Covers', 'Rows'].flatMap((view) => [
       `mobile ${view} > long-press Scroll, album, Back restores an artist beyond the first root page`,
@@ -2482,9 +2483,10 @@ test('artist scroll completion requires all navigation, restoration, presentatio
     expectedCasePatterns: target.casePatterns || [target.casePattern],
     parsedTestResults,
   };
-  assert.equal(target.casePatterns.length, 23);
-  assert.equal(new Set(target.casePatterns).size, 23);
+  assert.equal(target.casePatterns.length, 24);
+  assert.equal(new Set(target.casePatterns).size, 24);
   assert.match('FTC-GALLERY-NAV-037', new RegExp(target.grep));
+  assert.match('FTC-GALLERY-NAV-038', new RegExp(target.grep));
   assert.equal(target.casePatterns.some((pattern) => pattern.includes('›')), true);
   assert.equal(_private.classifyPerformanceAttempt(record, 'local').outcome, 'passed');
   for (const incomplete of [
@@ -3072,7 +3074,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.equal(calls[12].args.includes('--grep=FTC-SEARCH-NAV-030P'), true);
   assert.equal(calls[13].args.includes('--grep=FTC-GALLERY-STARTUP-005R'), true);
   assert.equal(calls[14].args.includes('--grep=FTC-GALLERY-STARTUP-005S'), true);
-  assert.equal(calls[15].args.includes('--grep=FTC-GALLERY-NAV-03(?:2|3|4|5|7)'), true);
+  assert.equal(calls[15].args.includes('--grep=FTC-GALLERY-NAV-03(?:2|3|4|5|7|8)'), true);
   assert.equal(calls[16].args.includes('--grep=FTC-GALLERY-NAV-036'), true);
   assert.equal(calls[17].args.includes('--grep=FTC-GALLERY-STARTUP-005T'), true);
   assert.equal(calls[18].args.includes('--grep=FTC-UTIL-PROBLEMS-010'), true);

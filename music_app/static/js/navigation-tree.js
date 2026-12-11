@@ -93,5 +93,30 @@
     root.toggleAttribute('data-navigation-tree-pending', Boolean(pending));
     root.setAttribute('aria-busy', pending ? 'true' : 'false');
   }
-  window.NavigationTree = { renderItem, renderItems: items => items.map(renderItem).join(''), updateItem, setItemSelected, setSelection, setPending };
+  // A list read a window at a time (the artist tree, migration 0374): `rows` are positions [start, start + rows.length)
+  // of `count` items. A position outside the window is unknown here (null), never assumed absent. A plain list is
+  // the window of itself. Lists and windows answer `length`, `slice` and `findIndex` alike, in positions.
+  function windowedList(rows = [], start = 0, count = rows.length) {
+    const first = Math.max(0, Math.floor(Number(start) || 0));
+    const end = first + rows.length;
+    const length = Math.max(end, Math.floor(Number(count) || 0));
+    const at = position => (position >= first && position < end ? rows[position - first] : null);
+    return {
+      rows, start: first, end, length, at,
+      windowed: first > 0 || length > end,
+      slice: (from = 0, to = length) => Array.from(
+        { length: Math.max(0, Math.min(to, length) - Math.max(0, from)) }, (_, offset) => at(Math.max(0, from) + offset)),
+      findIndex(predicate) {
+        const index = rows.findIndex(predicate);
+        return index < 0 ? -1 : first + index;
+      },
+      holds: (from, to) => Math.max(0, from) >= first && Math.min(to, length) <= end,
+    };
+  }
+  // The window of `size` positions to read so that [from, to) is held: centred on it, inside [0, count).
+  function windowRequest(from, to, count, size) {
+    const start = Math.max(0, Math.min(from - Math.floor((size - (to - from)) / 2), count - size));
+    return { start, size };
+  }
+  window.NavigationTree = { renderItem, renderItems: items => items.map(renderItem).join(''), updateItem, setItemSelected, setSelection, setPending, windowedList, windowRequest };
 })();

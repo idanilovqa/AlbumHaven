@@ -1691,7 +1691,7 @@ def test_inventory_backed_root_sidebar_uses_visible_non_album_candidate_scope(
     )
     # An empty published tree (audit 2026-12-09 H2: the tree is the gallery header, never a recount).
     monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
-                        lambda _connection, _view_state, **_kwargs: ([], 0))
+                        lambda _connection, _view_state, **_kwargs: ([], 0, 0))
 
     payload = repository.build_root_sidebar_payload()
 
@@ -1729,7 +1729,7 @@ def test_root_sidebar_takes_the_tree_from_a_ready_gallery_projection(
                  {"artist": "Gamma", "artist_display": "Gamma", "count": 1}]
     header_reads = []
     monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
-                        lambda _connection, _view_state, **kwargs: header_reads.append(kwargs) or (projected, 3))
+                        lambda _connection, _view_state, **kwargs: header_reads.append(kwargs) or (projected, 3, len(projected)))
     previewed = []
     monkeypatch.setattr(repository, "_load_root_startup_preview_rows",
                         lambda _state, *, candidate_artists, connection: previewed.append(candidate_artists) or [])
@@ -2895,7 +2895,7 @@ def test_postgres_library_browse_builds_root_sidebar_payload_from_rows(monkeypat
         gallery_projection_postgres, "load_gallery_projection_sidebar",
         lambda _connection, view_state, **_kwargs: header_scopes.append(
             (view_state["gallery_display_mode"], list(view_state["visible_library_categories"]))
-        ) or (published_sidebar, 5),
+        ) or (published_sidebar, 5, len(published_sidebar)),
     )
     preview_reads = []
 
@@ -3010,7 +3010,7 @@ def test_root_sidebar_does_not_queue_settings_work_and_closes_database(monkeypat
         lambda **_kwargs: {"ignored_version_keys": [], "manual_version_links": {}},
     )
     monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
-                        lambda *_args, **_kwargs: ([], 0))
+                        lambda *_args, **_kwargs: ([], 0, 0))
     monkeypatch.setattr(
         repository,
         "queue_settings_projection_prewarm",
@@ -3052,7 +3052,7 @@ def test_postgres_root_sidebar_folds_alias_preview_albums_into_the_published_can
     )
     published = [{"artist": "Morse Portnoy George", "artist_display": "Morse Portnoy George", "count": 2}]
     monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
-                        lambda *_args, **_kwargs: (published, 2))
+                        lambda *_args, **_kwargs: (published, 2, len(published)))
     previewed = []
     monkeypatch.setattr(
         repository,
@@ -3149,11 +3149,11 @@ def test_postgres_root_source_totals_use_ready_projection_for_every_scope(monkey
         assert context == {"library_id": 1}
         projected_scopes.append(tuple(view_state["visible_library_categories"]))
         count = len(projected_scopes)
-        return ([{"artist": str(index)} for index in range(count)], count + 10)
+        return count, count + 10
 
     monkeypatch.setattr(
         projection_module,
-        "load_gallery_projection_sidebar",
+        "load_gallery_projection_counts",
         fake_projection,
     )
 
@@ -3200,11 +3200,11 @@ def test_postgres_root_source_totals_report_an_unpublished_scope_pending_without
         if scope == ("hoard",):
             return None
         count = len(projected_scopes)
-        return ([{"artist": str(index)} for index in range(count)], count + 10)
+        return count, count + 10
 
     monkeypatch.setattr(
         projection_module,
-        "load_gallery_projection_sidebar",
+        "load_gallery_projection_counts",
         fake_projection,
     )
     # 6.5 (C, 2026-11-23): an unpublished scope is reported pending; /home-data never counts the library itself.
@@ -3306,7 +3306,7 @@ def test_postgres_root_sidebar_reads_one_repeatable_read_snapshot_and_rolls_it_b
     # snapshot as the preview albums of its first artists.
     def published_sidebar(connection, _view_state, **_kwargs):
         read_connections.append(connection)
-        return [{"artist": "Canonical", "artist_display": "Canonical", "count": 3}], 3
+        return [{"artist": "Canonical", "artist_display": "Canonical", "count": 3}], 3, 1
 
     def preview_rows(_view_state, *, candidate_artists, connection):
         read_connections.append(connection)
@@ -3404,7 +3404,7 @@ def test_postgres_root_sidebar_rolls_back_and_closes_when_snapshot_read_fails(mo
         raise RuntimeError("startup preview read failed")
 
     monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
-                        lambda *_args, **_kwargs: ([{"artist": "A", "artist_display": "A", "count": 1}], 1))
+                        lambda *_args, **_kwargs: ([{"artist": "A", "artist_display": "A", "count": 1}], 1, 1))
     monkeypatch.setattr(repository, "_load_root_startup_preview_rows", fail_preview)
 
     with pytest.raises(RuntimeError, match="startup preview read failed"):
@@ -5072,7 +5072,7 @@ def test_root_startup_preview_selects_the_canonical_sidebar_prefix(monkeypatch, 
     published = [{"artist": name, "artist_display": name, "count": 2 if with_alias and name == "#2" else 1}
                  for name in expected]
     monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
-                        lambda *_args, **_kwargs: (published, len(names)))
+                        lambda *_args, **_kwargs: (published, len(names), len(published)))
     monkeypatch.setattr(repository, "_load_missing_album_rows", lambda **_kwargs: [])
     requested = []
     def preview(_view_state, *, candidate_artists, **_kwargs):
@@ -18267,7 +18267,7 @@ def test_root_missing_album_categories_keep_counts_and_cards_consistent(
     # into its preview cards.
     monkeypatch.setattr(
         gallery_projection_postgres, "load_gallery_projection_sidebar",
-        lambda *_args, **_kwargs: ([{"artist": "Broadcast", "artist_display": "Broadcast", "count": 2}], 2),
+        lambda *_args, **_kwargs: ([{"artist": "Broadcast", "artist_display": "Broadcast", "count": 2}], 2, 1),
     )
     monkeypatch.setattr(repository, "_load_root_startup_preview_rows", lambda *_args, **_kwargs: [active])
 
@@ -18307,7 +18307,7 @@ def test_missing_album_alias_uses_canonical_group_without_changing_credit(
     monkeypatch.setattr(repository, "_load_missing_album_rows", lambda **_kwargs: [missing])
     monkeypatch.setattr(
         gallery_projection_postgres, "load_gallery_projection_sidebar",
-        lambda *_args, **_kwargs: ([{"artist": "Canonical", "artist_display": "Canonical", "count": 2}], 2),
+        lambda *_args, **_kwargs: ([{"artist": "Canonical", "artist_display": "Canonical", "count": 2}], 2, 1),
     )
     monkeypatch.setattr(repository, "_load_root_startup_preview_rows", lambda *_args, **_kwargs: [active])
 
@@ -20034,7 +20034,7 @@ def _record_browse_connections(monkeypatch):
 
     monkeypatch.setattr(browse, "_pooled_connection", pooled)
     monkeypatch.setattr(browse, "_connect", fresh)
-    monkeypatch.setattr(gallery_projection, "load_gallery_projection_sidebar", lambda *_a, **_k: ([], 0))
+    monkeypatch.setattr(gallery_projection, "load_gallery_projection_sidebar", lambda *_a, **_k: ([], 0, 0))
     monkeypatch.setattr(gallery_projection, "load_gallery_projection_counts", lambda *_a, **_k: (0, 0))
     monkeypatch.setattr(gallery_projection, "gallery_projection_context", lambda _connection: None)
     return browse, opened

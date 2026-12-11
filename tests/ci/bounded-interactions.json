@@ -4206,6 +4206,46 @@
       }
     },
     {
+      "id": "js:runtime/gallery-refresh-and-status.js#loadSidebarArtistWindow",
+      "action": "Read one window of the root artist tree by rank (or around an artist) that the scrolled sidebar shows but does not hold",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#loadSidebarArtistWindow:request:fetchRetryingPendingProjection"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-refresh-and-status.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/library/artist-tree"
+        ],
+        "forbidden": [
+          "/view-data",
+          "/home-data"
+        ]
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 100
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/gallery-refresh-and-status.test.js",
+      "testIdentity": "request capture: a sidebar window the tree does not hold is read once, however often the sidebar asks for it",
+      "performanceTargets": [],
+      "rollback": "Migration 0374: the root tree is held a window of at most 200 artists at a time; a window being read or just answered is not asked for again. Reverting returns the sidebar to the whole tree from the gallery header."
+    },
+    {
       "id": "js:runtime/gallery-refresh-and-status.js#refreshArtistTreeAfterInventoryMutation",
       "action": "fetch requests installed by refreshArtistTreeAfterInventoryMutation",
       "entrypoints": [
@@ -4219,14 +4259,30 @@
         "BI-13"
       ],
       "workClass": "constant",
-      "proof": "static",
+      "proof": "contract",
       "requestOwnership": {
         "allowed": [
           "/home-data",
+          "/library/artist-tree",
           "/view-data"
         ],
         "forbidden": []
-      }
+      },
+      "cardinalities": {
+        "small": 200,
+        "production": 20000
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/gallery-refresh-and-status.test.js",
+      "testIdentity": "request capture: a library change re-reads the held tree window once",
+      "performanceTargets": [],
+      "rollback": "Migration 0374: a library change re-reads the window of the root tree the page holds, by rank, at any tree size. Reverting returns the refresh to the sidebar tier's tree."
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#refreshCurrentViewAfterBackgroundCompletion",
@@ -9968,6 +10024,42 @@
       "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_api_read_asgi_routes.py::test_home_data_during_a_scan_reads_postgres_without_building_the_whole_library_view",
       "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "rollback": "Reverting sends /home-data during a scan back to the in-memory builder, which groups every root artist (about 60 s per request at library scale); the contract then counts a whole-library builder call and fails."
+    },
+    {
+      "id": "py:routes/api_read_asgi_routes.py#library_artist_tree",
+      "action": "Serve GET /library/artist-tree",
+      "entrypoints": [
+        "py:music_app/routes/api_read_asgi_routes.py#library_artist_tree:route:GET /library/artist-tree"
+      ],
+      "owners": [
+        "music_app/routes/api_read_asgi_routes.py",
+        "music_app/services/library_browse_postgres.py",
+        "music_app/services/gallery_artist_tree.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "selected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 20000
+      },
+      "budgets": {
+        "scanned_rows": 451,
+        "candidate_rows": 200,
+        "affected_rows": 0,
+        "sql_statements": 6
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 417
+      },
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_gallery_artist_tree_postgres.py",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
+      "rollback": "Migration 0374: a window of at most 200 artists, read by rank over the tree's counted blocks (library.gallery_artist_tree_window, planned with sequential scans off). Its growth is capped by the tree's shape, not the library: past the window's own 200 rows it walks at most 256 upper blocks' running counts, at most 256 blocks of one upper block and at most 256 artists of one block to the rank, so it reads under about 1,000 rows at any size. Measured on this route, a 200-artist window from the middle of the tree: 34 rows at 20 artists, 451 at 20,000 (the budget and growth are those measurements; the tree's own 100-artist window reads 23 and 247, tests/py/test_gallery_artist_tree_postgres.py asserts the cap). Reverting 0374 returns the sidebar to the whole tree in the gallery header."
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#library_loose_tracks",

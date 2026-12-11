@@ -613,6 +613,7 @@ def _build_startup_preview_view(
         return initial_view
     startup_preview_view = dict(initial_view)
     startup_preview_view["artists_sidebar"] = sidebar
+    startup_preview_view["artists_sidebar_start"] = embedded_view_patch.get("artists_sidebar_start")
     startup_preview_view["artist_count"] = int(
         embedded_view_patch.get("artist_count") or initial_view.get("artist_count") or len(sidebar)
     )
@@ -678,6 +679,7 @@ def _build_postgres_root_startup_view(
     if preview_sidebar:
         embedded_view_patch = {
             "artists_sidebar": preview_sidebar,
+            "artists_sidebar_start": initial_view.get("artists_sidebar_start"),
             "artist_count": int(payload.get("artist_count") or len(preview_sidebar)),
             "album_count": int(payload.get("album_count") or 0),
             "payload_tier": "sidebar",
@@ -719,6 +721,7 @@ def _build_postgres_selected_artist_startup_view(
             field: root_sidebar_payload[field]
             for field in (
                 "artists_sidebar",
+                "artists_sidebar_start",
                 "artist_count",
                 "show_all_artists_sidebar_link",
             )

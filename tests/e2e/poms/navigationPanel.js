@@ -1,4 +1,5 @@
 import { resolveTextBaselines } from '../helpers/textBaseline.js';
+import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 import { BasePage } from './basePage.js';
 
 export function classifyMountedFamilyGalleryContinuity(observation = {}) {
@@ -477,14 +478,102 @@ export class NavigationPanel extends BasePage {
     }, this.sidebarArtistSelector);
   }
 
-  async readRuntimeSidebarArtistNames() {
-    // parity-check: allow-read-only-measurement-evaluate -- runtime view is the canonical full tree behind the virtualized sidebar window
-    return this.page.evaluate(() => (
-      Array.isArray(state?.view?.artists_sidebar)
-        ? state.view.artists_sidebar
-          .map((item) => String(item?.artist_display || item?.artist || '').trim())
-          .filter(Boolean)
-        : []
-    ));
+  async readRuntimeSidebarArtistNames({ field = 'display' } = {}) {
+    // parity-check: allow-read-only-measurement-evaluate -- the runtime view behind the virtualized sidebar: a search's whole list, or one window of the root tree (0374)
+    const held = await this.page.evaluate(() => ({
+      rows: Array.isArray(state?.view?.artists_sidebar) ? state.view.artists_sidebar : [],
+      start: state?.view?.artists_sidebar_start,
+      count: Number(state?.view?.artist_count || 0),
+    }));
+    const name = item => String((field === 'artist' ? '' : item?.artist_display) || item?.artist || '').trim();
+    if (!Number.isSafeInteger(held.start)) return held.rows.map(name).filter(Boolean);
+    // The root tree, read window by window from the sidebar's own route.
+    const rows = [];
+    while (rows.length < held.count) {
+      const data = await this.readArtistTreeWindow({ start: rows.length, size: 200 });
+      if (!data.artists.length) break;
+      rows.push(...data.artists);
+    }
+    // The window the page holds shows its own rows (a save it is still writing).
+    rows.splice(held.start, held.rows.length, ...held.rows);
+    return rows.map(name).filter(Boolean);
+  }
+
+  async readArtistTreeWindow(params) {
+    // parity-check: allow-read-only-measurement-evaluate -- the production artist tree window URL for the view's scope
+    const url = await this.page.evaluate(query => buildSidebarArtistWindowUrl(state.view, query), params);
+    const response = await authenticatedPageGet(this.page, new URL(url, this.page.url()).href, {
+      headers: { Accept: 'application/json' },
+    });
+    const body = await response.text();
+    if (!response.ok()) throw new Error(`Artist tree window ${url} failed ${response.status()}: ${body.slice(0, 300)}`);
+    const data = JSON.parse(body);
+    if (!Array.isArray(data.artists)) throw new Error(`Artist tree window ${url} has no artists`);
+    return data;
+  }
+
+  async readSidebarViewportRows() {
+    // parity-check: allow-read-only-measurement-evaluate -- the artist rows a person sees in the scrolled tree, with their rank and unobscured geometry
+    return this.page.evaluate(({ listSelector, playerSelector }) => {
+      const list = document.querySelector(listSelector);
+      if (!list) return null;
+      const owner = list.clientHeight > 0 && list.scrollHeight > list.clientHeight + 1 ? list : list.closest('.sidebar');
+      const bounds = owner.getBoundingClientRect();
+      const player = document.querySelector(playerSelector)?.getBoundingClientRect();
+      const top = Math.max(0, bounds.top);
+      const bottom = Math.min(window.innerHeight, bounds.bottom, player && player.height ? player.top : Infinity);
+      const rows = [...list.querySelectorAll('[data-sidebar-artist]')].map(row => {
+        const rect = row.getBoundingClientRect();
+        return {
+          artist: row.getAttribute('data-sidebar-artist'),
+          label: String(row.textContent || '').replace(/\s+/gu, ' ').trim(),
+          rank: Number(row.getAttribute('data-sidebar-virtual-index') ?? -1),
+          top: rect.top,
+          bottom: rect.bottom,
+        };
+      }).filter(row => row.bottom > top && row.top < bottom);
+      return {
+        viewport: { top, bottom },
+        scrollTop: owner.scrollTop,
+        scrollHeight: owner.scrollHeight,
+        clientHeight: owner.clientHeight,
+        rows,
+      };
+    }, { listSelector: this.sidebarListSelector, playerSelector: this.globalPlayerSelector });
+  }
+
+  async scrollArtistTreeToRank(rank) {
+    // parity-check: allow-read-only-measurement-evaluate -- aim native wheel input at the tree's visible scroll owner
+    const position = await this.page.evaluate(({ listSelector, index }) => {
+      const list = document.querySelector(listSelector);
+      const owner = list && (list.clientHeight > 0 && list.scrollHeight > list.clientHeight + 1 ? list : list.closest('.sidebar'));
+      if (!owner) return null;
+      const bounds = owner.getBoundingClientRect();
+      const listTop = owner === list ? 0 : list.getBoundingClientRect().top - bounds.top + owner.scrollTop;
+      return {
+        x: (Math.max(0, bounds.left) + Math.min(window.innerWidth, bounds.right)) / 2,
+        y: (Math.max(0, bounds.top) + Math.min(window.innerHeight, bounds.bottom)) / 2,
+        delta: listTop + index * 47 - owner.scrollTop,
+      };
+    }, { listSelector: this.sidebarListSelector, index: rank });
+    if (!position) throw new Error('Artist Tree scroll viewport is not visible');
+    await this.page.mouse.move(position.x, position.y);
+    await this.page.mouse.wheel(0, position.delta);
+  }
+
+  async readArtistTreeRank(artist) {
+    const targetArtist = String(artist || '').trim();
+    // parity-check: allow-read-only-measurement-evaluate -- an artist's position in the sidebar's list, and whether the list is a window of the root tree (0374)
+    const held = await this.page.evaluate((selector, target) => {
+      const list = document.querySelector(selector)?.albumHavenSidebarArtistList;
+      return {
+        index: list ? list.findIndex(item => String(item?.artist || '') === target) : -1,
+        windowed: Boolean(list?.windowed),
+      };
+    }, this.sidebarListSelector, targetArtist);
+    if (held.index >= 0 || !held.windowed) return held.index;
+    const data = await this.readArtistTreeWindow({ artist: targetArtist, size: 1 });
+    return Number.isSafeInteger(data.artist_rank) ? data.artist_rank : -1;
+
   }
 }

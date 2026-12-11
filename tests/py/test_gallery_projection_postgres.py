@@ -787,6 +787,7 @@ def test_selected_startup_sidebar_uses_only_current_gallery_projection(monkeypat
                 {"artist": "Stereolab", "artist_display": "Stereolab", "count": 1},
             ],
             3,
+            2,
         ),
         raising=False,
     )
@@ -800,6 +801,7 @@ def test_selected_startup_sidebar_uses_only_current_gallery_projection(monkeypat
             {"artist": "Broadcast", "artist_display": "Broadcast", "count": 2},
             {"artist": "Stereolab", "artist_display": "Stereolab", "count": 1},
         ],
+        "artists_sidebar_start": 0,
         "artist_count": 2,
         "album_count": 3,
         "show_all_artists_sidebar_link": True,

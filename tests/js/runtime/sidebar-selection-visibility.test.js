@@ -175,6 +175,7 @@ globalThis.__testState = state;
 globalThis.__testRenderSidebar = renderSidebar;
 globalThis.__testApplyViewPayload = applyViewPayload;`, context);
   context.resolveSidebarArtists = () => context.__testState.view.artists_sidebar;
+  context.resolveSidebarArtistList = (_view, artists) => artists;
   context.resolveSidebarVirtualWindow = artists => ({
     virtualized: false,
     start: 0,

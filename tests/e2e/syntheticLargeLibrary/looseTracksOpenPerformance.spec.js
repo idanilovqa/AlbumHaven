@@ -151,8 +151,7 @@ test.describe('FTC-LOOSE-PAGE-001 synthetic-large library-wide Loose Tracks page
       const url = new URL(request.url());
       if (url.pathname === '/library/loose-tracks') looseRequests.push(url);
     });
-    const sectionCounts = async () => (await settings.nonAlbumTracksModal.locator('.album-track-table__disc-count')
-      .allTextContents()).map((text) => Number(/^(\d+)/.exec(text.trim())?.[1]));
+    const sectionCounts = async () => (await settings.nonAlbumTrackSectionCounts.allTextContents()).map((text) => Number(/^(\d+)/.exec(text.trim())?.[1]));
     const rowNumbers = async () => (await settings.nonAlbumNumberCells.allTextContents())
       .map((text) => Number(text.trim()));
     // The page chrome names the list, and its first row starts fully below the page header (nothing clipped).
@@ -188,7 +187,7 @@ test.describe('FTC-LOOSE-PAGE-001 synthetic-large library-wide Loose Tracks page
       // Each section holds exactly the rows its heading counts.
       const counts = await sectionCounts();
       for (const [index, count] of counts.entries()) {
-        await expect(settings.nonAlbumTrackSections.nth(index).locator('[data-track-row-path]'))
+        await expect(settings.nonAlbumTrackSectionRows(index))
           .toHaveCount(count);
       }
       // The last row shows whole inside the window.

@@ -88,10 +88,10 @@ class LibraryChangeCatchUp:
             for root in self._roots_provider()
         ]
         roots = [(root_id, path) for root_id, path in roots if root_id and str(path)]
-        # Every pass logs its start and end at INFO (owner, 2026-12-10: diagnosis of FTC-GALLERY-RESTORE-001),
-        # so a pass that only read the journal is visible next to the requests it ran beside.
+        # Every pass logs one INFO line when it ends, with how long it ran (owner, 2026-12-10), so a pass that
+        # only read the journal is visible next to the requests it ran beside. A pass runs once at startup,
+        # then every 15 minutes and after a watcher restart: one line per pass.
         started = monotonic()
-        log_app_message(self._logger, "Library change catch-up started", level="info", roots=len(roots))
         roots_by_volume: dict[str, list[tuple[str, Path]]] = {}
         for root_id, path in roots:
             roots_by_volume.setdefault(volume_key(path), []).append((root_id, path))
@@ -173,7 +173,8 @@ class LibraryChangeCatchUp:
             self._save_checkpoint(volume, cursor)
         log_app_message(
             self._logger, "Library change catch-up finished", level="info",
-            elapsed_ms=round((monotonic() - started) * 1000, 1), records=report.records_read, library_records=report.library_records,
+            elapsed_ms=round((monotonic() - started) * 1000, 1),
+            records=report.records_read, library_records=report.library_records,
             folders=report.reconciled_folders, fell_back=report.folder_check_needed,
             fallback_reasons=report.folder_check_reasons, folder_check_started=folder_check_started,
             first_reads=report.first_reads, whole_roots=report.whole_root_ids,

@@ -1,5 +1,5 @@
 import { expect, test } from '../support/baseFixtures.js';
-import { expectTimingBudget, observeInteractionBreakdown, performanceTimingBudget } from '../helpers/index.js';
+import { expectTimingBudget, performanceTimingBudget } from '../helpers/index.js';
 import { rewindGalleryProjectionToAnOlderDatabase } from '../helpers/postgresProjectionFixture.js';
 
 // FTC-GALLERY-RESTORE-001 (owner, 2026-12-04: "I want the gallery to be updated on the fly on UI, even with restore
@@ -84,16 +84,10 @@ test('FTC-GALLERY-RESTORE-001 a database restored under the running app catches 
       await searchToolbarActions.waitForQuery(FIXTURE_ARTIST);
       expectTimingBudget(expect, performance.now() - submittedAt, SEARCH_BUDGET, 'Search during the gallery catch-up');
 
-      // Diagnosis only (owner, 2026-12-10): where the album open's time goes, beside the server's catch-up log lines.
-      const openBreakdown = await observeInteractionBreakdown(page);
       const openStartedAt = performance.now();
       await galleryActions.selectAlbumDetailsByIdentity({ artist: FIXTURE_ARTIST, album: FIXTURE_ALBUM, year: FIXTURE_YEAR });
       await trackModalActions.waitForInteractiveSummary();
-      const openMs = performance.now() - openStartedAt;
-      console.log('[FTC-GALLERY-RESTORE-001 album-open breakdown]', JSON.stringify({
-        openMs: Math.round(openMs), at: new Date().toISOString(), ...await openBreakdown.stop(),
-      }));
-      expectTimingBudget(expect, openMs, ALBUM_OPEN_BUDGET, 'Album open during the gallery catch-up');
+      expectTimingBudget(expect, performance.now() - openStartedAt, ALBUM_OPEN_BUDGET, 'Album open during the gallery catch-up');
       await trackModalActions.close();
       // An emptied field commits on Enter (or leaving it); filling it alone keeps the search.
       await searchToolbarActions.clearSearchWithEnter({ timeout: 60_000 });

@@ -136,7 +136,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts.path == "/artifacts/android/stable/manifest.json":
             return self.respond(200, server.manifest, "application/json")
         if parts.path == DOWNLOAD_PATH:
-            return self.respond(200, server.apk, "application/vnd.android.package-archive")
+            return self.download()
         if parts.path in ("/", "/library"):
             now = time.time()
             with server.lock:
@@ -147,11 +147,31 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, PAGE.encode(), "text/html")
         return self.respond(404, b"{}", "application/json")
 
+    def download(self):
+        """Serves the APK as the real server's FileResponse does, resuming from a `bytes=N-` range.
+
+        Android's DownloadManager stops and resumes a running download when its job is rescheduled
+        (common just after boot), and fails it ("Expected partial, but received OK") on a 200.
+        """
+        apk = self.server.apk
+        start = re.fullmatch(r"bytes=(\d+)-", self.headers.get("Range") or "")
+        if not start:
+            return self.respond(200, apk, "application/vnd.android.package-archive")
+        offset = int(start.group(1))
+        self.send_response(206)
+        self.send_header("Content-Type", "application/vnd.android.package-archive")
+        self.send_header("Content-Range", f"bytes {offset}-{len(apk) - 1}/{len(apk)}")
+        self.send_header("Content-Length", str(len(apk) - offset))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(apk[offset:])
+
     def do_HEAD(self):
         if urlsplit(self.path).path != DOWNLOAD_PATH:
             return self.respond(404, b"", "text/plain")
         self.send_response(200)
         self.send_header("Content-Length", str(len(self.server.apk)))
+        self.send_header("Accept-Ranges", "bytes")
         self.end_headers()
 
     def do_POST(self):

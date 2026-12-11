@@ -185,8 +185,7 @@
         if (ownSequence !== sequence || destroyed) return false;
         const destination = urlFor(response.url || url.href);
         if (response.status === 401 || (destination?.pathname === '/login' && response.redirected)) {
-          window.AlbumHavenAppearance?.instance?.clearSession();
-          window.location.assign('/login');
+          if (!window.AlbumHavenAppearance?.instance?.sessionExpired?.()) window.location.assign('/login');
           return false;
         }
         if (!destination || (!isSettingsPath(destination.pathname) && !(posting && isAccountPost(destination.pathname)))) throw new Error('Unexpected route');

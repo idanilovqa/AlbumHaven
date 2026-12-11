@@ -35,6 +35,7 @@ PACKAGE = "org.albumhaven.app"
 ACTIVITY = f"{PACKAGE}/org.albumhaven.shell.ShellActivity"
 # Hears Android's replacement broadcast (MY_PACKAGE_REPLACED); a disabled component stays disabled in the update.
 UPDATED_RECEIVER = f"{PACKAGE}/org.albumhaven.shell.updates.UpdatedReceiver"
+INSTALL_RECEIVER = f"{PACKAGE}/org.albumhaven.shell.updates.UpdateInstallReceiver"
 DEV_PORT = 18765
 ORIGIN = f"http://127.0.0.1:{DEV_PORT}"
 # Album Details open at phone width: the web app keeps it in the address (mobile_page, mobile_album).
@@ -54,7 +55,9 @@ READY_SECONDS = 180
 PAGE = """<!doctype html><title>Update Target</title><body style="background:#2a6">Update Target
 <script>
 if (location.pathname === '/') location.replace('UPDATE_PAGE');
-const report = (event, value) => fetch('/report?' + new URLSearchParams({ event, value }));
+// A report that does not arrive says why in logcat (chromium's console lines).
+const report = (event, value) => fetch('/report?' + new URLSearchParams({ event, value }))
+  .catch((error) => console.error('report ' + event + ' failed: ' + error));
 const send = (name) => AlbumHavenBridge.postMessage(JSON.stringify({
   protocol: 1, id: crypto.randomUUID(), type: 'command', name, payload: name === 'bridge.handshake'
     ? { protocolMin: 1, protocolMax: 1 } : {},
@@ -93,6 +96,7 @@ class Origin(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.manifest = json.dumps(manifest).encode()
         self.apk = apk
+        self.etag = f'"{hashlib.sha256(apk).hexdigest()[:32]}"'
         self.lock = threading.Lock()
         self.reports: list[tuple[float, str, str]] = []
         self.pages: list[tuple[float, str]] = []
@@ -133,7 +137,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts.path == "/artifacts/android/stable/manifest.json":
             return self.respond(200, server.manifest, "application/json")
         if parts.path == DOWNLOAD_PATH:
-            return self.respond(200, server.apk, "application/vnd.android.package-archive")
+            return self.download()
         if parts.path in ("/", "/library"):
             now = time.time()
             with server.lock:
@@ -144,11 +148,32 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, PAGE.encode(), "text/html")
         return self.respond(404, b"{}", "application/json")
 
+    def download(self):
+        """Serves the APK as the real server's FileResponse does: with an ETag, resuming from a `bytes=N-` range.
+
+        Android's DownloadManager stops and resumes a running download when its job is rescheduled
+        (common just after boot). It fails the download without an ETag ("CANNOT_RESUME") or on a 200
+        to its range ("Expected partial, but received OK").
+        """
+        apk = self.server.apk
+        start = re.fullmatch(r"bytes=(\d+)-", self.headers.get("Range") or "")
+        offset = int(start.group(1)) if start else 0
+        self.send_response(206 if start else 200)
+        self.send_header("Content-Type", "application/vnd.android.package-archive")
+        if start:
+            self.send_header("Content-Range", f"bytes {offset}-{len(apk) - 1}/{len(apk)}")
+        self.send_header("Content-Length", str(len(apk) - offset))
+        self.send_header("ETag", self.server.etag)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(apk[offset:])
+
     def do_HEAD(self):
         if urlsplit(self.path).path != DOWNLOAD_PATH:
             return self.respond(404, b"", "text/plain")
         self.send_response(200)
         self.send_header("Content-Length", str(len(self.server.apk)))
+        self.send_header("Accept-Ranges", "bytes")
         self.end_headers()
 
     def do_POST(self):
@@ -344,9 +369,16 @@ def shows_the_update_page(device: Device, origin: Origin, after: float, what: st
 def lose_the_replace_broadcast(device: Device):
     """What Android does when it starts the app's screen from the removed package as it replaces it:
     that process fails, and the replacement broadcast with it."""
-    # Only root may change another app's component state; the emulator image grants it to the shell.
+    # The change ends the app's processes when Android sends its PACKAGE_CHANGED broadcast, which the
+    # package manager posts after `pm disable` has returned; an app started in between is ended as it
+    # starts (wm_finish_activity starting-proc-removed) and the case never sees it. So a process of the
+    # app runs first, and the case goes on once the change has ended it. PackageInstaller's status
+    # receiver, sent nothing about a session, does nothing; only root may reach it and change the state.
+    device.shell(f"su 0 am broadcast -n {INSTALL_RECEIVER}")
+    running = wait("a process of the app", lambda: device.shell(f"pidof {PACKAGE}", check=False).strip(), 30)
     disabled = device.shell(f"su 0 pm disable {UPDATED_RECEIVER}")
     expect("disabled" in disabled, f"the replacement broadcast's receiver was not disabled: {disabled!r}")
+    wait("the component change to end the app", lambda: device.shell(f"pidof {PACKAGE}", check=False).strip() != running, 30)
 
 
 def reopens_on_the_update_page(device: Device, origin: Origin, old: Path, new_version: int, broadcast_lost: bool = False):
@@ -415,7 +447,29 @@ def failure_details(device: Device) -> str:
         line.strip() for line in device.shell("dumpsys notification --noredact", check=False).splitlines() if PACKAGE in line
     ]
     appops = device.shell(f"appops get {PACKAGE}", check=False).strip()
-    return "\n  ".join(["logcat:", *related[-80:], f"notifications: {notifications[-20:]}", f"appops: {appops}"])
+    # The follow-up jobs as JobScheduler holds them now (pending, backing off or gone), and whether the
+    # device still reaches the case's server.
+    jobs = [line.strip() for line in device.shell(f"dumpsys jobscheduler {PACKAGE}", check=False).splitlines() if "UpdateFollowUpJob" in line or "earliest" in line.lower()]
+    reverse = device.run("reverse", "--list", check=False).strip()
+    return "\n  ".join(
+        ["logcat:", *related[-80:], f"notifications: {notifications[-20:]}", f"appops: {appops}", f"jobs: {jobs[-20:]}", f"reverse: {reverse!r}"]
+    )
+
+
+def keep_full_logs(device: Device, name: str):
+    """Every log buffer and the activity and job state, kept in $UPDATE_E2E_REPORTS when it is set."""
+    folder = os.environ.get("UPDATE_E2E_REPORTS")
+    if not folder:
+        return
+    path = Path(folder) / f"{time.strftime('%H%M%S')}-{re.sub(r'[^a-z]+', '-', name.lower())[:60]}.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    parts = [
+        ("logcat", device.run("logcat", "-d", "-b", "all", "-v", "time", check=False)),
+        ("jobscheduler", device.shell(f"dumpsys jobscheduler {PACKAGE}", check=False)),
+        ("activities", device.shell("dumpsys activity activities", check=False)),
+        ("reverse", device.run("reverse", "--list", check=False)),
+    ]
+    path.write_text("".join(f"===== {title}\n{text}\n" for title, text in parts), encoding="utf-8")
 
 
 def process_events(device: Device) -> list[str]:
@@ -487,6 +541,7 @@ def main():
             try:
                 screen = [(node.get("package"), node.get("text")) for node in device.nodes() if node.get("text")]
                 details = failure_details(device)
+                keep_full_logs(device, name)
             except Exception as unavailable:
                 screen, details = [], f"device details unavailable: {unavailable}"
             print(

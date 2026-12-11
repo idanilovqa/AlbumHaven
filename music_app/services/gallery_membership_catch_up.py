@@ -68,6 +68,24 @@ def _covered_from(connection: Any, library_id: int, generation: int) -> int:
     )), "covered_from_generation") or 0)
 
 
+def close_coverage_for_an_unlogged_publication(connection: Any) -> None:
+    """In the caller's transaction, after its inventory writes: a whole snapshot save (a full scan's publication)
+    moves the gallery generation without journaling its albums, so the log holds none of its changes. Coverage
+    moves up to that generation; a header behind it then goes to the background catch-up instead of patching
+    from a log that misses the save's albums. One keyed statement."""
+    connection.execute("""
+        insert into library.gallery_membership_change_log_state (library_id, covered_from_generation)
+        select state.library_id, state.generation
+        from app.bootstrap_owners owner
+        join library.libraries library on library.owner_account_id = owner.account_id
+          and library.name = 'Local Library' and library.library_kind = 'local'
+        join library.gallery_projection_state state on state.library_id = library.id
+        where owner.owner_key = 'local-bootstrap-owner'
+        on conflict (library_id) do update set covered_from_generation = greatest(
+          library.gallery_membership_change_log_state.covered_from_generation, excluded.covered_from_generation)
+    """)
+
+
 # The change log's write as data-modifying CTEs (``change_log_params`` names their parameters), so a publication
 # carries it in the statement that patches its headers and pays no round trip of its own (the root-change
 # contract's 125 statements). One row per album id, and the keys that have none (a removed album's) under album
@@ -195,7 +213,14 @@ def _queue_catch_up(connection: Any, library_id: int, scope_keys: list[str]) -> 
 
 
 def start_queued_catch_up(config: Mapping[str, object], connect: Callable[[], Any]) -> bool:
-    """Start the background catch-up when a cursor row waits for it and none runs; whether it started."""
+    """Start the background catch-up when a cursor row waits for it and none runs; whether it started. In worker
+    mode it is queued as a job (one keyed upsert; a waiting one absorbs this request) for the worker's
+    projections lane (`run_catch_up_job`)."""
+    from music_app.worker import enqueue, web_runs_background
+
+    if not web_runs_background(config):
+        enqueue(config, CATCH_UP_JOB_KIND, dedupe_key="local")
+        return True
     identity = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
     with _LOCK:
         if identity in _RUNNING:
@@ -343,13 +368,66 @@ def _run(config: dict[str, object], connect: Callable[[], Any], identity: str) -
             _PROGRESS.pop(identity, None)
 
 
-def run_catch_up_batch(config: Mapping[str, object], connect: Callable[[], Any], *, batch_albums: int | None = None) -> bool:
-    """One bounded batch in its own transaction on its own connection; whether more remain."""
+CATCH_UP_JOB_KIND = "gallery.membership_catch_up"
+INVENTORY_REVISION_ANNOUNCEMENT = "inventory_revision"
+
+
+def run_catch_up_job(context) -> None:
+    """The worker's catch-up (worker mode): the same batches from the same cursor row, so a stopped or failed job
+    resumes where it was. Each batch announces its revision to web in its own transaction (`announce_to_web`), so
+    the open gallery refreshes to it as it does in process; progress goes to the job row for /status."""
+    from contextlib import nullcontext
+
+    from music_app.services.postgres_connections import leased_connection
+    from music_app.worker import DATABASE_WORKLOAD, announce_to_web
+
+    identity = str(context.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
+    batch_albums, pause_seconds = pacing()
+
+    def announce(connection: Any, revision: int) -> None:
+        announce_to_web(connection, INVENTORY_REVISION_ANNOUNCEMENT, revision=revision)
+
+    # One connection for the whole job; each batch commits (or rolls back) its own transaction on it.
+    with leased_connection(identity, workload=DATABASE_WORKLOAD) as held:
+        _run_job_batches(context, lambda: nullcontext(held), identity, batch_albums, pause_seconds, announce)
+
+
+def _run_job_batches(context, connect, identity: str, batch_albums: int, pause_seconds: float, announce) -> None:
+    try:
+        while run_catch_up_batch(context.config, connect, batch_albums=batch_albums, announce_in=announce):
+            done, total = progress(context.config) or (0, 0)
+            context.progress(albums_done=done, albums_total=total)
+            context.checkpoint()
+            if pause_seconds and context.wait(pause_seconds):
+                context.checkpoint()
+    finally:
+        with _LOCK:
+            _PROGRESS.pop(identity, None)
+
+
+def apply_inventory_revision_announcement(library_state: dict[str, object], config: dict[str, object]):
+    """Web's handler for a worker batch's announcement: the live library takes its revision, as in process."""
+    from music_app.services.state import announce_gallery_catch_up_batch
+
+    announce = announce_gallery_catch_up_batch(library_state, config)
+    return lambda message: announce(int(message.get("revision") or 0), ())
+
+
+def run_catch_up_batch(
+    config: Mapping[str, object], connect: Callable[[], Any], *, batch_albums: int | None = None,
+    announce_in: Callable[[Any, int], None] | None = None,
+) -> bool:
+    """One bounded batch in its own transaction on its own connection; whether more remain. With `announce_in`,
+    the batch is announced inside its transaction (the worker's NOTIFY) instead of to this process's library."""
     from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
     from music_app.services.scan_cache_persistence import _increment_inventory_mutation_revision_sql
 
     identity = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
     with connect() as connection:
+        # Every inventory-revision writer takes the inventory lock before any row: this batch locks the gallery
+        # state row (its publication) before the library row (its revision bump), the reverse of a save.
+        connection.execute(inventory_publication_advisory_lock_sql())
         context = gallery.gallery_projection_context(connection)
         if not context:
             return False
@@ -400,10 +478,12 @@ def run_catch_up_batch(config: Mapping[str, object], connect: Callable[[], Any],
         )
         revision = int(_value(_first(connection.execute(_increment_inventory_mutation_revision_sql())),
                               "inventory_mutation_revision") or 0)
+        if announce_in is not None:
+            announce_in(connection, revision)
         connection.commit()
     with _LOCK:
         _PROGRESS[identity] = (done, max(total, done))
     announce = config.get(ANNOUNCE_CONFIG_KEY)
-    if callable(announce):
+    if announce_in is None and callable(announce):
         announce(revision, tuple(keys))
     return True

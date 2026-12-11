@@ -25,10 +25,12 @@ test('every shared-app batch member is a stateless synthetic target and each sha
       assert.deepEqual(batch.planSharedAppUnits(shard).filter((unit) => unit.includes(held[0])), [held]);
     }
   }
-  // Today's plan runs each batch whole in one job.
+  // Today's plan runs large-library-browse whole in one job. Under the 15-minute job cap
+  // artist-tree-scroll-navigation takes a job of its own, so the rest of production-library-browse
+  // shares one app start in another.
   assert.deepEqual(
     shardTargets.flatMap((shard) => batch.planSharedAppUnits(shard).filter((unit) => unit.length > 1)).sort(),
-    Object.values(batch.SHARED_APP_BATCHES).map((members) => [...members]).sort(),
+    [[...batch.SHARED_APP_BATCHES['large-library-browse']], ['search-all-artists', 'artist-family']].sort(),
   );
 });
 

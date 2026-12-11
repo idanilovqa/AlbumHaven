@@ -151,9 +151,8 @@ function validateWorkflowContract(workflow) {
     components: jobSource(workflow, 'test_components', 'test_node_windows'),
     windowsNode: jobSource(workflow, 'test_node_windows', 'test_python'),
     python: jobSource(workflow, 'test_python', 'e2e_production_parity'),
-    parity: jobSource(workflow, 'e2e_production_parity', 'e2e_phase7_auth'),
-    phase7Auth: jobSource(workflow, 'e2e_phase7_auth', 'e2e_phase7_admin'),
-    phase7Admin: jobSource(workflow, 'e2e_phase7_admin', 'e2e_mobile'),
+    parity: jobSource(workflow, 'e2e_production_parity', 'e2e_phase7'),
+    phase7: jobSource(workflow, 'e2e_phase7', 'e2e_mobile'),
     mobile: jobSource(workflow, 'e2e_mobile', 'e2e_functional'),
     functional: jobSource(workflow, 'e2e_functional', 'e2e_performance_ci'),
     performance: jobSource(workflow, 'e2e_performance_ci', 'review_scope'),
@@ -253,8 +252,8 @@ function validateWorkflowContract(workflow) {
   ], 'production parity job', errors);
 
   for (const [name, source, command] of [
-    ['Phase 7 auth', jobs.phase7Auth, 'npm run test:e2e:phase7:auth'],
-    ['Phase 7 admin', jobs.phase7Admin, 'npm run test:e2e:phase7:admin'],
+    ['Phase 7 auth', jobs.phase7, 'npm run test:e2e:phase7:auth'],
+    ['Phase 7 admin', jobs.phase7, 'npm run test:e2e:phase7:admin'],
     ['Phone layout', jobs.mobile, 'npm run test:e2e:mobile:layout'],
     ['Phone feedback', jobs.mobile, 'npm run test:e2e:mobile:feedback'],
   ]) {
@@ -278,6 +277,21 @@ function validateWorkflowContract(workflow) {
       [/-Mode\s+Teardown/, 'isolated PostgreSQL teardown'],
       [new RegExp(command.replaceAll(':', '\\:')), 'dedicated Playwright command'],
     ], name, errors);
+  }
+
+  // Both Phase 7 suites share one job (P9-CI-051); an always-running last step reports each suite's
+  // own result, which every verification gate reads under the suite's own name.
+  requirePatterns(jobs.phase7, [
+    [/- name: Report Phase 7 suite results\r?\n\s+id: phase7_results\r?\n\s+if: \$\{\{ always\(\) \}\}/, 'always-running suite result report'],
+  ], 'Phase 7 job', errors);
+  for (const suite of ['auth', 'admin']) {
+    if (!jobs.phase7.includes(`${suite}_result: \${{ steps.phase7_results.outputs.${suite}_result }}`)) {
+      errors.push(`Phase 7 job must output the ${suite} suite's own result`);
+    }
+    if (workflow.split(`\${{ needs.e2e_phase7.outputs.${suite}_result || 'skipped' }}`).length - 1 !== 2
+      || !workflow.includes(`e2e_phase7_${suite}: needs.e2e_phase7.outputs.${suite}_result || "skipped",`)) {
+      errors.push(`every verification gate must read the Phase 7 ${suite} suite's own result`);
+    }
   }
 
   for (const source of [jobs.functional, jobs.performance]) {

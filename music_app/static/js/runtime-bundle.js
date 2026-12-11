@@ -392,6 +392,9 @@ const DEFAULT_STATUS_STATE = Object.freeze({
   relations_percent: 0,
   relations_phase: 'Idle',
   relations_source: 'local',
+  folder_check_in_progress: false,
+  folder_check_processed: 0,
+  folder_check_total: 0,
   covers_in_progress: false,
   covers_cancelable: false,
   covers_processed: 0,
@@ -1507,6 +1510,9 @@ function normalizeStatusPayload(payload, fallbackStatus = null) {
     relations_percent: normalizeRuntimeNumber(source.relations_percent, base.relations_percent),
     relations_phase: normalizeRuntimeString(source.relations_phase, base.relations_phase),
     relations_source: normalizeRuntimeString(source.relations_source, base.relations_source),
+    folder_check_in_progress: normalizeRuntimeBoolean(source.folder_check_in_progress, base.folder_check_in_progress),
+    folder_check_processed: normalizeRuntimeNumber(source.folder_check_processed, base.folder_check_processed),
+    folder_check_total: normalizeRuntimeNumber(source.folder_check_total, base.folder_check_total),
     covers_in_progress: normalizeRuntimeBoolean(source.covers_in_progress, base.covers_in_progress),
     covers_cancelable: normalizeRuntimeBoolean(source.covers_cancelable, base.covers_cancelable),
     covers_processed: normalizeRuntimeNumber(source.covers_processed, base.covers_processed),
@@ -2784,7 +2790,7 @@ function dropViewFromHistoryState() {
           && responseUrl.origin === window.location.origin
           && responseUrl.pathname === '/login';
         if (response.status === 401 || loginRedirect) {
-          window.location.assign('/login');
+          if (!window.AlbumHavenAppearance?.instance?.sessionExpired?.()) window.location.assign('/login');
           return false;
         }
         const destination = resolveUrl(responseUrl.href);
@@ -3922,6 +3928,14 @@ function buildStatusIndicatorTitleParts(data = {}) {
     }
     parts.push(`${data.relations_phase}: ${Number(data.relations_processed || 0)} / ${Number(data.relations_total || 0)} (${data.relations_source})`);
   }
+  if (data.folder_check_in_progress) {
+    const checked = Number(data.folder_check_processed || 0);
+    const total = Number(data.folder_check_total || 0);
+    if (!progressText.value && total > 0) progressText.value = `${checked} / ${total}`;
+    parts.push(total > 0
+      ? `Checking library folders for missed changes: ${checked} / ${total}`
+      : 'Checking library folders for missed changes');
+  }
   if (data.covers_in_progress && data.covers_phase === 'preparing') {
     parts.push('Preparing cover search');
   } else if (data.covers_in_progress) {
@@ -3955,7 +3969,8 @@ function buildStatusIndicatorTitleParts(data = {}) {
 
 function resolveStatusIndicatorTone(data = {}) {
   if (data?.watcher_health?.state === 'warning') return 'warning';
-  if (data.scan_in_progress || data.relations_in_progress || data.covers_in_progress) {
+  if (data.scan_in_progress || data.relations_in_progress || data.covers_in_progress
+    || data.folder_check_in_progress) {
     return 'busy';
   }
   return 'done';
@@ -7702,10 +7717,12 @@ function renderLibraryLoader(data = {}, options = {}) {
   setDomPropertyIfChanged(backButton, 'hidden', false);
   setDomPropertyIfChanged(phaseGuide, 'hidden', !scanPageVisible);
   setDomPropertyIfChanged(browseButton, 'hidden', !canBrowseScanned);
+  // Only Browse's own load blocks it (owner, OPS-014): a background view request in flight (a live-scan
+  // refresh, a next page) never greys it out, because Browse interrupts that request.
   setDomPropertyIfChanged(
     browseButton,
     'disabled',
-    Boolean(canBrowseScanned && (state.busy || state.ui.browseScannedResultsLoading)),
+    Boolean(canBrowseScanned && state.ui.browseScannedResultsLoading),
   );
   setDomPropertyIfChanged(browseButton, 'textContent', 'Browse Library');
   if (cancelButton) {
@@ -11652,6 +11669,8 @@ function streamingSocketClientQuery() {
 // seek's target once seeked, and the start's place before any audio.
 function getSoundingStreamingPlayback() {
   const engine = streamingEngineState();
+  // A switch closed the song heard before the pressed one sounded: that song, at its place, is still what was heard.
+  if (engine.lastHeard) return engine.lastHeard;
   const track = engine.roles.current?.track;
   if (!track) return null;
   return {
@@ -13346,6 +13365,7 @@ function handleStreamingWorkletMessage(message) {
       return;
     }
     roleState.firstFrameNotified = true;
+    engine.lastHeard = null;
     markStreamingPress('audibleMs', roleState);
     if (roleState.role === 'current') engine.pendingTransportRecovery = null;
     if (!engine.diagnostics.firstFrameAtMs) {
@@ -14355,6 +14375,10 @@ async function openBrowserStreamingTrack(track, {
   if (engine.startRequestId !== startRequestId
       || engine.lifecycleEpoch !== lifecycleEpoch) return null;
   const oldRoles = [engine.roles.current, engine.roles.continuity].filter(Boolean);
+  const heard = engine.roles.current;
+  if (heard?.firstFrameNotified && engine.snapshot.paused === false) {
+    engine.lastHeard = getSoundingStreamingPlayback();
+  }
   for (const roleState of oldRoles) {
     if (!closeStreamingRoleStream(roleState, 'replacement')) return null;
   }
@@ -14903,6 +14927,7 @@ async function cleanupStreamingResources(reason, {
   engine.node = null;
   engine.socket = null;
   engine.sampleRate = 0;
+  engine.lastHeard = null;
   engine.roles.current = null;
   engine.roles.continuity = null;
   engine.pendingContinuityTrack = null;
@@ -25731,7 +25756,7 @@ function fetchGalleryViewResponse(url, signal) {
 
 async function readGalleryResponse(response, ownsResponse) {
   if (response.status === 401) {
-    if (ownsResponse()) window.location.assign('/login');
+    if (ownsResponse() && !window.AlbumHavenAppearance?.instance?.sessionExpired?.()) window.location.assign('/login');
     throw new Error('Sign in again to continue.');
   }
   const responsePayload = await response.json();
@@ -30898,6 +30923,7 @@ async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = 
     state.utility.problematicFiles = listed.items;
     state.utility.problematicServerSearchItems = searched.items;
     rememberProblematicServerSearchAnswer();
+    rememberSettledProblematicSave(mutation.albumKey, originalPaths, problematicAlbum);
   }
   if (reconcileSelection && mutationOwnsView) {
     const items = getFilteredProblematicAlbums();
@@ -32035,6 +32061,35 @@ function replaceProblematicEntries(items, originalKey, originalPaths, updatedAlb
     }
   }
   return { items: next, placed };
+}
+
+// A list read can come from the index before it evaluated a save (a read never waits for the evaluator that
+// holds the index): such an album's item says `pending`, and the save's own answer stays in its place until a
+// read shows the album evaluated (FTC-UTIL-PROBLEMS-017).
+const MAX_SETTLED_PROBLEMATIC_SAVES = 20;
+
+function rememberSettledProblematicSave(originalKey, originalPaths, answer) {
+  const saves = (state.utility.problematicSettledSaves || []).filter((save) => save.originalKey !== originalKey);
+  saves.push({ originalKey: String(originalKey || ''), originalPaths, answer: answer || null });
+  state.utility.problematicSettledSaves = saves.slice(-MAX_SETTLED_PROBLEMATIC_SAVES);
+}
+
+// `complete`: the read holds every listed item, so an album it leaves out has been evaluated too.
+function keepSettledProblematicSaves(items, { complete = false } = {}) {
+  const saves = state.utility.problematicSettledSaves || [];
+  if (!saves.length) return items;
+  let kept = items;
+  state.utility.problematicSettledSaves = saves.filter((save) => {
+    const answerKey = String(save.answer?.key || '');
+    const matching = kept.filter((item) => item.key === save.originalKey
+      || (answerKey && item.key === answerKey) || albumsShareTrackPath(item, save.originalPaths));
+    if (matching.some((item) => item.pending === true)) {
+      kept = replaceProblematicEntries(kept, save.originalKey, save.originalPaths, save.answer).items;
+      return true;
+    }
+    return !matching.length && !complete;
+  });
+  return kept;
 }
 
 function applyRepairResultToProblematicFiles(originalAlbum, updatedAlbum) {
@@ -37692,7 +37747,9 @@ async function loadProblematicFiles(force = false, options = {}) {
         return data;
       };
       const commitSummary = (data, preserveSelectedDetail, continuation = false) => {
-        const { summaryItems, initialDetail, operationalItems } = validateProblematicSummaryPayload(data);
+        const validated = validateProblematicSummaryPayload(data);
+        const { initialDetail, operationalItems } = validated;
+        const summaryItems = keepSettledProblematicSaves(validated.summaryItems, { complete: data.complete !== false });
         const stateCommitStartedAt = getProblematicUtilityNow();
         state.utility.problematicIndexing = null;
         if (Array.isArray(data.problem_reason_types)) {
@@ -37967,7 +38024,7 @@ async function loadNextProblematicFilesPage() {
         dropped = true;
         return null;
       }
-      const { summaryItems } = validateProblematicSummaryPayload(data);
+      const summaryItems = keepSettledProblematicSaves(validateProblematicSummaryPayload(data).summaryItems);
       const known = new Set((state.utility.problematicFiles || []).map((item) => String(item?.key || '')));
       const additions = summaryItems.filter((item) => item?.key && !known.has(String(item.key)));
       state.utility.problematicFiles = data.cursor_restarted === true
@@ -38067,7 +38124,7 @@ async function searchProblematicFilesOnServer(query) {
     || Number(state.utility.problematicServerSearchRequestToken || 0) !== searchToken) return;
   state.utility.problematicServerSearchPendingQuery = '';
   state.utility.problematicServerSearchSettledQuery = query.key;
-  state.utility.problematicServerSearchItems = Array.isArray(data?.items) ? data.items : [];
+  state.utility.problematicServerSearchItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
   state.utility.problematicServerSearchHasMore = data?.has_more === true;
   state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
   rememberProblematicServerSearchAnswer();
@@ -38094,10 +38151,10 @@ async function loadNextProblematicServerSearchPage() {
           || Number(state.utility.problematicSummaryRequestToken || 0) !== summaryToken
           || Number(state.utility.problematicServerSearchRequestToken || 0) !== searchToken) return null;
       const knownSearch = new Set(state.utility.problematicServerSearchItems.map((item) => String(item?.key || '')));
-      const additions = (Array.isArray(data?.items) ? data.items : [])
-        .filter((item) => item?.key && !knownSearch.has(String(item.key)));
+      const pageItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
+      const additions = pageItems.filter((item) => item?.key && !knownSearch.has(String(item.key)));
       state.utility.problematicServerSearchItems = data?.cursor_restarted === true
-        ? (Array.isArray(data?.items) ? data.items : [])
+        ? pageItems
         : [...state.utility.problematicServerSearchItems, ...additions];
       state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
       state.utility.problematicServerSearchHasMore = data?.has_more === true;
@@ -48009,13 +48066,14 @@ const saveFoldDecisions = (() => {
         keep() {
           if (save.decision && stillOwns()) showFolds(save.decision);
         },
-        // After the click's render and its saving alert, so neither hides this.
+        // After the click's render. An unchecked fold is its own notice: the save's alert keeps its
+        // progress and its result (owner, 2026-12-11).
         follow() {
           if (!question) return;
           void question.answer.then((decision) => {
             if (failed || !stillOwns()) return;
             if (!decision) {
-              showRepairAlert(SAVE_FOLD_UNCHECKED, 'warning', 8000, { title: 'Fold not checked' });
+              showToast(SAVE_FOLD_UNCHECKED, 'warning', 8000);
               return;
             }
             if (save.decision === decision) return;
@@ -58797,6 +58855,8 @@ function togglePlayerPlayback(options = {}) {
       || typeof pauseStreamingPlayback !== 'function') return false;
   if (playback.paused) {
     const track = state.player.current;
+    // Focus at the press: a resume that sounds later never takes focus the user has since moved elsewhere.
+    const focusedAtPress = typeof document !== 'undefined' ? document.activeElement : null;
     const selectionToken = ++playerTrackSelectionToken;
     clearSelectedTrack();
     Promise.resolve().then(async () => {
@@ -58846,7 +58906,10 @@ function togglePlayerPlayback(options = {}) {
         playback.ended ? 0 : (Number(playback.currentTime) || 0),
       );
       updatePlayerUi();
-      if (focusTimelineOnResume) focusPlayerTimeline();
+      const focusedNow = typeof document !== 'undefined' ? document.activeElement : null;
+      if (focusTimelineOnResume && (!focusedNow || focusedNow === focusedAtPress || focusedNow === document.body)) {
+        focusPlayerTimeline();
+      }
     }).catch(() => {});
   } else {
     pausePlayerPlaybackForHandoff(playback);

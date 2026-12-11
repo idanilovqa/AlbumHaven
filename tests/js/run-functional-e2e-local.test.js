@@ -92,13 +92,15 @@ function Open-TestListener([int]$Port) {
   $socket.Server.ExclusiveAddressUse = $true
   try { $socket.Start(); return $socket } catch { $socket.Stop(); throw }
 }
+# Bases come from below Windows' dynamic port range (49152-65535): a port the test releases there can be
+# taken by any outbound connection before the code under test probes it again.
+$script:testPortRandom = [System.Random]::new()
 function Open-TestPair {
   for ($attempt = 0; $attempt -lt 100; $attempt += 1) {
     $first = $second = $null
     try {
-      $first = Open-TestListener 0
-      $base = $first.LocalEndpoint.Port
-      if ($base -gt 65533) { $first.Stop(); continue }
+      $base = $script:testPortRandom.Next(20000, 49150)
+      $first = Open-TestListener $base
       $second = Open-TestListener ($base + 2)
       return @{ Base = $base; First = $first; Second = $second }
     } catch {

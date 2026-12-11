@@ -62,10 +62,13 @@ function readViewDataRequest(request, sequence) {
   if (!['/view-data', '/home-data'].includes(requestUrl.pathname)) return null;
   if (isSearchLooseTracksPrefetchUrl(requestUrl)) return null;
   const scopeParams = new URLSearchParams(requestUrl.searchParams);
-  for (const key of ['payload_tier', 'gallery_offset', 'gallery_cursor', 'omit_sidebar']) {
+  for (const key of ['payload_tier', 'gallery_offset', 'gallery_cursor', 'gallery_page_direction', 'omit_sidebar']) {
     scopeParams.delete(key);
   }
   scopeParams.sort();
+  // An earlier root page, loaded above the shown one, extends the gallery; the page it was loaded above keeps
+  // the forward cursor the gallery continues from, so it stays the authority (FTC-TAGS-050).
+  const earlierPage = requestUrl.searchParams.get('gallery_page_direction') === 'previous';
   return {
     gallery: requestUrl.pathname === '/view-data'
       && ['', 'albums', 'library'].includes(requestUrl.searchParams.get('surface') || ''),
@@ -75,7 +78,7 @@ function readViewDataRequest(request, sequence) {
     categoryScope: JSON.stringify(requestUrl.searchParams.getAll('category').sort()),
     search: Boolean(String(requestUrl.searchParams.get('q') || '').trim()),
     payloadTier: String(requestUrl.searchParams.get('payload_tier') || '').trim().toLowerCase(),
-    full: !['sidebar', 'search_preview'].includes(
+    full: !earlierPage && !['sidebar', 'search_preview'].includes(
       String(requestUrl.searchParams.get('payload_tier') || '').trim().toLowerCase(),
     ),
 

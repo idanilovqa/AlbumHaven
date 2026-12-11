@@ -810,9 +810,10 @@ def queue_journaled_relation_drain(config, *, connect=None):
 
 
 def schedule_full_gallery_projection_refresh(config, *, connect=None):
-    """The whole-library form: prepares every common scope from the published relations, after a snapshot
-    save or a targeted inventory mutation. A scoped save queues `queue_journaled_relation_drain` instead;
-    the freeze guard forbids this form on those saves by this name (backlog case 31)."""
+    """After a snapshot save (a full scan's publication, a hydration repair) or a targeted inventory mutation:
+    builds a common scope that has no header and catches every lagging header up by key. A scoped save queues
+    `queue_journaled_relation_drain` instead; the freeze guard forbids this form on those saves by this name
+    (backlog case 31)."""
     return _schedule_gallery_projection_refresh(config, connect=connect)
 
 
@@ -906,10 +907,8 @@ def start_queued_gallery_catch_up(config, *, connect=None):
     return catch_up.start_queued_catch_up(config, repository._connect_to_database)
 
 
-def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None,
-                                    catch_up_lagging=False):
-    """Share one background preparation across startup and queued refreshes. ``catch_up_lagging``: start-up's
-    warm-up, which catches a header behind the current generation up by key instead of rebuilding its scope.
+def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None):
+    """Share one background preparation across startup and queued refreshes.
 
     A caller that joins a preparation already running takes its result when the library is still at the source
     snapshot that preparation started from (keyed reads). When it changed meanwhile (a scan's final publication
@@ -945,12 +944,11 @@ def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=No
             return joined
         return ensure_gallery_projection_ready(
             config, connect=connect, cancel_requested=cancel_requested, view_state=view_state,
-            catch_up_lagging=catch_up_lagging,
         )
     try:
         result = _ensure_gallery_projection_ready(
             config, connect=connect, cancel_requested=cancel_requested, view_state=view_state,
-            source_snapshot=future.source_snapshot, catch_up_lagging=catch_up_lagging,
+            source_snapshot=future.source_snapshot,
         )
         future.set_result(result)
         return result
@@ -1039,10 +1037,11 @@ def _current_gallery_source_token(config, connect=None):
 
 
 def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None,
-                                     allow_shared_seed=False, source_snapshot=None, catch_up_lagging=False):
-    """Publish each common scope from its own coherent source snapshot. With ``catch_up_lagging`` (start-up), only
-    a scope without a header is built; a header behind the current generation catches up by key instead
-    (``_catch_up_headers_by_key``).
+                                     allow_shared_seed=False, source_snapshot=None):
+    """Publish each common scope without a header from its own coherent source snapshot: its one-time build. A
+    header behind the current generation, whoever left it there (a save, a scan's publication, an interrupted
+    start-up), catches up by key instead (``_catch_up_headers_by_key``): from the change log, or batch by batch in
+    the background catch-up. No preparation rebuilds a scope that has a header (owner, 12-07 and 12-09).
 
     ``source_snapshot["token"]`` records the library state this preparation started from, before any source
     read, so a caller that joined it can tell whether the library changed since.
@@ -1074,10 +1073,11 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
             # metadata object alone says whether a relation rebuild is still due.
             return not relation_projection_metadata_stale_reason(source_snapshot["token"][1])
 
-    def publish_scopes():
+    def publish_scopes(states=scopes, *, recheck_refused=True):
         built = 0
         lagging = False
-        for state in scopes:
+        refused = []
+        for state in states:
             _raise_if_projection_cancelled(cancel_requested)
             with repository._connect_to_database() as connection:
                 connection.execute("set transaction isolation level repeatable read, read only")
@@ -1086,10 +1086,8 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
                     return built
                 if _ready_header(connection, context, state):
                     continue
-                # Start-up never rebuilds a scope whose header a save left behind (owner, 12-07): it catches
-                # up by key. A scan's publication and the fixture loader's seed still rebuild it whole.
-                if (catch_up_lagging and context.get("incremental_membership") and _membership_header(
-                        connection, context, state, allow_stale=True, include_sidebar=False)):
+                if context.get("incremental_membership") and _membership_header(
+                        connection, context, state, allow_stale=True, include_sidebar=False):
                     lagging = True
                     continue
                 aliases = repository._load_relation_alias_maps(connection=connection)
@@ -1103,17 +1101,26 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
             snapshot = browse._prepare_root_gallery_snapshot(rows, missing, root_aliases, state, cooperative=True)
             _raise_if_projection_cancelled(cancel_requested)
             options = {"allow_shared_seed": True} if allow_shared_seed else {}
-            built += int(publish_gallery_projection(config, context, state, snapshot, connect=connect, **options))
+            if publish_gallery_projection(config, context, state, snapshot, connect=connect, **options):
+                built += 1
+            else:
+                refused.append(state)
         if lagging:
             built += len(_catch_up_headers_by_key(config, connect)["caught_up"])
+        # A save or scan that committed between a scope's read and its publication moved the generation, and the
+        # publication was refused (FTC-OPS-016): only those scopes are checked again at the new generation, once.
+        # One that has a header by then catches up by key; one that still has none is built.
+        if refused and recheck_refused:
+            built += publish_scopes(refused, recheck_refused=False)
         return built
 
     _raise_if_projection_cancelled(cancel_requested)
     if published_and_current():
         return {"built": 0}
     built = 0
-    # The background builder's own read (never a request: BI-18).
-    stale_reason = repository._load_relation_alias_maps().get("projection_stale_reason")
+    # The projection's status alone (BI-18): a header that only lags never needs the whole alias map.
+    with repository._connect_to_database() as connection:
+        stale_reason = repository._load_keyed_alias_maps(connection=connection).get("projection_stale_reason")
     if stale_reason:
         from music_app.services.relation_projection_postgres import ensure_relation_projection_ready
 

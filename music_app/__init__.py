@@ -294,18 +294,22 @@ def _start_library_watch_supervisor(
     catch_up_library_roots,
     persist_library_watch_problem,
 ):
-    """Keep the watcher running and catch up on changes it missed (owner, 2026-12-04)."""
+    """Keep the watcher running and catch up on changes it missed (owner, 2026-12-04).
+
+    Owner, 2026-12-09: nothing here starts a full library scan. A change list the journal cannot
+    give goes to the background folder check, which resumes from its checkpoint after a restart."""
     from music_app.services.library_change_catch_up import LibraryChangeCatchUp
     from music_app.services.library_event_coordinator import (
         CoordinatorProblem,
         TargetedReconciliationRequest,
     )
+    from music_app.services.library_folder_check import FolderCheckDeferred, LibraryFolderCheck
+    from music_app.services.library_folder_check_postgres import LibraryFolderCheckRepository
     from music_app.services.library_roots import get_library_roots
     from music_app.services.library_watch_recovery_postgres import (
         LibraryWatchRecoveryRepository,
     )
     from music_app.services.library_watch_supervisor import LibraryWatchSupervisor
-    from music_app.services.state import start_background_refresh_for_state
 
     repository = LibraryWatchRecoveryRepository(runtime.config)
 
@@ -320,14 +324,24 @@ def _start_library_watch_supervisor(
         if getattr(result, "health", None) != "healthy":
             raise RuntimeError(f"Library change catch-up could not reconcile root {root_id}.")
 
-    def start_quick_scan() -> bool:
-        return start_background_refresh_for_state(
-            runtime.library_state,
-            runtime.config,
-            runtime.logger,
-            force=True,
-            scan_mode="watcher_catch_up",
+    def scan_in_progress() -> bool:
+        return bool(runtime.library_state.get("scan_in_progress"))
+
+    def reconcile_checked_folders(root_id, *, paths, deleted_paths, deleted_subtrees) -> None:
+        result = targeted_reconciler.reconcile(
+            TargetedReconciliationRequest(
+                root_id=root_id, paths=paths, deleted_paths=deleted_paths,
+                deleted_subtrees=deleted_subtrees,
+            ),
+            root_healthy=runtime.library_watch_health_service
+            .root_allows_destructive_reconciliation(root_id),
+            interrupted=scan_in_progress,
         )
+        health = getattr(result, "health", None)
+        if health == "deferred":
+            raise FolderCheckDeferred(root_id)
+        if health != "healthy":
+            raise RuntimeError(f"Library folder check could not reconcile root {root_id}: {health}.")
 
     def report_missed_changes() -> None:
         for root in get_library_roots(runtime.config):
@@ -343,6 +357,24 @@ def _start_library_watch_supervisor(
             return True
 
     supervision_started_at = time.monotonic()
+
+    def ready() -> bool:
+        # A warmup that failed never sets its flag: catch up anyway after ten minutes.
+        return (
+            runtime.library_state.get("startup_warmup_complete") is True
+            or time.monotonic() - supervision_started_at >= 600.0
+        )
+
+    folder_check = LibraryFolderCheck(
+        repository=LibraryFolderCheckRepository(runtime.config),
+        roots_provider=lambda: get_library_roots(runtime.config),
+        reconcile=reconcile_checked_folders,
+        supported_extensions=runtime.config.get("SUPPORTED_EXTENSIONS", ()),
+        progress=runtime.library_state,
+        logger=runtime.logger,
+        scan_in_progress=scan_in_progress,
+        ready=ready,
+    )
     catch_up = LibraryChangeCatchUp(
         roots_provider=lambda: get_library_roots(runtime.config),
         load_checkpoints=repository.load_checkpoints,
@@ -350,7 +382,7 @@ def _start_library_watch_supervisor(
         reconcile=reconcile,
         supported_extensions=runtime.config.get("SUPPORTED_EXTENSIONS", ()),
         reconcile_whole_roots=catch_up_library_roots,
-        start_quick_scan=start_quick_scan,
+        start_folder_check=folder_check.request,
         logger=runtime.logger,
     )
     catch_up_enabled = runtime.config.get("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", True) is not False
@@ -362,11 +394,12 @@ def _start_library_watch_supervisor(
         automatic_recovery=automatic_recovery,
         report_missed_changes=report_missed_changes,
         logger=runtime.logger,
-        # A warmup that failed never sets its flag: catch up anyway after ten minutes.
-        ready=lambda: runtime.library_state.get("startup_warmup_complete") is True
-        or time.monotonic() - supervision_started_at >= 600.0,
+        ready=ready,
     )
     supervisor.start()
+    # Resumes a check a restart interrupted, then waits for the catch-up's requests.
+    folder_check.start()
+    runtime.library_folder_check = folder_check
     return supervisor
 
 
@@ -793,11 +826,16 @@ def create_asgi_app():
         else:
             _app.state.cover_preview_backfill.start()
         _app.state.local_cover_inventory.start()
+        from music_app.worker import web_runs_background
+
+        # Owners registered in music_app.worker.kinds run in the worker process in worker mode, not here.
+        web_hosts_background = web_runs_background(runtime.config)
         # Case 64: the Loose Tracks store's start-up owner (a build only when start-up preparation needs it).
         from music_app.services.loose_track_store import LooseTrackStoreOwner
 
         _app.state.loose_track_store_owner = LooseTrackStoreOwner(runtime.config, logger=runtime.logger)
-        _app.state.loose_track_store_owner.start()
+        if web_hosts_background:
+            _app.state.loose_track_store_owner.start()
         # 005Q: start-up readiness starts it when tag edits would refuse for want of reconciliation.
         from music_app.services.relation_reconciliation import RelationReconciliationOwner
         from music_app.services.relation_reconciliation import history_writer as relation_history_writer
@@ -838,7 +876,8 @@ def create_asgi_app():
         _app.state.relation_reconciliation = runtime.relation_reconciliation
         configure_shared_cover_search_cache(runtime.config)
         _app.state.cover_provider_cache_pruner = CoverProviderCachePruner(runtime.config, logger=runtime.logger)
-        _app.state.cover_provider_cache_pruner.start()
+        if web_hosts_background:
+            _app.state.cover_provider_cache_pruner.start()
         configure_stream_map_store(runtime.config)
         _startup_timing(runtime.logger, "previews-and-cover-cache")
         _app.state.library_warmup_thread = _start_library_warmup(
@@ -871,6 +910,11 @@ def create_asgi_app():
             runtime.config.pop("_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK", None)
             shutdown_errors: list[tuple[str, BaseException]] = []
             shutdown_stages = (
+                (
+                    "background runner",
+                    lambda: asyncio.to_thread(_app.state.background_runner.stop)
+                    if getattr(_app.state, "background_runner", None) is not None else None,
+                ),
                 ("local cover inventory", _app.state.local_cover_inventory.stop),
                 # Joining the search threads stays off the event loop.
                 ("missing album searches", lambda: asyncio.to_thread(_app.state.missing_album_searches.stop)),
@@ -919,6 +963,12 @@ def create_asgi_app():
                     "library watch supervisor",
                     lambda: _app.state.library_watch_supervisor.stop()
                     if _app.state.library_watch_supervisor is not None
+                    else None,
+                ),
+                (
+                    "library folder check",
+                    lambda: runtime.library_folder_check.stop()
+                    if getattr(runtime, "library_folder_check", None) is not None
                     else None,
                 ),
                 (
@@ -985,7 +1035,7 @@ def create_asgi_app():
                     runtime.logger.warning("MusicBrainz startup backfill could not be scheduled.")
             start_musicbrainz_enrichment_worker(_app)
             start_lastfm_retry_worker(runtime)
-            welcome_worker = start_welcome_retry_worker(_app)
+            welcome_worker = start_welcome_retry_worker(_app) if web_hosts_background else None
             from music_app.services.library_roots_postgres import is_library_roots_postgres_available
 
             if runtime.config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True and is_library_roots_postgres_available(runtime.config):
@@ -1311,6 +1361,30 @@ def create_asgi_app():
                 catch_up_library_roots=catch_up_library_roots,
                 persist_library_watch_problem=persist_library_watch_problem,
             )
+        _app.state.background_runner = None
+        if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+            from music_app.services.gallery_membership_catch_up import (
+                INVENTORY_REVISION_ANNOUNCEMENT,
+                apply_inventory_revision_announcement,
+            )
+            from music_app.services import problematic_index
+            from music_app.worker import ROLES, build_runner
+
+            # In-process mode hosts every lane here; worker mode records web's version and heartbeat (the worker
+            # refuses jobs while the two run different code) and applies what the worker announces.
+            announcements = {} if web_hosts_background else {
+                INVENTORY_REVISION_ANNOUNCEMENT: apply_inventory_revision_announcement(
+                    runtime.library_state, runtime.config),
+                **problematic_index.web_announcements(runtime.config),
+            }
+            try:
+                runner = build_runner(runtime.config, mode="inprocess" if web_hosts_background else "web",
+                                      roles=ROLES if web_hosts_background else (), logger=runtime.logger,
+                                      announcements=announcements)
+                await run_in_threadpool(runner.start)
+                _app.state.background_runner = runner
+            except Exception:
+                runtime.logger.exception("The background runner could not start; background jobs wait for it.")
         _startup_timing(runtime.logger, "ready")
         try:
             configured_root_ids = {

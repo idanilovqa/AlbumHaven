@@ -483,7 +483,10 @@ async def status(request: Request) -> JSONResponse:
         PostgresLibraryBrowseRepository(_app_config(request))
         if is_library_browse_postgres_available(_app_config(request)) else None
     )
-    payload["problematic_index_in_progress"] = problematic_index.in_progress(repository) if repository else False
+    # In worker mode this reads the pass's job row (and may queue it): off the event loop.
+    payload["problematic_index_in_progress"] = (
+        await run_in_threadpool(problematic_index.in_progress, repository) if repository else False
+    )
     # The gallery catch-up after a restore (0344) shows as the relations step, counted in albums, while no
     # scan's relations step runs: the gallery keeps refreshing to each batch as it lands.
     from music_app.services import gallery_membership_catch_up
@@ -493,7 +496,17 @@ async def status(request: Request) -> JSONResponse:
     if repository is not None:
         gallery_membership_catch_up.schedule_status_check(
             _app_config(request), repository._connect_to_database, library_state=library_state)
-    catch_up = gallery_membership_catch_up.progress(_app_config(request))
+    # Where background work runs, its workers and its live jobs (design slice 1; two small indexed reads).
+    from music_app.worker.status import background_status, job_progress
+
+    try:
+        payload["background"] = await run_in_threadpool(background_status, _app_config(request))
+    except Exception:
+        logging.getLogger(__name__).warning("Background work status is unavailable", exc_info=True)
+        payload["background"] = None
+    # In process, this process counts the catch-up; in worker mode its job row does.
+    catch_up = gallery_membership_catch_up.progress(_app_config(request)) or job_progress(
+        payload["background"], gallery_membership_catch_up.CATCH_UP_JOB_KIND, "albums_done", "albums_total")
     if catch_up is not None and not payload.get("relations_in_progress"):
         done, total = catch_up
         payload.update({
@@ -597,6 +610,10 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
         "relations_in_progress": bool(library_state.get("relations_in_progress")),
         # Save and index's reconciliation of the changed roots (owner, 2026-12-01: only changed folders).
         "roots_reconciling": bool(library_state.get("roots_reconciling")),
+        # The watcher's background folder check (owner, 2026-12-09), in place of a forced full scan.
+        "folder_check_in_progress": bool(library_state.get("folder_check_in_progress")),
+        "folder_check_processed": int(library_state.get("folder_check_processed") or 0),
+        "folder_check_total": int(library_state.get("folder_check_total") or 0),
         "relations_processed": int(library_state.get("relations_processed") or 0),
         "relations_total": int(library_state.get("relations_total") or 0),
         "relations_percent": _state_percent(

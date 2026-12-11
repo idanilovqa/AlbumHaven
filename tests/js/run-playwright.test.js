@@ -742,14 +742,28 @@ test('reclaimPort skips absent and reused owners immediately before tree termina
   assert.deepEqual(stopCalls, [9753]);
 });
 
-test('readPortOwningProcesses reports only unique positive listening owner PIDs', () => {
+test('readPortOwningProcesses reports only unique positive listening owner PIDs of the exact port', () => {
   const commands = [];
   const owners = _private.readPortOwningProcesses(4173, {
     runCommandFn(command, args) {
       commands.push({ command, args });
       return {
         status: 0,
-        stdout: '111\n222\n111\n0\n',
+        stdout: [
+          '',
+          'Active Connections',
+          '',
+          '  Proto  Local Address          Foreign Address        State           PID',
+          '  TCP    127.0.0.1:4173         0.0.0.0:0              LISTENING       111',
+          '  TCP    [::]:4173              [::]:0                 LISTENING       222',
+          '  TCP    0.0.0.0:4173           0.0.0.0:0              LISTENING       111',
+          '  TCP    127.0.0.1:41730        0.0.0.0:0              LISTENING       333',
+          '  TCP    127.0.0.1:4173         127.0.0.1:50000        ESTABLISHED     444',
+          '  TCP    127.0.0.1:4173         127.0.0.1:50001        TIME_WAIT       0',
+          '  TCP    127.0.0.1:50002        127.0.0.1:4173         ESTABLISHED     555',
+          '  UDP    0.0.0.0:4173           *:*                                    666',
+          '',
+        ].join('\r\n'),
         stderr: '',
       };
     },
@@ -757,69 +771,77 @@ test('readPortOwningProcesses reports only unique positive listening owner PIDs'
 
   assert.deepEqual(owners, [111, 222]);
   assert.equal(commands.length, 1);
-  assert.match(commands[0].args[1], /Get-NetTCPConnection -LocalPort 4173 -State Listen/);
-  assert.match(commands[0].args[1], /Select-Object -ExpandProperty OwningProcess -Unique/);
-  assert.match(commands[0].args[1], /Where-Object \{ \[int\]\$_ -gt 0 \}/);
+  assert.match(commands[0].command, /NETSTAT\.EXE$/);
+  assert.deepEqual(commands[0].args, ['-ano']);
 });
 
-test('readPortOwningProcessIdentities parses Windows owner creation identities', () => {
+test('readPortOwningProcesses ignores the localized state column', () => {
+  const owners = _private.readPortOwningProcesses(4173, {
+    runCommandFn: () => ({
+      status: 0,
+      stdout: '  TCP    127.0.0.1:4173         0.0.0.0:0              ABHÖREN         777\r\n',
+      stderr: '',
+    }),
+  });
+
+  assert.deepEqual(owners, [777]);
+});
+
+test('readPortOwningProcesses fails closed when netstat fails', () => {
+  assert.throws(
+    () => _private.readPortOwningProcesses(4173, {
+      runCommandFn: () => ({ status: 1, stdout: '', stderr: 'denied' }),
+    }),
+    /Failed to list owners of port 4173: netstat exited 1/,
+  );
+});
+
+const NETSTAT_LISTENER_2468 = '  TCP    127.0.0.1:4173         0.0.0.0:0              LISTENING       2468\r\n'
+  + '  TCP    127.0.0.1:4173         127.0.0.1:50001        TIME_WAIT       0\r\n';
+
+// The first command is netstat; PowerShell runs only for the listening owners it found.
+function portIdentityCommands(netstatStdout, powershellResult) {
   const commands = [];
-  const owners = _private.readPortOwningProcessIdentities(4173, {
+  return {
+    commands,
     runCommandFn(command, args) {
       commands.push({ command, args });
-      return {
-        status: 0,
-        stdout: '[{"pid":2468,"creationIdentity":"638880000000000000"}]',
-        stderr: '',
-      };
+      return /NETSTAT\.EXE$/.test(command)
+        ? { status: 0, stdout: netstatStdout, stderr: '' }
+        : powershellResult;
     },
+  };
+}
+
+test('readPortOwningProcessIdentities captures creation identities of the netstat listeners only', () => {
+  const probe = portIdentityCommands(NETSTAT_LISTENER_2468, {
+    status: 0, stdout: '[{"pid":2468,"creationIdentity":"638880000000000000"}]', stderr: '',
   });
+  const owners = _private.readPortOwningProcessIdentities(4173, { runCommandFn: probe.runCommandFn });
 
   assert.deepEqual(owners, [{ pid: 2468, creationIdentity: '638880000000000000' }]);
-  assert.match(commands[0].args[1], /Get-NetTCPConnection -LocalPort 4173 -State Listen/);
-  assert.match(commands[0].args[1], /Where-Object \{ \[int\]\$_ -gt 0 \}/);
-  assert.match(commands[0].args[1], /\$ownerStartTime\.ToUniversalTime\(\)\.Ticks/);
+  assert.equal(probe.commands.length, 2);
+  assert.match(probe.commands[1].args[1], /^\$ownerPids = @\(2468\);/);
+  assert.match(probe.commands[1].args[1], /\$ownerStartTime\.ToUniversalTime\(\)\.Ticks/);
 });
 
-test('readPortOwningProcessIdentities excludes PID zero TIME_WAIT rows before process lookup', () => {
-  let powershellCommand = '';
-  const owners = _private.readPortOwningProcessIdentities(4173, {
-    runCommandFn(_command, args) {
-      powershellCommand = args[1];
-      return { status: 0, stdout: '[]', stderr: '' };
-    },
-  });
-
-  assert.deepEqual(owners, []);
-  assert.ok(
-    powershellCommand.indexOf('Where-Object { [int]$_ -gt 0 }')
-      < powershellCommand.indexOf('Get-Process -Id $ownerPid'),
-    'PID zero must be filtered before any process identity lookup',
-  );
-  assert.match(powershellCommand, /-State Listen/);
+test('readPortOwningProcessIdentities spawns no PowerShell for an idle port or PID zero TIME_WAIT rows', () => {
+  const idle = portIdentityCommands('  TCP    127.0.0.1:4173         127.0.0.1:50001        TIME_WAIT       0\r\n', null);
+  assert.deepEqual(_private.readPortOwningProcessIdentities(4173, { runCommandFn: idle.runCommandFn }), []);
+  assert.equal(idle.commands.length, 1, 'only netstat runs');
 });
 
 test('readPortOwningProcessIdentities skips an owner that exits during identity capture', () => {
-  const owners = _private.readPortOwningProcessIdentities(4173, {
-    runCommandFn() {
-      return { status: 0, stdout: '[]', stderr: '' };
-    },
-  });
-
-  assert.deepEqual(owners, []);
+  const probe = portIdentityCommands(NETSTAT_LISTENER_2468, { status: 0, stdout: '[]', stderr: '' });
+  assert.deepEqual(_private.readPortOwningProcessIdentities(4173, { runCommandFn: probe.runCommandFn }), []);
 });
 
 test('readPortOwningProcessIdentities fails when a live owner has no creation identity', () => {
+  const probe = portIdentityCommands(NETSTAT_LISTENER_2468, {
+    status: 1, stdout: '', stderr: 'Process 2468 has no creation identity.',
+  });
   assert.throws(
-    () => _private.readPortOwningProcessIdentities(4173, {
-      runCommandFn() {
-        return {
-          status: 1,
-          stdout: '',
-          stderr: 'Process 2468 has no creation identity.',
-        };
-      },
-    }),
+    () => _private.readPortOwningProcessIdentities(4173, { runCommandFn: probe.runCommandFn }),
     /Failed to snapshot owners of port 4173.*no creation identity/,
   );
 });
@@ -2470,6 +2492,157 @@ for (const snapshotFailure of [false, true]) test(`tests-complete without run-fi
   assert.match(result.combinedOutput, /\[playwright-wrapper-diagnostic\]/);
 });
 
+test('releaseOrphanedCrashpadHandlers stops only orphaned crashpad handlers under the run root', () => {
+  const root = path.resolve('C:/temp/album-haven-e2e-abc123');
+  const longRoot = 'C:/Users/runneradmin/AppData/Local/Temp/album-haven-e2e-abc123';
+  const handler = (pid, parentAlive, args, creationIdentity = `start-${pid}`) => ({
+    pid, parentAlive, creationIdentity, commandLine: `chrome.exe --type=crashpad-handler ${args}`,
+  });
+  const stopped = [];
+  const released = _private.releaseOrphanedCrashpadHandlers(root, {
+    realpathFn: () => longRoot,
+    readCrashpadHandlersFn: () => [
+      handler(11, false, `"--database=${root}\\playwright_chromiumdev_profile-x\\Crashpad"`),
+      handler(12, false, `--user-data-dir=${longRoot.toUpperCase()}/playwright_chromiumdev_profile-y`),
+      handler(21, true, `--database=${root}\\playwright_chromiumdev_profile-z\\Crashpad`),
+      handler(22, false, '--database=C:\\temp\\album-haven-e2e-other1\\Crashpad'),
+      handler(23, false, `--database=${root}0\\Crashpad`),
+      handler(24, false, `--database=${root}\\Crashpad`, ''),
+      handler(25, undefined, `--database=${root}\\Crashpad`),
+      { pid: 26, parentAlive: false, creationIdentity: 'start-26', commandLine: `chrome.exe --type=renderer --user-data-dir=${root}\\p` },
+    ],
+    stopProcessTreeFn(pid, options) {
+      stopped.push({ pid, options });
+    },
+  });
+
+  assert.deepEqual(released, [11, 12]);
+  assert.deepEqual(stopped, [
+    { pid: 11, options: { expectedCreationIdentity: 'start-11' } },
+    { pid: 12, options: { expectedCreationIdentity: 'start-12' } },
+  ]);
+});
+
+function startCrashpadReleaseRun({ releaseFn, platform = 'win32', ownedTempRoot = 'C:/temp/album-haven-e2e-run001' } = {}) {
+  const child = createFakeChildProcess(4242, { autoCloseOnExit: false });
+  const timerHarness = createTimerHarness();
+  const events = [];
+  const spawnOptions = [];
+  const runPromise = _private.runPlaywrightProcess(
+    ['test', '-c', 'playwright.performance.config.cjs'],
+    {},
+    600000,
+    {
+      ownedTempRoot,
+      spawnFn: (_command, _args, options) => {
+        spawnOptions.push(options);
+        return child;
+      },
+      processObject: { pid: process.pid, exitCode: null, platform },
+      releaseOrphanedCrashpadHandlersFn(root) {
+        events.push({ type: 'release', root });
+        return releaseFn(root);
+      },
+      readProcessTreeIdentitiesFn: () => [],
+      readPortOwningProcessIdentitiesFn: () => [],
+      readProcessCreationIdentityFn: () => null,
+      stopProcessTreeFn(pid) {
+        events.push({ type: 'stop', pid });
+      },
+      reclaimPortFn: () => [],
+      waitForReclaimedProcessesExitedFn: async () => {},
+      setTimeoutFn: timerHarness.setTimeoutFn,
+      clearTimeoutFn: timerHarness.clearTimeoutFn,
+      stdout: { write() {} },
+      stderr: { write(text) { events.push({ type: 'stderr', text }); } },
+    },
+  );
+  const releaseTimers = () => timerHarness.timers.filter((timer) => timer.delay === 5000);
+  const emitTestsComplete = () => child.stdout.emit('data', Buffer.from(
+    `[album-haven-playwright-result] {"version":1,"phase":"tests-complete","nonce":"${TEST_RESULT_NONCE}","status":"passed","total":1,"completed":1,"failed":0,"skipped":0,"errors":0}\n`,
+  ));
+  return { child, timerHarness, events, spawnOptions, runPromise, releaseTimers, emitTestsComplete };
+}
+
+test('an orphaned crashpad handler of this run is released after tests-complete and the run passes', async () => {
+  const ownedTempRoot = path.resolve('C:/temp/album-haven-e2e-run001');
+  const run = startCrashpadReleaseRun({
+    ownedTempRoot,
+    releaseFn() {
+      // Releasing the orphan closes the inherited pipe; Playwright then finishes normally.
+      setImmediate(() => {
+        run.child.stdout.emit('data', Buffer.from(`${PASS_FINAL_RESULT}\n`));
+        run.child.emit('exit', 0, null);
+        run.child.emit('close', 0, null);
+      });
+      return [9101, 9102];
+    },
+  });
+
+  assert.equal(run.spawnOptions[0].env.TEMP, ownedTempRoot);
+  assert.equal(run.spawnOptions[0].env.TMP, ownedTempRoot);
+  assert.deepEqual(run.releaseTimers(), [], 'nothing may be released before tests-complete');
+  run.emitTestsComplete();
+  run.emitTestsComplete();
+  assert.equal(run.releaseTimers().length, 1);
+  assert.deepEqual(run.events, []);
+  run.releaseTimers()[0].fn();
+
+  const result = await run.runPromise;
+  assert.deepEqual(run.events.filter((event) => event.type === 'release'), [{ type: 'release', root: ownedTempRoot }]);
+  const diagnostic = run.events.find((event) => event.text?.startsWith('[playwright-wrapper-crashpad-release] '));
+  assert.deepEqual(JSON.parse(diagnostic.text.split('] ')[1]), { released: 2, pids: [9101, 9102] });
+  assert.doesNotMatch(diagnostic.text, /temp|album-haven-e2e/i);
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.lifecycle.exitReason, 'authoritative-pass');
+  assert.equal(run.events.some((event) => event.type === 'stop'), false);
+});
+
+for (const scenario of ['non-windows', 'no-owned-root', 'child-closed-first']) test(`crashpad release does not run (${scenario})`, async () => {
+  const run = startCrashpadReleaseRun({
+    platform: scenario === 'non-windows' ? 'linux' : 'win32',
+    ownedTempRoot: scenario === 'no-owned-root' ? '' : 'C:/temp/album-haven-e2e-run001',
+    releaseFn: () => assert.fail('release must not run'),
+  });
+  if (scenario === 'no-owned-root') assert.equal(run.spawnOptions[0].env.TEMP, undefined);
+  run.emitTestsComplete();
+  run.child.stdout.emit('data', Buffer.from(`${PASS_FINAL_RESULT}\n`));
+  run.child.emit('exit', 0, null);
+  run.child.emit('close', 0, null);
+  const result = await run.runPromise;
+  for (const timer of run.releaseTimers()) {
+    assert.equal(timer.cleared, true);
+    timer.fn();
+  }
+  assert.equal(result.exitCode, 0);
+  assert.equal(run.events.some((event) => event.type === 'release'), false);
+});
+
+test('a failed crashpad release falls back to the finalization-timeout failure', async () => {
+  const run = startCrashpadReleaseRun({
+    releaseFn() {
+      throw new Error('C:/private/music --token=fixture-secret');
+    },
+  });
+  run.emitTestsComplete();
+  run.releaseTimers()[0].fn();
+  const diagnostic = run.events.find((event) => event.text?.startsWith('[playwright-wrapper-crashpad-release] '));
+  assert.deepEqual(JSON.parse(diagnostic.text.split('] ')[1]), { released: 0, error: { name: 'Error' } });
+  assert.doesNotMatch(diagnostic.text, /private|fixture-secret/);
+
+  await run.timerHarness.timers.find((timer) => timer.delay === 15000).fn();
+  await Promise.resolve();
+  const finalizationTimer = run.timerHarness.timers.find((timer) => timer.delay === 45000 && !timer.cleared);
+  assert.ok(finalizationTimer);
+  await finalizationTimer.fn();
+  const result = await run.runPromise;
+  const stderrText = run.events.map((event) => event.text || '').join('');
+  assert.equal(result.exitCode, 1);
+  assert.match(stderrText, /"reason":"missing-run-final"/);
+  assert.match(stderrText, /"stopReason":"finalization-timeout"/);
+  assert.deepEqual(run.events.filter((event) => event.type === 'stop'), [{ type: 'stop', pid: run.child.pid }]);
+});
+
 test('recorded managed service PID reuse never stops the replacement process', async () => {
   const child = createFakeChildProcess(4242, { autoCloseOnExit: false });
   const timerHarness = createTimerHarness();
@@ -3832,6 +4005,81 @@ test('managed isolated restart controller ignores only a missing request between
     await assert.rejects(controller.processPendingRequest(), { code: 'EACCES' });
   } finally {
     fs.readFileSync = originalReadFileSync;
+    await controller.close();
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+});
+
+function refuseControlFile(targetPath, { code = 'EPERM', times = Infinity, method = 'readFileSync' } = {}) {
+  const original = fs[method];
+  let refusals = 0;
+  fs[method] = (filename, ...args) => {
+    if (path.resolve(String(filename)) === path.resolve(targetPath) && refusals < times) {
+      refusals += 1;
+      const error = new Error(`${code}: operation not permitted, open`);
+      error.code = code;
+      error.syscall = method === 'readFileSync' ? 'open' : 'unlink';
+      throw error;
+    }
+    return original(filename, ...args);
+  };
+  return { refusals: () => refusals, restore: () => { fs[method] = original; } };
+}
+
+function createFakeControlClock() {
+  let now = 0;
+  return { nowFn: () => now, sleepSyncFn: (ms) => { now += ms; } };
+}
+
+test('managed isolated restart controller retries a control file Windows briefly refuses', async () => {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-refused-'));
+  let starts = 0;
+  const controller = _private.createManagedIsolatedAppRestartController({
+    childEnv: {}, ownedIsolatedTempRoot: ownedRoot,
+    initialChild: createFakeChildProcess(5660), ports: [4320, 4322],
+    stopManagedIsolatedAppFn: async () => {},
+    startManagedIsolatedAppFn: async () => { starts += 1; return createFakeChildProcess(5661); },
+    autoStart: false, ...createFakeControlClock(),
+  });
+  const requestPath = path.join(controller.controlDirectory, 'restart-request.json');
+  const ackPath = path.join(controller.controlDirectory, 'restart-ack.json');
+  fs.writeFileSync(requestPath, JSON.stringify({ nonce: 'refused-1' }));
+  const read = refuseControlFile(requestPath, { code: 'EPERM', times: 3 });
+  const clear = refuseControlFile(ackPath, { code: 'EBUSY', times: 2, method: 'rmSync' });
+  try {
+    assert.equal(await controller.processPendingRequest(), true);
+    assert.equal(read.refusals(), 3);
+    assert.equal(clear.refusals() >= 2, true);
+    assert.equal(controller.getFailure(), null);
+    assert.equal(starts, 1);
+    assert.deepEqual(JSON.parse(fs.readFileSync(ackPath, 'utf8')), { nonce: 'refused-1', status: 'ready' });
+  } finally {
+    clear.restore();
+    read.restore();
+    await controller.close();
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+});
+
+test('managed isolated restart controller fails a refusal that outlasts the retry window and names its step', async () => {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-refused-'));
+  const controller = _private.createManagedIsolatedAppRestartController({
+    childEnv: {}, ownedIsolatedTempRoot: ownedRoot,
+    initialChild: createFakeChildProcess(5660), ports: [4320, 4322],
+    autoStart: false, ...createFakeControlClock(),
+  });
+  const requestPath = path.join(controller.controlDirectory, 'restart-request.json');
+  fs.writeFileSync(requestPath, JSON.stringify({ nonce: 'refused-2' }));
+  const read = refuseControlFile(requestPath, { code: 'EPERM' });
+  try {
+    await assert.rejects(controller.processPendingRequest(), {
+      code: 'EPERM',
+      message: 'Managed app control step read-request failed: open EPERM',
+    });
+    assert.equal(controller.getFailure()?.code, 'EPERM');
+    assert.equal(read.refusals() > 1, true, 'the refusal was retried before failing');
+  } finally {
+    read.restore();
     await controller.close();
     fs.rmSync(ownedRoot, { recursive: true, force: true });
   }

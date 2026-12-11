@@ -69,6 +69,8 @@ const DEFAULT_RUN_TIMEOUT_MS = 3000000;
 const PLAYWRIGHT_COMPLETION_GRACE_MS = 15000;
 const PLAYWRIGHT_FINALIZATION_GRACE_MS = 45000;
 const PLAYWRIGHT_TERMINAL_COLLECTION_FAILURE_GRACE_MS = 1000;
+// Normal tests-complete to run-final gaps are about 0.5 s; this check runs only when the child is still open.
+const CRASHPAD_ORPHAN_RELEASE_DELAY_MS = 5000;
 const MANAGED_REAL_APP_COMPLETION_GRACE_MS = 30000;
 const MANAGED_SUPPORT_APP_PORT_REUSE_TIMEOUT_MS = 15000;
 const RECLAIMED_PROCESS_EXIT_TIMEOUT_MS = 15000;
@@ -91,6 +93,11 @@ const MANAGED_ISOLATED_DEPLOY_STEPS = Object.freeze(['complete', 'without-loose-
 const MANAGED_ISOLATED_RESTART_REQUEST_FILE = 'restart-request.json';
 const MANAGED_ISOLATED_RESTART_ACK_FILE = 'restart-ack.json';
 const MANAGED_ISOLATED_RESTART_POLL_INTERVAL_MS = 100;
+// Windows briefly refuses a control file that another process (the test, an indexer or a virus
+// scanner) has open. Such a refusal is retried for this long; a refusal that persists still fails.
+const CONTROL_FILE_TRANSIENT_CODES = new Set(['EPERM', 'EBUSY']);
+const CONTROL_FILE_RETRY_LIMIT_MS = 2000;
+const CONTROL_FILE_RETRY_INTERVAL_MS = 50;
 const SCAN_STATUS_SAMPLES_ENV = 'ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH';
 const MANAGED_SCAN_APP_STARTUP_TIMEOUT_MS = 120000;
 const MANAGED_ISOLATED_APP_STARTUP_TIMEOUT_MS = 120000;
@@ -1579,15 +1586,42 @@ async function stopManagedIsolatedApp(child, ports, options = {}) {
   }
 }
 
-function writeJsonAtomically(targetPath, value) {
+function retryTransientControlFileOperation(operation, options = {}) {
+  const nowFn = options.nowFn || Date.now;
+  const sleepSyncFn = options.sleepSyncFn
+    || ((ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms));
+  const deadline = nowFn() + CONTROL_FILE_RETRY_LIMIT_MS;
+  for (;;) {
+    try {
+      return operation();
+    } catch (error) {
+      if (!CONTROL_FILE_TRANSIENT_CODES.has(error?.code) || nowFn() >= deadline) throw error;
+      sleepSyncFn(CONTROL_FILE_RETRY_INTERVAL_MS);
+    }
+  }
+}
+
+function writeJsonAtomically(targetPath, value, options = {}) {
   const temporaryPath = `${targetPath}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
   fs.writeFileSync(temporaryPath, `${JSON.stringify(value)}\n`, 'utf8');
   try {
-    fs.rmSync(targetPath, { force: true });
-    fs.renameSync(temporaryPath, targetPath);
+    retryTransientControlFileOperation(() => {
+      fs.rmSync(targetPath, { force: true });
+      fs.renameSync(temporaryPath, targetPath);
+    }, options);
   } finally {
     fs.rmSync(temporaryPath, { force: true });
   }
+}
+
+// A raw file or process error keeps its code, and gains a message naming the control step and
+// system call, so the wrapper's error line says where it happened without quoting a path.
+function describeControlStepFailure(error, phase) {
+  if (!error?.syscall || error.lifecycle || error.exitCode !== undefined) return error;
+  const described = new Error(`Managed app control step ${phase} failed: ${error.syscall} ${error.code}`);
+  described.code = error.code;
+  described.cause = error;
+  return described;
 }
 
 async function cleanupManagedWatcherFixture(childEnv, options = {}) {
@@ -1664,6 +1698,7 @@ function createManagedIsolatedAppRestartController(options = {}) {
   );
   const setTimeoutFn = options.setTimeoutFn || setTimeout;
   const clearTimeoutFn = options.clearTimeoutFn || clearTimeout;
+  const controlFileRetryOptions = { nowFn: options.nowFn, sleepSyncFn: options.sleepSyncFn };
 
   let currentChild = initialChild || null;
   let currentChildRecord = null;
@@ -1751,7 +1786,10 @@ function createManagedIsolatedAppRestartController(options = {}) {
     if (!fs.existsSync(requestPath)) return null;
     let request;
     try {
-      request = JSON.parse(fs.readFileSync(requestPath, 'utf8'));
+      request = JSON.parse(retryTransientControlFileOperation(
+        () => fs.readFileSync(requestPath, 'utf8'),
+        controlFileRetryOptions,
+      ));
     } catch (error) {
       if (error?.code === 'ENOENT') return null;
       throw error;
@@ -1808,7 +1846,8 @@ function createManagedIsolatedAppRestartController(options = {}) {
         request = readPendingRequest();
         if (!request || request.nonce === lastProcessedNonce) return false;
         lastProcessedNonce = request.nonce;
-        fs.rmSync(ackPath, { force: true });
+        phase = 'clear-acknowledgment';
+        retryTransientControlFileOperation(() => fs.rmSync(ackPath, { force: true }), controlFileRetryOptions);
 
         if (request.operation === 'report-failure') {
           phase = 'fixture-cleanup';
@@ -1842,7 +1881,8 @@ function createManagedIsolatedAppRestartController(options = {}) {
           }
         }
         if (request.operation === 'stop') {
-          writeJsonAtomically(ackPath, { nonce: request.nonce, status: 'stopped' });
+          phase = 'publish-stopped';
+          writeJsonAtomically(ackPath, { nonce: request.nonce, status: 'stopped' }, controlFileRetryOptions);
           return true;
         }
 
@@ -1870,10 +1910,10 @@ function createManagedIsolatedAppRestartController(options = {}) {
         if (currentChild !== replacementChild) updateCurrentChild(replacementChild, 'start-replacement');
         else if (currentChildRecord) currentChildRecord.phase = 'playwright-run';
         phase = 'publish-ready';
-        writeJsonAtomically(ackPath, { nonce: request.nonce, status: 'ready' });
+        writeJsonAtomically(ackPath, { nonce: request.nonce, status: 'ready' }, controlFileRetryOptions);
         return true;
       } catch (error) {
-        const recordedFailure = recordFailure(error);
+        const recordedFailure = recordFailure(describeControlStepFailure(error, phase));
         if (request?.nonce) {
           const safeMessage = String(recordedFailure.message || 'managed app restart failed')
             .replace(/\s+/g, ' ')
@@ -1884,7 +1924,7 @@ function createManagedIsolatedAppRestartController(options = {}) {
             status: 'failed',
             phase,
             error: safeMessage || 'managed app restart failed',
-          });
+          }, controlFileRetryOptions);
         } else {
           fs.rmSync(ackPath, { force: true });
         }
@@ -2004,8 +2044,13 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       playwrightFinalResultControlPath.replace(/\\/g, '/'),
     )}`;
     const inheritedNodeOptions = String(childEnv.NODE_OPTIONS || '').trim();
+    // A run-owned TEMP puts Chrome profiles, and so their crashpad handlers' arguments, under this run's root.
+    const ownedTempRoot = options.ownedTempRoot ? path.resolve(options.ownedTempRoot) : '';
+    const releaseOrphanedCrashpadHandlersFn = options.releaseOrphanedCrashpadHandlersFn
+      || releaseOrphanedCrashpadHandlers;
     const automatedChildEnv = {
       ...forceAutomatedPerformanceReportClosedEnv(childEnv),
+      ...(ownedTempRoot ? { TEMP: ownedTempRoot, TMP: ownedTempRoot } : {}),
       [PLAYWRIGHT_FINAL_RESULT_NONCE_ENV]: resultNonce,
       NODE_OPTIONS: inheritedNodeOptions
         ? `${finalResultControlRequire} ${inheritedNodeOptions}`
@@ -2021,6 +2066,7 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
     let completionGraceTimer = null;
     let finalizationTimer = null;
     let hardTimeoutTimer = null;
+    let crashpadReleaseTimer = null;
     let combinedOutput = '';
     let stdoutOutput = '';
     let terminalSummaryWritten = false;
@@ -2124,6 +2170,10 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       if (finalizationTimer) {
         clearTimeoutFn(finalizationTimer);
         finalizationTimer = null;
+      }
+      if (crashpadReleaseTimer) {
+        clearTimeoutFn(crashpadReleaseTimer);
+        crashpadReleaseTimer = null;
       }
     };
 
@@ -2532,6 +2582,28 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       }, PLAYWRIGHT_TERMINAL_COLLECTION_FAILURE_GRACE_MS);
     };
 
+    // An orphaned crashpad handler keeps Playwright's inherited stdio open, so worker
+    // teardown never ends. Release only this run's orphans; a failure leaves the
+    // finalization timeout to fail the run as before.
+    const scheduleCrashpadOrphanRelease = () => {
+      if (!ownedTempRoot || processObject.platform !== 'win32') return;
+      crashpadReleaseTimer = setTimeoutFn(() => {
+        crashpadReleaseTimer = null;
+        if (childClosed) return;
+        let diagnostic;
+        try {
+          const releasedPids = releaseOrphanedCrashpadHandlersFn(ownedTempRoot);
+          if (releasedPids.length === 0) return;
+          diagnostic = { released: releasedPids.length, pids: releasedPids };
+        } catch (error) {
+          diagnostic = { released: 0, error: safeErrorSummary(error) };
+        }
+        const line = `[playwright-wrapper-crashpad-release] ${JSON.stringify(diagnostic)}\n`;
+        combinedOutput += line;
+        stderr.write(line);
+      }, CRASHPAD_ORPHAN_RELEASE_DELAY_MS);
+    };
+
     const relayChunk = (stream, chunk, source) => {
       const text = chunk.toString();
       combinedOutput += text;
@@ -2589,6 +2661,7 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       if (completionSignal.phase === 'tests-complete' && !testsCompleteObserved) {
         testsCompleteObserved = true;
         snapshotManagedServiceOwners();
+        scheduleCrashpadOrphanRelease();
       }
       if (!completionGraceTimer) {
         completionGraceTimer = setTimeoutFn(() => {
@@ -2839,13 +2912,6 @@ function stopProcessTree(pid, options = {}) {
   }
 }
 
-function parseProcessIds(stdout) {
-  return String(stdout || '')
-    .split(/\r?\n/)
-    .map((line) => Number(line.trim()))
-    .filter((value) => Number.isInteger(value) && value > 0);
-}
-
 function parseProcessIdentityRecords(stdout) {
   const normalized = String(stdout || '').trim();
   if (!normalized) {
@@ -2887,29 +2953,45 @@ function parseProcessTreeIdentityRecords(stdout) {
     ));
 }
 
+// A listening socket is the only netstat TCP row whose foreign address has port 0; matching that
+// instead of the state column keeps the parse independent of the Windows display language.
+function parseListeningPortOwners(stdout, port) {
+  const owners = new Set();
+  for (const line of String(stdout || '').split(/\r?\n/)) {
+    const fields = line.trim().split(/\s+/);
+    if (fields.length !== 5 || fields[0] !== 'TCP' || !/:0$/.test(fields[2])) continue;
+    const localPort = Number(fields[1].slice(fields[1].lastIndexOf(':') + 1));
+    const pid = Number(fields[4]);
+    if (localPort === port && Number.isInteger(pid) && pid > 0) owners.add(pid);
+  }
+  return [...owners];
+}
+
+// The port polls run several times around every managed app start; native netstat answers in a
+// fraction of the time a PowerShell Get-NetTCPConnection spawn takes.
 function readPortOwningProcesses(port, options = {}) {
   const runCommandFn = options.runCommandFn || runCommand;
-  const powershellCommand = [
-    `$connections = Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue;`,
-    'if (-not $connections) { return }',
-    '$connections | Select-Object -ExpandProperty OwningProcess -Unique | Where-Object { [int]$_ -gt 0 }',
-  ].join(' ');
-  const result = runCommandFn('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-Command', powershellCommand], {
+  const result = runCommandFn('C:\\Windows\\System32\\NETSTAT.EXE', ['-ano'], {
     stdio: 'pipe',
     windowsHide: true,
   });
   if (result.error) {
     throw result.error;
   }
-
-  return [...new Set(parseProcessIds(result.stdout))];
+  if (result.status !== 0) {
+    throw new Error(`Failed to list owners of port ${port}: netstat exited ${String(result.status)}`);
+  }
+  return parseListeningPortOwners(result.stdout, port);
 }
 
+// The owners come from netstat; PowerShell runs only to capture their creation identities, so an
+// idle port (most polls) costs no PowerShell spawn.
 function readPortOwningProcessIdentities(port, options = {}) {
   const runCommandFn = options.runCommandFn || runCommand;
+  const ownerPids = readPortOwningProcesses(port, { runCommandFn });
+  if (!ownerPids.length) return [];
   const powershellCommand = [
-    `$connections = Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue;`,
-    '$ownerPids = @($connections | Select-Object -ExpandProperty OwningProcess -Unique | Where-Object { [int]$_ -gt 0 });',
+    `$ownerPids = @(${ownerPids.join(',')});`,
     '$records = @();',
     'foreach ($ownerPid in $ownerPids) {',
     'try {',
@@ -3079,6 +3161,71 @@ function readProcessTreeIdentities(rootPid, options = {}) {
     throw new Error(`Failed to snapshot process tree ${rootPid}: ${String(result.stderr || '').trim()}`);
   }
   return parseProcessTreeIdentityRecords(result.stdout);
+}
+
+// Every Chrome crashpad handler with its command line, creation identity, and whether
+// its parent is still the process that launched it (alive and created no later).
+function readCrashpadHandlers(options = {}) {
+  const runCommandFn = options.runCommandFn || runCommand;
+  const powershellCommand = [
+    '$all = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,CommandLine);',
+    '$created = @{}; foreach ($p in $all) { $created[[int]$p.ProcessId] = $p.CreationDate }',
+    '$records = @();',
+    'foreach ($p in $all) {',
+    "if ([string]$p.CommandLine -notlike '*--type=crashpad-handler*') { continue }",
+    'try { $startTime = (Get-Process -Id $p.ProcessId -ErrorAction Stop).StartTime } catch { continue }',
+    '$parentPid = [int]$p.ParentProcessId;',
+    '$parentCreated = $created[$parentPid];',
+    '$records += [PSCustomObject]@{',
+    'pid = [int]$p.ProcessId;',
+    'creationIdentity = $startTime.ToUniversalTime().Ticks.ToString();',
+    // An unknown creation time counts as alive, so only a proven orphan is released.
+    'parentAlive = [bool]($created.ContainsKey($parentPid) -and ($null -eq $parentCreated -or $null -eq $p.CreationDate -or $parentCreated -le $p.CreationDate));',
+    'commandLine = [string]$p.CommandLine',
+    '};',
+    '}',
+    'ConvertTo-Json -InputObject $records -Compress',
+  ].join('\n');
+  const result = runCommandFn(
+    'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    ['-Command', powershellCommand],
+    { stdio: 'pipe', windowsHide: true, timeout: PROCESS_TREE_STOP_TIMEOUT_MS },
+  );
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error('Failed to snapshot crashpad handlers.');
+  const normalized = String(result.stdout || '').trim();
+  const parsed = normalized ? JSON.parse(normalized) : [];
+  return Array.isArray(parsed) ? parsed : [parsed];
+}
+
+// Stops crashpad handlers whose browser parent is gone and whose arguments name a
+// path under this run's owned temp root. Returns the PIDs it stopped.
+function releaseOrphanedCrashpadHandlers(ownedTempRoot, options = {}) {
+  const readCrashpadHandlersFn = options.readCrashpadHandlersFn || readCrashpadHandlers;
+  const stopProcessTreeFn = options.stopProcessTreeFn || stopProcessTree;
+  const realpathFn = options.realpathFn || fs.realpathSync.native;
+  const normalize = (value) => String(value || '').replace(/\//g, '\\').toLowerCase();
+  const resolvedRoot = path.resolve(ownedTempRoot);
+  // Chrome may print the 8.3 short or the long spelling of the same root.
+  const rootMarkers = [...new Set([resolvedRoot, realpathFn(resolvedRoot)])]
+    .map((root) => `${normalize(root)}\\`);
+  const releasedPids = [];
+  for (const handler of readCrashpadHandlersFn()) {
+    const pid = Number(handler?.pid);
+    const creationIdentity = String(handler?.creationIdentity || '').trim();
+    const commandLine = normalize(handler?.commandLine);
+    if (
+      !Number.isInteger(pid) || pid <= 0 || !creationIdentity
+      || handler.parentAlive !== false
+      || !commandLine.includes('--type=crashpad-handler')
+      || !rootMarkers.some((marker) => commandLine.includes(marker))
+    ) {
+      continue;
+    }
+    stopProcessTreeFn(pid, { expectedCreationIdentity: creationIdentity });
+    releasedPids.push(pid);
+  }
+  return releasedPids;
 }
 
 function reclaimPort(port, options = {}) {
@@ -3441,7 +3588,7 @@ async function runManagedPlaywrightAttempt(options = {}) {
         passthroughArgv,
         childEnv,
         runTimeoutMs,
-        { signal: playwrightAbortController.signal },
+        { signal: playwrightAbortController.signal, ownedTempRoot: ownedIsolatedTempRoot },
       ),
     );
     const managedIsolatedAppFailureSignal = managedIsolatedRestartController
@@ -3862,6 +4009,8 @@ module.exports = {
     readPortOwningProcessIdentities,
     readProcessCreationIdentity,
     readProcessTreeIdentities,
+    readCrashpadHandlers,
+    releaseOrphanedCrashpadHandlers,
     reclaimPort,
     probePortBindable,
     probePortListening,

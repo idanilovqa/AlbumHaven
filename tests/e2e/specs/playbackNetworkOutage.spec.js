@@ -3,6 +3,9 @@ import { startCpuLoad } from '../helpers/cpuLoad.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
 import { assertTitleFollowsSound, observeSwitchPresentation } from '../helpers/index.js';
 import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 // A seek's place is painted within a few frames even at full load; a regression held the page for seconds.
 // The limit is the one this check always had, below 500 ms: 500 itself fails, as the helper passes its ceiling.

@@ -1123,7 +1123,7 @@ def ensure_runtime_relation_projection_ready(
         )
         try:
             _wait_between_requests(yield_to_requests, cancel_requested)
-            ensure_gallery_projection_ready(app.config, cancel_requested=cancel_requested, catch_up_lagging=True)
+            ensure_gallery_projection_ready(app.config, cancel_requested=cancel_requested)
             # A catch-up an earlier process left behind its cursor resumes where it stopped (0344).
             start_queued_gallery_catch_up(app.config)
         except InterruptedError:
@@ -1909,12 +1909,15 @@ def request_relation_catch_up_for_state(
     - ``startup``: start-up readiness has not finished, or is between retries: its owner publishes the
       relations, so nothing is started here.
     - ``none``: the retries are spent; the failure stays shown until a Full Rescan rebuilds the relations.
+    - ``ready``: start-up made them current while the scan ran (FTC-OPS-016): nothing is handed.
     """
     from music_app.services.relation_reconciliation import request_relation_reconciliation
     from music_app.services.relation_startup_retry import request_startup_relation_retry
 
     reason = str(library_state.get("relation_projection_rebuild_reason") or "")
-    if reason in ("reconciliation_required", "reconciliation_retrying"):
+    if reason == "healthy" and library_state.get("relation_projection_ready"):
+        handed_to = "ready"
+    elif reason in ("reconciliation_required", "reconciliation_retrying"):
         request_relation_reconciliation(config)
         handed_to = "reconciliation"
     elif reason in ("startup_rebuild_failed", "needs_initialization"):
@@ -1922,7 +1925,9 @@ def request_relation_catch_up_for_state(
     else:
         handed_to = "startup"
     library_state["relation_scan_handed_to"] = handed_to
-    if logger is not None:
+    if logger is not None and handed_to == "ready":
+        logger.info("Scan found relations made current while it ran; nothing handed.")
+    elif logger is not None:
         logger.info("Scan found relations not ready (reason=%s); handed to %s, no inline rebuild.", reason, handed_to)
     return handed_to
 

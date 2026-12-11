@@ -302,6 +302,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       await tab.page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
       await tab.page.mouse.wheel(view.horizontal ? target - view.offset : 0,
         view.horizontal ? 0 : target - view.offset);
+      const expected = { selector: tab.sidebarListSelector, itemSelector: tab.listItemSelector, target };
       await tab.waitForPageCondition(expected => {
         const node = document.querySelector(expected.selector);
         if (!node) return false;
@@ -316,7 +317,22 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
         return horizontal
           ? first.left <= viewport.left + rows[0].offsetWidth && last.right >= viewport.right - rows.at(-1).offsetWidth
           : first.top <= viewport.top + rows[0].offsetHeight && last.bottom >= viewport.bottom - rows.at(-1).offsetHeight;
-      }, { timeout: Math.max(1, deadline - Date.now()) }, { selector: tab.sidebarListSelector, itemSelector: tab.listItemSelector, target });
+      }, { timeout: Math.max(1, deadline - Date.now()) }, expected).catch(async (error) => {
+        // Say where the list stopped: its offset, extent and the mounted window's edges against the viewport.
+        // parity-check: allow-read-only-measurement-evaluate -- failure diagnostics only, after the wait failed
+        const seen = await tab.page.evaluate(({ selector, itemSelector }) => {
+          const node = document.querySelector(selector);
+          if (!node) return 'no list';
+          const rows = Array.from(node.querySelectorAll(itemSelector));
+          const box = node.getBoundingClientRect();
+          const edge = (row) => (row ? Math.round(row.getBoundingClientRect().top - box.top) + '..' + Math.round(row.getBoundingClientRect().bottom - box.top) : '-');
+          return JSON.stringify({ scrollTop: node.scrollTop, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight,
+            rows: rows.length, first: edge(rows[0]), last: edge(rows.at(-1)), dataset: { ...node.dataset },
+            tail: Array.from(node.children).slice(-3).map(child => `${child.tagName}${child.getAttribute('data-problematic-virtual-spacer') ? ':spacer' : ''}${child.hasAttribute('data-problematic-list-footer') ? ':footer' : ''}${child.hasAttribute('data-problematic-scroll-retainer') ? ':retainer' : ''} ${Math.round(child.getBoundingClientRect().height)}px`) });
+        }, expected).catch(() => 'unreadable');
+        error.message += `\nThe list did not settle at ${target} (wheel from ${view.offset}, extent ${view.extent}, viewport ${view.viewport}); it showed ${seen}`;
+        throw error;
+      });
     };
     let view = await readScroll();
     const originalOffset = view.offset;
@@ -1280,11 +1296,14 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     this.verifyExclusionRequest(await requestStarted);
     return {
       isAcknowledgementSettled: () => acknowledgementSettled,
+      // Resolves to the server's write status: "applied", or "pending" when a held publication made it
+      // keep the exclusion as an intent (it waits at most PUBLICATION_WAIT_MS for the lock).
       waitForAcknowledgement: async () => {
         const response = await acknowledgement;
         if (!response.ok()) {
           throw new Error(`Problem Exclusion creation returned HTTP ${response.status()}.`);
         }
+        return String((await response.json())?.status || '');
       },
     };
   }

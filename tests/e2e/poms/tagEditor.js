@@ -172,6 +172,8 @@ export class TagEditor extends BasePage {
     this.repairAlertMessage = page.locator(this.repairAlertMessageSelector);
     this.repairAlertLogHistory = page.locator(this.repairAlertLogHistorySelector);
     this.repairAlertDismiss = this.repairAlert.getByRole('button', { name: 'Dismiss repair alert', exact: true });
+    // Its own notice: the save's alert keeps its progress (owner, 2026-12-11).
+    this.foldUncheckedNotice = page.locator('#toast-layer .toast').filter({ hasText: /fold couldn.t be checked/iu });
   }
 
   // Owner-approved (2026-11-29): the library state a saved notification returns to is the one after the save's

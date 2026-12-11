@@ -1935,6 +1935,11 @@ async def tag_editor_fold_decision(request: Request) -> JSONResponse:
     except Exception:
         _asgi_logger(request).exception("The stray fold decision failed.")
         return _json_response(({"ok": False, "code": "failed"}, 503))
+    if not decision["ok"]:
+        _asgi_logger(request).warning(
+            "The stray fold decision was refused: %s%s.", decision.get("code"),
+            " after one re-ask" if decision.get("reasked") else "",
+        )
     return JSONResponse(
         decision, status_code=200 if decision["ok"] else 409, headers={"Cache-Control": "no-store"},
     )

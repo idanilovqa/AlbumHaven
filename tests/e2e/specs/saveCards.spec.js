@@ -16,7 +16,6 @@ const BUDGET_MS = 150 + 200;
 const SAVE_PATH = '**/utilities/edit-tags';
 const SAVED_NOTICE = /^Saved changes to \d+ tracks? in “.+”\.$/u;
 const RUNNING_NOTICE = /^Updating \d+ tracks? in “.+”\.$/u;
-const FOLD_UNCHECKED = /fold couldn.t be checked/iu;
 const TWIN = 'Twin Release';
 // After TWIN by name: a scan numbers albums by name, and an equal-size fold keeps the older album's card.
 const OTHER = 'Unrelated Release';
@@ -211,7 +210,7 @@ test.describe('Cards change at Save', () => {
     page, managedAppLifecycle, galleryActions, appBarActions, tagEditorActions,
   }) => {
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [TWIN, OTHER, 'Third Release']);
-    const alert = tagEditorActions.tagEditor.repairAlert;
+    const { foldUncheckedNotice, repairAlertMessage } = tagEditorActions.tagEditor;
     const cardTitles = async () => (await galleryActions.galleryPage.albumCard.cards.locator(
       galleryActions.galleryPage.albumCard.titleButtonSelector,
     ).allTextContents()).map(name => name.trim()).sort();
@@ -233,8 +232,9 @@ test.describe('Cards change at Save', () => {
         await decisionGate.release();
         decisionGate = null;
       }
-      await expect(alert).toBeVisible();
-      await expect(alert).toContainText(FOLD_UNCHECKED);
+      await expect(foldUncheckedNotice).toBeVisible();
+      // The held save is still running, and its alert still says so.
+      await expect(repairAlertMessage).toHaveText(RUNNING_NOTICE);
       await decisionGate?.dispose();
       decisionGate = null;
       await finishSave(page);

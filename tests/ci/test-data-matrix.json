@@ -103143,6 +103143,36 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/albumDetailsReopenCache.functional.spec.js",
+    "case": "FTC-ALBUM-DETAILS-045 an album opened again shows at once from memory, asks only whether it changed, and shows a saved edit",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "tag-edit:sparse-genre",
+      "tag-edit:sparse-track-name",
+      "album:sparse-title-reopen"
+    ],
+    "filesystemScenarios": [
+      "media-copy:sparse-genre",
+      "media-copy:sparse-track-name"
+    ],
+    "expectedContracts": [
+      "reopened-album-details-complete-first-frame",
+      "reopened-album-details-cover-unchanged",
+      "reopen-one-conditional-304-no-body",
+      "reopen-after-own-save-shows-saved-tag"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-album-details-045",
+      "filesystemCopy": "media/cases/ftc-album-details-045"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/windowRefocusFirstAction.functional.spec.js",
     "case": "FTC-REFOCUS-001 the click that brings the window back does nothing, and once the window is back the first click or key acts at once",
     "profile": "functional-core",

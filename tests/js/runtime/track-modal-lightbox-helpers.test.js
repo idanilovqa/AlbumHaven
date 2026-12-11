@@ -17,6 +17,7 @@ const helperPath = path.join(
   'track-modal-lightbox-helpers.js',
 );
 const helperSource = fs.readFileSync(helperPath, 'utf8');
+const albumDetailsCachePath = path.join(path.dirname(helperPath), 'album-details-cache.js');
 
 class FakeClassList {
   constructor() {
@@ -287,6 +288,10 @@ function loadHelper(options = {}) {
     hideVersionContextMenu() {
       context.hideVersionContextMenuCalls += 1;
     },
+    refreshOpenTrackModalVersionStateCalls: [],
+    refreshOpenTrackModalVersionState(albumKey, album) {
+      context.refreshOpenTrackModalVersionStateCalls.push({ albumKey, album });
+    },
     renderTrackModalReleaseCalls: [],
     renderTrackModalReleaseAlbums: [],
     renderTrackModalRelease(album) {
@@ -446,6 +451,7 @@ function loadHelper(options = {}) {
   vm.createContext(context);
   loadPendingProjectionFetch(context);
   vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'album-artbox.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(albumDetailsCachePath, 'utf8'), context, { filename: albumDetailsCachePath });
   vm.runInContext(helperSource, context, { filename: helperPath });
 
   return {
@@ -4404,4 +4410,208 @@ test('Album Details loading its details again keeps the album\'s saved covers in
   for (const id of ['two', 'three']) {
     assert.ok(cover.includes(`/cover?library_id=1&album_id=7&selection_id=${id}&size=480`), `${id} shows behind it`);
   }
+});
+
+// Owner 2026-12-11: "When I open the same album's album details in a row ... album details should not be loaded
+// every time ... they can update info in the background, after cached page opened immediately."
+const REOPEN_CARD = Object.freeze({
+  key: 'alpha', album_id: 7, name: 'Album Alpha', album_artist: 'Chris Buck', year: '2001', preview_only: true, track_count: 2,
+});
+
+function reopenDetails(titles = ['One', 'Two']) {
+  return {
+    ...REOPEN_CARD,
+    preview_only: false,
+    tracks: titles.map((title, index) => ({ path: `alpha-${index + 1}.mp3`, title })),
+    track_rows: titles.map((title, index) => ({ path: `alpha-${index + 1}.mp3`, display_title: title })),
+  };
+}
+
+function detailsResponse(album, etag) {
+  return {
+    ok: true, status: 200, headers: { get: (name) => (name === 'ETag' ? etag : null) }, json: async () => ({ ok: true, album }),
+  };
+}
+
+const notModifiedResponse = (etag) => ({
+  ok: false, status: 304, headers: { get: (name) => (name === 'ETag' ? etag : null) },
+  json: async () => { throw new SyntaxError('Unexpected end of JSON input'); },
+});
+
+// The page holds Album Alpha's details from an open, closed again; then the library changes elsewhere, which drops
+// the loaded details (invalidateAllHydratedTrackModalAlbumDetails). `conditional` answers the check.
+async function openedThenLibraryChanged({ conditional, card = REOPEN_CARD } = {}) {
+  const loaded = loadHelper({
+    initialAlbums: [card],
+    onFetchAlbumDetails: ({ requestOptions }) => (requestOptions.headers?.['If-None-Match']
+      ? conditional(requestOptions.headers['If-None-Match'])
+      : detailsResponse(reopenDetails(), '"one"')),
+  });
+  const { context } = loaded;
+  context.openTrackModal(REOPEN_CARD);
+  await flushMicrotasks();
+  assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha']);
+  context.closeTrackModal();
+  context.state.status.inventory_mutation_revision = 1;
+  context.invalidateAllHydratedTrackModalAlbumDetails(1);
+  assert.equal(context.getCachedHydratedTrackModalAlbum('alpha'), null, 'the loaded details are dropped as before');
+  context.state.gallery.albumIndex.set('alpha', card);
+  return { ...loaded, before: context.fetchCalls.length };
+}
+
+test('FTC-ALBUM-DETAILS-045: an album opened again after a library change shows at once from memory and asks once with its ETag', async () => {
+  let answer = null;
+  const { context, before } = await openedThenLibraryChanged({
+    conditional: () => new Promise((resolve) => { answer = resolve; }),
+  });
+
+  context.openTrackModal(REOPEN_CARD);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // Shown from memory before the server answers.
+  assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha', 'alpha']);
+  assert.deepEqual(context.renderTrackModalReleaseAlbums[1].tracks.map((track) => track.title), ['One', 'Two']);
+  const sent = context.fetchCalls.slice(before);
+  assert.deepEqual(sent.map((call) => [call.url, call.requestOptions.headers['If-None-Match'], call.requestOptions.cache]), [
+    ['/album-details?album_key=alpha&album_id=7', '"one"', 'no-store'],
+  ]);
+
+  answer(notModifiedResponse('"one"'));
+  await flushMicrotasks();
+  assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha', 'alpha'], 'unchanged: the page stays as it was shown');
+  assert.deepEqual(context.refreshOpenTrackModalVersionStateCalls, []);
+  assert.deepEqual(context.showToastCalls, []);
+
+  // Checked, the copy is loaded details again: the next open asks nothing.
+  context.closeTrackModal();
+  context.openTrackModal(REOPEN_CARD);
+  await flushMicrotasks();
+  assert.equal(context.fetchCalls.length, before + 1);
+  assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha', 'alpha', 'alpha']);
+});
+
+test('an album that changed while closed opens from memory, then takes the new details in place', async () => {
+  const changed = reopenDetails(['One (Remastered)', 'Two']);
+  const { context, before } = await openedThenLibraryChanged({ conditional: () => detailsResponse(changed, '"two"') });
+
+  context.openTrackModal(REOPEN_CARD);
+  await flushMicrotasks();
+
+  assert.equal(context.fetchCalls.length, before + 1);
+  assert.deepEqual(context.renderTrackModalReleaseAlbums.at(-1).tracks.map((track) => track.title), ['One', 'Two']);
+  assert.equal(context.refreshOpenTrackModalVersionStateCalls.length, 1);
+  const [{ albumKey, album }] = context.refreshOpenTrackModalVersionStateCalls;
+  assert.equal(albumKey, 'alpha');
+  assert.deepEqual(album.tracks.map((track) => track.title), ['One (Remastered)', 'Two']);
+  assert.equal(context.getCachedHydratedTrackModalAlbum('alpha'), album, 'the new details are loaded details');
+});
+
+test('an album the server no longer has under its key follows the server, never the copy shown', async () => {
+  const { context, before } = await openedThenLibraryChanged({
+    conditional: () => ({ ok: false, status: 404, headers: { get: () => null }, json: async () => ({ ok: false, error: 'Album not found' }) }),
+  });
+  let followed = 0;
+  context.refreshOpenTrackModalAfterInventoryMutation = async () => { followed += 1; return true; };
+
+  context.openTrackModal(REOPEN_CARD);
+  await flushMicrotasks();
+
+  assert.equal(context.fetchCalls.length, before + 1);
+  assert.equal(followed, 1, 'the open album follows the lineage like any library change');
+  context.closeTrackModal();
+  context.openTrackModal(REOPEN_CARD);
+  assert.match(context.getTrackModalElements().list.innerHTML, /Loading album details/, 'the copy is gone');
+});
+
+test('a card that already names other tracks (a split or a merge) loads the album, never the copy', async () => {
+  const { context, before } = await openedThenLibraryChanged({
+    conditional: () => { throw new Error('a split album is never checked from its copy'); },
+    card: { ...REOPEN_CARD, track_count: 1 },
+  });
+
+  context.openTrackModal({ ...REOPEN_CARD, track_count: 1 });
+
+  assert.match(context.getTrackModalElements().list.innerHTML, /Loading album details/);
+  await flushMicrotasks();
+  const sent = context.fetchCalls.slice(before);
+  assert.deepEqual(sent.map((call) => call.requestOptions.headers['If-None-Match']), [undefined]);
+});
+
+test('a save of the album drops the copy at once, so the reopen loads the saved details', async () => {
+  for (const save of [
+    (context, album) => context.invalidateHydratedTrackModalAlbumDetails([album]),
+    // An edit shown before it is saved replaces the loaded details: the copy goes too.
+    (context, album) => context.cacheHydratedTrackModalAlbum('alpha', { ...album, name: 'Album Alpha (edited)' }),
+  ]) {
+    const loaded = loadHelper({
+      initialAlbums: [REOPEN_CARD],
+      onFetchAlbumDetails: () => detailsResponse(reopenDetails(), '"one"'),
+    });
+    const { context } = loaded;
+    context.openTrackModal(REOPEN_CARD);
+    await flushMicrotasks();
+    context.closeTrackModal();
+    save(context, context.renderTrackModalReleaseAlbums[0]);
+    context.state.status.inventory_mutation_revision = 1;
+    context.invalidateAllHydratedTrackModalAlbumDetails(1);
+    context.state.gallery.albumIndex.set('alpha', REOPEN_CARD);
+    const before = context.fetchCalls.length;
+
+    context.openTrackModal(REOPEN_CARD);
+
+    assert.match(context.getTrackModalElements().list.innerHTML, /Loading album details/);
+    await flushMicrotasks();
+    assert.deepEqual(context.fetchCalls.slice(before).map((call) => call.requestOptions.headers['If-None-Match']), [undefined]);
+  }
+});
+
+test('details answered from the device copy are never kept to open from memory', async () => {
+  const { context } = loadHelper({
+    initialAlbums: [REOPEN_CARD],
+    onFetchAlbumDetails: () => ({
+      ok: true, status: 200,
+      headers: { get: (name) => ({ 'X-Album-Haven-App-Copy': 'cache', ETag: '"kept"' }[name] ?? null) },
+      json: async () => ({ ok: true, album: reopenDetails() }),
+    }),
+  });
+  context.openTrackModal(REOPEN_CARD);
+  await flushMicrotasks();
+  assert.equal(context.findOpenedAlbumDetails('alpha', 7), null);
+});
+
+test('hovering a card kept from an open loads nothing ahead: the open checks it then', async () => {
+  const { context, before } = await openedThenLibraryChanged({ conditional: () => notModifiedResponse('"one"') });
+  context.queueTrackModalAlbumDetailsPrewarm('alpha');
+  await flushMicrotasks();
+  assert.equal(context.fetchCalls.length, before);
+});
+
+// Request-capture contract (tests/ci/bounded-interactions.json, fetchTrackModalAlbumDetails): opening an album
+// again from memory after a library change sends one conditional request and never the whole details again.
+test('request capture: an album opened again from memory after a library change asks once, conditionally', async () => {
+  const id = 'js:runtime/track-modal-lightbox-helpers.js#fetchTrackModalAlbumDetails';
+  await measureInteractionContract(id, {
+    setup: async (opens) => {
+      const { context } = await openedThenLibraryChanged({ conditional: (etag) => notModifiedResponse(etag) });
+      return { context, opens };
+    },
+    async act({ context, opens }, pass) {
+      context.state.status.inventory_mutation_revision += 1;
+      context.invalidateAllHydratedTrackModalAlbumDetails(context.state.status.inventory_mutation_revision);
+      const before = context.fetchCalls.length;
+      for (let open = 0; open < opens; open += 1) {
+        context.closeTrackModal();
+        context.openTrackModal(REOPEN_CARD);
+        await flushMicrotasks();
+      }
+      const sent = context.fetchCalls.slice(before);
+      if (pass === 1) {
+        assert.deepEqual(sent.map((call) => [call.url, call.requestOptions.headers['If-None-Match']]), [
+          ['/album-details?album_key=alpha&album_id=7', '"one"'],
+        ]);
+      }
+      return { requests: sent.map((call) => call.url) };
+    },
+  });
 });

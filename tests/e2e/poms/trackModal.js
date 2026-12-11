@@ -405,7 +405,11 @@ export class TrackModal extends BasePage {
       const samples = [];
       const inspect = (phase) => {
         if (dialog.hidden || getComputedStyle(dialog).display === 'none') return;
+        const coverImage = dialog.querySelector('#track-modal-cover img');
         samples.push({
+          cover: coverImage
+            ? { src: coverImage.currentSrc || coverImage.src, decoded: coverImage.complete && coverImage.naturalWidth > 0 }
+            : { src: '', decoded: false },
           phase,
           observedAt: Date.now(),
           title: String(dialog.querySelector('#track-modal-title')?.textContent || '').trim(),

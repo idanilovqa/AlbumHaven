@@ -82,6 +82,7 @@ const expectedRuntimeOrder = [
   'playback-engine.js',
   'playback-ownership-helpers.js',
   'modal-and-overlay-helpers.js',
+  'album-details-cache.js',
   'track-modal-lightbox-helpers.js',
   'player-waveform-peaks.js',
   'loop-range-controls.js',

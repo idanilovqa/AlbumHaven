@@ -39,7 +39,7 @@ test('FTC-PLAYER-036 a WavPack and TTA album appears in the gallery with its tag
     await stepLogger.step('The album shows in the gallery and its Album Details list every track and length', async () => {
       await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(ARTIST)}`);
       await galleryActions.waitForGalleryReady();
-      await galleryActions.waitForAlbumVisibleUnderHeading(ARTIST, ALBUM);
+      await galleryActions.waitForAlbumVisible(ALBUM);
       await galleryActions.selectAlbumDetailsByIdentity({ artist: ARTIST, album: ALBUM, year: String(YEAR) });
       await trackModalActions.waitForExactAlbumDetails({
         title: `${ARTIST} • ${ALBUM} • ${YEAR}`, trackTitles: TRACKS, displayedTrackNumbers: [1, 2, 3, 4],

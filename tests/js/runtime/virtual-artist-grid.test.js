@@ -7390,11 +7390,11 @@ for (const mode of ['cards', 'covers']) {
         previousWidth = width;
         assert.deepEqual([...preview.cards.values()], originalCards, 'A draw must retain the native touched card nodes.');
         for (const card of preview.cards.values()) {
-          const [, x, y] = card.style.transform.match(/translate3d\(([-\d.]+)px, ([-\d.]+)px, 0\)/);
+          const [x, y] = [card.style.left, card.style.top].map(Number.parseFloat);
           assert.ok(Number.isFinite(Number(x)) && Number.isFinite(Number(y)));
           assert.ok(Number(x) >= 0 && Number(x) + width <= 386 + .001);
         }
-        const anchorY = Number(anchor.style.transform.match(/, ([-\d.]+)px, 0\)/)[1]);
+        const anchorY = Number.parseFloat(anchor.style.top);
         if (scrollTop) assert.ok(Math.abs(anchorY + width * .4 - scrollEl.scrollTop - 300) <= .001);
         else {
           assert.equal(scrollEl.scrollTop, 0);
@@ -7636,7 +7636,7 @@ for (const mode of ['cards', 'covers']) {
     assert.equal(sectionNode.parentNode, container);
     assert.ok(preview.added.length > 0);
     const added = [...preview.added];
-    originals[0].style.transform = 'translate3d(10px, 20px, 0)';
+    Object.assign(originals[0].style, { left: '10px', top: '20px' });
     grid._touchScrollGestureActive = true;
     grid._albumCardPointerGestureActive = true;
     assert.equal(grid.finishPinchPreview(3, { cancelled: true }), null);
@@ -8697,7 +8697,7 @@ test('mobile pinch extends its layout window a few sections per frame and keeps 
   assert.ok(tops.every((top, index) => Number.isFinite(top) && (!index || top > tops[index - 1])),
     'every label stays modeled and ordered around the window');
   for (const card of preview.cards.values()) {
-    if (card.style.transform) assert.match(card.style.transform, /^translate3d\([\d.]+px, [\d.]+px, 0\)$/);
+    assert.match(`${card.style.left} ${card.style.top}`, /^[\d.]+(px)? [\d.]+(px)?$/);
   }
   grid.finishPinchPreview(3, { cancelled: true });
   assert.deepEqual(cards.map(card => card.style), cards.map(() => ({})));
@@ -8809,7 +8809,7 @@ function createArtistTreeFoldScene({ direction, mode = 'cards', artistCount = 3,
   };
   grid.captureScrollAnchor = () => ({ ...anchor });
   const cardPlace = (card) => {
-    const [, x, y] = card.style.transform.match(/translate3d\(([-\d.]+)px, ([-\d.]+)px, 0\)/).map(Number);
+    const [x, y] = [card.style.left, card.style.top].map(Number.parseFloat);
     return { x, top: Number(grid._pinchPreview.contentOffset) + y - grid.scrollEl.scrollTop, width: Number.parseFloat(card.style.width) };
   };
   return {
@@ -8951,7 +8951,7 @@ test('desktop artist-tree toggled again mid-motion restores the DOM before captu
   let restoredWhenCaptured = null;
   const capture = grid.captureScrollAnchor;
   grid.captureScrollAnchor = (options) => {
-    restoredWhenCaptured = anchored.cards.every(card => !card.style.transform);
+    restoredWhenCaptured = anchored.cards.every(card => !card.style.left && !card.style.top);
     return capture(options);
   };
   grid.onArtistTreeToggleStarting({ detail: { folded: true, railWidth: { from: 150, to: 64 } } });

@@ -40,6 +40,7 @@ from music_app.services.playback_pcm import (
 
 
 LAUNCHER_PATH = Path("tests/e2e/support/isolatedLibraryApp.py")
+_REAL_ARTWORK_CACHE_ROOT = isolatedLibraryApp._fixture_artwork_cache_root
 
 
 @pytest.fixture(autouse=True)
@@ -5758,6 +5759,19 @@ def test_provider_artwork_spec_is_materialized_to_declared_dimensions(tmp_path):
     ).hexdigest()
     with Image.open(prepared_path) as prepared_image:
         assert prepared_image.size == (120, 80)
+
+
+def test_provider_artwork_cache_outlives_the_run_owned_temp_folder(monkeypatch, tmp_path):
+    monkeypatch.setenv("TEMP", str(tmp_path / "run-owned"))
+    monkeypatch.setenv("TMP", str(tmp_path / "run-owned"))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path / "job"))
+    assert _REAL_ARTWORK_CACHE_ROOT() == tmp_path / "job" / "album-haven-e2e-artwork-cache"
+    monkeypatch.delenv("RUNNER_TEMP")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user"))
+    assert _REAL_ARTWORK_CACHE_ROOT() == (
+        tmp_path / "user" / "Temp" / "album-haven-e2e-artwork-cache"
+    )
 
 
 def test_provider_artwork_renders_once_and_each_attempt_owns_its_copy(tmp_path, monkeypatch):

@@ -3998,7 +3998,12 @@ def _fixture_jpeg_derivative(
 
 
 def _fixture_artwork_cache_root() -> Path:
-    return Path(tempfile.gettempdir()) / _ARTWORK_CACHE_DIRECTORY
+    """A folder that outlives each run: the wrapper gives every run a TEMP of its own (for Chrome's
+    crash reporters), so the cache sits in the job's RUNNER_TEMP, or the user's own temp folder."""
+    job_root = os.environ.get("RUNNER_TEMP") or (
+        str(Path(os.environ["LOCALAPPDATA"]) / "Temp") if os.environ.get("LOCALAPPDATA") else ""
+    )
+    return Path(job_root or tempfile.gettempdir()) / _ARTWORK_CACHE_DIRECTORY
 
 
 def _render_cached_jpeg_derivative(

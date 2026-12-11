@@ -61,6 +61,19 @@ function resolveSidebarArtistCount(view = {}, sidebarArtists = []) {
   return sidebarArtists.length;
 }
 
+// The tree a sidebar shows: the root tree is held a window at a time (artists_sidebar_start, 0374) of its
+// artist_count; any other list (a search's matches, an override) is whole.
+function resolveSidebarArtistList(view = {}, sidebarArtists = []) {
+  if (!Array.isArray(sidebarArtists)) return sidebarArtists;
+  const start = view?.artists_sidebar_start;
+  const windowed = sidebarArtists === view?.artists_sidebar && Number.isSafeInteger(start) && start >= 0;
+  return window.NavigationTree.windowedList(
+    sidebarArtists,
+    windowed ? start : 0,
+    windowed ? resolveSidebarArtistCount(view, sidebarArtists) : sidebarArtists.length,
+  );
+}
+
 const SIDEBAR_VIRTUALIZATION_THRESHOLD = 200;
 const SIDEBAR_VIRTUAL_WINDOW_SIZE = 160;
 const SIDEBAR_VIRTUAL_OVERSCAN = 40;
@@ -130,15 +143,28 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
     ? Boolean(options.showAllArtistsOverride)
     : view.show_all_artists_sidebar_link !== false;
   const selectedArtist = resolveSidebarSelectedArtist(view, options);
-  const artistCount = resolveSidebarArtistCount(view, sidebarArtists);
+  const artistList = resolveSidebarArtistList({}, sidebarArtists);
+  const artistCount = resolveSidebarArtistCount(view, artistList);
   const allArtistsActive = Object.prototype.hasOwnProperty.call(options, 'allArtistsActiveOverride')
     ? Boolean(options.allArtistsActiveOverride)
     : Boolean(activeSurface === 'albums' && (view.all_artists_active || (!view.query && !selectedArtist)));
   const renderItem = window.NavigationTree.renderItem;
-  const virtualWindow = options.virtualWindow?.virtualized
+  const requestedWindow = options.virtualWindow?.virtualized
     ? options.virtualWindow
-    : { virtualized: false, start: 0, end: sidebarArtists.length, before: 0, after: 0 };
-  const visibleArtists = sidebarArtists.slice(virtualWindow.start, virtualWindow.end);
+    : { virtualized: false, start: 0, end: artistList.length, before: 0, after: 0 };
+  // Only the rows the window holds; the spacers stand for the rest until their window arrives.
+  const heldStart = Math.min(Math.max(requestedWindow.start, artistList.start), artistList.end);
+  const heldEnd = Math.max(heldStart, Math.min(requestedWindow.end, artistList.end));
+  const virtualWindow = requestedWindow.virtualized
+    ? {
+      ...requestedWindow,
+      start: heldStart,
+      end: heldEnd,
+      before: getSidebarVirtualSpacerHeight(heldStart),
+      after: getSidebarVirtualSpacerHeight(artistList.length - heldEnd),
+    }
+    : requestedWindow;
+  const visibleArtists = artistList.slice(virtualWindow.start, virtualWindow.end).filter(Boolean);
   let html = showAllArtistsLink ? renderItem({
     label: 'All artists', href: '/albums', key: 'all-artists', count: artistCount,
     selected: allArtistsActive, attributes: { 'data-nav': '1', 'data-sidebar-all-artists': '1' },
@@ -194,6 +220,7 @@ function sidebarArtistGeneration(sidebarArtists) {
 }
 
 function buildSidebarStructureSignature(sidebarArtists = [], options = {}) {
+  const artistList = resolveSidebarArtistList({}, sidebarArtists);
   const showAllArtistsLink = Object.prototype.hasOwnProperty.call(options, 'showAllArtistsOverride')
     && options.showAllArtistsOverride !== null
     ? (options.showAllArtistsOverride ? '1' : '0')
@@ -201,7 +228,7 @@ function buildSidebarStructureSignature(sidebarArtists = [], options = {}) {
   const virtualWindow = options.virtualWindow?.virtualized
     ? `${options.virtualWindow.start}:${options.virtualWindow.end}`
     : 'all';
-  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${virtualWindow}`;
+  return `${showAllArtistsLink}:${sidebarArtistGeneration(artistList.rows)}:${artistList.start}:${artistList.length}:${virtualWindow}`;
 }
 
 function applySidebarSelectionMarkup(container, options = {}) {

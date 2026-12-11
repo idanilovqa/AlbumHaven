@@ -810,6 +810,14 @@ function hydrateArtistNonAlbumAvailability() {
   return request.promise;
 }
 
+// The library-wide list arrives a page at a time (0373): the first answer names every section with its count,
+// length and where it continues ("" before its first row, null once complete). A search's list is not paged.
+function storeLibraryLooseTrackPages(payload) {
+  const sections = Array.isArray(payload?.library_non_album_sections) ? payload.library_non_album_sections : null;
+  state.view.library_non_album_sections = sections && sections.map((section) => ({ ...section }));
+  state.view.library_non_album_track_total = sections ? Number(payload.library_non_album_track_total) || 0 : null;
+}
+
 function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
   const view = state.view || {};
   const scopeKey = getLibraryNonAlbumScopeKey(view);
@@ -837,6 +845,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     const probed = view.library_non_album_search_probe_scope === scopeKey
       || (searching && view.library_non_album_search_match === false);
     const payload = probed ? null : await fetchLibraryNonAlbumPayload(buildLibraryNonAlbumRequestUrl(view));
+    let listPayload = payload;
     let tracks = libraryTracks(payload);
     const searchMatched = searching && tracks.length > 0;
     if (getLibraryNonAlbumScopeKey(state.view || {}) !== scopeKey) return askCurrentScope();
@@ -847,6 +856,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     if (payload?.non_album_tracks_partial) {
       // Shown now; the same bounded back-off keeps asking until more rows or the ready list replace them.
       state.view.library_non_album_tracks = tracks;
+      storeLibraryLooseTrackPages(payload);
       state.view.library_non_album_tracks_partial_scope = scopeKey;
       request.deferred = true;
       if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
@@ -865,12 +875,12 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
         return [];
       }
       // A search narrows Loose Tracks only when it found loose tracks.
-      tracks = libraryTracks(await fetchNonAlbumPayload(
-        buildLibraryNonAlbumRequestUrl(view, { withQuery: false }),
-      ));
+      listPayload = await fetchNonAlbumPayload(buildLibraryNonAlbumRequestUrl(view, { withQuery: false }));
+      tracks = libraryTracks(listPayload);
       if (getLibraryNonAlbumScopeKey(state.view || {}) !== scopeKey) return askCurrentScope();
     }
     state.view.library_non_album_tracks = tracks;
+    storeLibraryLooseTrackPages(listPayload);
     state.view.library_non_album_tracks_search_matched = searchMatched;
     state.view.library_non_album_tracks_hydrated_scope = scopeKey;
     delete state.view.library_non_album_tracks_partial_scope;
@@ -1107,7 +1117,16 @@ function buildNonAlbumTrackSectionsMarkup(items) {
 // totals are whole from the first paint; only rows arrive later.
 const LOOSE_TRACKS_ROWS_PER_CHUNK = 100;
 
-function planNonAlbumTrackSections(items, { firstRows = Infinity } = {}) {
+// A paged section's heading, as the sections built from the rows name theirs.
+function looseTrackSectionTitle(type, collectionName) {
+  if (type === 'Interview') return 'Interviews';
+  if (!type) return 'Other';
+  return collectionName ? `${type} — ${collectionName}` : type;
+}
+
+// With `sections` (a paged library-wide list, 0373) every section shows from the first paint with the server's
+// count and length, and holds the rows loaded so far; the rest arrive as it nears the viewport.
+function planNonAlbumTrackSections(items, { firstRows = Infinity, sections = null } = {}) {
   const exceptionType = (item) => String(
     Object.prototype.hasOwnProperty.call(item || {}, 'exception_type')
       ? item.exception_type
@@ -1132,7 +1151,14 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity } = {}) {
       collectionName,
     });
   });
-  const sectionDefinitions = [
+  const paged = Array.isArray(sections) && sections.length > 0;
+  const sectionDefinitions = paged ? sections.map((section, index) => ({
+    key: `page-${index}`,
+    title: looseTrackSectionTitle(section.exception_type, section.collection_name),
+    token: section.section,
+    count: Number(section.file_count) || 0,
+    seconds: Number(section.duration_seconds) || 0,
+  })) : [
     { key: 'non-album-rarity', title: 'Non-album rarity', exceptionType: 'Non-album rarity' },
     { key: 'interview', title: 'Interviews', exceptionType: 'Interview' },
     ...dynamicDefinitions,
@@ -1143,14 +1169,15 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity } = {}) {
   const later = [];
   const problematicIndex = buildProblematicAlbumTrackPathIndex();
   const groups = sectionDefinitions.map((section) => {
-    const sectionItems = items.filter((item) => (
+    const sectionItems = paged ? items.filter((item) => item?.loose_section === section.token) : items.filter((item) => (
       exceptionType(item) === section.exceptionType
       && (
         section.collectionName === undefined
         || String(item?.custom_collection_name || '').trim() === section.collectionName
       )
     ));
-    if (!sectionItems.length) return null;
+    if (!sectionItems.length && !paged) return null;
+    const start = runningIndex;
     const shown = Math.max(0, Math.min(sectionItems.length, rowsLeft));
     rowsLeft -= shown;
     const tracks = buildNonAlbumTrackRowsMarkup(sectionItems.slice(0, shown), runningIndex, problematicIndex);
@@ -1158,22 +1185,29 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity } = {}) {
       later.push({ section: section.key, items: sectionItems.slice(offset, offset + LOOSE_TRACKS_ROWS_PER_CHUNK),
         startingIndex: runningIndex + offset, rowOffset: offset });
     }
-    runningIndex += sectionItems.length;
-    const sectionSeconds = sectionItems.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
+    runningIndex += paged ? section.count : sectionItems.length;
+    const sectionSeconds = paged
+      ? section.seconds
+      : sectionItems.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
     return {
       discLabel: section.title,
       sectionKey: section.key,
       tracks,
-      countLabel: formatLooseTrackCount(sectionItems.length),
+      countLabel: formatLooseTrackCount(paged ? section.count : sectionItems.length),
       lengthDisplay: formatAlbumDuration(sectionSeconds),
+      page: { start, loaded: sectionItems.length },
     };
   }).filter(Boolean);
-  const totalSeconds = items.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
+  const totalSeconds = paged
+    ? sectionDefinitions.reduce((sum, section) => sum + section.seconds, 0)
+    : items.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
   const groupIndexes = new Map(groups.map((group, index) => [group.sectionKey, index]));
   const config = {
     groups,
-    // Decided over every row, so rows appended later fit the columns the first paint drew.
-    problemColumn: items.some((item) => Boolean(problematicIndex.get(String(item?.path || '')) || item?.is_problematic)),
+    // Decided over every row, so rows appended later fit the columns the first paint drew; a list with pages
+    // still to come keeps the slot, since a later row may need it.
+    problemColumn: (paged && sections.some((section) => section.next !== null))
+      || items.some((item) => Boolean(problematicIndex.get(String(item?.path || '')) || item?.is_problematic)),
     // The server sends display paths only to viewers allowed to read library paths.
     showPath: items.some((item) => String(item?.display_path || '').trim()),
     forceGroupLabels: true,
@@ -1189,6 +1223,9 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity } = {}) {
     config,
     problematicIndex,
     later: later.map(({ section, ...chunk }) => ({ ...chunk, groupIndex: groupIndexes.get(section) })),
+    // Per section of a paged list: where its numbering starts and how many of its rows are shown.
+    pages: paged ? groups.map((group) => ({ ...group.page })) : null,
+    sections: paged ? sections : null,
   };
 }
 
@@ -1204,6 +1241,91 @@ function appendNonAlbumTrackChunk(table, plan, chunk) {
     rowOffset: chunk.rowOffset,
   }));
   return true;
+}
+
+// A paged library-wide list (0373): the plan the open page drew, and one observer over its sections' ends.
+let looseTracksOpenPlan = null;
+let looseTracksSectionEnds = null;
+const looseTracksSectionLoads = new Map();
+
+function buildLooseTracksMoreHtml(groupIndex) {
+  return `<div class="utility-empty-state compact" data-loose-tracks-more="${groupIndex}">Loading more loose tracks…</div>`;
+}
+
+// Each section with rows still to come ends in a note; as one nears the viewport, its section's next page is read.
+// A collapsed section hides its note, so it reads nothing.
+function observeLooseTracksSectionEnds(table, plan) {
+  looseTracksSectionEnds?.disconnect();
+  looseTracksSectionEnds = null;
+  looseTracksOpenPlan = plan?.sections ? plan : null;
+  if (!looseTracksOpenPlan) return;
+  plan.sections.forEach((section, groupIndex) => {
+    if (section.next === null) return;
+    table.querySelector(`[id="${plan.config.idPrefix}-tracks-${groupIndex + 1}"]`)
+      ?.insertAdjacentHTML('afterend', buildLooseTracksMoreHtml(groupIndex));
+  });
+  const ends = table.querySelectorAll('[data-loose-tracks-more]');
+  if (!ends.length || typeof IntersectionObserver !== 'function') return;
+  looseTracksSectionEnds = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      if (entry.isIntersecting) void loadLooseTracksSectionPage(Number(entry.target.dataset.looseTracksMore));
+    });
+  }, { rootMargin: '600px 0px' });
+  ends.forEach((end) => looseTracksSectionEnds.observe(end));
+}
+
+// One section's next page, once per position; its rows join the list and, while the page that drew it is open,
+// its table.
+function loadLooseTracksSectionPage(groupIndex) {
+  const view = state.view || {};
+  const sections = view.library_non_album_sections;
+  const section = Array.isArray(sections) ? sections[groupIndex] : null;
+  if (!section || typeof section.next !== 'string') return Promise.resolve(false);
+  const url = buildLibraryNonAlbumRequestUrl(view, { withQuery: false });
+  url.searchParams.set('section', section.section);
+  if (section.next) url.searchParams.set('after', section.next);
+  const key = getDeferredNonAlbumScopeKey(url);
+  if (looseTracksSectionLoads.has(key)) return looseTracksSectionLoads.get(key);
+  const after = section.next;
+  const promise = fetchNonAlbumPayload(url).then(async (payload) => {
+    // A newer list (another scope or revision) or another load of this section answered meanwhile.
+    if (state.view?.library_non_album_sections !== sections || section.next !== after) return false;
+    const rows = (Array.isArray(payload?.library_non_album_tracks) ? payload.library_non_album_tracks : [])
+      .filter((track) => track?.loose_section === section.section);
+    state.view.library_non_album_tracks = [...(state.view.library_non_album_tracks || []), ...rows];
+    section.next = typeof payload?.library_non_album_section_next === 'string'
+      ? payload.library_non_album_section_next : null;
+    // Rows the open page still adds a frame at a time come first.
+    await whenNonAlbumRowsRendered();
+    appendLooseTracksSectionRows(groupIndex, rows);
+    return true;
+  }).catch((error) => {
+    console.warn('[AlbumHaven][Loose Tracks] Failed to load more loose tracks.', error);
+    return false;
+  }).finally(() => looseTracksSectionLoads.delete(key));
+  looseTracksSectionLoads.set(key, promise);
+  return promise;
+}
+
+function appendLooseTracksSectionRows(groupIndex, rows) {
+  const { overlay, table } = getNonAlbumModalElements();
+  const plan = looseTracksOpenPlan;
+  const page = plan?.pages?.[groupIndex];
+  if (!overlay || overlay.hidden || !table || !page || plan.sections !== state.view?.library_non_album_sections) return;
+  if (rows.length) {
+    appendNonAlbumTrackChunk(table, plan, {
+      groupIndex, items: rows, startingIndex: page.start + page.loaded, rowOffset: page.loaded,
+    });
+    page.loaded += rows.length;
+    attachSharedPlayer();
+    if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(table);
+  }
+  const end = table.querySelector(`[data-loose-tracks-more="${groupIndex}"]`);
+  if (!end) return;
+  looseTracksSectionEnds?.unobserve(end);
+  if (plan.sections[groupIndex].next === null) end.remove();
+  // Observed again, so an end still in view after these rows asks for the next page at once.
+  else looseTracksSectionEnds?.observe(end);
 }
 
 // The open list's row rendering. A waiter (a search opening Loose Tracks at its match) follows a newer render.
@@ -1315,10 +1437,14 @@ function openNonAlbumModal(options = {}) {
     ? !hasHydratedLibraryNonAlbumTracks() && !partial
     : Boolean(state.view?.non_album_tracks_deferred);
   const looseTracks = getVisibleNonAlbumTracks({ libraryWide });
+  // A paged list counts every listed file, not only the rows loaded so far.
+  const pagedSections = libraryWide && Array.isArray(state.view.library_non_album_sections)
+    ? state.view.library_non_album_sections : null;
+  const trackTotal = pagedSections ? Number(state.view.library_non_album_track_total) || 0 : looseTracks.length;
   const scope = !libraryWide && state.view.selected_artist ? ` · ${state.view.selected_artist} and family` : '';
   const subtitle = hydrationPending
     ? (libraryWide ? 'Loading loose tracks across the library…' : 'Loading loose tracks…')
-    : `${formatLooseTrackCount(looseTracks.length)}${scope}`;
+    : `${formatLooseTrackCount(trackTotal)}${scope}`;
   const leadingHtml = !libraryWide && state.view.selected_artist
     ? ButtonComponent.renderActionButton({
       icon: 'back',
@@ -1333,7 +1459,7 @@ function openNonAlbumModal(options = {}) {
     els.header.innerHTML = buildLooseTracksPageHeaderHtml({
       subtitle,
       leadingHtml,
-      actionsHtml: looseTracks.length ? buildLooseTracksHeaderActionsHtml() : '',
+      actionsHtml: trackTotal ? buildLooseTracksHeaderActionsHtml() : '',
     });
   }
   if (typeof presentMobilePage === 'function') {
@@ -1342,8 +1468,8 @@ function openNonAlbumModal(options = {}) {
       { syncNavigation: options.syncNavigation !== false });
   }
   const waitExhausted = hydrationPending && libraryWide && libraryNonAlbumWaitExhausted();
-  const plan = !hydrationPending && looseTracks.length
-    ? planNonAlbumTrackSections(looseTracks, { firstRows: LOOSE_TRACKS_ROWS_PER_CHUNK })
+  const plan = !hydrationPending && trackTotal
+    ? planNonAlbumTrackSections(looseTracks, { firstRows: LOOSE_TRACKS_ROWS_PER_CHUNK, sections: pagedSections })
     : null;
   const rowsRender = beginNonAlbumRowsRender();
   els.table.innerHTML = buildLooseTracksPreparationNoteHtml() + (waitExhausted
@@ -1353,6 +1479,7 @@ function openNonAlbumModal(options = {}) {
     : plan
       ? `${plan.html}${partial || looseTracksScanRunning() ? buildLooseTracksPartialNoteHtml() : ''}`
       : '<div class="utility-empty-state">No non-album tracks found in this view.</div>');
+  observeLooseTracksSectionEnds(els.table, plan);
   const enhancementRevision = String((Number(els.table.dataset.enhancementRevision) || 0) + 1);
   els.table.dataset.enhancementRevision = enhancementRevision;
   els.overlay.hidden = false;
@@ -1573,6 +1700,8 @@ function closeNonAlbumModal() {
   if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.table);
   // Leaving Loose Tracks leaves no deferred retry armed.
   settleDeferredNonAlbumRetry('library');
+  looseTracksSectionEnds?.disconnect();
+  looseTracksSectionEnds = null;
   if (!els.overlay) return;
   els.overlay.hidden = true;
   setNonAlbumPagePresentation(els.overlay, false);

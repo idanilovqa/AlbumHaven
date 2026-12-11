@@ -1691,7 +1691,7 @@ def test_inventory_backed_root_sidebar_uses_visible_non_album_candidate_scope(
     )
     # An empty published tree (audit 2026-12-09 H2: the tree is the gallery header, never a recount).
     monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
-                        lambda _connection, _view_state, **_kwargs: ([], 0))
+                        lambda _connection, _view_state, **_kwargs: ([], 0, 0))
 
     payload = repository.build_root_sidebar_payload()
 
@@ -1729,7 +1729,7 @@ def test_root_sidebar_takes_the_tree_from_a_ready_gallery_projection(
                  {"artist": "Gamma", "artist_display": "Gamma", "count": 1}]
     header_reads = []
     monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
-                        lambda _connection, _view_state, **kwargs: header_reads.append(kwargs) or (projected, 3))
+                        lambda _connection, _view_state, **kwargs: header_reads.append(kwargs) or (projected, 3, len(projected)))
     previewed = []
     monkeypatch.setattr(repository, "_load_root_startup_preview_rows",
                         lambda _state, *, candidate_artists, connection: previewed.append(candidate_artists) or [])
@@ -1848,7 +1848,12 @@ def test_inventory_backed_loose_track_reopen_honors_explicit_empty_exception_ove
         "status": "ready", "builder_version": loose_track_store.BUILDER_VERSION,
     })
     monkeypatch.setattr(loose_track_store, "waiting_marks", lambda _connection, **_kwargs: 0)
-    monkeypatch.setattr(loose_track_store, "read_candidates", lambda _connection, **_kwargs: [candidate])
+    monkeypatch.setattr(loose_track_store, "read_list_sections", lambda _connection, _categories: [
+        {"section_rank": 3, "section_type": "", "section_collection": "", "file_count": 1, "duration_seconds": 0},
+    ])
+    monkeypatch.setattr(loose_track_store, "read_list_page", lambda _connection, _categories, **_kwargs: [
+        {"candidate": candidate, "key": (3, "", "", "raw album credit", 2147483647, "cleared rarity", 2, 0)},
+    ])
     [track] = repository.build_library_loose_tracks_payload()["library_non_album_tracks"]
 
     assert track["exception_type"] == ""
@@ -1865,6 +1870,8 @@ def _ready_loose_track_store(monkeypatch, browse, tracks, *, state=None):
     monkeypatch.setattr(loose_track_store, "waiting_marks", lambda _connection, **_kwargs: 0)
     monkeypatch.setattr(loose_track_store, "marked_track_ids", lambda _connection, **_kwargs: [])
     monkeypatch.setattr(loose_track_store, "read_candidates", lambda _connection, **_kwargs: [])
+    monkeypatch.setattr(loose_track_store, "read_list_sections", lambda _connection, _categories: [])
+    monkeypatch.setattr(loose_track_store, "read_list_page", lambda _connection, _categories, **_kwargs: [])
     monkeypatch.setattr(loose_track_store, "read_scoped_candidates", lambda _connection, _keys, **_kwargs: [])
     monkeypatch.setattr(browse, "build_non_album_track_list", lambda _entries, **_kwargs: [dict(track) for track in tracks])
 
@@ -1974,9 +1981,12 @@ def test_loose_tracks_show_the_rows_already_stored_while_the_store_is_not_ready(
         state={"status": status, "builder_version": loose_track_store.BUILDER_VERSION},
     )
     reads = []
+    stored = {"track_id": 1, "private_path": "/music/Broadcast/Loose/stored.flac"}
     monkeypatch.setattr(
-        loose_track_store, "read_candidates",
-        lambda _connection, *, limit: reads.append(("library", limit)) or [{"track_id": 1}],
+        loose_track_store, "read_list_page",
+        lambda _connection, _categories, *, section, after, limit: reads.append(("library", limit)) or [
+            {"candidate": stored, "key": (3, "", "", "broadcast", 2147483647, "stored loose", 1, 0)},
+        ],
     )
     monkeypatch.setattr(
         loose_track_store, "read_scoped_candidates",
@@ -2010,9 +2020,96 @@ def test_loose_tracks_show_the_rows_already_stored_while_the_store_is_not_ready(
         "non_album_track_count": 1, "non_album_tracks_partial": True,
         **({"non_album_tracks_failed": True} if status == "failed" else {}),
     }
-    assert reads == [("library", browse.MAX_NON_ALBUM_CANDIDATE_LIMIT), ("artist", browse.MAX_NON_ALBUM_CANDIDATE_LIMIT)], (
-        "bounded reads of the stored rows: the artist's own, by its scope keys")
+    assert reads == [("library", loose_track_store.LIST_PAGE_SIZE + 1), ("artist", browse.MAX_NON_ALBUM_CANDIDATE_LIMIT)], (
+        "bounded reads of the stored rows: one page of the library's, the artist's own by its scope keys")
     assert queued == [], "a read never queues the build"
+
+
+def test_a_stored_loose_file_keeps_the_section_and_sort_key_the_page_lists_it_under():
+    """0373: the store keeps each listed file's section (exception type; a custom collection's name) and the
+    page's sort key (artist, year, title); a file the read would not list keeps none."""
+    from music_app.services import library_browse_postgres as browse
+
+    rarity = _inventory_non_album_candidate(
+        track_id=3, title="Rare", private_path=r"D:\Music\Raw Album Credit\Loose\03-rare.flac", track_number=3,
+    )
+    rarity["root_id"] = 7
+    fields = browse.non_album_list_fields(rarity)
+    assert fields["root_id"] == 7
+    assert (fields["section_rank"], fields["section_type"], fields["section_collection"]) == (0, "Non-album rarity", "")
+    assert fields["sort_artist"] == "raw album credit"
+    assert fields["sort_year"] == 2004 and fields["sort_title"] == "rare"
+
+    collection = {**rarity, "exception_type": "Custom Collection", "custom_collection_name": " Demos ",
+                  "exception_override_present": True, "track_metadata": {}, "raw_track_year": None,
+                  "file_entry": {**rarity["file_entry"], "year": None}}
+    fields = browse.non_album_list_fields(collection)
+    assert (fields["section_rank"], fields["section_type"], fields["section_collection"]) == (
+        2, "Custom Collection", "Demos")
+    assert fields["sort_year"] == browse._LOOSE_SORT_NO_YEAR, "an undated track sorts after the dated ones"
+
+    album_track = {**rarity, "exception_type": None, "raw_file_album": "A Real Album"}
+    album_track["file_entry"] = {**album_track["file_entry"], "exception_type": None, "album": "A Real Album"}
+    assert browse.non_album_list_fields(album_track) is None
+
+
+def test_a_loose_tracks_page_names_each_section_and_where_it_continues():
+    """0373: the first page names every section with its count; the section the page ends in continues after its
+    last row, sections it finished are complete (null), and sections it did not reach start from their beginning
+    (""). A section page only says where it continues. Rows keep the page's order and name their section."""
+    from music_app.services import library_browse_postgres as browse
+    from music_app.services.loose_track_store import LIST_PAGE_SIZE
+
+    def row(rank, index):
+        key = (rank, "Interview" if rank == 1 else "", "", "artist", 2000, f"t{index:03d}", index, 0)
+        return {"candidate": {"private_path": f"/m/{rank}/{index}.flac"}, "key": key}
+
+    sections = [
+        {"section_rank": 1, "section_type": "Interview", "section_collection": "", "file_count": 10,
+         "duration_seconds": 600.0},
+        {"section_rank": 3, "section_type": "", "section_collection": "", "file_count": 45, "duration_seconds": 2700},
+        {"section_rank": 2, "section_type": "Custom Collection", "section_collection": "Demos", "file_count": 5,
+         "duration_seconds": None},
+    ]
+    page = [*(row(1, index) for index in range(10)), *(row(3, index) for index in range(LIST_PAGE_SIZE - 10 + 1))]
+    tracks = [{"path": item["candidate"]["private_path"]} for item in reversed(page[:LIST_PAGE_SIZE])]
+
+    listed, paging = browse._loose_list_page_payload(tracks, page, sections, section=None)
+
+    assert [track["path"] for track in listed] == [item["candidate"]["private_path"] for item in page[:LIST_PAGE_SIZE]]
+    interviews, other, demos = paging["library_non_album_sections"]
+    assert paging["library_non_album_track_total"] == 60
+    assert (interviews["next"], demos["next"]) == (None, "")
+    assert browse._loose_page_key(other["next"], 8) == page[LIST_PAGE_SIZE - 1]["key"]
+    assert {track["loose_section"] for track in listed[:10]} == {interviews["section"]}
+    assert browse._loose_page_key(other["section"], 3) == (3, "", "")
+    assert demos["duration_seconds"] == 0.0 and demos["collection_name"] == "Demos"
+
+    # A section page: the last page of a section says it is complete.
+    section_page = page[10:13]
+    section_tracks = [{"path": item["candidate"]["private_path"]} for item in section_page]
+    listed, paging = browse._loose_list_page_payload(section_tracks, section_page, None, section=(3, "", ""))
+    assert paging == {"library_non_album_section_next": None} and len(listed) == 3
+
+
+def test_a_loose_tracks_page_refuses_positions_it_did_not_hand_out():
+    from music_app.services import library_browse_postgres as browse
+
+    section = browse._loose_page_token((3, "", ""))
+    after = browse._loose_page_token((3, "", "", "a", 2000, "t", 1, 0))
+    assert browse._loose_list_paging({}, paged=True) == (None, None)
+    assert browse._loose_list_paging({"section": section, "after": ""}, paged=True) == ((3, "", ""), None)
+    assert browse._loose_list_paging({"section": section, "after": after}, paged=True)[1] == (3, "", "", "a", 2000, "t", 1, 0)
+    for params, paged in (
+        ({"section": "!!"}, True),
+        ({"section": browse._loose_page_token(("3", "", ""))}, True),
+        ({"section": browse._loose_page_token((3, ""))}, True),
+        ({"after": after}, True),
+        ({"section": section, "after": section}, True),
+        ({"section": section}, False),
+    ):
+        with pytest.raises(browse.InvalidLooseTracksPage):
+            browse._loose_list_paging(params, paged=paged)
 
 
 def test_an_artist_past_the_library_wide_cap_reads_its_own_loose_tracks_by_scope_key(
@@ -2798,7 +2895,7 @@ def test_postgres_library_browse_builds_root_sidebar_payload_from_rows(monkeypat
         gallery_projection_postgres, "load_gallery_projection_sidebar",
         lambda _connection, view_state, **_kwargs: header_scopes.append(
             (view_state["gallery_display_mode"], list(view_state["visible_library_categories"]))
-        ) or (published_sidebar, 5),
+        ) or (published_sidebar, 5, len(published_sidebar)),
     )
     preview_reads = []
 
@@ -2913,7 +3010,7 @@ def test_root_sidebar_does_not_queue_settings_work_and_closes_database(monkeypat
         lambda **_kwargs: {"ignored_version_keys": [], "manual_version_links": {}},
     )
     monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
-                        lambda *_args, **_kwargs: ([], 0))
+                        lambda *_args, **_kwargs: ([], 0, 0))
     monkeypatch.setattr(
         repository,
         "queue_settings_projection_prewarm",
@@ -2955,7 +3052,7 @@ def test_postgres_root_sidebar_folds_alias_preview_albums_into_the_published_can
     )
     published = [{"artist": "Morse Portnoy George", "artist_display": "Morse Portnoy George", "count": 2}]
     monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
-                        lambda *_args, **_kwargs: (published, 2))
+                        lambda *_args, **_kwargs: (published, 2, len(published)))
     previewed = []
     monkeypatch.setattr(
         repository,
@@ -3052,11 +3149,11 @@ def test_postgres_root_source_totals_use_ready_projection_for_every_scope(monkey
         assert context == {"library_id": 1}
         projected_scopes.append(tuple(view_state["visible_library_categories"]))
         count = len(projected_scopes)
-        return ([{"artist": str(index)} for index in range(count)], count + 10)
+        return count, count + 10
 
     monkeypatch.setattr(
         projection_module,
-        "load_gallery_projection_sidebar",
+        "load_gallery_projection_counts",
         fake_projection,
     )
 
@@ -3103,11 +3200,11 @@ def test_postgres_root_source_totals_report_an_unpublished_scope_pending_without
         if scope == ("hoard",):
             return None
         count = len(projected_scopes)
-        return ([{"artist": str(index)} for index in range(count)], count + 10)
+        return count, count + 10
 
     monkeypatch.setattr(
         projection_module,
-        "load_gallery_projection_sidebar",
+        "load_gallery_projection_counts",
         fake_projection,
     )
     # 6.5 (C, 2026-11-23): an unpublished scope is reported pending; /home-data never counts the library itself.
@@ -3209,7 +3306,7 @@ def test_postgres_root_sidebar_reads_one_repeatable_read_snapshot_and_rolls_it_b
     # snapshot as the preview albums of its first artists.
     def published_sidebar(connection, _view_state, **_kwargs):
         read_connections.append(connection)
-        return [{"artist": "Canonical", "artist_display": "Canonical", "count": 3}], 3
+        return [{"artist": "Canonical", "artist_display": "Canonical", "count": 3}], 3, 1
 
     def preview_rows(_view_state, *, candidate_artists, connection):
         read_connections.append(connection)
@@ -3307,7 +3404,7 @@ def test_postgres_root_sidebar_rolls_back_and_closes_when_snapshot_read_fails(mo
         raise RuntimeError("startup preview read failed")
 
     monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
-                        lambda *_args, **_kwargs: ([{"artist": "A", "artist_display": "A", "count": 1}], 1))
+                        lambda *_args, **_kwargs: ([{"artist": "A", "artist_display": "A", "count": 1}], 1, 1))
     monkeypatch.setattr(repository, "_load_root_startup_preview_rows", fail_preview)
 
     with pytest.raises(RuntimeError, match="startup preview read failed"):
@@ -4975,7 +5072,7 @@ def test_root_startup_preview_selects_the_canonical_sidebar_prefix(monkeypatch, 
     published = [{"artist": name, "artist_display": name, "count": 2 if with_alias and name == "#2" else 1}
                  for name in expected]
     monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
-                        lambda *_args, **_kwargs: (published, len(names)))
+                        lambda *_args, **_kwargs: (published, len(names), len(published)))
     monkeypatch.setattr(repository, "_load_missing_album_rows", lambda **_kwargs: [])
     requested = []
     def preview(_view_state, *, candidate_artists, **_kwargs):
@@ -18173,7 +18270,7 @@ def test_root_missing_album_categories_keep_counts_and_cards_consistent(
     # into its preview cards.
     monkeypatch.setattr(
         gallery_projection_postgres, "load_gallery_projection_sidebar",
-        lambda *_args, **_kwargs: ([{"artist": "Broadcast", "artist_display": "Broadcast", "count": 2}], 2),
+        lambda *_args, **_kwargs: ([{"artist": "Broadcast", "artist_display": "Broadcast", "count": 2}], 2, 1),
     )
     monkeypatch.setattr(repository, "_load_root_startup_preview_rows", lambda *_args, **_kwargs: [active])
 
@@ -18213,7 +18310,7 @@ def test_missing_album_alias_uses_canonical_group_without_changing_credit(
     monkeypatch.setattr(repository, "_load_missing_album_rows", lambda **_kwargs: [missing])
     monkeypatch.setattr(
         gallery_projection_postgres, "load_gallery_projection_sidebar",
-        lambda *_args, **_kwargs: ([{"artist": "Canonical", "artist_display": "Canonical", "count": 2}], 2),
+        lambda *_args, **_kwargs: ([{"artist": "Canonical", "artist_display": "Canonical", "count": 2}], 2, 1),
     )
     monkeypatch.setattr(repository, "_load_root_startup_preview_rows", lambda *_args, **_kwargs: [active])
 
@@ -19940,7 +20037,7 @@ def _record_browse_connections(monkeypatch):
 
     monkeypatch.setattr(browse, "_pooled_connection", pooled)
     monkeypatch.setattr(browse, "_connect", fresh)
-    monkeypatch.setattr(gallery_projection, "load_gallery_projection_sidebar", lambda *_a, **_k: ([], 0))
+    monkeypatch.setattr(gallery_projection, "load_gallery_projection_sidebar", lambda *_a, **_k: ([], 0, 0))
     monkeypatch.setattr(gallery_projection, "load_gallery_projection_counts", lambda *_a, **_k: (0, 0))
     monkeypatch.setattr(gallery_projection, "gallery_projection_context", lambda _connection: None)
     return browse, opened

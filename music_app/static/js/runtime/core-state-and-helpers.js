@@ -503,7 +503,7 @@ function ensureSidebarVirtualScrollListeners(sidebarList) {
       sidebarList.albumHavenSidebarVirtualScrollTop = scrollContainer.scrollTop;
       const previousWindow = sidebarList.albumHavenSidebarVirtualWindow;
       const nextWindow = resolveSidebarVirtualWindow(
-        sidebarList.albumHavenSidebarArtistsSource || [],
+        sidebarList.albumHavenSidebarArtistList || sidebarList.albumHavenSidebarArtistsSource || [],
         {
           scrollTop: scrollContainer.scrollTop,
           viewportHeight: scrollContainer.clientHeight,
@@ -582,6 +582,7 @@ function renderSidebar() {
     ? state.gallery.sidebarShowAllArtistsOverride
     : null;
   const sidebarArtists = resolveSidebarArtists(v, sidebarOverride);
+  const artistList = resolveSidebarArtistList(v, sidebarArtists);
   const pendingSidebarSelectedArtist = String(state.ui.pendingSidebarSelectedArtist || '').trim();
   const usePendingSidebarSelection = (
     pendingSidebarSelectedArtist
@@ -618,7 +619,7 @@ function renderSidebar() {
     // Keep the initial selection pending when startup has only a sidebar subset.
     state.ui.pendingSidebarRevealArtist = String(effectiveView.selected_artist || '').trim();
   }
-  const virtualWindow = resolveSidebarVirtualWindow(sidebarArtists, {
+  const virtualWindow = resolveSidebarVirtualWindow(artistList, {
     scrollTop: el.albumHavenSidebarVirtualScrollTop ?? scrollContainer?.scrollTop ?? 0,
     viewportHeight: scrollContainer?.clientHeight ?? 0,
     selectedArtist: effectiveView.selected_artist,
@@ -635,16 +636,27 @@ function renderSidebar() {
     virtualWindow,
   };
   el.dataset.sidebarVirtualized = virtualWindow.virtualized ? 'true' : 'false';
-  const structureSignature = buildSidebarStructureSignature(sidebarArtists, sidebarRenderOptions);
+  const structureSignature = buildSidebarStructureSignature(artistList, sidebarRenderOptions);
   if (el.dataset.sidebarStructureSignature === structureSignature) {
     applySidebarSelectionMarkup(el, sidebarRenderOptions);
   } else {
     const focusIdentity = captureSidebarFocus(el);
-    el.innerHTML = buildSidebarHtml(v, sidebarArtists, sidebarRenderOptions);
+    el.innerHTML = buildSidebarHtml(v, artistList, sidebarRenderOptions);
     el.dataset.sidebarStructureSignature = structureSignature;
     restoreSidebarFocus(el, focusIdentity);
   }
   el.albumHavenSidebarArtistsSource = sidebarArtists;
+  el.albumHavenSidebarArtistList = artistList;
+  // Rows the window does not hold yet are read by rank; their spacers keep the scroll in place meanwhile. A
+  // selection to reveal outside the window reads the window around it.
+  const revealArtist = String(state.ui.pendingSidebarRevealArtist || '').trim();
+  if (typeof loadSidebarArtistWindow === 'function' && artistList.windowed) {
+    if (revealArtist && artistList.findIndex(item => item?.artist === revealArtist) < 0) {
+      loadSidebarArtistWindow(0, 0, { artist: revealArtist }).catch(() => {});
+    } else if (virtualWindow.virtualized && !artistList.holds(virtualWindow.start, virtualWindow.end)) {
+      loadSidebarArtistWindow(virtualWindow.start, virtualWindow.end).catch(() => {});
+    }
+  }
   el.albumHavenSidebarVirtualWindow = virtualWindow;
   el.albumHavenSidebarShowAllArtists = sidebarRenderOptions.showAllArtistsOverride !== null
     ? Boolean(sidebarRenderOptions.showAllArtistsOverride)

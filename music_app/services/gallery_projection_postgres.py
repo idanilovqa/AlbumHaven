@@ -11,9 +11,11 @@ from threading import Lock
 
 from psycopg.types.json import Jsonb
 
+from music_app.services.gallery_artist_tree import ARTIST_TREE_WINDOW_LIMIT
 from music_app.services.library_roots import library_category_slugs
 
-BUILDER_VERSION = "root-gallery-v5"
+# v6 (0374): a full seed builds the scope's counted artist tree; every scope re-seeds once.
+BUILDER_VERSION = "root-gallery-v6"
 _LOGGER = logging.getLogger(__name__)
 _PENDING = {}
 _PENDING_LOCK = Lock()
@@ -84,14 +86,18 @@ def _membership_header(connection, context, view_state, *, allow_stale=False, in
     generation = "" if allow_stale else "and source_generation = %(generation)s"
     params = {**context, "scope_key": gallery_projection_scope_key(view_state),
               "builder_version": BUILDER_VERSION}
-    # The sidebar aggregates every artist of the scope: only a request that shows it reads it.
+    # Only the tree's first window, by its sort index (0374): a later window is read by rank
+    # (/api/library/artist-tree), never the whole tree.
     sidebar = "null::jsonb"
     if include_sidebar:
-        sidebar = """coalesce((select jsonb_agg(jsonb_build_object(
-            'artist',artist_name,'artist_display',artist_display,'count',artist.occurrence_count)
+        sidebar = f"""coalesce((select jsonb_agg(jsonb_build_object(
+            'artist',artist_name,'artist_display',artist_display,'count',occurrence_count)
             order by artist_sort, artist_id collate "C")
-            from library.gallery_membership_artists artist
-            where artist.library_id = header.library_id and artist.scope_key = header.scope_key), '[]'::jsonb)"""
+            from (select artist_name, artist_display, occurrence_count, artist_sort, artist_id
+              from library.gallery_membership_artists artist
+              where artist.library_id = header.library_id and artist.scope_key = header.scope_key
+              order by artist_sort, artist_id collate "C" limit {ARTIST_TREE_WINDOW_LIMIT}) first_window),
+            '[]'::jsonb)"""
     header = _first(connection.execute(f"""
         select source_generation, revision, album_count, occurrence_count, artist_count, {sidebar} as sidebar
         from library.gallery_membership_headers header
@@ -260,7 +266,7 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
                                             if key.startswith("change_log_")}}).fetchall()
         if change_log is not None:
             change_log["written"] = True
-        accepted = {row["scope_key"] for row in published if row.get("published") is True}
+        accepted ={row["scope_key"] for row in published if row.get("published") is True}
         return [header["scope_key"] for header, _expected, _state in targets if header["scope_key"] not in accepted]
 
     return publish_all
@@ -380,35 +386,51 @@ def _header(connection, context, view_state, *, allow_stale, include_sidebar=Tru
 
 
 def load_gallery_projection_sidebar(connection, view_state, *, context=None, allow_stale=False):
-    """The scope's published tree and album count; with ``allow_stale``, the last published header while the
-    current generation's is not caught up yet. None when no header was ever published."""
+    """The first window of the scope's published tree, its album count and its artist count; with
+    ``allow_stale``, the last published header while the current generation's is not caught up yet. None when no
+    header was ever published. Later windows are read by rank (gallery_artist_tree)."""
     context = context if context is not None else gallery_projection_context(connection)
     if not context:
         return None
     header = _header(connection, context, view_state, allow_stale=allow_stale)
     if not header:
         return None
-    return (
-        [dict(item) for item in list(header.get("sidebar") or [])],
-        int(header["album_count"]),
-    )
+    sidebar = [dict(item) for item in list(header.get("sidebar") or [])]
+    return sidebar[:ARTIST_TREE_WINDOW_LIMIT], int(header["album_count"]), _header_artist_count(header, sidebar)
 
 
-def load_gallery_projection_counts(connection, view_state):
+def _header_artist_count(header, sidebar):
+    # A membership header counts its artists (0371); a legacy snapshot stores its whole tree.
+    if header.get("incremental_membership"):
+        return None if header.get("artist_count") is None else int(header["artist_count"])
+    return len(sidebar)
+
+
+def _page_sidebar(header):
+    """A legacy snapshot's stored tree, cut to its first window as a membership header reads it."""
+    sidebar = header.get("sidebar")
+    return None if sidebar is None else list(sidebar)[:ARTIST_TREE_WINDOW_LIMIT]
+
+
+def _with_tree_count(result, header):
+    """A page that read the tree's first window says how many artists the tree holds (``artist_count`` in its
+    metadata): the window is not the tree."""
+    if result is not None and result[1] is not None:
+        result[3]["artist_count"] = _header_artist_count(header, header.get("sidebar") or [])
+    return result
+
+
+def load_gallery_projection_counts(connection, view_state, *, context=None):
     """The scope's artist and album counts from its last published header, read by key, without its tree; None
     when no header was ever published (audit 2026-12-09 H3, S4). The artist count is None on a header published
     before migration 0371 until the scope's next full seed counts it: never a count of its artists here."""
-    context = gallery_projection_context(connection)
+    context = context if context is not None else gallery_projection_context(connection)
     if not context:
         return None
     header = _header(connection, context, view_state, allow_stale=True, include_sidebar=False)
     if not header:
         return None
-    if header.get("incremental_membership"):
-        artist_count = None if header.get("artist_count") is None else int(header["artist_count"])
-    else:
-        artist_count = len(header.get("sidebar") or [])
-    return artist_count, int(header["album_count"])
+    return _header_artist_count(header, header.get("sidebar") or []), int(header["album_count"])
 
 
 def _load_membership_page(connection, context, view_state, params, header, *, stale=False):
@@ -653,7 +675,8 @@ def load_gallery_projection_page(connection, view_state, params, *, context=None
     if not header:
         return None
     if header.get("incremental_membership"):
-        return _load_membership_page(connection, context, view_state, params, header, stale=stale)
+        return _with_tree_count(_load_membership_page(connection, context, view_state, params, header, stale=stale),
+                                header)
     count = int(header["occurrence_count"])
     anchor_artist = str(params.get("gallery_anchor_artist") or "").strip()
     requested_artist = anchor_artist
@@ -736,7 +759,7 @@ def load_gallery_projection_page(connection, view_state, params, *, context=None
             "projection_stale": True,
             "source_generation": int(header["source_generation"]),
         })
-    return page, header["sidebar"], int(header["album_count"]), metadata
+    return _with_tree_count((page, _page_sidebar(header), int(header["album_count"]), metadata), header)
 
 
 def _publish_gallery_projection_on_connection(

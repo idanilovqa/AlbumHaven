@@ -103,9 +103,9 @@ export class NavigationPanelActions {
         sidebarList instanceof HTMLElement
         && sidebarList.getAttribute('data-sidebar-virtualized') === 'true'
       ) {
-        const runtimeSidebarCount = Array.isArray(sidebarList.albumHavenSidebarArtistsSource)
-          ? sidebarList.albumHavenSidebarArtistsSource.length
-          : 0;
+        // The whole tree's length: the root tree is held a window at a time (0374).
+        const runtimeSidebarCount = Number(sidebarList.albumHavenSidebarArtistList?.length
+          ?? sidebarList.albumHavenSidebarArtistsSource?.length ?? 0);
         return sidebarArtists > 0
           && runtimeSidebarCount > 0
           && visibleCount === runtimeSidebarCount;
@@ -128,7 +128,7 @@ export class NavigationPanelActions {
       const sidebarList = document.querySelector(selectors.sidebarListSelector);
       const virtualized = sidebarList?.getAttribute('data-sidebar-virtualized') === 'true';
       const sidebarArtists = virtualized
-        ? (Array.isArray(sidebarList.albumHavenSidebarArtistsSource) ? sidebarList.albumHavenSidebarArtistsSource.length : 0)
+        ? Number(sidebarList.albumHavenSidebarArtistList?.length ?? sidebarList.albumHavenSidebarArtistsSource?.length ?? 0)
         : mountedArtists;
       return sidebarArtists > selectors.minimumSidebarCount;
     }, {
@@ -147,7 +147,7 @@ export class NavigationPanelActions {
       const sidebarList = document.querySelector(selectors.sidebarListSelector);
       const virtualized = sidebarList?.getAttribute('data-sidebar-virtualized') === 'true';
       const sidebarArtists = virtualized
-        ? (Array.isArray(sidebarList.albumHavenSidebarArtistsSource) ? sidebarList.albumHavenSidebarArtistsSource.length : 0)
+        ? Number(sidebarList.albumHavenSidebarArtistList?.length ?? sidebarList.albumHavenSidebarArtistsSource?.length ?? 0)
         : mountedArtists;
       if (!(sidebarArtists > selectors.minimumSidebarCount)) return false;
       const countNode = document.querySelector(selectors.allArtistsCountSelector);
@@ -222,6 +222,12 @@ export class NavigationPanelActions {
   }
 
   async readHydratedSidebarArtistNames() {
+    // parity-check: allow-read-only-measurement-evaluate -- whether the sidebar holds a window of the root tree (0374)
+    const windowed = await this.navigationPanel.page.evaluate(
+      selector => Boolean(document.querySelector(selector)?.albumHavenSidebarArtistList?.windowed),
+      this.navigationPanel.sidebarListSelector,
+    );
+    if (windowed) return this.navigationPanel.readRuntimeSidebarArtistNames({ field: 'artist' });
     // parity-check: allow-read-only-measurement-evaluate -- read the production virtual list source; mounted rows remain independently observable
     return this.navigationPanel.sidebarArtists.evaluateAll((elements, sidebarListSelector) => {
       const sidebarList = document.querySelector(sidebarListSelector);
@@ -235,8 +241,21 @@ export class NavigationPanelActions {
     }, this.navigationPanel.sidebarListSelector);
   }
 
-  async readRuntimeSidebarArtistNames() {
-    return this.navigationPanel.readRuntimeSidebarArtistNames();
+  async readRuntimeSidebarArtistNames(options = {}) {
+    return this.navigationPanel.readRuntimeSidebarArtistNames(options);
+  }
+
+  async readArtistTreeRank(artist) {
+    return this.navigationPanel.readArtistTreeRank(artist);
+  }
+
+  async scrollArtistTreeToRank(rank) {
+    await this.setArtistTreeFolded(false);
+    await this.navigationPanel.scrollArtistTreeToRank(rank);
+  }
+
+  async readSidebarViewportRows() {
+    return this.navigationPanel.readSidebarViewportRows();
   }
 
   async waitForRuntimeSidebarArtistNames(expectedNames, options = {}) {

@@ -102,6 +102,10 @@ def test_gallery_summary_all_scopes_preserve_pages_and_cross_path_cursors(watche
                     connection.execute("set transaction isolation level repeatable read, read only")
                     actual = projection.load_gallery_projection_page(connection, state, page_params)
                 cursor, expected_cursor = actual[3]["next_cursor"], expected[3]["next_cursor"]
+                # A page that reads the tree's first window carries the whole tree's count (0374).
+                tree_count = actual[3].pop("artist_count", None)
+                if actual[1] is not None:
+                    assert tree_count == len(expected[1])
                 assert (*actual[:3], {**actual[3], "next_cursor": None}) == (
                     *expected[:3], {**expected[3], "next_cursor": None})
                 if not cursor:

@@ -116,6 +116,18 @@ export class ArtistPageSettingsActions {
     if (rowCount !== null) await expect(this.artistPageSettings.nonAlbumTrackRows).toHaveCount(rowCount, { timeout });
   }
 
+  // A paged list (0373): brings each section's end into view, as scrolling down does, until every listed row is in
+  // the page and no section has rows to come.
+  async scrollLooseTracksToEnd(rowCount, { timeout = 180000 } = {}) {
+    const rows = this.artistPageSettings.nonAlbumTrackRows;
+    const ends = this.artistPageSettings.looseTracksSectionEnds;
+    await expect(async () => {
+      if (await ends.count()) await ends.first().scrollIntoViewIfNeeded();
+      expect(await rows.count()).toBe(rowCount);
+    }).toPass({ timeout, intervals: [250] });
+    await expect(ends).toHaveCount(0);
+  }
+
   async expectCollapsibleNonAlbumSection(title, trackTitles, options = {}) {
     const timeout = options.timeout || 10000;
     const section = this.artistPageSettings.nonAlbumSectionByTitle(title);

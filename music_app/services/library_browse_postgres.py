@@ -58,6 +58,8 @@ from music_app.services.listen_through import (
 from music_app.services.library_roots import (
     build_root_provenance_payload,
     configured_library_root_paths_snapshot,
+    library_category_slug,
+    library_category_slugs,
     open_directory_ref,
     summarize_root_provenance_payloads,
 )
@@ -898,6 +900,9 @@ class PostgresLibraryBrowseRepository:
         from music_app.services import loose_track_store
         from music_app.services.view_search import fold_search_accents
 
+        # The library-wide list is paged (0373); an artist's or a search's list is read whole, as before.
+        list_section, list_after = _loose_list_paging(params, paged=not selected_artist and not query.strip())
+        list_page = list_sections = None
         browse_only = bool(self._config.get("SHARED_LIBRARY_BROWSE_ONLY"))
         family_context = None
         with self._browse_connection_context() as connection:
@@ -957,7 +962,17 @@ class PostgresLibraryBrowseRepository:
                         connection, query, relation_alias_maps, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
                     )
                 else:
-                    candidates = loose_track_store.read_candidates(connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
+                    # One keyset page (0373), and on the first page every section's count by key.
+                    list_categories = (
+                        list(view_state.get("visible_library_categories") or []) or library_category_slugs()
+                    )
+                    if list_section is None:
+                        list_sections = loose_track_store.read_list_sections(connection, list_categories)
+                    list_page = loose_track_store.read_list_page(
+                        connection, list_categories, section=list_section, after=list_after,
+                        limit=loose_track_store.LIST_PAGE_SIZE + 1,
+                    )
+                    candidates = [row["candidate"] for row in list_page[:loose_track_store.LIST_PAGE_SIZE]]
             phase_done("store_read")
             failed = bool(state) and state.get("status") == "failed"
             not_ready_flags = (
@@ -1033,8 +1048,12 @@ class PostgresLibraryBrowseRepository:
                 canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
                 query=query,
             )
+            paging = {}
+            if list_page is not None:
+                tracks, paging = _loose_list_page_payload(tracks, list_page, list_sections, section=list_section)
             return {
                 "library_non_album_tracks": tracks,
+                **paging,
                 "non_album_tracks_deferred": False,
                 **not_ready_flags,
                 "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
@@ -1252,10 +1271,23 @@ class PostgresLibraryBrowseRepository:
             payload["artist_count"] = artist_count
         return payload
 
+    def build_artist_tree_window_payload(
+        self,
+        *,
+        query_params: Mapping[str, object] | None = None,
+    ) -> dict[str, object]:
+        """A window of the scope's artist tree (0374), read by rank over its counted blocks, never whole: from
+        ``start`` (a rank), or around ``artist`` (a name: the window that starts ``before`` rows above it). The
+        artist count comes from the scope's header. GalleryProjectionPending until the scope's tree is built."""
+        params = query_params or {}
+        with self._browse_connection_context() as connection:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            return _read_artist_tree_window(connection, params, artist=str(params.get("artist") or "").strip())
+
     def build_root_source_totals_payload(self) -> dict[str, object]:
         from music_app.services.gallery_projection_postgres import (
             gallery_projection_context,
-            load_gallery_projection_sidebar,
+            load_gallery_projection_counts,
         )
 
         # Published scope headers only: a short read on the browse pool.
@@ -1280,7 +1312,7 @@ class PostgresLibraryBrowseRepository:
                     if mask & (1 << index)
                 ]
                 key = "|".join(sorted(scope))
-                projection = load_gallery_projection_sidebar(
+                projection = load_gallery_projection_counts(
                     connection,
                     {"gallery_scope": "all", "visible_library_categories": scope},
                     context=context,
@@ -1288,8 +1320,8 @@ class PostgresLibraryBrowseRepository:
                 if projection is None:
                     pending.append(key)
                 else:
-                    sidebar, album_count = projection
-                    totals[key] = {"artist_count": len(sidebar), "album_count": album_count}
+                    artist_count, album_count = projection
+                    totals[key] = {"artist_count": int(artist_count or 0), "album_count": album_count}
         finally:
             try:
                 rollback = getattr(connection, "rollback", None)
@@ -1337,7 +1369,8 @@ class PostgresLibraryBrowseRepository:
             if omit_sidebar
             else self.build_root_sidebar_payload(query_params=query_params)
         )
-        for field in ("artists_sidebar", "artist_count", "album_count", "show_all_artists_sidebar_link"):
+        for field in ("artists_sidebar", "artists_sidebar_start", "artist_count", "album_count",
+                      "show_all_artists_sidebar_link"):
             if field in sidebar_payload:
                 payload[field] = sidebar_payload[field]
         if omit_sidebar:
@@ -1411,8 +1444,8 @@ class PostgresLibraryBrowseRepository:
                     rollback()
             finally:
                 connection_stack.close()
-        # The projection already counts missing albums under their artists.
-        artists_sidebar, album_count = projected_sidebar
+        # The projection already counts missing albums under their artists; the tree's first window only.
+        artists_sidebar, album_count, artist_count = projected_sidebar
         payload = {
             "surface": _build_view_surface_payload("albums"),
             "shell_layout": _build_shell_layout_payload(
@@ -1426,8 +1459,9 @@ class PostgresLibraryBrowseRepository:
             "related_artists": [],
             "artist_family_filters": [],
             "artists_sidebar": artists_sidebar,
+            "artists_sidebar_start": 0,
             "album_count": album_count,
-            "artist_count": len(artists_sidebar),
+            "artist_count": artist_count,
             "query": "",
             "search_filters": _build_search_filter_state(),
             "search_filter_contract": _build_search_filter_contract(),
@@ -1470,26 +1504,36 @@ class PostgresLibraryBrowseRepository:
         *,
         query_params: Mapping[str, object] | None = None,
     ) -> dict[str, object]:
+        """The tree's first window with the scope's counts; for a selected artist (``artist``) deeper in the tree,
+        the window around it, so the selection shows without the whole tree."""
         from music_app.services.gallery_projection_postgres import load_gallery_projection_sidebar
 
+        params = query_params or {}
+        artist = str(params.get("artist") or "").strip()
         with self._browse_connection_context() as connection:
             connection.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
             )
-            projected = load_gallery_projection_sidebar(
-                connection,
-                _root_sidebar_view_state(query_params),
-            )
-        if projected is None:
-            # The scope's owners (startup, scans, the watcher, tag saves) build it; a request never does (6.5).
-            raise GalleryProjectionPending("Gallery is being prepared.")
-        artists_sidebar, album_count = projected
-        return {
+            projected = load_gallery_projection_sidebar(connection, _root_sidebar_view_state(params))
+            if projected is None:
+                # The scope's owners (startup, scans, the watcher, tag saves) build it; a request never does (6.5).
+                raise GalleryProjectionPending("Gallery is being prepared.")
+            artists_sidebar, album_count, artist_count = projected
+            window = None
+            if artist and (artist_count or 0) > len(artists_sidebar) and not any(
+                    item.get("artist") == artist for item in artists_sidebar):
+                window = _read_artist_tree_window(connection, {**params, "before": _ARTIST_TREE_REVEAL_BEFORE},
+                                                  artist=artist)
+        payload = {
             "artists_sidebar": artists_sidebar,
-            "artist_count": len(artists_sidebar),
+            "artists_sidebar_start": 0,
+            "artist_count": artist_count,
             "album_count": album_count,
             "show_all_artists_sidebar_link": True,
         }
+        if window is not None and window.get("artist_rank") is not None:
+            payload["artists_sidebar"], payload["artists_sidebar_start"] = window["artists"], window["start"]
+        return payload
 
     def build_root_startup_preview_payload(
         self,
@@ -1549,6 +1593,8 @@ class PostgresLibraryBrowseRepository:
             phase_ms["support"] = (perf_counter() - phase_started_at) * 1000
             phase_started_at = perf_counter()
             page, artists_sidebar, album_count, gallery_page = cached_page
+            # The page holds the tree's first window only; the tree's count comes with it.
+            artist_count = gallery_page.pop("artist_count", None)
             missing_keys = list({str(row["missing_album_key"]) for row in page if row.get("missing_album_key")})
             missing_by_key = {album["key"]: album for album in _missing_album_projection_payloads(
                 self._load_missing_album_rows(album_keys=missing_keys, connection=connection), view_state=view_state
@@ -1644,8 +1690,9 @@ class PostgresLibraryBrowseRepository:
             "related_artists": [],
             "artist_family_filters": [],
             "artists_sidebar": artists_sidebar,
+            "artists_sidebar_start": 0,
             "album_count": album_count,
-            "artist_count": len(artists_sidebar or ()),
+            "artist_count": artist_count,
             "query": "",
             "search_filters": _build_search_filter_state(),
             "search_filter_contract": _build_search_filter_contract(),
@@ -1691,6 +1738,7 @@ class PostgresLibraryBrowseRepository:
                 payload.pop("non_album_tracks", None)
             if _request_flag((query_params or {}).get("omit_sidebar")):
                 payload.pop("artists_sidebar", None)
+                payload.pop("artists_sidebar_start", None)
                 if artists_sidebar is None:
                     # The membership page did not read the sidebar it was told to omit, so it has no count:
                     # the client keeps the one it holds, as it does for the sidebar.
@@ -5204,6 +5252,181 @@ def non_album_search_text(candidates: Iterable[Mapping[str, object]]) -> tuple[s
             )
         )
     return "\n".join(sorted(value for value in folded if value)), "\n".join(sorted(value for value in plain if value))
+
+
+class InvalidLooseTracksPage(ValueError):
+    """A Loose Tracks page request whose section or position this server did not hand out."""
+
+
+# A selected artist's window starts this many rows above it: half the client's rendered rows.
+_ARTIST_TREE_REVEAL_BEFORE = 80
+
+
+def _read_artist_tree_window(connection, params: Mapping[str, object], *, artist: str = "") -> dict[str, object]:
+    """One window of the scope's artist tree by rank (gallery_artist_tree), with the header's artist count."""
+    from music_app.services import gallery_artist_tree as tree
+    from music_app.services.gallery_projection_postgres import (
+        gallery_projection_context,
+        gallery_projection_scope_key,
+    )
+
+    size = _artist_tree_window_int(params.get("size"), tree.ARTIST_TREE_WINDOW_LIMIT, "size")
+    context = gallery_projection_context(connection)
+    if not context:
+        raise GalleryProjectionPending("Gallery is being prepared.")
+    library_id = context["library_id"]
+    scope_key = gallery_projection_scope_key(_root_sidebar_view_state(params))
+    header = tree.artist_tree_header(connection, library_id, scope_key)
+    payload: dict[str, object] = {"artist_count": header["artist_count"], "revision": header["revision"]}
+    if artist:
+        rank = tree.artist_tree_rank(connection, library_id, scope_key, artist_name=artist)
+        payload["artist_rank"] = rank
+        before = _artist_tree_window_int(params.get("before"), 0, "before")
+        start = 0 if rank is None else max(rank - before, 0)
+    else:
+        start = _artist_tree_window_int(params.get("start"), 0, "start")
+    rows = tree.artist_tree_window(connection, library_id, scope_key, rank=start, size=size)
+    payload["start"] = start
+    payload["artists"] = [{"artist": row["artist_name"], "artist_display": row["artist_display"],
+                           "count": int(row["occurrence_count"])} for row in rows]
+    return payload
+
+
+class InvalidArtistTreeWindow(ValueError):
+    """An artist tree window request whose start, size or offset is not a non-negative integer."""
+
+
+def _artist_tree_window_int(value: object, default: int, name: str) -> int:
+    if value is None or value == "":
+        return default
+    try:
+        number = int(str(value))
+    except ValueError:
+        raise InvalidArtistTreeWindow(f"The artist window {name} must be a whole number.") from None
+    if number < 0:
+        raise InvalidArtistTreeWindow(f"The artist window {name} is never negative.")
+    return number
+
+
+def _loose_page_token(values: Iterable[object]) -> str:
+    """A section or a page position as the client hands it back: opaque, URL-safe."""
+    text = json.dumps(list(values), ensure_ascii=False, separators=(",", ":"))
+    return base64.urlsafe_b64encode(text.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+# The types of a listed file's page key (loose_track_store.LIST_KEY_COLUMNS).
+_LOOSE_KEY_TYPES = (int, str, str, str, int, str, int, int)
+
+
+def _loose_page_key(token: object, length: int) -> tuple[object, ...]:
+    text = str(token or "")
+    try:
+        values = json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode("utf-8"))
+    except (binascii.Error, UnicodeDecodeError, ValueError) as error:
+        raise InvalidLooseTracksPage("Invalid Loose Tracks page.") from error
+    if not isinstance(values, list) or len(values) != length or not all(
+        type(value) is expected for value, expected in zip(values, _LOOSE_KEY_TYPES)
+    ):
+        raise InvalidLooseTracksPage("Invalid Loose Tracks page.")
+    return tuple(values)
+
+
+def _loose_list_paging(
+    params: Mapping[str, object], *, paged: bool,
+) -> tuple[tuple[object, ...] | None, tuple[object, ...] | None]:
+    """The section and position a library-wide Loose Tracks request continues from: (None, None) for the first
+    page. A later page names its section and, past the section's first page, the position it ends at."""
+    section, after = params.get("section"), params.get("after")
+    if section is None and after is None:
+        return None, None
+    if not paged or section is None:
+        raise InvalidLooseTracksPage("Only the library-wide Loose Tracks list is paged, a section at a time.")
+    return _loose_page_key(section, 3), (None if not after else _loose_page_key(after, len(_LOOSE_KEY_TYPES)))
+
+
+def _loose_list_page_payload(
+    tracks: list[dict[str, object]],
+    page: list[dict[str, object]],
+    sections: list[Mapping[str, object]] | None,
+    *,
+    section: tuple[object, ...] | None,
+) -> tuple[list[dict[str, object]], dict[str, object]]:
+    """A page's tracks in page order, each naming its section, and where each section continues. The first page
+    also names every section with its count and length (0373 counts), so the page shows them all at once; a
+    section's next position is null once it is complete, and "" while none of its rows were sent."""
+    from music_app.services.loose_track_store import LIST_PAGE_SIZE
+
+    shown, more = page[:LIST_PAGE_SIZE], len(page) > LIST_PAGE_SIZE
+    places = {str(row["candidate"].get("private_path") or ""): (index, row["key"][:3]) for index, row in enumerate(shown)}
+    listed = sorted((track for track in tracks if track.get("path") in places), key=lambda track: places[track["path"]][0])
+    for track in listed:
+        track["loose_section"] = _loose_page_token(places[track["path"]][1])
+    next_position = _loose_page_token(shown[-1]["key"]) if more else None
+    if section is not None:
+        return listed, {"library_non_album_section_next": next_position}
+    last_section = shown[-1]["key"][:3] if shown else None
+    continues = more and page[LIST_PAGE_SIZE]["key"][:3] == last_section
+    started = {row["key"][:3] for row in shown}
+    described = []
+    for row in sections or ():
+        key = (int(row["section_rank"]), str(row["section_type"]), str(row["section_collection"]))
+        described.append({
+            "section": _loose_page_token(key),
+            "exception_type": key[1],
+            "collection_name": key[2],
+            "file_count": int(row["file_count"]),
+            "duration_seconds": float(row["duration_seconds"] or 0),
+            "next": (
+                (next_position if continues else None) if key == last_section
+                else None if key in started or not more else ""
+            ),
+        })
+    return listed, {
+        "library_non_album_sections": described,
+        "library_non_album_track_total": sum(item["file_count"] for item in described),
+    }
+
+
+# The Loose Tracks page's fixed sections, in its order; every other exception type comes between them and "Other".
+_LOOSE_SECTION_RANKS = {"Non-album rarity": 0, "Interview": 1, "": 3}
+# A track with no year sorts after every dated one, as build_non_album_track_list sorts it.
+_LOOSE_SORT_NO_YEAR = 2_147_483_647
+
+
+def non_album_list_fields(candidate: Mapping[str, object]) -> dict[str, object] | None:
+    """A stored file's section and sort key on the library-wide Loose Tracks page (0373), or None when the read
+    would not list it (_non_album_entries_from_inventory_candidates). The section is the page's: the exception
+    type, and a custom collection's name. The sort key is build_non_album_track_list's (artist, year, title),
+    from the artist as stored: alias names are applied when a page is read."""
+    from music_app.services.non_album_view_payloads import (
+        _display_track_title,
+        _normalized_artist,
+        _normalized_year,
+    )
+
+    entry = _non_album_entry_from_inventory_candidate(candidate)
+    exception_type = normalize_exception_value(entry.get("exception_type"))
+    if (
+        not exception_type
+        and not entry.get("local_album_membership_problem")
+        and has_meaningful_album_name(entry.get("album"))
+        and not is_loose_track_album_value(entry.get("album"))
+    ):
+        return None
+    year = _normalized_year(entry.get("year"))
+    return {
+        "root_id": _coerce_int(candidate.get("root_id")),
+        "category": library_category_slug(entry.get("library_root_category")),
+        "section_rank": _LOOSE_SECTION_RANKS.get(exception_type, 2),
+        "section_type": exception_type,
+        "section_collection": (
+            str(entry.get("custom_collection_name") or "").strip() if exception_type == "Custom Collection" else ""
+        ),
+        "sort_artist": _normalized_artist(entry).casefold(),
+        "sort_year": _LOOSE_SORT_NO_YEAR if year is None else year,
+        "sort_title": _display_track_title(entry).casefold(),
+        "duration_seconds": entry.get("duration_seconds"),
+    }
 
 
 def _like_contains(text: str) -> str:

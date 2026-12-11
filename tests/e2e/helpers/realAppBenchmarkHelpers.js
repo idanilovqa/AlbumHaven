@@ -39,7 +39,11 @@ export function readLibraryStartupEntrySnapshot(selectors) {
   const runtimeView = typeof state !== 'undefined' && state?.view && typeof state.view === 'object'
     ? state.view
     : {};
-  const runtimeSidebarArtistCount = Array.isArray(runtimeView.artists_sidebar) ? runtimeView.artists_sidebar.length : 0;
+  // The whole tree's length: the root tree is held a window at a time (0374), sized for every artist.
+  const runtimeSidebarList = document.getElementById('sidebar-list')?.albumHavenSidebarArtistList;
+  const runtimeSidebarArtistCount = runtimeSidebarList?.windowed
+    ? Number(runtimeSidebarList.length || 0)
+    : (Array.isArray(runtimeView.artists_sidebar) ? runtimeView.artists_sidebar.length : 0);
   const runtimeArtistCount = Number(runtimeView.artist_count || 0);
   const runtimePayloadTier = String(runtimeView.payload_tier || '').trim();
   const runtimePostgresBrowse = String(runtimeView.persistence_backend || '').trim() === 'postgres'
@@ -308,13 +312,18 @@ export function expectPagedRootBrowseAuthority(payload, { accumulated = false, e
   expect(String(payload.selected_artist || '').trim()).toBe('');
   expect(Array.isArray(payload.artists_sidebar)).toBe(true);
   expect(payload.artist_count).toBeGreaterThan(0);
-  // A large root's page carries only the tree's first rows, flagged as deferred, and fetches the whole tree
-  // after its first paint (waitForLibraryStartupEntryVisible waits for it). Every other payload is whole.
-  const sidebarTruncated = payload.artists_sidebar.length < payload.artist_count;
+  // The root tree is read a window at a time (0374): a page carries its first window, at most 200 artists from
+  // rank 0, with the whole tree's count; the embedded first screen carries only its first rows, flagged as
+  // deferred, and reads that window after its first paint (waitForLibraryStartupEntryVisible waits for it). A
+  // runtime view (accumulated) holds whichever window its sidebar last read.
   expect(payload.artists_sidebar.length).toBeGreaterThan(0);
-  expect(payload.artists_sidebar.length).toBeLessThanOrEqual(payload.artist_count);
-  expect(payload.artists_sidebar_deferred === true).toBe(sidebarTruncated);
-  expect(sidebarTruncated && !embedded).toBe(false);
+  expect(payload.artists_sidebar.length).toBeLessThanOrEqual(Math.min(payload.artist_count, 200));
+  const firstWindow = !accumulated && !embedded;
+  expect({ start: payload.artists_sidebar_start ?? 0, rows: payload.artists_sidebar.length }).toEqual({
+    start: accumulated ? payload.artists_sidebar_start ?? 0 : 0,
+    rows: firstWindow ? Math.min(payload.artist_count, 200) : payload.artists_sidebar.length,
+  });
+  expect(payload.artists_sidebar_deferred === true && !embedded).toBe(false);
   expect(payload.album_count).toBeGreaterThan(0);
   const page = payload.gallery_page;
   expect(page).toBeTruthy();

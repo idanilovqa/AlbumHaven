@@ -369,3 +369,110 @@ test.describe('FTC-GALLERY-NAV-032 synthetic-large Artist Tree scroll navigation
     expectTimingBudgetOutcome(expect, htmlTiming, 'Root HTML response');
   });
 });
+
+// 0374: the root tree is held a window at a time. A person scrolling or selecting anywhere in it sees the
+// tree's exact rows at their rank, never a gap, and the page never reads the whole tree.
+const ARTIST_TREE_WINDOW_LIMIT = 200;
+
+async function expectContiguousViewportRows(navigationPanelActions, names, targetRank, label) {
+  let snapshot = null;
+  await expect.poll(async () => {
+    snapshot = await navigationPanelActions.readSidebarViewportRows();
+    const rows = snapshot?.rows || [];
+    if (!rows.length) return 'no rows';
+    const first = rows[0];
+    const last = rows.at(-1);
+    const expected = names.slice(first.rank, first.rank + rows.length);
+    return {
+      // The rows shown are the tree's rows at their rank, consecutive and in order.
+      ranksConsecutive: rows.every((row, index) => row.rank === first.rank + index),
+      namesAtRank: rows.map(row => row.artist).join('\n') === expected.join('\n'),
+      // No blank band: rows reach both edges of the unobscured viewport.
+      coversTop: first.top <= snapshot.viewport.top + 1,
+      coversBottom: last.bottom >= snapshot.viewport.bottom - 1 || last.rank === names.length - 1,
+      // The scroll landed where the person scrolled.
+      nearTarget: Math.abs(first.rank - targetRank) <= rows.length + 1,
+    };
+  }, { message: `${label}: the scrolled tree shows its rows at rank ${targetRank} without a gap`, timeout: 15000 })
+    .toEqual({ ranksConsecutive: true, namesAtRank: true, coversTop: true, coversBottom: true, nearTarget: true });
+  return snapshot;
+}
+
+test.describe('FTC-GALLERY-NAV-038 synthetic-large Artist Tree windows', () => {
+  test('a deep tree scrolls, selects and reloads by window without reading the whole tree', async ({
+    galleryActions,
+    navigationPanelActions,
+    page,
+  }) => {
+    const ui = new GalleryRegressions(page);
+    const htmlTiming = await waitForSyntheticRoot(page, galleryActions, navigationPanelActions);
+    // parity-check: allow-read-only-measurement-evaluate -- the tree total the root view carries
+    const artistCount = await page.evaluate(() => Number(state.view.artist_count || 0));
+    expect(artistCount).toBeGreaterThan(ARTIST_TREE_WINDOW_LIMIT * 5);
+    // All artists shows the whole tree's count, not the held window's.
+    await navigationPanelActions.waitForAllArtistsVisibleCount(artistCount, { timeout: 30000 });
+    const names = await navigationPanelActions.readRuntimeSidebarArtistNames({ field: 'artist' });
+    expect(names).toHaveLength(artistCount);
+    expect(new Set(names).size).toBe(artistCount);
+
+    // From here on the page reads the tree only by window: no response carries more than one window of it.
+    const treeResponses = [];
+    const failures = [];
+    const onResponse = response => {
+      const url = new URL(response.url());
+      if (!['/library/artist-tree', '/view-data', '/home-data'].includes(url.pathname)) return;
+      const entry = { path: url.pathname, search: url.search, status: response.status() };
+      treeResponses.push(entry);
+      entry.read = response.json().then(payload => {
+        entry.rows = url.pathname === '/library/artist-tree'
+          ? (payload.artists || []).length
+          : (Array.isArray(payload.artists_sidebar) ? payload.artists_sidebar.length : 0);
+        if (entry.rows > ARTIST_TREE_WINDOW_LIMIT) failures.push(entry);
+      }, error => {
+        entry.error = String(error?.message || error);
+        failures.push(entry);
+      });
+    };
+    page.on('response', onResponse);
+    try {
+      for (const fraction of [0.5, 0.92, 0.27, 0.999]) {
+        const targetRank = Math.min(artistCount - 1, Math.floor(artistCount * fraction));
+        await navigationPanelActions.scrollArtistTreeToRank(targetRank);
+        await expectContiguousViewportRows(navigationPanelActions, names, targetRank, `Scroll to ${fraction}`);
+      }
+      const treeWindowReads = treeResponses.filter(entry => entry.path === '/library/artist-tree');
+      expect(treeWindowReads.length, 'deep rows are read from the artist tree route').toBeGreaterThan(0);
+      expect(treeResponses.filter(entry => entry.path !== '/library/artist-tree'),
+        'scrolling the tree never reloads the view').toEqual([]);
+
+      // Select an artist deep in the tree: the gallery shows it in its chrome and the row stays in view.
+      const deepRank = Math.floor(artistCount * 0.8);
+      await navigationPanelActions.scrollArtistTreeToRank(deepRank);
+      const shown = await expectContiguousViewportRows(navigationPanelActions, names, deepRank, 'Scroll to select');
+      const target = shown.rows[Math.floor(shown.rows.length / 2)];
+      expect(await navigationPanelActions.readArtistTreeRank(target.artist)).toBe(target.rank);
+      await navigationPanelActions.clickVisibleSidebarArtistByName(target.artist);
+      await navigationPanelActions.waitForSidebarSelection(target.artist);
+      await galleryActions.waitForSelectedArtistGallery(target.artist, { requireArtistQuery: true, timeout: 30000 });
+      await expect(ui.galleryContextName).toHaveText(target.artist);
+      await navigationPanelActions.waitForActiveSelectionInViewport();
+
+      // A reload on that artist reveals its row at its rank, whole and unobscured, with the tree's total.
+      const selectedUrl = new URL(page.url());
+      await galleryActions.goto(`${selectedUrl.pathname}${selectedUrl.search}`);
+      await waitForLibraryStartupEntryVisible(page, galleryActions, navigationPanelActions, { timeout: 120000 });
+      await navigationPanelActions.waitForSidebarSelection(target.artist, { timeout: 60000 });
+      await galleryActions.waitForSelectedArtistGallery(target.artist, { requireArtistQuery: true, timeout: 60000 });
+      await expect(ui.galleryContextName).toHaveText(target.artist);
+      await navigationPanelActions.waitForActiveSelectionInViewport({ timeout: 30000 });
+      const revealed = await expectContiguousViewportRows(navigationPanelActions, names, target.rank, 'Reload');
+      expect(revealed.rows.map(row => row.artist)).toContain(target.artist);
+      await navigationPanelActions.waitForAllArtistsVisibleCount(artistCount, { timeout: 30000 });
+      await Promise.all(treeResponses.map(entry => entry.read));
+      expect(failures, 'no response carries more than one window of the tree').toEqual([]);
+    } finally {
+      page.off('response', onResponse);
+    }
+    expectTimingBudgetOutcome(expect, htmlTiming, 'Root HTML response');
+  });
+});

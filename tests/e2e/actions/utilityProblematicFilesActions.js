@@ -1280,11 +1280,14 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     this.verifyExclusionRequest(await requestStarted);
     return {
       isAcknowledgementSettled: () => acknowledgementSettled,
+      // Resolves to the server's write status: "applied", or "pending" when a held publication made it
+      // keep the exclusion as an intent (it waits at most PUBLICATION_WAIT_MS for the lock).
       waitForAcknowledgement: async () => {
         const response = await acknowledgement;
         if (!response.ok()) {
           throw new Error(`Problem Exclusion creation returned HTTP ${response.status()}.`);
         }
+        return String((await response.json())?.status || '');
       },
     };
   }

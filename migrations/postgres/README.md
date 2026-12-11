@@ -570,6 +570,25 @@ preparation progress, and until then the page lists the rows written so far as
 partial. Rollback: drop both triggers and both tables, and return the store to
 builder version 4.
 
+Migration `0374_page_gallery_artist_tree.sql` lets the artist tree be read by
+window. A scope's membership artists sit in counted blocks
+(`library.gallery_artist_tree_blocks`, 32 to 256 artists each), grouped in
+counted upper blocks (`library.gallery_artist_tree_upper_blocks`, 32 to 256
+blocks each), so an artist's rank, the artist at a rank and a window from either
+read a bounded number of rows at any size. A full seed builds the tree in one
+pass after its artists. A keyed patch upserts the affected artists in place, so
+an artist keeps its block while its sort is unchanged; only an added, removed or
+re-sorted artist changes block counts. A block that arrivals would take past
+256 is cut into parts of at most 128 before the write, so each artist is written
+once; a block left under 32 is merged afterwards. Headers carry
+`artist_tree_ready`, false until the scope's tree is built; readers answer
+pending meanwhile. Nothing is backfilled in SQL: the gallery builder version
+`root-gallery-v6` re-seeds every scope once at start-up behind the existing
+preparation state. The gallery header's sidebar now holds only the tree's first
+window (200 artists); `GET /library/artist-tree` reads any other window by rank
+or around an artist. Rollback: re-run 0371's function, drop the two tree
+functions and both tables, then the two columns and the two artist indexes.
+
 Migration `0171_create_musicbrainz_artist_enrichment.sql` uses a reserved number:
 `0099` through `0170` are already taken by unmerged branches or recorded in the
 production ledger, so it skips them instead of colliding. It adds the bounded

@@ -16,11 +16,20 @@ import sys
 import tempfile
 import threading
 import time
+
+# P9-CI-037: a cold start's harness steps are timed from here, before the app package loads.
+_PROCESS_STARTED = time.perf_counter()
 import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+
+
+def _prepare_timing(step: str) -> None:
+    """Report on stderr how long this process took to reach a harness step."""
+    elapsed_ms = round((time.perf_counter() - _PROCESS_STARTED) * 1000)
+    print(f"[isolated-app-prepare] {json.dumps({'step': step, 'ms': elapsed_ms})}", file=sys.stderr, flush=True)
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE_PATH = ROOT / "tests" / "e2e" / "fixtures" / "idleMemoryBudget.json"
@@ -5912,6 +5921,7 @@ def main() -> None:
         return
 
     provider_port = resolve_provider_port(args.provider_port)
+    _prepare_timing("modules-loaded")
 
     setup_database_url, runtime_database_url = resolve_isolated_database_urls()
     configured_temp_root = str(os.environ.get("ALBUM_HAVEN_E2E_TEMP_ROOT") or "").strip()
@@ -5945,6 +5955,7 @@ def main() -> None:
             provider_port,
             use_seeded_cover_misses=args.seed_all_functional_cover_misses,
         )
+        _prepare_timing("environment")
         fixture_config = load_fixture_config()
         if is_preloaded_fixture:
             library_root = configure_preloaded_fixture()
@@ -5981,6 +5992,7 @@ def main() -> None:
             materialize_fixture_track_files(file_cache, loop_source)
             track_count = len(file_cache)
         database_lock.acquire()
+        _prepare_timing("fixture-staged-and-locked")
         if is_preloaded_fixture:
             persist_preloaded_fixture_library_root(setup_database_url, library_root)
         if fixture_profile == "functional-core":
@@ -5988,15 +6000,18 @@ def main() -> None:
                 setup_database_url,
                 preserve_provider_scenarios=not args.seed_all_functional_cover_misses,
             )
+            _prepare_timing("cover-search-cache")
         if not is_preloaded_fixture and not reuse_state:
             database_preparation_started = True
             prepare_isolated_database(setup_database_url, runtime_database_url)
             persist_fixture_inventory(setup_database_url, library_root, file_cache)
             materialize_rating_scan_discovery_track(library_root, loop_source)
             seed_fixture_lastfm_timezone()
+            _prepare_timing("database-prepared")
 
         if not reuse_state:
             seed_cover_lookup_local_inventory(setup_database_url, library_root)
+            _prepare_timing("cover-lookup-inventory")
 
         if fixture_profile_requires_provider_storage_policy_fixture(fixture_profile):
             provider_storage_policy_spec = ensure_provider_storage_policy_cover_spec(cover_specs)
@@ -6009,6 +6024,7 @@ def main() -> None:
 
         configure_performance_auth_environment(args.port)
         provision_performance_auth_owner(runtime_database_url, seed_expanded_artist_tree=True)
+        _prepare_timing("auth-owner")
 
         if args.prepare_only:
             print(
@@ -6025,6 +6041,7 @@ def main() -> None:
             derivative_root=temp_root / "provider-artwork",
         )
         provider_service.start()
+        _prepare_timing("provider-started")
 
         from music_app import create_asgi_app
 
@@ -6033,6 +6050,7 @@ def main() -> None:
             _runtime_config(), temp_root, fixture_media_root=fixture_media_root
         )
         app = create_asgi_app()
+        _prepare_timing("app-created")
         assert_production_runtime_configuration(
             app.state.config, temp_root, fixture_media_root=fixture_media_root
         )
@@ -6042,6 +6060,7 @@ def main() -> None:
         from tests.e2e.support.isolatedPostgres import prepare_app_to_serve
 
         prepare_app_to_serve(app, os.environ.get("ALBUM_HAVEN_E2E_DEPLOY_STEP") or "complete")
+        _prepare_timing("deploy-step")
         provider_service.gate_problematic_complete_list()
         provider_service.gate_cover_lookup_gallery()
         print(

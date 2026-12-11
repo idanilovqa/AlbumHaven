@@ -1967,11 +1967,26 @@ test('FTC-COVERS-035 persisted notification candidates remain visible and save a
     await managedAppLifecycle.restart();
     const restarted = await freshBrowserSession.create();
     await restarted.galleryActions.goto();
-    const loading = await restarted.coverLookupActions.openDrawerAndObserveInitialLoading();
-    expect(loading).toMatchObject({ loadingSeen: true, falseEmptySeen: false });
-    await restarted.coverLookupActions.waitForTaskStatusById(taskId, /^[1-9]\d* covers? found$/);
-    await restarted.coverLookupActions.waitForDrawerBadgeCountAtLeast(1);
-    await restarted.galleryActions.waitForGalleryReady();
+    // UI-002 / UI-031 / NEW-006 (E2E backfill J-B): from the cold load on, the badge never shows a false zero and
+    // no load-error alert appears, while the drawer opened before hydration settles to the real list.
+    const hydration = await restarted.coverLookupActions.coverLookup.recordNotificationHydration();
+    let hydrationFrames;
+    try {
+      const loading = await restarted.coverLookupActions.openDrawerAndObserveInitialLoading();
+      expect(loading).toMatchObject({ loadingSeen: true, falseEmptySeen: false });
+      await restarted.coverLookupActions.waitForTaskStatusById(taskId, /^[1-9]\d* covers? found$/);
+      await restarted.coverLookupActions.waitForDrawerBadgeCountAtLeast(1);
+      await restarted.galleryActions.waitForGalleryReady();
+    } finally {
+      hydrationFrames = await hydration.finish();
+    }
+    const settledIds = await restarted.coverLookupActions.readVisibleTaskIds();
+    expect(new Set(settledIds).size, 'no notification row is listed twice').toBe(settledIds.length);
+    await expect(restarted.coverLookupActions.coverLookup.drawerBadge).toHaveText(String(settledIds.length));
+    expect(hydrationFrames.filter(frame => frame.badge === '0'), 'the badge never shows a false zero').toEqual([]);
+    expect(hydrationFrames.filter(frame => frame.errors > 0), 'no notification load-error alert').toEqual([]);
+    expect(hydrationFrames.filter(frame => frame.ids.length !== new Set(frame.ids).size),
+      'no frame lists a notification twice').toEqual([]);
 
     await restarted.coverLookupActions.openTask(PROGRESSIVE_CANDIDATE_TARGET.album);
     await restarted.coverLookupActions.waitForModalReady();
@@ -3591,6 +3606,8 @@ test('FTC-COVERS-018 a new album the watcher finds gets an automatic lookup that
   galleryActions,
   libraryFilesystemWatcherActions,
   managedAppLifecycle,
+  navigationPanelActions,
+  page,
   stepLogger,
   thirdPartyRequestEvidence,
   trackModalActions,
@@ -3626,6 +3643,13 @@ test('FTC-COVERS-018 a new album the watcher finds gets an automatic lookup that
     });
 
     await stepLogger.step('Copy a new coverless album into the library and let the watcher index it without a scan', async () => {
+      // COV-012 (E2E backfill J-B): the open gallery gains the new artist in place, with no reload.
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await expect(navigationPanelActions.navigationPanel.sidebarArtistByName(WATCHER_FIRST_ACCEPTABLE_TARGET.artist)).toHaveCount(0);
+      const navigations = [];
+      const recordNavigation = (frame) => { if (frame === page.mainFrame()) navigations.push(frame.url()); };
+      page.on('framenavigated', recordNavigation);
       fixture = await createWatchedAlbumFixture({
         ...WATCHER_FIRST_ACCEPTABLE_TARGET,
         year: Number(WATCHER_FIRST_ACCEPTABLE_TARGET.year),
@@ -3645,6 +3669,13 @@ test('FTC-COVERS-018 a new album the watcher finds gets an automatic lookup that
         });
         return { albumCount: identity.album_ids.length, trackCounts: identity.track_counts };
       }, { timeout: 60000, intervals: [250, 500, 1000] }).toEqual({ albumCount: 1, trackCounts: [2] });
+      try {
+        await expect(navigationPanelActions.navigationPanel.sidebarArtistByName(WATCHER_FIRST_ACCEPTABLE_TARGET.artist))
+          .toHaveCount(1, { timeout: 60000 });
+      } finally {
+        page.off('framenavigated', recordNavigation);
+      }
+      expect(navigations, 'the gallery gained the album without a reload').toEqual([]);
     });
 
     await stepLogger.step('Apply the first acceptable automatic cover to the new album and stop later providers', async () => {

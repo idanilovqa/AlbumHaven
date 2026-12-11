@@ -2811,6 +2811,200 @@ test('FTC-TAGS-045 a partly saved edit that refreshes the view hands the unsaved
   });
 });
 
+// BUGFIX-05 / UI-5 (owner, 2026-11-24 and 2026-12-11): a lookup notification opens the release chooser while its
+// album is split and Cover Look Up of the merged album once it is one again. These run the real Edit Tags save,
+// the real optimistic album builder and the real Cover Look Up notification state on the owner's ДДТ "Ремиксы"
+// shape, including a split whose missing file is not saved (EDIT-TAGS-PARTIAL-SAVE): the notification follows
+// what the save wrote, never the tracks it could not write.
+const coverLookupModalSource = fs.readFileSync(
+  path.join(path.dirname(helperPath), 'cover-lookup-modal-and-drawer.js'),
+  'utf8',
+);
+
+function loadRemixesNotificationFlow() {
+  const paths = ['01', '02', '03', '04', '05'].map((number) => `N:\\Music\\ДДТ\\Ремиксы\\${number}.mp3`);
+  const track = (path, album, year) => ({ path, album, album_artist: 'ДДТ', year, title: path.slice(-6, -4) });
+  const albumOf = (id, name, year, trackPaths) => ({
+    album_id: id,
+    id,
+    key: `ддт::${name.toLowerCase()}::year::${year}`,
+    name,
+    album_artist: 'ДДТ',
+    year,
+    tracks: trackPaths.map((path) => track(path, name, year)),
+  });
+  const original = albumOf(1274944, 'Ремиксы', 2000, paths);
+  const surfaces = [];
+  let nextChoice = null;
+  let chosenId = null;
+  let pendingSave = null;
+  const closedModal = { hidden: true, classList: { add() {}, remove() {}, toggle() {} }, removeAttribute() {}, setAttribute() {} };
+  const context = loadHelper([original], {
+    document: {
+      body: { classList: { add() {}, remove() {} } },
+      getElementById() { return closedModal; },
+      querySelectorAll() { return []; },
+    },
+    window: {},
+    HTMLButtonElement: class {},
+    URLSearchParams,
+    getTagEditConfirmElements() { return { overlay: closedModal }; },
+    getTagEditorElements() { return { overlay: closedModal }; },
+    deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+    findVisibleAlbumByTrackPaths() { return null; },
+    formatAlbumDuration() { return ''; },
+    formatCanonicalAlbumDuration() { return ''; },
+    getAlbumTrackPaths(album) { return new Set((album?.tracks || []).map((item) => item.path)); },
+    applyUpdatedAlbumsToCurrentView(albums) { return albums; },
+    updateOpenTrackModalAfterTagEdit() {},
+    applyRepairResultToProblematicFiles() {},
+    renderView() {},
+    showRepairAlert() {},
+    async prependUtilityLogHistoryEntry() {},
+    watchSaveTask() {},
+    persistCoverLookupNotificationTasks() {},
+    async fetch(url) {
+      if (url !== '/utilities/edit-tags') return { ok: false, async json() { return {}; } };
+      const { response } = pendingSave;
+      return { ok: true, async json() { return { ok: true, save_task_id: '', ...response }; } };
+    },
+  });
+  vm.runInContext(utilityLoaderSource, context);
+  vm.runInContext(coverLookupModalSource, context);
+  // Shells around the save and the notification state: the surface a click shows is what these record.
+  Object.assign(context, {
+    buildChangedTagEditorUpdates() { return pendingSave.updates; },
+    applyTagEditsToNonAlbumView() {},
+    renderCoverLookupDrawer() {},
+    renderCoverLookupModal() {},
+    ensureCoverLookupPolling() {},
+    async refreshCoverLookupGallery() {},
+    async loadOrderedCoverSelectionForAlbum() {},
+    presentMobileCoverLookupPage() {},
+    buildCoverLookupSplitReleaseItemsHtml(releases) {
+      surfaces.push({
+        surface: 'chooser',
+        releases: releases.map((release) => `${release.name} ${release.year} ${(release.tracks || []).length}`),
+      });
+      // The row the owner clicks: its id is the release's album id, or its key while it has none.
+      const chosen = releases.find((release) => release.name === nextChoice);
+      chosenId = chosen ? String(chosen.album_id || chosen.key) : null;
+      return '';
+    },
+    async showAppFormDialog() { return chosenId; },
+  });
+  context.state.coverLookup = { tasks: [], modal: { pastedImages: [] } };
+
+  const save = async (album, updates, { unsavedPaths = [], updatedAlbums }) => {
+    pendingSave = {
+      updates,
+      response: {
+        updated_albums: updatedAlbums,
+        ...(unsavedPaths.length ? {
+          unsaved_tracks: unsavedPaths.map((path) => ({ path, title: path.slice(-6, -4), reason: 'the file is missing' })),
+        } : {}),
+      },
+    };
+    context.state.tagEditor = { album, tracks: album.tracks, values: {} };
+    await context.confirmManualTagEdit();
+  };
+  // A click on the notification card: the release chooser, or Cover Look Up of one album.
+  const open = async (taskId, { choose = null } = {}) => {
+    const task = context.state.coverLookup.tasks.find((item) => item.id === taskId);
+    const before = surfaces.length;
+    nextChoice = choose;
+    context.state.coverLookup.modal.album = null;
+    await context.openCoverLookupModal(task.album_payload, { taskId });
+    const chooser = surfaces.slice(before).find((item) => item.surface === 'chooser');
+    const album = context.state.coverLookup.modal.album;
+    return JSON.parse(JSON.stringify({
+      chooser: chooser?.releases || null,
+      lookup: album ? `${album.name} ${album.year} ${(album.tracks || []).length}` : null,
+    }));
+  };
+  const addTask = (id, album) => {
+    context.state.coverLookup.tasks.push({ id, album: album.name, album_payload: album });
+  };
+  return { context, paths, original, albumOf, save, open, addTask };
+}
+
+// The owner's split: three tracks become "Ремиксы2" (2005); 03 is missing from disk, so only 04 and 05 move.
+async function splitRemixes(flow, { allSaved = false } = {}) {
+  const { paths, albumOf, original, save } = flow;
+  const moved = allSaved ? paths.slice(2) : paths.slice(3);
+  const kept = paths.filter((path) => !moved.includes(path));
+  await save(original, Object.fromEntries(paths.slice(2).map((path) => [path, { album: 'Ремиксы2', year: '2005' }])), {
+    unsavedPaths: allSaved ? [] : [paths[2]],
+    updatedAlbums: [albumOf(1274944, 'Ремиксы', 2000, kept), albumOf(1236132, 'Ремиксы2', 2005, moved)],
+  });
+  return albumOf(1236132, 'Ремиксы2', 2005, moved);
+}
+
+// The owner's merge: Edit Tags on the "Ремиксы2" card the gallery shows, album and year back.
+async function mergeRemixes(flow, splitAlbum) {
+  const { paths, albumOf, save } = flow;
+  await save(
+    splitAlbum,
+    Object.fromEntries(splitAlbum.tracks.map(({ path }) => [path, { album: 'Ремиксы', year: '2000' }])),
+    { updatedAlbums: [albumOf(1274944, 'Ремиксы', 2000, paths)] },
+  );
+}
+
+for (const allSaved of [true, false]) {
+  const label = allSaved ? 'every split file saved' : 'a missing file left unsaved';
+  test(`BUGFIX-05 case 1 (${label}): search, split - the notification opens the release chooser of the saved split`, async () => {
+    const flow = loadRemixesNotificationFlow();
+    flow.addTask('remixes', flow.original);
+    await splitRemixes(flow, { allSaved });
+    assert.deepEqual(
+      (await flow.open('remixes')).chooser,
+      allSaved ? ['Ремиксы 2000 2', 'Ремиксы2 2005 3'] : ['Ремиксы 2000 3', 'Ремиксы2 2005 2'],
+    );
+  });
+
+  test(`BUGFIX-05 case 2 (${label}): search, split, don't choose, merge - Cover Look Up of the merged album, no chooser`, async () => {
+    const flow = loadRemixesNotificationFlow();
+    flow.addTask('remixes', flow.original);
+    const splitAlbum = await splitRemixes(flow, { allSaved });
+    assert.ok((await flow.open('remixes')).chooser);
+    await mergeRemixes(flow, splitAlbum);
+    assert.deepEqual(await flow.open('remixes'), { chooser: null, lookup: 'Ремиксы 2000 5' });
+  });
+
+  test(`UI-5 / BUGFIX-05 case 3 (${label}): split, choose Ремиксы2, merge - Cover Look Up of the merged album`, async () => {
+    const flow = loadRemixesNotificationFlow();
+    flow.addTask('remixes', flow.original);
+    const splitAlbum = await splitRemixes(flow, { allSaved });
+    assert.deepEqual(await flow.open('remixes', { choose: 'Ремиксы2' }), {
+      chooser: allSaved ? ['Ремиксы 2000 2', 'Ремиксы2 2005 3'] : ['Ремиксы 2000 3', 'Ремиксы2 2005 2'],
+      lookup: `Ремиксы2 2005 ${allSaved ? 3 : 2}`,
+    });
+    await mergeRemixes(flow, splitAlbum);
+    assert.deepEqual(await flow.open('remixes'), { chooser: null, lookup: 'Ремиксы 2000 5' });
+  });
+
+  test(`BUGFIX-05 case 4 (${label}): a search on the split's second album, then merge - Cover Look Up of the merged album`, async () => {
+    const flow = loadRemixesNotificationFlow();
+    const splitAlbum = await splitRemixes(flow, { allSaved });
+    flow.addTask('remixes2', splitAlbum);
+    await mergeRemixes(flow, splitAlbum);
+    assert.deepEqual(await flow.open('remixes2'), { chooser: null, lookup: 'Ремиксы 2000 5' });
+  });
+
+  test(`BUGFIX-05 case 5 (${label}): split, merge, split, merge - chooser, lookup, chooser, lookup`, async () => {
+    const flow = loadRemixesNotificationFlow();
+    flow.addTask('remixes', flow.original);
+    const seen = [];
+    for (let round = 0; round < 2; round += 1) {
+      const splitAlbum = await splitRemixes(flow, { allSaved });
+      seen.push((await flow.open('remixes')).chooser ? 'chooser' : 'lookup');
+      await mergeRemixes(flow, splitAlbum);
+      seen.push((await flow.open('remixes')).chooser ? 'chooser' : 'lookup');
+    }
+    assert.deepEqual(seen, ['chooser', 'lookup', 'chooser', 'lookup']);
+  });
+}
+
 test('the unsaved-tracks alert names at most five tracks, by title or else file name', () => {
   const { context } = loadPartialSaveHelper();
   const unsaved = Array.from({ length: 7 }, (_, index) => ({

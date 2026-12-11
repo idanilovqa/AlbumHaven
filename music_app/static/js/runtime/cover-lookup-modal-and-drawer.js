@@ -6039,6 +6039,10 @@ function buildCoverLookupSplitReleaseItemsHtml(releases) {
 // A notification whose album was split asks which current release it belongs to in a compact
 // dialog, then opens Cover Look Up for that release only.
 async function presentCoverLookupSplitChoice(releases, { taskId = '', mobileSheet = false } = {}) {
+  // Owner (2026-12-11): the releases are listed as the gallery lists them (artist, then year, then album name).
+  if (typeof groupAlbumsForCurrentView === 'function') {
+    releases = groupAlbumsForCurrentView(releases).flatMap((group) => group.albums);
+  }
   let chosenId = '';
   const chosen = await showAppFormDialog({
     title: 'Choose the current release',

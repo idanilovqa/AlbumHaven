@@ -3003,6 +3003,19 @@ for (const allSaved of [true, false]) {
     }
     assert.deepEqual(seen, ['chooser', 'lookup', 'chooser', 'lookup']);
   });
+
+  for (const choice of ['Ремиксы', 'Ремиксы2']) {
+    // Owner (2026-12-11, Sandbox1): a chosen release owns the notification; reopening it never asks again.
+    test(`BUGFIX-05 (${label}): split, choose ${choice} - reopening the notification opens Cover Look Up of ${choice}`, async () => {
+      const flow = loadRemixesNotificationFlow();
+      flow.addTask('remixes', flow.original);
+      await splitRemixes(flow, { allSaved });
+      const first = await flow.open('remixes', { choose: choice });
+      assert.ok(first.chooser);
+      assert.match(first.lookup, new RegExp(`^${choice} `));
+      assert.deepEqual(await flow.open('remixes'), { chooser: null, lookup: first.lookup });
+    });
+  }
 }
 
 test('the unsaved-tracks alert names at most five tracks, by title or else file name', () => {

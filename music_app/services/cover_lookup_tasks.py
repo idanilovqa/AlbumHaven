@@ -1252,6 +1252,51 @@ def mark_cover_lookup_task_notification_action_taken(
     return marked[0] if marked else None
 
 
+def bind_cover_lookup_task_to_album(
+    task_id: str,
+    album: Mapping[str, object],
+    track_paths: set[str],
+    *,
+    config: Mapping[str, object] | None = None,
+) -> dict[str, object] | None:
+    """The split release the user chose for a notification becomes its album, for good. Owner (2026-12-11):
+    reopening the notification, on any page, then opens that release's lookup; only a later split or merge of
+    those tracks asks again. Reads and writes this one task."""
+    task_id = str(task_id or "").strip()
+    paths = sorted(str(path) for path in track_paths if str(path or "").strip())
+    if not task_id or not paths:
+        return None
+    changes = {
+        "artist": str(album.get("album_artist") or ""),
+        "album": str(album.get("name") or album.get("album") or ""),
+        "year": album.get("year"),
+        "album_payload": dict(album),
+        "track_paths": paths,
+    }
+    task_revision = 0
+    local_task = None
+    with _COVER_LOOKUP_TASKS_LOCK:
+        task = _COVER_LOOKUP_TASKS.get(task_id)
+        if isinstance(task, dict):
+            task.update(changes)
+            task_revision = _COVER_LOOKUP_TASK_REVISIONS.get(task_id, 0) + 1
+            _COVER_LOOKUP_TASK_REVISIONS[task_id] = task_revision
+            local_task = dict(task)
+    persisted = load_cover_lookup_notification(dict(config), task_id) if config is not None else None
+    source_task = _merge_cover_lookup_task_with_notification(local_task, persisted)
+    if source_task is None:
+        return None
+    bound = _normalize_cover_lookup_persisted_task({**source_task, **changes})
+    if bound is None:
+        return None
+    if not task_revision:
+        with _COVER_LOOKUP_TASKS_LOCK:
+            task_revision = _COVER_LOOKUP_TASK_REVISIONS.get(task_id, 0) + 1
+            _COVER_LOOKUP_TASK_REVISIONS[task_id] = task_revision
+    _save_cover_lookup_notification_tasks([(bound, task_revision)], config=config, guard_search_generation=True)
+    return bound
+
+
 def mark_cover_lookup_tasks_notification_action_taken(
     task_ids: list[str],
     *,

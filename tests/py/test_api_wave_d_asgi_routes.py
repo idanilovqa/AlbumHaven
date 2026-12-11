@@ -2880,6 +2880,176 @@ def test_asgi_cover_lookup_gallery_split_choice_ignores_a_task_track_the_library
     assert payload["ok"] is True
 
 
+def test_asgi_cover_lookup_gallery_names_a_page_known_release_by_its_current_identity(app, monkeypatch):
+    """Owner (2026-12-11, Sandbox1): the chooser the page showed from its own split offers Ремиксы2 as the page
+    built it (key ддт::ремиксы2, no id). Its Cover Look Up answers with the album's current id and key, so the
+    header's album link opens Album Details of Ремиксы2 instead of a 404."""
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+    from music_app.services import cover_lookup_tasks
+
+    album_dir = app.config["MUSIC_DIR"] / "ДДТ" / "Ремиксы"
+    kept_track, moved_track = ((album_dir / name).resolve() for name in ("01.mp3", "04.mp3"))
+    for track_path in (kept_track, moved_track):
+        track_path.parent.mkdir(parents=True, exist_ok=True)
+        track_path.write_bytes(b"track")
+    reset_cover_lookup_runtime_state()
+    task_id, _cancel = cover_lookup_tasks.create_cover_lookup_task(
+        {**_album_payload(kept_track), "album_id": 40, "name": "Ремиксы", "album_artist": "ДДТ",
+         "tracks": [{"path": str(kept_track)}, {"path": str(moved_track)}]},
+        {str(kept_track), str(moved_track)},
+    )
+    page_release = {
+        "key": "ддт::ремиксы2", "album_artist": "ДДТ", "name": "Ремиксы2", "year": 2000,
+        "identity_resolution": "album_split_choice", "tracks": [{"path": str(moved_track)}],
+    }
+    releases = [
+        {"key": "ддт::ремиксы::year::2000", "album_artist": "ДДТ", "name": "Ремиксы", "year": 2000,
+         "tracks": [{"path": str(kept_track)}]},
+        {"key": "ддт::ремиксы2::year::2000", "album_artist": "ДДТ", "name": "Ремиксы2", "year": 2000,
+         "tracks": [{"path": str(moved_track)}]},
+    ]
+    ids_by_paths = {frozenset({str(kept_track)}): 40, frozenset({str(moved_track)}): 42}
+
+    class SnapshotRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_id_for_track_paths(self, *, track_paths):
+            return ids_by_paths.get(frozenset(track_paths))
+
+        def resolve_album_ids_for_track_path_sets(self, track_path_sets):
+            return [self.resolve_album_id_for_track_paths(track_paths=paths) for paths in track_path_sets]
+
+        def resolve_album_track_context(self, *, album_id, album_key):
+            assert (album_id, album_key) == (42, None)
+            return {"album_id": 42, "album_key": "ддт::ремиксы2::year::2000", "track_paths": [str(moved_track)]}
+
+        def get_for_album_context(self, **_kwargs):
+            return None
+
+    class BrowseRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_album_payloads_by_track_paths(self, track_paths):
+            return releases
+
+    class LineageRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve(self, *, album_id, album_key, track_paths):
+            return {"status": "unresolved", "album": None, "choices": []}
+
+    monkeypatch.setattr(asgi_routes, "AlbumCoverCandidateSnapshotRepository", SnapshotRepository)
+    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", BrowseRepository)
+    monkeypatch.setattr(asgi_routes, "AlbumIdentityLineageRepository", LineageRepository)
+
+    async def serialize_gallery(*_args, **_kwargs):
+        return {"ok": True, "local_covers": [], "other_art": []}
+
+    monkeypatch.setattr(asgi_routes, "_serialize_cover_gallery_from_asgi", serialize_gallery)
+
+    status, _headers, body = _run_asgi_request(
+        _make_wave_d_app(app), "POST", "/utilities/cover-lookup/gallery",
+        json_body={"album": page_release, "task_id": task_id},
+    )
+    payload = _decode_json(body)
+    assert status == 200, payload
+    assert {key: payload["album"].get(key) for key in ("album_id", "key", "name")} == {
+        "album_id": 42, "key": "ддт::ремиксы2::year::2000", "name": "Ремиксы2",
+    }
+
+
+@pytest.mark.parametrize("task_status", ["pending", "completed"])
+@pytest.mark.parametrize("chosen_album_id", [40, 42])
+def test_asgi_cover_lookup_gallery_binds_the_notification_to_the_chosen_split_release(
+    app, monkeypatch, chosen_album_id, task_status,
+):
+    """Owner (2026-12-11, Sandbox1): a release chosen in the split chooser owns the notification for good, the one
+    that kept the album's id (Ремиксы) as much as the new one (Ремиксы2). The task then names that release and its
+    tracks, so reopening the notification on any page opens that release's lookup, never the chooser."""
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+    from music_app.services import cover_lookup_tasks
+
+    album_dir = app.config["MUSIC_DIR"] / "ДДТ" / "Ремиксы"
+    kept_track, moved_track = ((album_dir / name).resolve() for name in ("01.mp3", "04.mp3"))
+    for track_path in (kept_track, moved_track):
+        track_path.parent.mkdir(parents=True, exist_ok=True)
+        track_path.write_bytes(b"track")
+    reset_cover_lookup_runtime_state()
+    original = {**_album_payload(kept_track), "album_id": 40, "key": "ддт::ремиксы::year::2000", "name": "Ремиксы",
+                "album_artist": "ДДТ", "year": 2000, "tracks": [{"path": str(kept_track)}, {"path": str(moved_track)}]}
+    task_id, _cancel = cover_lookup_tasks.create_cover_lookup_task(original, {str(kept_track), str(moved_track)})
+    cover_lookup_tasks.update_cover_lookup_task(task_id, config=app.config, status=task_status)
+    releases = {
+        40: {"album_id": 40, "key": "ддт::ремиксы::year::2000", "album_artist": "ДДТ", "name": "Ремиксы",
+             "year": 2000, "tracks": [{"path": str(kept_track)}]},
+        42: {"album_id": 42, "key": "ддт::ремиксы2::year::2000", "album_artist": "ДДТ", "name": "Ремиксы2",
+             "year": 2000, "tracks": [{"path": str(moved_track)}]},
+    }
+    ids_by_paths = {frozenset({str(kept_track)}): 40, frozenset({str(moved_track)}): 42}
+
+    class SnapshotRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_id_for_track_paths(self, *, track_paths):
+            return ids_by_paths.get(frozenset(track_paths))
+
+        def resolve_album_ids_for_track_path_sets(self, track_path_sets):
+            return [self.resolve_album_id_for_track_paths(track_paths=paths) for paths in track_path_sets]
+
+        def get_for_album_context(self, **_kwargs):
+            return None
+
+    class BrowseRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_album_payloads_by_track_paths(self, track_paths):
+            return [release for release in releases.values() if {item["path"] for item in release["tracks"]} & track_paths]
+
+    class LineageRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve(self, *, album_id, album_key, track_paths):
+            return {"status": "unresolved", "album": None, "choices": []}
+
+    monkeypatch.setattr(asgi_routes, "AlbumCoverCandidateSnapshotRepository", SnapshotRepository)
+    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", BrowseRepository)
+    monkeypatch.setattr(asgi_routes, "AlbumIdentityLineageRepository", LineageRepository)
+
+    async def serialize_gallery(*_args, **_kwargs):
+        return {"ok": True, "local_covers": [], "other_art": []}
+
+    monkeypatch.setattr(asgi_routes, "_serialize_cover_gallery_from_asgi", serialize_gallery)
+    gallery = lambda album: _run_asgi_request(  # noqa: E731
+        _make_wave_d_app(app), "POST", "/utilities/cover-lookup/gallery", json_body={"album": album, "task_id": task_id},
+    )
+
+    status, _headers, body = gallery(original)
+    assert (status, _decode_json(body)["resolution_kind"]) == (409, "album_split")
+    chosen = releases[chosen_album_id]
+    # The page's own record of the release that kept the album's id still lists every pre-split track.
+    page_record = {**chosen, "tracks": original["tracks"]} if chosen_album_id == 40 else chosen
+    status, _headers, body = gallery({**page_record, "identity_resolution": "album_split_choice"})
+    assert status == 200, _decode_json(body)
+
+    task = cover_lookup_tasks.read_cover_lookup_task(task_id, config=app.config)
+    assert (task["album"], task["track_paths"]) == (chosen["name"], [chosen["tracks"][0]["path"]])
+    # A fresh page reads the stored notification, also while the lookup still runs.
+    stored = cover_lookup_tasks.load_cover_lookup_notification(dict(app.config), task_id)
+    assert stored is not None and stored["status"] == task_status
+    assert (stored["album"], stored["album_payload"]["album_id"]) == (chosen["name"], chosen_album_id)
+    # Reopened from the notification on a fresh page: the task's own album, and no chooser.
+    status, _headers, body = gallery(stored["album_payload"])
+    payload = _decode_json(body)
+    assert status == 200, payload
+    assert (payload["album"]["album_id"], payload["album"]["name"]) == (chosen_album_id, chosen["name"])
+
+
 @pytest.mark.parametrize(
     ("repository_result", "repository_error", "expected_diagnostic"),
     [

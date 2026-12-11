@@ -1,0 +1,43 @@
+{
+  "$comment": "P9-CI-046(b): the declared inputs of each PR Gates job that may reuse an earlier success (scripts/ci/job-reuse.cjs). A job's key hashes every tracked file under an 'include' prefix that is not under an 'exclude' prefix, or that a 'keep' prefix restores (a trailing slash names a folder; '' is the whole tree), with the job's own workflow block, the workflow's shared env and the runner image. A job with exclusions sets 'audit', which fails the job when it read an excluded path. Shard changes (P9-CI-029) edit 'variants' here and the matrix together.",
+  "version": 1,
+  "workflow": ".github/workflows/pr-gates.yml",
+  "jobs": {
+    "test_js": {
+      "include": [""],
+      "exclude": [],
+      "keep": [],
+      "variants": ["portable"],
+      "evidence": ["foundation-version-manifest-portable.json"]
+    },
+    "test_node_windows": {
+      "include": [""],
+      "exclude": [],
+      "keep": [],
+      "variants": ["windows"],
+      "evidence": ["foundation-version-manifest-node-windows.json"]
+    },
+    "test_python": {
+      "include": [""],
+      "exclude": [
+        "docs/",
+        "apps/android-shell/",
+        "tests/components/",
+        "tests/e2e/specs/"
+      ],
+      "keep": [
+        "docs/release-notes.md",
+        "docs/future-feature-plans/foobar-reference-assets/",
+        "apps/android-shell/playback-engine/src/main/cpp/"
+      ],
+      "audit": "python",
+      "variants": ["1/5", "2/5", "3/5", "4/5", "5/5"],
+      "evidence": [
+        "foundation-version-manifest-python-windows.json",
+        "pytest-collection.txt",
+        "pytest-results.xml",
+        "bounded-interactions-evidence.jsonl"
+      ]
+    }
+  }
+}

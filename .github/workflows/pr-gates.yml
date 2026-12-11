@@ -379,35 +379,75 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: node scripts/ci/android-release-compatibility.cjs
 
+      # P9-CI-046(b): when this job's declared inputs (scripts/ci/job-reuse-inputs.json), its own
+      # definition and the runner image match a job that passed, restore that job's evidence and
+      # skip the work. Only a job whose every step passed saves its key (last steps below).
+      - name: Compute the job reuse key
+        id: reuse_key
+        continue-on-error: true
+        shell: bash
+        run: node scripts/ci/job-reuse.cjs key --job test_js --variant "portable" >> "$GITHUB_OUTPUT"
+
+      - name: Restore an earlier success of these inputs
+        id: reuse
+        if: ${{ steps.reuse_key.outputs.key != '' }}
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.reuse_key.outputs.key }}
+          path: |
+            ${{ runner.temp }}/job-reuse-source.json
+            ${{ runner.temp }}/foundation-version-manifest-portable.json
+
+      - name: Report the reused job
+        if: ${{ steps.reuse.outputs.cache-hit == 'true' }}
+        shell: bash
+        run: node scripts/ci/job-reuse.cjs summary --dir "$RUNNER_TEMP" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the reuse record
+        if: ${{ steps.reuse.outputs.cache-hit == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: job-reuse-test_js-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/job-reuse-source.json
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Set up Python
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Set up uv
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
         with:
           version: "0.13.13"
           enable-cache: false
 
       - name: Set up pinned Chrome for version evidence
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         id: setup_chrome
         uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: "151.0.7922.138"
 
       - name: Install Node dependencies
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         run: npm ci
 
       - name: Install Python dependencies
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
 
       - name: Write portable foundation version manifest
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_chrome.outputs.chrome-path }}
         run: node scripts/ci/write-foundation-version-manifest.cjs --profile=component --output=${{ runner.temp }}/foundation-version-manifest-portable.json
 
       - name: Run JavaScript tests
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         env:
           PLAYWRIGHT_PYTHON: ${{ env.pythonLocation }}/bin/python
         run: npm run test:js:all
@@ -415,11 +455,13 @@ jobs:
       # Every discovered interaction must be registered and statically clean or
       # covered by a contract; the contracts themselves run in the JS and Python suites.
       - name: Validate bounded interaction inventory
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         run: node scripts/ci/validate-bounded-interactions.cjs
 
       # The JavaScript contracts again, failing on any skipped or todo test and
       # on a contract that did not measure its registered entry.
       - name: Run bounded interaction JavaScript contracts without skips
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         run: node scripts/run-bounded-interactions.cjs --node-only
 
       # Fails the job when the Android classification above failed. The tests still ran, so one run
@@ -438,6 +480,21 @@ jobs:
           path: ${{ runner.temp }}/foundation-version-manifest-portable.json
           if-no-files-found: error
           retention-days: 14
+
+      - name: Record this success for reuse
+        id: reuse_record
+        if: ${{ success() && steps.reuse_key.outputs.key != '' && steps.reuse.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: node scripts/ci/job-reuse.cjs record --job test_js --variant "portable" --key "${{ steps.reuse_key.outputs.key }}" --out "$RUNNER_TEMP/job-reuse-source.json"
+
+      - name: Save this success for reuse
+        if: ${{ steps.reuse_record.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.reuse_key.outputs.key }}
+          path: |
+            ${{ runner.temp }}/job-reuse-source.json
+            ${{ runner.temp }}/foundation-version-manifest-portable.json
 
   test_components:
     name: Component Tests (Pinned Chrome)
@@ -515,6 +572,39 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      # P9-CI-046(b): when this job's declared inputs (scripts/ci/job-reuse-inputs.json), its own
+      # definition and the runner image match a job that passed, restore that job's evidence and
+      # skip the work. Only a job whose every step passed saves its key (last steps below).
+      - name: Compute the job reuse key
+        id: reuse_key
+        continue-on-error: true
+        shell: bash
+        run: node scripts/ci/job-reuse.cjs key --job test_node_windows --variant "windows" >> "$GITHUB_OUTPUT"
+
+      - name: Restore an earlier success of these inputs
+        id: reuse
+        if: ${{ steps.reuse_key.outputs.key != '' }}
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.reuse_key.outputs.key }}
+          path: |
+            ${{ runner.temp }}\job-reuse-source.json
+            ${{ runner.temp }}\foundation-version-manifest-node-windows.json
+
+      - name: Report the reused job
+        if: ${{ steps.reuse.outputs.cache-hit == 'true' }}
+        shell: bash
+        run: node scripts/ci/job-reuse.cjs summary --dir "$RUNNER_TEMP" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the reuse record
+        if: ${{ steps.reuse.outputs.cache-hit == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: job-reuse-test_node_windows-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\job-reuse-source.json
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -523,29 +613,35 @@ jobs:
           cache-dependency-path: package-lock.json
 
       - name: Set up Python
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Set up uv
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
         with:
           version: "0.13.13"
           enable-cache: false
 
       - name: Install Node dependencies
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         run: npm ci
 
       - name: Install Python dependencies
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
 
       - name: Set up pinned Windows Node Chrome for Testing
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         id: setup_windows_node_chrome
         uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: "151.0.7922.138"
 
       - name: Provision isolated PostgreSQL for Windows Node tests
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
@@ -558,6 +654,7 @@ jobs:
             -SkipFixtureLoad
 
       - name: Write Windows Node foundation version manifest
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_windows_node_chrome.outputs.chrome-path }}
         run: |
@@ -565,6 +662,7 @@ jobs:
           node scripts/ci/write-foundation-version-manifest.cjs --profile=windows --output=${{ runner.temp }}\foundation-version-manifest-node-windows.json
 
       - name: Run Windows JavaScript tests
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_windows_node_chrome.outputs.chrome-path }}
         run: |
@@ -573,7 +671,7 @@ jobs:
           npm run test:js:all
 
       - name: Teardown isolated PostgreSQL for Windows Node tests
-        if: ${{ always() }}
+        if: ${{ (always()) && steps.reuse.outputs.cache-hit != 'true' }}
         run: |
           $statePath = "${{ runner.temp }}\album-haven-node-windows-postgres.state.json"
           if (Test-Path -LiteralPath $statePath -PathType Leaf) {
@@ -594,6 +692,21 @@ jobs:
           path: ${{ runner.temp }}\foundation-version-manifest-node-windows.json
           if-no-files-found: error
           retention-days: 14
+
+      - name: Record this success for reuse
+        id: reuse_record
+        if: ${{ success() && steps.reuse_key.outputs.key != '' && steps.reuse.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: node scripts/ci/job-reuse.cjs record --job test_node_windows --variant "windows" --key "${{ steps.reuse_key.outputs.key }}" --out "$RUNNER_TEMP/job-reuse-source.json"
+
+      - name: Save this success for reuse
+        if: ${{ steps.reuse_record.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.reuse_key.outputs.key }}
+          path: |
+            ${{ runner.temp }}\job-reuse-source.json
+            ${{ runner.temp }}\foundation-version-manifest-node-windows.json
 
   # Shards run on their own runners and databases; tests/py/pytest_shards.py
   # assigns every test file to exactly one of them by measured time.
@@ -617,6 +730,42 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      # P9-CI-046(b): when this job's declared inputs (scripts/ci/job-reuse-inputs.json), its own
+      # definition and the runner image match a job that passed, restore that job's evidence and
+      # skip the work. Only a job whose every step passed saves its key (last steps below).
+      - name: Compute the job reuse key
+        id: reuse_key
+        continue-on-error: true
+        shell: bash
+        run: node scripts/ci/job-reuse.cjs key --job test_python --variant "${{ matrix.shard }}/${{ strategy.job-total }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore an earlier success of these inputs
+        id: reuse
+        if: ${{ steps.reuse_key.outputs.key != '' }}
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.reuse_key.outputs.key }}
+          path: |
+            ${{ runner.temp }}\job-reuse-source.json
+            ${{ runner.temp }}\foundation-version-manifest-python-windows.json
+            ${{ runner.temp }}\pytest-collection.txt
+            ${{ runner.temp }}\pytest-results.xml
+            ${{ runner.temp }}\bounded-interactions-evidence.jsonl
+
+      - name: Report the reused job
+        if: ${{ steps.reuse.outputs.cache-hit == 'true' }}
+        shell: bash
+        run: node scripts/ci/job-reuse.cjs summary --dir "$RUNNER_TEMP" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the reuse record
+        if: ${{ steps.reuse.outputs.cache-hit == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: job-reuse-test_python-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\job-reuse-source.json
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -625,29 +774,35 @@ jobs:
           cache-dependency-path: package-lock.json
 
       - name: Set up Python
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Set up uv
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
         with:
           version: "0.13.13"
           enable-cache: false
 
       - name: Install Node dependencies
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         run: npm ci
 
       - name: Install Python dependencies
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements.txt
 
       - name: Set up pinned Python Chrome for Testing
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         id: setup_python_chrome
         uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: "151.0.7922.138"
 
       - name: Provision isolated PostgreSQL for Python tests
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
@@ -660,12 +815,14 @@ jobs:
             -SkipFixtureLoad
 
       - name: Capture destructive Python database contracts
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         run: |
           "PYTEST_DESTRUCTIVE_SETUP_DATABASE_URL=$env:DATABASE_MIGRATOR_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "PYTEST_DESTRUCTIVE_DATABASE_URL=$env:DATABASE_APP_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "PYTEST_DESTRUCTIVE_PGPASSFILE=$env:PGPASSFILE" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Provision pristine PostgreSQL for persistent Python contracts
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
@@ -678,6 +835,7 @@ jobs:
             -SkipFixtureLoad
 
       - name: Write Python foundation version manifest
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_python_chrome.outputs.chrome-path }}
         run: |
@@ -685,6 +843,7 @@ jobs:
           node scripts/ci/write-foundation-version-manifest.cjs --profile=windows --output=${{ runner.temp }}\foundation-version-manifest-python-windows.json
 
       - name: Export isolated Python database contracts
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         run: |
           $combinedPgpass = "${{ runner.temp }}\album-haven-python-combined.pgpass"
           $pgpassLines = @(
@@ -702,6 +861,7 @@ jobs:
           "ALBUM_HAVEN_APPEARANCE_VERIFY_DATABASE_URL=$env:DATABASE_APP_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Collect Python test inventory
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         run: |
           python -m pytest --collect-only -q 2>&1 | Tee-Object -FilePath "${{ runner.temp }}\pytest-collection.txt"
           $collectionExitCode = $LASTEXITCODE
@@ -710,24 +870,33 @@ jobs:
           }
 
       - name: Validate Python test inventory
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         run: node scripts/ci/validate-foundation-gates.cjs --pytest-collection=${{ runner.temp }}\pytest-collection.txt
 
       # Each bounded-interaction contract records which test measured which id;
       # the Cloud Verification Gate checks the evidence of every shard together.
       - name: Run Python tests
+        if: ${{ steps.reuse.outputs.cache-hit != 'true' }}
         env:
           ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
           BOUNDED_INTERACTION_EVIDENCE: ${{ runner.temp }}\bounded-interactions-evidence.jsonl
+          # Every repository path the shard reads, checked against its declared reuse inputs below.
+          JOB_REUSE_AUDIT: ${{ runner.temp }}\job-reuse-reads.txt
         run: |
           $env:PGPASSWORD = $null
           python -m pytest -q --junitxml="${{ runner.temp }}\pytest-results.xml" -vv --durations=20 -o faulthandler_timeout=60
 
       - name: Validate Python skip policy
-        if: ${{ !cancelled() }}
+        if: ${{ (!cancelled()) && steps.reuse.outputs.cache-hit != 'true' }}
         run: node scripts/ci/validate-foundation-gates.cjs --pytest-junit=${{ runner.temp }}\pytest-results.xml --allowed-skips=tests/ci/pytest-allowed-skips.json
 
+      # The shard's reuse key leaves out docs, Android and spec files; fail when it read one of them.
+      - name: Audit the shard's reads against its reuse inputs
+        if: ${{ (!cancelled()) && steps.reuse.outputs.cache-hit != 'true' }}
+        run: node scripts/ci/job-reuse.cjs audit --job test_python --reads "${{ runner.temp }}\job-reuse-reads.txt"
+
       - name: Teardown pristine PostgreSQL for persistent Python contracts
-        if: ${{ always() }}
+        if: ${{ (always()) && steps.reuse.outputs.cache-hit != 'true' }}
         run: |
           $statePath = "${{ runner.temp }}\album-haven-python-contract-postgres.state.json"
           if (Test-Path -LiteralPath $statePath -PathType Leaf) {
@@ -741,7 +910,7 @@ jobs:
           }
 
       - name: Teardown isolated PostgreSQL for Python tests
-        if: ${{ always() }}
+        if: ${{ (always()) && steps.reuse.outputs.cache-hit != 'true' }}
         run: |
           $statePath = "${{ runner.temp }}\album-haven-python-postgres.state.json"
           if (Test-Path -LiteralPath $statePath -PathType Leaf) {
@@ -755,7 +924,7 @@ jobs:
           }
 
       - name: Remove combined Python test credentials
-        if: ${{ always() }}
+        if: ${{ (always()) && steps.reuse.outputs.cache-hit != 'true' }}
         run: |
           $combinedPgpass = "${{ runner.temp }}\album-haven-python-combined.pgpass"
           if (Test-Path -LiteralPath $combinedPgpass -PathType Leaf) {
@@ -774,6 +943,24 @@ jobs:
             ${{ runner.temp }}\bounded-interactions-evidence.jsonl
           if-no-files-found: error
           retention-days: 14
+
+      - name: Record this success for reuse
+        id: reuse_record
+        if: ${{ success() && steps.reuse_key.outputs.key != '' && steps.reuse.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: node scripts/ci/job-reuse.cjs record --job test_python --variant "${{ matrix.shard }}/${{ strategy.job-total }}" --key "${{ steps.reuse_key.outputs.key }}" --out "$RUNNER_TEMP/job-reuse-source.json"
+
+      - name: Save this success for reuse
+        if: ${{ steps.reuse_record.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.reuse_key.outputs.key }}
+          path: |
+            ${{ runner.temp }}\job-reuse-source.json
+            ${{ runner.temp }}\foundation-version-manifest-python-windows.json
+            ${{ runner.temp }}\pytest-collection.txt
+            ${{ runner.temp }}\pytest-results.xml
+            ${{ runner.temp }}\bounded-interactions-evidence.jsonl
 
   e2e_production_parity:
     name: "E2E: Production Parity"
@@ -2832,6 +3019,19 @@ jobs:
         with:
           ref: ${{ (github.event_name == 'push' || github.event_name == 'merge_group') && github.sha || format('refs/pull/{0}/merge', github.event.pull_request.number) }}
           persist-credentials: false
+
+      # P9-CI-046(b): every job of this run that reused an earlier success, with the run it came from.
+      - name: Download reused job records
+        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: job-reuse-*
+          path: ${{ runner.temp }}/job-reuse
+
+      - name: List reused jobs
+        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        shell: bash
+        run: node scripts/ci/job-reuse.cjs summary --dir "$RUNNER_TEMP/job-reuse" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up Node.js for Python contract evidence
         if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.test_python.result == 'success' }}

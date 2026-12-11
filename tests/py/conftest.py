@@ -17,6 +17,10 @@ from urllib.parse import urlparse
 import pytest
 
 from tests.e2e.support import localPostgresGuard
+from tests.py import job_reuse_audit
+
+# P9-CI-046(b): with JOB_REUSE_AUDIT set, record the repository paths this session reads.
+job_reuse_audit.install()
 
 # Before any test or app module can connect: a local run reaches only a throwaway cluster it names.
 if not localPostgresGuard.is_github_actions():
@@ -430,6 +434,7 @@ def _cleanup_generated_pytest_root(config: pytest.Config) -> None:
 @pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     _report_pytest_cleanup("phase-sessionfinish-start")
+    job_reuse_audit.write()
     _cleanup_generated_pytest_root(session.config)
     _report_pytest_cleanup("phase-sessionfinish-end")
 

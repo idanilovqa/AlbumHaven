@@ -128,6 +128,7 @@ export class TrackModal extends BasePage {
       cardTitle: '.album-title-button',
       cardYear: '.gallery-card__year, .album-year, .album-subtitle:not(.gallery-card__metadata)',
       cardImage: '.cover img',
+      cardPlaceholder: '.cover .cover-placeholder',
     };
   }
 

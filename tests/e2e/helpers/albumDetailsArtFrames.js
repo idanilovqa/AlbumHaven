@@ -190,11 +190,22 @@ function sampleArtboxPictureFrames(selectors) {
     return cards.find((node) => node.querySelector(selectors.cardYear)?.textContent.includes(selectors.card.year))
       || cards[0] || null;
   };
+  // The picture's drawn opacity: its own and every ancestor's up to the card (a fade-in starts near 0).
+  const drawnOpacity = (image, node) => {
+    let opacity = 1;
+    for (let element = image; element && element !== node.parentElement; element = element.parentElement) {
+      opacity *= Number(getComputedStyle(element).opacity);
+    }
+    return opacity;
+  };
   const cardPicture = () => {
     const node = card();
     const image = node?.querySelector(selectors.cardImage);
     return {
       present: Boolean(node),
+      placeholder: Boolean(node?.querySelector(selectors.cardPlaceholder)),
+      opacity: image ? drawnOpacity(image, node) : 0,
+      width: image?.naturalWidth || 0,
       shown: Boolean(image) && image.getClientRects().length > 0 && getComputedStyle(image).visibility === 'visible',
       decoded: Boolean(image?.complete && image.naturalWidth > 0),
       src: image ? image.currentSrc || image.src : '',

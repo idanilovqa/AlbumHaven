@@ -195,6 +195,62 @@ def test_reload_handoff_of_a_cue_listen_saves_the_track_its_playback_reference_n
     }]
 
 
+def test_reload_handoff_links_its_listen_to_the_handoff_and_scrobbles_the_listen_it_is_part_of(playback_app, monkeypatch):
+    """The next page continues the handed-off listen by its handoff (owner decision 2026-12-11): the completion
+    is stored linked to the handoff, and Last.fm is handed the listen it is stored as, which may be the one
+    it continued, never the completion alone."""
+    playback_app.state.auth_policy_config["trusted_origins"] = ["http://testserver"]
+    handoff_id = "22222222-2222-4222-8222-222222222222"
+    joined = {"id": "joined-listen", "device_id": "33333333-3333-4333-8333-333333333333",
+              "session_id": "44444444-4444-4444-8444-444444444444"}
+    persisted, submitted = [], []
+
+    class Claims:
+        def __init__(self, _config):
+            pass
+
+        def stage_handoff(self, actor, **kwargs):
+            kwargs["persist_completion"](object(), 11, 43)
+            return {"protocol": 1, "staged": True, "expiresAt": "2026-10-25T12:00:15+00:00"}
+
+    async def allowed(_request):
+        return None
+
+    def persist(_config, entry, **kwargs):
+        persisted.append((entry, kwargs["handoff_id"]))
+        return joined
+
+    async def scrobble(_config, completion, entry, _actor):
+        submitted.append((completion["title"], entry))
+
+    monkeypatch.setattr(playback_control_asgi, "PostgresPlaybackClaims", Claims)
+    monkeypatch.setattr(playback_control_asgi, "require_action", lambda _action: allowed)
+    monkeypatch.setattr(playback_control_asgi, "prepare_handoff_completion",
+                        lambda payload, **_scope: ({"prepared": payload["title"]}, b"d" * 32))
+    monkeypatch.setattr(playback_control_asgi, "persist_measured_playback_completion", persist)
+    monkeypatch.setattr(playback_control_asgi, "_scrobble_staged_completion", scrobble)
+    monkeypatch.setattr(playback_control_asgi, "allowed_actions_for_request",
+                        lambda _request, _actions: SimpleNamespace(allows=lambda _action: True))
+    csrf = issue_session_csrf("s" * 43, playback_app.state.auth_policy_config)
+    status, _, body = run_asgi_request(
+        playback_app,
+        "POST",
+        "/playback/state/handoff",
+        json_body={
+            "protocol": 1,
+            "clientId": "11111111-1111-4111-8111-111111111111",
+            "claimToken": "p" * 43,
+            "handoff": {"id": handoff_id, "token": "h" * 43},
+            "completion": {"path": "/private/library/song.flac", "title": "Maybe All a Dream", "finalized": True},
+            "csrf_token": csrf,
+        },
+    )
+
+    assert status == 200, decode_json(body)
+    assert persisted == [({"prepared": "Maybe All a Dream"}, handoff_id)]
+    assert submitted == [("Maybe All a Dream", joined)]
+
+
 @pytest.mark.parametrize(
     ("csrf_case", "origin", "expected_status", "expected_calls"),
     [

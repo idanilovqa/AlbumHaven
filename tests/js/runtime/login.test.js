@@ -477,7 +477,8 @@ test('the sign-in page takes what the device kept of the account, but not songs 
   assert.deepEqual(removed.local, [STORAGE_KEY,
     'albumhaven.playerState.v1', named('core-state-and-helpers.js', 'PLAYER_STATE_STORAGE_KEY'),
     'albumhaven.androidNativeQueue.v1', named('android-bridge-client.js', 'ANDROID_NATIVE_ATTACHMENT_STORAGE_KEY'),
-    named('utility-loaders-and-cover-lookup.js', 'LASTFM_TOTAL_STORAGE_KEY')]);
+    named('utility-loaders-and-cover-lookup.js', 'LASTFM_TOTAL_STORAGE_KEY'),
+    named('player-listen-session-helpers.js', 'ENDED_LISTEN_STORAGE_KEY')]);
   assert.deepEqual(removed.session, [
     named('player-state-persistence-helpers.js', 'PLAYER_TAB_STATE_STORAGE_KEY'),
     named('bootstrap-gallery-event-handlers.js', 'RECENT_SEARCH_STORAGE_KEY'),

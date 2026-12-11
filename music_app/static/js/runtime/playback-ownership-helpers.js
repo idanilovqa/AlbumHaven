@@ -31,6 +31,14 @@ let sameTabPlaybackClaim = takeSameTabPlaybackClaim();
 let pendingPlaybackOwnershipHandoff = takePlaybackOwnershipHandoffEnvelope();
 let playbackOwnershipRuntimeClaimToken = pendingPlaybackOwnershipHandoff.handoff
   ? createPlaybackOwnershipToken() : '';
+// The reload handoff this page took playback over by: its first listen names it when it continues the last page's.
+let continuedPlaybackHandoffId = pendingPlaybackOwnershipHandoff.handoff?.id || '';
+
+function takeContinuedPlaybackHandoffId() {
+  const id = continuedPlaybackHandoffId;
+  continuedPlaybackHandoffId = '';
+  return id;
+}
 
 function createPlaybackOwnershipToken() {
   if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') return '';
@@ -946,6 +954,7 @@ function restorePlaybackOwnershipFromPageCache(playbackSnapshot = null) {
     ));
   }
   if (!state.player.current) return false;
+  continuedPlaybackHandoffId = handoff.id;
   const runtimeClientId = createPlaybackOwnershipTabId();
   const runtimeClaimToken = createPlaybackOwnershipToken();
   if (!runtimeClientId || !runtimeClaimToken) return false;

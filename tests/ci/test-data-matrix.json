@@ -104261,6 +104261,33 @@
     }
   },
   {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/lastfmProductionPath.spec.js",
+    "case": "FTC-PLAYBACK-LASTFM-019 a song heard partly, reloaded and heard to its end is one listen in the plays and one scrobble with its start time",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "lastfm:reload-continued-listen"
+    ],
+    "filesystemScenarios": [
+      "audio-copy:lastfm-reload-continued-listen"
+    ],
+    "expectedContracts": [
+      "reload-handoff-continues-listen",
+      "single-history-row",
+      "single-full-play-no-partial-play",
+      "single-provider-scrobble-with-start-time"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:lastfm-reload-continued-listen",
+      "filesystemCopy": "media/cases/lastfm-reload-continued-listen"
+    },
+    "ownerApproval": "approved"
+  },
+  {
     "config": "playwright.mobile-layout.config.js",
     "project": "",
     "test": "tests/e2e/mobile-layout/mobileLayout.spec.js",

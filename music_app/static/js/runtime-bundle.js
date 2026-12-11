@@ -3132,6 +3132,11 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
     class: 'device-session-state', area: 'localStorage', name: 'albumHaven.lastfmTotal',
     scope: 'account', bound: 'one-value',
   },
+  // The device's last ended listen, which a next listen of the same song from where it stopped continues.
+  {
+    class: 'device-session-state', area: 'localStorage', name: 'album-haven-ended-listen',
+    scope: 'account', bound: 'one-value',
+  },
   // One key per Last.fm username, which earlier versions never removed: only moved away now.
   { class: 'device-session-state', area: 'localStorage', prefix: 'albumHaven.lastfmTotal.', scope: 'account', retired: true },
   // Earlier versions kept paths here: they are only removed.
@@ -20113,6 +20118,14 @@ let sameTabPlaybackClaim = takeSameTabPlaybackClaim();
 let pendingPlaybackOwnershipHandoff = takePlaybackOwnershipHandoffEnvelope();
 let playbackOwnershipRuntimeClaimToken = pendingPlaybackOwnershipHandoff.handoff
   ? createPlaybackOwnershipToken() : '';
+// The reload handoff this page took playback over by: its first listen names it when it continues the last page's.
+let continuedPlaybackHandoffId = pendingPlaybackOwnershipHandoff.handoff?.id || '';
+
+function takeContinuedPlaybackHandoffId() {
+  const id = continuedPlaybackHandoffId;
+  continuedPlaybackHandoffId = '';
+  return id;
+}
 
 function createPlaybackOwnershipToken() {
   if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') return '';
@@ -21028,6 +21041,7 @@ function restorePlaybackOwnershipFromPageCache(playbackSnapshot = null) {
     ));
   }
   if (!state.player.current) return false;
+  continuedPlaybackHandoffId = handoff.id;
   const runtimeClientId = createPlaybackOwnershipTabId();
   const runtimeClaimToken = createPlaybackOwnershipToken();
   if (!runtimeClientId || !runtimeClaimToken) return false;
@@ -59254,6 +59268,12 @@ const LISTEN_WRITE_RETRY_BASE_MS = 5000;
 const LISTEN_WRITE_RETRY_MAX_MS = 300000;
 // The server's answer when this account has no Last.fm session.
 const LASTFM_UNAVAILABLE_ERROR = 'account_scoped_scrobble_unavailable';
+// A listen continues this device's last one, as one listen, when it plays the same track from within this many
+// seconds of where that one stopped, after that one's reload handoff or within two minutes of its end (owner
+// decision 2026-12-11). The server checks the same and joins the two.
+const LISTEN_CONTINUATION_POSITION_SECONDS = 5;
+const LISTEN_CONTINUATION_GAP_MS = 120000;
+const ENDED_LISTEN_STORAGE_KEY = 'album-haven-ended-listen';
 let measuredPlaybackDeviceId = '';
 const pendingPlaybackSessionRequests = new Set();
 
@@ -59330,7 +59350,74 @@ function buildMeasuredCompletionFields(session, { advance = false, finalized = f
     session_id: measurement.sessionId, sequence: Number(measurement.sequence) || 0, finalized: measurement.finalized,
     measured_listened_seconds: Math.round(measurement.total * 1000) / 1000,
     max_measured_contiguous_seconds: Math.round(measurement.longest * 1000) / 1000,
+    ...(session.continues ? { continues: { ...session.continues } } : {}),
   };
+}
+
+/** The seconds heard of the listen [session] is part of: its own and those of the listen it continues. */
+function listenHeardSeconds(session) {
+  return (Number(session?.continuedSeconds) || 0) + (Number(session?.measurement?.total) || 0);
+}
+
+/** Which song a listen played, as the device keeps it: a digest (FNV-1a), never the song's path. */
+function endedListenTrackKey(session) {
+  let hash = 0x811c9dc5;
+  for (const character of String(session?.track?.path || '')) {
+    hash = Math.imul(hash ^ character.codePointAt(0), 0x01000193) >>> 0;
+  }
+  return hash.toString(16);
+}
+
+/** At a listen's end: what a listen continuing it on this device needs. */
+function rememberEndedListen(session) {
+  const measurement = session?.measurement;
+  const position = reportedListenSegments(session).at(-1)?.end_seconds;
+  if (!measurement?.deviceId || !Number.isFinite(position) || typeof setLocalStorageItem !== 'function') {
+    forgetEndedListen();
+    return;
+  }
+  setLocalStorageItem(ENDED_LISTEN_STORAGE_KEY, JSON.stringify({
+    deviceId: measurement.deviceId,
+    sessionId: session.continues?.session_id || measurement.sessionId,
+    track: endedListenTrackKey(session),
+    position,
+    endedAtMs: Date.now(),
+    heardSeconds: listenHeardSeconds(session),
+    scrobbled: Boolean(session.scrobbled),
+  }));
+}
+
+function forgetEndedListen() {
+  if (typeof removeLocalStorageItem === 'function') removeLocalStorageItem(ENDED_LISTEN_STORAGE_KEY);
+}
+
+function takeEndedListen() {
+  let ended = null;
+  try {
+    ended = JSON.parse(typeof getLocalStorageItem === 'function' ? getLocalStorageItem(ENDED_LISTEN_STORAGE_KEY) || 'null' : 'null');
+  } catch (_error) {
+    ended = null;
+  }
+  forgetEndedListen();
+  return ended && typeof ended === 'object' ? ended : null;
+}
+
+/**
+ * A new listen's first played frame at [startSeconds]: it continues this device's last listen when it plays
+ * the same track from where that one stopped, after that one's reload handoff or soon after its end. A
+ * restart, a later replay or a start far from that place is a listen of its own.
+ */
+function continueEndedListen(session, startSeconds) {
+  if (!session?.measurement || session.continuationChecked) return;
+  session.continuationChecked = true;
+  const ended = takeEndedListen();
+  const handoffId = typeof takeContinuedPlaybackHandoffId === 'function' ? takeContinuedPlaybackHandoffId() : '';
+  if (!ended || ended.deviceId !== session.measurement.deviceId || ended.track !== endedListenTrackKey(session)
+      || !(Math.abs(Number(startSeconds) - Number(ended.position)) <= LISTEN_CONTINUATION_POSITION_SECONDS)
+      || (!handoffId && !(Date.now() - Number(ended.endedAtMs) <= LISTEN_CONTINUATION_GAP_MS))) return;
+  session.continues = { session_id: String(ended.sessionId), ...(handoffId ? { handoff_id: handoffId } : {}) };
+  session.continuedSeconds = Number(ended.heardSeconds) || 0;
+  session.scrobbled = Boolean(ended.scrobbled);
 }
 
 function getListenSessionDuration(session) {
@@ -59376,6 +59463,8 @@ function longestListenedSegmentSeconds(session) {
 }
 
 function shouldPersistListenSession(session) {
+  // A part continuing a listen counts with it, however short.
+  if (session?.continues && Number(session.measurement?.total) > 0) return true;
   // A measured listen is judged on its measured audio alone, as the server judges it.
   const listened = session?.measurement ? Number(session.measurement.total) || 0
     : Math.max(totalListenedSeconds(session), longestListenedSegmentSeconds(session));
@@ -59407,7 +59496,7 @@ function canScrobbleListenSession(session) {
   if (!duration) return false;
   const threshold = getListenScrobbleThreshold(duration);
   if (session?.measurement) {
-    return session.measurement.total >= threshold || session.measurement.longest >= threshold;
+    return listenHeardSeconds(session) >= threshold || session.measurement.longest >= threshold;
   }
   return totalListenedSeconds(session) >= threshold || longestListenedSegmentSeconds(session) >= threshold;
 }
@@ -59584,6 +59673,7 @@ function beginListenSegment(currentTime = null) {
   const session = ensureListenSession();
   if (!session || session.segmentActive) return;
   const startSeconds = Math.max(0, Number(currentTime == null ? getPlayerPlaybackSnapshot().currentTime : currentTime) || 0);
+  continueEndedListen(session, startSeconds);
   session.segmentActive = true;
   session.activeSegmentStartSeconds = startSeconds;
   session.positionSeconds = startSeconds;
@@ -59734,6 +59824,7 @@ async function finalizeListenSession(reason, options = {}) {
   const finishedFully = Boolean(options.finishedFully);
   const skipped = !finishedFully && reason !== 'stopped';
   if (!shouldPersistListenSession(session)) {
+    forgetEndedListen();
     session.completionState = 'done';
     clearListenPauseMarker(session);
     if (state.player.listenSession === session) {
@@ -59764,6 +59855,7 @@ async function finalizeListenSession(reason, options = {}) {
     segments: reportedListenSegments(session),
   };
   session.completionPayload = payload;
+  rememberEndedListen(session);
   if (!canEmit) {
     await keepListenCompletion(payload);
     session.completionState = 'done';
@@ -59845,6 +59937,9 @@ function flushListenSessionOnUnload(reason = 'unload', playbackSnapshot = null) 
   } : null;
   // The leaving page's last checkpoint is kept on the device whether or not its handoff lands.
   if (completion?.measurement_version) void keepListenCompletion(completion);
+  // The next page continues it where it stopped.
+  if (completion) rememberEndedListen(session);
+  else forgetEndedListen();
   // Without the claim the page sends no listen, but its claim still holds until it says it is leaving.
   const canEmit = typeof canEmitPlaybackSessionSideEffects !== 'function' || canEmitPlaybackSessionSideEffects();
   const accepted = typeof stagePlaybackOwnershipHandoff === 'function' ? stagePlaybackOwnershipHandoff(

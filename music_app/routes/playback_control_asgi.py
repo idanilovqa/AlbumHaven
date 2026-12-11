@@ -458,10 +458,13 @@ async def stage_playback_handoff(request: Request):
     except ValueError as error:
         raise HTTPException(getattr(error, "status_code", 400), str(error)) from None
 
+    # The listen the completion is stored as: its own, or the one it continues.
+    stored = {}
+
     def persist_completion(connection, account_id, library_id):
-        persist_measured_playback_completion(
+        stored["listen"] = persist_measured_playback_completion(
             config, entry, account_id=account_id, library_id=library_id, connection=connection,
-            append_listen_history_entry=append_listen_history_entry,
+            append_listen_history_entry=append_listen_history_entry, handoff_id=handoff.get("id"),
         )
 
     try:
@@ -473,8 +476,8 @@ async def stage_playback_handoff(request: Request):
             persist_completion=persist_completion if entry is not None else None)
     except ValueError as error:
         raise HTTPException(getattr(error, "status_code", 400), "Invalid playback completion.") from None
-    if entry is not None and allowed_actions_for_request(request, (_SCROBBLE_ACTION,)).allows(_SCROBBLE_ACTION):
-        await _scrobble_staged_completion(config, completion, entry, actor)
+    if stored.get("listen") is not None and allowed_actions_for_request(request, (_SCROBBLE_ACTION,)).allows(_SCROBBLE_ACTION):
+        await _scrobble_staged_completion(config, completion, stored["listen"], actor)
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 

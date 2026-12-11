@@ -81,6 +81,11 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
     class: 'device-session-state', area: 'localStorage', name: 'albumHaven.lastfmTotal',
     scope: 'account', bound: 'one-value',
   },
+  // The device's last ended listen, which a next listen of the same song from where it stopped continues.
+  {
+    class: 'device-session-state', area: 'localStorage', name: 'album-haven-ended-listen',
+    scope: 'account', bound: 'one-value',
+  },
   // One key per Last.fm username, which earlier versions never removed: only moved away now.
   { class: 'device-session-state', area: 'localStorage', prefix: 'albumHaven.lastfmTotal.', scope: 'account', retired: true },
   // Earlier versions kept paths here: they are only removed.

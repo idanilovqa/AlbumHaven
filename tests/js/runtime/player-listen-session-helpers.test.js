@@ -546,6 +546,8 @@ async function run() {
       completionState: '',
       nowPlayingSent: false,
       nowPlayingPromise: null,
+      // Its first segment looked for a listen it continues.
+      continuationChecked: true,
     });
 
     assert.deepEqual(JSON.parse(JSON.stringify(context.buildNowPlayingPayload({

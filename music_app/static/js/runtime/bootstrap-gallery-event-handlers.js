@@ -127,7 +127,10 @@ function handleGalleryBootstrapClick(event) {
   const trackModalEditTagsButton = event.target.closest('[data-open-track-modal-editor="1"]');
   if (trackModalEditTagsButton) {
     event.preventDefault();
-    openTagEditor(resolveTrackModalDuplicateSourceAlbum(trackModalEditTagsButton), { tracksMode: 'all' });
+    // Details shown from memory are checked first, so the editor starts from current tags.
+    const openEditor = () => openTagEditor(resolveTrackModalDuplicateSourceAlbum(trackModalEditTagsButton), { tracksMode: 'all' });
+    if (typeof afterOpenedAlbumDetailsChecked === 'function') void afterOpenedAlbumDetailsChecked(openEditor);
+    else openEditor();
     return;
   }
 

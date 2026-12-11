@@ -48,6 +48,7 @@
       "js/runtime/playback-engine.js",
       "js/runtime/playback-ownership-helpers.js",
       "js/runtime/modal-and-overlay-helpers.js",
+      "js/runtime/album-details-cache.js",
       "js/runtime/track-modal-lightbox-helpers.js",
       "js/runtime/player-waveform-peaks.js",
       "js/runtime/loop-range-controls.js",
@@ -1068,10 +1069,21 @@
       ],
       "hostReads": []
     },
+    "js/runtime/album-details-cache.js": {
+      "requires": [
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/track-modal-lightbox-helpers.js": {
       "requires": [
         "js/runtime/album-additional-artbox.js",
         "js/runtime/album-artbox.js",
+        "js/runtime/album-details-cache.js",
         "js/runtime/album-details-components.js",
         "js/runtime/album-track-table.js",
         "js/runtime/appearance-backgrounds-bridge.js",
@@ -1750,6 +1762,7 @@
     "js/runtime/bootstrap-gallery-event-handlers.js": {
       "requires": [
         "js/runtime/album-additional-artbox.js",
+        "js/runtime/album-details-cache.js",
         "js/runtime/browser-navigation-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/browser-storage-helpers.js",

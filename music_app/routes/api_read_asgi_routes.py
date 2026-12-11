@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 from collections.abc import Iterable, Mapping
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.api_edit_helpers import (
@@ -58,6 +58,7 @@ from music_app.services.library_warning_dismissals import PostgresLibraryWarning
 from music_app.routes.bounded_json import read_bounded_json_object, JSONBodyTooLarge
 from music_app.services.view_search import build_search_highlights, collect_search_highlight_texts
 from music_app.routes.musicbrainz_enrichment_asgi import (
+    _if_none_match_revisions,
     load_problematic_artist_items,
     project_artist_problems_into_problematic_files,
 )
@@ -1631,7 +1632,7 @@ def album_details(request: Request) -> JSONResponse:
             isinstance(slot, dict) and slot.get("kind") == "local" for slot in payload.get("selected_covers") or []
         ):
             payload = _attach_local_cover_sources_for_request(request, payload)
-        return JSONResponse({"ok": True, "album": payload}, headers={"Cache-Control": "private, no-store"})
+        return _album_details_response(request, payload)
 
     if (pending := _library_hydration_pending_for_asgi(request)) is not None:
         return pending
@@ -1649,7 +1650,7 @@ def _file_backed_album_details_response(
     *,
     client_surface_class: str,
     browse_state: Mapping[str, object],
-) -> JSONResponse:
+) -> Response:
     payload = build_album_detail_payload(
         album_key,
         client_surface_class=client_surface_class,
@@ -1662,7 +1663,19 @@ def _file_backed_album_details_response(
         _apply_transient_scan_album_rating_overlays(request, [payload])
     reauthorize_action(request, "library.browse.read")
     payload = _project_album_payload_for_request(request, payload, include_duplicate_copy_review=True)
-    return JSONResponse({"ok": True, "album": payload}, headers={"Cache-Control": "private, no-store"})
+    return _album_details_response(request, payload)
+
+
+def _album_details_response(request: Request, payload: Mapping[str, object]) -> Response:
+    # Owner 2026-12-11: the page opens the albums it opened last from memory, then asks once whether its copy is
+    # current. The ETag names this exact answer, built per key from the album's own indexed rows, so another
+    # album's change leaves it as it was; a page that already shows it gets a bodiless 304.
+    response = JSONResponse({"ok": True, "album": payload}, headers={"Cache-Control": "private, no-store"})
+    etag = f'"{hashlib.sha256(response.body).hexdigest()[:32]}"'
+    if etag in _if_none_match_revisions(request):
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-store"})
+    response.headers["ETag"] = etag
+    return response
 
 
 def _positive_album_id(value: object) -> int:

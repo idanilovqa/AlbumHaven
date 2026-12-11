@@ -93,6 +93,9 @@ export class UtilityLoopsActions {
     }, this.utilityLoopsTab.loopEntryCard.audioSelectorByLoopId(loopId));
   }
 
+  // Opening the tab draws a "Loading..." placeholder in the empty-state slot two frames before the list's load
+  // starts, and only that start raises the data generation. After a cold reload the generation is 0, so ready
+  // means a load has started and finished: a generation above the caller's (default 0) with no load in flight.
   async waitForReady(options = {}) {
     await this.utilityLoopsTab.waitForPageCondition((selectors) => {
       if (typeof state === 'undefined' || state.utility?.activeTab !== 'loops') return false;
@@ -103,7 +106,7 @@ export class UtilityLoopsActions {
     }, {
       timeout: options.timeout || 60000,
     }, {
-      afterGeneration: options.afterGeneration ?? -1,
+      afterGeneration: options.afterGeneration ?? 0,
       treeSelector: this.utilityLoopsTab.loopTree.treeSelector,
       emptyStateSelector: this.utilityLoopsTab.mainBody.emptyStateSelector,
     });

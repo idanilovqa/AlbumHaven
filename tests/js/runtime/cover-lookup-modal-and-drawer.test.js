@@ -562,34 +562,24 @@ require('node:test')('notification rerenders retain only each task\'s own unchan
 });
 
 require('node:test')('updating one notification does not rerender its sibling cards', () => {
-  const retainedOuters = ['task-1', 'task-2', 'task-3'].map((taskId) => ({
-    taskId,
-    innerHTML: `${taskId}-before`,
-    getAttributeNames: () => [],
-    querySelector: () => null,
-    replaceWith(value) { this.replacedWith = value; },
-  }));
-  const retainedCards = retainedOuters.map((outer) => ({
-    getAttribute: (name) => name === 'data-open-cover-lookup-task' ? outer.taskId : '',
-    closest: () => outer,
-  }));
-  const incomingOuters = ['task-1', 'task-2', 'task-3'].map((taskId) => ({
-    taskId,
-    innerHTML: `${taskId}-after`,
-    getAttributeNames: () => [],
-    querySelector: () => null,
-  }));
-  const incomingCards = incomingOuters.map((outer) => ({
-    getAttribute: (name) => name === 'data-open-cover-lookup-task' ? outer.taskId : '',
-    closest: () => outer,
-  }));
+  const retained = ['task-1', 'task-2', 'task-3'].map((taskId) => {
+    const opener = fakeTaskOpener(taskId);
+    Object.defineProperty(opener, 'innerHTML', { set: (value) => { opener.innerHTMLWrites.push(value); } });
+    return fakeTaskCard({ opener, outerHTML: `<div>${taskId}-before</div>` });
+  });
+  const incoming = ['task-1', 'task-2', 'task-3'].map((taskId) => {
+    const opener = fakeTaskOpener(taskId);
+    opener.innerHTML = `${taskId}-after`;
+    return fakeTaskCard({ opener, outerHTML: `<div>${taskId}-after</div>` });
+  });
+  const openers = retained.map((retainedCard) => retainedCard.children[0]);
   let fullRenders = 0;
-  const body = { querySelectorAll: () => retainedCards };
+  const body = { querySelectorAll: () => retained.map((retainedCard) => retainedCard.children[0]) };
   Object.defineProperty(body, 'innerHTML', {
     get: () => '',
     set: () => { fullRenders += 1; },
   });
-  const detached = { innerHTML: '', querySelectorAll: () => incomingCards };
+  const detached = { innerHTML: '', querySelectorAll: () => incoming.map((incomingCard) => incomingCard.children[0]) };
   const context = loadHelper({ document: {
     getElementById: () => null,
     createElement: () => detached,
@@ -598,12 +588,9 @@ require('node:test')('updating one notification does not rerender its sibling ca
   context.replaceCoverLookupDrawerMarkup(body, '<div>updated cards</div>', ['task-2']);
 
   assert.equal(fullRenders, 0, 'the live notification list must not be rebuilt');
-  assert.equal(retainedOuters[0].replacedWith, undefined);
-  assert.equal(retainedOuters[1].replacedWith, undefined, 'the updated card node must stay mounted');
-  assert.equal(retainedOuters[1].innerHTML, 'task-2-after');
-  assert.equal(retainedOuters[2].replacedWith, undefined);
-  assert.equal(retainedOuters[0].innerHTML, 'task-1-before');
-  assert.equal(retainedOuters[2].innerHTML, 'task-3-before');
+  assert.deepEqual(retained.map((retainedCard) => retainedCard.replaceChildrenCalls), [0, 1, 0]);
+  assert.deepEqual(openers.map((opener) => opener.innerHTMLWrites), [[], ['task-2-after'], []]);
+  assert.deepEqual(retained.map((retainedCard) => retainedCard.children[0]), openers, 'every card keeps its Open button');
 });
 
 require('node:test')('deleting one notification removes only that card without rebuilding siblings or moving scroll', () => {
@@ -703,6 +690,114 @@ require('node:test')('targeted deletion fills the vacated virtualized row withou
   assert.strictEqual(mountedCards[20], retainedCards[21]);
 });
 
+// A notification card as the targeted drawer update sees it: its Open button, its cover, and the children it holds.
+function fakeTaskOpener(taskId) {
+  const attributes = { 'data-open-cover-lookup-task': taskId, role: 'button' };
+  return {
+    innerHTMLWrites: [],
+    getAttribute: (name) => attributes[name] ?? null,
+    getAttributeNames: () => Object.keys(attributes),
+    hasAttribute: (name) => Object.hasOwn(attributes, name),
+    setAttribute: (name, value) => { attributes[name] = value; },
+    removeAttribute: (name) => { delete attributes[name]; },
+  };
+}
+
+function fakeTaskCard({ opener, image = () => null, outerHTML = '' }) {
+  const card = {
+    outerHTML,
+    children: [opener, { actions: true }],
+    replaceChildrenCalls: 0,
+    innerHTMLWrites: [],
+    getAttributeNames: () => [],
+    querySelector(selector) {
+      if (selector === 'img.cover-lookup-task-cover') return image();
+      return selector === '[data-open-cover-lookup-task]' ? card.children[0] : null;
+    },
+    replaceChildren(...nodes) { card.replaceChildrenCalls += 1; card.children = nodes; },
+    // A copy's Open button carries the same content; its other children are kept by reference so a test can find them.
+    cloneNode() {
+      const openerCopy = fakeTaskOpener(card.children[0].getAttribute('data-open-cover-lookup-task'));
+      openerCopy.innerHTML = card.children[0].innerHTML;
+      const copy = fakeTaskCard({ opener: openerCopy, image, outerHTML: card.outerHTML });
+      copy.children = [openerCopy, ...card.children.slice(1)];
+      return copy;
+    },
+  };
+  Object.defineProperty(card, 'childNodes', { get: () => [...card.children] });
+  Object.defineProperty(card, 'innerHTML', { set: (value) => { card.innerHTMLWrites.push(value); } });
+  opener.closest = (selector) => (selector === '.cover-lookup-task-card' ? card : null);
+  opener.replaceWith = (node) => { card.children = card.children.map((child) => (child === opener ? node : child)); };
+  return card;
+}
+
+function targetedDrawerUpdate(currentCard, incomingCard) {
+  const body = { querySelectorAll: () => [currentCard.children[0]] };
+  Object.defineProperty(body, 'innerHTML', { get: () => '<div>mounted</div>', set: () => { throw new Error('full render'); } });
+  const detached = { innerHTML: '', querySelectorAll: () => [incomingCard.children[0]] };
+  const context = loadHelper({ document: { getElementById: () => null, createElement: () => detached } });
+  return () => context.replaceCoverLookupDrawerMarkup(body, '<div>updated</div>', ['stable-task']);
+}
+
+require('node:test')('a targeted update leaves a card alone when its markup has not changed', () => {
+  const markup = '<div class="cover-lookup-task-card"><div data-open-cover-lookup-task="stable-task">Art chosen</div></div>';
+  const opener = fakeTaskOpener('stable-task');
+  Object.defineProperty(opener, 'innerHTML', { set: (value) => { opener.innerHTMLWrites.push(value); } });
+  const currentCard = fakeTaskCard({ opener, outerHTML: markup });
+  currentCard.__coverLookupRenderedMarkup = markup;
+  const incomingCard = fakeTaskCard({ opener: fakeTaskOpener('stable-task'), outerHTML: markup });
+
+  targetedDrawerUpdate(currentCard, incomingCard)();
+
+  assert.strictEqual(currentCard.children[0], opener);
+  assert.deepEqual(opener.innerHTMLWrites, []);
+  assert.deepEqual(currentCard.innerHTMLWrites, []);
+  assert.equal(currentCard.replaceChildrenCalls, 0);
+});
+
+require('node:test')('a targeted update patches a changed card around the same Open button, then skips the repeat', () => {
+  const before = '<div class="cover-lookup-task-card"><div data-open-cover-lookup-task="stable-task">2 covers found</div></div>';
+  const after = '<div class="cover-lookup-task-card"><div data-open-cover-lookup-task="stable-task">Art chosen</div></div>';
+  const opener = fakeTaskOpener('stable-task');
+  Object.defineProperty(opener, 'innerHTML', { set: (value) => { opener.innerHTMLWrites.push(value); } });
+  const currentCard = fakeTaskCard({ opener, outerHTML: before });
+  currentCard.__coverLookupRenderedMarkup = before;
+  const incomingOpener = fakeTaskOpener('stable-task');
+  incomingOpener.innerHTML = 'Art chosen';
+  const incomingActions = { actions: 'delete' };
+  const incomingCard = fakeTaskCard({ opener: incomingOpener, outerHTML: after });
+  incomingCard.children[1] = incomingActions;
+  const update = targetedDrawerUpdate(currentCard, incomingCard);
+
+  update();
+
+  assert.strictEqual(currentCard.children[0], opener, 'the Open button is the same node');
+  assert.strictEqual(currentCard.children[1], incomingActions, 'the rest of the card is the new content');
+  assert.deepEqual(opener.innerHTMLWrites, ['Art chosen']);
+  assert.deepEqual(incomingCard.children, [incomingOpener, incomingActions],
+    'the rendered window keeps its card whole, so the drawer still counts the task as shown');
+  assert.equal(currentCard.__coverLookupRenderedMarkup, after);
+
+  incomingCard.children = [fakeTaskOpener('stable-task'), { actions: 'delete' }];
+  update();
+
+  assert.deepEqual(opener.innerHTMLWrites, ['Art chosen'], 'an echo of the same markup changes nothing');
+  assert.equal(currentCard.replaceChildrenCalls, 1);
+});
+
+require('node:test')('a full drawer render records the markup each card came from', () => {
+  const markup = '<div class="cover-lookup-task-card"><div data-open-cover-lookup-task="stable-task">Art chosen</div></div>';
+  const opener = fakeTaskOpener('stable-task');
+  const card = fakeTaskCard({ opener, outerHTML: markup });
+  const body = { querySelectorAll: () => [opener] };
+  Object.defineProperty(body, 'innerHTML', { get: () => '', set: () => {} });
+  const context = loadHelper();
+
+  context.replaceCoverLookupDrawerMarkup(body, markup);
+
+  assert.equal(card.__coverLookupRenderedMarkup, markup);
+});
+
 require('node:test')('targeted art update keeps the card and old pixels mounted until the new image decodes', async () => {
   let finishDecode;
   const listeners = {};
@@ -721,20 +816,14 @@ require('node:test')('targeted art update keeps the card and old pixels mounted 
     replaceWith(image) { this.replacedWith = image; },
   };
   let currentImage = oldImage;
-  const currentCard = {
-    getAttributeNames: () => [],
-    querySelector: () => currentImage,
-    replaceWith(value) { this.replacedWith = value; },
-  };
-  Object.defineProperty(currentCard, 'innerHTML', {
-    get: () => '<img src="old">',
-    set: () => { currentImage = newImage; },
+  const opener = fakeTaskOpener('stable-task');
+  Object.defineProperty(opener, 'innerHTML', { set: () => { currentImage = newImage; } });
+  const currentCard = fakeTaskCard({ opener, image: () => currentImage });
+  const incomingCard = fakeTaskCard({
+    opener: fakeTaskOpener('stable-task'),
+    image: () => newImage,
+    outerHTML: '<div class="cover-lookup-task-card"><img src="new"></div>',
   });
-  const incomingCard = {
-    innerHTML: '<img src="new">',
-    getAttributeNames: () => [],
-    querySelector: () => newImage,
-  };
   const taskNode = (card) => ({
     getAttribute: (name) => name === 'data-open-cover-lookup-task' ? 'stable-task' : '',
     closest: () => card,
@@ -758,6 +847,7 @@ require('node:test')('targeted art update keeps the card and old pixels mounted 
 
   assert.equal(fullRenders, 0);
   assert.equal(currentCard.replacedWith, undefined);
+  assert.strictEqual(currentCard.children[0], opener, 'the card keeps its Open button node');
   assert.strictEqual(newImage.replacedWith, oldImage);
   newImage.complete = true;
   newImage.naturalWidth = 320;

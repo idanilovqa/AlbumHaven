@@ -1278,12 +1278,12 @@ _READ_PAGE_SQL = f"""
        order by items.root_id, items.sort_name, items.sort_artist, items.sort_year, items.sort_key
        limit %(limit)s)
       union all
-      (select picked.item, null::bigint, picked.sort_name, picked.sort_artist, picked.sort_year, picked.sort_key
+      (select picked.item, picked.album_id, picked.sort_name, picked.sort_artist, picked.sort_year, picked.sort_key
        from library_scope
        join library.library_roots roots
          on roots.library_id = library_scope.library_id and roots.is_active is true
        cross join lateral (
-         select items.item, items.sort_name, items.sort_artist, items.sort_year, items.sort_key
+         select items.item, items.album_id, items.sort_name, items.sort_artist, items.sort_year, items.sort_key
          from library.problematic_index_items items
          where items.library_id = library_scope.library_id and items.root_id = roots.id{_PAGE_FILTER}
          order by items.sort_name, items.sort_artist, items.sort_year, items.sort_key
@@ -1291,7 +1291,9 @@ _READ_PAGE_SQL = f"""
        ) picked)
     )
     select item,
-           -- A page album a change marked and no pass has evaluated yet (one keyed lookup per row).
+           -- A page album a change marked and no pass has evaluated yet (one keyed lookup per row). A read never
+           -- waits for the evaluator that holds it: the stored item is the one from before that change, so the
+           -- read rebuilds it inline when it can (FTC-UTIL-PROBLEMS-007) and says `pending` (FTC-UTIL-PROBLEMS-017).
            case when exists (
              select 1 from library.problematic_index_dirty_albums dirty
              where dirty.library_id = (select library_id from library_scope) and dirty.album_id = page.album_id
@@ -1385,6 +1387,8 @@ def _read_ready(repository: Any, *, limit: int | None, after: tuple[str, str, st
                           if key != "track_problem_reasons"})
             if (album_id := _value(row, "marked_album_id")) is not None:
                 marked[str(items[-1].get("key") or "")] = int(album_id)
+        # The client keeps a settled save's own answer in place of a pending item (FTC-UTIL-PROBLEMS-017).
+        pending_keys = set(marked)
         reason_types = sorted(str(reason) for reason in (_value(rows[0], "reason_types") or []) if reason) if rows else []
         marks = list(_value(rows[0], "marked_unlisted_album_ids") or []) if rows else []
         # As many as a read evaluates inline (refresh); more (a library scan's) are the background pass's.
@@ -1397,7 +1401,9 @@ def _read_ready(repository: Any, *, limit: int | None, after: tuple[str, str, st
                 repository, connection, items, unlisted, limit=limit, after=after, needle=needle, reasons=reasons,
                 more_follow=limit is not None and len(items) > limit,
             )
-        return items, reason_types
+        # A rebuilt item is still pending: its album keeps the mark until a pass evaluates it.
+        return [{**item, "pending": True} if str(item.get("key") or "") in pending_keys else item
+                for item in items], reason_types
 
 
 def _with_unlisted_marked_albums(repository: Any, connection: Any, items: list[dict[str, object]],

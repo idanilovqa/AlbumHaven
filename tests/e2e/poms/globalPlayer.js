@@ -425,6 +425,13 @@ export class GlobalPlayer extends BasePage {
   }
 
   async readLoopActionVisualSnapshot() {
+    // Opening the editor widens the loop pod over 320 ms, and a hover changes colours with transitions: measure the
+    // drawn state, not a frame of the transition.
+    // parity-check: allow-read-only-measurement-evaluate -- wait for the playback controls' running transitions to finish
+    await this.expandedPlaybackControls.root.evaluate((root) => Promise.all(root.getAnimations({ subtree: true })
+      .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
+      // A transition replaced by a newer one settles with it.
+      .map(animation => animation.finished.then(() => 'finished', () => 'replaced'))));
     const [
       clusterBounds,
       rootBounds,

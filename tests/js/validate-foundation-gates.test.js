@@ -227,14 +227,18 @@ test('foundation validator enforces the approved portable and Windows gate contr
   );
 
   const triggerDrift = workflow.replace(/^on:\r?\n\s+pull_request:/m, 'on:\n  push:\n  pull_request:');
-  assert.match(validator.validateWorkflowContract(triggerDrift).join('\n'), /only for pull requests and pushes to main/i);
+  assert.match(validator.validateWorkflowContract(triggerDrift).join('\n'), /only for pull requests, merge-queue groups and pushes to main/i);
+
+  const queueDrift = workflow.replace(/^ {2}merge_group:\r?\n {4}types:\r?\n {6}- checks_requested\r?\n/m, '');
+  assert.notEqual(queueDrift, workflow);
+  assert.match(validator.validateWorkflowContract(queueDrift).join('\n'), /only for pull requests, merge-queue groups and pushes to main/i);
 
   const dispatchDrift = workflow.replace(/^on:\r?\n/m, 'on:\n  workflow_dispatch:\n');
-  assert.match(validator.validateWorkflowContract(dispatchDrift).join('\n'), /only for pull requests and pushes to main/i);
+  assert.match(validator.validateWorkflowContract(dispatchDrift).join('\n'), /only for pull requests, merge-queue groups and pushes to main/i);
 
   const branchDrift = workflow.replace(/^( {6}- main)\r?$/m, '$1\n      - develop');
   assert.notEqual(branchDrift, workflow);
-  assert.match(validator.validateWorkflowContract(branchDrift).join('\n'), /only for pull requests and pushes to main/i);
+  assert.match(validator.validateWorkflowContract(branchDrift).join('\n'), /only for pull requests, merge-queue groups and pushes to main/i);
 
   const unguardedWindows = workflow.replace(
     /if:\s*\$\{\{[^\n]*github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository[^\n]*\}\}/,

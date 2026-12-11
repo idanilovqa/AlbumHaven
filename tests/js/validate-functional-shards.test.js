@@ -1487,7 +1487,7 @@ test('PR gates run for pull requests and the merged head only and never expose h
   assert.deepEqual(pipelineTriggerErrors(workflow), []);
   assert.match(
     job,
-    /if:\s*\$\{\{[^\r\n]*\(github\.event_name == 'push' \|\| github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository\)[^\r\n]*\}\}/,
+    /if:\s*\$\{\{[^\r\n]*\(github\.event_name == 'push' \|\| github\.event_name == 'merge_group' \|\| github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository\)[^\r\n]*\}\}/,
   );
 });
 
@@ -1552,7 +1552,7 @@ test('functional workflow fetches the exact read-only fixture through a trusted 
   const trustedCheckout = job.match(
     /- name:\s*Checkout trusted fixture downloader[\s\S]*?(?=\n\s+- name:)/i,
   )?.[0] || '';
-  assert.match(trustedCheckout, /TRUSTED_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha \|\| github\.event\.before\s*\}\}/);
+  assert.match(trustedCheckout, /TRUSTED_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha \|\| github\.event\.merge_group\.base_sha \|\| github\.event\.before\s*\}\}/);
   assert.match(trustedCheckout, /TRUSTED_ROOT:\s*\$\{\{\s*github\.workspace\s*\}\}\\\.trusted-ci\s/);
   assert.match(trustedCheckout, /sparse-checkout set --cone scripts\/ci\s[\s\S]*checkout --quiet --detach \$env:TRUSTED_BASE_SHA\s/);
   assert.doesNotMatch(trustedCheckout, /secrets\./);

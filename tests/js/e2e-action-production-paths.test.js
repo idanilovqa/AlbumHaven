@@ -22,22 +22,22 @@ test('notification history performance data preserves unowned tasks and uses the
   assert.match(spec, /const notificationHistorySize = await seedCoverLookupNotificationHistory\(\);/u);
 });
 
-test('scan and cover refresh idle wait includes queued post-scan cover work', async () => {
+const IDLE_STATUS = {
+  scan_in_progress: false,
+  covers_in_progress: false,
+  pending_cover_refresh_after_scan: false,
+  problematic_index_in_progress: false,
+};
+
+for (const [title, busy] of [
+  ['queued post-scan cover work', { pending_cover_refresh_after_scan: true }],
+  // FTC-PATH-VIS-001: Problematic Files lists the scan's albums only once its index has caught up.
+  ['the Problematic Files index catching up', { problematic_index_in_progress: true }],
+]) test(`scan and cover refresh idle wait includes ${title}`, async () => {
   const { AppBarActions } = await import(pathToFileURL(
     path.join(repoRoot, 'tests/e2e/actions/appBarActions.js'),
   ).href);
-  const statuses = [
-    {
-      scan_in_progress: false,
-      covers_in_progress: false,
-      pending_cover_refresh_after_scan: true,
-    },
-    {
-      scan_in_progress: false,
-      covers_in_progress: false,
-      pending_cover_refresh_after_scan: false,
-    },
-  ];
+  const statuses = [{ ...IDLE_STATUS, ...busy }, IDLE_STATUS];
   let reads = 0;
   const page = {
     url: () => 'https://album-haven.test/',
@@ -63,7 +63,7 @@ test('scan and cover refresh idle wait includes queued post-scan cover work', as
   });
 
   assert.equal(reads, 2);
-  assert.equal(result.pending_cover_refresh_after_scan, false);
+  assert.equal(result, IDLE_STATUS);
 });
 
 test('cover cache diagnostics inspect the opaque production key and exact stored epoch', async () => {
@@ -874,6 +874,57 @@ test('Scan Page phase observation reads current titles without nested subprogres
   }
 });
 
+test('Scan Page phase observation counts a stage shorter than one poll by its completed elapsed time', async () => {
+  // OPS-003C (run 47272294216): a quick scan read its tags between two status polls, so the guide drew
+  // "Read tags & metadata" only as complete, with its recorded elapsed time, and never as current.
+  const vm = require('node:vm');
+  const { ScanPage } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/poms/scanPage.js')).href);
+  class Element {
+    constructor(label = '', progress = null) {
+      this.textContent = label; this.hidden = false;
+      this.title = { textContent: label };
+      this.progress = progress === null ? null : { textContent: progress };
+    }
+    getBoundingClientRect() { return { width: 100, height: 30 }; }
+    querySelector(selector) {
+      return { strong: this.title, '[data-stage-progress]': this.progress }[selector] || null;
+    }
+  }
+  const scanPage = Object.create(ScanPage.prototype);
+  const loader = new Element();
+  let current = [new Element('Discover files', '12 files found')];
+  let complete = [];
+  let inspect;
+  scanPage.page = {
+    async evaluateHandle(callback, selectors) {
+      const observation = vm.runInNewContext(`(${callback.toString()})(selectors)`, {
+        selectors, HTMLElement: Element,
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+        document: {
+          documentElement: {},
+          querySelector: (selector) => (selector === scanPage.loaderSelector ? loader : null),
+          querySelectorAll: (selector) => ({
+            [scanPage.currentPhaseSelector]: current, [scanPage.completePhaseSelector]: complete,
+          }[selector] || []),
+        },
+        MutationObserver: class { constructor(callback) { inspect = callback; } observe() {} disconnect() {} },
+      });
+      return { evaluate: async (read) => read(observation), dispose: async () => {} };
+    },
+  };
+  const observation = await scanPage.startPhaseObservation();
+  // The next render already shows covers: discover and metadata ran, the skipped relations did not.
+  current = [new Element('Update cover art', '0 of 4 albums checked')];
+  complete = [
+    new Element('Discover files', 'elapsed 1s'),
+    new Element('Read tags & metadata', 'elapsed 0s'),
+    new Element('Refresh artist relations', ''),
+  ];
+  inspect();
+  const { titles } = await observation.finish();
+  assert.deepEqual([...titles], ['Discover files', 'Update cover art', 'Read tags & metadata']);
+});
+
 test('dedicated scan action acceptance follows the current secondary Browse and quiet Cancel GalleryBar', async () => {
   const source = read('tests/e2e/actions/scanPageActions.js').replace(/^import .*;\r?$/gm, '').replace('export class ', 'class ');
   const Actions = require('node:vm').runInNewContext(`${source}\nScanPageActions`, {
@@ -963,7 +1014,7 @@ test('incremental scan actions expose separate busy and completion boundaries', 
         async get(pathname, options) {
           assert.equal(pathname, 'http://127.0.0.1:4173/status');
           assert.deepEqual(options, {
-            headers: { Cookie: '__Host-album_haven_session=scan-session' },
+            headers: { Cookie: '__Host-album_haven_session=scan-session', Connection: 'close' },
           });
           interactions.push('status-probe');
           return {
@@ -1081,6 +1132,7 @@ test('functional browser requests explicitly carry secure loopback session cooki
       headers: {
         Accept: 'application/json',
         Cookie: '__Host-album_haven_session=opaque-session; album_haven_session_csrf=csrf-token',
+        Connection: 'close',
       },
       timeout: 1234,
     },
@@ -5420,6 +5472,7 @@ test('cover lookup measures exact no-size production cover bytes through the act
     headers: {
       Accept: 'image/*',
       Cookie: '__Host-album_haven_session=cover-session',
+      Connection: 'close',
     },
   });
   assert.deepEqual(evidence, {

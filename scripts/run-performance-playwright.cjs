@@ -21,6 +21,7 @@ const {
 const { resolveTimingBudget } = require('./performance-times-contract.cjs');
 const { describeQuarantine, listRegisteredCases } = require('./ci/performance-quarantine.cjs');
 const sharedAppBatch = require('./performance-shared-app-batch.cjs');
+const { UNTRUSTED_CI_RUN, isTrustedCiRun } = require('./ci/performance-ci-trust.cjs');
 const {
   _private: { loadDotEnvFile },
 } = require('./run-playwright.cjs');
@@ -36,6 +37,12 @@ const performanceTargetArtifactsRoot = path.join(
   'playwright-performance-targets',
 );
 const fixtureProfileLoaderPath = path.join(repoRoot, 'scripts', 'ci', 'load-fixture-profile.py');
+const goldenImagePath = path.join(repoRoot, 'scripts', 'ci', 'functional-golden-image.py');
+const PERFORMANCE_IMAGE_KEY_ENV = 'ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY';
+const PERFORMANCE_IMAGE_CLONER_ENV = 'ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL';
+// Only this runner restores the shard's golden image; no app, test or fixture child receives the cloner login.
+const performanceImageClonerUrl = String(process.env[PERFORMANCE_IMAGE_CLONER_ENV] || '').trim();
+delete process.env[PERFORMANCE_IMAGE_CLONER_ENV];
 const DEFAULT_REPEAT_COUNT = 1;
 const DEFAULT_TEST_TIMEOUT_MS = 240000;
 const DEFAULT_REAL_APP_PORT = 5001;
@@ -1165,10 +1172,9 @@ function parseCliArgs(argv = process.argv.slice(2)) {
         throw new Error('--performance-contract must be local or ci.');
       }
       if (options.selectedContract === 'ci') {
-        options.trustedCi = process.env.GITHUB_ACTIONS === 'true'
-          && process.env.GITHUB_EVENT_NAME === 'pull_request';
+        options.trustedCi = isTrustedCiRun(process.env);
         if (!options.trustedCi) {
-          throw new Error('The CI performance contract requires a trusted GitHub Actions pull_request run.');
+          throw new Error(UNTRUSTED_CI_RUN);
         }
       }
       continue;
@@ -2181,8 +2187,41 @@ function assertFixtureDatabaseUrlSafe(databaseUrl) {
   return databaseUrl;
 }
 
-function reloadPreloadedFixtureForAttempt(target, env, spawnSync = childProcess.spawnSync) {
+// A shard that built a golden image (scripts/ci/run-performance-shard.ps1) clones the target's starting state
+// from it and proves the clone matches the image before the attempt runs.
+function restorePerformanceImageForAttempt(target, env, clonerUrl, spawnSync) {
+  const label = target.aliasNames?.[0] || target.specPath;
+  const python = String(env.PLAYWRIGHT_PYTHON || '').trim();
+  const databaseUrl = assertFixtureDatabaseUrlSafe(String(env.DATABASE_MIGRATOR_URL || '').trim());
+  const imageKey = String(env[PERFORMANCE_IMAGE_KEY_ENV] || '').trim();
+  const variant = target.fixtureState || 'ready';
+  for (const modeArgs of [
+    ['--mode=restore', `--cloner-url=${clonerUrl}`, `--variant=${variant}`],
+    ['--mode=verify'],
+  ]) {
+    const result = spawnSync(python, [
+      goldenImagePath, ...modeArgs, `--database-url=${databaseUrl}`, `--expected-key=${imageKey}`,
+    ], { cwd: repoRoot, env, encoding: 'utf8', windowsHide: true });
+    if (result?.error) throw result.error;
+    if (result?.stdout) process.stdout.write(result.stdout);
+    if (result?.stderr) process.stderr.write(result.stderr);
+    if (result?.status !== 0 || result?.signal) {
+      throw new Error(
+        `Performance target ${label} golden image ${modeArgs[0].slice(7)} of ${variant} failed `
+        + `(status=${String(result?.status)}, signal=${String(result?.signal || 'none')}).`,
+      );
+    }
+  }
+}
+
+function reloadPreloadedFixtureForAttempt(
+  target, env, spawnSync = childProcess.spawnSync, clonerUrl = performanceImageClonerUrl,
+) {
   if (target.fixtureMode !== PRELOADED_RELEASE_FIXTURE_MODE) return;
+  if (clonerUrl && String(env[PERFORMANCE_IMAGE_KEY_ENV] || '').trim()) {
+    restorePerformanceImageForAttempt(target, env, clonerUrl, spawnSync);
+    return;
+  }
 
   const selectedProfile = String(env.ALBUM_HAVEN_FIXTURE_PROFILE || '').trim();
   const python = String(env.PLAYWRIGHT_PYTHON || '').trim();
@@ -3061,6 +3100,7 @@ function printUsage() {
 
 module.exports = {
   _private: {
+    reloadPreloadedFixtureForAttempt,
     applyTargetEnvOverrides,
     buildTargetRunnerArgs,
     assertSinglePreloadedFixtureProfile,

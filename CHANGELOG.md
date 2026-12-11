@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.12.9 - 2026-12-09
+
+- Android app: a page that does not wake within 5 seconds after you return to the app loads again from the phone's copy of the library, as a start does, instead of skipping the copy for the "Connecting" screen and a full reload from the server. The phone's log now records whether the page's script ran after the return and how long a healthy page took to answer.
+- Android app on Samsung phones: after a pause, the "Paused" notification now stays for 24 hours instead of 6. While it shows, the app keeps running in the foreground, so Android does not freeze it for a day after a pause.
+
+## 0.12.8 - 2026-12-08
+
+- Phone: pinching a track table with two fingers (Album Details, Loose Tracks) resizes it smoothly, from today's size up to 1.6 times. Titles end in "…" as rows grow, and the row under your fingers stays put. Each account's phone layout remembers the size, like the gallery's column count.
+- Phone sign-in: the login and password fields and the Sign in button move up above the keyboard, so typing never hides them (in the Android app and in phone browsers).
+- Edit Tags: the first merge after a split no longer waits behind the gallery preparation that runs at start-up.
+- Server: database connections work with psycopg-pool 3.3.4. Its release on December 8 stopped every first connection from opening (30-second timeouts), so 3.3.3 was pinned for a few hours; the pin is lifted and 3.3.4 or newer is now required.
+
 ## 0.12.7 - 2026-12-06
 
 Freeze-guard candidate: whole-library work removed from requests, saves and scans; file-backed app data retired and guarded.
@@ -23,7 +35,6 @@ Freeze-guard candidate: whole-library work removed from requests, saves and scan
 
 ## 0.12.6 - 2026-12-06
 
-- Phone: pinching a track table with two fingers (Album Details, Loose Tracks) resizes it smoothly, from today's size up to 1.6 times. Titles end in "…" as rows grow, and the row under your fingers stays put. Each account's phone layout remembers the size, like the gallery's column count.
 - The server now catches up on library changes it missed while it was stopped or its folder watcher was not running, such as tags edited in another player. At startup, after the watcher restarts and every 15 minutes, it reads Windows' change journal of each library drive and re-checks only the folders that changed. When the journal cannot say what changed (a folder renamed, moved or deleted, a reset journal, or more than 2,000 changed folders), it starts one quick scan. A drive whose journal Windows does not let the server read (C: without administrator rights) is re-checked at startup and after a watcher restart.
 - A watcher that stops is restarted, and if it cannot be restarted, the server reports itself unhealthy so the health watchdog restarts it. A new "Automatic recovery" switch under Server settings › Library watcher turns this off; it is on by default.
 - A file-tag album rating of 0 now counts as "not rated", the way foobar and other taggers store it. Those albums (27 in production) are no longer counted as failed rating imports, and an album tagged 0 no longer shows a file-tag rating.

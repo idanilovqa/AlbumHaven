@@ -251,6 +251,24 @@ def _assert_never_analysed(fixture):
     assert all(row["reltuples"] == -1 for row in never), f"The tables were analysed: {never}."
 
 
+@pytest.mark.parametrize("blank", ["", "   "], ids=["empty", "spaces"])
+def test_live_a_blank_album_title_never_reaches_the_same_release_lookup(library, blank, monkeypatch):
+    """The same-release lookup names a non-blank title (local_albums_semantic_identity_key's partial condition),
+    which matches what it matched before only while the destination title is never blank. A blank album title
+    makes the files non-album tracks instead, and no album row takes a blank title."""
+    from music_app.services import scan_cache_persistence
+
+    def refuse(**_kwargs):
+        raise AssertionError("A blank destination title reached the structural album save.")
+
+    monkeypatch.setattr(scan_cache_persistence, "_persist_structural_album_tag_edit_sql", refuse)
+    _hold_background_owners(monkeypatch)
+    _rename(library, blank)
+
+    assert ALBUM not in _album_titles(library)
+    assert not _rows(library, "select id from library.local_albums where nullif(btrim(title), '') is null")
+
+
 SIZE_GROWTH_ROWS = 25
 
 
@@ -504,8 +522,12 @@ def _seed_albums(fixture, count, *, tag="bulk", own_artist=True, analyse=True):
     _finish_live_reconciliation(fixture.config)
 
 
+# The inventory tables, whose size is the library's, and the albums' featured artists.
+INDEX_READ_TABLES = (*(table.removeprefix("library.") for table in INVENTORY_TABLES), "local_album_featured_artists")
+
+
 def _rows_read(fixture):
-    """Rows read per table so far, once every backend's pending statistics have flushed.
+    """Rows and index entries read per table so far, once every backend's pending statistics have flushed.
 
     An idle backend that flushed under a second ago holds its pending statistics for up to 10 s (Postgres's
     PGSTAT_IDLE_INTERVAL), longer than this poll waits. Shared-pool connections (a gallery preparation's lease)
@@ -521,6 +543,13 @@ def _rows_read(fixture):
             current = {row["relname"]: int(row["read"]) for row in reader.execute(
                 """select relname, coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as read
                    from pg_stat_user_tables where schemaname in ('library', 'app', 'ops')""").fetchall()}
+            # Index entries read too: a range walked in an index and filtered before the heap (a bitmap scan
+            # on a library_id prefix) reads the library without fetching its rows. Only the inventory's tables:
+            # journal and change-log indexes keep dead entries a vacuum removes.
+            current.update({f"{row['relname']} (index entries)": int(row["read"]) for row in reader.execute(
+                """select relname, coalesce(sum(idx_tup_read), 0)::bigint as read
+                   from pg_stat_user_indexes where schemaname = 'library' and relname = any(%s::text[])
+                   group by relname""", (list(INDEX_READ_TABLES),)).fetchall()})
         if current == previous:
             return current
         previous = current

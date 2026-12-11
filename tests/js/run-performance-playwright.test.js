@@ -1401,28 +1401,67 @@ test('notification-history performance target publishes its report contract', ()
   assert.equal(target.grep, 'FTC-NOTIFICATIONS-001P');
 });
 
-test('parseCliArgs rejects the CI timing contract outside trusted PR Actions provenance', (t) => {
-  const originalActions = process.env.GITHUB_ACTIONS;
-  const originalEvent = process.env.GITHUB_EVENT_NAME;
+test('parseCliArgs accepts the CI timing contract only on a pull request, a merge-queue group for main or a push to main', (t) => {
+  const names = ['GITHUB_ACTIONS', 'GITHUB_EVENT_NAME', 'GITHUB_REF'];
+  const original = Object.fromEntries(names.map((name) => [name, process.env[name]]));
   t.after(() => {
-    if (originalActions === undefined) delete process.env.GITHUB_ACTIONS;
-    else process.env.GITHUB_ACTIONS = originalActions;
-    if (originalEvent === undefined) delete process.env.GITHUB_EVENT_NAME;
-    else process.env.GITHUB_EVENT_NAME = originalEvent;
+    for (const name of names) {
+      if (original[name] === undefined) delete process.env[name];
+      else process.env[name] = original[name];
+    }
   });
+  const parseUnder = (env) => {
+    for (const name of names) {
+      if (env[name] === undefined) delete process.env[name];
+      else process.env[name] = env[name];
+    }
+    return _private.parseCliArgs(['--performance-contract=ci']);
+  };
 
-  delete process.env.GITHUB_ACTIONS;
-  delete process.env.GITHUB_EVENT_NAME;
-  assert.throws(
-    () => _private.parseCliArgs(['--performance-contract=ci']),
-    /trusted GitHub Actions pull_request run/i,
-  );
+  for (const env of [
+    {},
+    { GITHUB_EVENT_NAME: 'pull_request' },
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/feature' },
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/tags/main' },
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main' },
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_REF: 'refs/heads/main' },
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'merge_group', GITHUB_REF: 'refs/heads/main' },
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'merge_group', GITHUB_REF: 'refs/heads/gh-readonly-queue/release/pr-7-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' },
+  ]) {
+    assert.throws(() => parseUnder(env), /requires a trusted GitHub Actions run/i, JSON.stringify(env));
+  }
 
-  process.env.GITHUB_ACTIONS = 'true';
-  process.env.GITHUB_EVENT_NAME = 'pull_request';
-  const parsed = _private.parseCliArgs(['--performance-contract=ci']);
-  assert.equal(parsed.selectedContract, 'ci');
-  assert.equal(parsed.trustedCi, true);
+  for (const env of [
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/292/merge' },
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' },
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'merge_group', GITHUB_REF: 'refs/heads/gh-readonly-queue/main/pr-314-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' },
+  ]) {
+    const parsed = parseUnder(env);
+    assert.equal(parsed.selectedContract, 'ci', JSON.stringify(env));
+    assert.equal(parsed.trustedCi, true, JSON.stringify(env));
+  }
+});
+
+test('the performance job refuses an untrusted ci timing contract before it fetches or prepares a fixture', () => {
+  const trust = path.join(__dirname, '..', '..', 'scripts', 'ci', 'performance-ci-trust.cjs');
+  const run = (env) => childProcess.spawnSync(process.execPath, [trust], {
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...env }, encoding: 'utf8',
+  });
+  const refused = run({ GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/feature' });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /::error::The CI performance contract requires a trusted GitHub Actions run/);
+  assert.equal(run({ GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' }).status, 0);
+  assert.equal(run({ GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/314/merge' }).status, 0);
+  assert.equal(run({ GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'merge_group', GITHUB_REF: 'refs/heads/gh-readonly-queue/main/pr-314-0123456789abcdef0123456789abcdef01234567' }).status, 0);
+
+  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8')
+    .replaceAll('\r\n', '\n');
+  const start = workflow.indexOf('\n  e2e_performance_ci:\n');
+  const end = workflow.slice(start + 1).search(/\n  [a-z_0-9]+:\n/);
+  const job = workflow.slice(start, start + 1 + end);
+  const steps = job.slice(job.indexOf('\n    steps:\n')).split('\n      - name: ').slice(1).map((block) => block.split('\n')[0]);
+  assert.deepEqual(steps.slice(0, 2), ['Checkout pull request', 'Refuse an untrusted ci timing contract']);
+  assert.match(job, /- name: Refuse an untrusted ci timing contract\n {8}run: node scripts\/ci\/performance-ci-trust\.cjs\n/);
 });
 
 test('configured suite forwards shard-owned real-app and scan base ports after dotenv loading', () => {
@@ -3398,4 +3437,50 @@ test('a shared-app batch refuses diagnostic repeats and --grep selections', () =
       /one performance target at a time/,
     );
   }
+});
+
+test('a shard with a golden image restores and verifies the target variant instead of reloading the fixture', () => {
+  const calls = [];
+  const env = {
+    PLAYWRIGHT_PYTHON: 'python',
+    DATABASE_MIGRATOR_URL: 'postgresql://album_haven_migrator_p_1@127.0.0.1:5432/album_haven_ci_p_1',
+    ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY: 'k'.repeat(64),
+  };
+  const spawnSync = (command, args) => { calls.push(args); return { status: 0, stdout: '', stderr: '' }; };
+  const coldStart = { fixtureMode: 'preloaded-release', fixtureState: 'deploy', aliasNames: ['cold-start'] };
+  _private.reloadPreloadedFixtureForAttempt(
+    coldStart, env, spawnSync, 'postgresql://album_haven_cloner_p_1@127.0.0.1:5432/postgres',
+  );
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((args) => args[0].endsWith(path.join('scripts', 'ci', 'functional-golden-image.py'))));
+  assert.ok(calls[0].includes('--mode=restore') && calls[0].includes('--variant=deploy'));
+  assert.ok(calls[0].includes(`--expected-key=${'k'.repeat(64)}`));
+  assert.ok(calls[1].includes('--mode=verify'));
+  assert.ok(!calls[1].some((arg) => arg.startsWith('--cloner-url')), 'verify never receives the cloner login');
+  assert.ok(!calls.flat().includes('--replace-existing'), 'no fixture reload');
+});
+
+test('a failed golden image verification fails the attempt closed', () => {
+  const env = {
+    PLAYWRIGHT_PYTHON: 'python',
+    DATABASE_MIGRATOR_URL: 'postgresql://album_haven_migrator_p_1@127.0.0.1:5432/album_haven_ci_p_1',
+    ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY: 'k'.repeat(64),
+  };
+  const spawnSync = (command, args) => ({ status: args.includes('--mode=verify') ? 1 : 0, stdout: '', stderr: '' });
+  assert.throws(
+    () => _private.reloadPreloadedFixtureForAttempt(
+      { fixtureMode: 'preloaded-release', fixtureState: 'deploy', aliasNames: ['cold-start'] },
+      env, spawnSync, 'postgresql://album_haven_cloner_p_1@127.0.0.1:5432/postgres',
+    ),
+    /cold-start golden image verify of deploy failed/,
+  );
+});
+
+test('the runner keeps the cloner login out of every child environment', () => {
+  const result = childProcess.spawnSync(process.execPath, ['-e', [
+    "process.env.ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL = 'postgresql://x@127.0.0.1/postgres';",
+    "require('./scripts/run-performance-playwright.cjs');",
+    "process.stdout.write(String('ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL' in process.env));",
+  ].join(' ')], { cwd: path.resolve(__dirname, '..', '..'), encoding: 'utf8' });
+  assert.equal(result.stdout.trim().split(/\r?\n/).pop(), 'false');
 });

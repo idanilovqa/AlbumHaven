@@ -328,11 +328,16 @@ test.describe('app copy service worker', () => {
     server.workerBody = worker;
     await page.reload();
     await expect(renderHeading(page)).toHaveText('Stale');
+    // Chrome checks for an update about 2 s after a navigation and postpones it while the worker is
+    // busy, so this wait is longer than the default.
+    await expect.poll(() => server.workerServed.at(-1) === worker, { timeout: 15000 }).toBe(true);
+    // Both workers have one script URL, and that fetch only starts the update. Update jobs run one at
+    // a time, so joining one settles once the new worker is installing; then it must become active.
+    await page.evaluate(async () => { await (await navigator.serviceWorker.getRegistration('/')).update(); });
     await expect.poll(() => page.evaluate(async () => {
       const registration = await navigator.serviceWorker.getRegistration('/');
-      return Boolean(registration?.active && !registration.installing && !registration.waiting);
+      return registration.active?.state === 'activated' && !registration.installing && !registration.waiting;
     })).toBe(true);
-    await expect.poll(() => server.workerServed.at(-1)).toBe(worker);
 
     await page.reload();
     await expect(renderHeading(page)).toHaveText(/^Render \d+$/);

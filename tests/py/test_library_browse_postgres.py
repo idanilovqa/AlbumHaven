@@ -11818,8 +11818,7 @@ def test_postgres_direct_search_scans_each_indexed_base_table_once_before_album_
         "from search_candidate_album_ids join bootstrap_context "
         "on bootstrap_context.library_id = search_candidate_album_ids.library_id cross join lateral ( "
         "select keyed.* from library.local_tracks keyed "
-        "where keyed.library_id = search_candidate_album_ids.library_id "
-        "and keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
+        "where keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
     ) in sql
     assert "join album_rows" not in sql
     assert sql.count("from matched_album_ids") == 1
@@ -11924,8 +11923,7 @@ def test_related_artist_preview_scopes_album_eligibility_to_the_requested_family
         "from search_candidate_album_ids join bootstrap_context "
         "on bootstrap_context.library_id = search_candidate_album_ids.library_id cross join lateral ( "
         "select keyed.* from library.local_tracks keyed "
-        "where keyed.library_id = search_candidate_album_ids.library_id "
-        "and keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
+        "where keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
     ) in sql
     assert (
         "select distinct library.local_albums.library_id, "
@@ -11948,8 +11946,7 @@ def test_selected_artist_preview_scopes_album_eligibility_to_the_requested_artis
         "from search_candidate_album_ids join bootstrap_context "
         "on bootstrap_context.library_id = search_candidate_album_ids.library_id cross join lateral ( "
         "select keyed.* from library.local_tracks keyed "
-        "where keyed.library_id = search_candidate_album_ids.library_id "
-        "and keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
+        "where keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
     ) in sql
     assert (
         "select distinct library.local_albums.library_id, "
@@ -21197,7 +21194,8 @@ def test_visible_album_clause_and_membership_sql_keep_their_exact_default_text()
     # CUE logical tracks (no file row) are eligible through an active CUE program and media source, and
     # their media source's root decides whether they are shown.
     assert digest(browse._root_gallery_membership_sql())[:12] == "3edb2b9b9ff3"
-    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "cfed5bd2f52b"
+    # 12-09: the candidate albums' tracks are read by album alone, never beside a library_id predicate.
+    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "4b2e7d853e9a"
 
 
 def test_rules_projection_marks_rules_whose_target_is_gone_and_names_failed_changes():

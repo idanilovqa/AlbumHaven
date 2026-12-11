@@ -148,7 +148,13 @@ test(CASE, { tag: '@area:gallery-search' }, async ({ page, galleryActions, testA
   for (; complete.hasMore && continuationCount <= maximumContinuations; continuationCount += 1) {
     const prior = complete;
     const priorCount = prior.groups.reduce((count, group) => count + group.keys.length, 0);
-    const loadedGeometry = await galleryActions.readGalleryScrollState();
+    // A page joins the data at once but is drawn only once the wheel's scroll has settled, so the next wheel
+    // waits until that page lies below the viewport.
+    let loadedGeometry;
+    await expect.poll(async () => {
+      loadedGeometry = await galleryActions.readGalleryScrollState();
+      return loadedGeometry.maxScrollTop - loadedGeometry.scrollTop;
+    }, { message: 'the loaded page should be drawn below the viewport' }).toBeGreaterThanOrEqual(1);
     await galleryActions.scrollGalleryBy(loadedGeometry.maxScrollTop - loadedGeometry.scrollTop);
     await expect.poll(async () => {
       complete = await readLoaded();

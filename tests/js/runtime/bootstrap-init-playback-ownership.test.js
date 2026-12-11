@@ -121,6 +121,7 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;
@@ -355,6 +356,7 @@ test('bootstrap init rebuilds startup hydration endpoint from resolved gallery p
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;
@@ -473,6 +475,7 @@ test('bootstrap init does not hydrate discovery center page from empty gallery f
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;
@@ -595,6 +598,7 @@ test('bootstrap init preserves startup hydration tier while applying resolved ga
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;
@@ -724,6 +728,7 @@ test('bootstrap init restores a root albums follow-up hydration endpoint when th
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;
@@ -870,6 +875,7 @@ test('bootstrap init preserves the sidebar hydration request when an embedded st
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;
@@ -1042,6 +1048,7 @@ function createDelayedStartupHydrationHarness({
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() { return null; },
     persistPlayerState() {},
@@ -1222,6 +1229,7 @@ test('bootstrap init still queues the embedded sidebar-first hydration request w
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;
@@ -1367,6 +1375,7 @@ test('bootstrap init completes a fully rendered startup exactly once after paint
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;
@@ -1512,6 +1521,7 @@ test(`bootstrap init hydrates partial startup but keeps complete root pages boun
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;

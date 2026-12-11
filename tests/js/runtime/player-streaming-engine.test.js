@@ -7586,6 +7586,49 @@ test('asked during a switch, the real engine answers the song still sounding and
   assert.equal(harness.api.snapshot().paused, true);
 });
 
+// Under load the song sounding was not buffered enough to sound on through a switch: the press closed it before the
+// pressed song's stream existed. Play here asked then still continues the song heard, at its place, not the pressed
+// one at 0:00 (hosted FTC-PLAYBACK-TAKEOVER-006, runs 47406571249 and 47691308558).
+test('asked while a switch has closed the song heard and the pressed one has not sounded, the answer is the song heard', async () => {
+  const harness = createEngineHarness({ getPlaybackOwnershipTabId: () => '0c8f5a54-2d1e-4b7a-9a43-6f2d8b1c3e70' });
+  const ownershipPath = path.join(path.dirname(enginePath), 'playback-ownership-helpers.js');
+  vm.runInContext(fs.readFileSync(ownershipPath, 'utf8'), harness.context, { filename: ownershipPath });
+  const old = makeTrack('01.flac');
+  const pressed = makeTrack('02.flac');
+  await harness.api.start(old, { startSeconds: 88 });
+  const open = harness.sent('open')[0];
+  harness.nodes[0].port.dispatch({
+    type: 'first-frame', generation: open.generation, streamId: open.streamId, renderedFrame: 0, contextTime: 1,
+  });
+  harness.engine.diagnostics.bufferedFrames.current = 0;
+  const switching = harness.api.start(pressed);
+  void Promise.resolve(switching).catch(() => {});
+  await harness.settle();
+  assert.notEqual(harness.engine.roles.current?.track?.path, old.path, 'the switch closed the song heard');
+  assert.ok(!harness.engine.roles.current?.firstFrameNotified, 'and the pressed song has not sounded');
+  const known = (track, playbackRef, claimToken) => ({ claimToken, leaseDeadline: Infinity, path: track.path,
+    referenceExpiresAt: '2099-01-01T00:00:00Z', track: { playbackRef } });
+  harness.context.state.player.ownership = {
+    tabId: '0c8f5a54-2d1e-4b7a-9a43-6f2d8b1c3e70', lockStatus: 'unlocked', blockedReason: '', mirroredTrack: null,
+    heartbeatTimer: 1, initialized: true,
+    activeClaim: known(pressed, 'pressed-ref', 'holder-claim'),
+    previousClaim: known(old, 'old-ref', 'holder-claim'),
+  };
+  // The press already names the pressed song as the player's, at its start.
+  harness.context.state.player.current = pressed;
+  harness.context.state.player.selectedTrack = pressed;
+  harness.context.getPlayerPlaybackSnapshot = () => ({ currentTime: 0, duration: 300 });
+  const socket = harness.sockets[0];
+
+  await harness.context.answerPlaybackHandover('request-1');
+  await harness.settle();
+
+  const answer = socket.sent.find(({ type }) => type === 'handover-answer');
+  assert.ok(answer, 'the answer was sent');
+  assert.equal(answer.track.playbackRef, 'old-ref', 'the song heard');
+  assert.ok(answer.position.ms >= 87000 && answer.position.ms <= 89000, `at its place: ${answer.position.ms}`);
+});
+
 // Two tabs never sound at the same time, not even shortly.
 test('a tab asked by Play here answers only when its output is silent, at the last frame it sent out', async (t) => {
   const timers = [];

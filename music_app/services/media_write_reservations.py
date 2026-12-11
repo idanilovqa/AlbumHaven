@@ -21,9 +21,9 @@ before writing them. The reservation lives in Postgres, so it holds across proce
 
 An uncontended reservation is one statement: it adds each file's stored identity key (``file:<volume>:<object>``,
 read through the path-key index, so two indexed paths of one file serialize), queues the reservation, finds no
-earlier live overlap, grants it and takes its locks. A contended one waits without holding a connection: it
+earlier live overlap, grants it and takes its locks. A contended one waits on one session lease, holding no lock: it
 renews its claim with one short statement per poll, woken early by a release in this process, and takes its
-grant and locks in one statement on a fresh session lease.
+grant on that lease, then its locks once on a fresh session lease.
 
 At the write itself (design section 4) the writer compares the identity of the file it opened with the stored
 one. On a mismatch it re-reads that one file: when it is still the same track it writes; otherwise it stops with
@@ -203,8 +203,20 @@ _GRANT_SQL = f"""{GRANT_STATEMENT_MARK}
     )
     select
       exists (select 1 from library.media_write_reservations where ticket = %(ticket)s) as present,
-      exists (select 1 from granted) as granted,
-      (select {_locks_if_bounded("granted.resource_keys")} from granted) as locked
+      exists (select 1 from granted) as granted
+"""
+
+# A granted waiter's locks, taken once on a session lease of their own, which becomes its holder (BI-15).
+_HOLD_SQL = f"""
+    with moved as (
+      update library.media_write_reservations reservation
+      set holder_pid = activity.pid, holder_started_at = activity.backend_start
+      from pg_stat_activity activity
+      where reservation.ticket = %(ticket)s and reservation.holder_pid is not null
+        and activity.pid = pg_backend_pid()
+      returning reservation.resource_keys
+    )
+    select {_LOCKS.format(keys="moved.resource_keys")} as locked from moved
 """
 
 # A granted reservation past the cap, before it writes: no grant statement that began before its first settle
@@ -387,7 +399,7 @@ def _stored_files(raw: object) -> dict[str, StoredFile]:
 
 class _Queued:
     """A queued reservation and its session lease. A waiter keeps the lease for its polls, so waiting never leases
-    a connection per poll (BI-05); its grant takes the locks on a fresh session lease."""
+    a connection per poll (BI-05); once granted, it takes its locks once on a fresh session lease (`hold`)."""
 
     def __init__(self, database_url: str, keys: list[str]):
         self.database_url = database_url
@@ -404,6 +416,8 @@ class _Queued:
         self.keys = list(_value(row, "resource_keys"))
         self.stored_files = _stored_files(_value(row, "stored_files"))
         self.granted = bool(_value(row, "granted"))
+        # Granted in its enqueue statement, it took its locks there.
+        self.held_locks = self.granted
         self._settle_since: object = None
 
     def free(self) -> bool:
@@ -414,27 +428,33 @@ class _Queued:
         return bool(_value(row, "free"))
 
     def grant(self) -> bool:
-        """Take the grant (and the locks) on a session lease of their own; the waiting lease, which holds nothing,
-        closes. False when a reservation granted since the last poll still shares a key."""
+        """Take the grant on the waiting lease, without locks; False when a reservation granted since the last poll
+        still shares a key."""
+        row = self.lease.execute(_GRANT_SQL, {"ticket": self.ticket}).fetchone()
+        if not bool(_value(row, "present")):
+            raise RuntimeError("The media-write reservation expired before it was granted.")
+        self.granted = bool(_value(row, "granted"))
+        return self.granted
+
+    def hold(self) -> None:
+        """Once granted: take the locks on a session lease of their own, which becomes the holder; the waiting
+        lease, which holds nothing, closes. A reservation past the cap takes no locks and keeps its lease."""
+        if self.held_locks or len(self.keys) > LOCKED_KEYS_MAX:
+            return
         lease = session_connection(self.database_url)
         try:
             lease.autocommit = True
-            grant = _GRANT_SQL.replace("__SESSION_LOCK__", "pg_advisory_lock")
-            row = lease.execute(grant, {"ticket": self.ticket}).fetchone()
-            if not bool(_value(row, "present")):
-                raise RuntimeError("The media-write reservation expired before it was granted.")
-            self.granted = bool(_value(row, "granted"))
+            hold = _HOLD_SQL.replace("__SESSION_LOCK__", "pg_advisory_lock")
+            if lease.execute(hold, {"ticket": self.ticket}).fetchone() is None:
+                raise RuntimeError("The media-write reservation ended before it took its locks.")
         except BaseException:
             lease.__exit__(None, None, None)
             raise
-        if not self.granted:
-            lease.__exit__(None, None, None)
-            return False
         self.lease.__exit__(None, None, None)
         self.lease = lease
-        return True
+        self.held_locks = True
 
-    def settled(self) -> bool:
+    def reservation_may_write(self) -> bool:
         """True once a granted reservation may write: at once when it holds its per-key locks; past the cap, once
         no raced grant or overlapping save is left (`_SETTLE_SQL`)."""
         if len(self.keys) <= LOCKED_KEYS_MAX:
@@ -485,17 +505,25 @@ class MediaWriteReservations:
         """Wait for the keys in FIFO order and hold them; None when `cancel_event` is set first."""
         queued = _Queued(self._database_url, _normalize_keys(resource_keys))
         started = monotonic()
+        cancelled = cancel_event.is_set if cancel_event is not None else (lambda: False)
         try:
-            while not (queued.granted and queued.settled()):
-                if cancel_event is not None and cancel_event.is_set():
+            while not queued.granted:
+                if cancelled():
                     queued.withdraw()
                     return None
-                if not queued.granted and queued.free():
-                    if cancel_event is not None and cancel_event.is_set():
+                if queued.free():
+                    if cancelled():
                         queued.withdraw()
                         return None
                     if queued.grant():
-                        continue
+                        break
+                with _WAKE:
+                    _WAKE.wait(_backoff_seconds(monotonic() - started))
+            queued.hold()
+            while not queued.reservation_may_write():
+                if cancelled():
+                    queued.withdraw()
+                    return None
                 with _WAKE:
                     _WAKE.wait(_backoff_seconds(monotonic() - started))
             return self._held(queued.held())
@@ -513,11 +541,16 @@ class MediaWriteReservations:
             queued = await enqueue
             await asyncio.to_thread(queued.withdraw)
             raise
+        if queued.held_locks:
+            return self._held(queued.held())
         started = monotonic()
         try:
-            while not (queued.granted and await asyncio.to_thread(queued.settled)):
-                if not queued.granted and await asyncio.to_thread(queued.free) and await asyncio.to_thread(queued.grant):
-                    continue
+            while not queued.granted:
+                if await asyncio.to_thread(queued.free) and await asyncio.to_thread(queued.grant):
+                    break
+                await asyncio.sleep(_backoff_seconds(monotonic() - started))
+            await asyncio.to_thread(queued.hold)
+            while not await asyncio.to_thread(queued.reservation_may_write):
                 await asyncio.sleep(_backoff_seconds(monotonic() - started))
             return self._held(queued.held())
         except BaseException:

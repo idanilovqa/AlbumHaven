@@ -397,6 +397,19 @@ def measure_scale_pair(
     return small_counts, large_counts
 
 
+def measure_in_process_proof(**kwargs) -> tuple[OperationCounts, OperationCounts]:
+    """A proof of an entry whose registered contract is another test, such as a proof on doubles of a route that
+    BI-20 proves on a real database. It enforces its own budgets and growth and records no evidence."""
+    growth = kwargs.get("growth")
+    registry = {"interactions": [{
+        "id": kwargs["interaction_id"],
+        "cardinalities": {"small": kwargs["small"], "production": kwargs["large"]},
+        "budgets": dict(kwargs["budgets"]),
+        "growth": None if growth is None else {"metric": growth[0], "largeMinusSmallMax": growth[1]},
+    }]}
+    return measure_scale_pair(registry=registry, **kwargs)
+
+
 def _record_measured_id(interaction_id: str) -> None:
     """Under the gate runner, records which test measured which id so the runner
     can prove each contract entry's own test measured it."""

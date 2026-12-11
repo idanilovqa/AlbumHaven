@@ -24,12 +24,11 @@ from music_app.services import library_browse_postgres as browse
 from music_app.services import state as state_service
 from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
 from tests.py.asgi_testing import decode_json, run_asgi_request
-from tests.py.bounded_interactions import CountingConnection, OperationCounts, measure_scale_pair
+from tests.py.bounded_interactions import CountingConnection, OperationCounts, measure_in_process_proof
 from tests.py.test_library_route_bounded_contracts import (
     _CountingAlbums,
     _CountingFileCache,
     _indexed_cover_inventory,
-    _registered,
     _use_roots,
     library_app,  # noqa: F401 - fixture
 )
@@ -239,6 +238,12 @@ def test_cover_save_contract_next_cover_lookup_and_rules_grow_with_the_saved_alb
         assert {state["file_cache"][path]["cover_revision"] for path in track_paths} == {saved["cover_revision"]}
         return measured
 
-    measure_scale_pair(
-        run=run, **_registered("py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_pasted_image_save"),
+    # BI-20 (audit 2026-12-09): the route's registered contract is the real-Postgres one
+    # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets.
+    measure_in_process_proof(
+        interaction_id="py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_pasted_image_save",
+        small=20, large=1_000, run=run,
+        budgets={"sql_statements": 2, "returned_rows": 3, "builder_calls": 0, "candidate_rows": 0, "membership_rows": 0,
+                 "invalidations": 0, "worker_wakes": 1},
+        growth=("returned_rows", 0),
     )

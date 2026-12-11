@@ -1662,7 +1662,7 @@ def test_part_folders_with_any_name_save_the_album_folder_cover(config, tmp_path
 
 def test_delete_local_cover_contract_reselects_within_the_album_at_production_library_size(tmp_path: Path, monkeypatch):
     from music_app.services import covers as covers_module
-    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+    from tests.py.bounded_interactions import OperationCounts, measure_in_process_proof
     from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
     def write_jpeg(path: Path, size: tuple[int, int]) -> None:
@@ -1694,19 +1694,21 @@ def test_delete_local_cover_contract_reselects_within_the_album_at_production_li
         assert chosen == album_root / "scans" / "front.jpg"
         return counts
 
-    small, production = measure_scale_pair(
+    # BI-20 (audit 2026-12-09): the route's registered contract is the real-Postgres one
+    # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets.
+    small, production = measure_in_process_proof(
         interaction_id="py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_local_delete",
         small=20,
         large=1_000,
         run=run,
-        budgets={"filesystem_enumerations": 1, "stat_calls": 9, "open_calls": 0, "media_parses": 2, "scanned_rows": 260},
+        budgets={"filesystem_enumerations": 1, "stat_calls": 9, "open_calls": 0, "media_parses": 2},
         growth=("stat_calls", 0),
     )
     assert small == production
 
 
 def test_album_root_resolution_contract_probes_only_the_selected_disc_folder_at_production_library_size(config, tmp_path: Path, monkeypatch):
-    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+    from tests.py.bounded_interactions import OperationCounts, measure_in_process_proof
     from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
     def run(album_count: int) -> OperationCounts:
@@ -1728,12 +1730,14 @@ def test_album_root_resolution_contract_probes_only_the_selected_disc_folder_at_
         assert album_root == track_path.parent
         return counts
 
-    small, production = measure_scale_pair(
+    # BI-20 (audit 2026-12-09): the route's registered contract is the real-Postgres one
+    # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets.
+    small, production = measure_in_process_proof(
         interaction_id="py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_start",
         small=20,
         large=1_000,
         run=run,
-        budgets={"filesystem_enumerations": 1, "stat_calls": 14, "open_calls": 0, "scanned_rows": 590},
+        budgets={"filesystem_enumerations": 1, "stat_calls": 14, "open_calls": 0},
         growth=("stat_calls", 0),
     )
     assert small == production

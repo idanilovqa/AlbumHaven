@@ -373,10 +373,9 @@ def _measure(library, interaction_id: str) -> OperationCounts:
 
 @pytest.mark.parametrize("interaction_id", sorted(REQUESTS))
 def test_route_reads_library_tables_by_key_at_production_library_size(library, interaction_id):
+    # The entry's registered contract is this test; it budgets scanned_rows only (owner, 2026-12-10). A route
+    # that also has a proof on doubles keeps that proof's own budgets there.
     entry = _checked_in_entries()[interaction_id]
-    # A route whose own contract is another test (on doubles) keeps its other metrics there; on real Postgres
-    # this test proves the rows Postgres read for it. A route this test owns is held to all it counts.
-    own_contract = entry["testIdentity"] == "test_route_reads_library_tables_by_key_at_production_library_size"
 
     def run(album_count: int) -> OperationCounts:
         library.grow(album_count)
@@ -384,7 +383,7 @@ def test_route_reads_library_tables_by_key_at_production_library_size(library, i
         counts = _measure(library, interaction_id)
         print(f"{interaction_id} at {album_count} albums: scanned_rows={counts.scanned_rows} "
               f"sql_statements={counts.sql_statements} returned_rows={counts.returned_rows}")
-        return counts if own_contract else OperationCounts(scanned_rows=counts.scanned_rows)
+        return counts
 
     measure_scale_pair(
         interaction_id=interaction_id,

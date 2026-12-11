@@ -16,7 +16,7 @@ import pytest
 
 from tests.e2e.support import isolatedPostgres
 from tests.py.asgi_testing import decode_json, run_asgi_request
-from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair
+from tests.py.bounded_interactions import OperationCounts, measure_in_process_proof
 from tests.py.live_route_scans import add_filler_tracks, counting_postgres, live_asgi_app
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
@@ -109,9 +109,6 @@ def _open_playlist(asgi_app) -> dict[str, int]:
 
 
 def test_playlist_detail_reads_scrobble_counts_by_key_at_production_track_count(playlist_library, monkeypatch):
-    entry = _checked_in_entries()[INTERACTION]
-    measured: dict[int, OperationCounts] = {}
-
     def run(track_count: int) -> OperationCounts:
         add_filler_tracks(playlist_library.fixture, track_count)
         assert _open_playlist(playlist_library.app) == EXPECTED_COUNTS
@@ -119,17 +116,11 @@ def test_playlist_detail_reads_scrobble_counts_by_key_at_production_track_count(
         with counting_postgres(monkeypatch, counts):
             assert _open_playlist(playlist_library.app) == EXPECTED_COUNTS
         print(f"{track_count} tracks: {counts.scanned_rows} scanned rows, {counts.sql_statements} statements")
-        measured[track_count] = counts
         return counts
 
-    measure_scale_pair(
-        interaction_id=INTERACTION,
-        small=entry["cardinalities"]["small"],
-        large=entry["cardinalities"]["production"],
-        run=run,
-        budgets=entry["budgets"],
-        growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]),
+    # GET /view-data's registered contract is its root gallery page; this proves the playlists surface on a real
+    # database against its own budget, and records no evidence for the entry.
+    measure_in_process_proof(
+        interaction_id=INTERACTION, small=20, large=160_000, run=run,
+        budgets={"scanned_rows": PLAYLIST_SCANNED_ROWS}, growth=("scanned_rows", 0),
     )
-    for track_count, counts in measured.items():
-        assert counts.scanned_rows <= PLAYLIST_SCANNED_ROWS, (
-            f"opening a four-track playlist read {counts.scanned_rows} table rows at {track_count} tracks")

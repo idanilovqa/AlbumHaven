@@ -801,7 +801,7 @@ def test_cover_gallery_names_the_backup_a_save_would_create(tmp_path: Path):
 
 
 def test_cover_gallery_contract_reads_only_the_selected_album_at_production_library_size(tmp_path: Path, monkeypatch):
-    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+    from tests.py.bounded_interactions import OperationCounts, measure_in_process_proof
     from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
     def run(album_count: int) -> OperationCounts:
@@ -835,12 +835,14 @@ def test_cover_gallery_contract_reads_only_the_selected_album_at_production_libr
         assert sorted(item["filename"] for item in payload["local_covers"]) == ["back.jpg", "booklet.jpg", "folder.jpg"]
         return counts
 
-    small, production = measure_scale_pair(
+    # BI-20 (audit 2026-12-09): the route's registered contract is the real-Postgres one
+    # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets.
+    small, production = measure_in_process_proof(
         interaction_id="py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_gallery",
         small=20,
         large=1_000,
         run=run,
-        budgets={"filesystem_enumerations": 3, "stat_calls": 12, "open_calls": 3, "media_parses": 3, "scanned_rows": 130},
+        budgets={"filesystem_enumerations": 3, "stat_calls": 12, "open_calls": 3, "media_parses": 3},
         growth=("stat_calls", 0),
     )
     assert small == production

@@ -802,16 +802,22 @@ jobs:
       - name: Reject E2E production-path drift
         run: npm run check:e2e-production-parity
 
-  e2e_phase7_auth:
-    name: "E2E: Phase 7 Auth Lifecycle"
+  # P9-CI-051: the short auth suite runs in the admin suite's job instead of paying a job's setup of
+  # its own. Each suite keeps its own database, step, diagnostics artifact and gate result: the
+  # outputs report each suite's own outcome, under its own name, to the verification gates.
+  e2e_phase7:
+    name: "E2E: Phase 7 Auth and Admin"
     needs:
       - review_scope
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_phase7_auth == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && (needs.review_scope.outputs.run_phase7_auth == 'true' || needs.review_scope.outputs.run_phase7_admin == 'true') && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 40
+    outputs:
+      auth_result: ${{ steps.phase7_results.outputs.auth_result }}
+      admin_result: ${{ steps.phase7_results.outputs.admin_result }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -839,12 +845,14 @@ jobs:
           uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
 
       - name: Set up pinned Chrome
-        id: setup_phase7_auth_chrome
+        id: setup_phase7_chrome
         uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: "151.0.7922.138"
 
-      - name: Provision isolated PostgreSQL
+      - name: Provision isolated PostgreSQL for the auth suite
+        id: provision_phase7_auth
+        if: ${{ needs.review_scope.outputs.run_phase7_auth == 'true' }}
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
@@ -857,9 +865,11 @@ jobs:
             -SkipFixtureLoad
 
       - name: Run Phase 7 auth lifecycle suite
+        id: phase7_auth
+        if: ${{ steps.provision_phase7_auth.outcome == 'success' }}
         env:
           PLAYWRIGHT_BROWSER: chrome
-          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_phase7_auth_chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_phase7_chrome.outputs.chrome-path }}
           FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
           FOCUSED_EXACT_CASES_JSON: ${{ needs.review_scope.outputs.focused_exact_cases_json }}
         run: |
@@ -875,7 +885,7 @@ jobs:
           }
           npm run test:e2e:phase7:auth
 
-      - name: Teardown isolated PostgreSQL
+      - name: Teardown isolated PostgreSQL for the auth suite
         if: ${{ always() }}
         run: |
           $statePath = "${{ runner.temp }}\album-haven-phase7-auth.state.json"
@@ -890,7 +900,7 @@ jobs:
           }
 
       - name: Upload Phase 7 auth diagnostics
-        if: ${{ failure() && !cancelled() }}
+        if: ${{ !cancelled() && (steps.provision_phase7_auth.outcome == 'failure' || steps.phase7_auth.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
         with:
           name: phase7-auth-debug-${{ github.run_attempt }}
@@ -898,49 +908,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  e2e_phase7_admin:
-    name: "E2E: Phase 7 Admin Management"
-    needs:
-      - review_scope
-      - review_prerequisites
-      - pr_agent_review
-      - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_phase7_admin == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: windows-2025
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
-        with:
-          version: "0.13.13"
-          enable-cache: false
-
-      - name: Install dependencies
-        run: |
-          npm ci
-          uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
-
-      - name: Set up pinned Chrome
-        id: setup_phase7_admin_chrome
-        uses: browser-actions/setup-chrome@v2
-        with:
-          chrome-version: "151.0.7922.138"
-
-      - name: Provision isolated PostgreSQL
+      # The admin suite runs whatever the auth suite concluded, once the shared setup succeeded.
+      - name: Provision isolated PostgreSQL for the admin suite
+        id: provision_phase7_admin
+        if: ${{ !cancelled() && steps.setup_phase7_chrome.outcome == 'success' && needs.review_scope.outputs.run_phase7_admin == 'true' }}
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
@@ -953,9 +924,11 @@ jobs:
             -SkipFixtureLoad
 
       - name: Run Phase 7 admin-management suite
+        id: phase7_admin
+        if: ${{ !cancelled() && steps.provision_phase7_admin.outcome == 'success' }}
         env:
           PLAYWRIGHT_BROWSER: chrome
-          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_phase7_admin_chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_phase7_chrome.outputs.chrome-path }}
           FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
           FOCUSED_EXACT_CASES_JSON: ${{ needs.review_scope.outputs.focused_exact_cases_json }}
         run: |
@@ -971,7 +944,7 @@ jobs:
           }
           npm run test:e2e:phase7:admin
 
-      - name: Teardown isolated PostgreSQL
+      - name: Teardown isolated PostgreSQL for the admin suite
         if: ${{ always() }}
         run: |
           $statePath = "${{ runner.temp }}\album-haven-phase7-admin.state.json"
@@ -986,13 +959,31 @@ jobs:
           }
 
       - name: Upload Phase 7 admin diagnostics
-        if: ${{ failure() && !cancelled() }}
+        if: ${{ !cancelled() && (steps.provision_phase7_admin.outcome == 'failure' || steps.phase7_admin.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
         with:
           name: phase7-admin-debug-${{ github.run_attempt }}
           path: test-results/playwright-artifacts/phase7-admin
           if-no-files-found: warn
           retention-days: 7
+
+      # Each suite's gate result is its own step's outcome, except that a passing suite fails with the
+      # job when the other suite's failure does not explain the job's failure (a failed teardown, say).
+      - name: Report Phase 7 suite results
+        id: phase7_results
+        if: ${{ always() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+          AUTH_OUTCOME: ${{ steps.phase7_auth.outcome }}
+          ADMIN_OUTCOME: ${{ steps.phase7_admin.outcome }}
+        run: |
+          function Get-SuiteResult([string]$Own, [string]$Other) {
+            if ($Own -eq 'success' -and $env:JOB_STATUS -ne 'success' -and $Other -ne 'failure') { return $env:JOB_STATUS }
+            if ($Own) { return $Own }
+            return 'skipped'
+          }
+          "auth_result=$(Get-SuiteResult $env:AUTH_OUTCOME $env:ADMIN_OUTCOME)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "admin_result=$(Get-SuiteResult $env:ADMIN_OUTCOME $env:AUTH_OUTCOME)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
   # Owner-approved (2026-11-29): the phone suites run on every pull request and gate the merge.
   e2e_mobile:
@@ -2709,8 +2700,7 @@ jobs:
       - test_node_windows
       - test_python
       - e2e_production_parity
-      - e2e_phase7_auth
-      - e2e_phase7_admin
+      - e2e_phase7
       - e2e_mobile
       - e2e_functional
       - e2e_performance_ci
@@ -2738,8 +2728,9 @@ jobs:
           WINDOWS_RESULT: ${{ needs.test_node_windows.result }}
           PYTHON_RESULT: ${{ needs.test_python.result }}
           PRODUCTION_PARITY_RESULT: ${{ needs.e2e_production_parity.result }}
-          PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7_auth.result }}
-          PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7_admin.result }}
+          # One job runs both Phase 7 suites and reports each suite's own result.
+          PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7.outputs.auth_result || 'skipped' }}
+          PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7.outputs.admin_result || 'skipped' }}
           MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
@@ -2777,8 +2768,7 @@ jobs:
       - test_node_windows
       - test_python
       - e2e_production_parity
-      - e2e_phase7_auth
-      - e2e_phase7_admin
+      - e2e_phase7
       - e2e_mobile
       - e2e_functional
       - e2e_performance_ci
@@ -2819,7 +2809,12 @@ jobs:
             const input = {
               mode: "fork", pipelineMode: process.env.PIPELINE_MODE, reviewMode: process.env.REVIEW_MODE,
               changeClass: process.env.CHANGE_CLASS, selectedJobs: JSON.parse(process.env.SELECTED_JOBS_JSON || "null"),
-              jobResults: Object.fromEntries(Object.entries(needs).map(([job, { result }]) => [job, result])),
+              jobResults: {
+                ...Object.fromEntries(Object.entries(needs).map(([job, { result }]) => [job, result])),
+                // One job runs both Phase 7 suites and reports a result for each.
+                e2e_phase7_auth: needs.e2e_phase7.outputs.auth_result || "skipped",
+                e2e_phase7_admin: needs.e2e_phase7.outputs.admin_result || "skipped",
+              },
             };
             require("node:fs").writeFileSync(process.argv[1], JSON.stringify(input));
           ' "$RUNNER_TEMP/fork-gate-input.json"
@@ -2877,8 +2872,9 @@ jobs:
           WINDOWS_RESULT: ${{ needs.test_node_windows.result }}
           PYTHON_RESULT: ${{ needs.test_python.result }}
           PRODUCTION_PARITY_RESULT: ${{ needs.e2e_production_parity.result }}
-          PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7_auth.result }}
-          PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7_admin.result }}
+          # One job runs both Phase 7 suites and reports each suite's own result.
+          PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7.outputs.auth_result || 'skipped' }}
+          PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7.outputs.admin_result || 'skipped' }}
           MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}

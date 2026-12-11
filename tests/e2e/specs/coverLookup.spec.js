@@ -21,6 +21,9 @@ import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFi
 import { queryPersistedAlbumIdentity } from '../helpers/postgresAlbumIdentityHelpers.js';
 import { measureInteractionToPaint } from '../helpers/performanceHelpers.js';
 import { performanceTimingBudget } from '../helpers/timingBudget.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 const {
   cancelClear: CANCEL_CLEAR_TARGET,
@@ -1191,6 +1194,9 @@ test('FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved w
     );
     expect(expectedCover).not.toBeNull();
     await coverLookupActions.setProviderFixtureMode('normal');
+    // The later provider is held, so the lookup is still running when the drawer opens on a fast runner: the running
+    // elapsed label below is a state the test owns, not a race with the lookup's end.
+    await coverLookupActions.holdLaterProviderFixture();
     await coverLookupActions.enterManualUrls(buildFixtureManualUrls(expectedCover).slice(1));
     const toastPlacement = await coverLookupActions.startSearchAndReadToastPlacement();
     expect(toastPlacement.horizontalCenterDelta).toBeLessThanOrEqual(2);
@@ -1220,7 +1226,9 @@ test('FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved w
     await coverLookupActions.waitForDrawerOpen();
     await coverLookupActions.waitForTaskVisible(actionedTaskTitle);
     await coverLookupActions.waitForTaskCoverDecoded(actionedTaskTitle);
+    await coverLookupActions.waitForLaterProviderFixtureBlocked({ requireNoCoverArtArchiveRequests: false });
     await coverLookupActions.waitForRunningTaskElapsedToAdvance(actionedTaskTitle);
+    await coverLookupActions.releaseLaterProviderFixture();
   });
 
   await stepLogger.step('Select the notification card text without opening the modal and verify the completed elapsed pill', async () => {
@@ -2712,6 +2720,9 @@ test('FTC-COVERS-037 local cover deletion stays foreground, works, and persists 
 
       await coverLookupActions.selectLocalCoverBySourcePathAndSave(ownedPath);
       await coverLookupActions.openDrawer();
+      // The save's outcome on its notification, before the notification is opened again.
+      await coverLookupActions.waitForTaskStatusById(taskId, 'Art chosen');
+      await coverLookupActions.waitForTaskCoverDecodedById(taskId);
       await coverLookupActions.openTaskById(taskId);
       await coverLookupActions.waitForModalReady();
       const selectedReopen = await coverLookupActions.readLocalSectionCoverCandidates();
@@ -3658,6 +3669,13 @@ test('FTC-COVERS-018 a new album the watcher finds gets an automatic lookup that
       await expect(async () => {
         await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(WATCHER_FIRST_ACCEPTABLE_TARGET.artist)}`);
         await galleryActions.waitForGalleryReady();
+        // The provider search is recorded before its cover is downloaded and applied: the album is opened from a
+        // gallery whose card already shows the applied cover (a gallery from before it is loaded again).
+        await galleryActions.waitForAlbumCoverReadyUnderHeading(
+          WATCHER_FIRST_ACCEPTABLE_TARGET.artist,
+          WATCHER_FIRST_ACCEPTABLE_TARGET.album,
+          { timeout: 10000 },
+        );
         opened = await galleryActions.selectAlbumDetailsByIdentityAndReadPayload(
           WATCHER_FIRST_ACCEPTABLE_TARGET,
           { timeout: 60000 },

@@ -6984,9 +6984,15 @@ def _persist_targeted_inventory_tag_edit_sql() -> str:
 
 
 def _same_release_sql(album: str, source_artist_id: str, source_year: str) -> str:
-    """The save's destination besides an exact album key; stray_fold_decision resolves with it too."""
+    """The save's destination besides an exact album key; stray_fold_decision resolves with it too.
+
+    The destination title is never blank (a structural save refuses one), so naming a non-blank title changes no
+    match: it states the partial condition of local_albums_semantic_identity_key, which then serves the lookup
+    by key. Without it, an unanalysed planner walked a library_id-prefixed index over every album. An album with
+    no artist has local_albums_artistless_title_idx (0365)."""
     return f"""(
                       {album}.artist_id is not distinct from {source_artist_id}
+                      and nullif(btrim({album}.title), '') is not null
                       and lower(btrim({album}.title)) =
                         lower(btrim(%(destination_album_title)s))
                       and {album}.release_year is not distinct from

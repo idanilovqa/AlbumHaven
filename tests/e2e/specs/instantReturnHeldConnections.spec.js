@@ -8,6 +8,9 @@ import {
   albumNeverRequested, keptDataKeys, primeCopy, requestedAlbumKeys,
 } from '../helpers/instantReturnHelpers.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 test.use({ serviceWorkers: 'allow' });
 

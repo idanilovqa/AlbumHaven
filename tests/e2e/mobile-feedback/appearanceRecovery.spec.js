@@ -38,9 +38,11 @@ test('a session ended in another tab blocks a mobile appearance save and allows 
     await other.settingsButton.click();
     await other.signOut.click();
     await expect(other.loginForm).toBeVisible();
-    await app.saveAppearance.click();
+    // The page's own requests (status polls) find the ended session, often before a Save could: whichever
+    // request sees it first, the open editor says why, blocks the draft and keeps its page.
     await expect(appearance.requestError).toContainText('session changed or expired');
     await expect(app.saveAppearance).toBeDisabled();
+    await expect(app.loginForm).toBeHidden();
   } finally { await otherSession.close(); }
   await app.signIn('rendref', 'Phase Seven Owner Passphrase 2026!');
   await expect(app.home).toBeVisible();

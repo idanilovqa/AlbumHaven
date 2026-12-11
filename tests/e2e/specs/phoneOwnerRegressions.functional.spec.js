@@ -6,6 +6,9 @@ import { observeNavigationWork } from '../helpers/navigationWorkTrace.js';
 import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
 import { expectSquareCorners, measureAnchorCorners } from '../helpers/anchorCornerMeasure.js';
 import { RARITY_ALBUM } from '../helpers/looseTracksScenario.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 // Artists of the functional-core fixture: Mastodon has artist information; Neal Morse is another artist to search.
 const INFO_ARTIST = 'Mastodon';

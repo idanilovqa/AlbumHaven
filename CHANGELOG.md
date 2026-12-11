@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.9 - 2026-12-09
+
+- Android app: a page that does not wake within 5 seconds after you return to the app loads again from the phone's copy of the library, as a start does, instead of skipping the copy for the "Connecting" screen and a full reload from the server. The phone's log now records whether the page's script ran after the return and how long a healthy page took to answer.
+- Android app on Samsung phones: after a pause, the "Paused" notification now stays for 24 hours instead of 6. While it shows, the app keeps running in the foreground, so Android does not freeze it for a day after a pause.
+
 ## 0.12.8 - 2026-12-08
 
 - Phone: pinching a track table with two fingers (Album Details, Loose Tracks) resizes it smoothly, from today's size up to 1.6 times. Titles end in "…" as rows grow, and the row under your fingers stays put. Each account's phone layout remembers the size, like the gallery's column count.

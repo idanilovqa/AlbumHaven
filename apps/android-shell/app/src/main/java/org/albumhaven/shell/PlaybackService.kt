@@ -273,7 +273,7 @@ class PlaybackService : MediaLibraryService() {
     /**
      * One UI hides a paused media player about a minute after the pause (owner's phone, 2026-12-04):
      * the paused queue then shows the plain notification in its place, until playback is wanted again
-     * or six hours of that pause have passed. Then the service lets its notification go as Media3
+     * or a day of that pause has passed. Then the service lets its notification go as Media3
      * does for a task swiped away while paused; the saved queue still resumes from a media key.
      */
     private fun showPlainWhilePaused() {

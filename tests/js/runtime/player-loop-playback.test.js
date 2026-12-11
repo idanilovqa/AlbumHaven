@@ -1151,6 +1151,37 @@ test('play command after terminal EOS opens a fresh generation at frame zero bef
   assert.deepEqual(calls, [['seek', 0], ['resume']]);
 });
 
+for (const [title, moveFocus, focusesTimeline] of [
+  ['a resume that sounds after focus moved elsewhere leaves that focus alone', true, false],
+  ['a resume that sounds with focus still where the press was focuses the timeline', false, true],
+]) {
+  test(title, async () => {
+    const body = new FakeElement({ tagName: 'BODY' });
+    const elsewhere = new FakeElement({ tagName: 'BUTTON' });
+    const playButton = new FakeElement({ tagName: 'BUTTON' });
+    const timeline = new FakeElement({ tagName: 'INPUT', type: 'range' });
+    const document = { activeElement: playButton, body, querySelectorAll: () => [], addEventListener: () => {} };
+    let sound;
+    const { context } = loadHelper({
+      document,
+      playButton,
+      timeline,
+      audio: new FakeAudioElement({ src: '/track?path=song.flac', duration: 60, currentTime: 5 }),
+      canStartPlaybackInThisTab: () => true,
+      // The sound starts later than the press: the user may have moved on meanwhile.
+      resumeStreamingPlayback: () => new Promise((resolve) => { sound = resolve; }),
+    });
+
+    assert.equal(context.togglePlayerPlayback(), true);
+    await new Promise((resolve) => setImmediate(resolve));
+    if (moveFocus) document.activeElement = elsewhere;
+    sound(true);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(timeline.focusCalls.length, focusesTimeline ? 1 : 0);
+  });
+}
+
 test('timeline input, keyboard seek, and drag release each issue one streaming seek', () => {
   const seeks = [];
   const documentListeners = new Map();

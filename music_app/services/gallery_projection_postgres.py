@@ -115,6 +115,11 @@ def _membership_headers(connection, params):
 _UNREAD = object()
 
 
+class GalleryPublicationConflict(RuntimeError):
+    """Another writer moved the gallery generation or a membership header during this publication. Nothing
+    was published; the journal keeps the albums, and its owner's drain publishes them (owner, 2026-12-07)."""
+
+
 def gallery_membership_baseline(connection):
     """The projection context and membership headers a publication reads once and hands to the checks and
     patches below (two statements); None without a context or before membership is installed."""
@@ -164,14 +169,14 @@ def patch_gallery_membership_in_transaction(
         return 0
     context, headers = baseline["context"], baseline["headers"]
     if expected_target_generation is not None and context['generation'] != expected_target_generation:
-        raise RuntimeError('Library sources changed before gallery publication; retry reconciliation.')
+        raise GalleryPublicationConflict('Library sources changed before gallery publication; retry reconciliation.')
     keys = sorted({str(key) for key in affected_album_keys if str(key)})
     if not headers or any(header["source_generation"] != expected_generation for header in headers):
         raise RuntimeError("Gallery membership baseline is unavailable; initialize or reconcile it before editing.")
     publish_all = _header_membership_publisher(connection, config, context, keys, affected_album_ids, alias_to_canonical,
                                                resolved_alias_names, change_log=change_log)
     if publish_all([(header, expected_generation) for header in headers]):
-        raise RuntimeError("Gallery membership baseline changed during inventory publication.")
+        raise GalleryPublicationConflict("Gallery membership baseline changed during inventory publication.")
     return len(headers)
 
 
@@ -285,7 +290,7 @@ def patch_membership_per_header_in_transaction(
         return []
     context, headers = baseline["context"], baseline["headers"]
     if expected_target_generation is not None and context['generation'] != expected_target_generation:
-        raise RuntimeError('Library sources changed before gallery publication; retry reconciliation.')
+        raise GalleryPublicationConflict('Library sources changed before gallery publication; retry reconciliation.')
     keys = sorted({str(key) for key in affected_album_keys if str(key)})
     publish_all = _header_membership_publisher(connection, config, context, keys, affected_album_ids, alias_to_canonical,
                                                resolved_alias_names, change_log=change_log)
@@ -1069,10 +1074,11 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
             # metadata object alone says whether a relation rebuild is still due.
             return not relation_projection_metadata_stale_reason(source_snapshot["token"][1])
 
-    def publish_scopes():
+    def publish_scopes(states=scopes, *, recheck_refused=True):
         built = 0
         lagging = False
-        for state in scopes:
+        refused = []
+        for state in states:
             _raise_if_projection_cancelled(cancel_requested)
             with repository._connect_to_database() as connection:
                 connection.execute("set transaction isolation level repeatable read, read only")
@@ -1098,9 +1104,17 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
             snapshot = browse._prepare_root_gallery_snapshot(rows, missing, root_aliases, state, cooperative=True)
             _raise_if_projection_cancelled(cancel_requested)
             options = {"allow_shared_seed": True} if allow_shared_seed else {}
-            built += int(publish_gallery_projection(config, context, state, snapshot, connect=connect, **options))
+            if publish_gallery_projection(config, context, state, snapshot, connect=connect, **options):
+                built += 1
+            else:
+                refused.append(state)
         if lagging:
             built += len(_catch_up_headers_by_key(config, connect)["caught_up"])
+        # A save or scan that committed between a scope's read and its publication moved the generation, and the
+        # publication was refused (FTC-OPS-016): only those scopes are checked again at the new generation, once.
+        # One that has a header by then catches up by key; one that still has none is built.
+        if refused and recheck_refused:
+            built += publish_scopes(refused, recheck_refused=False)
         return built
 
     _raise_if_projection_cancelled(cancel_requested)

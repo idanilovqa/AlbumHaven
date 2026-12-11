@@ -11,6 +11,9 @@ import {
   expectTimingBudget,
   performanceTimingBudget,
 } from '../helpers/timingBudget.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 const FIXTURE_ARTIST = 'E2E Rarity Artist';
 const ORIGINAL_ALBUM = 'Queued Album Rename Fixture';

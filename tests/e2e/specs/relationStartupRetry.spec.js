@@ -4,6 +4,9 @@ import { AppBar, ArtistFamily, NavigationPanel } from '../poms/index.js';
 import { removeRelationIndex } from '../helpers/postgresProjectionFixture.js';
 import { temporarilyRevokeRuntimeInsertPrivileges } from '../helpers/postgresPrivilegeHelpers.js';
 import { expectTimingBudget, performanceTimingBudget } from '../helpers/timingBudget.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 // FTC-RELATIONS-RETRY-001 (U6.3a, owner 2026-12-04): a scan never rebuilds the artist relations inline. With the
 // relation index missing and start-up readiness failed, the status button's scan hands them to the start-up

@@ -383,6 +383,8 @@ export class TrackModalActions {
     sourceAlbum,
     tagEditorActions,
   }) {
+    // A failed step may leave the Tag Editor open over the gallery; it would block every click below.
+    await tagEditorActions.closeIfOpen();
     await this.closeIfOpen();
     if (!(await galleryActions.hasVisibleAlbum(destinationAlbum))) return false;
     await galleryActions.clickRevealedAlbumDetailsByAlbumName(destinationAlbum);

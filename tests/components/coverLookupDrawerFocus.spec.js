@@ -96,10 +96,15 @@ for (const [label, options] of RENDERS) {
       return body.scrollTop;
     });
     expect(scrollTop).toBe(40);
+    await opener(page).evaluate((element) => { window.openerBeforeRender = element; });
 
     expect(await render(page, options), 'the render is not suppressed').toBe(true);
 
     if (options.changed) await expect(opener(page)).toContainText('Renamed album');
+    if (options.targeted) {
+      expect(await opener(page).evaluate(element => element === window.openerBeforeRender),
+        'a targeted update keeps the same Open button node (FTC-COVERS-037)').toBe(true);
+    }
     await expect(opener(page)).toBeFocused({ timeout: 2000 });
     expect(await page.locator('#cover-lookup-drawer-body').evaluate(body => body.scrollTop)).toBe(scrollTop);
     await page.keyboard.press('Enter');

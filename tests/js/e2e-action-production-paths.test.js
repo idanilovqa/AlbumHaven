@@ -932,7 +932,7 @@ test('incremental scan actions expose separate busy and completion boundaries', 
         async get(pathname, options) {
           assert.equal(pathname, 'http://127.0.0.1:4173/status');
           assert.deepEqual(options, {
-            headers: { Cookie: '__Host-album_haven_session=scan-session' },
+            headers: { Cookie: '__Host-album_haven_session=scan-session', Connection: 'close' },
           });
           interactions.push('status-probe');
           return {
@@ -1050,6 +1050,7 @@ test('functional browser requests explicitly carry secure loopback session cooki
       headers: {
         Accept: 'application/json',
         Cookie: '__Host-album_haven_session=opaque-session; album_haven_session_csrf=csrf-token',
+        Connection: 'close',
       },
       timeout: 1234,
     },
@@ -5389,6 +5390,7 @@ test('cover lookup measures exact no-size production cover bytes through the act
     headers: {
       Accept: 'image/*',
       Cookie: '__Host-album_haven_session=cover-session',
+      Connection: 'close',
     },
   });
   assert.deepEqual(evidence, {

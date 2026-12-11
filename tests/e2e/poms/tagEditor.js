@@ -441,12 +441,18 @@ export class TagEditor extends BasePage {
       const inspect = (phase) => {
         const message = alert.querySelector(messageSelector);
         const style = getComputedStyle(alert);
+        // Displayed, not just set: connected, not hidden, and laid out with a size, alert and message alike.
+        const hasSize = (element) => {
+          const bounds = element?.getBoundingClientRect();
+          return Boolean(bounds && bounds.width > 0 && bounds.height > 0);
+        };
         samples.push({
           atMs: performance.now(),
           error: alert.classList.contains('is-error'),
           phase,
           text: String(message?.textContent || '').trim(),
-          visible: !alert.hidden && style.display !== 'none' && style.visibility !== 'hidden',
+          visible: alert.isConnected && !alert.hidden && style.display !== 'none' && style.visibility !== 'hidden'
+            && hasSize(alert) && hasSize(message),
           shown: alert.classList.contains('is-visible'),
         });
       };

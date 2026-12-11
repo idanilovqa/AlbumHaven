@@ -26,10 +26,11 @@ from tests.py.filesystem_operation_counting import count_filesystem_and_media
 pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
 
 
-def _registered(interaction_id: str) -> dict[str, object]:
+def _registered(interaction_id: str, registry: dict[str, object] | None = None) -> dict[str, object]:
     from tests.py.bounded_interactions import _checked_in_entries
 
-    entry = _checked_in_entries()[interaction_id]
+    entries = _checked_in_entries() if registry is None else {item["id"]: item for item in registry["interactions"]}
+    entry = entries[interaction_id]
     growth = entry["growth"]
     return {
         "interaction_id": interaction_id,
@@ -38,6 +39,21 @@ def _registered(interaction_id: str) -> dict[str, object]:
         "budgets": entry["budgets"],
         "growth": (growth["metric"], growth["largeMinusSmallMax"]),
     }
+
+
+# The Problematic Files detail routes' in-process proof (the registry's contract before BI-20 moved it to a real
+# database): the selected album's rows only, at 20 and 160,000 library tracks.
+_PROBLEMATIC_DETAIL_IN_PROCESS_CONTRACTS = {"interactions": [
+    {
+        "id": interaction_id,
+        "cardinalities": {"small": 20, "production": 160000},
+        "budgets": {"membership_rows": 0, "candidate_rows": 12, "sql_statements": 5, "filesystem_enumerations": 0,
+                    "returned_rows": 23, "pending_intent_rows": 2},
+        "growth": {"metric": "candidate_rows", "largeMinusSmallMax": 0},
+    }
+    for interaction_id in ("py:routes/api_read_asgi_routes.py#utilities_problematic_file_detail",
+                           "py:routes/api_read_asgi_routes.py#utilities_problematic_file_detail_query")
+]}
 
 
 # Postgres seams without a stand-in fail fast here instead of reaching any server.
@@ -162,16 +178,47 @@ def _measure(monkeypatch, request) -> OperationCounts:
 
 
 def test_album_details_route_contract_probes_one_artist_folder_at_production_artist_count(library_app, tmp_path, monkeypatch):
+    """The album-details route reads its album from Postgres (here a stand-in that counts its use), whatever the
+    number of artist folders under the roots; it never builds the album from the in-memory library (audit 2026-12-09
+    L20; formerly the file-backed path, whose move availability probed one artist folder)."""
+    from music_app.routes import api_read_asgi_routes
+
+    reads: list[str] = []
+
+    class AlbumDetailsRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_album_detail_payload(self, album_key, *, client_surface_class=None):
+            reads.append(album_key)
+            album = library_app.state.library_state["albums"][0]
+            return {"key": album.key, "name": album.name, "album_id": None,
+                    "tracks": [{"path": path} for path in library_app.state.library_state["file_cache"]]}
+
+    class CoverCandidateSnapshots:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_id_for_track_paths(self, *, track_paths):
+            return None
+
+    monkeypatch.setattr(api_read_asgi_routes, "PostgresLibraryBrowseRepository", AlbumDetailsRepository)
+    monkeypatch.setattr(api_read_asgi_routes, "AlbumCoverCandidateSnapshotRepository", CoverCandidateSnapshots)
+    monkeypatch.setattr(api_read_asgi_routes, "build_album_detail_payload",
+                        lambda *_a, **_k: pytest.fail("album details built from the in-memory library"))
+
     def run(artist_count: int) -> OperationCounts:
-        album, main_root = _arrival_library(library_app, tmp_path / f"scale-{artist_count}", artist_count)
+        album, _main_root = _arrival_library(library_app, tmp_path / f"scale-{artist_count}", artist_count)
 
         def request():
             status, _headers, body = run_asgi_request(library_app, "GET", "/album-details", query={"album_key": album.key})
             assert status == 200, body
-            move = decode_json(body)["album"]["move_availability"]["actions"]["move_to_library"]
-            assert move["destination_path"] == str(main_root / "Broadcast" / "2004 - Tender Buttons")
+            assert decode_json(body)["album"]["key"] == album.key
 
-        return _measure(monkeypatch, request)
+        reads.clear()
+        counts = _measure(monkeypatch, request)
+        assert reads == [album.key, album.key]
+        return counts
 
     measure_scale_pair(run=run, **_registered("py:routes/api_read_asgi_routes.py#album_details"))
 
@@ -1629,7 +1676,10 @@ def test_problematic_file_detail_route_contract_reads_only_the_selected_album_at
                 assert mixed and all([value["label"] for value in row["current_values"]][:1] == ["Album"] for row in mixed)
         return counts
 
-    measure_scale_pair(run=run, **_registered(interaction_id))
+    # The routes' registered contract is the live one (audit 2026-12-09, BI-20: table rows read on a real database,
+    # test_problematic_files_scanned_rows_postgres). This in-process proof keeps its own production track count.
+    measure_scale_pair(run=run, registry=_PROBLEMATIC_DETAIL_IN_PROCESS_CONTRACTS, **_registered(
+        interaction_id, _PROBLEMATIC_DETAIL_IN_PROCESS_CONTRACTS))
 
 
 # The route's own contract is the live Postgres page (6.5, 11-24: test_ignored_repair_intents_bounded_postgres);

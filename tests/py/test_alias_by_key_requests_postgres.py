@@ -62,13 +62,21 @@ def _whole_maps(monkeypatch, repository):
     monkeypatch.setattr(browse, "load_keyed_alias_maps", whole)
 
 
+def _refusal(request):
+    with pytest.raises(ValueError) as refused:
+        request()
+    return str(refused.value)
+
+
 def _requests(library):
     repository = library.repository
     first_problem = library.paths["Owner/Second/01.flac"]
     return {
         "root counts": lambda: repository.build_root_counts_payload(query_params={}),
         "root sidebar": lambda: repository.build_root_sidebar_payload(query_params={}),
-        "root sidebar later page": lambda: repository.build_root_sidebar_payload(query_params={"gallery_offset": 1}),
+        # The tree has one page (audit 2026-12-09 H2): a later page is refused before any read.
+        "root sidebar later page": lambda: _refusal(
+            lambda: repository.build_root_sidebar_payload(query_params={"gallery_offset": 1})),
         "root startup preview": lambda: repository.build_root_startup_preview_payload(
             query_params={"gallery_page_size": 50}),
         "root album browse": lambda: repository.build_root_album_browse_payload(query_params={}),

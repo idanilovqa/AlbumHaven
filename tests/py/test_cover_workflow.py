@@ -1699,7 +1699,7 @@ def test_delete_local_cover_contract_reselects_within_the_album_at_production_li
         small=20,
         large=1_000,
         run=run,
-        budgets={"filesystem_enumerations": 1, "stat_calls": 9, "open_calls": 0, "media_parses": 2},
+        budgets={"filesystem_enumerations": 1, "stat_calls": 9, "open_calls": 0, "media_parses": 2, "scanned_rows": 260},
         growth=("stat_calls", 0),
     )
     assert small == production
@@ -1733,7 +1733,7 @@ def test_album_root_resolution_contract_probes_only_the_selected_disc_folder_at_
         small=20,
         large=1_000,
         run=run,
-        budgets={"filesystem_enumerations": 1, "stat_calls": 14, "open_calls": 0},
+        budgets={"filesystem_enumerations": 1, "stat_calls": 14, "open_calls": 0, "scanned_rows": 590},
         growth=("stat_calls", 0),
     )
     assert small == production

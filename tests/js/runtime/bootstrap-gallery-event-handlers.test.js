@@ -6636,7 +6636,7 @@ test('a new search leaves an open Loose Tracks page for the artist tree (owner: 
 // Request-capture contracts (tests/ci/bounded-interactions.json): gallery links, similar-artist
 // chips and history steps run through the real fetchAndRender and view URL helpers; each action
 // requests its own endpoint once, and Home always requests /home-data.
-const { assertRequestOwnership } = require('../helpers/bounded-interaction-counter');
+const { assertRequestOwnership, countedCollection, createInteractionCounter } = require('../helpers/bounded-interaction-counter');
 const { createGalleryRefreshContext, useRealViewUrls } = require('../helpers/gallery-refresh-context');
 const {
   createRequestCapture, jsonResponse, measureInteractionContract,
@@ -6690,33 +6690,65 @@ function freshlyLoadedGallery(href, view, respond) {
   return handlers;
 }
 
+// The registered cardinalities are artist counts; each click and commit repeats as often as before.
+const REPEATED_GALLERY_CLICKS = 50;
+const REPEATED_SEARCH_COMMITS = 20;
+const ROOT_PAGE_GROUPS = 20;
+
+// The library's artist tree of `artistCount` artists, Broadcast first, and one loaded page of its root gallery,
+// every list counted by `counter`. The browse cache hands out a fresh copy of the loaded groups each time. Trees
+// and loaded groups are replaced, never edited in place, so the held ones are frozen: holding them by reference
+// is safe only while nothing writes into them.
+const deepFreeze = value => {
+  if (value && typeof value === 'object') Object.values(value).forEach(deepFreeze);
+  return Object.freeze(value);
+};
+function countedRootLibrary(artistCount, counter, { broadcastAlbums = 1 } = {}) {
+  const tree = deepFreeze(Array.from({ length: artistCount }, (_, index) => (
+    index ? { artist: `Artist ${index}`, count: 1 } : { artist: 'Broadcast', count: broadcastAlbums })));
+  const pageArtists = tree.slice(0, ROOT_PAGE_GROUPS).map(({ artist }) => artist);
+  const plainPage = () => pageArtists.map(artist => ({ artist, albums: [{ key: `${artist}-album`, name: `${artist} album` }] }));
+  const countedTree = countedCollection(tree, counter);
+  const countedPage = () => countedCollection(Object.freeze(deepFreeze(plainPage()).map(group => Object.freeze({
+    ...group, albums: countedCollection(group.albums, counter),
+  }))), counter);
+  const rootView = () => ({ ...ROOT_GALLERY, artists_sidebar: countedTree, artist_groups: countedPage() });
+  return { tree, countedTree, pageArtists, plainPage, rootView, artistNames: () => tree.map(({ artist }) => artist) };
+}
+
+// Owner, 11-18 (PR #107): Back to the gallery from a freshly loaded root gallery reloaded it, because the
+// loaded view reports all_artists_active: false although it is exactly the library Home gallery.
+async function galleryLinkToViewAlreadyShown() {
+  const requests = [];
+  const perform = async ({ context, capture }, navigate) => {
+    for (let click = 0; click < REPEATED_GALLERY_CLICKS; click += 1) navigate(context);
+    await settleGallery();
+    requests.push(...capture.urls());
+  };
+  await perform(freshlyLoadedGallery('http://localhost/albums', {}), context => (
+    context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event)));
+  const shownArtist = {
+    selected_artist: 'Broadcast',
+    artists_sidebar: [{ artist: 'Broadcast', count: 1 }],
+    primary_artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'broadcast-tender-buttons', name: 'Tender Buttons' }] }],
+    payload_tier: 'full',
+  };
+  await perform(freshlyLoadedGallery('http://localhost/?artist=Broadcast', shownArtist), context => (
+    context.handleSidebarArtistSelectionClick(clickEvent({
+      '[data-sidebar-artist]': { getAttribute: () => 'Broadcast' },
+    }))));
+  return { requests };
+}
+
 test('request capture: gallery links and similar-artist chips request their own view once per click', async () => {
   const id = 'js:runtime/bootstrap-gallery-event-handlers.js#handleGalleryBootstrapClick';
   await measureInteractionContract(id, {
-    async alreadyShown(repeatedClicks) {
-      const requests = [];
-      const perform = async ({ context, capture }, navigate) => {
-        for (let click = 0; click < repeatedClicks; click += 1) navigate(context);
-        await settleGallery();
-        requests.push(...capture.urls());
-      };
-      // Owner, 11-18 (PR #107): Back to the gallery from a freshly loaded root gallery reloaded it, because the
-      // loaded view reports all_artists_active: false although it is exactly the library Home gallery.
-      await perform(freshlyLoadedGallery('http://localhost/albums', {}), context => (
-        context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event)));
-      const shownArtist = {
-        selected_artist: 'Broadcast',
-        artists_sidebar: [{ artist: 'Broadcast', count: 1 }],
-        primary_artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'broadcast-tender-buttons', name: 'Tender Buttons' }] }],
-        payload_tier: 'full',
-      };
-      await perform(freshlyLoadedGallery('http://localhost/?artist=Broadcast', shownArtist), context => (
-        context.handleSidebarArtistSelectionClick(clickEvent({
-          '[data-sidebar-artist]': { getAttribute: () => 'Broadcast' },
-        }))));
-      return { requests };
+    alreadyShown: galleryLinkToViewAlreadyShown,
+    setup(artistCount) {
+      const handlers = capturedGalleryHandlers();
+      handlers.context.state.view.artists_sidebar = countedRootLibrary(artistCount, createInteractionCounter()).tree;
+      return { ...handlers, repeatedClicks: REPEATED_GALLERY_CLICKS };
     },
-    setup: repeatedClicks => ({ ...capturedGalleryHandlers(), repeatedClicks }),
     async act({ context, capture, repeatedClicks }) {
       const before = capture.requests.length;
       const clickRepeatedly = async (event) => {
@@ -6756,41 +6788,147 @@ const searchResponse = (url) => {
   return { ...JSON.parse(JSON.stringify(ROOT_GALLERY)), query };
 };
 
-function searchableRootGallery() {
-  const handlers = freshlyLoadedGallery('http://localhost/', { ...ROOT_GALLERY }, searchResponse);
-  handlers.context.getReusableRootBrowseView = () => JSON.parse(JSON.stringify(ROOT_GALLERY));
-  return handlers;
+// The root gallery of `artistCount` artists, its tree and loaded groups counted. The server answers a search with
+// its results and an unsearched request with the root page, which carries the tree unless asked to omit it.
+function searchableRootGallery(artistCount = 1, counter = createInteractionCounter()) {
+  const library = countedRootLibrary(artistCount, counter);
+  const respond = (url) => {
+    const params = new URL(url, 'http://localhost').searchParams;
+    if (params.get('q')) return searchResponse(url);
+    const { artists_sidebar: _tree, ...rootPage } = JSON.parse(JSON.stringify(ROOT_GALLERY));
+    return {
+      ...rootPage,
+      artist_groups: library.plainPage(),
+      ...(params.get('omit_sidebar') === '1' ? {} : { artists_sidebar: library.tree.map(item => ({ ...item })) }),
+    };
+  };
+  const handlers = freshlyLoadedGallery('http://localhost/', library.rootView(), respond);
+  handlers.context.getReusableRootBrowseView = library.rootView;
+  return { ...handlers, counter, library };
 }
+
+// Search input and Enter commit through the scheduler, which owns the already-committed check.
+const commitRepeatedly = async ({ context }, query, repeatedCommits = REPEATED_SEARCH_COMMITS) => {
+  for (let commit = 0; commit < repeatedCommits; commit += 1) context.scheduleGallerySearchCommit(query, { immediate: true });
+  await settleGallery();
+};
+
+// The unsearched gallery committing an empty search, and search results committing their own query.
+async function searchAlreadyShown(artistCount) {
+  const requests = [];
+  const unsearched = searchableRootGallery(artistCount);
+  await commitRepeatedly(unsearched, '');
+  requests.push(...unsearched.capture.urls());
+  const searched = freshlyLoadedGallery('http://localhost/?q=broadcast', { ...ROOT_GALLERY, query: 'broadcast' }, searchResponse);
+  await commitRepeatedly(searched, 'broadcast');
+  requests.push(...searched.capture.urls());
+  return { requests };
+}
+
+const shownArtistNames = view => Array.from(view.artists_sidebar || [], item => item.artist);
+const shownGroupNames = view => Array.from(view.artist_groups || [], group => group.artist);
 
 test('request capture: a committed search requests its results once, and clearing it refreshes the restored gallery once', async () => {
   const id = 'js:runtime/bootstrap-gallery-event-handlers.js#commitGallerySearchQuery';
-  // Search input and Enter commit through the scheduler, which owns the already-committed check.
-  const commitRepeatedly = async ({ context }, query, repeatedCommits) => {
-    for (let commit = 0; commit < repeatedCommits; commit += 1) context.scheduleGallerySearchCommit(query, { immediate: true });
-    await settleGallery();
-  };
   await measureInteractionContract(id, {
-    async alreadyShown(repeatedCommits) {
-      const requests = [];
-      // The unsearched gallery committing an empty search, and search results committing their own query.
-      const unsearched = searchableRootGallery();
-      await commitRepeatedly(unsearched, '', repeatedCommits);
-      requests.push(...unsearched.capture.urls());
-      const searched = freshlyLoadedGallery('http://localhost/?q=broadcast', { ...ROOT_GALLERY, query: 'broadcast' }, searchResponse);
-      await commitRepeatedly(searched, 'broadcast', repeatedCommits);
-      requests.push(...searched.capture.urls());
-      return { requests };
-    },
-    setup: repeatedCommits => ({ ...searchableRootGallery(), repeatedCommits }),
+    alreadyShown: searchAlreadyShown,
+    setup: artistCount => searchableRootGallery(artistCount),
     async act(handlers) {
+      const { context, counter, library } = handlers;
       const before = handlers.capture.requests.length;
-      await commitRepeatedly(handlers, 'broadcast', handlers.repeatedCommits);
-      await commitRepeatedly(handlers, '', handlers.repeatedCommits);
+      // The search and its clear hold the library tree and the loaded groups; neither reads every artist.
+      const { itemsVisited } = await counter.measure(async () => {
+        await commitRepeatedly(handlers, 'broadcast');
+        await commitRepeatedly(handlers, '');
+      });
       const urls = handlers.capture.urls().slice(before);
       assert.deepEqual(urls.map(galleryRequestShape), [
         ['/view-data', null, 'broadcast', null, null],
         ['/view-data', null, null, null, null],
       ]);
+      assert.equal(context.state.view.query, '');
+      assert.equal(context.state.view.artists_sidebar, library.countedTree, 'the cleared search shows the held tree itself');
+      assert.deepEqual(shownArtistNames(context.state.view), library.artistNames(), 'the library tree, unchanged');
+      assert.deepEqual(shownGroupNames(context.state.view), library.pageArtists, 'and the root gallery it left');
+      return { requests: urls, metrics: { itemsVisited } };
+    },
+  });
+});
+
+test('request capture: clearing a search on its artist page shows the held library tree without requesting it', async () => {
+  const id = 'js:runtime/bootstrap-gallery-event-handlers.js#commitGallerySearchQuery';
+  const broadcastGroup = () => ({ artist: 'Broadcast', albums: [{ key: 'broadcast-tender-buttons', name: 'Tender Buttons' }] });
+  await measureInteractionContract(id, {
+    alreadyShown: searchAlreadyShown,
+    setup(artistCount) {
+      const counter = createInteractionCounter();
+      // The library lists two Broadcast albums; the search shows one, so its gallery on screen is not complete.
+      const library = countedRootLibrary(artistCount, counter, { broadcastAlbums: 2 });
+      const respond = (url) => {
+        const params = new URL(url, 'http://localhost').searchParams;
+        if (!params.get('q')) {
+          return { ...JSON.parse(JSON.stringify(ROOT_GALLERY)), artists_sidebar: library.tree.map(item => ({ ...item })), artist_groups: library.plainPage() };
+        }
+        return {
+          surface: { active: 'albums' }, query: params.get('q'), selected_artist: 'Broadcast', all_artists_active: false,
+          artists_sidebar: [{ artist: 'Broadcast', count: 2 }], primary_artist_groups: [broadcastGroup()],
+          family_artist_groups: [], artist_groups: [broadcastGroup()], related_artists: [], payload_tier: 'full',
+          search_context: { committed_query: params.get('q'), selected_artist_source: 'auto_top_match' },
+        };
+      };
+      const handlers = freshlyLoadedGallery('http://localhost/', library.rootView(), respond);
+      handlers.context.getReusableRootBrowseView = library.rootView;
+      return { ...handlers, counter, library };
+    },
+    async act(handlers) {
+      const { context, counter, library } = handlers;
+      const before = handlers.capture.requests.length;
+      const { itemsVisited } = await counter.measure(async () => {
+        await commitRepeatedly(handlers, 'broadcast');
+        // Desktop: emptying the field and clicking outside it keeps the artist on screen.
+        for (let clear = 0; clear < REPEATED_SEARCH_COMMITS; clear += 1) context.commitGallerySearchQuery('', { preserveSelectedGallery: true });
+        await settleGallery();
+      });
+      const urls = handlers.capture.urls().slice(before);
+      assert.deepEqual(urls.map(galleryRequestShape), [['/view-data', null, 'broadcast', null, null]],
+        'the library tree from before the search is held, so the clear asks for no tree');
+      assert.equal(context.state.view.query, '');
+      assert.equal(context.state.view.selected_artist, 'Broadcast');
+      assert.deepEqual(shownArtistNames(context.state.view), library.artistNames(), 'the cleared search shows the library tree');
+      assert.deepEqual(shownGroupNames(context.state.view), ['Broadcast'], 'and keeps the artist gallery on screen');
+      return { requests: urls, metrics: { itemsVisited } };
+    },
+  });
+});
+
+test('request capture: a phone Home tap holding the library tree asks Home only for what it lacks', async () => {
+  const id = 'js:runtime/bootstrap-gallery-event-handlers.js#handleGalleryBootstrapClick';
+  await measureInteractionContract(id, {
+    alreadyShown: galleryLinkToViewAlreadyShown,
+    setup(artistCount) {
+      const library = countedRootLibrary(artistCount, createInteractionCounter());
+      // Home's answer carries the tree unless asked to omit it.
+      const respond = url => ({
+        surface: { active: 'home' }, query: '', selected_artist: '', all_artists_active: false,
+        artist_groups: [], primary_artist_groups: [], family_artist_groups: [], artist_count: artistCount, payload_tier: 'full',
+        ...(new URL(url, 'http://localhost').searchParams.get('omit_sidebar') === '1'
+          ? {} : { artists_sidebar: library.tree.map(item => ({ ...item })) }),
+      });
+      const handlers = freshlyLoadedGallery('http://localhost/', library.rootView(), respond);
+      handlers.context.getReusableRootBrowseView = library.rootView;
+      handlers.context.usesMobilePageLayout = () => true;
+      return { ...handlers, library };
+    },
+    async act({ context, capture, library }) {
+      const before = capture.requests.length;
+      for (let tap = 0; tap < REPEATED_GALLERY_CLICKS; tap += 1) {
+        context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
+      }
+      await settleGallery();
+      const urls = capture.urls().slice(before);
+      assert.deepEqual(urls, ['/home-data?omit_sidebar=1'], 'Home reuses the tree it already shows');
+      assert.equal(context.state.view.surface.active, 'home');
+      assert.deepEqual(shownArtistNames(context.state.view), library.artistNames(), 'Home shows the library tree');
       return { requests: urls };
     },
   });

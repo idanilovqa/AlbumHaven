@@ -7158,7 +7158,7 @@ def test_public_safe_album_payload_strips_private_app_rating_but_preserves_share
 def test_home_payload_contract_shapes_loose_tracks_without_probing_them_at_production_track_count(
     app, monkeypatch, interaction_id, build,
 ):
-    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+    from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair
     from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
     music_dir = Path(app.config["MUSIC_DIR"])
@@ -7200,7 +7200,7 @@ def test_home_payload_contract_shapes_loose_tracks_without_probing_them_at_produ
         small=20,
         large=160_000,
         run=run,
-        budgets={"filesystem_enumerations": 0, "stat_calls": 2, "open_calls": 0, "sql_statements": 2},
+        budgets=_checked_in_entries()[interaction_id]["budgets"],
         growth=("stat_calls", 0),
     )
 

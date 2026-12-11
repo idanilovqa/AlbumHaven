@@ -2470,6 +2470,157 @@ for (const snapshotFailure of [false, true]) test(`tests-complete without run-fi
   assert.match(result.combinedOutput, /\[playwright-wrapper-diagnostic\]/);
 });
 
+test('releaseOrphanedCrashpadHandlers stops only orphaned crashpad handlers under the run root', () => {
+  const root = path.resolve('C:/temp/album-haven-e2e-abc123');
+  const longRoot = 'C:/Users/runneradmin/AppData/Local/Temp/album-haven-e2e-abc123';
+  const handler = (pid, parentAlive, args, creationIdentity = `start-${pid}`) => ({
+    pid, parentAlive, creationIdentity, commandLine: `chrome.exe --type=crashpad-handler ${args}`,
+  });
+  const stopped = [];
+  const released = _private.releaseOrphanedCrashpadHandlers(root, {
+    realpathFn: () => longRoot,
+    readCrashpadHandlersFn: () => [
+      handler(11, false, `"--database=${root}\\playwright_chromiumdev_profile-x\\Crashpad"`),
+      handler(12, false, `--user-data-dir=${longRoot.toUpperCase()}/playwright_chromiumdev_profile-y`),
+      handler(21, true, `--database=${root}\\playwright_chromiumdev_profile-z\\Crashpad`),
+      handler(22, false, '--database=C:\\temp\\album-haven-e2e-other1\\Crashpad'),
+      handler(23, false, `--database=${root}0\\Crashpad`),
+      handler(24, false, `--database=${root}\\Crashpad`, ''),
+      handler(25, undefined, `--database=${root}\\Crashpad`),
+      { pid: 26, parentAlive: false, creationIdentity: 'start-26', commandLine: `chrome.exe --type=renderer --user-data-dir=${root}\\p` },
+    ],
+    stopProcessTreeFn(pid, options) {
+      stopped.push({ pid, options });
+    },
+  });
+
+  assert.deepEqual(released, [11, 12]);
+  assert.deepEqual(stopped, [
+    { pid: 11, options: { expectedCreationIdentity: 'start-11' } },
+    { pid: 12, options: { expectedCreationIdentity: 'start-12' } },
+  ]);
+});
+
+function startCrashpadReleaseRun({ releaseFn, platform = 'win32', ownedTempRoot = 'C:/temp/album-haven-e2e-run001' } = {}) {
+  const child = createFakeChildProcess(4242, { autoCloseOnExit: false });
+  const timerHarness = createTimerHarness();
+  const events = [];
+  const spawnOptions = [];
+  const runPromise = _private.runPlaywrightProcess(
+    ['test', '-c', 'playwright.performance.config.cjs'],
+    {},
+    600000,
+    {
+      ownedTempRoot,
+      spawnFn: (_command, _args, options) => {
+        spawnOptions.push(options);
+        return child;
+      },
+      processObject: { pid: process.pid, exitCode: null, platform },
+      releaseOrphanedCrashpadHandlersFn(root) {
+        events.push({ type: 'release', root });
+        return releaseFn(root);
+      },
+      readProcessTreeIdentitiesFn: () => [],
+      readPortOwningProcessIdentitiesFn: () => [],
+      readProcessCreationIdentityFn: () => null,
+      stopProcessTreeFn(pid) {
+        events.push({ type: 'stop', pid });
+      },
+      reclaimPortFn: () => [],
+      waitForReclaimedProcessesExitedFn: async () => {},
+      setTimeoutFn: timerHarness.setTimeoutFn,
+      clearTimeoutFn: timerHarness.clearTimeoutFn,
+      stdout: { write() {} },
+      stderr: { write(text) { events.push({ type: 'stderr', text }); } },
+    },
+  );
+  const releaseTimers = () => timerHarness.timers.filter((timer) => timer.delay === 5000);
+  const emitTestsComplete = () => child.stdout.emit('data', Buffer.from(
+    `[album-haven-playwright-result] {"version":1,"phase":"tests-complete","nonce":"${TEST_RESULT_NONCE}","status":"passed","total":1,"completed":1,"failed":0,"skipped":0,"errors":0}\n`,
+  ));
+  return { child, timerHarness, events, spawnOptions, runPromise, releaseTimers, emitTestsComplete };
+}
+
+test('an orphaned crashpad handler of this run is released after tests-complete and the run passes', async () => {
+  const ownedTempRoot = path.resolve('C:/temp/album-haven-e2e-run001');
+  const run = startCrashpadReleaseRun({
+    ownedTempRoot,
+    releaseFn() {
+      // Releasing the orphan closes the inherited pipe; Playwright then finishes normally.
+      setImmediate(() => {
+        run.child.stdout.emit('data', Buffer.from(`${PASS_FINAL_RESULT}\n`));
+        run.child.emit('exit', 0, null);
+        run.child.emit('close', 0, null);
+      });
+      return [9101, 9102];
+    },
+  });
+
+  assert.equal(run.spawnOptions[0].env.TEMP, ownedTempRoot);
+  assert.equal(run.spawnOptions[0].env.TMP, ownedTempRoot);
+  assert.deepEqual(run.releaseTimers(), [], 'nothing may be released before tests-complete');
+  run.emitTestsComplete();
+  run.emitTestsComplete();
+  assert.equal(run.releaseTimers().length, 1);
+  assert.deepEqual(run.events, []);
+  run.releaseTimers()[0].fn();
+
+  const result = await run.runPromise;
+  assert.deepEqual(run.events.filter((event) => event.type === 'release'), [{ type: 'release', root: ownedTempRoot }]);
+  const diagnostic = run.events.find((event) => event.text?.startsWith('[playwright-wrapper-crashpad-release] '));
+  assert.deepEqual(JSON.parse(diagnostic.text.split('] ')[1]), { released: 2, pids: [9101, 9102] });
+  assert.doesNotMatch(diagnostic.text, /temp|album-haven-e2e/i);
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.lifecycle.exitReason, 'authoritative-pass');
+  assert.equal(run.events.some((event) => event.type === 'stop'), false);
+});
+
+for (const scenario of ['non-windows', 'no-owned-root', 'child-closed-first']) test(`crashpad release does not run (${scenario})`, async () => {
+  const run = startCrashpadReleaseRun({
+    platform: scenario === 'non-windows' ? 'linux' : 'win32',
+    ownedTempRoot: scenario === 'no-owned-root' ? '' : 'C:/temp/album-haven-e2e-run001',
+    releaseFn: () => assert.fail('release must not run'),
+  });
+  if (scenario === 'no-owned-root') assert.equal(run.spawnOptions[0].env.TEMP, undefined);
+  run.emitTestsComplete();
+  run.child.stdout.emit('data', Buffer.from(`${PASS_FINAL_RESULT}\n`));
+  run.child.emit('exit', 0, null);
+  run.child.emit('close', 0, null);
+  const result = await run.runPromise;
+  for (const timer of run.releaseTimers()) {
+    assert.equal(timer.cleared, true);
+    timer.fn();
+  }
+  assert.equal(result.exitCode, 0);
+  assert.equal(run.events.some((event) => event.type === 'release'), false);
+});
+
+test('a failed crashpad release falls back to the finalization-timeout failure', async () => {
+  const run = startCrashpadReleaseRun({
+    releaseFn() {
+      throw new Error('C:/private/music --token=fixture-secret');
+    },
+  });
+  run.emitTestsComplete();
+  run.releaseTimers()[0].fn();
+  const diagnostic = run.events.find((event) => event.text?.startsWith('[playwright-wrapper-crashpad-release] '));
+  assert.deepEqual(JSON.parse(diagnostic.text.split('] ')[1]), { released: 0, error: { name: 'Error' } });
+  assert.doesNotMatch(diagnostic.text, /private|fixture-secret/);
+
+  await run.timerHarness.timers.find((timer) => timer.delay === 15000).fn();
+  await Promise.resolve();
+  const finalizationTimer = run.timerHarness.timers.find((timer) => timer.delay === 45000 && !timer.cleared);
+  assert.ok(finalizationTimer);
+  await finalizationTimer.fn();
+  const result = await run.runPromise;
+  const stderrText = run.events.map((event) => event.text || '').join('');
+  assert.equal(result.exitCode, 1);
+  assert.match(stderrText, /"reason":"missing-run-final"/);
+  assert.match(stderrText, /"stopReason":"finalization-timeout"/);
+  assert.deepEqual(run.events.filter((event) => event.type === 'stop'), [{ type: 'stop', pid: run.child.pid }]);
+});
+
 test('recorded managed service PID reuse never stops the replacement process', async () => {
   const child = createFakeChildProcess(4242, { autoCloseOnExit: false });
   const timerHarness = createTimerHarness();

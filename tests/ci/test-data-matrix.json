@@ -81956,6 +81956,62 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/ddtRemixesRenderer.spec.js",
+    "case": "FTC-TAGS-066 after a split that leaves a missing file unsaved, choosing Ремиксы2 in the chooser opens Cover Look Up of Ремиксы2",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "gallery:ddt-remixes-partial-split-choose-release"
+    ],
+    "filesystemScenarios": [
+      "media-copy:ddt-remixes",
+      "media-missing-file:ddt-remixes-03"
+    ],
+    "expectedContracts": [
+      "partial-split-notification-opens-only-chooser",
+      "partial-split-chooser-counts-saved-tracks",
+      "chosen-split-release-opens-cover-lookup-of-that-release",
+      "chosen-split-release-gallery-reads-succeed",
+      "missing-file-restored"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ddt-remixes-partial-split-choose-release",
+      "filesystemCopy": "media/cases/ddt-remixes-partial-split-choose-release"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/ddtRemixesRenderer.spec.js",
+    "case": "FTC-TAGS-067 a lookup on the split album Ремиксы2, merged back, opens Cover Look Up of the merged Ремиксы from its notification on a fresh page",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "gallery:ddt-remixes-partial-split-lookup-on-split-album-merged"
+    ],
+    "filesystemScenarios": [
+      "media-copy:ddt-remixes",
+      "media-missing-file:ddt-remixes-03"
+    ],
+    "expectedContracts": [
+      "split-album-lookup-started",
+      "merged-back-split-album-notification-opens-only-cover-lookup-of-merged-album-on-fresh-page",
+      "missing-file-restored"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ddt-remixes-partial-split-lookup-on-split-album",
+      "filesystemCopy": "media/cases/ddt-remixes-partial-split-lookup-on-split-album"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
     "case": "FTC-TAGS-054 Dark Moor2 edits from Album Details show the new track artist on its rows at Save and an album moved away and back lands at its alphabetical place without a gallery jump and a track merged back leaves Album Details complete from its first frame",
     "profile": "functional-core",

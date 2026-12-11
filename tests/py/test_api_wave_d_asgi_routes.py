@@ -2784,6 +2784,97 @@ def test_asgi_cover_lookup_gallery_returns_safe_current_release_choices_for_spli
     assert _decode_json(body)["ok"] is True
 
 
+def test_asgi_cover_lookup_gallery_split_choice_ignores_a_task_track_the_library_dropped(app, monkeypatch):
+    """Owner (2026-12-11): a split saved only part of the album; the library then dropped the missing file the
+    save left unsaved. The task still lists that track. The notification offers the chooser for the releases
+    that exist, and choosing one opens Cover Look Up for that release, never 409 "does not belong"."""
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+    from music_app.services import cover_lookup_tasks
+
+    album_dir = app.config["MUSIC_DIR"] / "ДДТ" / "Ремиксы"
+    kept_track, moved_track, dropped_track = (
+        (album_dir / name).resolve() for name in ("01.mp3", "04.mp3", "03.mp3")
+    )
+    for track_path in (kept_track, moved_track):
+        track_path.parent.mkdir(parents=True, exist_ok=True)
+        track_path.write_bytes(b"track")
+    old_album = {
+        **_album_payload(kept_track),
+        "album_id": 40,
+        "name": "Ремиксы",
+        "album_artist": "ДДТ",
+        "tracks": [{"path": str(path)} for path in (kept_track, moved_track, dropped_track)],
+    }
+    reset_cover_lookup_runtime_state()
+    task_id, _cancel = cover_lookup_tasks.create_cover_lookup_task(
+        old_album,
+        {str(kept_track), str(moved_track), str(dropped_track)},
+    )
+    current_releases = [
+        {"key": "ддт::ремиксы", "album_artist": "ДДТ", "name": "Ремиксы", "year": 2000,
+         "tracks": [{"path": str(kept_track)}]},
+        {"key": "ддт::ремиксы2", "album_artist": "ДДТ", "name": "Ремиксы2", "year": 2000,
+         "tracks": [{"path": str(moved_track)}]},
+    ]
+    ids_by_paths = {frozenset({str(kept_track)}): 40, frozenset({str(moved_track)}): 42}
+
+    class SnapshotRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_id_for_track_paths(self, *, track_paths):
+            return ids_by_paths.get(frozenset(track_paths))
+
+        def resolve_album_ids_for_track_path_sets(self, track_path_sets):
+            return [self.resolve_album_id_for_track_paths(track_paths=paths) for paths in track_path_sets]
+
+    class BrowseRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_album_payloads_by_track_paths(self, track_paths):
+            # The library no longer has the dropped track, so no album lists it.
+            return current_releases
+
+    class LineageRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve(self, *, album_id, album_key, track_paths):
+            return {"status": "unresolved", "album": None, "choices": []}
+
+    monkeypatch.setattr(asgi_routes, "AlbumCoverCandidateSnapshotRepository", SnapshotRepository)
+    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", BrowseRepository)
+    monkeypatch.setattr(asgi_routes, "AlbumIdentityLineageRepository", LineageRepository)
+
+    async def serialize_gallery(*_args, **_kwargs):
+        return {"ok": True, "local_covers": [], "other_art": []}
+
+    monkeypatch.setattr(asgi_routes, "_serialize_cover_gallery_from_asgi", serialize_gallery)
+
+    status, _headers, body = _run_asgi_request(
+        _make_wave_d_app(app), "POST", "/utilities/cover-lookup/gallery",
+        json_body={"album": old_album, "task_id": task_id},
+    )
+    payload = _decode_json(body)
+    assert status == 409, payload
+    assert payload["resolution_kind"] == "album_split"
+    assert [(release["album_id"], release["name"]) for release in payload["current_releases"]] == [
+        (40, "Ремиксы"), (42, "Ремиксы2"),
+    ]
+
+    status, _headers, body = _run_asgi_request(
+        _make_wave_d_app(app), "POST", "/utilities/cover-lookup/gallery",
+        json_body={
+            "album": {**current_releases[1], "album_id": 42, "identity_resolution": "album_split_choice"},
+            "task_id": task_id,
+        },
+    )
+    payload = _decode_json(body)
+    assert status == 200, payload
+    assert payload["ok"] is True
+
+
 @pytest.mark.parametrize(
     ("repository_result", "repository_error", "expected_diagnostic"),
     [

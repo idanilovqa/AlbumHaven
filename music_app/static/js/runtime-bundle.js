@@ -50946,7 +50946,9 @@ function ensureCoverLookupPolling() {
     const modalOpen = !document.getElementById('cover-lookup-modal')?.hidden;
     // Owner (11-16): only running work needs the fast poll; back-to-back polls slowed every open lookup.
     let pollTasks = true;
-    if (!modalOpen || !hasActiveCoverLookupWork()) {
+    const modalGalleryFailed = Boolean(coverLookupGalleryFailedAlbum)
+      && coverLookupGalleryFailedAlbum === state.coverLookup.modal.album;
+    if (!modalOpen || modalGalleryFailed || !hasActiveCoverLookupWork()) {
       coverLookupBackgroundPollTicks += 1;
       pollTasks = coverLookupBackgroundPollTicks >= 25;
       if (pollTasks) coverLookupBackgroundPollTicks = 0;
@@ -51756,6 +51758,9 @@ async function finishCoverLookupMutation(mutation) {
 // one more after it, instead of discarding it; otherwise an open from a Queued or Searching card
 // waits until a read outlives the poll interval.
 let coverLookupGalleryFlight = null;
+// The lookup album whose last gallery read failed. Owner (2026-12-11): a running search kept polling
+// every 100 ms behind a 409 it could not show; that lookup polls at the background cadence until a read succeeds.
+let coverLookupGalleryFailedAlbum = null;
 
 async function refreshCoverLookupGallery(showLoading = true, { includeLocal = true, coalesce = false } = {}) {
   const album = state.coverLookup.modal.album;
@@ -51809,6 +51814,7 @@ async function refreshCoverLookupGallery(showLoading = true, { includeLocal = tr
       throw new Error(data.error || 'Failed to load cover art gallery');
     }
     console.log('[AlbumHaven][CoverLookup] Gallery response.', data);
+    coverLookupGalleryFailedAlbum = null;
     state.coverLookup.modal.galleryError = '';
     applyCoverLookupGalleryPayload(data);
     state.coverLookup.modal.loading = false;
@@ -51822,6 +51828,7 @@ async function refreshCoverLookupGallery(showLoading = true, { includeLocal = tr
   } catch (error) {
     if (!isCurrent()) return;
     const previousError = state.coverLookup.modal.galleryError;
+    coverLookupGalleryFailedAlbum = album;
     state.coverLookup.modal.loading = false;
     state.coverLookup.modal.galleryError = error.message || 'Could not load cover art. Reopen to retry.';
     console.error('[AlbumHaven][CoverLookup] Failed to load gallery.', error);

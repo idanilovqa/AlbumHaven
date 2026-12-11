@@ -9692,13 +9692,18 @@ require('node:test')('bounded interaction: notification drawer scroll renders on
 });
 
 // One running lookup among `cardinality` loaded notifications, the drawer open over its first
-// task window and the Cover Lookup modal open, so every 100 ms interval tick polls.
-function createCountedCoverLookupPolling(counter, cardinality) {
+// task window and the Cover Lookup modal open, so every 100 ms interval tick polls. Every request's URL
+// and method land in `requests`; the gallery answers as the server did for a release the task did not own.
+function createCountedCoverLookupPolling(counter, cardinality, { requests = [] } = {}) {
   const { countedCollection } = require('../helpers/bounded-interaction-counter.js');
   const running = { id: 'task-0', status: 'running', progress: 40, album: 'Album 0', artist: 'Artist', created_at: '2026-11-15T10:00:00Z' };
   const harness = createDrawerHarness({
-    fetch: async () => {
+    fetch: async (url, options = {}) => {
       counter.count('requests');
+      requests.push({ url: String(url), method: options.method || 'GET' });
+      if (String(url).startsWith('/utilities/cover-lookup/gallery')) {
+        return { ok: false, status: 409, json: async () => ({ ok: false, error: 'Lookup task does not belong to this album' }) };
+      }
       return { ok: true, json: async () => ({
         ok: true, tasks: [{ ...running }], next_cursor: null, total_count: cardinality,
         active_count: 1, finished_count: cardinality - 1, membership_revision: 'revision-1',
@@ -9728,28 +9733,67 @@ function createCountedCoverLookupPolling(counter, cardinality) {
   return harness;
 }
 
+// Polls `ticks` 100 ms interval ticks under the counter; returns the requests they sent and the work.
+async function measureCoverLookupPollTicks({ counter, requests, poll }, ticks) {
+  const start = requests.length;
+  const metrics = await counter.measure(async () => {
+    for (let tick = 0; tick < ticks; tick += 1) await poll();
+  });
+  return { requests: requests.slice(start), metrics };
+}
+
+function startCountedCoverLookupPolling(cardinality) {
+  const { createInteractionCounter } = require('../helpers/bounded-interaction-counter.js');
+  const counter = createInteractionCounter();
+  const requests = [];
+  const { context, intervalCalls } = createCountedCoverLookupPolling(counter, cardinality, { requests });
+  context.ensureCoverLookupPolling();
+  const poll = intervalCalls.find(({ delay }) => delay === 100).callback;
+  return { context, counter, requests, poll, cardinality };
+}
+
 require('node:test')('bounded interaction: Cover Lookup polling repeats nothing per loaded notification while one lookup runs among 1,000', async () => {
-  const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter.js');
-  const run = async (cardinality) => {
-    const counter = createInteractionCounter();
-    const { context, intervalCalls } = createCountedCoverLookupPolling(counter, cardinality);
-    context.ensureCoverLookupPolling();
-    const poll = intervalCalls.find(({ delay }) => delay === 100).callback;
-    await poll();
-    const work = await counter.measure(async () => {
-      for (let tick = 0; tick < 10; tick += 1) await poll();
-    });
-    assert.equal(context.state.coverLookup.tasks[0].status, 'running');
-    assert.equal(context.state.coverLookup.tasks.length, cardinality);
-    return work;
-  };
-  await measureScalePair({
-    id: 'js:runtime/cover-lookup-modal-and-drawer.js#ensureCoverLookupPolling',
-    small: 80,
-    large: 1000,
-    run,
-    budgets: { itemsVisited: 600, requests: 10, renderCommits: 0 },
-    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  const { measureInteractionContract } = require('../helpers/request-capture.js');
+  await measureInteractionContract('js:runtime/cover-lookup-modal-and-drawer.js#ensureCoverLookupPolling', {
+    async setup(cardinality) {
+      const polling = startCountedCoverLookupPolling(cardinality);
+      await polling.poll();
+      return polling;
+    },
+    async act(polling) {
+      const work = await measureCoverLookupPollTicks(polling, 10);
+      assert.equal(polling.context.state.coverLookup.tasks[0].status, 'running');
+      assert.equal(polling.context.state.coverLookup.tasks.length, polling.cardinality);
+      assert.equal(work.requests.length, 10, 'a running lookup with its gallery shown keeps the fast poll');
+      return work;
+    },
+  });
+});
+
+require('node:test')('bounded interaction: Cover Lookup polling backs off while the open lookup cannot load its release, among 1,000 notifications', async () => {
+  // Owner (2026-12-11): choosing a split release answered 409, and the open lookup then polled the
+  // active task list every 100 ms for 18 s while its search ran. A failed gallery read polls at the
+  // background cadence (one task read per 2.5 s) until a read succeeds or the lookup closes.
+  const { measureInteractionContract } = require('../helpers/request-capture.js');
+  await measureInteractionContract('js:runtime/cover-lookup-modal-and-drawer.js#ensureCoverLookupPolling', {
+    async setup(cardinality) {
+      const polling = startCountedCoverLookupPolling(cardinality);
+      Object.assign(polling.context.state.coverLookup.modal, {
+        taskId: 'task-0',
+        album: { album_id: 42, key: 'ддт::ремиксы2', name: 'Ремиксы2', identity_resolution: 'album_split_choice' },
+      });
+      await polling.context.refreshCoverLookupGallery(false);
+      assert.equal(polling.context.state.coverLookup.modal.galleryError, 'Lookup task does not belong to this album');
+      await measureCoverLookupPollTicks(polling, 25);
+      return polling;
+    },
+    async act(polling) {
+      const work = await measureCoverLookupPollTicks(polling, 25);
+      assert.deepEqual(work.requests.map(({ url, method }) => `${method} ${url.split('&task_ids=')[0]}`), [
+        'GET /utilities/cover-lookup/tasks?limit=50&active_only=true',
+      ]);
+      return work;
+    },
   });
 });
 

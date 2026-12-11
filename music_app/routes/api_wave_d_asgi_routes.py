@@ -1046,6 +1046,11 @@ async def _cover_lookup_track_split_response(
     current_releases: list[dict[str, object]] = []
     covered_paths: set[str] = set()
     seen_album_ids: set[int] = set()
+    # A task track no album lists any more (a missing file the split left unsaved, then dropped by the library)
+    # belongs to no release, so the split is judged on the task tracks the library still has.
+    library_task_paths = task_track_paths & {
+        path for album in albums if isinstance(album, Mapping) for path in _album_track_paths(album)
+    }
     split_albums = [
         album
         for album in albums
@@ -1095,7 +1100,7 @@ async def _cover_lookup_track_split_response(
                 "track_count": len(album_paths),
             }
         )
-    if len(current_releases) < 2 or covered_paths != task_track_paths:
+    if len(current_releases) < 2 or covered_paths != library_task_paths:
         return None
     return (
         {

@@ -3192,9 +3192,16 @@
         "largeMinusSmallMax": 0
       },
       "command": "node --test --test-concurrency=1 tests/js/runtime/cover-lookup-modal-and-drawer.test.js",
-      "testIdentity": "bounded interaction: Cover Lookup polling repeats nothing per loaded notification while one lookup runs among 1,000",
+      "testIdentity": "bounded interaction: Cover Lookup polling backs off while the open lookup cannot load its release, among 1,000 notifications",
       "performanceTargets": [],
-      "rollback": "Revert the repeated-active-answer early return, the task id index and the short-circuit idle check; every 100 ms poll then merges, snapshots and serializes every loaded notification again. No data or API change."
+      "rollback": "Revert the repeated-active-answer early return, the task id index, the short-circuit idle check and the failed-gallery backoff; every 100 ms poll then merges, snapshots and serializes every loaded notification again, and a lookup whose gallery failed polls every 100 ms while its search runs. No data or API change.",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/cover-lookup/tasks",
+          "/utilities/cover-lookup/gallery"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:runtime/cover-lookup-modal-and-drawer.js#fileToDataUrl",

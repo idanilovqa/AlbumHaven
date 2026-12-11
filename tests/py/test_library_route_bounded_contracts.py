@@ -19,7 +19,7 @@ import pytest
 from music_app.services import library_roots as library_roots_module
 from music_app.services.library_roots import normalize_library_root_settings
 from tests.py.asgi_testing import InMemoryTrackReferences, create_test_asgi_app, decode_json, run_asgi_request
-from tests.py.bounded_interactions import CountingConnection, OperationCounts, measure_scale_pair
+from tests.py.bounded_interactions import CountingConnection, OperationCounts, measure_in_process_proof, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
 
@@ -497,7 +497,13 @@ def test_cover_gallery_mark_seen_route_contract_probes_only_the_selected_album_a
 
         return _measure(monkeypatch, request)
 
-    measure_scale_pair(run=run, **_registered("py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_gallery_mark_seen"))
+    # BI-20 (audit 2026-12-09): the route's registered contract is the real-Postgres one
+    # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets.
+    measure_in_process_proof(
+        interaction_id="py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_gallery_mark_seen", small=20, large=1_000, run=run,
+        budgets={"filesystem_enumerations": 1, "stat_calls": 14, "open_calls": 0},
+        growth=("stat_calls", 0),
+    )
 
 
 class _CountingFileCache(dict):
@@ -1124,7 +1130,14 @@ def test_cover_lookup_add_remote_route_contract_reads_only_the_selected_album_at
             request()
         return counts
 
-    measure_scale_pair(run=run, **_registered("py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_add_remote"))
+    # BI-20 (audit 2026-12-09): the route's registered contract is the real-Postgres one
+    # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets.
+    measure_in_process_proof(
+        interaction_id="py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_add_remote", small=20, large=1_000, run=run,
+        budgets={"candidate_rows": 0, "membership_rows": 0, "filesystem_enumerations": 1, "stat_calls": 18, "open_calls": 0,
+                 "media_parses": 0},
+        growth=("stat_calls", 0),
+    )
 
 
 def test_cover_lookup_additional_artwork_remove_route_contract_reads_only_the_selected_album_at_production_library_size(
@@ -1191,7 +1204,13 @@ def test_cover_lookup_additional_artwork_remove_route_contract_reads_only_the_se
             request()
         return counts
 
-    measure_scale_pair(run=run, **_registered(interaction))
+    # BI-20 (audit 2026-12-09): the route's registered contract is the real-Postgres one
+    # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets.
+    measure_in_process_proof(
+        interaction_id=interaction, small=20, large=1_000, run=run,
+        budgets={"filesystem_enumerations": 1, "stat_calls": 4, "path_resolves": 7},
+        growth=("stat_calls", 0),
+    )
 
 
 def test_cover_lookup_local_select_route_contract_reads_only_the_selected_album_at_production_library_size(
@@ -1263,7 +1282,14 @@ def test_cover_lookup_local_select_route_contract_reads_only_the_selected_album_
             request()
         return counts
 
-    measure_scale_pair(run=run, **_registered("py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_local_select"))
+    # BI-20 (audit 2026-12-09): the route's registered contract is the real-Postgres one
+    # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets.
+    measure_in_process_proof(
+        interaction_id="py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_local_select", small=20, large=1_000, run=run,
+        budgets={"candidate_rows": 0, "membership_rows": 0, "filesystem_enumerations": 0, "stat_calls": 25, "open_calls": 5,
+                 "media_parses": 1},
+        growth=("stat_calls", 0),
+    )
 
 
 class _ArtboxConnection:
@@ -1402,7 +1428,14 @@ def test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_
         assert all(entries[path]["cover_revision"] == hashlib.sha256(clicked).hexdigest() for path in track_paths)
         return counts
 
-    measure_scale_pair(run=run, **_registered("py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_additional_artwork"))
+    # BI-20 (audit 2026-12-09): the route's registered contract is the real-Postgres one
+    # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets.
+    measure_in_process_proof(
+        interaction_id="py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_additional_artwork", small=20, large=1_000, run=run,
+        budgets={"candidate_rows": 0, "membership_rows": 0, "filesystem_enumerations": 0, "stat_calls": 15, "path_resolves": 27,
+                 "open_calls": 5, "media_parses": 1, "sql_statements": 19, "returned_rows": 9, "pool_leases": 4},
+        growth=("stat_calls", 0),
+    )
 
 
 def test_cover_lookup_save_remote_route_contract_reads_only_the_selected_album_at_production_library_size(
@@ -1462,7 +1495,14 @@ def test_cover_lookup_save_remote_route_contract_reads_only_the_selected_album_a
             request()
         return counts
 
-    measure_scale_pair(run=run, **_registered("py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_save_remote"))
+    # BI-20 (audit 2026-12-09): the route's registered contract is the real-Postgres one
+    # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets.
+    measure_in_process_proof(
+        interaction_id="py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_save_remote", small=20, large=1_000, run=run,
+        budgets={"candidate_rows": 0, "membership_rows": 0, "filesystem_enumerations": 0, "stat_calls": 12, "open_calls": 0,
+                 "media_parses": 0},
+        growth=("stat_calls", 0),
+    )
 
 
 def _problematic_rows(track_count: int) -> list[dict[str, object]]:

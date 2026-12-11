@@ -19,7 +19,7 @@ from music_app.services.generated_preview_storage_postgres import PostgresGenera
 from tests.e2e.support import isolatedPostgres
 from tests.py.asgi_testing import decode_json, run_asgi_request
 from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair
-from tests.py.live_route_scans import counting_postgres, live_asgi_app
+from tests.py.live_route_scans import counting_postgres, live_asgi_app, settle_background_writes
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
 SELECTED = ("Selected Artist/Selected Album/01.flac", "Selected Artist/Selected Album/02.flac")
@@ -364,19 +364,22 @@ def _measure(library, interaction_id: str) -> OperationCounts:
     request, setup = REQUESTS[interaction_id], SETUPS.get(interaction_id, lambda _library: None)
     setup(library)
     request(library)  # uncounted: settles process-wide setup and caches
+    settle_background_writes()
     setup(library)
     counts = OperationCounts()
     with counting_postgres(library.monkeypatch, counts):
         request(library)
+    # The relation drain the request queued is its own entry (queue_journaled_relation_drain); it finishes
+    # here, outside the route's count, before the next measurement.
+    settle_background_writes()
     return counts
 
 
 @pytest.mark.parametrize("interaction_id", sorted(REQUESTS))
 def test_route_reads_library_tables_by_key_at_production_library_size(library, interaction_id):
+    # The entry's registered contract is this test; it budgets scanned_rows only (owner, 2026-12-10). A route
+    # that also has a proof on doubles keeps that proof's own budgets there.
     entry = _checked_in_entries()[interaction_id]
-    # A route whose own contract is another test (on doubles) keeps its other metrics there; on real Postgres
-    # this test proves the rows Postgres read for it. A route this test owns is held to all it counts.
-    own_contract = entry["testIdentity"] == "test_route_reads_library_tables_by_key_at_production_library_size"
 
     def run(album_count: int) -> OperationCounts:
         library.grow(album_count)
@@ -384,7 +387,7 @@ def test_route_reads_library_tables_by_key_at_production_library_size(library, i
         counts = _measure(library, interaction_id)
         print(f"{interaction_id} at {album_count} albums: scanned_rows={counts.scanned_rows} "
               f"sql_statements={counts.sql_statements} returned_rows={counts.returned_rows}")
-        return counts if own_contract else OperationCounts(scanned_rows=counts.scanned_rows)
+        return counts
 
     measure_scale_pair(
         interaction_id=interaction_id,

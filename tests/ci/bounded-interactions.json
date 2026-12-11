@@ -9283,7 +9283,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -9292,8 +9293,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 5,
-        "sql_statements": 1
+        "scanned_rows": 5
       },
       "growth": {
         "metric": "scanned_rows",
@@ -9362,7 +9362,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -9371,8 +9372,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 5,
-        "sql_statements": 1
+        "scanned_rows": 5
       },
       "growth": {
         "metric": "scanned_rows",
@@ -9457,7 +9457,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -9466,8 +9467,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 5,
-        "sql_statements": 1
+        "scanned_rows": 5
       },
       "growth": {
         "metric": "scanned_rows",
@@ -9552,7 +9552,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -9561,8 +9562,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 5,
-        "sql_statements": 1
+        "scanned_rows": 5
       },
       "growth": {
         "metric": "scanned_rows",
@@ -10008,7 +10008,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -10017,8 +10018,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 10,
-        "sql_statements": 3
+        "scanned_rows": 10
       },
       "growth": {
         "metric": "scanned_rows",
@@ -10076,7 +10076,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -10085,8 +10086,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 50,
-        "sql_statements": 1
+        "scanned_rows": 50
       },
       "growth": {
         "metric": "scanned_rows",
@@ -10944,7 +10944,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -10953,8 +10954,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 100,
-        "sql_statements": 2
+        "scanned_rows": 100
       },
       "growth": {
         "metric": "scanned_rows",
@@ -10978,7 +10978,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -10987,20 +10988,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 0,
-        "stat_calls": 4,
-        "path_resolves": 1,
-        "open_calls": 0,
-        "media_parses": 0,
-        "sql_statements": 5,
         "scanned_rows": 480
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_media_path_bounded_contracts.py::test_loop_create_route_contract_resolves_only_the_posted_source_at_production_library_size tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_loop_create_route_contract_resolves_only_the_posted_source_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_media_path_bounded_contracts.py::test_loop_create_route_contract_resolves_only_the_posted_source_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -11016,7 +11011,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "selected-set",
       "proof": "contract",
@@ -11025,17 +11021,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 0,
-        "stat_calls": 83,
-        "open_calls": 0,
         "scanned_rows": 190
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_loop_persistence_seams.py::test_scoped_loop_delete_contract_probes_its_previews_at_production_loop_count tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_scoped_loop_delete_contract_probes_its_previews_at_production_loop_count",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_loop_persistence_seams.py::test_scoped_loop_delete_contract_probes_its_previews_at_production_loop_count",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert fix(loops) to restore the preview glob, with its contract."
     },
     {
@@ -11293,7 +11286,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -11302,8 +11296,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 180,
-        "sql_statements": 10
+        "scanned_rows": 180
       },
       "growth": {
         "metric": "scanned_rows",
@@ -11702,7 +11695,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -11711,20 +11705,14 @@
         "production": 1000
       },
       "budgets": {
-        "candidate_rows": 0,
-        "membership_rows": 0,
-        "filesystem_enumerations": 1,
-        "stat_calls": 18,
-        "open_calls": 0,
-        "media_parses": 0,
         "scanned_rows": 85
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_add_remote_route_contract_reads_only_the_selected_album_at_production_library_size tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_cover_lookup_add_remote_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_add_remote_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -11744,7 +11732,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -11753,24 +11742,14 @@
         "production": 1000
       },
       "budgets": {
-        "candidate_rows": 0,
-        "membership_rows": 0,
-        "filesystem_enumerations": 0,
-        "stat_calls": 15,
-        "path_resolves": 27,
-        "open_calls": 5,
-        "media_parses": 1,
-        "sql_statements": 19,
-        "returned_rows": 9,
-        "pool_leases": 4,
         "scanned_rows": 625
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_album_at_production_library_size tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert fix(covers) newest accepted cover save wins (0322) and fix(covers) shared-folder user choice, with their contract."
     },
     {
@@ -11785,7 +11764,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -11794,17 +11774,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 1,
-        "stat_calls": 4,
-        "path_resolves": 7,
         "scanned_rows": 65
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_additional_artwork_remove_route_contract_reads_only_the_selected_album_at_production_library_size tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_cover_lookup_additional_artwork_remove_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_additional_artwork_remove_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -11838,7 +11815,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "selected-set",
       "proof": "contract",
@@ -11847,18 +11825,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 3,
-        "stat_calls": 12,
-        "open_calls": 3,
-        "media_parses": 3,
         "scanned_rows": 130
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_cover_state.py::test_cover_gallery_contract_reads_only_the_selected_album_at_production_library_size tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_cover_gallery_contract_reads_only_the_selected_album_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_cover_state.py::test_cover_gallery_contract_reads_only_the_selected_album_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -11874,7 +11848,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "selected-set",
       "proof": "contract",
@@ -11883,17 +11858,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 1,
-        "stat_calls": 14,
-        "open_calls": 0,
         "scanned_rows": 65
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_cover_gallery_mark_seen_route_contract_probes_only_the_selected_album_at_production_library_size tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_cover_gallery_mark_seen_route_contract_probes_only_the_selected_album_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_library_route_bounded_contracts.py::test_cover_gallery_mark_seen_route_contract_probes_only_the_selected_album_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -11911,7 +11883,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -11920,18 +11893,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 1,
-        "stat_calls": 9,
-        "open_calls": 0,
-        "media_parses": 2,
         "scanned_rows": 260
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_cover_workflow.py::test_delete_local_cover_contract_reselects_within_the_album_at_production_library_size tests/py/test_cover_state.py::test_cover_gallery_contract_reads_only_the_selected_album_at_production_library_size tests/py/test_cover_workflow.py::test_album_root_resolution_contract_probes_only_the_selected_disc_folder_at_production_library_size tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_delete_local_cover_contract_reselects_within_the_album_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_cover_workflow.py::test_delete_local_cover_contract_reselects_within_the_album_at_production_library_size tests/py/test_cover_state.py::test_cover_gallery_contract_reads_only_the_selected_album_at_production_library_size tests/py/test_cover_workflow.py::test_album_root_resolution_contract_probes_only_the_selected_disc_folder_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction.",
       "forbiddenWork": [
         "library-state-scan",
@@ -11956,7 +11925,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -11965,20 +11935,14 @@
         "production": 1000
       },
       "budgets": {
-        "candidate_rows": 0,
-        "membership_rows": 0,
-        "filesystem_enumerations": 0,
-        "stat_calls": 25,
-        "open_calls": 5,
-        "media_parses": 1,
         "scanned_rows": 255
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_local_select_route_contract_reads_only_the_selected_album_at_production_library_size tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_cover_lookup_local_select_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_local_select_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert fix(covers) request-local inventory and fix(move) artist probe, with their contracts.",
       "forbiddenWork": [
         "library-state-scan",
@@ -12006,7 +11970,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -12015,21 +11980,14 @@
         "production": 1000
       },
       "budgets": {
-        "sql_statements": 2,
-        "returned_rows": 3,
-        "builder_calls": 0,
-        "candidate_rows": 0,
-        "membership_rows": 0,
-        "invalidations": 0,
-        "worker_wakes": 1,
         "scanned_rows": 195
       },
       "growth": {
-        "metric": "returned_rows",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_cover_save_bounded_contracts.py::test_cover_save_contract_next_cover_lookup_and_rules_grow_with_the_saved_album tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_cover_save_contract_next_cover_lookup_and_rules_grow_with_the_saved_album",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_cover_save_bounded_contracts.py::test_cover_save_contract_next_cover_lookup_and_rules_grow_with_the_saved_album",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the scoped cover-save invalidation and its contract.",
       "forbiddenWork": [
         "library-state-scan",
@@ -12067,7 +12025,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -12076,20 +12035,14 @@
         "production": 1000
       },
       "budgets": {
-        "candidate_rows": 0,
-        "membership_rows": 0,
-        "filesystem_enumerations": 0,
-        "stat_calls": 12,
-        "open_calls": 0,
-        "media_parses": 0,
         "scanned_rows": 80
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_save_remote_route_contract_reads_only_the_selected_album_at_production_library_size tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_cover_lookup_save_remote_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_save_remote_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -12105,7 +12058,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "selected-set",
       "proof": "contract",
@@ -12114,17 +12068,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 1,
-        "stat_calls": 14,
-        "open_calls": 0,
         "scanned_rows": 590
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_cover_workflow.py::test_album_root_resolution_contract_probes_only_the_selected_disc_folder_at_production_library_size tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_album_root_resolution_contract_probes_only_the_selected_disc_folder_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_cover_workflow.py::test_album_root_resolution_contract_probes_only_the_selected_disc_folder_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -12154,7 +12105,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -12163,8 +12115,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 5,
-        "sql_statements": 2
+        "scanned_rows": 5
       },
       "growth": {
         "metric": "scanned_rows",
@@ -12201,7 +12152,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -12210,8 +12162,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 5,
-        "sql_statements": 3
+        "scanned_rows": 5
       },
       "growth": {
         "metric": "scanned_rows",
@@ -12539,7 +12490,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -12548,8 +12500,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 85,
-        "sql_statements": 1
+        "scanned_rows": 85
       },
       "growth": {
         "metric": "scanned_rows",
@@ -13041,7 +12992,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -13050,18 +13002,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 0,
-        "stat_calls": 9,
-        "open_calls": 0,
-        "sql_statements": 1,
         "scanned_rows": 30
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_media_path_bounded_contracts.py::test_waveform_route_contract_probes_only_the_requested_file_at_production_library_size tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_waveform_route_contract_probes_only_the_requested_file_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_media_path_bounded_contracts.py::test_waveform_route_contract_probes_only_the_requested_file_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -13321,7 +13269,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -13330,19 +13279,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 0,
-        "stat_calls": 14,
-        "open_calls": 2,
-        "media_parses": 0,
-        "sql_statements": 1,
         "scanned_rows": 50
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_media_path_bounded_contracts.py::test_cover_route_contract_probes_only_the_requested_cover_previews_at_production_library_size tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_cover_route_contract_probes_only_the_requested_cover_previews_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_media_path_bounded_contracts.py::test_cover_route_contract_probes_only_the_requested_cover_previews_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -13597,7 +13541,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -13606,8 +13551,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 50,
-        "sql_statements": 1
+        "scanned_rows": 50
       },
       "growth": {
         "metric": "scanned_rows",
@@ -13628,7 +13572,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -13637,8 +13582,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 50,
-        "sql_statements": 1
+        "scanned_rows": 50
       },
       "growth": {
         "metric": "scanned_rows",
@@ -13661,7 +13605,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -13670,18 +13615,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 0,
-        "stat_calls": 6,
-        "open_calls": 1,
-        "sql_statements": 1,
         "scanned_rows": 60
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_media_path_bounded_contracts.py::test_track_route_contract_probes_only_the_requested_file_at_production_library_size tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_track_route_contract_probes_only_the_requested_file_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_media_path_bounded_contracts.py::test_track_route_contract_probes_only_the_requested_file_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -16083,7 +16024,8 @@
       ],
       "rules": [
         "BI-03",
-        "BI-08"
+        "BI-08",
+        "BI-20"
       ],
       "workClass": "constant",
       "proof": "contract",
@@ -16092,18 +16034,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 0,
-        "stat_calls": 3,
-        "open_calls": 1,
-        "sql_statements": 0,
         "scanned_rows": 50
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_media_path_bounded_contracts.py::test_private_boundary_contract_resolves_restricted_artwork_from_the_root_snapshot_at_production_library_size tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_private_boundary_contract_resolves_restricted_artwork_from_the_root_snapshot_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_media_path_bounded_contracts.py::test_private_boundary_contract_resolves_restricted_artwork_from_the_root_snapshot_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert fix(boundary) restricted artwork root snapshot and its contract; that restores the root-settings reload on each restricted artwork request."
     },
     {

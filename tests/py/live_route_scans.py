@@ -7,6 +7,7 @@ answer it: every connection the route takes, from the shared pool or opened dire
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import fields
 
 from tests.py.bounded_interactions import CountingConnection, OperationCounts
 
@@ -24,25 +25,49 @@ class _ScanCountingConnection(CountingConnection):
 
 @contextmanager
 def counting_postgres(monkeypatch, counts: OperationCounts):
-    """Counts statements, rows and scanned table rows on every Postgres connection used inside the block."""
+    """Counts statements, rows and scanned table rows on every Postgres connection used inside the block.
+
+    `counts` holds what ran inside the block only. Background work the block queued (the journaled relation
+    drain) can keep running on a connection it leased inside the block; its later statements go to a window
+    that has closed, never to `counts`.
+    """
     import psycopg
 
     from music_app.services import postgres_connections
 
     lease, connect = postgres_connections._lease_connection, psycopg.connect
+    window = OperationCounts()
 
     @contextmanager
     def counted_lease(*args, **kwargs):
         with lease(*args, **kwargs) as connection:
-            yield _ScanCountingConnection(connection, counts, scan_rows=True)
+            yield _ScanCountingConnection(connection, window, scan_rows=True)
 
     def counted_connect(*args, **kwargs):
-        return _ScanCountingConnection(connect(*args, **kwargs), counts, scan_rows=True)
+        return _ScanCountingConnection(connect(*args, **kwargs), window, scan_rows=True)
 
-    with monkeypatch.context() as patch:
-        patch.setattr(postgres_connections, "_lease_connection", counted_lease)
-        patch.setattr(psycopg, "connect", counted_connect)
-        yield counts
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(postgres_connections, "_lease_connection", counted_lease)
+            patch.setattr(psycopg, "connect", counted_connect)
+            yield counts
+    finally:
+        for field in fields(OperationCounts):
+            counts.count(field.name, getattr(window, field.name))
+
+
+def settle_background_writes(*, rounds: int = 5) -> None:
+    """Waits until the work a request queued on the cache-write executor, the journaled relation drain and the
+    follow-ups it queues, has finished, so it cannot run into the next measurement."""
+    from music_app.services import gallery_projection_postgres
+    from music_app.services.cache import _CACHE_WRITE_EXECUTOR
+
+    for _ in range(rounds):
+        _CACHE_WRITE_EXECUTOR.submit(lambda: None).result(timeout=120)
+        with gallery_projection_postgres._PENDING_LOCK:
+            if not gallery_projection_postgres._PENDING:
+                return
+    raise AssertionError(f"queued gallery projection work did not settle: {sorted(gallery_projection_postgres._PENDING)}")
 
 
 def live_asgi_app(fixture, tmp_path, monkeypatch):

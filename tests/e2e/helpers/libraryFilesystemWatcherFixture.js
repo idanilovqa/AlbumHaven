@@ -29,6 +29,7 @@ const WATCHER_FIXTURE_DIRECTORIES = [
   'watcher-full-size-art',
   'watcher-saved-covers',
   'watcher-release-save',
+  'lossless-formats-playback',
 ];
 
 export function resolveWatcherFixtureMediaRoot(environment = process.env) {

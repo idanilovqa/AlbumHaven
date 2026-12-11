@@ -106118,5 +106118,34 @@
       "filesystemCopy": "media/cases/missing-track-playback"
     },
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackLosslessFormats.functional.spec.js",
+    "case": "FTC-PLAYER-036 a WavPack and TTA album appears in the gallery with its tags and lengths, and both formats play",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "watcher:lossless-formats-playback"
+    ],
+    "filesystemScenarios": [
+      "generated:lossless-formats-playback"
+    ],
+    "expectedContracts": [
+      "wavpack-tta-album-shown-in-gallery",
+      "wavpack-tta-album-details-tags-and-lengths",
+      "wavpack-track-heard-and-time-moves",
+      "tta-track-heard-and-time-moves"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:lossless-formats-playback",
+      "filesystemCopy": "media/cases/lossless-formats-playback"
+    },
+    "ownerApproval": "approved"
   }
 ]

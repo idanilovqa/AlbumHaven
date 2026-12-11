@@ -59,7 +59,7 @@ test('FTC-ALBUM-DETAILS-045 an album opened again shows at once from memory, ask
       albumKey = await galleryActions.readAlbumKeyByName(ALBUM.album);
       expect(albumKey).not.toBe('');
       first = await open('first-open', ORIGINAL_TITLES);
-      expect(albumRequests().filter(request => request.status === 200)).toHaveLength(1);
+      await expect.poll(() => albumRequests().filter(request => request.status === 200).length).toBe(1);
       await trackModalActions.close();
     });
 

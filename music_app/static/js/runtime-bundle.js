@@ -18895,6 +18895,29 @@ function placePointerMenu(menu, x, y) {
   menu.style.top = `${clamp(top, bottomLimit - rect.height)}px`;
 }
 
+// A scroll event arrives in the frame after its scroll: a card scrolled into view and right-clicked at once
+// reports that scroll only once its menu is open. The menu remembers where the page and every scroller under
+// the pointer stood when it opened, and a scroll closes it only when one of them has really moved since.
+function recordPointerMenuScrollOrigin(menu, x, y) {
+  const origin = new Map();
+  const record = (element) => { if (element) origin.set(element, [element.scrollTop, element.scrollLeft]); };
+  for (let element = document.elementFromPoint?.(x, y); element; element = element.parentElement) record(element);
+  record(document.scrollingElement);
+  menu.scrollOrigin = origin;
+}
+
+function pointerMenuScrolledSinceOpen(menu, event) {
+  const target = event?.target === document ? document.scrollingElement : event?.target;
+  const origin = menu?.scrollOrigin?.get(target);
+  return !origin || origin[0] !== target.scrollTop || origin[1] !== target.scrollLeft;
+}
+
+function hideAlbumCardContextMenuOnScroll(event) {
+  const menu = document.getElementById('album-card-context-menu');
+  if (menu && !menu.hidden && !pointerMenuScrolledSinceOpen(menu, event)) return;
+  hideAlbumCardContextMenu();
+}
+
 function hideAlbumCardContextMenu() {
   const menu = document.getElementById('album-card-context-menu');
   if (!menu) return;
@@ -18902,6 +18925,7 @@ function hideAlbumCardContextMenu() {
   menu.dataset.albumKey = '';
   menu.dataset.menuKind = '';
   menu.albumContext = null;
+  menu.scrollOrigin = null;
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
 
@@ -18941,6 +18965,7 @@ function showAlbumCardContextMenu(x, y, album) {
       : '',
     ...separateItems,
   ].join('');
+  recordPointerMenuScrollOrigin(menu, x, y);
   menu.hidden = false;
   placePointerMenu(menu, x, y);
   if (typeof activateTriggerSurface === 'function') {
@@ -22295,7 +22320,10 @@ function openTrackModal(album, options = {}) {
 
 // INT-036: gallery copies leave out track rows (display titles and featured credits) to keep the
 // gallery payload small. An album opened from one still renders at once, and its keyed, shared
-// /album-details request adds the rows in place when it answers.
+// /album-details request adds the rows in place when it answers. The gallery copy can also predate a
+// cover the server has applied since (an automatic provider cover): when the page shows no cover and the
+// server's details have one, the page is drawn again with it (FTC-COVERS-018). Details from the device
+// copy, or a held copy, never replace a cover the page already shows.
 function completeTrackModalTrackRows(album) {
   if (Array.isArray(album?.track_rows)) return;
   const albumKey = String(getAlbumRequestKey(album) || '').trim();
@@ -22307,8 +22335,14 @@ function completeTrackModalTrackRows(album) {
     const openAlbum = state.modalReleases?.[state.modalReleaseIndex];
     if (!Array.isArray(details?.track_rows) || els.overlay?.hidden
       || String(getAlbumRequestKey(openAlbum) || '').trim() !== albumKey) return;
-    state.modalReleases[state.modalReleaseIndex] = { ...openAlbum, track_rows: details.track_rows };
-    if (typeof applyAlbumTrackRows === 'function') applyAlbumTrackRows(els.list, details.track_rows);
+    const coverArrived = !details.fromDeviceCopy && !albumHasDisplayCover(openAlbum) && albumHasDisplayCover(details);
+    const coverFields = coverArrived
+      ? Object.fromEntries(Object.entries(details).filter(([field]) => field.includes('cover')))
+      : {};
+    const updated = { ...openAlbum, ...coverFields, track_rows: details.track_rows };
+    state.modalReleases[state.modalReleaseIndex] = updated;
+    if (coverArrived) renderTrackModalRelease(updated);
+    if (typeof applyAlbumTrackRows === 'function') applyAlbumTrackRows(getTrackModalElements().list, details.track_rows);
   }).catch((error) => {
     console.error('[AlbumHaven][AlbumDetails] Failed to load track credits.', error);
   });
@@ -37918,6 +37952,7 @@ async function loadNextProblematicFilesPage() {
   const requestToken = Number(state.utility.problematicSummaryRequestToken || 0);
   const cursor = String(state.utility.problematicNextCursor || '');
   let answered = false;
+  let dropped = false;
   const request = (async () => {
     try {
       const response = await fetch(`/utilities/problematic-files?limit=50&cursor=${encodeURIComponent(cursor)}`, {
@@ -37925,7 +37960,13 @@ async function loadNextProblematicFilesPage() {
       });
       if (!response.ok) return null;
       const data = await response.json();
-      if (Number(state.utility.problematicSummaryRequestToken || 0) !== requestToken) return null;
+      // A refresh started since (a new token) or committed since (a new cursor) owns the list now: rows read
+      // after this page's cursor would skip the rows between the refreshed list's end and it (FTC-UTIL-PROBLEMS-009).
+      if (Number(state.utility.problematicSummaryRequestToken || 0) !== requestToken
+          || String(state.utility.problematicNextCursor || '') !== cursor) {
+        dropped = true;
+        return null;
+      }
       const { summaryItems } = validateProblematicSummaryPayload(data);
       const known = new Set((state.utility.problematicFiles || []).map((item) => String(item?.key || '')));
       const additions = summaryItems.filter((item) => item?.key && !known.has(String(item.key)));
@@ -37948,8 +37989,9 @@ async function loadNextProblematicFilesPage() {
       return null;
     } finally {
       if (state.utility.problematicPageLoadPromise === request) state.utility.problematicPageLoadPromise = null;
-      // Rendered once the page is no longer in flight, so a list still at its end asks for the next one.
-      if (answered && state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+      // Rendered once the page is no longer in flight, so a list still at its end asks for the next one,
+      // from the current cursor when this answer was dropped (a refresh still loading renders when it lands).
+      if ((answered || (dropped && !state.utility.loading)) && state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
     }
   })();
   state.utility.problematicPageLoadPromise = request;
@@ -43178,11 +43220,24 @@ function retainCoverLookupTaskImageUntilReplacementDecodes(retainedImage, incomi
   if (incomingImage.complete === true) promoteReplacement();
 }
 
+// A targeted update leaves a card rendered from the same markup alone, and gives a changed card its new content
+// around the same Open button node, so a press or a pointer on that button outlives the update (FTC-COVERS-037).
 function updateCoverLookupTaskCardInPlace(retainedCard, incomingCard) {
   if (!retainedCard || !incomingCard) return;
+  const markup = String(incomingCard.outerHTML || '');
+  if (markup && retainedCard.__coverLookupRenderedMarkup === markup) return;
   const retainedImage = retainedCard.querySelector?.('img.cover-lookup-task-cover');
-  syncCoverLookupElementAttributes(retainedCard, incomingCard);
-  retainedCard.innerHTML = incomingCard.innerHTML;
+  // A copy: the incoming card stays whole in the rendered window, whose membership the drawer reads next.
+  const incomingCopy = incomingCard.cloneNode(true);
+  // Both cards were found by their Open button.
+  const retainedOpener = retainedCard.querySelector('[data-open-cover-lookup-task]');
+  const incomingOpener = incomingCopy.querySelector('[data-open-cover-lookup-task]');
+  syncCoverLookupElementAttributes(retainedCard, incomingCopy);
+  syncCoverLookupElementAttributes(retainedOpener, incomingOpener);
+  retainedOpener.innerHTML = incomingOpener.innerHTML;
+  incomingOpener.replaceWith(retainedOpener);
+  retainedCard.replaceChildren(...incomingCopy.childNodes);
+  retainedCard.__coverLookupRenderedMarkup = markup;
   const incomingImage = retainedCard.querySelector?.('img.cover-lookup-task-cover');
   retainCoverLookupTaskImageUntilReplacementDecodes(retainedImage, incomingImage);
 }
@@ -43291,6 +43346,9 @@ function rebuildCoverLookupDrawerMarkup(body, markup, taskIds = []) {
   body.innerHTML = markup;
   body.querySelectorAll?.('[data-open-cover-lookup-task]').forEach((taskElement) => {
     const taskId = String(taskElement.getAttribute?.('data-open-cover-lookup-task') || '');
+    // What the card was rendered from, before a retained button moves in: a later targeted update compares with it.
+    const card = taskElement.closest?.('.cover-lookup-task-card');
+    if (card) card.__coverLookupRenderedMarkup = String(card.outerHTML || '');
     const retainedTask = retainedTasks.get(taskId);
     if (retainedTask?.markup === String(taskElement.outerHTML || '')) {
       taskElement.replaceWith(retainedTask.element);
@@ -66838,9 +66896,7 @@ window.addEventListener('pageshow', (event) => {
 window.addEventListener('resize', () => {
   hideAlbumCardContextMenu();
 });
-window.addEventListener('scroll', () => {
-  hideAlbumCardContextMenu();
-}, true);
+window.addEventListener('scroll', hideAlbumCardContextMenuOnScroll, true);
 
 if (typeof syncArtistsDrawerVisibility === 'function') {
   syncArtistsDrawerVisibility();

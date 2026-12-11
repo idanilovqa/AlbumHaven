@@ -660,7 +660,16 @@ def test_repair_album_route_contract_reads_only_the_repaired_album_at_production
             assert set(finalized[-1]["updated_file_cache"]) == set(finalized[-1]["previous_file_cache"]) == {album_paths[0]}
         return counts
 
-    measure_scale_pair(run=run, **_registered("py:routes/api_wave_a_asgi_routes.py#utilities_repair_album"))
+    # BI-20: the route's registered contract is the real-Postgres one
+    # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets.
+    measure_in_process_proof(
+        interaction_id="py:routes/api_wave_a_asgi_routes.py#utilities_repair_album",
+        small=20,
+        large=160_000,
+        run=run,
+        budgets={"candidate_rows": 0, "membership_rows": 0, "filesystem_enumerations": 0, "stat_calls": 1},
+        growth=("candidate_rows", 0),
+    )
 
 
 class _EditTagsDatabase:

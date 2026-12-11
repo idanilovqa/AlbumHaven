@@ -346,12 +346,74 @@ REQUESTS[
     "py:services/private_route_boundary.py#install_private_route_boundary.<locals>.require_private_authentication"
 ] = _restricted_loop_artwork
 
+# Repair Album -------------------------------------------------------------------------------------------------
+
+# The inventory keeps a track's title repaired for display, and its artist as tagged.
+_MIS_DECODED_ARTIST, _REPAIRED_ARTIST = "Ã‰tÃ©", "Été"
+
+
+def _mis_decoded_first_track(library) -> None:
+    """The selected album's first track is a real FLAC whose artist is mis-decoded, in its file and in the
+    inventory (through the app's own targeted write) and in the runtime mirror an earlier repair filled, as a
+    watcher publishes an outside change."""
+    import struct
+
+    from mutagen import flac
+
+    from music_app.services.cache import save_cache_updates_to_disk_for_config
+
+    path = Path(library.track_paths[0])
+    streaminfo = struct.pack(">HH", 4096, 4096) + bytes(6)
+    # 44.1 kHz, 2 channels, 16 bits, 441000 samples.
+    streaminfo += ((44100 << 44) | (1 << 41) | (15 << 36) | 441000).to_bytes(8, "big") + bytes(16)
+    path.write_bytes(b"fLaC" + bytes((0x80,)) + len(streaminfo).to_bytes(3, "big") + streaminfo + bytes(4096))
+    audio = flac.FLAC(path)
+    audio["title"], audio["album"], audio["artist"] = ["01"], ["Selected Album"], [_MIS_DECODED_ARTIST]
+    audio.save()
+    current = library.fixture.adapter.load_file_entries({str(path)})[str(path)]
+    save_cache_updates_to_disk_for_config(library.app.state.config, {str(path): {
+        **current, "artist": _MIS_DECODED_ARTIST, "mtime": path.stat().st_mtime, "size": path.stat().st_size}})
+    settle_background_writes()
+    mirror = library.app.state.library_state.get("file_cache")
+    if isinstance(mirror, dict) and str(path) in mirror:
+        mirror[str(path)] = library.fixture.adapter.load_file_entries({str(path)})[str(path)]
+
+
+def _repair_artist(library) -> None:
+    from mutagen import flac
+
+    path = library.track_paths[0]
+    _status, _headers, body = library.request("POST", "/utilities/repair-album", json_body={
+        "confirmed": True, "album": library.album_payload(), "selected_rows": [f"{path}::artist"]})
+    result = decode_json(body)
+    assert result["ok"] is True and result["changed_count"] == 1, result
+    assert result["save_task_id"], "the media write finalizes as a save task"
+    assert flac.FLAC(path)["artist"] == [_REPAIRED_ARTIST], "the file's tag is repaired"
+
+
+def _repaired_artist_persisted(library) -> None:
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    path = library.track_paths[0]
+    entry = PostgresLibraryBrowseRepository(library.app.state.config).build_track_file_entries_by_paths({path})[path]
+    assert entry["artist"] == _REPAIRED_ARTIST, "the repaired artist is persisted"
+
+
+REQUESTS["py:routes/api_wave_a_asgi_routes.py#utilities_repair_album"] = _repair_artist
+
 # Uncounted setup before each measured request.
 SETUPS = {
+    "py:routes/api_wave_a_asgi_routes.py#utilities_repair_album": _mis_decoded_first_track,
     "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_save_remote": lambda library: library.state.update(
         task_id=_add_remote(library)),
     "py:routes/admin_asgi.py#update_preview_storage": lambda library: library.state.update(
         preview_storage_revision=_preview_storage_revision(library)),
+}
+
+
+# Uncounted checks after each measured request.
+CHECKS = {
+    "py:routes/api_wave_a_asgi_routes.py#utilities_repair_album": _repaired_artist_persisted,
 }
 
 
@@ -372,6 +434,7 @@ def _measure(library, interaction_id: str) -> OperationCounts:
     # The relation drain the request queued is its own entry (queue_journaled_relation_drain); it finishes
     # here, outside the route's count, before the next measurement.
     settle_background_writes()
+    CHECKS.get(interaction_id, lambda _library: None)(library)
     return counts
 
 

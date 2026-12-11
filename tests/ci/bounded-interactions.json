@@ -10996,26 +10996,24 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "selected-set",
       "proof": "contract",
       "cardinalities": {
         "small": 20,
-        "production": 160000
+        "production": 1000
       },
       "budgets": {
-        "candidate_rows": 0,
-        "membership_rows": 0,
-        "filesystem_enumerations": 0,
-        "stat_calls": 1
+        "scanned_rows": 2811
       },
       "growth": {
-        "metric": "candidate_rows",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_repair_album_route_contract_reads_only_the_repaired_album_at_production_track_count",
-      "testIdentity": "test_repair_album_route_contract_reads_only_the_repaired_album_at_production_track_count",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_library_route_bounded_contracts.py::test_repair_album_route_contract_reads_only_the_repaired_album_at_production_track_count",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert fix(repair) selected-set album rebuild and problematic lookup with its contract; that restores the whole-cache scans and full album merge-sort on the request."
     },
     {

@@ -102,7 +102,7 @@ def postgres_app(library_app, monkeypatch):  # noqa: F811 - the imported fixture
     from music_app.services import album_cover_candidate_snapshots_postgres as snapshots
 
     monkeypatch.setattr(api_read_asgi_routes, "_is_postgres_utility_projection_request", lambda _request: True)
-    monkeypatch.setattr(api_read_asgi_routes, "load_problematic_artist_items", lambda _request: [])
+    monkeypatch.setattr(api_read_asgi_routes, "load_problematic_artist_items", lambda _request, **_page: [])
     monkeypatch.setattr(api_read_asgi_routes, "_project_library_watch_health_for_request", lambda _request: {"problems": []})
     monkeypatch.setattr(
         api_wave_d_asgi_routes, "mark_cover_lookup_notifications_action_taken_for_track_paths",

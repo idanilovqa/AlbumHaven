@@ -65,6 +65,10 @@ export class ScanPage extends BasePage {
     return '#library-loader-phase-guide [data-scan-stage].is-current';
   }
 
+  get completePhaseSelector() {
+    return '#library-loader-phase-guide [data-scan-stage].is-complete';
+  }
+
   get progressDetailSelector() {
     return '.library-loader-progress-detail';
   }
@@ -637,6 +641,13 @@ export class ScanPage extends BasePage {
           .filter(visible)
           .map((phase) => String(phase.querySelector('strong')?.textContent || '').trim());
         currentPhaseTitles.forEach(appendTitle);
+        // A stage shorter than one status poll is never drawn as current. The guide still shows that it
+        // ran: complete, with the elapsed time the server recorded for it. Complete alone is not enough,
+        // since every stage before the current one is drawn complete.
+        Array.from(document.querySelectorAll(selectors.completePhaseSelector))
+          .filter((phase) => visible(phase)
+            && String(phase.querySelector('[data-stage-progress]')?.textContent || '').includes('elapsed '))
+          .forEach((phase) => appendTitle(String(phase.querySelector('strong')?.textContent || '').trim()));
       };
       inspect();
       const observer = new MutationObserver(inspect);
@@ -655,6 +666,7 @@ export class ScanPage extends BasePage {
     }, {
       loaderSelector: this.loaderSelector,
       currentPhaseSelector: this.currentPhaseSelector,
+      completePhaseSelector: this.completePhaseSelector,
       progressTitleSelector: `${this.progressLineSelector} ${this.progressTitleSelector}`,
       titleSelector: this.titleSelector,
     });

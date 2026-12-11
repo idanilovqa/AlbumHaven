@@ -29,9 +29,8 @@ def test_every_named_album_read_finds_eligible_tracks_by_key(build):
     assert eligible.startswith(
         "select candidate_track.library_id, candidate_track.album_id, candidate_track.id as track_id")
     assert "from search_candidate_album_ids join bootstrap_context" in eligible
-    assert ("select keyed.* from library.local_tracks keyed where keyed.library_id = "
-            "search_candidate_album_ids.library_id and keyed.album_id = search_candidate_album_ids.album_id "
-            "offset 0") in eligible
+    assert ("select keyed.* from library.local_tracks keyed "
+            "where keyed.album_id = search_candidate_album_ids.album_id offset 0") in eligible
     assert ("select keyed.* from library.local_track_files keyed where keyed.track_id = candidate_track.id "
             "and keyed.scan_cache_stale is false offset 0") in eligible
     body = eligible.split(") as candidate_file", 1)[1].split("eligible_album_tracks", 1)[0]

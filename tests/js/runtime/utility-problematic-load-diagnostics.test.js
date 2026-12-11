@@ -363,6 +363,17 @@ function loadHelper(overrides = {}) {
       listBuilderSource.indexOf('function getFilteredProblematicAlbums('),
     ), context, { filename: listBuilderPath });
   }
+  // The settled saves a reload keeps over its pending items, and the list replacement they use.
+  if (typeof context.keepSettledProblematicSaves !== 'function') {
+    for (const [from, to] of [
+      ['function getAlbumTrackPaths(', 'function albumsHaveExactTrackMembership('],
+      ['function albumsShareTrackPath(', 'function findAlbumByTrackPaths('],
+      ['function replaceProblematicEntries(', 'function applyRepairResultToProblematicFiles('],
+    ]) {
+      vm.runInContext(listBuilderSource.slice(listBuilderSource.indexOf(from), listBuilderSource.indexOf(to)),
+        context, { filename: listBuilderPath });
+    }
+  }
   return { context, calls };
 }
 
@@ -3558,4 +3569,56 @@ test('a filter page that adds no shown row still lets the list at its end ask fo
     '/utilities/problematic-files?limit=50&reason=Missing+year&cursor=2',
   ]);
   assert.equal(context.state.utility.problematicServerSearchHasMore, false);
+});
+
+test('a reload keeps a settled save over its album\'s pending index row until a read shows the album evaluated (FTC-UTIL-PROBLEMS-017)', async () => {
+  const pages = [];
+  const json = (body) => ({ ok: true, status: 200, async json() { return body; } });
+  const { context } = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: false } }; },
+    async fetch() { return json(pages.shift()); },
+  });
+  const paths = ['Owner/Fix 11/01.flac'];
+  const before = { key: 'fix-11', name: 'Fix 11', track_paths: paths, detail_loaded: false,
+    problem_reasons: ['Missing year', 'Missing cover art'] };
+  const answer = { key: 'fix-11::year::2001', name: 'Fix 11', track_paths: paths, detail_loaded: false,
+    problem_reasons: ['Missing cover art'] };
+  const other = { key: 'other', name: 'Other', track_paths: ['Owner/Other/01.flac'], detail_loaded: false,
+    problem_reasons: ['Missing year'] };
+  const listed = () => JSON.parse(JSON.stringify(
+    context.state.utility.problematicFiles.map((item) => [item.key, item.problem_reasons])));
+  context.rememberSettledProblematicSave('fix-11', new Set(paths), answer);
+
+  // The index had not evaluated the save yet: its row is the one from before the save.
+  pages.push({ complete: true, has_more: false, items: [{ ...before, pending: true }, other] });
+  await context.loadProblematicFiles(true, { render: false });
+  assert.deepEqual(listed(), [[answer.key, answer.problem_reasons], [other.key, other.problem_reasons]],
+    'the save\'s answer stays in place of the pending row');
+
+  // The index evaluated the album: its row is the server's from now on.
+  const evaluated = { ...answer, problem_reasons: ['Missing cover art', 'Low bitrate'] };
+  pages.push({ complete: true, has_more: false, items: [evaluated, other] });
+  await context.loadProblematicFiles(true, { render: false });
+  assert.deepEqual(listed(), [[evaluated.key, evaluated.problem_reasons], [other.key, other.problem_reasons]]);
+  assert.equal(context.state.utility.problematicSettledSaves.length, 0, 'the evaluated save is no longer kept');
+});
+
+test('a save whose album left the list stays gone while the index still serves its pending row', async () => {
+  const pages = [];
+  const json = (body) => ({ ok: true, status: 200, async json() { return body; } });
+  const { context } = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: false } }; },
+    async fetch() { return json(pages.shift()); },
+  });
+  const paths = ['Owner/Fixed/01.flac'];
+  context.rememberSettledProblematicSave('fixed', new Set(paths), null);
+  pages.push({ complete: true, has_more: false, items: [
+    { key: 'fixed', name: 'Fixed', track_paths: paths, detail_loaded: false, problem_reasons: ['Missing year'], pending: true },
+  ] });
+  await context.loadProblematicFiles(true, { render: false });
+  assert.equal(context.state.utility.problematicFiles.length, 0, 'the fixed album does not come back');
+  // A complete read without the album shows it evaluated.
+  pages.push({ complete: true, has_more: false, items: [] });
+  await context.loadProblematicFiles(true, { render: false });
+  assert.equal(context.state.utility.problematicSettledSaves.length, 0);
 });

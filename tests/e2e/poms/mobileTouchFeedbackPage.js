@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test';
 import { MobilePolishPage } from './mobilePolishPage.js';
+import { waitForSettledMotion } from '../helpers/settledMotion.js';
 
 /** Trusted input plus read-only geometry; never substitutes an application response. */
 export class MobileTouchFeedbackPage extends MobilePolishPage {
@@ -126,6 +127,8 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
   }
   async expectDrawerAtAppBar(drawer) {
     await expect(drawer).toBeVisible();
+    // The drawer slides in sideways (180 ms), which its top never shows: read its box once the slide has ended.
+    await waitForSettledMotion(drawer);
     await expect.poll(async () => (await drawer.boundingBox()).y).toBeCloseTo((await this.visibleAppBar.boundingBox()).y + (await this.visibleAppBar.boundingBox()).height, 0);
     const box = await drawer.boundingBox(), player = await this.player.boundingBox();
     expect(box.y + box.height).toBeCloseTo(player.y, 0);

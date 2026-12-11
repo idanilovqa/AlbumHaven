@@ -92403,6 +92403,34 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-COVERS-072 a cover save on a two-artbox album with three releases keeps Album Details, its tab and both artboxes",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:watcher-release-save"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-release-save"
+    ],
+    "expectedContracts": [
+      "cover-save-keeps-album-details-open",
+      "cover-save-keeps-release-tab",
+      "cover-save-keeps-second-artbox",
+      "cover-save-never-blinks-either-artbox",
+      "cover-save-shows-no-album-changed-alert"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-release-save",
+      "filesystemCopy": "media/cases/watcher-release-save"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
     "case": "FTC-COVERS-069 a saved two-cover selection shows in the artboxes at once, never blank or partly drawn",
     "profile": "functional-core",
     "setupScope": "isolated",

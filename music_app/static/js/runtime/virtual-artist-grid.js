@@ -223,11 +223,17 @@ function buildAlbumCardCoverHtml(album, options = {}) {
   return `<img loading="${loadingAttribute}" fetchpriority="${fetchPriorityAttribute}" decoding="async" data-gallery-cover-priority="${coverPriority}" data-gallery-cover-src="${coverSrc}" data-production-cover-src="${coverSrc}" data-cover-visual-state="pending" aria-hidden="true" alt="${coverAlt}" data-cover-ref="${localCoverRef}" data-remote-cover-url="${remoteCoverUrl}" onload="handleAlbumDisplayCoverImageLoad(this)" onerror="handleAlbumDisplayCoverImageError(this)">`;
 }
 
-function refreshRenderedAlbumCoverOnly(updatedAlbum) {
+// A card whose decoded picture already is the album's cover keeps it: the same address, or (`savedPictureShown`)
+// the picture a cover save chose and showed at once, now confirmed under its saved address. The card's render key
+// names the saved cover, so a later gallery render reuses the card instead of drawing it again (owner 2026-12-11:
+// "it got selected in the gallery in the background - and then it reloaded extra time").
+function refreshRenderedAlbumCoverOnly(updatedAlbum, options = {}) {
   if (!updatedAlbum) return;
   const updatedSignature = getAlbumIdentity(updatedAlbum);
   const updatedRequestKey = getAlbumRequestKey(updatedAlbum);
   if (!updatedSignature && !updatedRequestKey) return;
+  const coverSrc = albumHasDisplayCover(updatedAlbum) ? buildAlbumDisplayCoverUrl(updatedAlbum) : '';
+  const renderKey = getAlbumCardRenderKey(updatedAlbum);
   document.querySelectorAll('.album-card').forEach((card) => {
     const trigger = card.querySelector('[data-open-tracklist="1"][data-album-key]');
     if (!(trigger instanceof HTMLElement)) return;
@@ -242,10 +248,18 @@ function refreshRenderedAlbumCoverOnly(updatedAlbum) {
     card.querySelectorAll('[data-album-key]').forEach((element) => {
       element.setAttribute('data-album-key', updatedRequestKey || updatedSignature);
     });
+    card.setAttribute('data-gallery-card-render-key', renderKey);
     const coverButton = card.querySelector('.cover.album-open-trigger');
     if (coverButton) {
       const previousImage = coverButton.querySelector('img[data-production-cover-src]');
       const previousProductionUrl = String(previousImage?.getAttribute('data-production-cover-src') || '').trim();
+      const previousDecoded = previousImage instanceof HTMLImageElement
+        && previousImage.complete && Number(previousImage.naturalWidth || 0) > 0;
+      if (coverSrc && previousDecoded && (previousProductionUrl === coverSrc || options.savedPictureShown === true)) {
+        previousImage.setAttribute('data-production-cover-src', coverSrc);
+        previousImage.setAttribute('data-cover-ref', String(updatedAlbum.cover_ref || '').trim());
+        return;
+      }
       if (
         previousProductionUrl
         && typeof galleryCoverPreviewCache !== 'undefined'

@@ -161,6 +161,80 @@ export function recordLightboxFrames(trackModal) {
   });
 }
 
+// Every frame: whether Album Details is open, its active release tab, the page's toasts, and for each artbox
+// (first, second) the picture it shows: shown, decoded, and its centre colour.
+function sampleArtboxPictureFrames(selectors) {
+  const tone = (image) => {
+    if (!image?.complete || !image.naturalWidth) return '';
+    const context = new OffscreenCanvas(1, 1).getContext('2d');
+    context.drawImage(image, image.naturalWidth / 2, image.naturalHeight / 2, 1, 1, 0, 0, 1, 1);
+    return [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)].join(',');
+  };
+  const artbox = (shell) => {
+    const image = shell.querySelector(selectors.picture);
+    const rect = image?.getBoundingClientRect();
+    return {
+      second: shell.classList.contains(selectors.second),
+      shown: Boolean(image) && rect.width > 0 && rect.height > 0 && getComputedStyle(image).visibility === 'visible'
+        && Number(getComputedStyle(image).opacity) > 0,
+      decoded: Boolean(image?.complete && image.naturalWidth > 0),
+      src: image ? image.currentSrc || image.src : '',
+      tone: tone(image),
+    };
+  };
+  // The gallery card of the album behind Album Details: the one whose title names the album and, when given, its year.
+  const card = () => {
+    if (!selectors.card) return null;
+    const cards = [...document.querySelectorAll(selectors.cards)].filter((node) => (
+      node.querySelector(selectors.cardTitle)?.textContent.includes(selectors.card.name)));
+    return cards.find((node) => node.querySelector(selectors.cardYear)?.textContent.includes(selectors.card.year))
+      || cards[0] || null;
+  };
+  const cardPicture = () => {
+    const node = card();
+    const image = node?.querySelector(selectors.cardImage);
+    return {
+      present: Boolean(node),
+      shown: Boolean(image) && image.getClientRects().length > 0 && getComputedStyle(image).visibility === 'visible',
+      decoded: Boolean(image?.complete && image.naturalWidth > 0),
+      src: image ? image.currentSrc || image.src : '',
+      production: image?.getAttribute('data-production-cover-src') || '',
+      tone: tone(image),
+    };
+  };
+  const samples = [];
+  const sample = (source) => {
+    const modal = document.querySelector(selectors.modal);
+    samples.push({
+      card: cardPicture(),
+      at: performance.now(),
+      source,
+      open: Boolean(modal) && !modal.hidden,
+      tab: document.querySelector(selectors.activeTab)?.textContent.trim() || '',
+      toasts: [...document.querySelectorAll(selectors.toasts)].map((toast) => toast.textContent.trim()),
+      artboxes: [...document.querySelectorAll(selectors.shells)].map(artbox),
+    });
+  };
+  let frame = requestAnimationFrame(function tick() { sample('frame'); frame = requestAnimationFrame(tick); });
+  const observer = new MutationObserver(() => sample('mutation'));
+  observer.observe(document.body, { subtree: true, childList: true, attributes: true });
+  sample('start');
+  return {
+    finish() {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      sample('finish');
+      return { samples };
+    },
+  };
+}
+
+/** Every frame of both artboxes from now on: each one's shown picture, Album Details' tab, the toasts, and with
+ * `card` ({ name, year }) the picture of that album's gallery card behind Album Details. */
+export function recordArtboxPictureFrames(trackModal, { card = null } = {}) {
+  return startRecording(trackModal.page, sampleArtboxPictureFrames, { ...trackModal.artboxPictureFrameSelectors, card });
+}
+
 /** Watches the page's requests for cover art from now on. */
 export function observeCoverRequests(page) {
   const requests = [];

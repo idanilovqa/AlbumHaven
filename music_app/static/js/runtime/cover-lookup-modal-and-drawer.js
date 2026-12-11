@@ -1837,6 +1837,12 @@ function orderedCoverAlbumId(album) {
   return Number.isInteger(albumId) && albumId > 0 ? albumId : 0;
 }
 
+// The fields a cover save changes on an album: its cover and its cover selection, never its identity or tracks.
+function savedAlbumCoverFields(savedAlbum) {
+  return Object.fromEntries(Object.entries(savedAlbum || {}).filter(([field]) => (
+    ['cover_', 'remote_cover_', 'local_cover_', 'selected_cover'].some((prefix) => field.startsWith(prefix)))));
+}
+
 function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true, savedCover = null) {
   if (!album) return;
   const albumId = orderedCoverAlbumId(album);
@@ -1848,8 +1854,7 @@ function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true, sa
     )
   ));
   // A save's server album names the album's cover now: the old one is no longer in use anywhere (FTC-COVERS-063).
-  const coverFields = savedCover ? Object.fromEntries(Object.entries(savedCover)
-    .filter(([field]) => field.startsWith('cover_') || field.startsWith('remote_cover_'))) : {};
+  const coverFields = savedAlbumCoverFields(savedCover);
   // Any other copy of the album still holding an older selection shows this one (owner 2026-12-07).
   if (albumId && revision !== undefined) rememberConfirmedAlbumCoverSelection(albumId, revision, slots);
   aliases.forEach((candidate) => {
@@ -2286,9 +2291,11 @@ function refreshCoverLookupAlbumArtwork(originalAlbum, updatedAlbums, options = 
   }
   const applyRefresh = () => {
     patchVisibleAlbumsByTrackPath(candidates);
-    refreshRenderedAlbumCoverOnly(updatedAlbum);
+    refreshRenderedAlbumCoverOnly(updatedAlbum, { savedPictureShown: options.savedPictureShown === true });
     if (options.updateTrackModal !== false) {
-      updateTrackModalIfStillShowingAlbum(originalAlbum || updatedAlbum, [updatedAlbum]);
+      updateTrackModalIfStillShowingAlbum(originalAlbum || updatedAlbum, [updatedAlbum], {
+        coverFields: savedAlbumCoverFields(updatedAlbum),
+      });
     }
   };
   if (typeof preserveDocumentScrollPosition === 'function') {
@@ -6614,7 +6621,8 @@ async function saveLocalCoverFromLookup(sourceRef) {
       : false;
     if (preloadResult !== null && !getLaterCoverLookupMutations(mutation).length) {
       clearOptimisticAlbumCovers(updatedAlbums);
-      refreshCoverLookupAlbumArtwork(album, updatedAlbums);
+      // The card already shows the chosen file's picture, which the save copied into the album's cover.
+      refreshCoverLookupAlbumArtwork(album, updatedAlbums, { savedPictureShown: true });
     }
   } catch (error) {
     const showLater = rewindLaterCoverLookupMutations(mutation);

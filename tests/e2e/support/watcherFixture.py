@@ -10,7 +10,7 @@ from tests.e2e.support import isolatedPostgres
 def remove_watched_inventory(owned_root: Path) -> dict[str, int]:
     owned_root = Path(owned_root).resolve()
     if (
-        owned_root.name not in {"watcher-reconciliation", "watcher-artist-collation-curly", "watcher-grouped-feature-credit", "gallery-native-response-overlap", "generated-preview-storage", "disc-part-folder-duplicates", "problematic-files-missing-album", "watcher-problematic-live", "watcher-rule-gone", "auto-apply-first-cover", "problematic-files-owner-defects", "cue-structure-boundary", "missing-track-playback", "watcher-cover-shuffle", "watcher-full-size-art", "watcher-saved-covers"}
+        owned_root.name not in {"watcher-reconciliation", "watcher-artist-collation-curly", "watcher-grouped-feature-credit", "gallery-native-response-overlap", "generated-preview-storage", "disc-part-folder-duplicates", "problematic-files-missing-album", "watcher-problematic-live", "watcher-rule-gone", "auto-apply-first-cover", "problematic-files-owner-defects", "cue-structure-boundary", "missing-track-playback", "watcher-cover-shuffle", "watcher-full-size-art", "watcher-saved-covers", "watcher-release-save"}
         or owned_root.parent.name != "cases"
     ):
         raise ValueError("Watcher cleanup requires its exact owned directory.")

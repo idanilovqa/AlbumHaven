@@ -36570,7 +36570,10 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
   renderTrackModalRelease(state.modalReleases[state.modalReleaseIndex] || modalAlbum);
 }
 
-function updateTrackModalIfStillShowingAlbum(originalAlbum, updatedAlbums) {
+// `coverFields`: the change was a cover save, which never changes the album. The open release keeps its identity,
+// tracks, release tabs and second artbox and takes only the saved cover fields (owner 2026-12-11, Dragonland -
+// Holy War: rebuilding the releases from the save's answer dropped the second artbox and closed Album Details).
+function updateTrackModalIfStillShowingAlbum(originalAlbum, updatedAlbums, options = {}) {
   const modalOpen = !document.getElementById('track-modal')?.hidden;
   if (!modalOpen) return;
   const currentAlbum = state.modalReleases[state.modalReleaseIndex] || null;
@@ -36580,6 +36583,11 @@ function updateTrackModalIfStillShowingAlbum(originalAlbum, updatedAlbums) {
   if (!currentPaths.size || !originalPaths.size) return;
   const stillShowingOriginalAlbum = Array.from(currentPaths).some((path) => originalPaths.has(path));
   if (!stillShowingOriginalAlbum) return;
+  if (options.coverFields) {
+    Object.assign(currentAlbum, options.coverFields);
+    renderTrackModalRelease(currentAlbum);
+    return;
+  }
   updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums);
 }
 
@@ -47953,6 +47961,12 @@ function orderedCoverAlbumId(album) {
   return Number.isInteger(albumId) && albumId > 0 ? albumId : 0;
 }
 
+// The fields a cover save changes on an album: its cover and its cover selection, never its identity or tracks.
+function savedAlbumCoverFields(savedAlbum) {
+  return Object.fromEntries(Object.entries(savedAlbum || {}).filter(([field]) => (
+    ['cover_', 'remote_cover_', 'local_cover_', 'selected_cover'].some((prefix) => field.startsWith(prefix)))));
+}
+
 function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true, savedCover = null) {
   if (!album) return;
   const albumId = orderedCoverAlbumId(album);
@@ -47964,8 +47978,7 @@ function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true, sa
     )
   ));
   // A save's server album names the album's cover now: the old one is no longer in use anywhere (FTC-COVERS-063).
-  const coverFields = savedCover ? Object.fromEntries(Object.entries(savedCover)
-    .filter(([field]) => field.startsWith('cover_') || field.startsWith('remote_cover_'))) : {};
+  const coverFields = savedAlbumCoverFields(savedCover);
   // Any other copy of the album still holding an older selection shows this one (owner 2026-12-07).
   if (albumId && revision !== undefined) rememberConfirmedAlbumCoverSelection(albumId, revision, slots);
   aliases.forEach((candidate) => {
@@ -48402,9 +48415,11 @@ function refreshCoverLookupAlbumArtwork(originalAlbum, updatedAlbums, options = 
   }
   const applyRefresh = () => {
     patchVisibleAlbumsByTrackPath(candidates);
-    refreshRenderedAlbumCoverOnly(updatedAlbum);
+    refreshRenderedAlbumCoverOnly(updatedAlbum, { savedPictureShown: options.savedPictureShown === true });
     if (options.updateTrackModal !== false) {
-      updateTrackModalIfStillShowingAlbum(originalAlbum || updatedAlbum, [updatedAlbum]);
+      updateTrackModalIfStillShowingAlbum(originalAlbum || updatedAlbum, [updatedAlbum], {
+        coverFields: savedAlbumCoverFields(updatedAlbum),
+      });
     }
   };
   if (typeof preserveDocumentScrollPosition === 'function') {
@@ -52730,7 +52745,8 @@ async function saveLocalCoverFromLookup(sourceRef) {
       : false;
     if (preloadResult !== null && !getLaterCoverLookupMutations(mutation).length) {
       clearOptimisticAlbumCovers(updatedAlbums);
-      refreshCoverLookupAlbumArtwork(album, updatedAlbums);
+      // The card already shows the chosen file's picture, which the save copied into the album's cover.
+      refreshCoverLookupAlbumArtwork(album, updatedAlbums, { savedPictureShown: true });
     }
   } catch (error) {
     const showLater = rewindLaterCoverLookupMutations(mutation);
@@ -61533,11 +61549,17 @@ function buildAlbumCardCoverHtml(album, options = {}) {
   return `<img loading="${loadingAttribute}" fetchpriority="${fetchPriorityAttribute}" decoding="async" data-gallery-cover-priority="${coverPriority}" data-gallery-cover-src="${coverSrc}" data-production-cover-src="${coverSrc}" data-cover-visual-state="pending" aria-hidden="true" alt="${coverAlt}" data-cover-ref="${localCoverRef}" data-remote-cover-url="${remoteCoverUrl}" onload="handleAlbumDisplayCoverImageLoad(this)" onerror="handleAlbumDisplayCoverImageError(this)">`;
 }
 
-function refreshRenderedAlbumCoverOnly(updatedAlbum) {
+// A card whose decoded picture already is the album's cover keeps it: the same address, or (`savedPictureShown`)
+// the picture a cover save chose and showed at once, now confirmed under its saved address. The card's render key
+// names the saved cover, so a later gallery render reuses the card instead of drawing it again (owner 2026-12-11:
+// "it got selected in the gallery in the background - and then it reloaded extra time").
+function refreshRenderedAlbumCoverOnly(updatedAlbum, options = {}) {
   if (!updatedAlbum) return;
   const updatedSignature = getAlbumIdentity(updatedAlbum);
   const updatedRequestKey = getAlbumRequestKey(updatedAlbum);
   if (!updatedSignature && !updatedRequestKey) return;
+  const coverSrc = albumHasDisplayCover(updatedAlbum) ? buildAlbumDisplayCoverUrl(updatedAlbum) : '';
+  const renderKey = getAlbumCardRenderKey(updatedAlbum);
   document.querySelectorAll('.album-card').forEach((card) => {
     const trigger = card.querySelector('[data-open-tracklist="1"][data-album-key]');
     if (!(trigger instanceof HTMLElement)) return;
@@ -61552,10 +61574,18 @@ function refreshRenderedAlbumCoverOnly(updatedAlbum) {
     card.querySelectorAll('[data-album-key]').forEach((element) => {
       element.setAttribute('data-album-key', updatedRequestKey || updatedSignature);
     });
+    card.setAttribute('data-gallery-card-render-key', renderKey);
     const coverButton = card.querySelector('.cover.album-open-trigger');
     if (coverButton) {
       const previousImage = coverButton.querySelector('img[data-production-cover-src]');
       const previousProductionUrl = String(previousImage?.getAttribute('data-production-cover-src') || '').trim();
+      const previousDecoded = previousImage instanceof HTMLImageElement
+        && previousImage.complete && Number(previousImage.naturalWidth || 0) > 0;
+      if (coverSrc && previousDecoded && (previousProductionUrl === coverSrc || options.savedPictureShown === true)) {
+        previousImage.setAttribute('data-production-cover-src', coverSrc);
+        previousImage.setAttribute('data-cover-ref', String(updatedAlbum.cover_ref || '').trim());
+        return;
+      }
       if (
         previousProductionUrl
         && typeof galleryCoverPreviewCache !== 'undefined'

@@ -2153,6 +2153,44 @@ test('applyUpdatedAlbumsToCurrentView preserves a distinct same-name/year trackl
   );
 });
 
+// Owner 2026-12-11 (Sandbox1, Dragonland - Holy War: three releases, two artboxes): a first-artbox cover save made
+// the second artbox disappear and closed Album Details with "album changed". A cover save never changes the album:
+// the open release keeps its identity, its release tabs and its second artbox, and takes only the saved cover.
+test('a cover save keeps the open release, its tab and its second artbox, and shows only the saved cover', () => {
+  const context = loadHelpers();
+  const trackPath = 'D:\\Synthetic Music\\Release Artist\\Release (2002)\\01 One.mp3';
+  const releases = [
+    { key: 'release::year::2001', album_id: 70, name: 'Release', year: '2001', tracks: [{ path: 'D:\\other\\01.mp3' }] },
+    {
+      key: 'release::year::2002', album_id: 71, name: 'Release', year: '2002', tracks: [{ path: trackPath }],
+      cover_ref: 'old-front', cover_revision: 'old', additional_artworks: [{ slot: 1, cover_ref: 'second-art' }],
+    },
+    { key: 'release::year::2014', album_id: 72, name: 'Release', year: '2014', tracks: [{ path: 'D:\\later\\01.mp3' }] },
+  ];
+  const open = releases[1];
+  context.state.modalReleases = releases.slice();
+  context.state.modalReleaseIndex = 1;
+  context.document.getElementById = (id) => (id === 'track-modal' ? { hidden: false } : null);
+  context.getAlbumTrackPaths = (album) => new Set((album?.tracks || []).map((track) => track.path));
+  const rendered = [];
+  context.renderTrackModalRelease = (album) => rendered.push(album);
+  context.updateOpenTrackModalAfterTagEdit = () => { throw new Error('a cover save is not a tag edit'); };
+  // The save's answer: the album as the runtime library names it, a key the open release does not use, no artboxes.
+  const coverFields = { cover_ref: 'new-front', cover_revision: 'new', cover_preview_url: '/cover/new-front?size=480&v=new' };
+  const saved = { key: 'release', album_id: 71, name: 'Release', tracks: [{ path: trackPath }], ...coverFields };
+
+  context.updateTrackModalIfStillShowingAlbum(open, [saved], { coverFields });
+
+  assert.deepEqual(context.state.modalReleases, releases, 'the release tabs stay');
+  assert.equal(context.state.modalReleaseIndex, 1, 'the open tab stays');
+  assert.strictEqual(context.state.modalReleases[1], open);
+  assert.equal(open.key, 'release::year::2002', 'the open release keeps its identity');
+  assert.deepEqual(JSON.parse(JSON.stringify(open.additional_artworks)), [{ slot: 1, cover_ref: 'second-art' }]);
+  assert.deepEqual([open.cover_ref, open.cover_revision, open.cover_preview_url],
+    ['new-front', 'new', '/cover/new-front?size=480&v=new'], 'and shows the saved cover');
+  assert.deepEqual(rendered, [open]);
+});
+
 test('updateOpenTrackModalAfterTagEdit reconciles stale modal aliases to the remaining track', () => {
   const context = loadHelpers();
   const removedPath = 'D:\\Synthetic Music\\Rarity Artist\\Two Tracks\\01 Apply Rarity.mp3';

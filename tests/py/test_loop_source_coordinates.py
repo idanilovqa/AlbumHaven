@@ -11,7 +11,7 @@ def resolve(payload, loops):
         payload, config={}, get_loop=lambda config, key: loops.get(key),
         resolve_loop_media_path=lambda config, key: Path('owned-loops') / f'{key}.mp3',
         normalize_music_file_path=lambda raw: Path('owned-song.flac') if raw else None,
-        file_cache={},
+        file_entry=lambda _path: None,
     )
 
 

@@ -68,6 +68,81 @@ test('a retained album card takes its open-surface frame from the fresh render',
   assert.equal(reused.hasAttribute('data-album-surface-open'), true);
 });
 
+// A detached image whose decode the test settles.
+function decodingImageClass(decodes) {
+  return class {
+    constructor() { this.attributes = {}; }
+    setAttribute(name, value) { this.attributes[name] = String(value); }
+    getAttribute(name) { return this.attributes[name] ?? null; }
+    decode() { return new Promise((resolve, reject) => decodes.push({ src: this.src, resolve, reject })); }
+  };
+}
+
+// Owner 2026-12-11 (Sandbox1, after cd71a2a0d): "I still saw art blinking in the gallery after a change of cover".
+// A gallery refresh after the save redraws the card (its render key changed); the fresh image was empty and faded in.
+test('a redrawn gallery card keeps its decoded picture, and takes a new one only once it has decoded', async () => {
+  const { context } = createRuntimeContext();
+  const decodes = [];
+  context.Image = decodingImageClass(decodes);
+  const image = (production) => {
+    const node = new context.HTMLImageElement();
+    node.attributes['data-production-cover-src'] = production;
+    node.replacedBy = null;
+    node.replaceWith = (other) => { node.replacedBy = other; };
+    return node;
+  };
+  const cardWith = (img) => ({ querySelector: (selector) => (selector.includes('img') ? img : null) });
+  const activated = [];
+
+  // The redraw names the picture the card already shows: it stays, nothing is fetched.
+  const shown = image('/cover?ref=saved.jpg&size=480');
+  shown.complete = true;
+  shown.naturalWidth = 480;
+  const fresh = image('/cover?ref=saved.jpg&size=480');
+  context.carryDecodedAlbumCardCover(cardWith(shown), cardWith(fresh), (root) => activated.push(root));
+  assert.equal(fresh.replacedBy, shown, 'the shown picture takes the fresh, empty image\'s place');
+  assert.equal(shown.replacedBy, null);
+  assert.deepEqual(decodes, []);
+
+  // A new picture: the shown one stays until the new one has decoded, then the decoded image takes its place.
+  const freshNew = image('/cover?ref=new.jpg&size=480');
+  freshNew.attributes['data-cover-ref'] = 'new.jpg';
+  shown.isConnected = true;
+  context.carryDecodedAlbumCardCover(cardWith(shown), cardWith(freshNew), (root) => activated.push(root));
+  assert.equal(freshNew.replacedBy, shown);
+  assert.equal(shown.replacedBy, null, 'the old pixels stay while the new picture decodes');
+  assert.deepEqual(decodes.map((entry) => entry.src), ['/cover?ref=new.jpg&size=480']);
+  decodes[0].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(shown.replacedBy.src, '/cover?ref=new.jpg&size=480');
+  assert.equal(shown.replacedBy.getAttribute('data-cover-ref'), 'new.jpg');
+  assert.deepEqual(activated, []);
+
+  // The gallery's own redraw of a mounted card goes through it.
+  const grid = vm.runInContext('virtualGrid', context);
+  const mountedShown = image('/cover?ref=saved.jpg&size=480');
+  mountedShown.complete = true;
+  mountedShown.naturalWidth = 480;
+  const mountedFresh = image('/cover?ref=saved.jpg&size=480');
+  const mountedCard = (img, renderKey) => ({
+    ...cardWith(img),
+    childNodes: [],
+    getAttribute: (name) => (name === 'data-gallery-card-key' ? 'artist::release' : renderKey),
+    replaceChildren() {},
+    replaceWith() {},
+  });
+  const existing = mountedCard(mountedShown, 'before-refresh');
+  const next = mountedCard(mountedFresh, 'after-refresh');
+  grid.reuseMatchingMountedAlbumCards({ querySelectorAll: () => [existing] }, { querySelectorAll: () => [next] });
+  assert.equal(mountedFresh.replacedBy, mountedShown, 'a gallery refresh keeps the card\'s decoded picture');
+
+  // A card that showed nothing decoded keeps the fresh image and its loader.
+  const pending = image('/cover?ref=old.jpg&size=480');
+  const freshOther = image('/cover?ref=new.jpg&size=480');
+  context.carryDecodedAlbumCardCover(cardWith(pending), cardWith(freshOther), () => {});
+  assert.equal(freshOther.replacedBy, null);
+});
+
 // Owner 2026-12-11: "When I selected a new cover, I saw that it got selected in the gallery in the background - and
 // then it reloaded extra time." The card changes once, to the chosen picture; the confirmed save keeps it.
 test('a cover save confirmed behind the gallery card keeps the card\'s decoded picture and names the saved cover', async () => {
@@ -79,10 +154,10 @@ test('a cover save confirmed behind the gallery card keeps the card\'s decoded p
   shown.attributes['data-production-cover-src'] = '/cover-lookup/card/chosen.jpg?size=480';
   shown.src = '/cover/old';
   shown.hasAttribute = (name) => name in shown.attributes;
+  const replacements = [];
+  shown.replaceWith = (node) => replacements.push(node);
   const decodes = [];
-  context.Image = class {
-    decode() { return new Promise((resolve, reject) => decodes.push({ src: this.src, resolve, reject })); }
-  };
+  context.Image = decodingImageClass(decodes);
   let coverHtml = 0;
   const trigger = new context.HTMLElement();
   trigger.getAttribute = () => 'artist::release';
@@ -119,8 +194,12 @@ test('a cover save confirmed behind the gallery card keeps the card\'s decoded p
   assert.deepEqual(decodes.map((entry) => entry.src), ['/cover?ref=covers/other.jpg&size=480']);
   decodes[0].resolve();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(shown.src, '/cover?ref=covers/other.jpg&size=480');
-  assert.equal(shown.getAttribute('data-production-cover-src'), '/cover?ref=covers/other.jpg&size=480');
+  // The decoded picture itself takes the card image's place: no second fetch of a saved cover.
+  assert.equal(shown.src, '/cover/old');
+  assert.equal(replacements.length, 1);
+  assert.equal(replacements[0].src, '/cover?ref=covers/other.jpg&size=480');
+  assert.equal(replacements[0].getAttribute('data-production-cover-src'), '/cover?ref=covers/other.jpg&size=480');
+  assert.equal(replacements[0].getAttribute('data-cover-visual-state'), 'ready');
   // One that cannot decode goes through the card's own loader.
   shown.isConnected = true;
   context.refreshRenderedAlbumCoverOnly({ ...album, cover_ref: 'covers/broken.jpg' });

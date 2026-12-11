@@ -62225,21 +62225,55 @@ function buildAlbumCardCoverHtml(album, options = {}) {
   return `<img loading="${loadingAttribute}" fetchpriority="${fetchPriorityAttribute}" decoding="async" data-gallery-cover-priority="${coverPriority}" data-gallery-cover-src="${coverSrc}" data-production-cover-src="${coverSrc}" data-cover-visual-state="pending" aria-hidden="true" alt="${coverAlt}" data-cover-ref="${localCoverRef}" data-remote-cover-url="${remoteCoverUrl}" onload="handleAlbumDisplayCoverImageLoad(this)" onerror="handleAlbumDisplayCoverImageError(this)">`;
 }
 
-// The card's picture turns to `coverSrc` only once that picture has decoded, so the card never shows an empty frame;
-// a newer change to the same card wins. A picture that fails to decode goes through the card's own loader.
+// Attributes a decoded replacement must not take over: its own address, and the loader's pending markers.
+const DECODED_CARD_COVER_SKIPPED_ATTRIBUTES = new Set([
+  'src', 'srcset', 'data-pending-cover-src', 'data-gallery-cover-src', 'data-gallery-cover-loading',
+]);
+
+// The card's picture turns to `coverSrc` only once that picture has decoded: the decoded image itself takes the shown
+// image's place, so the old pixels stay until then and the new picture is fetched once (saved-cover addresses are
+// not cached). A newer change to the same card wins. A picture that fails to decode goes through the card's loader.
 function swapDecodedAlbumCardCover(image, coverSrc, coverRef, redraw) {
   image.setAttribute('data-pending-cover-src', coverSrc);
   const next = new Image();
   next.decoding = 'async';
   next.src = coverSrc;
   Promise.resolve(next.decode()).then(() => {
-    if (image.getAttribute('data-pending-cover-src') !== coverSrc) return;
-    image.removeAttribute('data-pending-cover-src');
-    image.setAttribute('data-production-cover-src', coverSrc);
-    image.setAttribute('data-cover-ref', coverRef);
-    image.src = coverSrc;
+    if (image.getAttribute('data-pending-cover-src') !== coverSrc || !image.isConnected) return;
+    Array.from(image.attributes || []).forEach(({ name, value }) => {
+      if (!DECODED_CARD_COVER_SKIPPED_ATTRIBUTES.has(name)) next.setAttribute(name, value);
+    });
+    next.setAttribute('data-production-cover-src', coverSrc);
+    next.setAttribute('data-cover-ref', coverRef);
+    next.setAttribute('data-cover-visual-state', 'ready');
+    image.replaceWith(next);
   }, () => {
     if (image.getAttribute('data-pending-cover-src') === coverSrc && image.isConnected) redraw();
+  });
+}
+
+// A redrawn card (new title, count, cover or any other render-key change) keeps the decoded picture it shows: the
+// same picture stays as it is, and a new one takes its place only once decoded. Without this the fresh image is empty
+// and fades in from the loader (owner 2026-12-11: "I still saw art blinking in the gallery after a change of cover").
+function carryDecodedAlbumCardCover(existingCard, nextCard, activate) {
+  const shown = existingCard?.querySelector?.('.cover img[data-production-cover-src]');
+  const fresh = nextCard?.querySelector?.('.cover img[data-production-cover-src]');
+  if (!(shown instanceof HTMLImageElement) || !(fresh instanceof HTMLImageElement)) return;
+  if (!shown.complete || !(Number(shown.naturalWidth || 0) > 0)) return;
+  const coverSrc = String(fresh.getAttribute('data-production-cover-src') || '').trim();
+  if (!coverSrc || typeof fresh.replaceWith !== 'function') return;
+  fresh.replaceWith(shown);
+  if (String(shown.getAttribute('data-production-cover-src') || '').trim() === coverSrc) {
+    shown.removeAttribute('data-pending-cover-src');
+    return;
+  }
+  if (typeof Image !== 'function') {
+    shown.replaceWith(fresh);
+    return;
+  }
+  swapDecodedAlbumCardCover(shown, coverSrc, String(fresh.getAttribute('data-cover-ref') || ''), () => {
+    shown.replaceWith(fresh);
+    activate(fresh.parentElement);
   });
 }
 
@@ -65138,6 +65172,7 @@ class VirtualArtistGrid {
             existingCard.setAttribute(attribute.name, attribute.value);
           });
         }
+        carryDecodedAlbumCardCover(existingCard, nextCard, (root) => this.activateGalleryCoverImages(root));
         if (typeof existingCard.replaceChildren === 'function' && nextCard.childNodes) {
           existingCard.replaceChildren(...Array.from(nextCard.childNodes));
         } else {

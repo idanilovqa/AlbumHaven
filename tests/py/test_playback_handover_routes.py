@@ -117,6 +117,46 @@ def test_a_play_here_whose_browser_stopped_waiting_is_refused_and_the_holder_pla
     asyncio.run(scenario())
 
 
+# PR Gates 48780667851 and 48802778387, Python 3/5: on a loaded runner the server read the browser's going later
+# than its last short look for it, and Play here still took the claim (200 for 409). Here the going reaches the
+# server after that look would give up, but before the holder answers.
+def test_a_play_here_whose_going_reaches_the_server_late_is_still_refused(handover_app):
+    from music_app.routes import playback_control_asgi
+
+    read_late = playback_control_asgi.CLIENT_LEFT_READ_SECONDS + 0.03
+
+    async def scenario():
+        going_read = asyncio.Event()
+
+        async def leaving():
+            await asyncio.sleep(read_late)
+            going_read.set()
+
+        async with websocket_session(handover_app, f"/playback/pcm?client_id={HOLDER}") as holder:
+            pressing = asyncio.create_task(run_asgi_request_async(handover_app, "PUT", "/playback/state", json_body={
+                "protocol": 1, "state": "playing", "clientId": TAKER, "clientSurface": "private_web",
+                "takeover": True, "confirm": True,
+            }, leaving=leaving))
+            asked = await holder.receive_json()
+            await holder.send_json({"type": "handover-wanted", "requestId": asked["requestId"]})
+            assert await holder.receive_json() == {"type": "handover-stop", "requestId": asked["requestId"]}
+            # The holder answers once the server has read that the browser left, or after a bounded wait when
+            # the server has not looked for it yet.
+            try:
+                await asyncio.wait_for(going_read.wait(), 0.3)
+            except asyncio.TimeoutError:
+                pass
+            await holder.send_json({"type": "handover-answer", "requestId": asked["requestId"],
+                                    "claimToken": "holder-token", "track": SOUNDING, "position": PLACE})
+            status, _, _ = await pressing
+            assert status == 409
+            assert Claims.replaced == []
+            assert await holder.receive_json() == {"type": "handover-done", "requestId": asked["requestId"],
+                                                   "takenOver": False}
+
+    asyncio.run(scenario())
+
+
 def test_play_here_with_no_socket_of_the_holder_takes_over_at_once_at_the_saved_place(handover_app, monkeypatch):
     # A dead or unreachable device blocks nobody: its song goes on here from where it last said.
     from music_app.routes import playback_control_asgi

@@ -47,7 +47,7 @@ _NOTIFICATION_ARTWORK_EDGE = 768
 _QUIET_STEP_LOG_MS = 1000
 # How long Play here waits for the playing client to say anything before it is refused.
 HANDOVER_ANSWER_SECONDS = 1.5
-# How long a confirmed Play here listens for its own client's disconnect before it hands over.
+# How long a confirmed Play here, about to hand over, still waits for a disconnect its listener has not read.
 CLIENT_LEFT_READ_SECONDS = 0.02
 # How long a plain press waits for a paused holder's word that nothing of it sounds: its output's drain.
 YIELD_ANSWER_SECONDS = 1.5
@@ -321,19 +321,35 @@ class _ClaimedTrack:
             reference_issued=bool(self.reference), **yielded)
 
 
-async def _client_left(request) -> bool:
-    """Whether the client already closed this request. Starlette's is_disconnected reads only a message that
-    needs no await at all, which a receive passed through the middleware stack never is."""
-    try:
-        message = await asyncio.wait_for(request.receive(), CLIENT_LEFT_READ_SECONDS)
-    except asyncio.TimeoutError:
-        return False
-    return message.get("type") == "http.disconnect"
+async def _client_leaving(request) -> bool:
+    """Waits for this request's next message, read once its body is: the client's disconnect. Starlette's
+    is_disconnected reads only a message that needs no await at all, which a receive passed through the
+    middleware stack never is."""
+    return (await request.receive()).get("type") == "http.disconnect"
+
+
+async def _client_left(leaving) -> bool:
+    """Whether the client closed the request: a disconnect the listener read, or one it reads in a moment. A
+    listener that failed has lost its client too."""
+    done, _ = await asyncio.wait({leaving}, timeout=CLIENT_LEFT_READ_SECONDS)
+    return bool(done) and (leaving.exception() is not None or leaving.result())
 
 
 async def _confirmed_takeover(request, payload):
     """playback.claim.takeover, confirmed: the holder stops and says what sounds and where. Without its word
     that it is silent the press is refused: nothing starts without an answer."""
+    # Listened for from the press on, not looked for once at the end: a loaded server reads a disconnect late,
+    # and a 20 ms look then missed a browser that had gone long before the holder answered (PR Gates
+    # 48780667851 and 48802778387).
+    leaving = asyncio.ensure_future(_client_leaving(request))
+    leaving.add_done_callback(lambda done: done.cancelled() or done.exception())
+    try:
+        return await _take_over_unless_left(request, payload, leaving)
+    finally:
+        leaving.cancel()
+
+
+async def _take_over_unless_left(request, payload, leaving):
     claims, actor = PostgresPlaybackClaims(playback_config(request)), request.state.current_actor
     hub = request.app.state.playback_pcm_registry.handover
     client_id = payload.get("clientId")
@@ -371,7 +387,7 @@ async def _confirmed_takeover(request, payload):
             # A taker that stopped waiting can never play the claim: the holder plays on instead. Hosted
             # FTC-PLAYBACK-TAKEOVER-006 under full CPU load: Play here was read 10.7 s after it was sent, the
             # browser had given up at 10 s, and the late grant silenced the holder for a taker that never sounded.
-            if await _client_left(request):
+            if await _client_left(leaving):
                 raise HTTPException(409, "Play here was withdrawn.")
             result = await playback_call(claims.hand_over, actor, client_id=client_id,
                 client_surface=payload.get("clientSurface"), observed=observed, answer=answer,

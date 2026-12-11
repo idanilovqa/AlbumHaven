@@ -326,8 +326,13 @@ def read_tags(path: Path) -> dict[str, object]:
                 "audio/mpeg": "MP3",
                 "audio/mp3": "MP3",
                 "audio/flac": "FLAC",
+                "audio/x-wavpack": "WavPack",
+                "audio/x-tta": "TTA",
             }.get(mime, path.suffix.lstrip(".").upper() or None)
             data["bitrate"] = getattr(info, "bitrate", None)
+            if mime in ("audio/x-wavpack", "audio/x-tta") and info.length:
+                # Mutagen reads no bitrate for these; theirs is the file's average.
+                data["bitrate"] = round(path.stat().st_size * 8 / info.length)
             data["sample_rate"] = getattr(info, "sample_rate", None)
             data["bit_depth"] = getattr(info, "bits_per_sample", None)
         for key, value in _apev2_tags(handle, path).items():
@@ -630,6 +635,14 @@ def build_text_repairs_for_entry(entry: dict[str, object]) -> dict[str, str]:
     return repairs
 
 
+def _open_tag_file(path: Path, *, easy: bool):
+    """The file's tags as Edit Tags writes them: mutagen's, or its APEv2 tag under the same easy names."""
+    from music_app.services.apev2_tag_file import ApeTagFile, is_apev2_tagged
+
+    audio = MutagenFile(path, easy=easy)
+    return ApeTagFile(path) if is_apev2_tagged(audio) else audio
+
+
 class TagVerificationError(RuntimeError):
     """The file was saved but does not hold a requested value (ID3 stores the year 200 as "0200")."""
 
@@ -638,7 +651,7 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
     if MutagenFile is None or not repairs:
         return False, []
 
-    audio = MutagenFile(path, easy=True)
+    audio = _open_tag_file(path, easy=True)
     if audio is None:
         return False, []
 
@@ -729,7 +742,7 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
 
     if requested_standard_fields:
         try:
-            verified_audio = MutagenFile(path, easy=True)
+            verified_audio = _open_tag_file(path, easy=True)
         except Exception as exc:
             raise RuntimeError(f"Could not reopen tags for {path}: {exc}") from exc
         if verified_audio is None:
@@ -766,7 +779,7 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
     exception_value = normalize_exception_value(repairs.get("exception_type"))
     if "exception_type" in repairs:
         try:
-            audio_full = MutagenFile(path)
+            audio_full = _open_tag_file(path, easy=False)
             if audio_full is not None:
                 tags = getattr(audio_full, "tags", None)
                 if tags is None and hasattr(audio_full, "add_tags"):
@@ -849,7 +862,7 @@ def read_editable_tag_values(path: Path, fields: set[str]) -> dict[str, str]:
             "Unsupported editable physical fields: " + ", ".join(sorted(unsupported))
         )
     try:
-        audio = MutagenFile(path, easy=True)
+        audio = _open_tag_file(path, easy=True)
     except Exception as exc:
         raise RuntimeError(f"Could not open tags for {path}: {exc}") from exc
     if audio is None:
@@ -896,7 +909,7 @@ def read_metadata_for_file(path: Path) -> dict[str, object]:
     return without_nul_characters(_read_metadata_for_file(path))
 
 
-_ARTIST_TAG_KEYS = ["albumartist", "album artist", "wm/albumartist", "tpe2", "tpe1", "artist"]
+_ARTIST_TAG_KEYS = ["albumartist", "album artist", "album_artist", "wm/albumartist", "tpe2", "tpe1", "artist"]
 _CUE_SHEET_BYTE_LIMIT = 512 * 1024
 _CUE_SHEETS_PER_FOLDER = 8
 _KNOWN_CUE_SHEETS: ContextVar[Mapping[str, tuple[Path, ...]] | None] = ContextVar("known_cue_sheets", default=None)
@@ -1001,12 +1014,12 @@ def _read_metadata_for_file(path: Path) -> dict[str, object]:
     stat = path.stat()
     album_name = first_tag(tags, ["album", "talb"]) or ""
     credits = derive_readable_artist_credits({
-        "album_artist": first_tag(tags, ["albumartist", "album artist", "albumartistsort", "wm/albumartist", "tpe2", "tpe1", "artist"]),
+        "album_artist": first_tag(tags, ["albumartist", "album artist", "album_artist", "albumartistsort", "wm/albumartist", "tpe2", "tpe1", "artist"]),
         "artists": artist_tag_values(tags, ["artist", "artists", "albumartist", "tpe1", "tpe2"]),
     })
     album_artist, track_artist, track_artists = credits["album_artist"], credits["artist"], credits["artists"]
     corrections = dict(credits.get("text_corrections") or {})
-    if not first_tag(tags, ["albumartist", "album artist", "albumartistsort", "wm/albumartist", "tpe2"]):
+    if not first_tag(tags, ["albumartist", "album artist", "album_artist", "albumartistsort", "wm/albumartist", "tpe2"]):
         # The album artist came from the track artist; a write would add a tag.
         corrections.pop("album_artist", None)
     text_corrections = corrections or None
@@ -1019,7 +1032,7 @@ def _read_metadata_for_file(path: Path) -> dict[str, object]:
         first_tag(tags, ["tracktotal", "totaltracks", "total tracks"])
         or first_custom_tag(tags, ["tracktotal", "totaltracks", "total tracks"])
     )
-    disc_number_raw = first_tag(tags, ["discnumber", "disc number", "tpos"]) or first_custom_tag(tags, ["discnumber", "disc number", "tpos"])
+    disc_number_raw = first_tag(tags, ["discnumber", "disc number", "disc", "tpos"]) or first_custom_tag(tags, ["discnumber", "disc number", "tpos"])
     disc_value, _, total_discs_value = str(disc_number_raw or "").partition("/")
     disc_number = safe_int(disc_value)
     total_discs = safe_int(total_discs_value)

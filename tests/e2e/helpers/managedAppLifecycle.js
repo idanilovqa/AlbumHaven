@@ -250,7 +250,7 @@ export function createManagedAppLifecycle(options = {}) {
     },
     cleanupWatcherFixture(ownedDirectoryName = 'watcher-reconciliation') {
       const normalizedName = String(ownedDirectoryName || '').trim();
-      if (!['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'disc-part-folder-duplicates', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects', 'cue-structure-boundary', 'missing-track-playback', 'watcher-cover-shuffle', 'watcher-full-size-art', 'watcher-saved-covers', 'watcher-release-save', 'cue-sheet-without-album'].includes(normalizedName)) {
+      if (!['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'disc-part-folder-duplicates', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects', 'cue-structure-boundary', 'missing-track-playback', 'watcher-cover-shuffle', 'watcher-full-size-art', 'watcher-saved-covers', 'watcher-release-save', 'cue-sheet-without-album', 'lossless-formats-playback'].includes(normalizedName)) {
         return Promise.reject(new Error('Watcher cleanup requires a runner-owned directory identity.'));
       }
       return scheduleRestart('watcher-cleanup', { ownedDirectoryName: normalizedName });

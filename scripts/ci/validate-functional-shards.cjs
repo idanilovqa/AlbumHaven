@@ -232,7 +232,7 @@ function validateFunctionalShardContract(contract, discoveredCases, matrixRows =
   for (const key of ownedKeys) {
     if (!discoveredKeys.has(key)) errors.push(`orphan or unknown owned functional case: ${key.replaceAll('\u0000', ' | ')}`);
   }
-  if (owned.length !== 409) errors.push(`functional contract owns ${owned.length} cases; expected 409`);
+  if (owned.length !== 410) errors.push(`functional contract owns ${owned.length} cases; expected 410`);
   return errors;
 }
 
@@ -343,7 +343,7 @@ const FUNCTIONAL_SUITES = Object.freeze({
   'gallery-search-visual': { cases: 160, maximumWave: 4 },
   'cover-providers': { cases: 69, maximumWave: 4 },
   'metadata-mutations': { cases: 61, maximumWave: 3 },
-  'playback-utilities': { cases: 119, maximumWave: 6 },
+  'playback-utilities': { cases: 120, maximumWave: 6 },
 });
 // Application environment a case's invocation runs with; a key here must be harmless to every
 // other case, because cases with different environments never share an invocation.

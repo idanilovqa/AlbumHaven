@@ -62118,7 +62118,7 @@ function getAlbumHistoryKey(album) {
 
 // A path signature kept by an earlier build: one or more track paths.
 function isPathLikeAlbumKey(value) {
-  return /\.(?:mp3|flac|m4a|mp4|ogg|oga|opus|wav|aac|wma|ape|aiff?|alac|dsf|wv)(?:\||$)/i.test(String(value || ''));
+  return /\.(?:mp3|flac|m4a|mp4|ogg|oga|opus|wav|aac|wma|ape|aiff?|alac|dsf|wv|tta)(?:\||$)/i.test(String(value || ''));
 }
 
 function getAlbumIdentity(album) {

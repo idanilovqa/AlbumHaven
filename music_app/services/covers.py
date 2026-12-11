@@ -192,7 +192,9 @@ def measure_image_sharpness(image) -> float:
         return 0.0
 
 
-_EMBEDDED_ART_AUDIO_EXTENSIONS = frozenset({".mp3", ".flac", ".m4a", ".mp4", ".aac", ".ogg", ".opus"})
+_EMBEDDED_ART_AUDIO_EXTENSIONS = frozenset({".mp3", ".flac", ".m4a", ".mp4", ".aac", ".ogg", ".opus", ".wv", ".tta"})
+# WavPack and TTA keep embedded art in an APEv2 "Cover Art (Front)" item.
+_APEV2_ART_AUDIO_EXTENSIONS = frozenset({".wv", ".tta"})
 _EMBEDDED_ART_PROBE_LIMIT = 3
 
 
@@ -236,6 +238,11 @@ def embedded_front_cover_bytes(folder: Path) -> bytes | None:
         covers = tags.get("covr") if tags is not None and hasattr(tags, "get") else None
         if covers:
             return bytes(covers[0])
+        if track.suffix.casefold() in _APEV2_ART_AUDIO_EXTENSIONS:
+            from music_app.services.apev2_tag_file import apev2_front_cover
+
+            if (cover := apev2_front_cover(track)) is not None:
+                return cover
     return None
 
 

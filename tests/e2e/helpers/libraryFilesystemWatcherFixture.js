@@ -30,6 +30,7 @@ const WATCHER_FIXTURE_DIRECTORIES = [
   'watcher-saved-covers',
   'watcher-release-save',
   'cue-sheet-without-album',
+  'lossless-formats-playback',
 ];
 
 export function resolveWatcherFixtureMediaRoot(environment = process.env) {
@@ -197,6 +198,19 @@ with wave.open(destination, "wb") as image:
     for _second in range(seconds * track_count):
         samples = array.array("h", os.urandom(rate * 4))
         image.writeframes(array.array("h", (sample >> 2 for sample in samples)).tobytes())
+`;
+
+// Tracks 1-2 WavPack and 3-4 TTA, tagged with APEv2 by FFmpeg (owner decision 2026-12-11).
+const CREATE_LOSSLESS_ALBUM_SCRIPT = `
+import json
+import sys
+from pathlib import Path
+
+from tests.py.lossless_formats_testing import write_lossless_album
+
+paths = write_lossless_album(Path(sys.argv[1]), artist=sys.argv[2], album=sys.argv[3], year=int(sys.argv[4]),
+                             seconds=int(sys.argv[5]))
+print(json.dumps([path.name for path in paths]))
 `;
 
 function normalizeOwnedDirectoryName(value) {
@@ -384,6 +398,34 @@ export async function createWatchedCueAlbumFixture({
       },
     });
     return { mediaRoot, albumDirectory, imageName, cleanup };
+  } catch (originalFailure) {
+    return cleanup({ context, managedAppLifecycle, originalFailure });
+  }
+}
+
+// One album of WavPack and TTA tracks, `seconds` each.
+export async function createWatchedLosslessAlbumFixture({
+  artist, album, year, seconds, ownedDirectoryName = 'lossless-formats-playback', context, managedAppLifecycle,
+}) {
+  const mediaRoot = resolveWatcherFixtureMediaRoot();
+  const owned = normalizeOwnedDirectoryName(ownedDirectoryName);
+  const ownedRoot = assertOwnedPath(mediaRoot, path.join(mediaRoot, 'cases', owned), owned);
+  const cleanup = (options) => cleanupWatchedAlbumFixture({ mediaRoot, ownedRoot, ownedDirectoryName: owned, ...options });
+  try {
+    if (fs.existsSync(ownedRoot)) fs.rmSync(ownedRoot, { recursive: true });
+    const albumDirectory = assertOwnedPath(mediaRoot, path.join(ownedRoot, artist, album), owned);
+    let fileNames = [];
+    await materializeTaggedAlbum({
+      stagingParent: path.dirname(mediaRoot),
+      destination: albumDirectory,
+      async buildAlbum(stagedAlbum) {
+        const { stdout } = await execFileAsync(resolvePlaywrightPython(process.env), [
+          '-c', CREATE_LOSSLESS_ALBUM_SCRIPT, stagedAlbum, artist, album, String(year), String(seconds),
+        ], { encoding: 'utf8', windowsHide: true });
+        fileNames = JSON.parse(stdout);
+      },
+    });
+    return { mediaRoot, albumDirectory, fileNames, cleanup };
   } catch (originalFailure) {
     return cleanup({ context, managedAppLifecycle, originalFailure });
   }

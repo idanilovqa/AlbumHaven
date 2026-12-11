@@ -14201,8 +14201,7 @@ def test_cards_say_their_duplicate_state_is_settling_until_the_background_pass_r
             return type("Row", (), {"fetchone": lambda _self: {"results": {}, "marks_waiting": marks_waiting}})()
 
     monkeypatch.setattr(browse.problematic_index, "duplicate_results_readable", lambda _repository, **_: readable)
-    monkeypatch.setattr(browse.problematic_index, "indexing_progress",
-                        lambda _repository: {"done": 0, "total": 0} if index_in_use else None)
+    monkeypatch.setattr(browse.problematic_index, "keeps_index", lambda _repository: index_in_use)
     monkeypatch.setattr(repository, "_browse_connection_context", lambda: Connection())
     album = {"key": "one", "tracks": []}
 

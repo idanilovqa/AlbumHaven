@@ -1,0 +1,241 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { test, expect } = require('@playwright/test');
+
+// Owner 2026-12-11: folding or unfolding the side panel must not soften the gallery covers or drop the cards'
+// thin frame while the gallery follows the panel's edge. Drives the production fold toggle
+// (shell-navigation-drawer.js) and the production gallery preview (virtual-artist-grid.js) on the real
+// shell and card stylesheets, and reads every frame of the motion.
+const repositoryRoot = path.resolve(__dirname, '../..');
+const gridSource = fs.readFileSync(path.join(repositoryRoot, 'music_app/static/js/runtime/virtual-artist-grid.js'), 'utf8');
+const componentUrl = 'http://artist-tree-component.test/fold-sharpness';
+// A frame colour no cover or background uses, so a frame pixel is unmistakable in a screenshot.
+const FRAME = [255, 0, 255];
+
+async function mountShellGallery(page) {
+  await page.route(componentUrl, route => route.fulfill({
+    contentType: 'text/html; charset=utf-8',
+    body: `<!doctype html><html data-appearance-mode="dark"><body>
+      <div class="shell-layout" id="app-shell">
+        <header class="app-bar"></header>
+        <aside class="sidebar shell-navigation-rail" id="shell-navigation-rail" data-shell-default-collapsed="false">
+          <div id="artist-tree-expanded">
+            <div class="sidebar-top shell-navigation-rail-header"><button class="shell-navigation-rail-toggle" id="artist-tree-fold-button"
+              data-toggle-artist-tree-fold="1" aria-expanded="true" aria-label="Collapse Artist Tree">&lt;</button><h2>Artists</h2></div>
+            <div id="sidebar-list"></div>
+          </div>
+          <nav class="shell-navigation-compact" id="shell-navigation-compact" aria-label="Library navigation" hidden>
+            <button class="shell-navigation-compact-action" id="artist-tree-navigation-button" data-toggle-artist-tree-fold="1"
+              aria-label="Artist Tree" aria-expanded="false">&gt;</button>
+          </nav>
+        </aside>
+        <main class="shell-main-surface" id="shell-main-surface">
+          <div class="albums-scroll" id="albums-scroll"><div id="albums-spacer-top"></div><div id="artist-groups"></div><div id="albums-spacer-bottom"></div></div>
+        </main>
+      </div>
+      <div class="global-player" id="global-player"></div>
+    </body></html>`,
+  }));
+  await page.goto(componentUrl);
+  for (const stylesheet of ['runtime/base-layout.css', 'runtime/non-album-and-player.css', 'app-chrome.css', 'gallery-main.css',
+    'appearance-backgrounds.css', 'button-component.css']) {
+    await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css', stylesheet) });
+  }
+  await page.addStyleTag({ content: `
+    :root { --player-height: 0px; --border: rgb(${FRAME.join(',')}); --panel: #101010; }
+    body { margin: 0; background: #000; }
+    #shell-main-surface { grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; display: flex; }
+    #albums-scroll { flex: 1 1 auto; overflow: auto; overflow-anchor: none; }
+    .album-card .cover { display: block; }
+    .album-card .cover img { display: block; width: 100%; height: 100%; }
+  ` });
+  await page.evaluate(() => {
+    window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+    window.cssEscape = value => CSS.escape(value);
+    window.usesMobilePageLayout = () => false;
+    window.state = {
+      gallery: { mainState: { sources: {}, albumTypes: [], view: 'cards' } },
+      view: { selected_artist: '', query: '', surface: { active: 'albums' },
+        shell_layout: { slots: { navigation_rail: { content_kind: 'artists_sidebar' } } } },
+      ui: { artistsDrawerOpen: false, artistTreeFolded: false },
+    };
+    window.ensureGalleryMainState = () => window.state.gallery.mainState;
+    window.prefetchGallerySourceTotalsForAllScopes = () => {};
+    window.buildDisplayGroups = groups => groups;
+    window.resolveGalleryRendererMode = () => 'cards';
+    window.getGalleryArtistMusicBrainzStatus = () => ({ problem: '', state: '' });
+    window.getAlbumIdentity = album => album.key;
+    window.getAlbumRequestKey = album => album.key;
+    window.getAlbumPathSignature = album => album.key;
+    window.scheduleBrowserAnimationFrame = callback => requestAnimationFrame(callback);
+    window.cancelBrowserAnimationFrame = id => cancelAnimationFrame(id);
+    window.clearBrowserTimeout = id => clearTimeout(id);
+    window.scheduleBrowserTimeout = (callback, delay) => setTimeout(callback, delay);
+  });
+  await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/button-component.js') });
+  for (const script of ['gallery-main-state.js', 'gallery-main-components.js', 'shell-navigation-drawer.js']) {
+    await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', script) });
+  }
+  await page.addScriptTag({ content: `${gridSource.slice(0, gridSource.indexOf('const virtualGrid ='))}
+    var virtualGrid = new VirtualArtistGrid();` });
+  await page.evaluate(() => {
+    for (const method of ['activateGalleryCoverImages', 'scheduleSelectedFamilyCoverPrefetch', 'primeVisibleCoverImages', 'prewarmVisibleAlbumDetails']) {
+      virtualGrid[method] = () => {};
+    }
+    // A cover with single-pixel detail, so the saved mid-motion screenshot shows any softening at a glance.
+    const canvas = Object.assign(document.createElement('canvas'), { width: 256, height: 256 });
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, 256, 256);
+    context.fillStyle = '#000';
+    for (let x = 0; x < 256; x += 2) context.fillRect(x, 0, 1, 256);
+    const cover = canvas.toDataURL();
+    const groups = ['Alpha Fixture Band', 'Beta Fixture Band'].map(artist => ({ artist,
+      albums: Array.from({ length: 12 }, (_, index) => ({ key: `${artist}-${index}`, name: `${artist} ${index}` })) }));
+    virtualGrid.setGroups([], [], groups, { showArtistSectionHeaders: true }, {
+      mode: 'cards', cardMinWidth: 230,
+      renderAlbumHtml: album => `<article class="album-card" data-gallery-card-key="${album.key}">
+        <button type="button" class="cover album-card__artbox-trigger" data-open-tracklist="1" data-album-key="${album.key}"
+          aria-label="Open ${album.name} tracklist"><img src="${cover}" alt=""></button>
+        <div class="album-body">${album.name}</div></article>`,
+    });
+  });
+  await expect(page.locator('.album-card').first()).toBeVisible();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
+// Every frame of the motion: whether a visible card or its cover is transformed or promoted to its own layer.
+// Either paints it at fractional device-pixel offsets, unlike the laid-out box of the settled gallery.
+async function recordFoldFrames(page) {
+  return page.evaluate(() => new Promise((resolve) => {
+    const frames = [];
+    const sample = () => {
+      const preview = document.getElementById('artist-groups').hasAttribute('data-mobile-pinch-preview');
+      const scroll = document.getElementById('albums-scroll').getBoundingClientRect();
+      const cards = [...document.querySelectorAll('#artist-groups .album-card')].filter((card) => {
+        const box = card.getBoundingClientRect();
+        return box.bottom > scroll.top && box.top < scroll.bottom;
+      }).map((card) => {
+        const styles = [card, card.querySelector('.cover'), card.querySelector('.cover img')].map(getComputedStyle);
+        return {
+          key: card.getAttribute('data-gallery-card-key'),
+          willChange: styles.map(style => style.willChange).join(' '),
+          transform: styles.map(style => style.transform).join(' '),
+        };
+      });
+      frames.push({ preview, cards });
+    };
+    let running = true;
+    const tick = () => { if (!running) return; sample(); requestAnimationFrame(tick); };
+    window.addEventListener('album-haven:artist-tree-settled', () => {
+      requestAnimationFrame(() => { running = false; sample(); resolve(frames); });
+    }, { once: true });
+    toggleArtistTreeFold();
+    requestAnimationFrame(tick);
+  }));
+}
+
+// One screenshot row through the cards, taken while the page holds still: every card crossing it must paint its
+// left and right frame with a solid FRAME pixel. A card drawn between device pixels, or from a resampled layer,
+// spreads each line over two faint pixels, which is the frame the owner saw disappear.
+async function paintedFrames(page, y) {
+  const cards = await page.evaluate((row) => {
+    const scroll = document.getElementById('albums-scroll').getBoundingClientRect();
+    const crossing = [...document.querySelectorAll('#artist-groups .album-card')].map((card) => {
+      const rect = card.getBoundingClientRect();
+      return { key: card.getAttribute('data-gallery-card-key'), left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+    }).filter(rect => rect.top < row && rect.bottom > row);
+    // A card on its way to another row may pass over a neighbour's edge mid-motion; only open edges are judged.
+    const covered = (card, x) => crossing.some(other => other !== card && other.left - 1 <= x && other.right + 1 >= x);
+    return crossing.filter(card => card.left >= scroll.left && card.right <= scroll.right
+      && !covered(card, card.left) && !covered(card, card.right));
+  }, y);
+  const viewport = page.viewportSize();
+  const scale = await page.evaluate(() => window.devicePixelRatio);
+  // The screenshot is in device pixels.
+  const shot = await page.screenshot({ clip: { x: 0, y, width: viewport.width, height: 1 } });
+  // Decoded in the page, which reads its own PNG without a test dependency.
+  const row = await page.evaluate(async (png) => {
+    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+    const canvas = Object.assign(document.createElement('canvas'), { width: bitmap.width, height: 1 });
+    const context = canvas.getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    return Array.from(context.getImageData(0, 0, bitmap.width, 1).data);
+  }, shot.toString('base64'));
+  const pixel = x => row.slice(x * 4, x * 4 + 3);
+  const solid = x => pixel(x).every((channel, index) => Math.abs(channel - FRAME[index]) <= 24);
+  // The browser snaps each edge to a device pixel next to its exact place, and at a fractional display scale a
+  // 1px frame covers one and a half device pixels inward; a crisp frame has a solid pixel there.
+  const inward = (x, step) => [x - step, x, x + step, x + 2 * step];
+  return cards.map((card) => {
+    const left = inward(Math.round(card.left * scale), 1), right = inward(Math.round(card.right * scale) - 1, -1);
+    return { ...card, leftFrame: left.map(pixel), rightFrame: right.map(pixel),
+      crisp: left.some(solid) && right.some(solid) };
+  });
+}
+
+// Holds every running animation (the panel's edge and its content fade) so a screenshot and the DOM agree.
+async function holdMotion(page, hold) {
+  await page.evaluate((pause) => {
+    document.getAnimations().forEach(animation => (pause ? animation.pause() : animation.play()));
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  }, hold);
+}
+
+// A plain display, and the common 150% Windows display scale, where whole CSS pixels are not whole device pixels.
+const CASES = [
+  [1, [['collapse', 0], ['expand', 0], ['collapse', 517], ['expand', 517]]],
+  [1.5, [['collapse', 517], ['expand', 517]]],
+];
+
+for (const [displayScale, cases] of CASES) test.describe(`display scale ${displayScale}`, () => {
+  test.use({ deviceScaleFactor: displayScale });
+  for (const [direction, scrollTop] of cases) test(`${direction} at scroll ${scrollTop} keeps every card frame crisp and every cover unscaled while the gallery follows the panel`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await mountShellGallery(page);
+    // The owner sees each step of the motion; slow it so the frames are many and the preview is caught mid-way.
+    await page.evaluate(() => { document.documentElement.dataset.compactPlayerMotion = 'slow'; });
+    if (direction === 'expand') {
+      await page.evaluate(() => new Promise((resolve) => {
+        window.addEventListener('album-haven:artist-tree-settled', () => resolve(), { once: true });
+        toggleArtistTreeFold();
+      }));
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    }
+    await page.locator('#albums-scroll').evaluate((scroll, top) => { scroll.scrollTop = top; }, scrollTop);
+    await page.evaluate(() => new Promise(resolve => setTimeout(() => requestAnimationFrame(resolve), 300)));
+    // A line through the covers of the first fully shown card row.
+    const band = await page.evaluate(() => {
+      const top = document.getElementById('albums-scroll').getBoundingClientRect().top;
+      const card = [...document.querySelectorAll('#artist-groups .album-card')]
+        .find(element => element.getBoundingClientRect().top >= top);
+      return Math.round(card.getBoundingClientRect().top + 100);
+    });
+    const atRest = await paintedFrames(page, band);
+    expect(atRest.length).toBeGreaterThan(1);
+    expect(atRest.filter(card => !card.crisp)).toEqual([]);
+
+    const recording = recordFoldFrames(page);
+    // Mid-motion, the frames must stay as solid as at rest.
+    await page.waitForTimeout(500);
+    await holdMotion(page, true);
+    const previewShown = () => page.locator('#artist-groups').getAttribute('data-mobile-pinch-preview');
+    expect(await previewShown()).toBe('true');
+    const midMotion = await paintedFrames(page, band);
+    await page.screenshot({ path: test.info().outputPath(`${direction}-mid-motion.png`) });
+    expect(await previewShown(), 'the capture ran past the motion').toBe('true');
+    await holdMotion(page, false);
+    const frames = await recording;
+
+    const previewFrames = frames.filter(frame => frame.preview);
+    expect(previewFrames.length).toBeGreaterThan(5);
+    for (const frame of previewFrames) {
+      for (const card of frame.cards) {
+        expect(card.willChange, `card ${card.key} is promoted to its own layer`).not.toMatch(/transform/);
+        expect(card.transform, `card ${card.key} or its cover is transformed`).toBe('none none none');
+      }
+    }
+    expect(midMotion.length).toBeGreaterThan(1);
+    expect(midMotion.filter(card => !card.crisp)).toEqual([]);
+  });
+});

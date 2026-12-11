@@ -1138,9 +1138,12 @@ class VirtualArtistGrid {
       node.querySelectorAll('.artist-rows, .album-row').forEach(row => this.setPinchStyle(row, { display: 'contents' }));
       node.querySelectorAll('.artist-rows-spacer').forEach(spacer => this.setPinchStyle(spacer, { display: 'none' }));
     });
+    // Cards move by left/top, not a transform, and are never promoted to their own layer (owner 2026-12-11): a
+    // translated or promoted card is painted at fractional device-pixel offsets, which softens its cover and
+    // fades its 1px frame. A laid-out box is painted on whole device pixels, exactly as the settled gallery.
     preview.cards.forEach(card => this.setPinchStyle(card, {
       position: 'absolute', top: '0', left: '0', height: 'auto', minHeight: '0',
-      maxWidth: 'none', margin: '0', transition: 'none', willChange: 'transform, width',
+      maxWidth: 'none', margin: '0', transition: 'none',
     }));
     this.activateGalleryCoverImages(this.containerEl);
   }
@@ -1248,7 +1251,8 @@ class VirtualArtistGrid {
     preview.cards.forEach((card, key) => {
       const first = a.point(key), second = b.point(key);
       if (!first || !second) return;
-      card.style.transform = `translate3d(${mix(first.x, second.x)}px, ${mix(first.y, second.y)}px, 0)`;
+      card.style.left = `${mix(first.x, second.x)}px`;
+      card.style.top = `${mix(first.y, second.y)}px`;
     });
     preview.sections.forEach((node, key) => {
       const first = a.section(key), second = b.section(key);

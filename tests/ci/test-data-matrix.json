@@ -46319,6 +46319,102 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/artistTreeFoldCardSharpness.spec.js",
+    "case": "display scale 1 › collapse at scroll 0 keeps every card frame crisp and every cover unscaled while the gallery follows the panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-fold-card-frame-crisp",
+      "artist-tree-fold-cover-untransformed"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeFoldCardSharpness.spec.js",
+    "case": "display scale 1 › expand at scroll 0 keeps every card frame crisp and every cover unscaled while the gallery follows the panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-fold-card-frame-crisp",
+      "artist-tree-fold-cover-untransformed"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeFoldCardSharpness.spec.js",
+    "case": "display scale 1 › collapse at scroll 517 keeps every card frame crisp and every cover unscaled while the gallery follows the panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-fold-card-frame-crisp",
+      "artist-tree-fold-cover-untransformed"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeFoldCardSharpness.spec.js",
+    "case": "display scale 1 › expand at scroll 517 keeps every card frame crisp and every cover unscaled while the gallery follows the panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-fold-card-frame-crisp",
+      "artist-tree-fold-cover-untransformed"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeFoldCardSharpness.spec.js",
+    "case": "display scale 1.5 › collapse at scroll 517 keeps every card frame crisp and every cover unscaled while the gallery follows the panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-fold-card-frame-crisp",
+      "artist-tree-fold-cover-untransformed"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeFoldCardSharpness.spec.js",
+    "case": "display scale 1.5 › expand at scroll 517 keeps every card frame crisp and every cover unscaled while the gallery follows the panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-fold-card-frame-crisp",
+      "artist-tree-fold-cover-untransformed"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/artistTreeReflow.spec.js",
     "case": "folding Artist Tree reclaims layout width and preserves the persistent player node",
     "profile": null,

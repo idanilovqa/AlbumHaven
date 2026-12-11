@@ -79,7 +79,7 @@ for (const view of ['cards', 'covers']) {
       const gesture = await phone.beginPinch();
       try {
         await gesture.move(1.4);
-        await expect.poll(async () => (await phone.geometry()).cards.some(card => card.transform)).toBe(true);
+        await expect.poll(async () => (await phone.geometry()).cards.some(card => card.placement)).toBe(true);
         if (interruption === 'cancel') await gesture.cancel();
         else if (interruption === 'third-finger') await gesture.addThird();
         else await page.setViewportSize({ width: 430, height: 844 });
@@ -114,8 +114,8 @@ for (const view of ['cards', 'covers']) {
       try {
         await gesture.move(scale);
         const during = await phone.geometry();
-        expect(during.cards.map(card => [card.key, card.box, card.transform]))
-          .toEqual(before.cards.map(card => [card.key, card.box, card.transform]));
+        expect(during.cards.map(card => [card.key, card.box, card.placement]))
+          .toEqual(before.cards.map(card => [card.key, card.box, card.placement]));
         await gesture.end();
       } finally { await gesture.close(); }
       await phone.expectGridColumns(columns);
@@ -137,8 +137,8 @@ test('mobile Rows ignores gallery pinch and retains the Cards/Covers density pre
     try {
       await gesture.move(scale);
       const during = await phone.geometry();
-      expect(during.cards.map(card => [card.key, card.box.width, card.transform]))
-        .toEqual(before.cards.map(card => [card.key, card.box.width, card.transform]));
+      expect(during.cards.map(card => [card.key, card.box.width, card.placement]))
+        .toEqual(before.cards.map(card => [card.key, card.box.width, card.placement]));
       await gesture.end();
     } finally { await gesture.close(); }
   }
@@ -200,8 +200,8 @@ test('mobile preference saves on release, survives reload and another mobile ses
     await desktopSession.page.reload();
     await expect(desktop.galleryCards.first()).toBeVisible();
     const desktopAfter = await desktop.geometry();
-    expect(desktopAfter.cards.map(card => [card.key, card.box.width, card.transform]))
-      .toEqual(desktopBefore.cards.map(card => [card.key, card.box.width, card.transform]));
+    expect(desktopAfter.cards.map(card => [card.key, card.box.width, card.placement]))
+      .toEqual(desktopBefore.cards.map(card => [card.key, card.box.width, card.placement]));
     // No page has a Gallery zoom button since 4c13f0c69 (owner demo feedback); the desktop gains none either.
     await expect(desktop.zoomButton).toHaveCount(0);
     // Desktop receives no pinch input. This is a saved-preference/layout isolation check only.

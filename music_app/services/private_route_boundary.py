@@ -83,6 +83,7 @@ _PRIVATE_ROUTE_ACTIONS = {
         "POST",
         "/api/musicbrainz/artists/sync",
     ): "catalogue.enrichment.request",
+    ("GET", "/api/musicbrainz/artists/sync"): "catalogue.enrichment.request",
     (
         "POST",
         "/api/musicbrainz/artists/{local_artist_id}/retry",

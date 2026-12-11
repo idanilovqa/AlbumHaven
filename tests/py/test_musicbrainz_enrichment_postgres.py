@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -19,9 +20,13 @@ OTHER_MBID = "b10bbbfc-cf9e-42e0-be17-e2c3e1d2600d"
 
 
 def test_artist_attention_keeps_matched_artists_visible_while_enrichment_job_is_active():
+    # Migration 0369 stores "pending" per artist; its keyed refresh owns the active job states.
     sql = " ".join(_artist_attention_sql().lower().split())
+    migration = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+                 / "0369_count_musicbrainz_artist_present_albums.sql").read_text(encoding="utf-8")
 
-    assert "jobs.state in ('queued', 'leased', 'retry_wait')" in sql
+    assert "jobs.state in ('queued', 'leased', 'retry_wait')" in " ".join(migration.lower().split())
+    assert "attention.pending" in sql
     assert "matches.id is null" not in sql
 
 
@@ -557,7 +562,8 @@ def test_complete_present_artist_review_is_library_scoped_bounded_and_safe():
     sql = normalized_sql(connection)
     assert "from app.bootstrap_owners" in sql
     assert "join library.libraries" in sql
-    assert "library.local_tracks" in sql and "exists" in sql
+    assert "library.musicbrainz_artist_attention" in sql and "present_album_count > 0" in sql
+    assert "limit %(limit)s" in sql
     assert "local_artist_musicbrainz_matches" in sql
     assert "musicbrainz_artist_display_genres" in sql
     assert "metadata_enrichment_problems" in sql

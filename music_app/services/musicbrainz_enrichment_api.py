@@ -35,18 +35,28 @@ class MusicBrainzEnrichmentApiService:
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._scheduler = MusicBrainzEnrichmentScheduler(repository, now=self._now)
 
-    def list_present_artist_review(self) -> list[dict[str, object]]:
-        """Review rows, each tagged with the canonical Gallery artist it renders under.
+    def list_present_artist_review(self, **page: object) -> list[dict[str, object]]:
+        """Review rows (one keyset page with the repository's ``page`` options), each tagged with
+        the canonical Gallery artist it renders under.
 
         Alias-combined Gallery groups use the canonical name, so state must be
         attached by that identity rather than by the local artist name.
         """
-        return self._with_gallery_artist(self._repository.list_present_artist_review())
+        return self._with_gallery_artist(self._repository.list_present_artist_review(**page))
 
-    def list_artist_attention(self, *, include_gallery_artist: bool = True) -> list[dict[str, object]]:
-        """Only artists with an active problem or active enrichment job."""
-        rows = self._repository.list_artist_attention()
+    def list_artist_attention(self, *, include_gallery_artist: bool = True, **page: object) -> list[dict[str, object]]:
+        """Only artists with an active problem or active enrichment job (one keyset page with the
+        repository's ``page`` options)."""
+        rows = self._repository.list_artist_attention(**page)
         return self._with_gallery_artist(rows) if include_gallery_artist else rows
+
+    def artist_status(
+        self, *, since: str = "", cursor: str = "", limit: int, changes: bool = False,
+    ) -> dict[str, object]:
+        """The Gallery's artist status page, or (``changes``) only the changes since a revision it issued."""
+        status = self._repository.read_artist_status(since=since, cursor=cursor, limit=limit, changes=changes)
+        self._with_gallery_artist(status.get("artists") or [])
+        return status
 
     def _with_gallery_artist(self, rows: list[dict[str, object]]) -> list[dict[str, object]]:
         names = [str(row.get("local_artist_name") or "") for row in rows]
@@ -60,8 +70,12 @@ class MusicBrainzEnrichmentApiService:
     def get_artist_problem(self, *, local_artist_id: int) -> dict[str, object] | None:
         return self._repository.get_artist_problem(local_artist_id=local_artist_id)
 
-    def enqueue_eligible_artists(self, *, reason: str) -> dict[str, int]:
-        return self._repository.enqueue_eligible_artists(reason=reason, observed_at=self._now())
+    def request_artist_sync(self, *, reason: str) -> dict[str, object] | None:
+        """Starts the owner's sync (a background batch enqueues the artists); its progress."""
+        return self._repository.request_artist_sync(reason=reason, observed_at=self._now())
+
+    def read_artist_sync(self) -> dict[str, object]:
+        return self._repository.read_artist_sync()
 
     def enqueue_artist(self, *, local_artist_id: int, reason: str) -> dict[str, bool]:
         return self._scheduler.schedule(reason, local_artist_id=local_artist_id)

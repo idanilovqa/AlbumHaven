@@ -2,49 +2,21 @@
 (BI-20, audit 2026-12-09): the tag editor's fold decision, folder files and save, Fetch cover, Fetch unsuccessful
 covers, a missing album's re-scan, and reverting a version exception.
 
-Each request runs on a throwaway Postgres library grown by cloned filler albums. Only the Postgres measure is
-returned to the registered budgets (`scanned_rows`, which must not grow); statements and filesystem work stay
-proved by each route's own contract with stand-ins.
+Each request runs on a throwaway Postgres library grown by cloned filler albums. The registry budgets only
+`scanned_rows` here, which must not grow (owner decision 2026-12-10); statements and filesystem work stay proved
+by each route's own contract with stand-ins.
 """
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from tests.e2e.support import isolatedPostgres
-from tests.py.bounded_interactions import OperationCounts, counting_live_sql, measure_scale_pair
-from tests.py.live_library_contracts import live_app, print_scan_breakdown, seed_scaled_library
+from tests.py.bounded_interactions import OperationCounts
+from tests.py.live_library_contracts import counting_library_sql, live_app, measure_live_scans, seed_scaled_library
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
-from tests.py.test_library_route_bounded_contracts import _registered
-
-
-def _measure_live(interaction_id: str, run) -> None:
-    """Measures `run` at the registered sizes, budgeting only the table rows Postgres read; they never grow."""
-    probe = os.environ.get("ALBUM_HAVEN_LIVE_SCAN_PROBE_SIZES")  # diagnosis only: "small,large"
-    if probe:
-        small, large = (int(size) for size in probe.split(","))
-        registered = {"interaction_id": interaction_id, "small": small, "large": large, "budgets": {}, "growth": None}
-    else:
-        registered = _registered(interaction_id)
-    measured: dict[int, OperationCounts] = {}
-
-    def postgres_rows(size: int) -> OperationCounts:
-        counts = run(size)
-        print_scan_breakdown(interaction_id, size, counts)
-        measured[size] = counts
-        return OperationCounts(scanned_rows=counts.scanned_rows)
-
-    if probe:
-        postgres_rows(registered["small"]), postgres_rows(registered["large"])
-    else:
-        measure_scale_pair(run=postgres_rows, **registered)
-    small, large = measured[registered["small"]], measured[registered["large"]]
-    assert large.scanned_rows <= small.scanned_rows, (
-        f"{interaction_id}: scanned_rows grew from {small.scanned_rows} to {large.scanned_rows}"
-    )
 
 
 def _album(fixture, *titles: str, artist: str = "Broadcast") -> list[dict[str, object]]:
@@ -82,7 +54,7 @@ def test_live_fold_decision_reads_only_the_edited_album(watcher_repair_inventory
         seed_scaled_library(fixture, album_count, tracks)
         app = live_app(fixture, tmp_path / f"fold-{album_count}", monkeypatch)
         counts = OperationCounts()
-        with counting_live_sql(counts):
+        with counting_library_sql(monkeypatch, counts):
             status, body = _post(app, "/utilities/tag-editor/fold-decision", {
                 "updates": {tracks[0]["path"]: {"album": "Tender Buttons (Demos)"}},
             })
@@ -90,7 +62,7 @@ def test_live_fold_decision_reads_only_the_edited_album(watcher_repair_inventory
         assert body["albums"], body
         return counts
 
-    _measure_live("py:routes/api_wave_a_asgi_routes.py#tag_editor_fold_decision", run)
+    measure_live_scans("py:routes/api_wave_a_asgi_routes.py#tag_editor_fold_decision", run)
 
 
 def test_live_folder_files_reads_only_the_selected_album(watcher_repair_inventory, tmp_path, monkeypatch):
@@ -102,7 +74,7 @@ def test_live_folder_files_reads_only_the_selected_album(watcher_repair_inventor
         app = live_app(fixture, tmp_path / f"folder-{album_count}", monkeypatch)
         album = _album_payload(_album_key(fixture), tracks)
         counts = OperationCounts()
-        with counting_live_sql(counts):
+        with counting_library_sql(monkeypatch, counts):
             status, body = _post(app, "/utilities/tag-editor/folder-files", {
                 "album": album, "source_path": tracks[0]["path"],
             })
@@ -110,7 +82,7 @@ def test_live_folder_files_reads_only_the_selected_album(watcher_repair_inventor
         assert body["ok"] is True, body
         return counts
 
-    _measure_live("py:routes/api_wave_a_asgi_routes.py#tag_editor_folder_files", run)
+    measure_live_scans("py:routes/api_wave_a_asgi_routes.py#tag_editor_folder_files", run)
 
 
 def test_live_edit_tags_saves_only_the_edited_album(watcher_repair_inventory, tmp_path, monkeypatch):
@@ -127,7 +99,7 @@ def test_live_edit_tags_saves_only_the_edited_album(watcher_repair_inventory, tm
         app = live_app(fixture, tmp_path / f"edit-{album_count}", monkeypatch)
         album = _album_payload(_album_key(fixture), tracks)
         counts = OperationCounts()
-        with counting_live_sql(counts):
+        with counting_library_sql(monkeypatch, counts):
             status, body = _post(app, "/utilities/edit-tags", {
                 "confirmed": True, "album": album,
                 "updates": {tracks[0]["path"]: {"title": "I Found the F (Demo)"}},
@@ -141,7 +113,7 @@ def test_live_edit_tags_saves_only_the_edited_album(watcher_repair_inventory, tm
             ).fetchone()["title"] == "I Found the F (Demo)"
         return counts
 
-    _measure_live("py:routes/api_wave_a_asgi_routes.py#utilities_edit_tags", run)
+    measure_live_scans("py:routes/api_wave_a_asgi_routes.py#utilities_edit_tags", run)
 
 
 @pytest.fixture
@@ -172,7 +144,7 @@ def test_live_fetch_cover_reads_only_the_selected_album(
         app = live_app(fixture, tmp_path / f"cover-{album_count}", monkeypatch)
         album_key = _album_key(fixture)
         counts = OperationCounts()
-        with counting_live_sql(counts):
+        with counting_library_sql(monkeypatch, counts):
             status, body = _post(app, "/utilities/fetch-cover", {"album": _album_payload(album_key, tracks)})
         assert status == 200, body
         # The album was read from Postgres, not from an in-memory copy the app does not hold.
@@ -180,7 +152,7 @@ def test_live_fetch_cover_reads_only_the_selected_album(
         assert (body["updated_album"]["key"], len(body["updated_album"]["tracks"])) == (album_key, len(tracks))
         return counts
 
-    _measure_live("py:routes/api_wave_d_asgi_routes.py#utilities_fetch_cover", run)
+    measure_live_scans("py:routes/api_wave_d_asgi_routes.py#utilities_fetch_cover", run)
 
 
 def test_live_fetch_unsuccessful_covers_reads_only_the_indexed_poor_art_albums(
@@ -205,7 +177,7 @@ def test_live_fetch_unsuccessful_covers_reads_only_the_indexed_poor_art_albums(
             connection.execute("analyze library.local_albums")
         app = live_app(fixture, tmp_path / f"unsuccessful-{album_count}", monkeypatch)
         counts = OperationCounts()
-        with counting_live_sql(counts):
+        with counting_library_sql(monkeypatch, counts):
             status, body = _post(app, "/utilities/fetch-covers-unsuccessful", {"force_search": True})
             assert status == 200, body
             # The batch's preparation, then its worker, as the cover executor runs them.
@@ -215,7 +187,7 @@ def test_live_fetch_unsuccessful_covers_reads_only_the_indexed_poor_art_albums(
         assert no_cover_provider == [("Broadcast", "Tender Buttons")]
         return counts
 
-    _measure_live("py:routes/api_wave_d_asgi_routes.py#utilities_fetch_covers_unsuccessful", run)
+    measure_live_scans("py:routes/api_wave_d_asgi_routes.py#utilities_fetch_covers_unsuccessful", run)
 
 
 def _missing(fixture, tracks: list[dict[str, object]]) -> None:
@@ -245,12 +217,12 @@ def test_live_rescan_missing_album_reads_only_that_album(watcher_repair_inventor
         app.state.reconcile_library_paths = lambda *args, **kwargs: reconciled.append((args, kwargs))
         app.state.missing_album_searches = MissingAlbumSearches(start=lambda _key, _run: None)
         counts = OperationCounts()
-        with counting_live_sql(counts):
+        with counting_library_sql(monkeypatch, counts):
             status, body = _post(app, f"/api/library/albums/{album_key}/rescan")
         assert status in (200, 202), body
         return counts
 
-    _measure_live("py:routes/api_wave_a_asgi_routes.py#rescan_missing_album", run)
+    measure_live_scans("py:routes/api_wave_a_asgi_routes.py#rescan_missing_album", run)
 
 
 def test_live_revert_version_exception_reads_only_the_reverted_album(watcher_repair_inventory, tmp_path, monkeypatch):
@@ -265,10 +237,10 @@ def test_live_revert_version_exception_reads_only_the_reverted_album(watcher_rep
         save_ignored_version_keys(fixture.config, {album_key})
         app = live_app(fixture, tmp_path / f"revert-{album_count}", monkeypatch)
         counts = OperationCounts()
-        with counting_live_sql(counts):
+        with counting_library_sql(monkeypatch, counts):
             status, body = _post(app, "/utilities/rules/version-exceptions/revert", {"album_key": album_key})
         assert status == 200, body
         assert album_key not in load_ignored_version_keys(fixture.config)
         return counts
 
-    _measure_live("py:routes/api_wave_a_asgi_routes.py#revert_version_exception", run)
+    measure_live_scans("py:routes/api_wave_a_asgi_routes.py#revert_version_exception", run)

@@ -1,0 +1,41 @@
+"""Route contracts proved in-process with stand-ins, after BI-20 moved the route's registry contract to a real
+database (audit 2026-12-09). The registry entry now budgets the table rows Postgres reads; these keep the
+statements, filesystem and in-memory work each stand-in test proved, with their budgets unchanged (owner
+decision 2026-12-10).
+
+    measure_scale_pair(run=run, **in_process_proof(interaction_id))
+"""
+from __future__ import annotations
+
+_A = "py:routes/api_wave_a_asgi_routes.py#"
+_D = "py:routes/api_wave_d_asgi_routes.py#"
+
+_PROOFS = {
+    _A + "confirm_missing_album_removal": ((20, 1000), {"filesystem_enumerations": 0, "stat_calls": 13, "open_calls": 0}, "stat_calls"),
+    _A + "mark_album_version": ((20, 14000), {"candidate_rows": 0, "membership_rows": 0, "scanned_rows": 29}, "candidate_rows"),
+    _A + "rescan_missing_album": ((10, 400), {"sql_statements": 2, "stat_calls": 4, "filesystem_enumerations": 0}, "stat_calls"),
+    _A + "tag_editor_fold_decision": ((20, 160000), {"sql_statements": 10, "returned_rows": 12, "candidate_rows": 2}, "returned_rows"),
+    _A + "tag_editor_folder_files": ((20, 1000), {"filesystem_enumerations": 1, "stat_calls": 11, "media_parses": 3}, "stat_calls"),
+    _A + "utilities_edit_tags": (
+        (20, 160000),
+        {"sql_statements": 10, "returned_rows": 37, "affected_rows": 5, "builder_calls": 2, "candidate_rows": 0,
+         "membership_rows": 0, "filesystem_enumerations": 0, "stat_calls": 17, "open_calls": 0},
+        "membership_rows",
+    ),
+    # 32 statements: a deferred write also publishes its own albums' gallery membership (FTC-TAGS-050), a constant
+    # number of keyed statements; with no library context in the stand-in test that is its one context read.
+    _A + "utilities_move_album": ((20, 160000), {"builder_calls": 0, "returned_rows": 6, "sql_statements": 32, "invalidations": 1}, "returned_rows"),
+    _D + "utilities_fetch_cover": ((20, 14000), {"filesystem_enumerations": 0, "stat_calls": 4, "open_calls": 0, "media_parses": 0}, "stat_calls"),
+    _D + "utilities_fetch_covers_unsuccessful": ((20, 160000), {"candidate_rows": 0, "builder_calls": 1}, "candidate_rows"),
+}
+
+
+def in_process_proof(interaction_id: str) -> dict[str, object]:
+    """`measure_scale_pair` arguments for the interaction's in-process proof, none of which may grow."""
+    (small, large), budgets, growth = _PROOFS[interaction_id]
+    registry = {"interactions": [{
+        "id": interaction_id, "cardinalities": {"small": small, "production": large}, "budgets": budgets,
+        "growth": {"metric": growth, "largeMinusSmallMax": 0},
+    }]}
+    return {"interaction_id": interaction_id, "small": small, "large": large, "budgets": budgets,
+            "growth": (growth, 0), "registry": registry}

@@ -10,8 +10,9 @@ import pytest
 
 from music_app.services import missing_album_rescan as rescan_module
 from music_app.services.missing_album_rescan import MissingAlbumRescan, MissingAlbumSearches
-from tests.py.bounded_interactions import OperationCounts
+from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
+from tests.py.in_process_route_proofs import in_process_proof
 
 _ALBUM = "artist::album"
 
@@ -162,7 +163,7 @@ _SEARCH = "py:services/missing_album_rescan.py#MissingAlbumSearches._run"
 
 
 def _contract(interaction_id, run):
-    from tests.py.bounded_interactions import _checked_in_entries, measure_scale_pair
+    from tests.py.bounded_interactions import _checked_in_entries
 
     entry = _checked_in_entries()[interaction_id]
     measure_scale_pair(
@@ -185,7 +186,7 @@ def test_rescan_route_contract_looks_up_a_fixed_number_of_places_at_any_library_
         counts.sql_statements = len(database.statements)
         return counts
 
-    _contract(_ROUTE, run)
+    measure_scale_pair(run=run, **in_process_proof(_ROUTE))
 
 
 def test_missing_album_search_contract_walks_each_readable_root_once_at_any_library_size(tmp_path, monkeypatch):

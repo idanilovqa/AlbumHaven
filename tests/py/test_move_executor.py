@@ -814,6 +814,7 @@ def test_move_album_contract_publishes_only_the_moved_album_at_production_track_
     from music_app.services import state as state_module
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
     from tests.py.bounded_interactions import CountingConnection, OperationCounts, measure_scale_pair
+    from tests.py.in_process_route_proofs import in_process_proof
 
     monkeypatch.setattr(scan_cache_persistence, "Jsonb", None)
     monkeypatch.setattr(state_module, "library_browse_postgres_is_effective", lambda _config: False)
@@ -921,6 +922,7 @@ def test_move_album_contract_publishes_only_the_moved_album_at_production_track_
         # number of keyed statements; with no library context here that is its one context read.
         budgets={"builder_calls": 0, "returned_rows": 6, "sql_statements": 32, "invalidations": 1},
         growth=("returned_rows", 0),
+        registry=in_process_proof("py:routes/api_wave_a_asgi_routes.py#utilities_move_album")["registry"],
     )
     assert small.invalidations == production.invalidations == 1
     assert small.sql_statements == production.sql_statements

@@ -5,6 +5,7 @@ from contextlib import nullcontext
 
 from tests.py.asgi_testing import create_test_asgi_app, decode_json, run_asgi_request
 from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+from tests.py.in_process_route_proofs import in_process_proof
 
 PATHS = ("/music/Artist/Copy/01.flac", "/music/Artist/Copy/02.flac")
 
@@ -110,4 +111,5 @@ def test_fold_decision_route_contract_reads_only_the_edited_albums_at_production
         run=run,
         budgets={"sql_statements": 10, "returned_rows": 12, "candidate_rows": 2},
         growth=("returned_rows", 0),
+        registry=in_process_proof("py:routes/api_wave_a_asgi_routes.py#tag_editor_fold_decision")["registry"],
     )

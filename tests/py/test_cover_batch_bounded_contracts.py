@@ -16,6 +16,7 @@ import pytest
 
 from tests.py.asgi_testing import create_test_asgi_app, decode_json, run_asgi_request
 from tests.py.bounded_interactions import OperationCounts, assert_plateau, measure_scale_pair
+from tests.py.in_process_route_proofs import in_process_proof
 
 
 def _registered(interaction_id: str) -> dict[str, object]:
@@ -252,7 +253,7 @@ def test_fetch_unsuccessful_covers_route_contract_only_reserves_the_batch_at_pro
         counts.builder_calls = len(executor.submitted)
         return counts
 
-    measure_scale_pair(run=run, **_registered("py:routes/api_wave_d_asgi_routes.py#utilities_fetch_covers_unsuccessful"))
+    measure_scale_pair(run=run, **in_process_proof("py:routes/api_wave_d_asgi_routes.py#utilities_fetch_covers_unsuccessful"))
 
 
 @pytest.mark.parametrize("interaction_id", [

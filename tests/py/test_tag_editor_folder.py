@@ -255,6 +255,7 @@ def test_folder_files_contract_reads_only_the_selected_album_at_production_album
     from music_app.services import metadata
     from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
     from tests.py.filesystem_operation_counting import count_filesystem_and_media
+    from tests.py.in_process_route_proofs import in_process_proof
 
     def run(album_count: int) -> OperationCounts:
         root = tmp_path / f"library-{album_count}"
@@ -282,6 +283,7 @@ def test_folder_files_contract_reads_only_the_selected_album_at_production_album
         run=run,
         budgets={"filesystem_enumerations": 1, "stat_calls": 11, "media_parses": 3},
         growth=("stat_calls", 0),
+        registry=in_process_proof("py:routes/api_wave_a_asgi_routes.py#tag_editor_folder_files")["registry"],
     )
     assert (small.filesystem_enumerations, small.media_parses) == (production.filesystem_enumerations, production.media_parses)
 

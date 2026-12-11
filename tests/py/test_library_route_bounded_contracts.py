@@ -21,6 +21,7 @@ from music_app.services.library_roots import normalize_library_root_settings
 from tests.py.asgi_testing import InMemoryTrackReferences, create_test_asgi_app, decode_json, run_asgi_request
 from tests.py.bounded_interactions import CountingConnection, OperationCounts, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
+from tests.py.in_process_route_proofs import in_process_proof
 
 
 pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
@@ -270,7 +271,7 @@ def test_fetch_cover_route_contract_probes_one_artist_folder_at_production_artis
         assert refreshed[-1] == {track["path"] for track in tracks}
         return counts
 
-    measure_scale_pair(run=run, **_registered("py:routes/api_wave_d_asgi_routes.py#utilities_fetch_cover"))
+    measure_scale_pair(run=run, **in_process_proof("py:routes/api_wave_d_asgi_routes.py#utilities_fetch_cover"))
 
 
 def _contaminated_file_cache(root: Path, album_count: int) -> tuple[dict[str, dict[str, object]], Path, Path]:
@@ -472,7 +473,7 @@ def test_mark_version_route_contract_reads_two_albums_by_key_at_production_album
         assert saved[-1] == {album_key: parent_key}
         return albums.counts
 
-    measure_scale_pair(run=run, **_registered("py:routes/api_wave_a_asgi_routes.py#mark_album_version"))
+    measure_scale_pair(run=run, **in_process_proof("py:routes/api_wave_a_asgi_routes.py#mark_album_version"))
 
 
 def test_cover_gallery_mark_seen_route_contract_probes_only_the_selected_album_at_production_library_size(
@@ -841,7 +842,7 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
             assert dict.__getitem__(file_cache, sibling)["cover_inherited_from_structural_edit"] is True
         return counts
 
-    measure_scale_pair(run=run, **_registered("py:routes/api_wave_a_asgi_routes.py#utilities_edit_tags"))
+    measure_scale_pair(run=run, **in_process_proof("py:routes/api_wave_a_asgi_routes.py#utilities_edit_tags"))
 
 
 class _Rows:

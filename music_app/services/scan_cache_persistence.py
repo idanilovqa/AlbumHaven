@@ -602,17 +602,12 @@ class PostgresScanCacheAdapter:
         self, subtrees_by_root: dict[str, set[str]],
     ) -> tuple[str, ...]:
         """Resolve source reservation keys, including retained stale members."""
-        subtrees = [
-            {"root_id": root_id, "path": path}
-            for root_id, paths in subtrees_by_root.items()
-            for path in sorted(paths)
-        ]
+        subtrees = [(root_id, path) for root_id, paths in subtrees_by_root.items() for path in sorted(paths)]
         if not subtrees:
             return ()
         with self._connect_to_database() as connection:
             rows = connection.execute(
-                _load_targeted_subtree_track_paths_sql(),
-                {"subtrees": _jsonb(subtrees), "source": _SOURCE},
+                _load_targeted_subtree_track_paths_sql(), _subtree_track_paths_params(subtrees),
             ).fetchall()
         return tuple(str(_row_mapping(row)["private_path"]) for row in rows)
 
@@ -755,7 +750,7 @@ class PostgresScanCacheAdapter:
                 context_seed_paths.update(stale_targets["paths"])
                 stale_context_paths.update(stale_targets["paths"])
             stale_subtrees = [
-                {"root_id": stale_root_id, "subtree": subtree}
+                (stale_root_id, subtree)
                 for stale_root_id, stale_targets in stale_by_root.items()
                 for subtree in sorted(stale_targets["subtrees"])
             ]
@@ -763,8 +758,7 @@ class PostgresScanCacheAdapter:
                 stale_subtree_paths = {
                     str(_row_mapping(row).get("private_path") or "")
                     for row in connection.execute(
-                        _load_targeted_subtree_track_paths_sql(),
-                        {"subtrees": _jsonb(stale_subtrees), "source": _SOURCE},
+                        _load_targeted_subtree_track_paths_sql(), _subtree_track_paths_params(stale_subtrees),
                     ).fetchall()
                 }
                 stale_subtree_paths.discard("")
@@ -8986,10 +8980,26 @@ def _update_targeted_album_aggregate_sql() -> str:
     """
 
 
+def _subtree_track_paths_params(subtrees: list[tuple[str, str]]) -> dict[str, object]:
+    """Parameters of `_load_targeted_subtree_track_paths_sql` for (root id, folder) pairs. Arrays, not a JSON
+    document, so the planner knows how many folders it reads (unnest's row estimate) and keys each one."""
+    return {"root_ids": [root_id for root_id, _path in subtrees], "paths": [path for _root_id, path in subtrees],
+            "source": _SOURCE}
+
+
 def _load_targeted_subtree_track_paths_sql() -> str:
+    # Each folder's files by the byte range of its raw path in each separator spelling ('/' + 1 is '0',
+    # '\' + 1 is ']'), which the 0372 pattern-ops index answers; the exact normalized test stays the filter.
     return """
         select distinct file.private_path
-        from library.local_track_files as file
+        from unnest(%(root_ids)s::text[], %(paths)s::text[]) as subtree(root_id, path)
+        cross join lateral (select rtrim(replace(subtree.path, E'\\\\', '/'), '/') as folder) as normalized
+        cross join lateral (values
+          (normalized.folder || '/', normalized.folder || '0'),
+          (replace(normalized.folder, '/', E'\\\\') || E'\\\\', replace(normalized.folder, '/', E'\\\\') || ']')
+        ) as bounds(lower_bound, upper_bound)
+        join library.local_track_files as file
+          on file.private_path ~>=~ bounds.lower_bound and file.private_path ~<~ bounds.upper_bound
         join library.local_tracks as track on track.id = file.track_id
         join library.library_roots as root
           on root.id = file.library_root_id and root.library_id = track.library_id
@@ -8999,15 +9009,8 @@ def _load_targeted_subtree_track_paths_sql() -> str:
           and owned_library.name = 'Local Library'
           and owned_library.library_kind = 'local'
           and file.metadata #>> '{scan_cache,source}' = %(source)s
-          and exists (
-            select 1
-            from jsonb_to_recordset(%(subtrees)s::jsonb) as subtree(root_id text, path text)
-            where subtree.root_id = coalesce(nullif(root.metadata ->> 'root_id', ''), file.metadata ->> 'library_root_id')
-              and starts_with(
-                replace(file.private_path, E'\\\\', '/'),
-                rtrim(replace(subtree.path, E'\\\\', '/'), '/') || '/'
-              )
-          )
+          and subtree.root_id = coalesce(nullif(root.metadata ->> 'root_id', ''), file.metadata ->> 'library_root_id')
+          and starts_with(replace(file.private_path, E'\\\\', '/'), normalized.folder || '/')
         order by file.private_path;
     """
 

@@ -1,12 +1,13 @@
 """Shared setup for route contracts measured on a throwaway Postgres library (audit 2026-12-09).
 
-A route is measured through the real app and its own pooled connections (`counting_live_sql`), on a library
+A route is measured through the real app and its own pooled connections (`counting_library_sql`), on a library
 of a given album count, while the in-memory library mirror is populated at the same size with collections that
 count every album or file entry a request walks or copies. Use with the `watcher_repair_inventory` fixture.
 """
 from __future__ import annotations
 
 from collections.abc import KeysView
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -109,9 +110,44 @@ def live_app(fixture, root: Path, monkeypatch):
     return app
 
 
+@contextmanager
+def counting_library_sql(monkeypatch, counts: OperationCounts):
+    """`counting_postgres`, also naming the statements that read table rows (see `print_scan_breakdown`)."""
+    from tests.py import bounded_interactions
+    from tests.py.live_route_scans import counting_postgres
+
+    count = bounded_interactions._count_scanned_rows
+    by_statement = vars(counts).setdefault("scanned_by_statement", {})
+
+    def named(connection, measured, query, params):
+        before = measured.scanned_rows
+        count(connection, measured, query, params)
+        if measured.scanned_rows > before:
+            statement = " ".join(str(bounded_interactions._query_text(query)).split())[:240]
+            by_statement[statement] = by_statement.get(statement, 0) + measured.scanned_rows - before
+
+    with monkeypatch.context() as patch, counting_postgres(monkeypatch, counts):
+        patch.setattr(bounded_interactions, "_count_scanned_rows", named)
+        yield counts
+
+
+def measure_live_scans(interaction_id: str, run) -> None:
+    """Measures `run` at the interaction's registered sizes against its registered `scanned_rows` budget and
+    growth (BI-20); each run's reading statements are printed for a failing contract's report."""
+    from tests.py.bounded_interactions import measure_scale_pair
+    from tests.py.test_library_route_bounded_contracts import _registered
+
+    def printed(size: int) -> OperationCounts:
+        counts = run(size)
+        print_scan_breakdown(interaction_id, size, counts)
+        return counts
+
+    measure_scale_pair(run=printed, **_registered(interaction_id))
+
+
 def print_scan_breakdown(label: str, cardinality: int, counts: OperationCounts) -> None:
     """The statements that read table rows in one measured run, printed for a failing contract's report."""
-    by_statement = vars(counts).get("by_thread", {}).get("scanned_rows", {})
+    by_statement = vars(counts).get("scanned_by_statement", {})
     print(f"{label} at {cardinality}: sql_statements={counts.sql_statements} scanned_rows={counts.scanned_rows}")
     for statement, rows in sorted(by_statement.items(), key=lambda item: -item[1]):
         print(f"  {rows:>8}  {statement}")

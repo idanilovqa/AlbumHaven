@@ -4,10 +4,15 @@ Before, its first call after each start hydrated the whole in-memory library, th
 """
 from __future__ import annotations
 
-from tests.py.bounded_interactions import OperationCounts, counting_live_sql, measure_scale_pair
-from tests.py.live_library_contracts import live_app, populate_memory_mirror, print_scan_breakdown, seed_scaled_library
+from tests.py.bounded_interactions import OperationCounts
+from tests.py.live_library_contracts import (
+    counting_library_sql,
+    live_app,
+    measure_live_scans,
+    populate_memory_mirror,
+    seed_scaled_library,
+)
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
-from tests.py.test_library_route_bounded_contracts import _registered
 
 
 def test_live_mark_version_route_reads_two_albums_by_key_at_production_album_count(
@@ -41,7 +46,7 @@ def test_live_mark_version_route_reads_two_albums_by_key_at_production_album_cou
             )
             return status, decode_json(body)
 
-        with counting_live_sql(counts):
+        with counting_library_sql(monkeypatch, counts):
             status, body = mark("broadcast::tender buttons (demos)", "broadcast::tender buttons")
         assert status == 200, body
         assert body["manual_version_links"] == {"broadcast::tender buttons (demos)": "broadcast::tender buttons"}
@@ -52,7 +57,7 @@ def test_live_mark_version_route_reads_two_albums_by_key_at_production_album_cou
         assert mark("stranger::other", "broadcast::tender buttons") == (
             400, {"ok": False, "error": "Versions must share at least one artist"})
         assert hydrations == [], "the route never hydrates the in-memory library"
-        print_scan_breakdown("mark", album_count, counts)
+        assert counts.candidate_rows == counts.membership_rows == 0, "the route never walks the in-memory library"
         return counts
 
-    measure_scale_pair(run=run, **_registered("py:routes/api_wave_a_asgi_routes.py#mark_album_version"))
+    measure_live_scans("py:routes/api_wave_a_asgi_routes.py#mark_album_version", run)

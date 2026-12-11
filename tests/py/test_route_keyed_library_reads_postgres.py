@@ -12,16 +12,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from tests.e2e.support import isolatedPostgres
-from tests.py.bounded_interactions import OperationCounts, counting_live_sql
+from tests.py.bounded_interactions import OperationCounts
 from tests.py.live_library_contracts import (
+    counting_library_sql,
     live_app,
+    measure_live_scans,
     populate_memory_mirror,
-    print_scan_breakdown,
     seed_scaled_library,
 )
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
-
-_SMALL, _LARGE = 20, 1_000
 
 
 def _album_key(fixture, title: str) -> str:
@@ -43,9 +42,8 @@ def test_live_confirm_removal_removes_the_album_by_key_without_walking_the_libra
 
     fixture = watcher_repair_inventory
     gone = {**fixture.entry("Gone/Away/01.flac", artist="Gone", album="Away"), "album_artist": "Gone"}
-    measured: dict[int, OperationCounts] = {}
 
-    for album_count in (_SMALL, _LARGE):
+    def run(album_count: int) -> OperationCounts:
         Path(gone["path"]).write_bytes(b"media fixture")
         seed_scaled_library(fixture, album_count, [gone])
         Path(gone["path"]).unlink()
@@ -64,7 +62,7 @@ def test_live_confirm_removal_removes_the_album_by_key_without_walking_the_libra
                                sort_key=lambda album: str(album.key))
         counts.candidate_rows = counts.membership_rows = 0
 
-        with counting_live_sql(counts):
+        with counting_library_sql(monkeypatch, counts):
             status, _headers, body = run_asgi_request(app, "POST", f"/api/library/albums/{album_key}/confirm-removal")
         assert status == 200, body
         assert decode_json(body)["removed_album_key"] == album_key
@@ -74,15 +72,10 @@ def test_live_confirm_removal_removes_the_album_by_key_without_walking_the_libra
             ).fetchone()["n"] == 0
         assert library_album_index(app.state.library_state).album(album_key) is None
         assert len(app.state.library_state["albums"]) == album_count
-        print_scan_breakdown("confirm-removal", album_count, counts)
-        measured[album_count] = counts
+        assert counts.candidate_rows == counts.membership_rows == 0, "the removal never walks the in-memory library"
+        return counts
 
-    small, large = measured[_SMALL], measured[_LARGE]
-    assert small.candidate_rows == large.candidate_rows == 0, "the removal never walks the in-memory albums"
-    assert small.membership_rows == large.membership_rows == 0
-    # Postgres rows are printed, not yet budgeted: the removal's scoped relation publication reads every
-    # alias/family entry (local_relation_projection_entries and _compatibility_entries, 4,000 rows each at
-    # 1,000 albums), work of the relation journal's owner that a BI-20 budget for this route must wait on.
+    measure_live_scans("py:routes/api_wave_a_asgi_routes.py#confirm_missing_album_removal", run)
 
 
 def _arrivals_library(fixture, tmp_path: Path, album_count: int) -> dict[str, object]:
@@ -114,7 +107,6 @@ def test_live_move_album_reads_the_album_by_key_without_walking_the_library(
     from tests.py.asgi_testing import decode_json
 
     fixture = watcher_repair_inventory
-    measured: dict[int, OperationCounts] = {}
 
     def seeded_tags(path):
         path = Path(path)
@@ -125,7 +117,7 @@ def test_live_move_album_reads_the_album_by_key_without_walking_the_library(
     # The fixture's files are not real media; the moved file carries the seeded tags.
     monkeypatch.setattr(move_executor, "read_metadata_for_file", seeded_tags)
 
-    for album_count in (_SMALL, _LARGE):
+    def run(album_count: int) -> OperationCounts:
         entry = _arrivals_library(fixture, tmp_path / f"move-{album_count}", album_count)
         album_key = _album_key(fixture, "Tender Buttons")
         app = live_app(fixture, tmp_path / f"app-{album_count}", monkeypatch)
@@ -135,7 +127,7 @@ def test_live_move_album_reads_the_album_by_key_without_walking_the_library(
 
         # The route's own handler after authorization: the policy refuses library.files.move to every actor
         # while capability.move is unavailable, so no request reaches it through the app today.
-        with counting_live_sql(counts):
+        with counting_library_sql(monkeypatch, counts):
             response = api_wave_a_asgi_routes._utilities_move_album_response(SimpleNamespace(app=app), {
                 "action": "move_to_hoard", "album_key": album_key, "confirmed": True,
             })
@@ -157,16 +149,45 @@ def test_live_move_album_reads_the_album_by_key_without_walking_the_library(
             {field: track.get(field) for field in ("key", "path", "title", "missing", "is_missing", "status")}
             for track in updated["tracks"]
         ]
-        print_scan_breakdown("move-album", album_count, counts)
-        measured[album_count] = counts
+        assert counts.candidate_rows == 0, "the move never walks the in-memory albums"
+        assert counts.membership_rows == 0, "the move never copies the in-memory file cache"
         shutil.rmtree(destination.parent.parent)  # the next run moves the same album to the same place
+        return counts
 
-    small, large = measured[_SMALL], measured[_LARGE]
-    assert small.candidate_rows == large.candidate_rows == 0, "the move never walks the in-memory albums"
-    assert small.membership_rows == large.membership_rows == 0, "the move never copies the in-memory file cache"
-    # Postgres rows are printed, not yet budgeted: the move's publication (persist_moved_album_inventory_for_config
-    # in scan_cache_persistence) reads the whole root subtree by path prefix and two bootstrap-context
-    # statements grow with the library (about 6,600 rows at 1,000 albums); the album read itself is keyed.
+    measure_live_scans("py:routes/api_wave_a_asgi_routes.py#utilities_move_album", run)
+
+
+def test_live_folder_files_read_is_an_index_range_over_exactly_that_folder(watcher_repair_inventory):
+    """A move's folder read (0372): an index scan of the folder's path range, holding only its own files: not a
+    sibling whose name extends the folder's, nor one that a `_` in the name would match as a pattern."""
+
+    from music_app.services import scan_cache_persistence
+
+    fixture = watcher_repair_inventory
+    own = [fixture.entry(f"Broadcast/Tender_Buttons/{name}", artist="Broadcast", album="Tender_Buttons")
+           for name in ("01.flac", "CD2/01.flac")]
+    siblings = [fixture.entry("Broadcast/Tender_Buttons (Demos)/01.flac", artist="Broadcast", album="Demos"),
+                fixture.entry("Broadcast/TenderXButtons/01.flac", artist="Broadcast", album="X")]
+    for entry in [*own, *siblings]:
+        entry["album_artist"] = "Broadcast"
+    seed_scaled_library(fixture, 1_000, [*own, *siblings])
+    folder = str(Path(own[0]["path"]).parent)
+    params = scan_cache_persistence._subtree_track_paths_params([(fixture.roots[0]["id"], folder)])
+    sql = scan_cache_persistence._load_targeted_subtree_track_paths_sql()
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        plan = connection.execute("explain (format json) " + sql, params).fetchone()
+        rows = connection.execute(sql, params).fetchall()
+
+    def scans(node):
+        yield node.get("Node Type"), node.get("Relation Name"), node.get("Index Name")
+        for child in node.get("Plans", ()):
+            yield from scans(child)
+
+    nodes = list(scans(plan["QUERY PLAN"][0]["Plan"]))
+    assert ("Seq Scan", "local_track_files", None) not in nodes, nodes
+    assert any(index == "local_track_files_private_path_prefix_idx" for _type, _relation, index in nodes), nodes
+    assert sorted(row["private_path"] for row in rows) == sorted(entry["path"] for entry in own)
 
 
 def test_live_unsuccessful_cover_candidates_are_the_indexed_poor_art_albums(watcher_repair_inventory):

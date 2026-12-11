@@ -686,16 +686,10 @@ const DEFECTS = [
     id: 'BI-04 a route dropping one album by copying every in-memory album',
     language: 'py',
     file: 'music_app/routes/api_wave_a_asgi_routes.py',
-    anchor: '    from music_app.services.policy_asgi import can_browse_server_folders
-    await root_request_scope(request)
-',
-    replacement: '    from music_app.services.policy_asgi import can_browse_server_folders
-    await root_request_scope(request)
-'
-      + '    _seeded_state = request.app.state.library_state
-'
-      + '    _seeded_state["albums"] = [album for album in _seeded_state.get("albums", []) if album is not path]
-',
+    anchor: '    from music_app.services.policy_asgi import can_browse_server_folders\n    await root_request_scope(request)\n',
+    replacement: '    from music_app.services.policy_asgi import can_browse_server_folders\n    await root_request_scope(request)\n'
+      + '    _seeded_state = request.app.state.library_state\n'
+      + '    _seeded_state["albums"] = [album for album in _seeded_state.get("albums", []) if album is not path]\n',
     expected: /^rejected BI-04 library-state-scan:albums at music_app\/routes\/api_wave_a_asgi_routes\.py:\d+ from py:music_app\/routes\/api_wave_a_asgi_routes\.py#library_settings_browse:route:GET \/library-settings\/browse$/,
   },
   {
@@ -704,16 +698,11 @@ const DEFECTS = [
     id: 'BI-20 a contracted route reading library tables without a scanned-rows budget',
     language: 'py',
     file: 'music_app/routes/api_wave_a_asgi_routes.py',
-    anchor: '    return JSONResponse({"ok": True, **await run_in_threadpool(bounded_directories, config, path)})
-',
-    replacement: '    _seeded_album_count(config)
-'
-      + '    return JSONResponse({"ok": True, **await run_in_threadpool(bounded_directories, config, path)})
-',
-    prelude: 'def _seeded_album_count(config):
-'
-      + '    return "select count(*) from library.local_albums albums join library.local_tracks tracks on tracks.album_id = albums.id"
-',
+    anchor: '    return JSONResponse({"ok": True, **await run_in_threadpool(bounded_directories, config, path)})\n',
+    replacement: '    _seeded_album_count(config)\n'
+      + '    return JSONResponse({"ok": True, **await run_in_threadpool(bounded_directories, config, path)})\n',
+    prelude: 'def _seeded_album_count(config):\n'
+      + '    return "select count(*) from library.local_albums albums join library.local_tracks tracks on tracks.album_id = albums.id"\n',
     expected: /^py:routes\/api_wave_a_asgi_routes\.py#library_settings_browse: reads library tables \(library-sql:local_albums at music_app\/routes\/api_wave_a_asgi_routes\.py:\d+.*\); its contract must budget scanned_rows$/,
   },
   {

@@ -372,17 +372,46 @@ def _latest_compatible_header(connection, context, view_state, *, include_sideba
     """, {**context, "scope_key": gallery_projection_scope_key(view_state), "builder_version": BUILDER_VERSION}))
 
 
-def load_gallery_projection_sidebar(connection, view_state, *, context=None):
+def _header(connection, context, view_state, *, allow_stale, include_sidebar=True):
+    header = _ready_header(connection, context, view_state, include_sidebar=include_sidebar)
+    if not header and allow_stale:
+        header = _latest_compatible_header(connection, context, view_state, include_sidebar=include_sidebar)
+    return header
+
+
+def load_gallery_projection_sidebar(connection, view_state, *, context=None, allow_stale=False):
+    """The scope's published tree and album count; with ``allow_stale``, the last published header while the
+    current generation's is not caught up yet. None when no header was ever published."""
     context = context if context is not None else gallery_projection_context(connection)
     if not context:
         return None
-    header = _ready_header(connection, context, view_state)
+    header = _header(connection, context, view_state, allow_stale=allow_stale)
     if not header:
         return None
     return (
         [dict(item) for item in list(header.get("sidebar") or [])],
         int(header["album_count"]),
     )
+
+
+def load_gallery_projection_counts(connection, view_state):
+    """The scope's artist and album counts from its last published header, without its tree; None when no
+    header was ever published (audit 2026-12-09 H3)."""
+    context = gallery_projection_context(connection)
+    if not context:
+        return None
+    header = _header(connection, context, view_state, allow_stale=True, include_sidebar=False)
+    if not header:
+        return None
+    if header.get("incremental_membership"):
+        artist_count = _first(connection.execute("""
+            select count(*) as artist_count from library.gallery_membership_artists
+            where library_id = %(library_id)s and scope_key = %(scope_key)s
+        """, {"library_id": context["library_id"], "scope_key": gallery_projection_scope_key(view_state)}))
+        artist_count = int(artist_count["artist_count"])
+    else:
+        artist_count = len(header.get("sidebar") or [])
+    return artist_count, int(header["album_count"])
 
 
 def _load_membership_page(connection, context, view_state, params, header, *, stale=False):

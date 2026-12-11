@@ -100,7 +100,7 @@ def test_track_route_contract_probes_only_the_requested_file_at_production_libra
         small=20,
         large=1_000,
         run=run,
-        budgets={"filesystem_enumerations": 0, "stat_calls": 6, "open_calls": 1, "sql_statements": 1},
+        budgets={"filesystem_enumerations": 0, "stat_calls": 6, "open_calls": 1, "sql_statements": 1, "scanned_rows": 60},
         growth=("stat_calls", 0),
     )
 
@@ -154,7 +154,8 @@ def test_loop_create_route_contract_resolves_only_the_posted_source_at_productio
         small=20,
         large=1_000,
         run=run,
-        budgets={"filesystem_enumerations": 0, "stat_calls": 4, "path_resolves": 1, "open_calls": 0, "media_parses": 0, "sql_statements": 5},
+        budgets={"filesystem_enumerations": 0, "stat_calls": 4, "path_resolves": 1, "open_calls": 0, "media_parses": 0, "sql_statements": 5,
+                 "scanned_rows": 480},
         growth=("stat_calls", 0),
     )
 
@@ -179,7 +180,7 @@ def test_waveform_route_contract_probes_only_the_requested_file_at_production_li
         small=20,
         large=1_000,
         run=run,
-        budgets={"filesystem_enumerations": 0, "stat_calls": 9, "open_calls": 0, "sql_statements": 1},
+        budgets={"filesystem_enumerations": 0, "stat_calls": 9, "open_calls": 0, "sql_statements": 1, "scanned_rows": 30},
         growth=("stat_calls", 0),
     )
 
@@ -227,7 +228,9 @@ def test_cover_route_contract_probes_only_the_requested_cover_previews_at_produc
         small=20,
         large=1_000,
         run=run,
-        budgets={"filesystem_enumerations": 0, "stat_calls": 14, "open_calls": 2, "media_parses": 0, "sql_statements": 1},
+        budgets={"filesystem_enumerations": 0, "stat_calls": 14, "open_calls": 2, "media_parses": 0, "sql_statements": 1,
+                 # The real-Postgres companion for GET /cover proves its table reads (BI-20).
+                 **({"scanned_rows": 50} if interaction_id == "py:routes/web_asgi.py#cover" else {})},
         growth=("stat_calls", 0),
     )
 
@@ -459,7 +462,7 @@ def test_private_boundary_contract_resolves_restricted_artwork_from_the_root_sna
         small=20,
         large=1_000,
         run=run,
-        budgets={"filesystem_enumerations": 0, "stat_calls": 3, "open_calls": 1, "sql_statements": 0},
+        budgets={"filesystem_enumerations": 0, "stat_calls": 3, "open_calls": 1, "sql_statements": 0, "scanned_rows": 50},
         growth=("stat_calls", 0),
     )
 

@@ -820,12 +820,7 @@ def test_selected_startup_sidebar_uses_only_current_gallery_projection(monkeypat
         ),
         raising=False,
     )
-    monkeypatch.setattr(
-        repository,
-        "_load_root_sidebar_rows",
-        lambda *_args, **_kwargs: pytest.fail("projected sidebar must not run the live root query"),
-    )
-
+    # The live root sidebar query is gone (audit 2026-12-09 H2); the payload comes from the projection alone.
     payload = repository.build_projected_root_sidebar_payload(
         query_params={"category": ["main_library"]},
     )

@@ -169,7 +169,7 @@ def _counted_app(runtime_url, counts, *, owner_account_id=7):
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}
 
     def connect(_url=None, **_options):
-        return CountingConnection(isolatedPostgres._connect(runtime_url), counts, scan_writes=True)
+        return CountingConnection(isolatedPostgres._connect(runtime_url), counts, scan_rows=True)
 
     repository = MusicBrainzEnrichmentPostgresRepository(config, connect=connect)
     app = create_asgi_app()

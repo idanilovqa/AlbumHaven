@@ -25,10 +25,11 @@ class OperationCounts:
     sql_statements: int = 0
     returned_rows: int = 0
     affected_rows: int = 0
-    # Table rows Postgres read to answer the counted reads (audit 2026-12-09): rows its relation scans produced
-    # plus rows they read and then filtered out, from EXPLAIN ANALYZE. Returned rows alone miss a query that
-    # aggregates the whole library into one row. Counted only by a `CountingConnection(..., scan_rows=True)`.
+    # Table rows Postgres read to answer the counted statements (audit 2026-12-09). Returned rows alone miss a
+    # query that aggregates the whole library into one row. Counted only by a `CountingConnection(..., scan_rows=True)`.
     scanned_rows: int = 0
+    # Statements that read a relation but could not be re-run to measure it; a scanned_rows contract allows none.
+    unmeasured_reads: int = 0
     pool_leases: int = 0
     pool_lease_ms: float = 0.0
     leases_held_across_io: int = 0
@@ -86,13 +87,33 @@ def _statement(query, params) -> tuple:
     return (query,) if params is None else (query, params)
 
 
-_READ_STATEMENT = re.compile(r"^\s*(?:--[^\n]*\n\s*|/\*.*?\*/\s*)*(?:select|with)\b", re.IGNORECASE | re.DOTALL)
-# A read that writes, locks for the session or signals cannot run twice: it is not measured.
+# Statements EXPLAIN ANALYZE can run: reads and writes, after leading comments and parentheses.
+_MEASURABLE_STATEMENT = re.compile(r"^[\s(]*(?:select|with|values|table|insert|update|delete|merge)\b", re.IGNORECASE)
+# Effects a savepoint rollback does not undo: a statement calling these is not re-run.
 _NOT_REPEATABLE = re.compile(
-    r"\b(?:insert\s+into|update\s+[\w.\"]+\s+(?:as\s+\w+\s+)?set|delete\s+from|merge\s+into|nextval|setval|"
-    r"pg_advisory_lock|pg_advisory_xact_lock|pg_try_advisory_lock|pg_notify|set_config|pg_sleep)\b",
+    r"\b(?:nextval|setval|pg_advisory_lock|pg_advisory_lock_shared|pg_advisory_unlock\w*|pg_try_advisory_lock"
+    r"|pg_try_advisory_lock_shared|pg_sleep\w*|dblink\w*|lo_\w+)\s*\(",
     re.IGNORECASE,
 )
+_READS_RELATION = re.compile(r"\b(?:from|join)\b", re.IGNORECASE)
+_COMMENTS_AND_LITERALS = re.compile(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'|\$(\w*)\$.*?\$\1\$", re.DOTALL)
+# Rows the transaction's own heap and index scans read, functions and triggers included: exact integers, live.
+_XACT_ROWS_READ = (
+    "select coalesce(sum(seq_tup_read + coalesce(idx_tup_fetch, 0)), 0)::bigint from pg_catalog.pg_stat_xact_user_tables"
+)
+
+
+def scanned_rows_treatment(text: str | None) -> str:
+    """How a statement counts toward scanned_rows: "measure" it, an "unmeasured" read, or "skip" (reads nothing).
+
+    Comments and literals are blanked first, so neither can hide or fake a keyword.
+    """
+    if text is None:
+        return "unmeasured"
+    code = _COMMENTS_AND_LITERALS.sub(" ", text)
+    if _MEASURABLE_STATEMENT.match(code) and not _NOT_REPEATABLE.search(code):
+        return "measure"
+    return "unmeasured" if _READS_RELATION.search(code) else "skip"
 
 
 def _query_text(query) -> str | None:
@@ -113,56 +134,50 @@ def scanned_table_rows(plan: Mapping[str, object]) -> int:
     """Rows every relation scan of an EXPLAIN ANALYZE plan read: rows it produced plus rows it filtered out."""
     own = 0
     if plan.get("Relation Name"):
-        loops = int(plan.get("Actual Loops", 1) or 0)
-        read = sum(int(plan.get(key, 0) or 0) for key in ("Actual Rows", "Rows Removed by Filter", "Rows Removed by Index Recheck"))
-        own = read * loops
+        loops = float(plan.get("Actual Loops", 1) or 0)
+        read = sum(float(plan.get(key, 0) or 0) for key in ("Actual Rows", "Rows Removed by Filter", "Rows Removed by Index Recheck"))
+        own = round(read * loops)
     return own + sum(scanned_table_rows(child) for child in plan.get("Plans", ()))
 
 
-# A write that is safe to run once more inside a savepoint that is always rolled back: no session lock,
-# signal or sleep escapes the rollback.
-_WRITE_STATEMENT = re.compile(r"^\s*(?:--[^\n]*\n\s*|/\*.*?\*/\s*)*(?:insert|update|delete|merge)\b", re.IGNORECASE | re.DOTALL)
-_ESCAPES_ROLLBACK = re.compile(r"\b(?:pg_advisory_lock|pg_try_advisory_lock|pg_notify|pg_sleep|setval)\b", re.IGNORECASE)
+def _count_scanned_rows(connection, counts: OperationCounts, query, params) -> None:
+    """Runs a statement once more under EXPLAIN ANALYZE in a savepoint it rolls back, and adds the rows it read.
 
-
-def _count_scanned_rows(connection, counts: OperationCounts, query, params, *, writes: bool = False) -> None:
-    """Runs a read once more under EXPLAIN ANALYZE, in its own savepoint, and adds the table rows it read.
-
-    With ``writes``, a write (or a read that writes) runs the same way in a savepoint that is always
-    rolled back, so the rows it reads to find its targets count too. Rows read by triggers it fires
-    are not in its plan.
+    The plan sees every relation scan, index-only scans included; the transaction's table statistics also see
+    rows read inside functions and triggers, which a plan hides. The larger of the two is counted. A statement
+    that reads a relation but cannot be re-run counts as an unmeasured read instead.
     """
     text = _query_text(query)
-    if text is None:
-        return
-    if writes and (_READ_STATEMENT.match(text) or _WRITE_STATEMENT.match(text)) and not _ESCAPES_ROLLBACK.search(text):
-        rollback = True
-    elif _READ_STATEMENT.match(text) and not _NOT_REPEATABLE.search(text):
-        rollback = False
-    else:
+    treatment = scanned_rows_treatment(text)
+    if treatment != "measure":
+        counts.unmeasured_reads += treatment == "unmeasured"
         return
     from psycopg import sql
     from psycopg.rows import tuple_row
 
     explained = sql.SQL("EXPLAIN (ANALYZE, FORMAT JSON) ") + (sql.SQL(text) if isinstance(query, (str, bytes)) else query)
-    with connection.transaction(force_rollback=rollback), connection.cursor(row_factory=tuple_row) as cursor:
+    # The app's connections answer dict rows; these are read by position.
+    with connection.transaction(force_rollback=True), connection.cursor(row_factory=tuple_row) as cursor:
+        cursor.execute(_XACT_ROWS_READ)
+        before = cursor.fetchone()[0]
         cursor.execute(*_statement(explained, params))
         document = cursor.fetchone()[0]
+        cursor.execute(_XACT_ROWS_READ)
+        read_in_transaction = cursor.fetchone()[0] - before
     plan = (json.loads(document) if isinstance(document, str) else document)[0]["Plan"]
-    counts.scanned_rows += scanned_table_rows(plan)
+    counts.scanned_rows += max(scanned_table_rows(plan), int(read_in_transaction))
 
 
 class CountingCursor:
-    def __init__(self, cursor, counts: OperationCounts, scan_connection=None, *, scan_writes: bool = False):
+    def __init__(self, cursor, counts: OperationCounts, scan_connection=None):
         self._cursor = cursor
         self._counts = counts
         self._scan_connection = scan_connection
-        self._scan_writes = scan_writes
 
     def execute(self, query, params=None, *args, **kwargs):
         self._counts.sql_statements += 1
         if self._scan_connection is not None:
-            _count_scanned_rows(self._scan_connection, self._counts, query, params, writes=self._scan_writes)
+            _count_scanned_rows(self._scan_connection, self._counts, query, params)
         result = self._cursor.execute(*_statement(query, params), *args, **kwargs)
         self._count_affected()
         return self if result is self._cursor or result is None else result
@@ -214,23 +229,19 @@ class CountingCursor:
 class CountingConnection:
     """Delegates to a real connection while counting statements and rows."""
 
-    def __init__(self, connection, counts: OperationCounts, *, scan_rows: bool = False, scan_writes: bool = False):
-        """`scan_rows` (a real psycopg connection only) also counts the table rows each read made Postgres read;
-        `scan_writes` counts the rows each write read as well, from a rolled-back rerun."""
+    def __init__(self, connection, counts: OperationCounts, *, scan_rows: bool = False):
+        """`scan_rows` (a real psycopg connection only) also counts the table rows each read made Postgres read."""
         self._connection = connection
         self._counts = counts
-        self._scan_connection = connection if scan_rows or scan_writes else None
-        self._scan_writes = scan_writes
+        self._scan_connection = connection if scan_rows else None
 
     def cursor(self, *args, **kwargs):
-        return CountingCursor(
-            self._connection.cursor(*args, **kwargs), self._counts, self._scan_connection, scan_writes=self._scan_writes,
-        )
+        return CountingCursor(self._connection.cursor(*args, **kwargs), self._counts, self._scan_connection)
 
     def execute(self, query, params=None, *args, **kwargs):
         self._counts.sql_statements += 1
         if self._scan_connection is not None:
-            _count_scanned_rows(self._scan_connection, self._counts, query, params, writes=self._scan_writes)
+            _count_scanned_rows(self._scan_connection, self._counts, query, params)
         cursor = self._connection.execute(*_statement(query, params), *args, **kwargs)
         counted = CountingCursor(cursor, self._counts)
         counted._count_affected()
@@ -363,6 +374,10 @@ def measure_scale_pair(
     small_counts = run(small)
     large_counts = run(large)
     violations = [
+        f"{interaction_id}: {counts.unmeasured_reads} read(s) at {size} could not be measured for scanned_rows"
+        for size, counts in ((small, small_counts), (large, large_counts))
+        if "scanned_rows" in budgets and counts.unmeasured_reads
+    ] + [
         *_check_budgets(interaction_id, "small", small, small_counts, budgets),
         *_check_budgets(interaction_id, "large", large, large_counts, budgets),
     ]

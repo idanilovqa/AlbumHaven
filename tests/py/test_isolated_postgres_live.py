@@ -6702,7 +6702,6 @@ def test_live_phase6_browse_queries_use_bounded_production_plans_and_search_inde
                 _problematic_files_sql,
                 _root_album_browse_sql,
                 _root_sidebar_params,
-                _root_sidebar_sql,
                 _search_preview_sql,
                 _selected_artist_sql,
                 _utility_rules_params,
@@ -6781,7 +6780,6 @@ def test_live_phase6_browse_queries_use_bounded_production_plans_and_search_inde
                     402,
                     1500.0,
                 ),
-                "root_sidebar": (_root_sidebar_sql(), browse_params, 42, 750.0),
                 "selected_artist": (
                     _selected_artist_sql(),
                     {"artist_keys": ["scale artist 0"], **browse_params},

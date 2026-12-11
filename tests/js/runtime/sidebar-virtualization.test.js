@@ -379,6 +379,103 @@ test('bounded interaction: sidebar window render frame renders only the new wind
   });
 });
 
+// A navigation whose answer brings no artist tree (an artist page, Home asked without its tree) applies its view
+// and renders the artist tree already shown. The tree it keeps is the same list, so its rows are not read again.
+async function navigationWithoutTree(cardinality) {
+  const { countedCollection, createInteractionCounter } = require('../helpers/bounded-interaction-counter.js');
+  const runtimeSource = name => fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', name), 'utf8');
+  const counter = createInteractionCounter();
+  class FakeElement {
+    constructor() {
+      this.dataset = {};
+      this.listeners = new Map();
+      this.scrollTop = 0;
+      this.scrollHeight = cardinality * 47;
+      this.clientHeight = 720;
+      this.hidden = false;
+      this.markup = '';
+    }
+    set innerHTML(value) { counter.count('renderCommits'); this.markup = value; }
+    get innerHTML() { return this.markup; }
+    addEventListener(type, listener) { this.listeners.set(type, listener); }
+    getBoundingClientRect() { return { top: 0, bottom: 720, width: 240, height: 720 }; }
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+  }
+  const sidebarList = new FakeElement();
+  const sidebar = new FakeElement();
+  sidebarList.closest = selector => (selector === '.sidebar' ? sidebar : null);
+  const frames = [];
+  const tree = countedCollection(artists(cardinality), counter);
+  const context = {
+    appBootstrap: { getInitialView: () => ({ surface: { active: 'albums' }, artists_sidebar: [] }) },
+    document: {
+      getElementById(id) {
+        if (id === 'sidebar-list') return sidebarList;
+        return id === 'navigation-tree-item-template' ? { textContent: template } : null;
+      },
+      querySelector() { return null; },
+      activeElement: null,
+    },
+    window: {
+      location: { href: 'http://localhost:5000/', origin: 'http://localhost:5000' },
+      requestAnimationFrame(callback) { frames.push(callback); return frames.length; },
+    },
+    HTMLElement: FakeElement,
+    URL,
+    URLSearchParams,
+    Intl,
+    Map,
+    Set,
+    WeakMap,
+    console,
+  };
+  vm.createContext(context);
+  sources.forEach(item => vm.runInContext(item, context));
+  vm.runInContext(runtimeSource('browser-scheduling-helpers.js'), context);
+  vm.runInContext(`${runtimeSource('core-state-and-helpers.js')}\n${runtimeSource('response-state-helpers.js')}
+;globalThis.__state = state; globalThis.__renderSidebar = renderSidebar; globalThis.__applyViewPayload = applyViewPayload;`, context);
+  const flushFrames = () => { while (frames.length) frames.shift()(); };
+  const root = { surface: { active: 'albums' }, query: '', selected_artist: '', artists_sidebar: tree, artist_count: cardinality };
+  context.__applyViewPayload(root, { trackSidebarReveal: false });
+  // Counts every read of the tree the view holds, whether that is the list it was given or a copy of it.
+  if (context.__state.view.artists_sidebar !== tree) {
+    context.__state.view.artists_sidebar = countedCollection(context.__state.view.artists_sidebar, counter);
+  }
+  const heldTree = context.__state.view.artists_sidebar;
+  context.__renderSidebar();
+  flushFrames();
+  const shown = Array.from({ length: 3 }, (_, index) => `Artist ${String(index).padStart(4, '0')}`);
+  const artistPage = {
+    surface: { active: 'albums' }, query: '', selected_artist: shown[2],
+    primary_artist_groups: [{ artist: shown[2], albums: [{ key: 'album-2' }] }],
+    artist_groups: [{ artist: shown[2], albums: [{ key: 'album-2' }] }],
+  };
+  const work = await counter.measure(() => {
+    context.__applyViewPayload(artistPage, { trackSidebarReveal: false });
+    context.__renderSidebar();
+    flushFrames();
+  });
+  assert.equal(context.__state.view.artists_sidebar, heldTree, 'the view keeps the tree it showed');
+  assert.equal(context.__state.view.selected_artist, shown[2]);
+  const rows = [...sidebarList.markup.matchAll(/data-sidebar-artist="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(rows.slice(0, 3), shown, 'the tree still lists the library from its first artist');
+  assert.equal(context.resolveSidebarSelectedArtist(context.__state.view), shown[2], 'with the artist page selected');
+  return work;
+}
+
+test('bounded interaction: a navigation without an artist tree renders the tree it shows without reading every artist', async () => {
+  const { measureScalePair } = require('../helpers/bounded-interaction-counter.js');
+  await measureScalePair({
+    id: 'js:runtime/core-state-and-helpers.js#renderSidebar',
+    small: 400,
+    large: 14000,
+    run: navigationWithoutTree,
+    budgets: { itemsVisited: 0, renderCommits: 1 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
+});
+
 test('the artist tree lists no artist while every gallery source is switched off', () => {
   const context = loadHelpers();
   vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app/static/js/runtime/gallery-main-state.js'), 'utf8'), context);

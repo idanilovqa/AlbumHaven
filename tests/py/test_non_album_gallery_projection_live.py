@@ -90,14 +90,16 @@ def test_live_album_projections_keep_exceptions_only_in_loose_tracks(watcher_rep
     state = {"visible_library_categories": ["main_library", "new_arrivals", "hoard"]}
     ordinary_exception = source in {"clear_null", "clear_empty"} or exception == "Unknown exception"
     expected = {"owner::normal album", "owner::mixed album"} | ({"owner::interview album"} if ordinary_exception else set())
-    startup_sidebar, startup_rows = repository._load_root_startup_rows(state)
+    # The tree's membership, as the gallery's owners publish it (the request-time sidebar reads are gone, audit
+    # 2026-12-09 H2/H6).
+    from music_app.services import library_browse_postgres as browse
     with repository._connect_to_database() as connection:
-        sidebar_rows = repository._load_root_sidebar_rows(state, connection=connection)
-    for rows in (startup_sidebar, sidebar_rows):
-        assert sum(row["album_count"] for row in rows) == len(expected)
+        membership = connection.execute(
+            browse._root_gallery_membership_sql(), browse._root_sidebar_params(state)).fetchall()
+    assert {row["album_key"] for row in membership} == expected
     surfaces = {
         "root": repository._load_root_album_browse_rows(state),
-        "startup": startup_rows,
+        "startup": repository._load_root_startup_preview_rows(state, candidate_artists=["Owner"]),
         "selected": repository._load_selected_artist_preview_rows(["Owner"], state),
         "family": repository._load_artist_preview_rows(["Owner"], state),
         "search": repository._load_search_rows("Owner", state),

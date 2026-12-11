@@ -21,6 +21,7 @@ import {
   requirePostgresRuntimeEnv,
   waitForPostgresBrowseWarmRoot,
 } from '../helpers/realAppBenchmarkHelpers.js';
+import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 const CASE_ID = 'FTC-NOTIFICATIONS-001P';
 const DRAWER_BUDGET = performanceTimingBudget('notification-history.drawerOpenMs');
@@ -120,7 +121,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
     stepLogger,
     trackModalActions,
   }, testInfo) => {
-    test.setTimeout(240000);
+    test.setTimeout(performanceTestTimeout(240000));
     requirePostgresRuntimeEnv('the notification-history performance benchmark');
     await clearCoverLookupNotificationHistory();
     const coverLookupTaskBaseline = await countCoverLookupTasks();

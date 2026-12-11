@@ -28,6 +28,7 @@ const WATCHER_FIXTURE_DIRECTORIES = [
   'watcher-cover-shuffle',
   'watcher-full-size-art',
   'watcher-saved-covers',
+  'watcher-release-save',
 ];
 
 export function resolveWatcherFixtureMediaRoot(environment = process.env) {

@@ -3411,7 +3411,10 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
   renderTrackModalRelease(state.modalReleases[state.modalReleaseIndex] || modalAlbum);
 }
 
-function updateTrackModalIfStillShowingAlbum(originalAlbum, updatedAlbums) {
+// `coverFields`: the change was a cover save, which never changes the album. The open release keeps its identity,
+// tracks, release tabs and second artbox and takes only the saved cover fields (owner 2026-12-11, Dragonland -
+// Holy War: rebuilding the releases from the save's answer dropped the second artbox and closed Album Details).
+function updateTrackModalIfStillShowingAlbum(originalAlbum, updatedAlbums, options = {}) {
   const modalOpen = !document.getElementById('track-modal')?.hidden;
   if (!modalOpen) return;
   const currentAlbum = state.modalReleases[state.modalReleaseIndex] || null;
@@ -3421,6 +3424,11 @@ function updateTrackModalIfStillShowingAlbum(originalAlbum, updatedAlbums) {
   if (!currentPaths.size || !originalPaths.size) return;
   const stillShowingOriginalAlbum = Array.from(currentPaths).some((path) => originalPaths.has(path));
   if (!stillShowingOriginalAlbum) return;
+  if (options.coverFields) {
+    Object.assign(currentAlbum, options.coverFields);
+    renderTrackModalRelease(currentAlbum);
+    return;
+  }
   updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums);
 }
 

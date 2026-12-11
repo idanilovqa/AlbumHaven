@@ -68,6 +68,67 @@ test('a retained album card takes its open-surface frame from the fresh render',
   assert.equal(reused.hasAttribute('data-album-surface-open'), true);
 });
 
+// Owner 2026-12-11: "When I selected a new cover, I saw that it got selected in the gallery in the background - and
+// then it reloaded extra time." The card changes once, to the chosen picture; the confirmed save keeps it.
+test('a cover save confirmed behind the gallery card keeps the card\'s decoded picture and names the saved cover', async () => {
+  const { context } = createRuntimeContext();
+  const album = { key: 'artist::release', name: 'Release', album_artist: 'Artist', cover_ref: 'covers/cover.jpg' };
+  const shown = new context.HTMLImageElement();
+  shown.complete = true;
+  shown.naturalWidth = 480;
+  shown.attributes['data-production-cover-src'] = '/cover-lookup/card/chosen.jpg?size=480';
+  shown.src = '/cover/old';
+  shown.hasAttribute = (name) => name in shown.attributes;
+  const decodes = [];
+  context.Image = class {
+    decode() { return new Promise((resolve, reject) => decodes.push({ src: this.src, resolve, reject })); }
+  };
+  let coverHtml = 0;
+  const trigger = new context.HTMLElement();
+  trigger.getAttribute = () => 'artist::release';
+  const cover = {
+    querySelector: () => shown,
+    set innerHTML(_value) { coverHtml += 1; },
+  };
+  const attributes = {};
+  const card = {
+    querySelector: (selector) => (selector.startsWith('[data-open-tracklist') ? trigger : cover),
+    querySelectorAll: () => [],
+    setAttribute: (name, value) => { attributes[name] = value; },
+  };
+  context.document.querySelectorAll = (selector) => (selector === '.album-card' ? [card] : []);
+  context.state.gallery = { albumIndex: new Map() };
+  context.albumHasDisplayCover = () => true;
+  context.buildAlbumDisplayCoverUrl = (item) => `/cover?ref=${item.cover_ref}&size=480`;
+
+  context.refreshRenderedAlbumCoverOnly(album, { savedPictureShown: true });
+
+  assert.equal(coverHtml, 0, 'the card is not drawn again');
+  assert.equal(cover.querySelector(), shown);
+  assert.equal(shown.getAttribute('data-production-cover-src'), '/cover?ref=covers/cover.jpg&size=480');
+  assert.equal(attributes['data-gallery-card-render-key'], context.getAlbumCardRenderKey(album),
+    'a later gallery render reuses the card');
+
+  // The same address again (the save's answer while the chosen picture still shows) keeps it too.
+  context.refreshRenderedAlbumCoverOnly(album);
+  assert.equal(coverHtml, 0);
+  // A new picture replaces the decoded one only once it has decoded: never an empty card.
+  context.refreshRenderedAlbumCoverOnly({ ...album, cover_ref: 'covers/other.jpg' });
+  assert.equal(coverHtml, 0);
+  assert.equal(shown.src, '/cover/old');
+  assert.deepEqual(decodes.map((entry) => entry.src), ['/cover?ref=covers/other.jpg&size=480']);
+  decodes[0].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(shown.src, '/cover?ref=covers/other.jpg&size=480');
+  assert.equal(shown.getAttribute('data-production-cover-src'), '/cover?ref=covers/other.jpg&size=480');
+  // One that cannot decode goes through the card's own loader.
+  shown.isConnected = true;
+  context.refreshRenderedAlbumCoverOnly({ ...album, cover_ref: 'covers/broken.jpg' });
+  decodes[1].reject(new Error('decode failed'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(coverHtml, 1);
+});
+
 const alertComponentPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'alert-components.js');
 const alertComponentSource = fs.readFileSync(alertComponentPath, 'utf8');
 const albumArtboxPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'album-artbox.js');

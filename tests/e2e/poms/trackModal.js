@@ -112,6 +112,22 @@ export class TrackModal extends BasePage {
 
   // What a frame recorder reads in the first artbox's cover stack: the front cover's own picture (never the
   // leaving cover's copies), each rear card and its picture, and the leaving cover's copies while they swing.
+  // Each artbox's shown picture, the modal, its active release tab and the page's toasts, for the artbox recorder.
+  get artboxPictureFrameSelectors() {
+    return {
+      modal: '#track-modal',
+      shells: '#track-modal-cover .track-modal-cover-shell',
+      second: 'track-modal-additional-artbox',
+      picture: '.track-modal-cover-visual > img:not(.album-details-cover-stack__stand-in), .track-modal-cover-button > img',
+      activeTab: '#track-modal-tabs [aria-selected="true"]',
+      toasts: '#toast-layer .toast',
+      cards: '#artist-groups .album-card',
+      cardTitle: '.album-title-button',
+      cardYear: '.gallery-card__year, .album-year, .album-subtitle:not(.gallery-card__metadata)',
+      cardImage: '.cover img',
+    };
+  }
+
   get coverStackFrameSelectors() {
     return {
       root: '#track-modal-cover',

@@ -15,7 +15,7 @@ from psycopg.types.json import Jsonb
 
 from music_app.services import scan_cache_persistence as saves
 from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-from music_app.services.library import build_albums_from_group_entries
+from music_app.services.library import build_albums_from_file_cache
 from music_app.services.metadata import normalize_exception_value
 from music_app.services.postgres_connections import leased_connection
 from music_app.services.scoped_relation_projection import STRAY_NAMED_ALBUM_SQL, STRAY_RULE_CTES
@@ -195,7 +195,7 @@ def decide_stray_folds(
             continue
         source = edited[group[0]]
         destination = saves._structural_destination_album_projection(
-            build_albums_from_group_entries, {path: updated[path] for path in group},
+            build_albums_from_file_cache, {path: updated[path] for path in group},
             frozenset(changed_fields), separate_keys,
         )
         album = _destination_album(

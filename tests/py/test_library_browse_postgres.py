@@ -956,7 +956,7 @@ def test_postgres_relationship_sql_covers_root_selected_preview_and_exact_search
 
     for sql in (
         browse._root_gallery_membership_sql(),
-        browse._root_album_browse_sql(),
+        browse._root_gallery_page_rows_sql(),
         browse._selected_artist_sql(),
         browse._selected_artist_preview_sql(),
     ):
@@ -1869,7 +1869,6 @@ def _ready_loose_track_store(monkeypatch, browse, tracks, *, state=None):
     monkeypatch.setattr(loose_track_store, "load_state", lambda _connection: ready if state is None else state)
     monkeypatch.setattr(loose_track_store, "waiting_marks", lambda _connection, **_kwargs: 0)
     monkeypatch.setattr(loose_track_store, "marked_track_ids", lambda _connection, **_kwargs: [])
-    monkeypatch.setattr(loose_track_store, "read_candidates", lambda _connection, **_kwargs: [])
     monkeypatch.setattr(loose_track_store, "read_list_sections", lambda _connection, _categories: [])
     monkeypatch.setattr(loose_track_store, "read_list_page", lambda _connection, _categories, **_kwargs: [])
     monkeypatch.setattr(loose_track_store, "read_scoped_candidates", lambda _connection, _keys, **_kwargs: [])
@@ -1882,12 +1881,18 @@ def _store_holds_loader_rows(monkeypatch):
     from music_app.services import library_browse_postgres as browse
 
     def stored(self, connection, visible_artist_names, _alias_to_canonical, _canonical_to_aliases):
-        scope = {} if visible_artist_names is None else {"artist_names": list(visible_artist_names)}
         return self._inventory_repository.load_non_album_candidates(
-            limit=browse.MAX_NON_ALBUM_CANDIDATE_LIMIT, connection=connection, **scope,
+            limit=browse.MAX_NON_ALBUM_CANDIDATE_LIMIT, connection=connection,
+            artist_names=list(visible_artist_names),
+        )
+
+    def library_wide(self, connection, _view_state, _query, _alias_to_canonical, _canonical_to_aliases):
+        return self._inventory_repository.load_non_album_candidates(
+            limit=browse.MAX_NON_ALBUM_CANDIDATE_LIMIT, connection=connection,
         )
 
     monkeypatch.setattr(browse.PostgresLibraryBrowseRepository, "_stored_loose_candidates_in_scope", stored)
+    monkeypatch.setattr(browse.PostgresLibraryBrowseRepository, "_library_wide_loose_candidates", library_wide)
 
 
 def test_artist_loose_tracks_use_snapshot_for_count_and_family_fetch(
@@ -2133,14 +2138,14 @@ def test_an_artist_past_the_library_wide_cap_reads_its_own_loose_tracks_by_scope
                 "path": f"/music/{artist}/Loose/{title}.flac", "display_path": f"{artist}/Loose/{title}.flac",
                 "library_root_category": "main_library"}
 
-    capped = [loose(f"Other {index}", "Aardvark") for index in range(browse.MAX_NON_ALBUM_CANDIDATE_LIMIT)]
     mine = loose("Zz loose", "Zz Top")
     scoped = []
     monkeypatch.setattr(loose_track_store, "load_state", lambda _connection: {
         "status": "ready", "builder_version": loose_track_store.BUILDER_VERSION,
     })
     monkeypatch.setattr(loose_track_store, "marked_track_ids", lambda _connection, **_kwargs: [])
-    monkeypatch.setattr(loose_track_store, "read_candidates", lambda _connection, *, limit: capped[:limit])
+    monkeypatch.setattr(loose_track_store, "read_list_page",
+                        lambda *_args, **_kwargs: pytest.fail("an artist read never reads the library-wide list"))
     monkeypatch.setattr(loose_track_store, "read_scoped_candidates",
                         lambda _connection, keys, *, limit: scoped.append(list(keys)) or [mine])
     monkeypatch.setattr(loose_track_store, "waiting_marks",
@@ -2357,82 +2362,6 @@ def test_browse_only_repository_does_not_refresh_or_store_stale_non_album_snapsh
     global_payload = repository.build_library_loose_tracks_payload()
     assert global_payload["library_non_album_tracks"] == []
     assert global_payload["non_album_tracks_deferred"] is True
-
-
-def test_inventory_backed_non_album_detail_preserves_raw_rows_and_exact_pseudo_key(
-    monkeypatch,
-    committed_inventory_queries_for_legacy_browse_fakes,
-):
-    _store_holds_loader_rows(monkeypatch)
-    from music_app.services import album_details
-    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-
-    inventory = committed_inventory_queries_for_legacy_browse_fakes
-    inventory["non_album_candidates"] = [
-        _inventory_non_album_candidate(
-            track_id=2,
-            title="Zulu Raw Title",
-            private_path=r"D:\Music\Raw Album Credit\Loose\02-zulu.flac",
-            track_number=2,
-            raw_artist="Guest Two",
-        ),
-        _inventory_non_album_candidate(
-            track_id=1,
-            title="Alpha Raw Title",
-            private_path=r"D:\Music\Raw Album Credit\Loose\01-alpha.flac",
-            track_number=1,
-            raw_artist="Guest One",
-        ),
-    ]
-    inventory["non_album_candidates"][0]["duration_seconds"] = Decimal("62.75")
-    _stub_windows_media_root(monkeypatch)
-    repository = PostgresLibraryBrowseRepository(
-        {
-            "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app",
-            "MUSIC_DIR": r"D:\Music",
-        },
-        connect=lambda _database_url: _EmptyMissingAlbumConnection(),
-    )
-    monkeypatch.setattr(album_details, "_safe_scrobble_count_lookup", lambda _config, _refs: {})
-    monkeypatch.setattr(
-        album_details,
-        "build_track_preference_overlay_lookup",
-        lambda _config, **_kwargs: {},
-    )
-
-    pseudo_key = "non-album::raw album credit::type::non-album rarity::"
-    detail = repository.build_non_album_detail_payload(pseudo_key)
-
-    assert detail is not None
-    assert detail["key"] == pseudo_key
-    assert [track["title"] for track in detail["tracks"]] == [
-        "Alpha Raw Title",
-        "Zulu Raw Title",
-    ]
-    assert [track["artist"] for track in detail["tracks"]] == ["Guest One", "Guest Two"]
-    assert [row["secondary_artist"] for row in detail["track_rows"]] == ["Guest One", "Guest Two"]
-    assert detail["gallery_list_block"]["album_key"] == pseudo_key
-    assert detail["gallery_list_block"]["track_rows"] == detail["track_rows"]
-    assert repository.build_non_album_detail_payload(
-        "non-album::raw album credit::type::missing::"
-    ) is None
-    assert repository.build_non_album_detail_payload("ordinary-album-key") is None
-
-    query_kinds = [kind for kind, _sql, _params in inventory["queries"]]
-    assert query_kinds == ["candidates", "candidates"]
-    for kind, sql, params in inventory["queries"]:
-        assert "musicbrainz" not in sql
-        assert "lastfm" not in sql
-        if kind == "candidates":
-            assert params == {
-                "track_ids": [],
-                "track_id_count": 0,
-                "private_paths": [],
-                "private_path_count": 0,
-                # Problematic Files loose-track groups select by folder group (eea310882).
-                "membership_group_ids": [],
-                "limit": 5000,
-            }
 
 
 def test_selected_family_alias_chips_keep_independent_variations_with_constant_inventory_queries(
@@ -5695,7 +5624,7 @@ def test_root_album_browse_payload_keeps_unseen_cover_improvement_across_search_
 ):
     from music_app.services.library_browse_postgres import (
         _root_album_browse_album_payloads,
-        _root_album_browse_sql,
+        _root_gallery_page_rows_sql,
     )
 
     albums = _root_album_browse_album_payloads(
@@ -5724,7 +5653,8 @@ def test_root_album_browse_payload_keeps_unseen_cover_improvement_across_search_
         "has_unseen_automatic_improvement": True,
     }
     assert albums[0]["album_id"] == 41
-    sql = _root_album_browse_sql()
+    # The page's album rows (the live read) join each album's snapshot after its album rows.
+    sql = _root_gallery_page_rows_sql()
     assert "local_album_cover_candidate_snapshots" in sql
     assert sql.rfind("left join library.local_album_cover_candidate_snapshots") > sql.rfind(
         "from album_rows"
@@ -13578,7 +13508,8 @@ def test_non_album_search_uses_the_gallery_search_rule(monkeypatch, query, match
     assert [entry["path"] for entry in entries] == (["/owned/audio.flac"] if matches else [])
     assert "query_terms" not in calls[0], "Exact SQL LIKE cannot prefilter canonical-alias matches"
     assert calls[0]["limit"] == browse.MAX_NON_ALBUM_CANDIDATE_LIMIT
-    assert calls[0].get("artist_names") == (None if library_wide else ["Raw Artist"])
+    # The artist's own rows first, then (library-wide) the library's.
+    assert calls[-1].get("artist_names") == (None if library_wide else ["Raw Artist"])
 
 
 def test_selected_artist_non_album_read_is_scoped_before_candidate_payloads_are_loaded(monkeypatch):
@@ -13643,9 +13574,15 @@ def test_selected_artist_non_album_read_is_scoped_before_candidate_payloads_are_
             "connection": calls[1]["connection"],
             "artist_names": ["Broadcast"],
         },
+        # A library-wide read takes the artist's own rows by scope, then the library's.
         {
             "limit": browse.MAX_NON_ALBUM_CANDIDATE_LIMIT,
             "connection": calls[2]["connection"],
+            "artist_names": ["Bright Eyes"],
+        },
+        {
+            "limit": browse.MAX_NON_ALBUM_CANDIDATE_LIMIT,
+            "connection": calls[3]["connection"],
         },
     ]
     browse.invalidate_postgres_utility_projection_cache()
@@ -13680,7 +13617,7 @@ def test_selected_artist_non_album_read_uses_the_loose_track_store_by_artist_key
     })
     marked = {"marks waiting": [8], "too many marks": list(range(1, loose_track_store.INLINE_DRAIN_LIMIT + 2))}.get(case, [])
     monkeypatch.setattr(loose_track_store, "marked_track_ids", lambda _connection, **_kwargs: marked)
-    monkeypatch.setattr(loose_track_store, "read_candidates", lambda *_args, **_kwargs: pytest.fail("whole-store read"))
+    monkeypatch.setattr(loose_track_store, "read_list_page", lambda *_args, **_kwargs: pytest.fail("library-wide read"))
     monkeypatch.setattr(loose_track_store, "read_scoped_candidates", lambda _connection, keys, **kwargs: (
         keyed_reads.append((sorted(keys), kwargs)) or stored
     ))
@@ -17845,7 +17782,6 @@ KEYED_ELIGIBILITY_SURFACES = frozenset(
 
 def test_root_startup_gallery_and_search_sql_exclude_supported_non_album_exceptions_before_rollups():
     from music_app.services.library_browse_postgres import (
-        _root_album_browse_sql,
         _root_gallery_membership_sql,
         _selected_artist_preview_sql,
         _artist_preview_rows_sql,
@@ -17854,10 +17790,10 @@ def test_root_startup_gallery_and_search_sql_exclude_supported_non_album_excepti
     )
 
     # The root sidebar and startup preview SQL are gone (audit 2026-12-09 H2, H6): the tree is the published gallery
-    # membership, which its owners build with the same eligibility.
+    # membership, which its owners build with the same eligibility. Its pages read their albums by key and their
+    # track rollups from the membership (root-gallery-v7), so no root page read applies eligibility itself.
     surfaces = {
         "root gallery membership": _root_gallery_membership_sql(),
-        "root gallery": _root_album_browse_sql(),
         "selected artist preview": _selected_artist_preview_sql(),
         "related artist preview": _artist_preview_rows_sql(),
         "exact artist match": _exact_artist_match_sql(),

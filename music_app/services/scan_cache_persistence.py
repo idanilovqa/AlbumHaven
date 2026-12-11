@@ -9000,7 +9000,9 @@ def _folder_ranges(subtrees: Iterable[tuple[str, str]]) -> dict[str, list[str]]:
     """Each (root id, folder) as the byte ranges of its raw paths in each separator spelling: '/' + 1 is '0' and
     '\\' + 1 is ']'. The 0372 pattern-ops index answers `~>=~` / `~<~` bounds whatever the collation, and as base
     rows of an `unnest` each drives its own scan of that index (see `_FILES_IN_RANGE`); the exact normalized
-    test filters each."""
+    test filters each. Two spellings cover every stored path: each writer stores the `str` of a `Path` (the scan,
+    the targeted reconcile, the watcher, a move), which spells every separator the platform's way, so no
+    private_path mixes them."""
     ranges: dict[str, list[str]] = {"root_ids": [], "folders": [], "lower_bounds": [], "upper_bounds": []}
     for root_id, path in subtrees:
         folder = str(path).replace("\\", "/").rstrip("/")

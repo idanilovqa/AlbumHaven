@@ -54,9 +54,11 @@ def _counted_totals(repository, view_state):
     with isolatedPostgres._connect(repository._database_url) as connection:
         aliases = browse._root_browse_alias_to_canonical(
             repository._load_relation_alias_maps(connection=connection)["alias_to_canonical"])
-        # Every album the root shows, read whole: this test's own oracle, never a request's read.
+        # Every album the root shows, read whole by the membership's own source query: this test's own oracle, never
+        # a request's read.
         rows = browse._canonicalize_artist_rows(
-            connection.execute(browse._root_album_browse_sql(), browse._root_sidebar_params(view_state)).fetchall(),
+            connection.execute(browse._root_gallery_membership_sql(), browse._root_sidebar_params(view_state))
+            .fetchall(),
             aliases)
         missing = browse._missing_album_projection_payloads(
             repository._load_missing_album_rows(connection=connection), view_state=view_state)

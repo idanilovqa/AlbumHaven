@@ -581,3 +581,45 @@ def test_live_a_later_loose_tracks_page_reads_the_same_rows_at_any_store_size(pu
         registry=registry, run=lambda size: OperationCounts(
             scanned_rows=results[size].scanned_rows, unmeasured_reads=results[size].unmeasured_reads),
     )
+
+
+def test_live_library_wide_loose_tracks_on_view_data_read_one_keyset_page_at_any_store_size(
+        published_library, monkeypatch):
+    """Review 2026-12-11: the root page's loose tracks (`include_non_album`) and an artist page's library-wide list
+    (`include_library_wide_non_album`) are the 0373 first keyset page, as /library/loose-tracks reads it: the table
+    rows they read do not grow with the stored loose tracks (a whole-store read sorted every stored row)."""
+    from music_app.services.loose_track_store import LIST_PAGE_SIZE
+    from tests.py.bounded_interactions import _checked_in_entries
+
+    production = _checked_in_entries()[LOOSE_ID]["cardinalities"]["production"]
+    shapes = {
+        "root page with loose tracks": (
+            {"surface": "albums", "gallery_page_size": "50", "include_non_album": "1"}, "non_album_tracks"),
+        "artist page with library-wide loose tracks": (
+            {"surface": "albums", "artist": FIRST_ARTIST, "include_non_album": "1",
+             "include_library_wide_non_album": "1"}, "library_non_album_tracks"),
+    }
+
+    def measured(app):
+        results = {}
+        for name, (query, key) in shapes.items():
+            def check(_app, body, key=key):
+                tracks = _json(body)[key]
+                assert 0 < len(tracks) <= LIST_PAGE_SIZE, (key, len(tracks))
+            results[name] = measure(monkeypatch, app, "/view-data", query, check=check)
+        return results
+
+    results = {size: measured(published_library(SMALL, stored_loose=size)) for size in (LOOSE_PAGED_SMALL, production)}
+    for size, named in results.items():
+        for name, counts in named.items():
+            print(f"{name} at {size} stored loose tracks: scanned_rows={counts.scanned_rows}")
+    for name in shapes:
+        budgets = {"scanned_rows": PAGE_SCANNED_ROWS}
+        growth = ("scanned_rows", 0)
+        registry = _focused(name, budgets, growth, LOOSE_PAGED_SMALL)
+        registry["interactions"][0]["cardinalities"]["production"] = production
+        measure_scale_pair(
+            interaction_id=name, small=LOOSE_PAGED_SMALL, large=production, budgets=budgets, growth=growth,
+            registry=registry, run=lambda size, name=name: OperationCounts(
+                scanned_rows=results[size][name].scanned_rows, unmeasured_reads=results[size][name].unmeasured_reads),
+        )

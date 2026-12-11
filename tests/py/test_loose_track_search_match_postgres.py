@@ -102,11 +102,11 @@ def test_live_a_searching_loose_tracks_read_reads_only_what_the_indexes_match(st
     0 tracks. It reads only the candidates the store's indexes can match; an unsearched read keeps the list."""
     from music_app.services import loose_track_store
 
-    whole_list = loose_track_store.read_candidates
-    monkeypatch.setattr(loose_track_store, "read_candidates",
+    whole_list = loose_track_store.read_list_page
+    monkeypatch.setattr(loose_track_store, "read_list_page",
                         lambda *_a, **_k: pytest.fail("a search read the library-wide list"))
     assert _library_read_matches(store, "rarity") is True
     assert _library_read_matches(store, "Nothing Here") is False
 
-    monkeypatch.setattr(loose_track_store, "read_candidates", whole_list)
+    monkeypatch.setattr(loose_track_store, "read_list_page", whole_list)
     assert _library_read_matches(store, "") is True

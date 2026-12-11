@@ -4244,8 +4244,10 @@ def test_asgi_utility_read_routes_preserve_payloads_statuses_and_refuse_the_in_m
     ) -> dict[str, object] | None:
         raise AssertionError("No route builds a Problematic Files detail from the in-memory library")
 
+    from music_app.routes import api_edit_helpers
+
     monkeypatch.setattr(
-        asgi_read_routes,
+        api_edit_helpers,
         "build_problematic_album_detail_payload",
         fake_build_problematic_album_detail_payload,
     )
@@ -4636,7 +4638,9 @@ def test_asgi_problematic_files_use_postgres_repository_without_fixture_env_or_r
     monkeypatch.delenv("ALBUM_HAVEN_E2E_PROBLEMATIC_SEED_KEY", raising=False)
     monkeypatch.delenv("ALBUM_HAVEN_E2E_PROBLEMATIC_FIXTURE_PATH", raising=False)
     monkeypatch.setattr(asgi_read_routes, "_library_hydration_pending_for_asgi", fail_runtime_fallback)
-    monkeypatch.setattr(asgi_read_routes, "build_problematic_album_detail_payload", fail_runtime_fallback)
+    from music_app.routes import api_edit_helpers
+
+    monkeypatch.setattr(api_edit_helpers, "build_problematic_album_detail_payload", fail_runtime_fallback)
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresRepository)
     # The placeholder database is unreachable: the owner's MusicBrainz Artist rows
     # would wait out the pool timeout on every listing request.

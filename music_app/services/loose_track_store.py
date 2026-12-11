@@ -199,23 +199,6 @@ def read_scoped_candidates(connection: Any, keys: Iterable[str], *, limit: int) 
     return [_with_pending_override(dict(row)) for row in rows]
 
 
-def read_candidates(connection: Any, *, limit: int) -> list[dict[str, object]]:
-    """Active roots' stored candidate rows, in the loader's order, capped as the loader caps them."""
-    rows = connection.execute(
-        f"""select stored.value as candidate, {_PENDING_OVERRIDE_SQL} as pending_override
-            from library.non_album_track_rows track_rows
-            cross join lateral jsonb_array_elements(track_rows.track -> 'files') as stored(value)
-            join library.library_roots roots
-              on roots.id = (stored.value ->> 'root_id')::bigint and roots.is_active is true
-            where track_rows.library_id = {_LIBRARY_SQL}
-            order by stored.value -> '_order' ->> 0, stored.value -> '_order' ->> 1,
-              stored.value -> '_order' ->> 2, (stored.value -> '_order' ->> 3)::bigint
-            limit %(limit)s""",
-        {"limit": int(limit)},
-    ).fetchall()
-    return [_with_pending_override(dict(row)) for row in rows]
-
-
 # A listed file's place on the page (0373): its section, then its sort key and identity.
 LIST_SECTION_COLUMNS = ("section_rank", "section_type", "section_collection")
 LIST_KEY_COLUMNS = (*LIST_SECTION_COLUMNS, "sort_artist", "sort_year", "sort_title", "track_id", "file_index")

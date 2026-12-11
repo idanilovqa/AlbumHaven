@@ -5354,19 +5354,28 @@ def _ordered_cover_structural_identity_conflict_sql() -> str:
             and lib.name = 'Local Library' and lib.library_kind = 'local'
           limit 1
         ), selected_files as materialized (
+          -- Each path's file, then its track, read by key; the library is checked on the rows fetched. A
+          -- tracks.library_id predicate let the planner, without statistics, walk the library_id-prefixed
+          -- track index over the whole library.
           select files.id, tracks.album_id
-          from bootstrap_context scope
-          join library.local_tracks tracks on tracks.library_id = scope.library_id
-          join library.local_track_files files on files.track_id = tracks.id
+          from library.local_track_files files
+          cross join lateral (
+            select keyed.album_id, keyed.library_id from library.local_tracks keyed
+            where keyed.id = files.track_id offset 0
+          ) tracks
+          join bootstrap_context scope on scope.library_id = tracks.library_id
           where files.private_path = any(%(changed_paths)s::text[])
             and files.scan_cache_stale is false
         ), source_albums as materialized (
           select album.*,
                  (select count(*) from selected_files where album_id = album.id) as selected_count,
+                 -- The album's tracks by album alone (its tracks are its library's), each one's files by key.
                  (select count(*) from library.local_tracks tracks
-                    join library.local_track_files files on files.track_id = tracks.id
-                    where tracks.album_id = album.id and tracks.library_id = album.library_id
-                      and files.scan_cache_stale is false) as active_count
+                    cross join lateral (
+                      select 1 from library.local_track_files files
+                      where files.track_id = tracks.id and files.scan_cache_stale is false offset 0
+                    ) files
+                    where tracks.album_id = album.id) as active_count
           -- Every album below is read by a keyed lookup (offset 0 keeps it one), never by a plan the
           -- missing statistics of a bulk-changed library could turn into a scan of every album.
           from (select distinct album_id from selected_files) selected

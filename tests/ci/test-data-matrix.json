@@ -4462,6 +4462,35 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-COVERS-073 both artboxes take the same long press, up to three numbered covers, unticking, save and their own stack",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:two-artboxes-same-rules"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-two-artboxes-same-rules"
+    ],
+    "expectedContracts": [
+      "second-artbox-long-press-numbers-and-checkmarks",
+      "second-artbox-numbered-adds-up-to-three",
+      "second-artbox-saves-three-ordered-covers",
+      "second-artbox-untick-saves-empty",
+      "first-artbox-same-long-press-and-numbered-clicks",
+      "second-artbox-stack-browses-its-own-covers"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-two-artboxes-same-rules",
+      "filesystemCopy": "media/cases/two-artboxes-same-rules"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
     "case": "FTC-COVERS-064 long-pressing the only number left checkmarks that cover, never the first cover on the page",
     "profile": "functional-core",
     "setupScope": "isolated",
@@ -50650,6 +50679,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/coverLookupTwoArtboxSelection.spec.js",
+    "case": "second artbox: a long press numbers its cover 1 and another long press makes it the checkmark again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "second artbox: a long press numbers its cover 1 and another long press makes it the checkmark again"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupTwoArtboxSelection.spec.js",
+    "case": "second artbox in numbered mode: clicks add covers 2 and 3 and the rest wait at the limit, as in the first",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "second artbox in numbered mode: clicks add covers 2 and 3 and the rest wait at the limit, as in the first"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/coverLookupLongPress.spec.js",
     "case": "long-pressing the only number left checkmarks that cover, never the first card",
     "profile": null,
@@ -78420,6 +78479,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "quick-search-spinner-stays-centered"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumAdditionalArtbox.spec.js",
+    "case": "a second artbox with three covers shows its own stack beside the album cover stack",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a second artbox with three covers shows its own stack beside the album cover stack"
     ],
     "ownerApproval": "approved"
   },

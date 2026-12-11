@@ -447,8 +447,9 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
     await stepLogger.step('Second artbox reopened: its image is selected, only first artbox images are greyed', async () => {
       await openSecondLookup();
       await expect(card(SECOND_ARTBOX_ART)).toHaveClass(/\bis-active\b/);
-      // Its own number in its own selection (owner 2026-12-05), never a number from the first artbox.
-      await expect(lookup.artCardCheck(card(SECOND_ARTBOX_ART))).toHaveText('1');
+      // Its own selection (owner 2026-12-05), never a number from the first artbox; one cover is the checkmark in
+      // either artbox (owner 2026-12-11: the same Cover Look Up rules).
+      await expect(lookup.artCardCheck(card(SECOND_ARTBOX_ART))).toHaveText('✓');
       await expect(cardLabel(SECOND_ARTBOX_ART)).toHaveText('Selected');
       for (const art of FIRST_ARTBOX_ART) await expectGreyed(art, 'In the first artbox');
       for (const art of SPARE_ART) await expectSelectable(art);
@@ -464,6 +465,194 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
       for (const [index, art] of FIRST_ARTBOX_ART.entries()) await expectNumbered(art, index + 1);
       await expectGreyed(SECOND_ARTBOX_ART, 'In the second artbox');
       for (const art of SPARE_ART) await expectGreyed(art, 'Select');
+      await coverLookupActions.closeModal();
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+// Owner report 2026-12-11 (Dragonland - Holy War, second artbox with one cover): its Cover Look Up ran on other rules.
+// A long press did not turn its cover into a single checkmark, and in numbered mode a click replaced the "1" instead
+// of adding up to three covers. Owner: "Yes, up to 3 covers"; both artboxes are the same Cover Look Up.
+const SAME_RULES_TARGET = Object.freeze({ artist: 'Watcher Same Rules Artist', album: 'Same Rules Two Artboxes', year: 2012 });
+const SAME_RULES_FIRST = 'first-cover.jpg';
+const SAME_RULES_SECOND = ['second-a.jpg', 'second-b.jpg', 'second-c.jpg'];
+const SAME_RULES_SPARE = 'second-d.jpg';
+
+test('FTC-COVERS-073 both artboxes take the same long press, up to three numbered covers, unticking, save and their own stack', {
+  tag: '@area:cover-providers',
+}, async ({
+  context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, page, stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const lookup = coverLookupActions.coverLookup;
+  const albumDetails = trackModalActions.trackModal;
+  const mainShell = albumDetails.mainCoverShell;
+  const secondShell = albumDetails.additionalCoverShell;
+  const artboxMenu = galleryActions.galleryPage.albumCard.contextMenu;
+  const card = (name) => lookup.localArtCardByName(name);
+  const click = (name) => lookup.artCardNameWithin(card(name)).click();
+  const openSecondLookup = async () => {
+    await albumDetails.coverShellArtbox(secondShell).hover();
+    await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
+    await coverLookupActions.waitForModalResultsReady();
+  };
+  const savedSecondArtbox = () => page.waitForResponse((response) => response.request().method() === 'POST'
+    && new URL(response.url()).pathname.startsWith('/utilities/cover-lookup/additional-artwork'));
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('Add an album with five distinct local images and save one album cover', async () => {
+      await coverLookupActions.setProviderFixtureMode('no-results');
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      fixture = await createWatchedAlbumFixture({
+        ...SAME_RULES_TARGET,
+        trackTitles: ['Same Rules One', 'Same Rules Two'],
+        localArtNames: [SAME_RULES_FIRST, ...SAME_RULES_SECOND, SAME_RULES_SPARE],
+        removeEmbeddedArtwork: true,
+        context,
+        managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      await expect(async () => {
+        await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(SAME_RULES_TARGET.album)}`);
+        await galleryActions.waitForGalleryReady();
+        await galleryActions.selectAlbumDetailsByIdentityAndReadPayload({
+          ...SAME_RULES_TARGET, year: String(SAME_RULES_TARGET.year),
+        }, 60000);
+      }).toPass({ timeout: 60000, intervals: [250, 500, 1000] });
+      await trackModalActions.waitForLoadedSummary();
+      await albumDetails.coverShellArtbox(mainShell).hover();
+      await albumDetails.coverShellLookupButton(mainShell).click();
+      await coverLookupActions.waitForModalResultsReady();
+      await click(SAME_RULES_FIRST);
+      await coverLookupActions.expectArtCardCheckmarked(card(SAME_RULES_FIRST));
+      await lookup.saveRemoteButton.click();
+      await expect(lookup.modal).toBeHidden();
+    });
+
+    await stepLogger.step('Second artbox: one chosen cover saves and reopens as the checkmark', async () => {
+      await mainShell.click({ button: 'right' });
+      await artboxMenu.getByRole('button', { name: 'Add another artbox', exact: true }).click();
+      await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
+      await coverLookupActions.waitForModalResultsReady();
+      await click(SAME_RULES_SECOND[0]);
+      await coverLookupActions.expectArtCardCheckmarked(card(SAME_RULES_SECOND[0]));
+      const saved = savedSecondArtbox();
+      await lookup.saveRemoteButton.click();
+      expect((await saved).status()).toBe(200);
+      await expect(lookup.modal).toBeHidden();
+      await expect(albumDetails.coverShellCoverButton(secondShell)).toBeVisible();
+      await openSecondLookup();
+      await coverLookupActions.expectArtCardCheckmarked(card(SAME_RULES_SECOND[0]));
+    });
+
+    await stepLogger.step('Second artbox: a long press numbers its cover 1 and another long press makes it the checkmark again', async () => {
+      await coverLookupActions.longPressArtCard(card(SAME_RULES_SECOND[0]), '1');
+      await coverLookupActions.expectArtCardNumbered(card(SAME_RULES_SECOND[0]), 1);
+      await coverLookupActions.longPressArtCard(card(SAME_RULES_SECOND[0]), '✓');
+      await coverLookupActions.expectArtCardCheckmarked(card(SAME_RULES_SECOND[0]));
+      for (const name of [...SAME_RULES_SECOND.slice(1), SAME_RULES_SPARE]) {
+        await coverLookupActions.expectArtCardUnselected(card(name));
+      }
+    });
+
+    await stepLogger.step('Second artbox in numbered mode: clicks add 2 and 3, a fourth waits, unticking renumbers', async () => {
+      await coverLookupActions.longPressArtCard(card(SAME_RULES_SECOND[0]), '1');
+      await click(SAME_RULES_SECOND[1]);
+      await click(SAME_RULES_SECOND[2]);
+      for (const [index, name] of SAME_RULES_SECOND.entries()) {
+        await coverLookupActions.expectArtCardNumbered(card(name), index + 1);
+      }
+      await expect(card(SAME_RULES_SPARE)).toHaveClass(/\bis-selection-limited\b/);
+      await expect(card(SAME_RULES_SPARE)).toHaveAttribute('aria-disabled', 'true');
+      await click(SAME_RULES_SECOND[1]);
+      await coverLookupActions.expectArtCardUnselected(card(SAME_RULES_SECOND[1]));
+      await coverLookupActions.expectArtCardNumbered(card(SAME_RULES_SECOND[2]), 2);
+      await expect(card(SAME_RULES_SPARE)).not.toHaveClass(/\bis-selection-limited\b/);
+      await click(SAME_RULES_SECOND[1]);
+      await coverLookupActions.expectArtCardNumbered(card(SAME_RULES_SECOND[1]), 3);
+    });
+
+    const savedOrder = [SAME_RULES_SECOND[0], SAME_RULES_SECOND[2], SAME_RULES_SECOND[1]];
+    await stepLogger.step('Second artbox: Save keeps the three numbered covers in order', async () => {
+      const saved = savedSecondArtbox();
+      await lookup.saveRemoteButton.click();
+      const response = await saved;
+      expect(response.status()).toBe(200);
+      expect((await response.json()).additional_artworks.map((artwork) => artwork.position)).toEqual([1, 2, 3]);
+      await expect(lookup.modal).toBeHidden();
+      await openSecondLookup();
+      for (const [index, name] of savedOrder.entries()) await coverLookupActions.expectArtCardNumbered(card(name), index + 1);
+      await expect(lookup.artCardActionLabelWithin(card(SAME_RULES_FIRST))).toHaveText('In the first artbox');
+    });
+
+    await stepLogger.step('Second artbox: its three covers stack like the album cover\'s and browse only its own', async () => {
+      // Owner 2026-12-11: the second artbox shows its saved covers in the same stack and browses them, never the
+      // first artbox's covers.
+      await coverLookupActions.closeModal();
+      const stack = albumDetails.coverShellCoverStack(secondShell);
+      await expect(stack).toHaveAttribute('data-album-details-cover-count', '3');
+      await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '0');
+      await expect(stack.locator('.album-details-cover-stack__rear')).toHaveCount(2);
+      await expect(albumDetails.coverShellCoverStack(mainShell)).toHaveCount(0);
+      const mainFront = albumDetails.coverShellCoverButton(mainShell);
+      const mainSrc = await mainFront.getAttribute('data-cover-preview-src');
+      const shownSrc = () => albumDetails.coverShellCoverButton(secondShell).getAttribute('data-cover-preview-src');
+      const shown = [await shownSrc()];
+      await albumDetails.coverShellArtbox(secondShell).hover();
+      await albumDetails.coverShellCoverStackStep(secondShell, 1).click();
+      await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '1');
+      await expect(stack).not.toHaveClass(/\bis-shuffling\b/, { timeout: 5000 });
+      shown.push(await shownSrc());
+      await stack.getByRole('button', { name: `Show cover 3 of 3 for ${SAME_RULES_TARGET.album}`, exact: true }).click();
+      await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '2');
+      await expect(stack).not.toHaveClass(/\bis-shuffling\b/, { timeout: 5000 });
+      shown.push(await shownSrc());
+      expect(new Set(shown).size, 'the second artbox shows each of its three covers in turn').toBe(3);
+      expect(shown, 'it never shows the first artbox cover').not.toContain(mainSrc);
+      await albumDetails.coverShellCoverStackStep(secondShell, -1).click();
+      await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '1');
+      await expect(mainFront).toHaveAttribute('data-cover-preview-src', mainSrc);
+      await expect(stack.locator('.album-details-cover-stack__rear img')).toHaveCount(2);
+      await openSecondLookup();
+    });
+
+    await stepLogger.step('Second artbox: with only the pressed number left, a long press checkmarks it, and unticking it empties the artbox', async () => {
+      await click(savedOrder[1]);
+      await click(savedOrder[2]);
+      await coverLookupActions.expectArtCardNumbered(card(savedOrder[0]), 1);
+      await coverLookupActions.longPressArtCard(card(savedOrder[0]), '✓');
+      await coverLookupActions.expectArtCardCheckmarked(card(savedOrder[0]));
+      await click(savedOrder[0]);
+      await coverLookupActions.expectArtCardUnselected(card(savedOrder[0]));
+      const saved = savedSecondArtbox();
+      await lookup.saveRemoteButton.click();
+      expect((await saved).status()).toBe(200);
+      await expect(lookup.modal).toBeHidden();
+      await expect(secondShell).toHaveCount(0);
+    });
+
+    await stepLogger.step('First artbox: the same long press and numbered clicks', async () => {
+      await albumDetails.coverShellArtbox(mainShell).hover();
+      await albumDetails.coverShellLookupButton(mainShell).click();
+      await coverLookupActions.waitForModalResultsReady();
+      await coverLookupActions.expectArtCardCheckmarked(card(SAME_RULES_FIRST));
+      await coverLookupActions.longPressArtCard(card(SAME_RULES_FIRST), '1');
+      await click(SAME_RULES_SECOND[0]);
+      await click(SAME_RULES_SECOND[1]);
+      await coverLookupActions.expectArtCardNumbered(card(SAME_RULES_FIRST), 1);
+      await coverLookupActions.expectArtCardNumbered(card(SAME_RULES_SECOND[0]), 2);
+      await coverLookupActions.expectArtCardNumbered(card(SAME_RULES_SECOND[1]), 3);
+      await expect(card(SAME_RULES_SPARE)).toHaveClass(/\bis-selection-limited\b/);
       await coverLookupActions.closeModal();
     });
   } catch (error) {

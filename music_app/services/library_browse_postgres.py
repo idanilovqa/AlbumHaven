@@ -4158,6 +4158,9 @@ class PostgresLibraryBrowseRepository:
 
     def build_problematic_file_detail_payload(self, album_key: object) -> dict[str, object] | None:
         normalized_album_key = str(album_key or "")
+        if normalized_album_key.startswith(problematic_index.CUE_SHEET_KEY_PREFIX):
+            # A CUE sheet without album has no album to build a detail from: the client shows its entry.
+            return None
         if _is_problematic_loose_tracks_key(normalized_album_key) and problematic_index.refresh(self):
             # While the index can be read it alone answers a loose group: the fallback below reads every
             # loose group's header in the library.

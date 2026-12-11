@@ -842,6 +842,12 @@ class PostgresScanCacheAdapter:
             do update set source_bytes = excluded.source_bytes, is_valid = excluded.is_valid,
                           problems = excluded.problems,
                           last_valid_program_id = excluded.last_valid_program_id,
+                          -- A stored revision the scan meets again was found: one found missing is online
+                          -- again (Problematic Files lists an inactive one's problem only while it is online).
+                          source_status = case when library.cue_programs.is_active
+                            then library.cue_programs.source_status else 'online' end,
+                          source_problems = case when library.cue_programs.is_active
+                            then library.cue_programs.source_problems else '[]'::jsonb end,
                           updated_at = now()
             returning id;
         """, {
@@ -1036,7 +1042,8 @@ class PostgresScanCacheAdapter:
                       from library.library_roots root
                      where root.id = program.library_root_id
                        and coalesce(nullif(root.metadata ->> 'root_id', ''), root.id::text) = %(root_id)s
-                       and program.is_active is true
+                       -- Also a sheet stored only with a problem (never active), so Problematic Files drops it.
+                       and (program.is_active is true or program.is_valid is false)
                        and (
                          library.local_path_key(
                            root.root_path || '/' || split_part(program.source_identity, '#embedded-cue', 1)

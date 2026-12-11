@@ -4105,6 +4105,33 @@ function isMusicBrainzArtistProblem(item) {
   return item?.entity_kind === 'artist';
 }
 
+// A CUE sheet whose audio file has no album is listed on its own (owner, 2026-12-11): its entry names the sheet
+// file and the problem, and has no album to open, edit or play.
+function isCueSheetProblem(item) {
+  return item?.entity_kind === 'cue_sheet';
+}
+
+function buildCueSheetProblemDetail(item) {
+  const name = String(item.name || '').trim() || 'CUE sheet';
+  const reason = String(item.problem_reasons?.[0] || '');
+  const trackCount = Number(item.track_count || 0);
+  const facts = [
+    item.cue_source_kind === 'embedded' ? 'CUE sheet embedded in its audio file' : 'CUE sheet',
+    item.album_artist ? `Performer: ${item.album_artist}` : '',
+    item.cue_title ? `Title: ${item.cue_title}` : '',
+    trackCount ? `${trackCount} track${trackCount === 1 ? '' : 's'}` : '',
+  ].filter(Boolean);
+  return `<div class="utility-detail-header" data-cue-sheet-problem="${escapeHtml(item.key)}">
+      <div class="utility-detail-cover">${buildAlbumArtboxHtml({ state: 'missing', label: `CUE sheet ${name}` })}</div>
+      <div class="utility-detail-summary">
+        <h3 class="utility-detail-title">${escapeHtml(name)}</h3>
+        ${facts.map((fact) => `<div class="utility-detail-meta">${escapeHtml(fact)}</div>`).join('')}
+        <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'error', message: reason })}</div>
+      </div>
+    </div>
+    <p class="utility-detail-meta" data-cue-sheet-problem-message>${escapeHtml(item.problem_message || '')}</p>`;
+}
+
 function readMusicBrainzArtistMbid(value) {
   const trimmed = String(value || '').trim();
   const urlMatch = trimmed.match(/^https:\/\/musicbrainz\.org\/artist\/([0-9a-f-]{36})\/?$/i);

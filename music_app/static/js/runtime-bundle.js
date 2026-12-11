@@ -28225,6 +28225,17 @@ function getProblematicAlbumNavigationOptions(album, selected) {
       attributes: { 'data-problematic-album-key': album.key },
     };
   }
+  if (album?.entity_kind === 'cue_sheet') {
+    const sheetName = String(album.name || '').trim() || 'CUE sheet';
+    const artworkLabel = `CUE sheet ${sheetName}`;
+    return {
+      variant: 'wide', action: true, key: album.key, selected, label: sheetName,
+      subtitle: `CUE sheet · ${String(album.problem_reasons?.[0] || '')}`,
+      artworkHtml: buildAlbumArtboxHtml({ state: 'missing', label: artworkLabel }), artworkLabel,
+      count: null, countHidden: true,
+      attributes: { 'data-problematic-album-key': album.key },
+    };
+  }
   const showConverted = !album.has_encoding_repairs || !selected || state.utility.showRepairedDisplay;
   const displayName = getProblematicAlbumDisplayValue(album, 'album', showConverted) || 'Unknown Album';
   const displayArtist = getProblematicAlbumDisplayValue(album, 'album_artist', showConverted) || 'Unknown Artist';
@@ -37528,6 +37539,33 @@ function isMusicBrainzArtistProblem(item) {
   return item?.entity_kind === 'artist';
 }
 
+// A CUE sheet whose audio file has no album is listed on its own (owner, 2026-12-11): its entry names the sheet
+// file and the problem, and has no album to open, edit or play.
+function isCueSheetProblem(item) {
+  return item?.entity_kind === 'cue_sheet';
+}
+
+function buildCueSheetProblemDetail(item) {
+  const name = String(item.name || '').trim() || 'CUE sheet';
+  const reason = String(item.problem_reasons?.[0] || '');
+  const trackCount = Number(item.track_count || 0);
+  const facts = [
+    item.cue_source_kind === 'embedded' ? 'CUE sheet embedded in its audio file' : 'CUE sheet',
+    item.album_artist ? `Performer: ${item.album_artist}` : '',
+    item.cue_title ? `Title: ${item.cue_title}` : '',
+    trackCount ? `${trackCount} track${trackCount === 1 ? '' : 's'}` : '',
+  ].filter(Boolean);
+  return `<div class="utility-detail-header" data-cue-sheet-problem="${escapeHtml(item.key)}">
+      <div class="utility-detail-cover">${buildAlbumArtboxHtml({ state: 'missing', label: `CUE sheet ${name}` })}</div>
+      <div class="utility-detail-summary">
+        <h3 class="utility-detail-title">${escapeHtml(name)}</h3>
+        ${facts.map((fact) => `<div class="utility-detail-meta">${escapeHtml(fact)}</div>`).join('')}
+        <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'error', message: reason })}</div>
+      </div>
+    </div>
+    <p class="utility-detail-meta" data-cue-sheet-problem-message>${escapeHtml(item.problem_message || '')}</p>`;
+}
+
 function readMusicBrainzArtistMbid(value) {
   const trimmed = String(value || '').trim();
   const urlMatch = trimmed.match(/^https:\/\/musicbrainz\.org\/artist\/([0-9a-f-]{36})\/?$/i);
@@ -40376,11 +40414,17 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     els.list.querySelector?.('.utility-list-item.is-active')
       ?.scrollIntoView?.({ block: 'nearest' });
   }
-  if (typeof isMusicBrainzArtistProblem === 'function' && isMusicBrainzArtistProblem(selectedAlbum)) {
+  // An entry that is not an album shows its own detail (one read of its kind per render).
+  const selectedEntityKind = selectedAlbum?.entity_kind;
+  if (selectedEntityKind === 'artist') {
     els.detail.innerHTML = buildMusicBrainzArtistProblemDetail(selectedAlbum);
     if (!selectedAlbum.musicbrainz_detail && !selectedAlbum.musicbrainz_detail_failed) {
       void loadMusicBrainzArtistProblemDetail(selectedAlbum);
     }
+    return;
+  }
+  if (selectedEntityKind === 'cue_sheet') {
+    els.detail.innerHTML = buildCueSheetProblemDetail(selectedAlbum);
     return;
   }
   if (selectedAlbum?.detail_load_failed) {
@@ -43122,8 +43166,9 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
   if (currentAlbum?.detail_loaded === true && !force) {
     return currentAlbum;
   }
-  // MusicBrainz artist rows load their own detail from the MusicBrainz API.
-  if (typeof isMusicBrainzArtistProblem === 'function' && isMusicBrainzArtistProblem(currentAlbum)) {
+  // MusicBrainz artist rows load their own detail from the MusicBrainz API; a CUE sheet without album is its own.
+  if ((typeof isMusicBrainzArtistProblem === 'function' && isMusicBrainzArtistProblem(currentAlbum))
+    || (typeof isCueSheetProblem === 'function' && isCueSheetProblem(currentAlbum))) {
     return currentAlbum;
   }
   if (currentAlbum?.detail_load_failed === true && !force) {

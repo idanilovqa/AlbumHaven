@@ -46,7 +46,8 @@ _LOGGER = logging.getLogger(__name__)
 # candidate query had no arm for it, so such an album was listed only once a change marked it (owner, 2026-12-07).
 # 9: a file found under two paths (indexed twice, or another path the scan withheld; design 2026-12-08) lists
 # "Same file found under another path".
-BUILDER_VERSION = "9"
+# 10: a loose card names its folder in the path's own letter case, not the folded group key (owner, 2026-12-11).
+BUILDER_VERSION = "10"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
 # 3: cross-artist copies of one release (owner, 2026-12-06). 4: copies under related album artists, linked in the

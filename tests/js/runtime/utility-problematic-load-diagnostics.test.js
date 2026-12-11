@@ -1212,6 +1212,124 @@ test('a settled two-character search can continue the album owner independently'
   assert.deepEqual(Array.from(context.state.utility.problematicFiles, (item) => item.key), ['first', 'needle-51']);
 });
 
+// FTC-UTIL-PROBLEMS-009: ten rows, read two at a time; the first load and a refresh read from the start.
+function loadPagedProblematicList({ refreshRows }) {
+  const response = (payload) => ({ ok: true, status: 200, async json() { return payload; } });
+  const rows = (from, to) => Array.from({ length: to - from }, (_, index) => ({
+    key: `k${String(from + index + 1).padStart(2, '0')}`, name: `K${from + index + 1}`, detail_loaded: false,
+  }));
+  const answer = (from, to) => ({
+    complete: false, has_more: to < 10, next_cursor: to < 10 ? `c${to}` : '', items: rows(from, Math.min(to, 10)),
+  });
+  const requested = [];
+  const pending = [];
+  let summaries = 0;
+  const { context } = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: true } }; },
+    fetch(url) {
+      const text = String(url);
+      requested.push(text);
+      if (text.includes('artists=true')) return Promise.resolve(response({ has_more: false, next_cursor: '', items: [] }));
+      const cursor = /cursor=c(\d+)/.exec(text);
+      summaries += cursor ? 0 : 1;
+      const payload = cursor ? answer(Number(cursor[1]), Number(cursor[1]) + 2) : answer(0, summaries === 1 ? 2 : refreshRows);
+      return new Promise((resolve) => pending.push({ url: text, answer: () => resolve(response(payload)) }));
+    },
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const answerNext = async (fragment) => {
+    await settle();
+    const index = pending.findIndex((entry) => entry.url.includes(fragment));
+    assert.notEqual(index, -1, `a request with ${fragment} is in flight`);
+    pending.splice(index, 1)[0].answer();
+    await settle();
+  };
+  const keys = () => Array.from(context.state.utility.problematicFiles, (item) => item.key);
+  const pageToEnd = async () => {
+    while (context.state.utility.problematicHasMore) {
+      const page = context.loadNextProblematicFilesPage();
+      await answerNext(`cursor=${context.state.utility.problematicNextCursor}`);
+      await page;
+    }
+  };
+  return { context, requested, answerNext, keys, pageToEnd };
+}
+
+async function showFourRows(list) {
+  const first = list.context.loadProblematicFiles(true);
+  await list.answerNext('?limit=50');
+  await first;
+  const second = list.context.loadNextProblematicFilesPage();
+  await list.answerNext('cursor=c2');
+  await second;
+  assert.deepEqual(list.keys(), ['k01', 'k02', 'k03', 'k04']);
+}
+
+const ALL_TEN = ['k01', 'k02', 'k03', 'k04', 'k05', 'k06', 'k07', 'k08', 'k09', 'k10'];
+const pageUrls = (requested) => requested.filter((url) => url.includes('cursor='));
+
+test('a page asked for while a refresh loads is dropped when the refresh moves the cursor, so no rows are skipped', async () => {
+  const list = loadPagedProblematicList({ refreshRows: 2 });
+  await showFourRows(list);
+
+  const refresh = list.context.loadProblematicFiles(true);
+  const stalePage = list.context.loadNextProblematicFilesPage();
+  await list.answerNext('?limit=50'); // the refresh lands first: rows 1-2, cursor c2
+  await refresh;
+  await list.answerNext('cursor=c4'); // then the page asked from the old cursor: rows 5-6
+  assert.equal(await stalePage, null);
+  assert.deepEqual(list.keys(), ['k01', 'k02']);
+  assert.equal(list.context.state.utility.problematicNextCursor, 'c2');
+
+  await list.pageToEnd();
+  assert.deepEqual(list.keys(), ALL_TEN);
+  assert.deepEqual(pageUrls(list.requested), [
+    '/utilities/problematic-files?limit=50&cursor=c2',
+    '/utilities/problematic-files?limit=50&cursor=c4',
+    '/utilities/problematic-files?limit=50&cursor=c2',
+    '/utilities/problematic-files?limit=50&cursor=c4',
+    '/utilities/problematic-files?limit=50&cursor=c6',
+    '/utilities/problematic-files?limit=50&cursor=c8',
+  ]);
+});
+
+test('a page asked for while a refresh loads still lands when the refresh keeps the cursor', async () => {
+  const list = loadPagedProblematicList({ refreshRows: 4 });
+  await showFourRows(list);
+
+  const refresh = list.context.loadProblematicFiles(true);
+  const page = list.context.loadNextProblematicFilesPage();
+  await list.answerNext('?limit=50'); // the refresh re-reads rows 1-4, cursor c4
+  await refresh;
+  await list.answerNext('cursor=c4');
+  assert.deepEqual(Array.from(await page, (item) => item.key), ['k05', 'k06']);
+
+  await list.pageToEnd();
+  assert.deepEqual(list.keys(), ALL_TEN);
+  assert.deepEqual(pageUrls(list.requested), [
+    '/utilities/problematic-files?limit=50&cursor=c2',
+    '/utilities/problematic-files?limit=50&cursor=c4',
+    '/utilities/problematic-files?limit=50&cursor=c6',
+    '/utilities/problematic-files?limit=50&cursor=c8',
+  ], 'no page is asked for twice');
+});
+
+test('a page started before a refresh is dropped by the refresh even when it answers first', async () => {
+  const list = loadPagedProblematicList({ refreshRows: 2 });
+  await showFourRows(list);
+
+  const stalePage = list.context.loadNextProblematicFilesPage();
+  const refresh = list.context.loadProblematicFiles(true);
+  await list.answerNext('cursor=c4');
+  assert.equal(await stalePage, null);
+  assert.deepEqual(list.keys(), ['k01', 'k02', 'k03', 'k04'], 'the shown list stays until the refresh lands');
+  await list.answerNext('?limit=50');
+  await refresh;
+
+  await list.pageToEnd();
+  assert.deepEqual(list.keys(), ALL_TEN);
+});
+
 test('the next bounded Problematic Files page appends once without duplicates or selection churn', async () => {
   const requested = [];
   const response = (payload) => ({ ok: true, status: 200, async json() { return payload; } });

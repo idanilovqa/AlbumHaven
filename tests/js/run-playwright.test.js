@@ -796,64 +796,52 @@ test('readPortOwningProcesses fails closed when netstat fails', () => {
   );
 });
 
-test('readPortOwningProcessIdentities parses Windows owner creation identities', () => {
+const NETSTAT_LISTENER_2468 = '  TCP    127.0.0.1:4173         0.0.0.0:0              LISTENING       2468\r\n'
+  + '  TCP    127.0.0.1:4173         127.0.0.1:50001        TIME_WAIT       0\r\n';
+
+// The first command is netstat; PowerShell runs only for the listening owners it found.
+function portIdentityCommands(netstatStdout, powershellResult) {
   const commands = [];
-  const owners = _private.readPortOwningProcessIdentities(4173, {
+  return {
+    commands,
     runCommandFn(command, args) {
       commands.push({ command, args });
-      return {
-        status: 0,
-        stdout: '[{"pid":2468,"creationIdentity":"638880000000000000"}]',
-        stderr: '',
-      };
+      return /NETSTAT\.EXE$/.test(command)
+        ? { status: 0, stdout: netstatStdout, stderr: '' }
+        : powershellResult;
     },
+  };
+}
+
+test('readPortOwningProcessIdentities captures creation identities of the netstat listeners only', () => {
+  const probe = portIdentityCommands(NETSTAT_LISTENER_2468, {
+    status: 0, stdout: '[{"pid":2468,"creationIdentity":"638880000000000000"}]', stderr: '',
   });
+  const owners = _private.readPortOwningProcessIdentities(4173, { runCommandFn: probe.runCommandFn });
 
   assert.deepEqual(owners, [{ pid: 2468, creationIdentity: '638880000000000000' }]);
-  assert.match(commands[0].args[1], /Get-NetTCPConnection -LocalPort 4173 -State Listen/);
-  assert.match(commands[0].args[1], /Where-Object \{ \[int\]\$_ -gt 0 \}/);
-  assert.match(commands[0].args[1], /\$ownerStartTime\.ToUniversalTime\(\)\.Ticks/);
+  assert.equal(probe.commands.length, 2);
+  assert.match(probe.commands[1].args[1], /^\$ownerPids = @\(2468\);/);
+  assert.match(probe.commands[1].args[1], /\$ownerStartTime\.ToUniversalTime\(\)\.Ticks/);
 });
 
-test('readPortOwningProcessIdentities excludes PID zero TIME_WAIT rows before process lookup', () => {
-  let powershellCommand = '';
-  const owners = _private.readPortOwningProcessIdentities(4173, {
-    runCommandFn(_command, args) {
-      powershellCommand = args[1];
-      return { status: 0, stdout: '[]', stderr: '' };
-    },
-  });
-
-  assert.deepEqual(owners, []);
-  assert.ok(
-    powershellCommand.indexOf('Where-Object { [int]$_ -gt 0 }')
-      < powershellCommand.indexOf('Get-Process -Id $ownerPid'),
-    'PID zero must be filtered before any process identity lookup',
-  );
-  assert.match(powershellCommand, /-State Listen/);
+test('readPortOwningProcessIdentities spawns no PowerShell for an idle port or PID zero TIME_WAIT rows', () => {
+  const idle = portIdentityCommands('  TCP    127.0.0.1:4173         127.0.0.1:50001        TIME_WAIT       0\r\n', null);
+  assert.deepEqual(_private.readPortOwningProcessIdentities(4173, { runCommandFn: idle.runCommandFn }), []);
+  assert.equal(idle.commands.length, 1, 'only netstat runs');
 });
 
 test('readPortOwningProcessIdentities skips an owner that exits during identity capture', () => {
-  const owners = _private.readPortOwningProcessIdentities(4173, {
-    runCommandFn() {
-      return { status: 0, stdout: '[]', stderr: '' };
-    },
-  });
-
-  assert.deepEqual(owners, []);
+  const probe = portIdentityCommands(NETSTAT_LISTENER_2468, { status: 0, stdout: '[]', stderr: '' });
+  assert.deepEqual(_private.readPortOwningProcessIdentities(4173, { runCommandFn: probe.runCommandFn }), []);
 });
 
 test('readPortOwningProcessIdentities fails when a live owner has no creation identity', () => {
+  const probe = portIdentityCommands(NETSTAT_LISTENER_2468, {
+    status: 1, stdout: '', stderr: 'Process 2468 has no creation identity.',
+  });
   assert.throws(
-    () => _private.readPortOwningProcessIdentities(4173, {
-      runCommandFn() {
-        return {
-          status: 1,
-          stdout: '',
-          stderr: 'Process 2468 has no creation identity.',
-        };
-      },
-    }),
+    () => _private.readPortOwningProcessIdentities(4173, { runCommandFn: probe.runCommandFn }),
     /Failed to snapshot owners of port 4173.*no creation identity/,
   );
 });

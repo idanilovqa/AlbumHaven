@@ -2984,11 +2984,14 @@ function readPortOwningProcesses(port, options = {}) {
   return parseListeningPortOwners(result.stdout, port);
 }
 
+// The owners come from netstat; PowerShell runs only to capture their creation identities, so an
+// idle port (most polls) costs no PowerShell spawn.
 function readPortOwningProcessIdentities(port, options = {}) {
   const runCommandFn = options.runCommandFn || runCommand;
+  const ownerPids = readPortOwningProcesses(port, { runCommandFn });
+  if (!ownerPids.length) return [];
   const powershellCommand = [
-    `$connections = Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue;`,
-    '$ownerPids = @($connections | Select-Object -ExpandProperty OwningProcess -Unique | Where-Object { [int]$_ -gt 0 });',
+    `$ownerPids = @(${ownerPids.join(',')});`,
     '$records = @();',
     'foreach ($ownerPid in $ownerPids) {',
     'try {',

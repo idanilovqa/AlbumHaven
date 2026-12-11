@@ -751,12 +751,7 @@ _COUNT_REASONS_SQL = """
       insert into library.problematic_index_reason_counts (library_id, root_key, filter_reason, item_count)
       select %(library_id)s, coalesce(batch.root_id, 0), reasons.filter_reason, count(*)
       from batch
-      cross join lateral (
-        select distinct library.problematic_filter_reason(reason) as filter_reason
-        from jsonb_array_elements_text(case when jsonb_typeof(batch.item -> 'problem_reasons') = 'array'
-                                         then batch.item -> 'problem_reasons' else '[]'::jsonb end) reason
-      ) reasons
-      where reasons.filter_reason <> ''
+      cross join lateral library.problematic_item_filter_reasons(batch.item) reasons(filter_reason)
       group by 2, 3
       order by 2, 3
       on conflict (library_id, root_key, filter_reason)
@@ -766,7 +761,7 @@ _COUNT_REASONS_SQL = """
 """
 
 
-def _backfill_reason_counts(connection: Any, library_id: int,
+def _backfill_reason_counts(repository: Any, connection: Any, library_id: int,
                             report: Callable[[str, int, int], None] | None = None) -> None:
     """Count the filter reasons of the items indexed before 0368 (one-time pass, with progress). The caller holds
     the evaluation lock, which every item writer takes, so no item changes until the marker commits with the
@@ -778,6 +773,7 @@ def _backfill_reason_counts(connection: Any, library_id: int,
             "select count(*) as items from library.problematic_index_items where library_id = %s", (library_id,),
         ).fetchone(), "items"))
         after, done = "", 0
+        _PROGRESS[repository._database_url] = {"done": 0, "total": total}
         while True:
             batch = connection.execute(
                 _COUNT_REASONS_SQL, {"library_id": library_id, "after": after, "limit": BACKFILL_BATCH},
@@ -785,6 +781,7 @@ def _backfill_reason_counts(connection: Any, library_id: int,
             if not int(_value(batch, "items")):
                 break
             after, done = str(_value(batch, "last_key")), done + int(_value(batch, "items"))
+            _PROGRESS[repository._database_url] = {"done": done, "total": total}
             if report:
                 report("Problematic Files filter reasons", done, total)
         connection.execute(
@@ -839,9 +836,11 @@ def _bring_up_to_date(repository: Any, connection: Any, library_id: int, *, rebu
     _DUPLICATES_READY.add(repository._database_url)
     if not _reason_counts_ready(connection, library_id):
         try:
-            _backfill_reason_counts(connection, library_id, report)
+            _backfill_reason_counts(repository, connection, library_id, report)
         except Exception as error:
             _raise_backfill_failure(error)
+        finally:
+            _PROGRESS.pop(repository._database_url, None)
     _REASON_COUNTS_READY.add(repository._database_url)
     evaluated = outrun = 0
     # Walks by key, each mark tried once per walk. A drain's own writes set no mark; a writer's mark set
@@ -1249,11 +1248,6 @@ def wait_for_background_work(timeout: float = 600) -> None:
         _EXECUTOR.submit(lambda: None).result(timeout=timeout)
 
 
-# A problem reason as the Problematic Files filter names it: the client's normalizeProblemFilterReason.
-_FILTER_REASON_SQL = """(case
-              when btrim({reason}) = 'Inconsistent year' or btrim({reason}) like 'Year mismatch%%' then 'Year mismatch'
-              when btrim({reason}) like 'Incomplete track order:%%' then 'Incomplete track order'
-              else btrim({reason}) end)"""
 
 # Case 55 (6.5's correction c): a page reads each branch through 0294's (library_id, root_id, sort keys)
 # index, at most a page each: album items (no root) and every active root's loose groups. Items under an
@@ -1266,7 +1260,8 @@ _PAGE_FILTER = """
           and (%(needle)s = '' or strpos(items.search_text, %(needle)s) > 0)
           and (cardinality(%(reasons)s::text[]) = 0 or exists (
             select 1 from jsonb_array_elements_text(coalesce(items.item -> 'problem_reasons', '[]'::jsonb)) reason
-            where """ + _FILTER_REASON_SQL.format(reason="reason") + """ = any(%(reasons)s::text[])))"""
+            -- The filter's name for a reason: 0368's function, which the reason counts use too.
+            where library.problematic_filter_reason(reason) = any(%(reasons)s::text[])))"""
 _READ_PAGE_SQL = f"""
     with library_scope as materialized (select ({_LIBRARY_SQL}) as library_id),
     page as (

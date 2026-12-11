@@ -93,7 +93,7 @@ def _membership_header(connection, context, view_state, *, allow_stale=False, in
             from library.gallery_membership_artists artist
             where artist.library_id = header.library_id and artist.scope_key = header.scope_key), '[]'::jsonb)"""
     header = _first(connection.execute(f"""
-        select source_generation, revision, album_count, occurrence_count, {sidebar} as sidebar
+        select source_generation, revision, album_count, occurrence_count, artist_count, {sidebar} as sidebar
         from library.gallery_membership_headers header
         where library_id = %(library_id)s and scope_key = %(scope_key)s
           and builder_version = %(builder_version)s {generation}
@@ -395,8 +395,9 @@ def load_gallery_projection_sidebar(connection, view_state, *, context=None, all
 
 
 def load_gallery_projection_counts(connection, view_state):
-    """The scope's artist and album counts from its last published header, without its tree; None when no
-    header was ever published (audit 2026-12-09 H3)."""
+    """The scope's artist and album counts from its last published header, read by key, without its tree; None
+    when no header was ever published (audit 2026-12-09 H3, S4). The artist count is None on a header published
+    before migration 0371 until the scope's next full seed counts it: never a count of its artists here."""
     context = gallery_projection_context(connection)
     if not context:
         return None
@@ -404,11 +405,7 @@ def load_gallery_projection_counts(connection, view_state):
     if not header:
         return None
     if header.get("incremental_membership"):
-        artist_count = _first(connection.execute("""
-            select count(*) as artist_count from library.gallery_membership_artists
-            where library_id = %(library_id)s and scope_key = %(scope_key)s
-        """, {"library_id": context["library_id"], "scope_key": gallery_projection_scope_key(view_state)}))
-        artist_count = int(artist_count["artist_count"])
+        artist_count = None if header.get("artist_count") is None else int(header["artist_count"])
     else:
         artist_count = len(header.get("sidebar") or [])
     return artist_count, int(header["album_count"])

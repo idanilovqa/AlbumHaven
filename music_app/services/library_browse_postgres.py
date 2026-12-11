@@ -1245,11 +1245,12 @@ class PostgresLibraryBrowseRepository:
         if counts is None:
             raise GalleryProjectionPending("Gallery is being prepared.")
         artist_count, album_count = counts
-        return {
-            "artist_count": artist_count,
-            "album_count": album_count,
-            "show_all_artists_sidebar_link": True,
-        }
+        payload = {"album_count": album_count, "show_all_artists_sidebar_link": True}
+        if artist_count is not None:
+            # Not yet counted on this header (migration 0371): omitted, so the client keeps the count it holds, as
+            # when a page omits the tree.
+            payload["artist_count"] = artist_count
+        return payload
 
     def build_root_source_totals_payload(self) -> dict[str, object]:
         from music_app.services.gallery_projection_postgres import (

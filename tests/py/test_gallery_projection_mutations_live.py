@@ -844,7 +844,8 @@ def test_first_anchored_request_after_republish_ignores_stale_statistics(gallery
                                (fixture.context["library_id"], scope_key))
             connection.execute(f"alter table library.{table} set (autovacuum_enabled = false)")
             connection.execute(f"analyze library.{table}")
-        connection.execute("""update library.gallery_membership_headers set album_count = 0, occurrence_count = 0
+        connection.execute("""update library.gallery_membership_headers set album_count = 0, occurrence_count = 0,
+            artist_count = 0
             where library_id = %s and scope_key = %s""", (fixture.context["library_id"], scope_key))
     try:
         state = {key: fixture.view_state.get(key) for key in ("gallery_scope", "visible_library_categories")}
@@ -998,3 +999,56 @@ def test_stale_projection_page_drops_an_album_deleted_since_publication(gallery_
     keys = {album["key"] for group in after["artist_groups"] for album in group["albums"]}
     assert second_key not in keys
     assert fixture.first_album_key in keys
+
+
+def test_the_header_keeps_its_artist_count_by_key_through_every_patch(gallery_inventory):
+    """Migration 0371 (audit 2026-12-09 S4): a full seed counts the scope's artists on its header and every keyed
+    patch adds and subtracts the artists it rewrote, so Home reads the count by key. A header published before the
+    migration has no count; a keyed patch leaves it unknown and Home's counts omit it, never counting the tree."""
+    from music_app.services.utils import artist_collation_key
+
+    fixture = gallery_inventory
+    scope_key = gallery.gallery_projection_scope_key(fixture.view_state)
+    state = {key: fixture.view_state.get(key) for key in ("gallery_scope", "visible_library_categories")}
+    album_ids = {}
+
+    def row(artist, album_key):
+        payload = {"artist_id": f"id-{artist}", "artist_name": artist,
+                   "album_id": album_ids.setdefault(album_key, 9_000 + len(album_ids)), "album_key": album_key,
+                   "album_title": album_key.title(), "album_release_year": 2000}
+        return {"artist_id": payload["artist_id"], "album_key": album_key,
+                "artist_sort": [*artist_collation_key(artist), *artist_collation_key(artist)],
+                "artist_display": artist, "album_year": 2000, "album_sort": album_key, "payload": payload}
+
+    def patch(keys, rows):
+        with isolatedPostgres._connect(fixture.runtime_url) as connection:
+            assert connection.execute("""
+                select library.patch_gallery_membership(%s, %s, %s, %s, %s, %s, %s, %s, %s) as published
+            """, (fixture.context["library_id"], scope_key, fixture.context["generation"],
+                  fixture.context["generation"], gallery.BUILDER_VERSION, "e" * 64, Jsonb(state), keys,
+                  Jsonb(rows))).fetchone()["published"]
+
+    def counts():
+        with isolatedPostgres._connect(fixture.runtime_url) as connection:
+            return gallery.load_gallery_projection_counts(connection, fixture.view_state)
+
+    patch(None, [row("Alpha", "a-1"), row("Alpha", "a-2"), row("Beta", "b-1")])
+    assert counts() == (2, 3), "a full seed counts the scope's artists"
+    patch(["b-1"], [row("Gamma", "b-1")])
+    assert counts() == (2, 3), "an album moved to a new artist: one artist gone, one new"
+    patch(["d-1"], [row("Delta", "d-1")])
+    assert counts() == (3, 4)
+    patch(["a-1"], [])
+    assert counts() == (3, 3), "an artist with another album stays"
+    patch(["a-2"], [])
+    assert counts() == (2, 2), "an artist's last album leaves with it"
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.gallery_membership_headers set artist_count = null")
+    patch(["e-1"], [row("Epsilon", "e-1")])
+    assert counts() == (None, 3), "a header published before 0371 stays uncounted until a full seed"
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    payload = repository.build_root_counts_payload(query_params={})
+    assert payload["album_count"] == 3 and "artist_count" not in payload
+    patch(None, [row("Epsilon", "e-1")])
+    assert counts() == (1, 1)

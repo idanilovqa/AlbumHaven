@@ -400,13 +400,13 @@ def _budgets(interaction_id):
 ])
 def test_live_musicbrainz_artist_lists_read_one_page_of_rows(library, interaction_id, interaction):
     budgets, growth = _budgets(interaction_id)
-    small, large = measure_scale_pair(
+    measure_scale_pair(
         interaction_id=interaction_id, small=SMALL, large=PRODUCTION,
         run=lambda size: _measured(library, size, interaction),
         budgets=budgets, growth=growth,
     )
-    print(interaction_id, "small", small.sql_statements, small.scanned_rows, "large", large.sql_statements,
-          large.scanned_rows)
+
+
 def test_live_background_sync_queues_what_the_whole_library_enqueue_queued(library):
     """The owner's sync, worked through in batches, queues exactly the artists the one-statement enqueue did,
     and the progress the client follows reaches its count."""

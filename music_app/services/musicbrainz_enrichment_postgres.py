@@ -38,6 +38,9 @@ _MUSICBRAINZ_ENTITY_LOCK_SQL = (
     "select pg_advisory_xact_lock(hashtextextended("
     "'album-haven:musicbrainz-entity:' || %(artist_mbid)s::text, 0))"
 )
+# Probed per artist by index. "offset 0" keeps Postgres from turning the
+# exists into a semi-join, which hashes every album and track of the library
+# even when a sync batch asks about a few hundred artists.
 _PRESENT_ALBUM_ARTIST_SQL = """exists (
           select 1
           from library.local_albums owned_albums
@@ -46,6 +49,7 @@ _PRESENT_ALBUM_ARTIST_SQL = """exists (
            and owned_tracks.album_id = owned_albums.id
           where owned_albums.library_id = artists.library_id
             and owned_albums.artist_id = artists.id
+          offset 0
         )"""
 _ALBUM_SIGNALS = frozenset({"year", "track_count", "track_list", "durations"})
 _MAX_ALIASES = 24

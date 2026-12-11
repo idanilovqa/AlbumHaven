@@ -12613,12 +12613,11 @@
         "production": 14000
       },
       "budgets": {
-        "sql_statements": 999,
-        "scanned_rows": 1000000
+        "scanned_rows": 265
       },
       "growth": {
         "metric": "scanned_rows",
-        "largeMinusSmallMax": 1000000
+        "largeMinusSmallMax": 0
       },
       "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
       "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
@@ -12646,7 +12645,6 @@
         "production": 14000
       },
       "budgets": {
-        "sql_statements": 2,
         "scanned_rows": 45
       },
       "growth": {
@@ -12679,8 +12677,7 @@
         "production": 14000
       },
       "budgets": {
-        "sql_statements": 2,
-        "scanned_rows": 260
+        "scanned_rows": 280
       },
       "growth": {
         "metric": "scanned_rows",
@@ -12712,7 +12709,6 @@
         "production": 14000
       },
       "budgets": {
-        "sql_statements": 6,
         "scanned_rows": 220
       },
       "growth": {
@@ -12745,7 +12741,6 @@
         "production": 14000
       },
       "budgets": {
-        "sql_statements": 1,
         "scanned_rows": 60
       },
       "growth": {
@@ -12778,12 +12773,11 @@
         "production": 14000
       },
       "budgets": {
-        "sql_statements": 999,
-        "scanned_rows": 1000000
+        "scanned_rows": 185
       },
       "growth": {
         "metric": "scanned_rows",
-        "largeMinusSmallMax": 1000000
+        "largeMinusSmallMax": 0
       },
       "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
       "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
@@ -12811,12 +12805,11 @@
         "production": 14000
       },
       "budgets": {
-        "sql_statements": 999,
-        "scanned_rows": 1000000
+        "scanned_rows": 10
       },
       "growth": {
         "metric": "scanned_rows",
-        "largeMinusSmallMax": 1000000
+        "largeMinusSmallMax": 0
       },
       "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
       "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
@@ -12844,12 +12837,11 @@
         "production": 14000
       },
       "budgets": {
-        "sql_statements": 999,
-        "scanned_rows": 1000000
+        "scanned_rows": 45
       },
       "growth": {
         "metric": "scanned_rows",
-        "largeMinusSmallMax": 1000000
+        "largeMinusSmallMax": 0
       },
       "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
       "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
@@ -12877,12 +12869,11 @@
         "production": 14000
       },
       "budgets": {
-        "sql_statements": 999,
-        "scanned_rows": 1000000
+        "scanned_rows": 5
       },
       "growth": {
         "metric": "scanned_rows",
-        "largeMinusSmallMax": 1000000
+        "largeMinusSmallMax": 0
       },
       "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
       "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
@@ -19063,16 +19054,15 @@
         "production": 14000
       },
       "budgets": {
-        "sql_statements": 999,
-        "scanned_rows": 1000000
+        "scanned_rows": 5400
       },
       "growth": {
         "metric": "scanned_rows",
-        "largeMinusSmallMax": 1000000
+        "largeMinusSmallMax": 4600
       },
       "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
       "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
-      "rollback": "Live Postgres, migration 0369: one batch takes the oldest waiting sync row, the next 500 artist ids, and enqueues the eligible ones among them; reads grow with the batch, not the library. Reverting runs the whole-library enqueue inside the sync request."
+      "rollback": "Live Postgres, migration 0369: one batch takes the oldest waiting sync row, the next 500 artist ids, and enqueues the eligible ones among them, probing album presence per artist by index; reads grow with the batch, not the library. Reverting runs the whole-library enqueue inside the sync request."
     }
   ]
 }

@@ -333,9 +333,12 @@ function cacheHydratedTrackModalAlbum(albumKey, album, options = {}) {
       .some((cachedAlbum) => cachedAlbum === replacedAlbum);
     if (!remainsCached) trackModalHydratedAlbumDetailsLru.delete(replacedAlbum);
   });
-  // The ETag of a server answer, so the page can keep it once opened (album-details-cache.js).
+  // The ETag of a server answer, so the page can keep it once opened (album-details-cache.js). `keepOpenedCopies`: the
+  // caller (a tag save) has already dropped the copies of the albums it changed; the rest stay.
   const etag = options.etag || (typeof albumDetailsAnswerEtag === 'function' ? albumDetailsAnswerEtag(album) : '');
-  if (typeof updateOpenedAlbumDetails === 'function') updateOpenedAlbumDetails(aliases, resolvedAlbum, etag);
+  if (typeof updateOpenedAlbumDetails === 'function' && !options.keepOpenedCopies) {
+    updateOpenedAlbumDetails(aliases, resolvedAlbum, etag);
+  }
   trackModalHydratedAlbumDetailsLru.delete(resolvedAlbum);
   trackModalHydratedAlbumDetailsLru.set(
     resolvedAlbum,
@@ -635,10 +638,11 @@ function albumDetailsAnswerIsComplete(album) {
 
 // The details an album opens with at once: those loaded, else the copy kept when it was last opened, checked once in
 // the background (album-details-cache.js), unless its card already names other tracks or another release (a split
-// or a merge). None: it loads them.
-function trackModalAlbumDetailsAtOnce(albumKey, albumId) {
+// or a merge). None: it loads them. A card rendered before a library change (`stale`) skips the loaded details: only
+// the copy, which asks the server for exactly its album id, may stand in until the server answers.
+function trackModalAlbumDetailsAtOnce(albumKey, albumId, { stale = false } = {}) {
   const normalizedAlbumKey = String(albumKey || '').trim();
-  const loaded = getCachedHydratedTrackModalAlbum(normalizedAlbumKey);
+  const loaded = stale ? null : getCachedHydratedTrackModalAlbum(normalizedAlbumKey);
   if (loaded || typeof findOpenedAlbumDetails !== 'function') return loaded;
   const copy = findOpenedAlbumDetails(normalizedAlbumKey, albumId);
   const card = copy ? getIndexedAlbum(normalizedAlbumKey) : null;
@@ -1207,8 +1211,12 @@ function openTrackModal(album, options = {}) {
   }
   // Details already in memory render at once, never behind a loading frame.
   let detailsAlbum = album;
-  const detailsAtOnce = albumRequiresHydration(albumWithPlaybackContext) && albumWithPlaybackContext.refresh_identity !== true
-    ? trackModalAlbumDetailsAtOnce(getAlbumRequestKey(albumWithPlaybackContext), albumWithPlaybackContext.album_id || albumWithPlaybackContext.id)
+  const detailsAtOnce = albumRequiresHydration(albumWithPlaybackContext)
+    ? trackModalAlbumDetailsAtOnce(
+      getAlbumRequestKey(albumWithPlaybackContext),
+      albumWithPlaybackContext.album_id || albumWithPlaybackContext.id,
+      { stale: albumWithPlaybackContext.refresh_identity === true },
+    )
     : null;
   if (detailsAtOnce) {
     detailsAlbum = overlayPendingTagEditMembership(detailsAtOnce, albumWithPlaybackContext);

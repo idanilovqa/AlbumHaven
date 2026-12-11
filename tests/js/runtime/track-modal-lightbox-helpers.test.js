@@ -4525,6 +4525,24 @@ test('FTC-ALBUM-DETAILS-045: a first open with no preload keeps the answer, so t
   assert.deepEqual(context.findOpenedAlbumDetails('alpha', 7, { peek: true })?.track_rows.map((row) => row.display_title), ['One', 'Two']);
 });
 
+// FTC-ALBUM-DETAILS-045: after another album's save, the gallery card still carries the older library revision. Its
+// reopen skips loaded details, as a stale card does, but shows the kept copy at once and asks for exactly its album id.
+test('a card rendered before a library change reopens from memory and revalidates its exact album id', async () => {
+  const { context, before } = await openedThenLibraryChanged({ conditional: () => notModifiedResponse('"one"') });
+  const staleCard = new context.HTMLElement('stale-card');
+  staleCard.setAttribute('data-album-key', 'alpha');
+  staleCard.setAttribute('data-album', JSON.stringify({ ...REOPEN_CARD, track_count_preview: 2, identity_revision: 0 }));
+
+  context.openTrackModalForButton(staleCard);
+
+  assert.doesNotMatch(context.getTrackModalElements().list.innerHTML, /Loading album details/);
+  assert.deepEqual(context.renderTrackModalReleaseAlbums.at(-1).tracks.map((track) => track.title), ['One', 'Two']);
+  await flushMicrotasks();
+  assert.deepEqual(context.fetchCalls.slice(before).map((call) => [call.url, call.requestOptions.headers['If-None-Match']]), [
+    ['/album-details?album_key=alpha&album_id=7', '"one"'],
+  ]);
+});
+
 test('an album that changed while closed opens from memory, then takes the new details in place', async () => {
   const changed = reopenDetails(['One (Remastered)', 'Two']);
   const { context, before } = await openedThenLibraryChanged({ conditional: () => detailsResponse(changed, '"two"') });

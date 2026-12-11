@@ -19,7 +19,7 @@ from music_app.services.generated_preview_storage_postgres import PostgresGenera
 from tests.e2e.support import isolatedPostgres
 from tests.py.asgi_testing import decode_json, run_asgi_request
 from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair
-from tests.py.live_route_scans import counting_postgres, live_asgi_app
+from tests.py.live_route_scans import counting_postgres, live_asgi_app, settle_background_writes
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
 SELECTED = ("Selected Artist/Selected Album/01.flac", "Selected Artist/Selected Album/02.flac")
@@ -364,10 +364,14 @@ def _measure(library, interaction_id: str) -> OperationCounts:
     request, setup = REQUESTS[interaction_id], SETUPS.get(interaction_id, lambda _library: None)
     setup(library)
     request(library)  # uncounted: settles process-wide setup and caches
+    settle_background_writes()
     setup(library)
     counts = OperationCounts()
     with counting_postgres(library.monkeypatch, counts):
         request(library)
+    # The relation drain the request queued is its own entry (queue_journaled_relation_drain); it finishes
+    # here, outside the route's count, before the next measurement.
+    settle_background_writes()
     return counts
 
 

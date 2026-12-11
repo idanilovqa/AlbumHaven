@@ -3058,6 +3058,32 @@ test('browseScannedLibrarySnapshot restarts an in-flight identical browse reques
   await startupPromise;
 });
 
+test('browseScannedLibrarySnapshot interrupts a background view request in flight (FTC-OPS-014)', async () => {
+  const { context, pendingRequests } = createContext();
+  context.buildApiUrl = () => '/view-data?surface=albums';
+  context.isEffectivelyEmptyView = () => false;
+
+  // A next page of the gallery, still loading when the user presses Browse on the scan page.
+  const backgroundPromise = context.fetchAndRender('/view-data?surface=albums&gallery_cursor=page-2', false, {
+    preserveScroll: true,
+  });
+  assert.equal(pendingRequests.length, 1);
+
+  const browsePromise = context.browseScannedLibrarySnapshot();
+
+  assert.equal(pendingRequests.length, 2);
+  assert.equal(pendingRequests[0].options.signal.aborted, true, 'Browse restarts the background request');
+  assert.equal(pendingRequests[1].url, '/view-data?surface=albums');
+  pendingRequests[1].resolveWith({
+    surface: { active: 'albums', default: 'albums' },
+    artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'tender-buttons' }] }],
+    album_count: 1,
+  });
+  await browsePromise;
+  await flushMicrotasks();
+  await backgroundPromise;
+});
+
 test('browseScannedLibrarySnapshot leaves the loader as soon as a snapshot is returned', async () => {
   const { context, calls, pendingRequests } = createContext();
   context.buildApiUrl = () => '/view-data?surface=albums';

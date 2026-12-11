@@ -69,6 +69,8 @@ const DEFAULT_RUN_TIMEOUT_MS = 3000000;
 const PLAYWRIGHT_COMPLETION_GRACE_MS = 15000;
 const PLAYWRIGHT_FINALIZATION_GRACE_MS = 45000;
 const PLAYWRIGHT_TERMINAL_COLLECTION_FAILURE_GRACE_MS = 1000;
+// Normal tests-complete to run-final gaps are about 0.5 s; this check runs only when the child is still open.
+const CRASHPAD_ORPHAN_RELEASE_DELAY_MS = 5000;
 const MANAGED_REAL_APP_COMPLETION_GRACE_MS = 30000;
 const MANAGED_SUPPORT_APP_PORT_REUSE_TIMEOUT_MS = 15000;
 const RECLAIMED_PROCESS_EXIT_TIMEOUT_MS = 15000;
@@ -2004,8 +2006,13 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       playwrightFinalResultControlPath.replace(/\\/g, '/'),
     )}`;
     const inheritedNodeOptions = String(childEnv.NODE_OPTIONS || '').trim();
+    // A run-owned TEMP puts Chrome profiles, and so their crashpad handlers' arguments, under this run's root.
+    const ownedTempRoot = options.ownedTempRoot ? path.resolve(options.ownedTempRoot) : '';
+    const releaseOrphanedCrashpadHandlersFn = options.releaseOrphanedCrashpadHandlersFn
+      || releaseOrphanedCrashpadHandlers;
     const automatedChildEnv = {
       ...forceAutomatedPerformanceReportClosedEnv(childEnv),
+      ...(ownedTempRoot ? { TEMP: ownedTempRoot, TMP: ownedTempRoot } : {}),
       [PLAYWRIGHT_FINAL_RESULT_NONCE_ENV]: resultNonce,
       NODE_OPTIONS: inheritedNodeOptions
         ? `${finalResultControlRequire} ${inheritedNodeOptions}`
@@ -2021,6 +2028,7 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
     let completionGraceTimer = null;
     let finalizationTimer = null;
     let hardTimeoutTimer = null;
+    let crashpadReleaseTimer = null;
     let combinedOutput = '';
     let stdoutOutput = '';
     let terminalSummaryWritten = false;
@@ -2124,6 +2132,10 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       if (finalizationTimer) {
         clearTimeoutFn(finalizationTimer);
         finalizationTimer = null;
+      }
+      if (crashpadReleaseTimer) {
+        clearTimeoutFn(crashpadReleaseTimer);
+        crashpadReleaseTimer = null;
       }
     };
 
@@ -2532,6 +2544,28 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       }, PLAYWRIGHT_TERMINAL_COLLECTION_FAILURE_GRACE_MS);
     };
 
+    // An orphaned crashpad handler keeps Playwright's inherited stdio open, so worker
+    // teardown never ends. Release only this run's orphans; a failure leaves the
+    // finalization timeout to fail the run as before.
+    const scheduleCrashpadOrphanRelease = () => {
+      if (!ownedTempRoot || processObject.platform !== 'win32') return;
+      crashpadReleaseTimer = setTimeoutFn(() => {
+        crashpadReleaseTimer = null;
+        if (childClosed) return;
+        let diagnostic;
+        try {
+          const releasedPids = releaseOrphanedCrashpadHandlersFn(ownedTempRoot);
+          if (releasedPids.length === 0) return;
+          diagnostic = { released: releasedPids.length, pids: releasedPids };
+        } catch (error) {
+          diagnostic = { released: 0, error: safeErrorSummary(error) };
+        }
+        const line = `[playwright-wrapper-crashpad-release] ${JSON.stringify(diagnostic)}\n`;
+        combinedOutput += line;
+        stderr.write(line);
+      }, CRASHPAD_ORPHAN_RELEASE_DELAY_MS);
+    };
+
     const relayChunk = (stream, chunk, source) => {
       const text = chunk.toString();
       combinedOutput += text;
@@ -2589,6 +2623,7 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       if (completionSignal.phase === 'tests-complete' && !testsCompleteObserved) {
         testsCompleteObserved = true;
         snapshotManagedServiceOwners();
+        scheduleCrashpadOrphanRelease();
       }
       if (!completionGraceTimer) {
         completionGraceTimer = setTimeoutFn(() => {
@@ -3081,6 +3116,71 @@ function readProcessTreeIdentities(rootPid, options = {}) {
   return parseProcessTreeIdentityRecords(result.stdout);
 }
 
+// Every Chrome crashpad handler with its command line, creation identity, and whether
+// its parent is still the process that launched it (alive and created no later).
+function readCrashpadHandlers(options = {}) {
+  const runCommandFn = options.runCommandFn || runCommand;
+  const powershellCommand = [
+    '$all = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,CommandLine);',
+    '$created = @{}; foreach ($p in $all) { $created[[int]$p.ProcessId] = $p.CreationDate }',
+    '$records = @();',
+    'foreach ($p in $all) {',
+    "if ([string]$p.CommandLine -notlike '*--type=crashpad-handler*') { continue }",
+    'try { $startTime = (Get-Process -Id $p.ProcessId -ErrorAction Stop).StartTime } catch { continue }',
+    '$parentPid = [int]$p.ParentProcessId;',
+    '$parentCreated = $created[$parentPid];',
+    '$records += [PSCustomObject]@{',
+    'pid = [int]$p.ProcessId;',
+    'creationIdentity = $startTime.ToUniversalTime().Ticks.ToString();',
+    // An unknown creation time counts as alive, so only a proven orphan is released.
+    'parentAlive = [bool]($created.ContainsKey($parentPid) -and ($null -eq $parentCreated -or $null -eq $p.CreationDate -or $parentCreated -le $p.CreationDate));',
+    'commandLine = [string]$p.CommandLine',
+    '};',
+    '}',
+    'ConvertTo-Json -InputObject $records -Compress',
+  ].join('\n');
+  const result = runCommandFn(
+    'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    ['-Command', powershellCommand],
+    { stdio: 'pipe', windowsHide: true, timeout: PROCESS_TREE_STOP_TIMEOUT_MS },
+  );
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error('Failed to snapshot crashpad handlers.');
+  const normalized = String(result.stdout || '').trim();
+  const parsed = normalized ? JSON.parse(normalized) : [];
+  return Array.isArray(parsed) ? parsed : [parsed];
+}
+
+// Stops crashpad handlers whose browser parent is gone and whose arguments name a
+// path under this run's owned temp root. Returns the PIDs it stopped.
+function releaseOrphanedCrashpadHandlers(ownedTempRoot, options = {}) {
+  const readCrashpadHandlersFn = options.readCrashpadHandlersFn || readCrashpadHandlers;
+  const stopProcessTreeFn = options.stopProcessTreeFn || stopProcessTree;
+  const realpathFn = options.realpathFn || fs.realpathSync.native;
+  const normalize = (value) => String(value || '').replace(/\//g, '\\').toLowerCase();
+  const resolvedRoot = path.resolve(ownedTempRoot);
+  // Chrome may print the 8.3 short or the long spelling of the same root.
+  const rootMarkers = [...new Set([resolvedRoot, realpathFn(resolvedRoot)])]
+    .map((root) => `${normalize(root)}\\`);
+  const releasedPids = [];
+  for (const handler of readCrashpadHandlersFn()) {
+    const pid = Number(handler?.pid);
+    const creationIdentity = String(handler?.creationIdentity || '').trim();
+    const commandLine = normalize(handler?.commandLine);
+    if (
+      !Number.isInteger(pid) || pid <= 0 || !creationIdentity
+      || handler.parentAlive !== false
+      || !commandLine.includes('--type=crashpad-handler')
+      || !rootMarkers.some((marker) => commandLine.includes(marker))
+    ) {
+      continue;
+    }
+    stopProcessTreeFn(pid, { expectedCreationIdentity: creationIdentity });
+    releasedPids.push(pid);
+  }
+  return releasedPids;
+}
+
 function reclaimPort(port, options = {}) {
   const readPortOwningProcessIdentitiesFn = options.readPortOwningProcessIdentitiesFn
     || readPortOwningProcessIdentities;
@@ -3441,7 +3541,7 @@ async function runManagedPlaywrightAttempt(options = {}) {
         passthroughArgv,
         childEnv,
         runTimeoutMs,
-        { signal: playwrightAbortController.signal },
+        { signal: playwrightAbortController.signal, ownedTempRoot: ownedIsolatedTempRoot },
       ),
     );
     const managedIsolatedAppFailureSignal = managedIsolatedRestartController
@@ -3862,6 +3962,8 @@ module.exports = {
     readPortOwningProcessIdentities,
     readProcessCreationIdentity,
     readProcessTreeIdentities,
+    readCrashpadHandlers,
+    releaseOrphanedCrashpadHandlers,
     reclaimPort,
     probePortBindable,
     probePortListening,

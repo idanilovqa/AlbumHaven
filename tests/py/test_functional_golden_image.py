@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime
 import importlib.util
 import json
 from pathlib import Path
@@ -43,9 +44,10 @@ def _entry(value):
 class _FakeServer:
     """Records every statement per connection and answers the few catalog queries the tool makes."""
 
-    def __init__(self, *, sessions=(0,), identity=(KEY, "ready"), inventory=None, live=None):
+    def __init__(self, *, sessions=(0,), identity=(KEY, "ready"), inventory=None, live=None, session_rows=()):
         self.statements: list[tuple[str, str]] = []
         self.sessions = list(sessions)
+        self.session_rows = list(session_rows)
         self.identity = identity
         self.inventory = inventory or {"library.local_albums": 2}
         self.live = live or dict(self.inventory)
@@ -74,6 +76,8 @@ class _FakeConnection:
         if "current_database(), current_user" in text:
             database = self.url.rsplit("/", 1)[1]
             return _Result([(database, self.url.split("//", 1)[1].split("@", 1)[0])])
+        if "pg_stat_activity" in text and "application_name" in text:
+            return _Result(self.server.session_rows)
         if "pg_stat_activity" in text:
             return _Result([(self.server.sessions.pop(0) if len(self.server.sessions) > 1 else self.server.sessions[0],)])
         if "aclexplode" in text:
@@ -117,6 +121,35 @@ def test_restore_refuses_while_a_session_still_uses_the_job_database(monkeypatch
             connect=server.connect,
         )
     assert not any("drop database" in text for _, text in server.statements)
+
+
+def test_a_refused_restore_names_each_session_and_whether_its_client_still_runs(monkeypatch, capsys):
+    monkeypatch.setattr(image, "SESSION_DRAIN_SECONDS", 0.2)
+    monkeypatch.setattr(image, "_process_alive", lambda pid: pid == 4242)
+    started = datetime.datetime(2026, 12, 11, 20, 18, 19, tzinfo=datetime.timezone.utc)
+    server = _FakeServer(sessions=(2,), session_rows=[
+        (911, "album_haven_app_f_1", "album-haven-e2e:isolated-app:4242", "client backend", started,
+         None, None, None, None, None),
+        (912, "album_haven_migrator_f_1", "", "client backend", started,
+         "idle", "Client", "ClientRead", started, started),
+    ])
+    with pytest.raises(RuntimeError, match="refusing to restore behind a live app"):
+        image.restore(
+            database_url=MIGRATOR_URL, cloner_url=CLONER_URL, variant="ready", expected_key=KEY,
+            connect=server.connect,
+        )
+    line = next(
+        line for line in capsys.readouterr().err.splitlines()
+        if line.startswith("[golden-image-live-sessions] ")
+    )
+    report = json.loads(line.split(" ", 1)[1])
+    assert report["database"] == "album_haven_ci_f_1"
+    app, migrator = report["sessions"]
+    assert (app["pid"], app["role"], app["client_pid"], app["client_alive"]) == (
+        911, "album_haven_app_f_1", 4242, True,
+    )
+    assert app["backend_start"] == started.isoformat() and app["state"] is None
+    assert migrator["state"] == "idle" and "client_pid" not in migrator
 
 
 def test_restore_clones_the_variant_and_carries_database_grants_and_settings():

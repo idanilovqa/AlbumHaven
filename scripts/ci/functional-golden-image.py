@@ -211,6 +211,54 @@ def _sessions_on(cloner: Any, database_name: str) -> int:
         time.sleep(0.05)
 
 
+# Harness processes name their connections "album-haven-e2e:<role>:<client pid>" through PGAPPNAME.
+_E2E_APPLICATION_NAME = re.compile(r"^album-haven-e2e:[a-z-]+:(\d+)$")
+
+
+def _process_alive(pid: int) -> bool | None:
+    """Whether a local process with this id still runs; None where it cannot be told."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    try:
+        exit_code = ctypes.c_ulong()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return None
+        return exit_code.value == 259  # STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _describe_sessions(cloner: Any, database_name: str) -> list[dict[str, Any]]:
+    """The sessions that keep the database busy, as far as the cloner may see them: another role's
+    session shows its role and application name, but not its state or times."""
+    rows = cloner.execute(
+        "select pid, usename, application_name, backend_type, backend_start, state, "
+        "wait_event_type, wait_event, query_start, state_change "
+        "from pg_catalog.pg_stat_activity "
+        "where datname = %s and pid <> pg_backend_pid() and usesysid is not null order by pid",
+        (database_name,),
+    ).fetchall()
+    sessions = []
+    for row in rows:
+        session = dict(zip(
+            ("pid", "role", "application_name", "backend_type", "backend_start", "state",
+             "wait_event_type", "wait_event", "query_start", "state_change"),
+            (value.isoformat() if hasattr(value, "isoformat") else value for value in row),
+        ))
+        client = _E2E_APPLICATION_NAME.match(str(session["application_name"] or ""))
+        if client:
+            session["client_pid"] = int(client.group(1))
+            session["client_alive"] = _process_alive(session["client_pid"])
+        sessions.append(session)
+    return sessions
+
+
 def _database_grants_and_settings(cloner: Any, database_name: str) -> tuple[list[sql.Composed], list[sql.Composed]]:
     """The job database's database-level grants and settings, which a template clone does not carry."""
     grant_rows = cloner.execute(
@@ -346,6 +394,12 @@ def restore(
     with connect(cloner_url, autocommit=True) as cloner:
         sessions = _sessions_on(cloner, database_name)
         if sessions:
+            print(
+                "[golden-image-live-sessions] "
+                + json.dumps({"database": database_name, "sessions": _describe_sessions(cloner, database_name)}),
+                file=sys.stderr,
+                flush=True,
+            )
             raise RuntimeError(
                 f"{sessions} session(s) still use the job database; refusing to restore behind a live app"
             )

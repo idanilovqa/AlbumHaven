@@ -5903,6 +5903,9 @@ def main() -> None:
     parser.add_argument("--prepare-only", action="store_true")
     parser.add_argument("--seed-all-functional-cover-misses", action="store_true")
     args = parser.parse_args()
+    # Every connection this process opens names it, so a session that outlives a target can be traced
+    # to its process (scripts/ci/functional-golden-image.py reports the sessions a restore waits on).
+    os.environ["PGAPPNAME"] = f"album-haven-e2e:isolated-app:{os.getpid()}"
 
     if args.cleanup_lock_only:
         cleanup_isolated_database(lock_only=True)

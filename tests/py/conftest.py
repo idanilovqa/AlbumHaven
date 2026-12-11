@@ -606,6 +606,50 @@ def _close_connection_pools_after_each_test():
         postgres_connections.close_pools()
 
 
+_PREWARM_SETTLE_SECONDS = 30
+
+
+@pytest.fixture(autouse=True)
+def _settle_utility_prewarms_around_each_test(monkeypatch: pytest.MonkeyPatch):
+    """A request or write queues a utility prewarm (the loose-tracks drain) on one shared worker. A test
+    neither inherits an earlier test's prewarm nor leaves its own running: a leftover drain holds
+    loose_track_store._PREPARE_LOCK, so a later test's drain skips its work (PR #349, case 2)."""
+    from concurrent.futures import TimeoutError as FutureTimeout, wait
+
+    from music_app.services.library_browse_postgres import (
+        _UTILITY_PROJECTION_PREWARM_EXECUTOR as executor, _UTILITY_PROJECTION_PREWARM_INFLIGHT as inflight,
+    )
+
+    try:
+        # One worker runs the queue in order: this no-op ends after every job queued before the test.
+        executor.submit(lambda: None).result(timeout=_PREWARM_SETTLE_SECONDS)
+    except RuntimeError:
+        pass  # Shut down by an earlier test's app: it takes no new work.
+    except FutureTimeout:
+        raise AssertionError(
+            f"A utility prewarm queued before this test ({sorted(kind for _url, kind in inflight)}) still ran "
+            f"after {_PREWARM_SETTLE_SECONDS} s"
+        ) from None
+    submitted = {}
+    submit = executor.submit
+
+    def tracked_submit(fn, *args, **kwargs):
+        future = submit(fn, *args, **kwargs)
+        submitted[future] = f"{getattr(fn, '__name__', fn)}({args[0] if args else ''})"
+        return future
+
+    monkeypatch.setattr(executor, "submit", tracked_submit)
+    yield
+    # A job may queue its own replay before it ends, so wait until no tracked job is left running.
+    while still_running := [future for future in submitted if not future.done()]:
+        _done, late = wait(still_running, timeout=_PREWARM_SETTLE_SECONDS)
+        if late:
+            raise AssertionError(
+                f"Utility prewarm {sorted(submitted[future] for future in late)} outlived its test by "
+                f"{_PREWARM_SETTLE_SECONDS} s"
+            )
+
+
 @pytest.fixture(autouse=True)
 def _a_refused_start_fails_its_test(monkeypatch: pytest.MonkeyPatch):
     """The startup gate still refuses. In process it fails that test, with the reason, where

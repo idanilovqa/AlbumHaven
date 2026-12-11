@@ -157,7 +157,7 @@ contractTest('portable JavaScript gate forwards the setup-python executable to p
 
   assert.match(
     portableJob,
-    /name: Run JavaScript tests\s+env:\s+PLAYWRIGHT_PYTHON: \$\{\{ env\.pythonLocation \}\}\/bin\/python\s+run: npm run test:js:all/,
+    /name: Run JavaScript tests\s+(?:if: [^\n]+\s+)?env:\s+PLAYWRIGHT_PYTHON: \$\{\{ env\.pythonLocation \}\}\/bin\/python\s+run: npm run test:js:all/,
   );
 });
 

@@ -305,6 +305,15 @@ This rule outranks convenience and applies to every agent, chat, and change.
   re-run is still a diagnosis or verification step under the rule above: an
   undiagnosed failure is not re-run, and a pass on re-run never explains
   the failure by itself.
+- PR Gates reuses a passing job instead of repeating it (P9-CI-046(b),
+  owner-approved). Both JavaScript jobs and each Python shard skip their
+  work when four things all match a job that passed: their declared inputs
+  in `scripts/ci/job-reuse-inputs.json`, their own workflow block, the shared
+  env, and the runner image. They then upload that job's evidence instead.
+  A failed or cancelled job is never reused. The Cloud Verification Gate
+  lists every reused job with the run it came from. An exclusion in that
+  file needs a run-time audit of the job's reads, and a path a job reads is
+  never excluded.
 - Merging past failed checks (owner rule, 2026-12-11): a pull request may be
   admin-merged past a failed check only when each failure is shown, with
   evidence on the pull request (the run and job links and the failing log

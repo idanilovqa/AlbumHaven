@@ -27,7 +27,7 @@ const EXPECTED_SUITE_COUNTS = new Map([
   ['gallery-search-visual', 160],
   ['cover-providers', 64],
   ['metadata-mutations', 57],
-  ['playback-utilities', 117],
+  ['playback-utilities', 118],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.config.js',
@@ -166,7 +166,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract is the measured packer assignment of all 398 cases', () => {
+test('functional shard contract is the measured packer assignment of all 399 cases', () => {
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const weights = readJson(path.join(repoRoot, 'tests', 'ci', 'functional-shard-weights.json'));
@@ -194,7 +194,7 @@ test('functional shard contract is the measured packer assignment of all 398 cas
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 398);
+  assert.equal(cases.length, 399);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -1092,6 +1092,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-PLAYER-032 a CUE album in one WAV image plays across every track boundary without stalling',
       'FTC-PLAYER-033 another computer shows the song playing elsewhere while it plays through a slow, loaded stream',
       "FTC-PLAYER-034 a weakening and recovering connection changes the playing song's step without a pause or stall, on a 4x slower processor, while another computer shows it playing elsewhere",
+      'FTC-PLAYER-035 a song whose file was removed says "Playback unavailable for this track" in the player, and a playable song restores it',
       "FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)",
     ].sort(),
   );

@@ -105840,5 +105840,36 @@
       "a-viewport-resize-from-1600px-to-1200px-draws-the-cards-a-fresh-load-and-a-side-panel-toggle-draw-at-1200px"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackMissingTrack.functional.spec.js",
+    "case": "FTC-PLAYER-035 a song whose file was removed says \"Playback unavailable for this track\" in the player, and a playable song restores it",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "watcher:missing-track-playback"
+    ],
+    "filesystemScenarios": [
+      "media-copy:missing-track-playback"
+    ],
+    "expectedContracts": [
+      "removed-file-claim-answers-404",
+      "player-message-playback-unavailable-for-this-track",
+      "no-waveform-box-for-unplayable-track",
+      "play-disabled-for-unplayable-track",
+      "no-generic-playback-toast",
+      "playable-track-restores-waveform-and-play"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:missing-track-playback",
+      "filesystemCopy": "media/cases/missing-track-playback"
+    },
+    "ownerApproval": "approved"
   }
 ]

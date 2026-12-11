@@ -404,6 +404,56 @@ test('playback on another device shows the elsewhere overlay over the player and
   assert.equal(time.textContent, '10 - 20');
 });
 
+// Owner 2026-12-09: a song whose file was removed cannot start. The player's own message says so (the
+// overlay label "Playing in another tab" and "Nothing is playing" use), with no waveform box and Play
+// disabled; picking a playable song returns everything to normal.
+test('a song the server found no file for shows "Playback unavailable for this track", no waveform and a disabled Play', () => {
+  const player = new FakeElement();
+  const label = new FakeElement();
+  const elsewhere = new FakeElement({ hidden: true });
+  elsewhere.querySelector = (selector) => (selector === '.player-elsewhere-label' ? label : null);
+  const timelineWrap = new FakeElement();
+  const timeline = new FakeElement({ tagName: 'INPUT', type: 'range', parentElement: timelineWrap });
+  const time = new FakeElement();
+  const play = new FakeElement({ tagName: 'BUTTON' });
+  const title = new FakeElement();
+  const compactSnapshots = [];
+  const { context } = loadHelper({
+    getPlayerElements: () => ({ player, elsewhere, timeline, time, play, title, albumLink: new FakeElement() }),
+    getPlayerPlaybackSnapshot: () => ({ currentTime: 0, duration: 0, paused: true, ended: false, src: '/track?path=gone.mp3', mode: 'starting' }),
+    syncCompactPlayerUi: (snapshot) => compactSnapshots.push(snapshot),
+  });
+  const gone = { src: '/track?path=gone.mp3', path: 'C:/Music/gone.mp3', title: 'Gone', artist: 'A' };
+  context.state.player.current = gone;
+  context.state.player.unplayableTrackPath = gone.path;
+
+  context.updatePlayerUi();
+
+  assert.equal(elsewhere.hidden, false);
+  assert.equal(label.textContent, 'Playback unavailable for this track');
+  assert.equal(player.classList.contains('is-track-unplayable'), true, 'the class hides the waveform box');
+  assert.equal(player.classList.contains('is-playing-elsewhere'), false);
+  assert.equal(title.textContent, 'A - Gone', 'the song it is about stays named under the message');
+  assert.equal(play.disabled, true);
+  assert.equal(play.getAttribute('aria-label'), 'Playback unavailable for this track');
+  assert.equal(timeline.disabled, true);
+  assert.equal(time.hidden, true, 'the message is not repeated as time text');
+  assert.equal(compactSnapshots.at(-1).trackUnplayable, true);
+
+  const playable = { src: '/track?path=ok.mp3', path: 'C:/Music/ok.mp3', title: 'Ok', artist: 'A' };
+  context.state.player.current = playable;
+  context.getPlayerPlaybackSnapshot = () => ({ currentTime: 1, duration: 60, paused: false, ended: false, src: playable.src });
+  context.updatePlayerUi();
+
+  assert.equal(elsewhere.hidden, true);
+  assert.equal(player.classList.contains('is-track-unplayable'), false);
+  assert.equal(play.disabled, false);
+  assert.equal(play.getAttribute('aria-label'), 'Pause');
+  assert.equal(timeline.disabled, false);
+  assert.equal(time.hidden, false);
+  assert.equal(compactSnapshots.at(-1).trackUnplayable, false);
+});
+
 // Pressing another song while one plays keeps the player's title, time, cover and waveform until the
 // pressed song sounds, then they change together. For every song, playing or paused. The pressed row
 // shows the press at once: rows read the selection, and that is unchanged.
@@ -1404,6 +1454,30 @@ test('CUE playback waits for its segment reference before opening the shared str
   assert.equal(await pendingStart, true);
   assert.equal(streamingStarts[0].playbackRef, 'cue-playback-ref');
   assert.equal(listenStarts[0].playbackRef, 'cue-playback-ref');
+});
+
+// FTC-PLAYER-031: in the browser the stream of a removed file starts loading while its claim is asked, and may
+// fail, hang or never return. The claim's 404 decides: the press goes no further, and the pressed song becomes
+// the player's, which says it cannot play it.
+test('a pressed song the server found no file for becomes the unplayable song of the player, whatever its stream does', async () => {
+  const gone = { path: 'C:/Music/gone.mp3', src: '/track?path=gone.mp3', title: 'Gone' };
+  let finishStart;
+  const { context } = loadHelper({
+    getPlaybackOwnershipState: () => ({ activeClaim: null }),
+    canStartPlaybackInThisTab: () => new Promise(() => {}),
+    startStreamingTrack: () => new Promise((resolve) => { finishStart = resolve; }),
+  });
+
+  const pressed = context.playTrackFromPayload(gone, { autoplay: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  context.showUnplayablePlayerTrack(gone);
+
+  assert.equal(context.state.player.current, gone);
+  assert.equal(context.state.player.selectedTrack, null);
+  assert.equal(context.resolvePlayerUiStatus(context.getPlayerPlaybackSnapshot()).trackUnplayable, true);
+  finishStart(null);
+  assert.equal(await pressed, false, 'the press ends quietly: the player already says why');
+  assert.equal(context.state.player.current, gone);
 });
 
 test('an app with its own claim starts nothing before the server answers, as its sound cannot be held', async () => {

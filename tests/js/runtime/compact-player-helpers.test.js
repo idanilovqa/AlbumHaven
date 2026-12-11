@@ -429,6 +429,25 @@ test('floating controller keeps the player within the practical viewport edge', 
   assert.equal((controller.match(/leftMargin: FLOATING_COMPACT_PLAYER_LEFT_MARGIN/g) || []).length, 3);
 });
 
+test('a compact player on a song with no file says so in its label and disables Play', t => {
+  const { context, controls, tracks } = loadQueueController(t);
+  const titleText = { textContent: '' };
+  const play = { disabled: false, setAttribute() {}, querySelector() { return null; } };
+  Object.assign(controls, { titleText, play, compact: { toggleAttribute() {} } });
+  context.isPlaybackPlayingElsewhere = () => false;
+  const sync = (trackUnplayable) => context.syncCompactPlayerUi({
+    displayTrack: tracks[0], hasTrack: true, lockedByAnotherTab: false, trackUnplayable,
+    playback: { paused: true, src: tracks[0].src },
+  });
+
+  sync(true);
+  assert.equal(titleText.textContent, 'Playback unavailable for this track');
+  assert.equal(play.disabled, true);
+
+  sync(false);
+  assert.equal(play.disabled, false);
+});
+
 test('docked queue controls disable previous and next at their respective boundaries', () => {
   const helper = loadHelper();
 

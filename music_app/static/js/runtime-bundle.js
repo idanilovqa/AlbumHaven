@@ -7984,6 +7984,8 @@ const state = {
       },
     },
     current: null,
+    // The song the server last found no file for: the player shows it as unplayable.
+    unplayableTrackPath: '',
     playbackQueue: null,
     lastKnownWasPlaying: false,
     appearance: {
@@ -20686,6 +20688,7 @@ async function claimPlaybackOwnership(track, options = {}) {
           return false;
         }
         acceptPlaybackClaim(result, prepared);
+        state.player.unplayableTrackPath = '';
         return true;
       } catch (error) {
         if (version !== ownership.requestVersion) return false;
@@ -20705,7 +20708,10 @@ async function claimPlaybackOwnership(track, options = {}) {
         const stopped = losePlaybackOwnership();
         if (claim && error?.status !== 409) giveBackLostClaim(claim, stopped);
         await handlePlaybackOwnershipEvent();
-        if (options.showBlockedToast !== false) notifyBlockedPlaybackStart();
+        // The server found no file for this song (removed or unreadable): the player says so on the song.
+        if (error?.status === 404) {
+          if (typeof showUnplayablePlayerTrack === 'function') showUnplayablePlayerTrack(track);
+        } else if (options.showBlockedToast !== false) notifyBlockedPlaybackStart();
         return false;
       }
     }
@@ -64777,13 +64783,21 @@ function currentTrackAwaitsSound(playback, track) {
   return Boolean(playback.src && track.src && playback.src !== track.src);
 }
 
+const UNPLAYABLE_TRACK_LABEL = 'Playback unavailable for this track';
+
+// The server found no file for this song when it was pressed (its claim answered 404).
+function isUnplayablePlayerTrack(track) {
+  return Boolean(state.player.unplayableTrackPath && track?.path === state.player.unplayableTrackPath);
+}
+
 // The current song once it sounds. Until then the song shown before it, at the time it last showed,
-// or running on while it still sounds (a switch that hands over at a boundary).
+// or running on while it still sounds (a switch that hands over at a boundary). A song that cannot
+// sound shows at once.
 function resolveShownPlayerTrack(playback) {
   const current = state.player.current || null;
   const shown = state.player.shown || null;
   const track = shown && current && playerTrackKey(shown.track) !== playerTrackKey(current)
-    && currentTrackAwaitsSound(playback, current) ? shown.track : current;
+    && currentTrackAwaitsSound(playback, current) && !isUnplayablePlayerTrack(current) ? shown.track : current;
   if (!track) {
     state.player.shown = null;
     return null;
@@ -64815,9 +64829,12 @@ function resolvePlayerUiStatus(playback) {
   const shownTrack = resolveShownPlayerTrack(playback)?.track || null;
   const displayTrack = mirroredTrack || shownTrack;
   const playingElsewhere = lockedByAnotherTab && !playbackUnavailable;
+  const trackUnplayable = !lockedByAnotherTab && isUnplayablePlayerTrack(shownTrack);
   return {
     lockedByAnotherTab,
     playbackUnavailable,
+    // The player's message says so, with Play disabled and no waveform box.
+    trackUnplayable,
     // The overlay dims the other device's song under its status, whether or not it can be taken over.
     playingElsewhere,
     // Only where it can be taken over is Play pressable above the overlay.
@@ -64825,12 +64842,12 @@ function resolvePlayerUiStatus(playback) {
     blockedLabel: playbackUnavailable ? 'Playback unavailable' : 'Playing in another tab',
     displayTrack,
     shownTrack,
-    hasTrack: Boolean(displayTrack && (lockedByAnotherTab || playback.src || state.player.current?.src)),
+    hasTrack: Boolean(displayTrack && (lockedByAnotherTab || trackUnplayable || playback.src || state.player.current?.src)),
   };
 }
 
 // The seek position and its time label: all that a timeline drag preview changes.
-function renderPlayerTimelinePosition(els, playback, { hasTrack, lockedByAnotherTab, playingElsewhere, blockedLabel }) {
+function renderPlayerTimelinePosition(els, playback, { hasTrack, lockedByAnotherTab, playingElsewhere, trackUnplayable, blockedLabel }) {
   // A song shown while another starts keeps its own time and length with its title: never the started
   // song's clock under it.
   const shown = resolveShownPlayerTrack(playback);
@@ -64844,10 +64861,10 @@ function renderPlayerTimelinePosition(els, playback, { hasTrack, lockedByAnother
     els.timeline.max = String(Math.max(duration, 0.1));
     els.timeline.value = String(Math.min(current, duration || current));
     els.timeline.style?.setProperty('--player-seek-progress', `${duration > 0 ? Math.max(0, Math.min(100, current / duration * 100)) : 0}%`);
-    els.timeline.disabled = !hasTrack || lockedByAnotherTab;
+    els.timeline.disabled = !hasTrack || lockedByAnotherTab || trackUnplayable;
   }
   if (els.time) {
-    els.time.hidden = !hasTrack || playingElsewhere;
+    els.time.hidden = !hasTrack || playingElsewhere || trackUnplayable;
     els.time.textContent = lockedByAnotherTab
       ? blockedLabel
       : state.player.loopActive
@@ -64861,14 +64878,18 @@ function updatePlayerUi() {
   const els = getPlayerElements();
   const playback = getPlayerPlaybackSnapshot();
   const status = resolvePlayerUiStatus(playback);
-  const { lockedByAnotherTab, playbackUnavailable, playingElsewhere, canPlayHere, blockedLabel, displayTrack, shownTrack, hasTrack } = status;
+  const { lockedByAnotherTab, playbackUnavailable, playingElsewhere, trackUnplayable, canPlayHere, blockedLabel, displayTrack, shownTrack, hasTrack } = status;
   els.player?.classList?.toggle('is-playing-elsewhere', playingElsewhere);
+  els.player?.classList?.toggle('is-track-unplayable', trackUnplayable);
   // Nothing playing (owner 2026-12-05): the same full-player label and gradient as "Playing in another tab",
-  // with no box around it.
+  // with no box around it. A song with no file to play (owner 2026-12-09) says so the same way.
   if (els.elsewhere) {
-    els.elsewhere.hidden = !playingElsewhere && hasTrack;
+    els.elsewhere.hidden = !playingElsewhere && !trackUnplayable && hasTrack;
     const label = els.elsewhere.querySelector?.('.player-elsewhere-label');
-    if (label) label.textContent = playingElsewhere ? 'Playing in another tab' : 'Nothing is playing';
+    if (label) {
+      label.textContent = playingElsewhere ? 'Playing in another tab'
+        : trackUnplayable ? UNPLAYABLE_TRACK_LABEL : 'Nothing is playing';
+    }
   }
   state.player.lastKnownWasPlaying = Boolean(!lockedByAnotherTab && !playback.paused && !playback.ended);
   els.player?.classList?.toggle('is-empty', !hasTrack);
@@ -64876,7 +64897,7 @@ function updatePlayerUi() {
   if (emptyMessage) emptyMessage.hidden = hasTrack;
   const { duration, current } = renderPlayerTimelinePosition(els, playback, status);
   els.loopActions?._loopActionController?.update({
-    enabled: Boolean(!lockedByAnotherTab && (getPlayerPlaybackSnapshot().src || state.player.current?.src)),
+    enabled: Boolean(!lockedByAnotherTab && !trackUnplayable && (getPlayerPlaybackSnapshot().src || state.player.current?.src)),
     canCreate: state.loopCreateAllowed === true,
     contextKey: state.player.current?.path || state.player.current?.src || '',
     active: state.player.loopActive,
@@ -64886,11 +64907,14 @@ function updatePlayerUi() {
     renderGlobalPlayerPlayGlyph(els.play, playback.paused);
     els.play.setAttribute('aria-label', canPlayHere ? 'Play here'
       : lockedByAnotherTab ? (playbackUnavailable ? blockedLabel : 'Playback locked in another tab')
+      : trackUnplayable ? UNPLAYABLE_TRACK_LABEL
       : (playback.paused ? 'Play' : 'Pause'));
     els.play.title = canPlayHere ? 'Play in this tab instead' : '';
-    els.play.disabled = (lockedByAnotherTab && !canPlayHere) || !hasTrack;
+    els.play.disabled = (lockedByAnotherTab && !canPlayHere) || !hasTrack || trackUnplayable;
   }
-  if (typeof syncCompactPlayerUi === 'function') syncCompactPlayerUi({ displayTrack, playback, hasTrack, lockedByAnotherTab });
+  if (typeof syncCompactPlayerUi === 'function') {
+    syncCompactPlayerUi({ displayTrack, playback, hasTrack, lockedByAnotherTab, trackUnplayable });
+  }
   els.timeline?.parentElement?.classList.toggle('is-looping', state.player.loopActive);
   if (els.timeline?.parentElement) {
     els.timeline.parentElement.classList.toggle('is-idle', !hasTrack);
@@ -65070,6 +65094,19 @@ function cancelPendingPlayerSelection() {
 function mayStartBeforeTheAnswer() {
   return typeof loadsSilentlyWhileAsking !== 'function' || loadsSilentlyWhileAsking()
     || (typeof holdsPlaybackClaim === 'function' && holdsPlaybackClaim());
+}
+
+// The server found no file for this pressed song (its claim answered 404). The press goes no further, whatever
+// its stream did meanwhile, and the song becomes the player's, which says it cannot play it.
+function showUnplayablePlayerTrack(track) {
+  const path = String(track?.path || '');
+  if (!path) return;
+  state.player.unplayableTrackPath = path;
+  playerTrackSelectionToken += 1;
+  pendingPlayerStart = null;
+  clearSelectedTrack();
+  if (String(state.player.current?.path || '') === path) updatePlayerUi();
+  else setCurrentPlayerTrack(track);
 }
 
 async function playTrackFromPayload(track, options = {}) {
@@ -66639,6 +66676,7 @@ function syncCompactPlayerUi(snapshot = {}) {
   const track = snapshot.displayTrack || state.player.current;
   const hasTrack = snapshot.hasTrack ?? Boolean(track && (playback.src || track.src));
   const locked = snapshot.lockedByAnotherTab ?? (typeof isPlaybackLockedByAnotherTab === 'function' && isPlaybackLockedByAnotherTab());
+  const unplayable = Boolean(snapshot.trackUnplayable);
   const trackKey = track?.path || null;
   if (trackKey !== compactPlayerTrackKey) {
     clearCompactPlayerArtClick();
@@ -66646,7 +66684,8 @@ function syncCompactPlayerUi(snapshot = {}) {
   }
   compactPlayerTrackKey = trackKey;
   // Idle or played elsewhere (owner 2026-12-05): the big player's centred golden label, smaller to fit.
-  const idleLabel = locked ? 'Playing in another tab' : (hasTrack ? '' : 'Nothing is playing');
+  const idleLabel = locked ? 'Playing in another tab'
+    : unplayable ? UNPLAYABLE_TRACK_LABEL : (hasTrack ? '' : 'Nothing is playing');
   if (els.compact) els.compact.toggleAttribute('data-compact-player-idle', Boolean(idleLabel));
   if (els.titleText) els.titleText.textContent = idleLabel || track?.title || track?.name || '';
   if (els.artistText) els.artistText.textContent = track?.artist || '';
@@ -66673,7 +66712,7 @@ function syncCompactPlayerUi(snapshot = {}) {
     const elsewhere = typeof isPlaybackPlayingElsewhere === 'function' && isPlaybackPlayingElsewhere();
     els.play.querySelector('.compact-player-play-icon path')?.setAttribute('d', playback.paused ? 'M8 5v14l12-7z' : 'M6 5h4v14H6zM14 5h4v14h-4z');
     els.play.setAttribute('aria-label', elsewhere ? 'Play here' : playback.paused ? 'Play' : 'Pause');
-    els.play.disabled = !hasTrack || (locked && !elsewhere);
+    els.play.disabled = !hasTrack || unplayable || (locked && !elsewhere);
   }
   const queue = state.player.playbackQueue;
   const controls = resolveCompactQueueControls({ queueLength: queue?.tracks?.length || 0, currentIndex: currentQueueIndex() });

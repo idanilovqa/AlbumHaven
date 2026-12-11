@@ -1691,6 +1691,54 @@ test('APK without native playback stays visibly blocked without claiming ownersh
   assert.deepEqual(toasts, ['Playback is unavailable.']);
 });
 
+// Owner 2026-12-09: a song whose file was removed. The server finds no file to claim (404): the player says
+// so on that song, with no generic toast, until a claim for a playable song succeeds.
+test('a start the server answers 404 marks that song unplayable without a toast, and a granted claim clears it', async () => {
+  const toasts = [];
+  const unplayable = [];
+  let missing = true;
+  const { context } = loadHelper({
+    showToast: (message) => toasts.push(message),
+    showUnplayablePlayerTrack: (track) => {
+      unplayable.push(track.path);
+      context.state.player.unplayableTrackPath = track.path;
+    },
+    fetch: async (url, init = {}) => {
+      if (init.method === 'PUT') {
+        return missing ? jsonResponse({}, { ok: false, status: 404 })
+          : jsonResponse({ protocol: 1, claimToken: 'claim', expiresAt: new Date(Date.now() + 60000).toISOString(), leaseMs: 60000 });
+      }
+      return jsonResponse({ is_playing_elsewhere: false });
+    },
+  });
+  const gone = { path: 'C:/Music/gone.mp3', title: 'Gone' };
+
+  assert.equal(await context.claimPlaybackOwnership(gone), false);
+  assert.deepEqual(toasts, [], 'the player says it, not a toast');
+  assert.deepEqual(unplayable, [gone.path], 'the player shows the pressed song as unplayable');
+  assert.equal(context.state.player.ownership.lockStatus, 'unlocked', 'nothing else plays: no lock');
+
+  missing = false;
+  assert.equal(await context.claimPlaybackOwnership(gone), true);
+  assert.equal(context.state.player.unplayableTrackPath, '', 'a granted claim proves the song playable');
+});
+
+test('a start refused for another reason still shows the generic toast and marks no song unplayable', async () => {
+  const toasts = [];
+  const unplayable = [];
+  const { context } = loadHelper({
+    showToast: (message) => toasts.push(message),
+    showUnplayablePlayerTrack: (track) => unplayable.push(track.path),
+    fetch: async (_url, init = {}) => (init.method === 'PUT'
+      ? jsonResponse({}, { ok: false, status: 403 })
+      : jsonResponse({ is_playing_elsewhere: false })),
+  });
+
+  assert.equal(await context.claimPlaybackOwnership({ path: 'C:/Music/song.mp3', title: 'Song' }), false);
+  assert.deepEqual(toasts, ['Playback is unavailable.']);
+  assert.deepEqual(unplayable, []);
+});
+
 test('a native-playback shell leaves the claim to Android and reads ownership as its client', async () => {
   const nativeClientId = '0c8f5a54-2d1e-4b7a-9a43-6f2d8b1c3e70';
   const requests = [];

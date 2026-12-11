@@ -793,6 +793,7 @@ async function claimPlaybackOwnership(track, options = {}) {
           return false;
         }
         acceptPlaybackClaim(result, prepared);
+        state.player.unplayableTrackPath = '';
         return true;
       } catch (error) {
         if (version !== ownership.requestVersion) return false;
@@ -812,7 +813,10 @@ async function claimPlaybackOwnership(track, options = {}) {
         const stopped = losePlaybackOwnership();
         if (claim && error?.status !== 409) giveBackLostClaim(claim, stopped);
         await handlePlaybackOwnershipEvent();
-        if (options.showBlockedToast !== false) notifyBlockedPlaybackStart();
+        // The server found no file for this song (removed or unreadable): the player says so on the song.
+        if (error?.status === 404) {
+          if (typeof showUnplayablePlayerTrack === 'function') showUnplayablePlayerTrack(track);
+        } else if (options.showBlockedToast !== false) notifyBlockedPlaybackStart();
         return false;
       }
     }

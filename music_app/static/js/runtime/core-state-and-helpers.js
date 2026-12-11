@@ -327,6 +327,8 @@ const state = {
       },
     },
     current: null,
+    // The song the server last found no file for: the player shows it as unplayable.
+    unplayableTrackPath: '',
     playbackQueue: null,
     lastKnownWasPlaying: false,
     appearance: {

@@ -1017,14 +1017,19 @@ letter-spacing: 0.12em;
 text-transform: uppercase;
 white-space: nowrap;
 }
-.global-player.is-playing-elsewhere:not(.is-compact) #player-play {
+.global-player:is(.is-playing-elsewhere, .is-track-unplayable):not(.is-compact) #player-play {
 position: relative;
 z-index: 6;
 }
 /* At phone width the cluster holding Play is its own stacking layer: it rises above the overlay too. */
-.global-player.is-playing-elsewhere:not(.is-compact) .player-play-cluster {
+.global-player:is(.is-playing-elsewhere, .is-track-unplayable):not(.is-compact) .player-play-cluster {
 position: relative;
 z-index: 6;
+}
+/* A song with no file to play (owner 2026-12-09): the overlay says so above a disabled Play, and no
+   empty waveform box or time stays under it. */
+.global-player.is-track-unplayable :is(.player-timeline-wrap, .player-time) {
+display: none;
 }
 .player-timeline-wrap.is-idle :is(.player-waveform-canvas) {
 opacity: 0;

@@ -24,6 +24,7 @@ const WATCHER_FIXTURE_DIRECTORIES = [
   'auto-apply-first-cover',
   'problematic-files-owner-defects',
   'cue-structure-boundary',
+  'missing-track-playback',
 ];
 
 export function resolveWatcherFixtureMediaRoot(environment = process.env) {

@@ -48,6 +48,9 @@ export class TagEditorActions {
   async waitForOpen(options = {}) {
     const timeout = options.timeout || 30000;
     await expect(this.tagEditor.dialog).toBeVisible({ timeout });
+    // The editor paints its shell first, busy and still titled for the album it showed last, then renders
+    // this album's tracks and form two frames later (scheduleTagEditorRenderAfterPaint).
+    await expect(this.tagEditor.overlay).not.toHaveAttribute('aria-busy', /.*/u, { timeout });
     if (options.expectedTrackCount !== undefined) {
       await expect(this.tagEditor.trackButtons).toHaveCount(
         Number(options.expectedTrackCount),

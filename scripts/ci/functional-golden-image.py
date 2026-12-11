@@ -211,27 +211,15 @@ def _sessions_on(cloner: Any, database_name: str) -> int:
         time.sleep(0.05)
 
 
-# Harness processes name their connections "album-haven-e2e:<role>:<client pid>" through PGAPPNAME.
+# The isolated app names its connections "album-haven-e2e:isolated-app:<client pid>" (PGAPPNAME).
 _E2E_APPLICATION_NAME = re.compile(r"^album-haven-e2e:[a-z-]+:(\d+)$")
 
 
-def _process_alive(pid: int) -> bool | None:
-    """Whether a local process with this id still runs; None where it cannot be told."""
-    if sys.platform != "win32":
-        return None
-    import ctypes
+def _client_alive(pid: int) -> bool | None:
+    # Imported only when a session names its client: most restores find none.
+    from tests.e2e.support.isolatedPostgres import client_process_state
 
-    kernel32 = ctypes.windll.kernel32
-    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not handle:
-        return False
-    try:
-        exit_code = ctypes.c_ulong()
-        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
-            return None
-        return exit_code.value == 259  # STILL_ACTIVE
-    finally:
-        kernel32.CloseHandle(handle)
+    return {"present": True, "absent": False}.get(client_process_state(pid))
 
 
 def _describe_sessions(cloner: Any, database_name: str) -> list[dict[str, Any]]:
@@ -254,7 +242,7 @@ def _describe_sessions(cloner: Any, database_name: str) -> list[dict[str, Any]]:
         client = _E2E_APPLICATION_NAME.match(str(session["application_name"] or ""))
         if client:
             session["client_pid"] = int(client.group(1))
-            session["client_alive"] = _process_alive(session["client_pid"])
+            session["client_alive"] = _client_alive(session["client_pid"])
         sessions.append(session)
     return sessions
 

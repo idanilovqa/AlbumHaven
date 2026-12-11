@@ -127,7 +127,7 @@ def test_restore_refuses_while_a_session_still_uses_the_job_database(monkeypatch
 
 def test_a_refused_restore_names_each_session_and_whether_its_client_still_runs(monkeypatch, capsys):
     monkeypatch.setattr(image, "SESSION_DRAIN_SECONDS", 0.2)
-    monkeypatch.setattr(image, "_process_alive", lambda pid: pid == 4242)
+    monkeypatch.setattr(image, "_client_alive", lambda pid: pid == 4242)
     started = datetime.datetime(2026, 12, 11, 20, 18, 19, tzinfo=datetime.timezone.utc)
     server = _FakeServer(sessions=(2,), session_rows=[
         (911, "album_haven_app_f_1", "album-haven-e2e:isolated-app:4242", "client backend", started,
@@ -155,7 +155,7 @@ def test_a_refused_restore_names_each_session_and_whether_its_client_still_runs(
 
 
 def test_a_restore_reports_the_sessions_it_waited_for_once_they_have_left(monkeypatch, capsys):
-    monkeypatch.setattr(image, "_process_alive", lambda pid: False)
+    monkeypatch.setattr(image, "_client_alive", lambda pid: False)
     server = _FakeServer(sessions=(1, 0), session_rows=[
         (911, "album_haven_app_f_1", "album-haven-e2e:isolated-app:4242", "client backend",
          None, None, None, None, None, None),

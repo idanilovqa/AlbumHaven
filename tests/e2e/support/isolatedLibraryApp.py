@@ -557,8 +557,10 @@ if str(ROOT) not in sys.path:
 
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION  # noqa: E402
 from tests.e2e.support.isolatedPostgres import (  # noqa: E402
+    ISOLATED_APP_SESSION_PREFIX,
     IsolatedDatabaseOwnershipLock,
     configure_performance_auth_environment,
+    end_sessions_of_exited_isolated_apps,
     prepare_isolated_database,
     provision_performance_auth_owner,
     reset_application_tables,
@@ -5883,11 +5885,14 @@ def resolve_provider_port(cli_port: int | None, environment: dict[str, str] | No
 
 
 def cleanup_isolated_database(*, lock_only: bool = False) -> None:
-    setup_database_url, _runtime_database_url = resolve_isolated_database_urls()
+    setup_database_url, runtime_database_url = resolve_isolated_database_urls()
     database_lock = IsolatedDatabaseOwnershipLock(database_url=setup_database_url,
         **({"wait_seconds": 0} if lock_only else {}))
     database_lock.acquire()
     try:
+        # The app was force-stopped: its backends may still be finishing their last queries, and the
+        # next target cannot restore the database until they have left.
+        end_sessions_of_exited_isolated_apps((setup_database_url, runtime_database_url))
         if not lock_only:
             reset_application_tables(setup_database_url)
     finally:
@@ -5905,7 +5910,7 @@ def main() -> None:
     args = parser.parse_args()
     # Every connection this process opens names it, so a session that outlives a target can be traced
     # to its process (scripts/ci/functional-golden-image.py reports the sessions a restore waits on).
-    os.environ["PGAPPNAME"] = f"album-haven-e2e:isolated-app:{os.getpid()}"
+    os.environ["PGAPPNAME"] = f"{ISOLATED_APP_SESSION_PREFIX}{os.getpid()}"
 
     if args.cleanup_lock_only:
         cleanup_isolated_database(lock_only=True)

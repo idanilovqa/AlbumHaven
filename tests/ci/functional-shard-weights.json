@@ -302,7 +302,7 @@
     "playwright.config.js | functional | saveCards.spec.js | FTC-TAGS-036 A copy that a save folds into another album leaves the gallery at Save, and no frame shows both cards afterwards": 51.3,
     "playwright.config.js | functional | saveCards.spec.js | FTC-TAGS-037 A copy that a save unfolds gets its own card at Save": 54.2,
     "playwright.config.js | functional | saveCards.spec.js | FTC-TAGS-038 Clicking Save before the fold is decided still updates every other card at once; only the fold follows, when its decision arrives": 51.1,
-    "playwright.config.js | functional | saveCards.spec.js | FTC-TAGS-039 A failed or outdated fold decision is shown readably and never waits for the save to finish to change cards": 61,
+    "playwright.config.js | functional | saveCards.spec.js | FTC-TAGS-039 A failed fold decision is shown readably, an outdated one is asked again, and neither waits for the save to finish to change cards": 61,
     "playwright.config.js | functional | saveCards.spec.js | FTC-TAGS-040 A failed save puts cards, counts, markers and the artist tree back, and says why": 60.1,
     "playwright.config.js | functional | saveCards.spec.js | FTC-TAGS-041 A page opened during a save shows the edited albums as the save will leave them": 49.8,
     "playwright.config.js | functional | saveCards.spec.js | FTC-TAGS-042 Save keeps the selected artist and gallery position while cards appear and disappear": 124,

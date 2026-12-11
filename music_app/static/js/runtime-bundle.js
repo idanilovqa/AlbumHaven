@@ -51838,25 +51838,29 @@ function recordCoverLookupOptimisticSplit(originalAlbum, updatedAlbums) {
         if (mergedReplacement) return true;
         const renamedRelease = candidates.find((album) => {
           const paths = getAlbumTrackPaths(album);
-          return paths.size === originalPaths.size
-            && Array.from(originalPaths).every((path) => paths.has(path));
+          return Array.from(originalPaths).every((path) => paths.has(path));
         });
         if (!renamedRelease) return false;
         // Owner (UI-5): renaming a split release to its sibling's identity merges them back, even when the
         // edited album only knew the moved tracks (compact gallery card), so no split chooser remains.
+        // BUGFIX-05 (2026-12-11): or when the merged album lacks a track the library dropped since the split
+        // (a missing file a partial save left behind).
         const sibling = transition.releases.find((release, index) => (
           index !== matchingReleaseIndex && sameCoverLookupAlbumIdentity(release, renamedRelease)
         ));
         if (sibling) {
-          const tracks = [...(sibling.tracks || []), ...(renamedRelease.tracks || [])];
+          const tracksByPath = new Map(
+            [...(sibling.tracks || []), ...(renamedRelease.tracks || [])].map((track) => [track?.path, track]),
+          );
           mergedReplacement = {
             ...sibling,
-            tracks,
+            tracks: Array.from(tracksByPath.values()),
             track_paths: Array.from(transition.paths),
             track_count: transition.paths.size,
           };
           return true;
         }
+        if (getAlbumTrackPaths(renamedRelease).size !== originalPaths.size) return false;
         updatedSplitReleases = transition.releases.map((release, index) => (
           index === matchingReleaseIndex ? renamedRelease : release
         ));

@@ -919,6 +919,77 @@ test('production optimistic split and re-merge keep notification and immediate t
   );
 });
 
+// BUGFIX-05 case 2 (owner, regression 2026-12-11; FTC-TAGS-065): the split left a missing file's track in
+// Ремиксы, and the library then dropped that track. Merging Ремиксы2 back makes one Ремиксы without it, so no
+// album holds every track the split had; the merge still ends the split, and the notification opens Cover Look Up.
+test('a merge back into a release that lost a missing track still ends the split', async () => {
+  class TestButton {}
+  const tracks = Array.from({ length: 5 }, (_value, index) => ({
+    path: `N:/Music/DDT/Remixes/0${index + 1}.mp3`,
+    album: 'Remixes',
+    album_artist: 'DDT',
+    year: 2000,
+    title: `Track ${index + 1}`,
+    track_number: index + 1,
+  }));
+  const original = { album_id: 101, key: 'ddt::remixes', name: 'Remixes', album_artist: 'DDT', year: 2000, tracks };
+  const overlay = { hidden: true, classList: { toggle() {} } };
+  const context = {
+    window: {},
+    state: {
+      coverLookup: {
+        tasks: [{ id: 'remixes-task', album: original.name, album_payload: original }],
+        modal: { pastedImages: [] },
+      },
+    },
+    HTMLButtonElement: TestButton,
+    URLSearchParams,
+    console,
+    deepCloneJson: value => JSON.parse(JSON.stringify(value)),
+    formatAlbumDuration: () => '',
+    formatCanonicalAlbumDuration: () => '',
+    findVisibleAlbumByTrackPaths: () => null,
+    getAlbumTrackPaths: album => new Set((album?.tracks || []).map(track => track.path)),
+    persistCoverLookupNotificationTasks() {},
+    document: {
+      body: { classList: { add() {} } },
+      getElementById: id => (id === 'cover-lookup-modal' ? overlay : null),
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(tagEditHelperSource, context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  const choices = [];
+  context.presentCoverLookupSplitChoice = async releases => choices.push(releases);
+  context.renderCoverLookupDrawer = () => {};
+  context.renderCoverLookupModal = () => {};
+  context.refreshCoverLookupGallery = async () => {};
+  context.ensureCoverLookupPolling = () => {};
+
+  // The split as saved: 04 and 05 moved; 03 (missing from disk) stayed in Remixes.
+  const split = context.buildOptimisticUpdatedAlbumsFromEdits(original, {
+    [tracks[3].path]: { album: 'Remixes 2' },
+    [tracks[4].path]: { album: 'Remixes 2' },
+  });
+  context.recordCoverLookupOptimisticSplit(original, split);
+  await context.openCoverLookupModal(original, { taskId: 'remixes-task' });
+  assert.deepEqual(Array.from(choices[0], album => album.tracks.length), [3, 2]);
+
+  // The library dropped 03, so the Gallery's Remixes holds 01 and 02 when Remixes 2 is merged back.
+  const source = { ...split.find(album => album.name === 'Remixes'), tracks: tracks.slice(0, 2) };
+  const destination = split.find(album => album.name === 'Remixes 2');
+  context.getIndexedAlbum = key => (key === source.key ? source : null);
+  const merged = context.buildOptimisticUpdatedAlbumsFromEdits(destination, {
+    [tracks[3].path]: { album: 'Remixes' },
+    [tracks[4].path]: { album: 'Remixes' },
+  });
+  context.recordCoverLookupOptimisticSplit(destination, merged);
+  await context.openCoverLookupModal(original, { taskId: 'remixes-task' });
+
+  assert.equal(choices.length, 1, 'the merged notification must not reopen the obsolete split chooser');
+  assert.equal(context.state.coverLookup.modal.album.name, 'Remixes');
+});
+
 test('an explicitly chosen split release redirects to the survivor after re-merge and stale completion', async () => {
   class TestButton {}
   const tracks = Array.from({ length: 4 }, (_value, index) => ({

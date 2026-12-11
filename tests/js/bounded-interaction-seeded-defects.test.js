@@ -733,6 +733,8 @@ const DEFECTS = [
     replacement: '    scope = await history_scope_for_request(request)\n'
       + '    build_home_payload(query_args=_AsgiQueryArgs(request.query_params), config=_app_config(request), logger=_app_logger(request), library_state=_library_state(request), client_surface_class="desktop")\n'
       + '    try:\n        fields = ',
+    // The routes no longer import the in-memory Home builder; the defect brings it back.
+    prelude: 'from music_app.services.view_payloads import build_home_payload\n',
     expected: /^rejected BI-08 event-loop-blocking:\w+:\S+ at music_app\/routes\/api_read_asgi_routes\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#utilities_log_history:route:GET \/utilities\/log-history via build_home_payload > /,
   },
   {
@@ -869,7 +871,8 @@ const DEFECTS = [
       + '    _seeded_album_count(get_state=lambda: _seeded_state(request))\n',
     prelude: 'def _seeded_state(request):\n    return request.app.state.library_state\n\n\n'
       + 'def _seeded_album_count(*, get_state):\n    st = get_state()\n    return sum(1 for album in st["albums"] if album)\n',
-    expected: /^py:routes\/api_wave_c_asgi_routes\.py#recent_discovery_lookups: \d+ reachable hazard\(s\) need a runtime contract \(.*library-state-scan:albums at music_app\/routes\/api_wave_c_asgi_routes\.py:\d+/,
+    // A route's whole in-memory library scan is rejected outright, not left to a contract.
+    expected: /^rejected BI-04 library-state-scan:albums at music_app\/routes\/api_wave_c_asgi_routes\.py:\d+ from py:music_app\/routes\/api_wave_c_asgi_routes\.py#recent_discovery_lookups:route:GET \/discovery-lookups\/recent via _seeded_album_count$/,
   },
   {
     // The cover pass snapshot copied the whole file cache through
@@ -884,7 +887,8 @@ const DEFECTS = [
     prelude: 'def _seeded_cover_snapshot(library_state, selected):\n'
       + '    source = library_state.get("file_cache") or {} if selected is None else selected\n'
       + '    return {path: dict(entry) for path, entry in source.items()}\n',
-    expected: /^py:routes\/api_wave_c_asgi_routes\.py#discovery_lookup_detail: \d+ reachable hazard\(s\) need a runtime contract \(.*library-state-scan:file_cache at music_app\/routes\/api_wave_c_asgi_routes\.py:\d+/,
+    // A route's whole in-memory library scan is rejected outright, not left to a contract.
+    expected: /^rejected BI-04 library-state-scan:file_cache at music_app\/routes\/api_wave_c_asgi_routes\.py:\d+ from py:music_app\/routes\/api_wave_c_asgi_routes\.py#discovery_lookup_detail:route:GET \/discovery-lookups\/\{lookup_ref\} via _seeded_cover_snapshot$/,
   },
   {
     // A structural tag save's finalizer that resolves the cover path of every

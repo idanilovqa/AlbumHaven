@@ -1118,8 +1118,19 @@ export class CoverLookupActions {
     }).toBe(expectedLabel);
   }
 
-  async cancelTask(taskTitle) {
+  async cancelTask(taskTitle, options = {}) {
+    // The server records the cancellation before it answers. Callers that release a held provider next
+    // must not open it before then, or the lookup sends its next provider request uncanceled.
+    const responsePromise = this.coverLookup.page.waitForResponse((response) => (
+      response.request().method() === 'POST'
+      && /^\/utilities\/cover-lookup\/task\/[^/]+\/cancel$/.test(new URL(response.url()).pathname)
+    ), { timeout: options.timeout || 30000 });
     await this.coverLookup.taskCancelButtonByTitle(taskTitle).click();
+    const response = await responsePromise;
+    const payload = await response.json();
+    if (!response.ok() || payload?.ok !== true) {
+      throw new Error(`Cover lookup cancel failed with HTTP ${response.status()}: ${JSON.stringify(payload)}`);
+    }
   }
 
   async clearTask(taskTitle) {

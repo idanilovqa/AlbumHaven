@@ -2660,6 +2660,22 @@ function trackModalArtboxCoverStack(cover, artbox) {
   return typeof albumDetailsArtboxCoverStack === 'function' ? albumDetailsArtboxCoverStack(cover, artbox) : null;
 }
 
+// After a step redrew one artbox's stack: its rear cards keep the pictures the stack showed, and it shuffles from its
+// captured state (previous). The other artbox is not touched.
+function settleTrackModalCoverShuffle(album, cover, artbox, previous, coverShuffle) {
+  if (!previous) return;
+  const stack = trackModalArtboxCoverStack(cover, artbox);
+  if (typeof bindAlbumDetailsCoverStackPointer === 'function') bindAlbumDetailsCoverStackPointer(stack);
+  if (typeof keepAlbumDetailsCoverStackPictures === 'function') keepAlbumDetailsCoverStackPictures(previous, stack);
+  if (typeof animateAlbumDetailsCoverShuffle !== 'function') return;
+  // A rear cover peeking from the bottom comes forward like Previous; from the top, like Next.
+  const shownIndex = getTrackModalSelectedCoverIndex(album, artbox);
+  const direction = coverShuffle === 'rear'
+    ? (previous.poses[String(shownIndex)] === 'is-bottom' ? -1 : 1)
+    : coverShuffle;
+  animateAlbumDetailsCoverShuffle(previous, stack, direction);
+}
+
 function renderTrackModalRelease(album) {
   let els = getTrackModalElements();
   if (!els.overlay || !album) return;
@@ -2670,6 +2686,18 @@ function renderTrackModalRelease(album) {
   const previousCoverStack = coverShuffle && typeof captureAlbumDetailsCoverStack === 'function'
     ? captureAlbumDetailsCoverStack(trackModalArtboxCoverStack(els.cover, coverArtbox))
     : null;
+  // Each artbox owns its stack: a step in the second redraws only the second, in its place, and the album cover keeps
+  // its element and picture. Redrawing the whole column gave the album cover the second artbox's rear pictures, then
+  // took them back, so it swapped, blanked and reloaded (owner 2026-12-11, Dragonland - Holy War).
+  if (coverOnly && coverArtbox) {
+    if (typeof renderAlbumAdditionalArtbox === 'function') renderAlbumAdditionalArtbox(els.cover, album, previousCoverStack);
+    settleTrackModalCoverShuffle(album, els.cover, coverArtbox, previousCoverStack, coverShuffle);
+    if (typeof preloadAlbumDetailsFullSizeArt === 'function') preloadAlbumDetailsFullSizeArt(els.cover, album);
+    return;
+  }
+  // A step in the album cover redraws only the album cover's artbox, in its place: the second artbox, the alerts and
+  // the links keep their elements.
+  const albumCoverStepOnly = coverOnly && Boolean(previousCoverStack);
   const renderAlbumArtbox = typeof buildAlbumArtboxHtml === 'function'
     ? buildAlbumArtboxHtml
     : (config = {}) => String(config.coverHtml || '<div class="cover-placeholder">No cover art</div>');
@@ -2679,23 +2707,28 @@ function renderTrackModalRelease(album) {
   const activeSelectedCover = selectedCoverSlots[selectedCoverIndex] || null;
   const resolvedAlbumKey = getTrackModalAlbumRequestKey(album) || getTrackModalAlbumIdentity(album) || String(album?.key || '');
   const albumKey = escapeHtml(resolvedAlbumKey);
-  // The same album drawn again keeps its rear cards' decoded pictures (keepAlbumDetailsRearPictures); a shuffle keeps
-  // them through its own capture.
+  // The same album drawn again keeps each stack's rear cards' decoded pictures (keepAlbumDetailsRearPictures); the
+  // album cover's shuffle keeps them through its own capture, and a second artbox left as it is needs neither.
   const sameAlbumShown = els.cover?.dataset?.coverAlbumKey === resolvedAlbumKey
     && typeof collectAlbumDetailsRearPictures === 'function';
-  const previousRearPictures = [0, 1].map((artbox) => (
-    sameAlbumShown && !(previousCoverStack && artbox === coverArtbox)
-      ? collectAlbumDetailsRearPictures(trackModalArtboxCoverStack(els.cover, artbox)) : null
+  const previousRearPictures = [!previousCoverStack, !albumCoverStepOnly].map((redrawn, artbox) => (
+    redrawn && sameAlbumShown ? collectAlbumDetailsRearPictures(trackModalArtboxCoverStack(els.cover, artbox)) : null
   ));
-  const shuffledAlbumCover = previousCoverStack && coverArtbox === 0;
-  const keptRearPicture = shuffledAlbumCover && typeof albumDetailsShuffleKeptPicture === 'function'
+  const keptRearPicture = previousCoverStack && typeof albumDetailsShuffleKeptPicture === 'function'
     ? (rear) => albumDetailsShuffleKeptPicture(previousCoverStack, rear)
     : previousRearPictures[0] && typeof albumDetailsRedrawKeptPicture === 'function'
       ? (rear) => albumDetailsRedrawKeptPicture(previousRearPictures[0], rear)
       : null;
   const writeCoverMarkup = (html) => {
-    if (typeof writeAlbumDetailsCoverMarkup === 'function') writeAlbumDetailsCoverMarkup(els.cover, html, keptRearPicture);
-    else els.cover.innerHTML = html;
+    const target = albumCoverStepOnly ? document.createElement('div') : els.cover;
+    if (typeof writeAlbumDetailsCoverMarkup === 'function') writeAlbumDetailsCoverMarkup(target, html, keptRearPicture);
+    else target.innerHTML = html;
+    if (!albumCoverStepOnly) return;
+    const shown = [...els.cover.children].filter((node) => node.matches('.track-modal-cover-source-beneath')
+      || (node.matches('.track-modal-cover-shell') && !node.matches('.track-modal-additional-artbox')));
+    if (shown.length) shown[0].before(...target.childNodes);
+    else els.cover.prepend(...target.childNodes);
+    shown.forEach((node) => node.remove());
   };
   const albumMissing = String(album?.inventory_status || '').trim().toLowerCase() === 'missing';
   const hasVersionTabs = Array.isArray(state.modalReleases) && state.modalReleases.length > 1;
@@ -2994,31 +3027,23 @@ function renderTrackModalRelease(album) {
       </div>
     `);
   }
-  if (!albumMissing && typeof renderAlbumAdditionalArtbox === 'function') renderAlbumAdditionalArtbox(els.cover, album);
+  if (!albumCoverStepOnly && !albumMissing && typeof renderAlbumAdditionalArtbox === 'function') {
+    renderAlbumAdditionalArtbox(els.cover, album);
+  }
+  // The art quality alert sits in the album cover's artbox on a desktop, so it is drawn with it.
   if (typeof renderAlbumArtQualityAlert === 'function') renderAlbumArtQualityAlert(els.cover, albumMissing ? null : album);
-  const serviceLinksHtml = albumMissing || typeof buildAlbumServiceLinksHtml !== 'function'
+  const serviceLinksHtml = albumCoverStepOnly || albumMissing || typeof buildAlbumServiceLinksHtml !== 'function'
     ? '' : buildAlbumServiceLinksHtml(album.external_links);
   if (serviceLinksHtml) els.cover.insertAdjacentHTML('beforeend', serviceLinksHtml);
-  [0, 1].forEach((artbox) => {
+  previousRearPictures.forEach((pictures, artbox) => {
     const stack = trackModalArtboxCoverStack(els.cover, artbox);
     if (typeof bindAlbumDetailsCoverStackPointer === 'function') bindAlbumDetailsCoverStackPointer(stack);
-    if (previousCoverStack && artbox === coverArtbox && typeof keepAlbumDetailsCoverStackPictures === 'function') {
-      keepAlbumDetailsCoverStackPictures(previousCoverStack, stack);
-    } else if (previousRearPictures[artbox] && typeof keepAlbumDetailsRearPictures === 'function') {
-      keepAlbumDetailsRearPictures(previousRearPictures[artbox], stack);
-    }
+    if (pictures && typeof keepAlbumDetailsRearPictures === 'function') keepAlbumDetailsRearPictures(pictures, stack);
   });
-  // After the stack keeps its pictures: the preload waits for the previews the artboxes show.
+  settleTrackModalCoverShuffle(album, els.cover, 0, previousCoverStack, coverShuffle);
+  // After the stacks keep their pictures: the preload waits for the previews the artboxes show.
   if (typeof preloadAlbumDetailsFullSizeArt === 'function') {
     preloadAlbumDetailsFullSizeArt(els.cover, albumMissing ? null : album);
-  }
-  if (previousCoverStack && typeof animateAlbumDetailsCoverShuffle === 'function') {
-    // A rear cover peeking from the bottom comes forward like Previous; from the top, like Next.
-    const shownIndex = getTrackModalSelectedCoverIndex(album, coverArtbox);
-    const direction = coverShuffle === 'rear'
-      ? (previousCoverStack.poses[String(shownIndex)] === 'is-bottom' ? -1 : 1)
-      : coverShuffle;
-    animateAlbumDetailsCoverShuffle(previousCoverStack, trackModalArtboxCoverStack(els.cover, coverArtbox), direction);
   }
   if (coverOnly) return;
   // Moving to another album keeps Album Details open, so the tab title is renamed here too.

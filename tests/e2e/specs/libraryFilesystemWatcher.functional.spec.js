@@ -505,6 +505,31 @@ test('FTC-COVERS-073 both artboxes take the same long press, up to three numbere
   };
   const savedSecondArtbox = () => page.waitForResponse((response) => response.request().method() === 'POST'
     && new URL(response.url()).pathname.startsWith('/utilities/cover-lookup/additional-artwork'));
+  // Owner 2026-12-11: stepping one artbox never changes the other. The other keeps the very picture element it showed,
+  // at its address, decoded and shown, at the click and once the shuffle settles (stepping the second artbox swapped,
+  // blanked and reloaded the album cover).
+  const watchFrontPicture = (shell) => albumDetails.coverShellFrontImage(shell)
+    .evaluate((image) => { image.e2eWatchedPicture = true; return image.getAttribute('src'); });
+  const readFrontPicture = (shell) => albumDetails.coverShellFrontImage(shell).evaluateAll((images) => images.map((image) => ({
+    watched: image.e2eWatchedPicture === true,
+    src: image.getAttribute('src'),
+    decoded: image.isConnected && image.complete && image.naturalWidth > 0,
+    loading: Boolean(image.closest('.track-modal-cover-visual')?.classList.contains('is-loading')),
+  })));
+  const allDecoded = (pictures) => pictures.evaluateAll((images) => images.length > 0
+    && images.every((image) => image.complete && image.naturalWidth > 0));
+  const stepKeepsOtherArtbox = async ({ stepped, other, otherSrc, steps }) => {
+    const stack = albumDetails.coverShellCoverStack(stepped);
+    const kept = [{ watched: true, src: otherSrc, decoded: true, loading: false }];
+    for (const [direction, activeIndex] of steps) {
+      await albumDetails.coverShellArtbox(stepped).hover();
+      await albumDetails.coverShellCoverStackStep(stepped, direction).click();
+      expect(await readFrontPicture(other), `step ${direction} to cover ${activeIndex + 1}, at the click`).toEqual(kept);
+      await expect(stack).toHaveAttribute('data-album-details-cover-active-index', String(activeIndex));
+      await expect(stack).not.toHaveClass(/\bis-shuffling\b/, { timeout: 5000 });
+      expect(await readFrontPicture(other), `step ${direction} to cover ${activeIndex + 1}, settled`).toEqual(kept);
+    }
+  };
   let fixture;
   let originalFailure;
   try {
@@ -623,6 +648,19 @@ test('FTC-COVERS-073 both artboxes take the same long press, up to three numbere
       await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '1');
       await expect(mainFront).toHaveAttribute('data-cover-preview-src', mainSrc);
       await expect(albumDetails.coverShellCoverStackRearPictures(secondShell)).toHaveCount(2);
+    });
+
+    await stepLogger.step('Second artbox: stepping it forward and back never changes, blanks or reloads the one-cover album cover', async () => {
+      // Every second-artbox picture has decoded, so each of its rear cards can come forward at once.
+      await expect.poll(() => allDecoded(albumDetails.coverShellCoverStackRearPictures(secondShell))).toBe(true);
+      await expect.poll(() => allDecoded(albumDetails.coverShellFrontImage(mainShell))).toBe(true);
+      await stepKeepsOtherArtbox({
+        stepped: secondShell,
+        other: mainShell,
+        otherSrc: await watchFrontPicture(mainShell),
+        steps: [[1, 2], [1, 0], [-1, 2], [-1, 1], [-1, 0], [1, 1]],
+      });
+      await expect(albumDetails.coverShellCoverStack(mainShell)).toHaveCount(0);
       await openSecondLookup();
     });
 
@@ -653,7 +691,31 @@ test('FTC-COVERS-073 both artboxes take the same long press, up to three numbere
       await coverLookupActions.expectArtCardNumbered(card(SAME_RULES_SECOND[0]), 2);
       await coverLookupActions.expectArtCardNumbered(card(SAME_RULES_SECOND[1]), 3);
       await expect(card(SAME_RULES_SPARE)).toHaveClass(/\bis-selection-limited\b/);
-      await coverLookupActions.closeModal();
+      await lookup.saveRemoteButton.click();
+      await expect(lookup.modal).toBeHidden();
+      await expect(albumDetails.coverShellCoverStack(mainShell)).toHaveAttribute('data-album-details-cover-count', '3');
+    });
+
+    await stepLogger.step('First artbox: stepping its three covers never changes, blanks or reloads a one-cover second artbox', async () => {
+      await mainShell.click({ button: 'right' });
+      await artboxMenu.getByRole('button', { name: 'Add another artbox', exact: true }).click();
+      await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
+      await coverLookupActions.waitForModalResultsReady();
+      await click(SAME_RULES_SECOND[2]);
+      await coverLookupActions.expectArtCardCheckmarked(card(SAME_RULES_SECOND[2]));
+      const saved = savedSecondArtbox();
+      await lookup.saveRemoteButton.click();
+      expect((await saved).status()).toBe(200);
+      await expect(lookup.modal).toBeHidden();
+      await expect(albumDetails.coverShellCoverStack(secondShell)).toHaveCount(0);
+      await expect.poll(() => allDecoded(albumDetails.coverShellCoverStackRearPictures(mainShell))).toBe(true);
+      await expect.poll(() => allDecoded(albumDetails.coverShellFrontImage(secondShell))).toBe(true);
+      await stepKeepsOtherArtbox({
+        stepped: mainShell,
+        other: secondShell,
+        otherSrc: await watchFrontPicture(secondShell),
+        steps: [[1, 1], [1, 2], [-1, 1], [-1, 0], [-1, 2], [1, 0]],
+      });
     });
   } catch (error) {
     originalFailure = error;

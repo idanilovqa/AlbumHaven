@@ -122,12 +122,36 @@ function buildAlbumAdditionalArtboxHtml(album, activeIndex = 0) {
   return '';
 }
 
-function renderAlbumAdditionalArtbox(coverElement, album) {
+// Draws the second artbox at the end of the cover column, or in its place when it is already shown. After a step in
+// its own stack (shuffled: captureAlbumDetailsCoverStack of the stack before it), it redraws alone: its rear cards
+// and the cover brought forward keep their decoded pictures, and the album cover is never touched (owner 2026-12-11).
+function renderAlbumAdditionalArtbox(coverElement, album, shuffled = null) {
   if (!coverElement?.querySelectorAll) return;
-  coverElement.querySelectorAll('.track-modal-additional-artbox').forEach((node) => node.remove());
-  const html = buildAlbumAdditionalArtboxHtml(album, typeof getTrackModalSelectedCoverIndex === 'function'
-    ? getTrackModalSelectedCoverIndex(album, ALBUM_ADDITIONAL_ARTBOX_SLOT) : 0);
-  if (html) coverElement.insertAdjacentHTML('beforeend', html);
+  const shownIndex = typeof getTrackModalSelectedCoverIndex === 'function'
+    ? getTrackModalSelectedCoverIndex(album, ALBUM_ADDITIONAL_ARTBOX_SLOT) : 0;
+  const html = buildAlbumAdditionalArtboxHtml(album, shownIndex);
+  const [shown, ...extra] = coverElement.querySelectorAll('.track-modal-additional-artbox');
+  extra.forEach((node) => node.remove());
+  if (!html) {
+    shown?.remove();
+    return;
+  }
+  const holder = document.createElement('div');
+  if (shuffled && typeof writeAlbumDetailsCoverMarkup === 'function') {
+    writeAlbumDetailsCoverMarkup(holder, html, (rear) => albumDetailsShuffleKeptPicture(shuffled, rear));
+  } else {
+    holder.innerHTML = html;
+  }
+  const artbox = holder.firstElementChild;
+  const raised = shuffled?.rearImages?.[String(shownIndex)];
+  const front = artbox.querySelector('.album-details-cover-stack__front .track-modal-cover-button img');
+  if (raised && front) {
+    raised.removeAttribute('loading');
+    raised.alt = front.alt;
+    front.replaceWith(raised);
+  }
+  if (shown) shown.replaceWith(artbox);
+  else coverElement.append(artbox);
 }
 
 function rerenderCurrentAlbumDetails() {

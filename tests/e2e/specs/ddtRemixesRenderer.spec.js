@@ -610,7 +610,8 @@ test('FTC-TAGS-065 a split that leaves a missing file unsaved opens the release 
   await page.setViewportSize({ width: 1280, height: 720 });
   const SPLIT_ALBUM = 'Ремиксы2';
   const MISSING = '03. Конвейер.mp3';
-  const savedSplit = MOVE_ORDER.filter((filename) => filename !== MISSING);
+  const splitFilenames = TRACKS.map(({ filename }) => filename).filter((filename) => MOVE_ORDER.includes(filename));
+  const savedSplit = splitFilenames.filter((filename) => filename !== MISSING);
   const albumDirectory = path.join(resolveWritableFixtureMediaRoot(process.env), ARTIST, SOURCE_ALBUM);
   const missingPath = path.join(albumDirectory, MISSING);
   const hiddenPath = `${missingPath}.e2e-missing`;
@@ -640,7 +641,7 @@ test('FTC-TAGS-065 a split that leaves a missing file unsaved opens the release 
 
     await stepLogger.step(`Split five tracks into ${SPLIT_ALBUM}; ${MISSING} leaves the disk before the write and stays unsaved`, async () => {
       await tagEditorActions.openForAlbum({ ...identity(SOURCE_ALBUM), expectedTrackCount: TRACKS.length, galleryActions, trackModalActions });
-      await tagEditorActions.selectTracksByFilenames(MOVE_ORDER);
+      await tagEditorActions.selectTracksByFilenames(splitFilenames);
       await tagEditorActions.setAlbumName(SPLIT_ALBUM);
       saveGate = await holdSaveBeforeMediaWrite();
       const accepted = await tagEditorActions.applyAndReturnAcceptedEdit({
@@ -652,7 +653,7 @@ test('FTC-TAGS-065 a split that leaves a missing file unsaved opens the release 
           saveGate = null;
         },
       });
-      expect(accepted.payload.unsaved_tracks.map(({ path: unsaved }) => path.basename(unsaved))).toEqual([MISSING]);
+      expect(accepted.payload.unsaved_tracks.map(({ file_name: fileName }) => fileName)).toEqual([MISSING]);
       await expect(tagEditorActions.tagEditor.repairAlertMessage).toContainText('Not saved: “Конвейер”', { timeout: 90000 });
       await trackModalActions.closeIfOpen();
     });

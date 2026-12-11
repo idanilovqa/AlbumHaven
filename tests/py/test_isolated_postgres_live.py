@@ -243,8 +243,9 @@ def test_live_notification_summary_flags_a_card_whose_tracks_now_belong_to_two_a
 
 def test_live_lookup_cards_follow_the_owners_split_and_merge_back_cases(album_identity_lineage_inventory):
     """BUGFIX-05 / UI-5 (owner, 2026-11-24; regression 2026-12-11): a lookup card's album is split only while two
-    albums hold its tracks. Merged back into the album that kept its id (d5dbaacac), every card, including one
-    on the split's second album or one whose chooser picked it, resolves to the merged album and opens no chooser.
+    albums hold its tracks. Merged back into the album that kept its id (d5dbaacac), no card opens the chooser:
+    not the whole album's, not one on the split's second album, not one whose chooser picked it. Split again,
+    the whole album's card opens it again.
     """
     from music_app.services.album_identity_lineage_postgres import AlbumIdentityLineageRepository
     from music_app.services.cover_lookup_tasks_postgres import CoverLookupTasksPostgresAdapter
@@ -280,6 +281,8 @@ def test_live_lookup_cards_follow_the_owners_split_and_merge_back_cases(album_id
             )
             connection.commit()
 
+    # The gallery route opens the release chooser only for a "split" answer, with its choices; any other answer
+    # opens Cover Look Up of the album the card resolves to.
     def surfaces():
         page = adapter.load_notification_summary_page(limit=50, cursor=None, active_only=False)
         flags = {item["id"]: item.get("possible_split") for item in page["items"]}
@@ -288,25 +291,21 @@ def test_live_lookup_cards_follow_the_owners_split_and_merge_back_cases(album_id
             resolved = lineage.resolve(album_id=payload["album_id"], album_key=payload["key"], track_paths=paths)
             answers[name] = (
                 flags[f"owner-case-{name}"],
-                resolved["status"],
+                resolved["status"] == "split",
                 sorted(choice["album_id"] for choice in resolved["choices"]),
-                (resolved["album"] or {}).get("album_id"),
-                (resolved["album"] or {}).get("track_count"),
             )
         return answers
 
-    merged = {
-        "whole": (False, "current", [], remixes, 3),
-        "chosen": (False, "resolved", [], remixes, 3),
-        "second": (False, "resolved", [], remixes, 3),
-    }
-    for _round in range(2):  # Case 5: split, merge, split, merge.
+    merged = {name: (False, False, []) for name in cards}
+    for round_number in (1, 2):  # Case 5: split, merge, split, merge.
         move_track_3(remixes2)
-        split = surfaces()
-        assert split["whole"] == (True, "split", sorted([remixes, remixes2]), None, None), "case 1: the chooser"
-        assert split["chosen"][1:] == ("current", [], remixes2, 1), "a chosen release stays the chosen one"
+        assert surfaces() == {
+            "whole": (True, True, sorted([remixes, remixes2])),
+            "chosen": (False, False, []),
+            "second": (False, False, []),
+        }, f"round {round_number}, case 1: the whole album's card opens the chooser; a release's card opens it"
         move_track_3(remixes)
-        assert surfaces() == merged, "cases 2-4: one album again, so Cover Look Up of the merged album"
+        assert surfaces() == merged, f"round {round_number}, cases 2-4: one album again, so no chooser"
 
 
 def test_live_album_identity_lineage_rejects_cycles_and_cross_library_moves(

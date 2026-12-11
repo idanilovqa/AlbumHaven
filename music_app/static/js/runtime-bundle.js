@@ -62900,7 +62900,7 @@ class VirtualArtistGrid {
       columns, anchor, mode: state?.gallery?.mainState?.view || state?.view?.gallery_display_mode,
       anchorKey, sectionByKey: new Map([[anchorSectionKey, anchorSection]]),
       blocksByColumns: new Map(),
-      styles: new Map(), added: [], cards: new Map(), bodyHeights: new Map(),
+      styles: new Map(), added: [], cards: new Map(), bodyHeights: new Map(), inlineMargins: new Map(),
       headerHeights: new Map(), frame: 0, density: columns, prepared: false,
     };
     return true;
@@ -62920,7 +62920,11 @@ class VirtualArtistGrid {
       const key = this.getRenderedSectionKey(section);
       const layout = { top, height: this.labelHeight, labels: [] };
       sections.set(key, layout);
-      if (section.kind === 'label') { top += this.labelHeight; continue; }
+      if (section.kind === 'label') {
+        layout.height = this.pinchLabelHeight(preview, key, section);
+        top += layout.height;
+        continue;
+      }
       const headerHeight = preview.headerHeights.get(key) ?? this.sectionHeaderHeight;
       let y = top + headerHeight;
       if (!blocksBySection.has(section)) blocksBySection.set(section, this.getBlocksForSection(section, columns));
@@ -63037,6 +63041,34 @@ class VirtualArtistGrid {
       const layout = this.buildPinchEndpointLayout(endpoint, preview, start, end, origin);
       return { ...layout, bottom: layout.height, height: layout.height + trailing, base, origin, settledEnd };
     });
+  }
+
+  // The Family label's height in the settled flow (owner 2026-12-11): its box and the margin under it, its top margin
+  // folding into the section above. Read once from the rendered label, which is shorter than the modeled
+  // labelHeight, so the preview keeps the settled distance from the label to the artist under it. A
+  // window whose label is not mounted renders one for the reading, before any label is placed.
+  pinchLabelHeight(preview, key, section) {
+    if (preview.labelHeight === undefined) {
+      const mounted = preview.sections?.get(key);
+      const node = mounted || this.createRenderedSectionNode({ key, html: this.renderSection(section, 0, 0) });
+      if (!mounted) this.containerEl.appendChild(node);
+      preview.labelHeight = node.getBoundingClientRect().height
+        + (Number.parseFloat(window.getComputedStyle(node).marginBottom) || 0);
+      if (!mounted) node.remove();
+    }
+    return preview.labelHeight;
+  }
+
+  // A header or label keeps the indent its stylesheet gives it (owner 2026-12-11: Featured On sits 28px in) and the
+  // top margin it has in the settled flow, so only its top follows the motion. The Family label's top margin folds
+  // into the section above it there, so it has none here.
+  placePinchBlock(preview, node, top, width, { foldsTopMargin = false } = {}) {
+    if (!preview.inlineMargins.has(node)) {
+      const style = window.getComputedStyle(node);
+      preview.inlineMargins.set(node, (Number.parseFloat(style.marginLeft) || 0) + (Number.parseFloat(style.marginRight) || 0));
+    }
+    this.setPinchStyle(node, { position: 'absolute', top: `${top}px`, left: '0',
+      width: `${width - preview.inlineMargins.get(node)}px`, ...(foldsTopMargin ? { marginTop: '0' } : {}) });
   }
 
   setPinchStyle(node, values) {
@@ -63265,11 +63297,9 @@ class VirtualArtistGrid {
       if (!first || !second) return;
       const section = this.pinchSection(preview, key);
       const header = section.kind === 'label' ? node : node.querySelector(':scope > :not(.artist-rows)');
-      if (header) this.setPinchStyle(header, { position: 'absolute', top: `${mix(first.top, second.top)}px`,
-        left: '0', width: `${width}px`, margin: '0' });
+      if (header) this.placePinchBlock(preview, header, mix(first.top, second.top), width, { foldsTopMargin: section.kind === 'label' });
       node.querySelectorAll('.artist-subsection-label').forEach((label, index) => {
-        this.setPinchStyle(label, { position: 'absolute', top: `${mix(first.labels[index], second.labels[index])}px`,
-          left: '0', width: `${width}px`, margin: '0' });
+        this.placePinchBlock(preview, label, mix(first.labels[index], second.labels[index]), width);
       });
     });
     this.containerEl.style.height = `${mix(a.height, b.height)}px`;
@@ -64666,7 +64696,7 @@ class VirtualArtistGrid {
       ],
       sectionByKey: new Map([[anchor.sectionOccurrenceKey, anchorSection]]), blocksByColumns: new Map(),
       styles: new Map(), added: [], cards: new Map(), bodyHeights: new Map(), headerHeights: new Map(),
-      frame: 0, prepared: false,
+      inlineMargins: new Map(), frame: 0, prepared: false,
     };
     this._pinchPreview = preview;
     this.preparePinchPreview(preview);

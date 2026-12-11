@@ -192,6 +192,8 @@ PRELOADED_FIXTURE_PROFILES = frozenset(
     {"functional-core", "synthetic-large-library", "utility-problematic-files"}
 )
 GENERATED_FIXTURE_PROFILES = frozenset({"playback-media", "scan-library"})
+# Provider artwork renderings shared by every attempt on a machine, keyed by content.
+_ARTWORK_CACHE_DIRECTORY = "album-haven-e2e-artwork-cache"
 MUSICBRAINZ_ARTIST_FIXTURES = {
     "0e2e0001-0000-4000-8000-000000000003": ("Compilation Signal Lead", "GB"),
     "0e2e0001-0000-4000-8000-000000000004": ("Compilation Signal Lead", "SE"),
@@ -3980,24 +3982,73 @@ def _fixture_jpeg_derivative(
     if derivative_path.is_file():
         return derivative_path, source_sha256
 
+    rendered_path = _render_cached_jpeg_derivative(
+        source_path,
+        source_sha256=source_sha256,
+        width=width,
+        height=height,
+    )
+    if rendered_path is None:
+        return source_path, source_sha256
+    try:
+        os.link(rendered_path, derivative_path)
+    except OSError:
+        shutil.copyfile(rendered_path, derivative_path)
+    return derivative_path, source_sha256
+
+
+def _fixture_artwork_cache_root() -> Path:
+    return Path(tempfile.gettempdir()) / _ARTWORK_CACHE_DIRECTORY
+
+
+def _render_cached_jpeg_derivative(
+    source_path: Path,
+    *,
+    source_sha256: str,
+    width: int,
+    height: int,
+) -> Path | None:
+    """Render a resized JPEG once per machine; None when the source already has that size.
+
+    The cache is keyed by the source's content hash and the size, and a rendering is
+    published with an atomic rename, so concurrent attempts share it safely. Each
+    attempt still links or copies it into the derivative root it owns.
+    """
+    cache_root = _fixture_artwork_cache_root()
+    cache_root.mkdir(parents=True, exist_ok=True)
+    cached_path = cache_root / f"{source_sha256}-{width}x{height}.jpg"
+    if cached_path.is_file():
+        return cached_path
+
     from PIL import Image
 
+    pending_path = cache_root / f"{cached_path.stem}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
         with Image.open(source_path) as source_image:
             if source_image.size == (width, height):
-                return source_path, source_sha256
+                return None
             derivative_image = source_image.convert("RGB").resize(
                 (width, height),
                 Image.Resampling.LANCZOS,
             )
     except OSError:
-        shutil.copyfile(source_path, derivative_path)
-        return derivative_path, source_sha256
+        shutil.copyfile(source_path, pending_path)
+    else:
+        try:
+            derivative_image.save(pending_path, format="JPEG", quality=95)
+        except BaseException:
+            pending_path.unlink(missing_ok=True)
+            raise
+        finally:
+            derivative_image.close()
     try:
-        derivative_image.save(derivative_path, format="JPEG", quality=95)
-    finally:
-        derivative_image.close()
-    return derivative_path, source_sha256
+        os.replace(pending_path, cached_path)
+    except OSError:
+        # Another attempt published the same rendering first and a reader holds it open.
+        pending_path.unlink(missing_ok=True)
+        if not cached_path.is_file():
+            raise
+    return cached_path
 
 
 def _prepare_provider_artwork_spec(

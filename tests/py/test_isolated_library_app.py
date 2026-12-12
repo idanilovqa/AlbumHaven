@@ -8,6 +8,7 @@ import io
 import json
 import math
 import os
+import shutil
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import struct
 import sys
@@ -39,6 +40,16 @@ from music_app.services.playback_pcm import (
 
 
 LAUNCHER_PATH = Path("tests/e2e/support/isolatedLibraryApp.py")
+_REAL_ARTWORK_CACHE_ROOT = isolatedLibraryApp._fixture_artwork_cache_root
+
+
+@pytest.fixture(autouse=True)
+def _test_owned_artwork_cache(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        isolatedLibraryApp,
+        "_fixture_artwork_cache_root",
+        lambda: tmp_path / "test-artwork-cache",
+    )
 
 
 def _stub_joseph_cover(monkeypatch) -> None:
@@ -5748,6 +5759,51 @@ def test_provider_artwork_spec_is_materialized_to_declared_dimensions(tmp_path):
     ).hexdigest()
     with Image.open(prepared_path) as prepared_image:
         assert prepared_image.size == (120, 80)
+
+
+def test_provider_artwork_cache_outlives_the_run_owned_temp_folder(monkeypatch, tmp_path):
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path / "job"))
+    assert _REAL_ARTWORK_CACHE_ROOT() == tmp_path / "job" / "album-haven-e2e-artwork-cache"
+    monkeypatch.delenv("RUNNER_TEMP")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user"))
+    assert _REAL_ARTWORK_CACHE_ROOT() == (
+        tmp_path / "user" / "Temp" / "album-haven-e2e-artwork-cache"
+    )
+
+
+def test_provider_artwork_renders_once_and_each_attempt_owns_its_copy(tmp_path, monkeypatch):
+    from PIL import Image
+
+    source_path = tmp_path / "provider-source.jpg"
+    Image.new("RGB", (96, 64), (24, 48, 72)).save(source_path, format="JPEG")
+    source_spec = {
+        "cover_id": "shared-provider-cover",
+        "staged_path": str(source_path),
+        "width": 120,
+        "height": 80,
+    }
+    first = isolatedLibraryApp._prepare_provider_artwork_spec(
+        source_spec,
+        derivative_root=tmp_path / "attempt-1",
+    )
+    renders = []
+    original_open = Image.open
+    monkeypatch.setattr(Image, "open", lambda *a, **k: renders.append(a) or original_open(*a, **k))
+    second = isolatedLibraryApp._prepare_provider_artwork_spec(
+        source_spec,
+        derivative_root=tmp_path / "attempt-2",
+    )
+
+    first_path = Path(first["staged_path"])
+    second_path = Path(second["staged_path"])
+    assert renders == []
+    assert first_path.parent == tmp_path / "attempt-1"
+    assert second_path.parent == tmp_path / "attempt-2"
+    assert first_path.read_bytes() == second_path.read_bytes()
+    shutil.rmtree(tmp_path / "attempt-1")
+    with original_open(second_path) as prepared_image:
+        assert prepared_image.size == (120, 80)
+    assert [path.suffix for path in (tmp_path / "test-artwork-cache").iterdir()] == [".jpg"]
 
 
 def test_provider_fixture_prepares_generated_apple_artwork_before_start(

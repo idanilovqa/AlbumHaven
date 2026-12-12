@@ -764,6 +764,14 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
   const albumVersionKey = getTrackModalAlbumVersionKey(openAlbum);
   // Rows this session edited were rendered optimistically, so they stay until canonical details land.
   const editedLocally = locallyEditedAlbumKeys.has(albumKey);
+  // Shown from a kept copy, it asks only whether that changed (FTC-ALBUM-DETAILS-045); a change updates it in place.
+  const keptCheck = !editedLocally && typeof checkShownOpenedAlbumDetails === 'function'
+    ? checkShownOpenedAlbumDetails(albumKey, openAlbum.album_id || openAlbum.id)
+    : null;
+  if (keptCheck) {
+    await keptCheck;
+    return true;
+  }
   if (!editedLocally && albumRequiresHydration(openAlbum)) renderTrackModalLoadingState(openAlbum);
   let refreshedAlbum = null;
   let loadError = null;

@@ -1386,7 +1386,10 @@ test('FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved w
     );
     await info.press('Tab');
     await expect(clear).toBeFocused();
-    await clear.press('Tab');
+    // Clear is the page's last tab stop: a Tab from it leaves the document for the browser, and the copy below
+    // then has no focused document. The hover is compared with focus taken off Clear, inside the page.
+    await clear.blur();
+    await expect(clear).not.toBeFocused();
     await clear.hover();
     expect(await coverLookupActions.coverLookup.readTaskClearHoverStyle(actionedTaskTitle)).toEqual(clearHoverBefore);
     terminalDuration = await coverLookupActions.waitForTerminalTaskElapsed(actionedTaskTitle);

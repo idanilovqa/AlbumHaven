@@ -40985,6 +40985,10 @@ function showTagEditorReorderCue(beforePath = null) {
   if (state.tagEditor.reorder) state.tagEditor.reorder.beforePath = beforePath || null;
 }
 
+function tagEditorSubtitleText(album, fileCount, selectedCount) {
+  return `${album.tag_editor_title || album.name || 'Album'} - ${fileCount} file${fileCount === 1 ? '' : 's'} in editor - ${selectedCount} selected`;
+}
+
 function renderTagEditor(options = {}) {
   const els = getTagEditorElements();
   if (!els.overlay || !els.list || !els.form) return;
@@ -40996,7 +41000,7 @@ function renderTagEditor(options = {}) {
   const selectedPathSet = new Set(selectedPaths);
 
   if (els.subtitle) {
-    els.subtitle.textContent = `${album.tag_editor_title || album.name || 'Album'} - ${tracks.length} file${tracks.length === 1 ? '' : 's'} in editor - ${selectedPaths.length} selected`;
+    els.subtitle.textContent = tagEditorSubtitleText(album, tracks.length, selectedPaths.length);
   }
   renderTagEditorArtwork(selectedPaths);
   if (els.autoNumberButton) {
@@ -48574,6 +48578,8 @@ function openTagEditor(album, options = {}) {
   if (typeof refreshTagEditorFolderCompleteness === 'function') void refreshTagEditorFolderCompleteness(tagEditor);
   if (els.list) els.list.hidden = true;
   if (els.form) els.form.hidden = true;
+  // The shell paints before the render: it already names this album, never the one shown last (owner, 2026-12-11).
+  if (els.subtitle) els.subtitle.textContent = tagEditorSubtitleText(album, tracks.length, tagEditor.selectedPaths.length);
   if (els.applyButton) els.applyButton.disabled = true;
   els.overlay.setAttribute?.('aria-busy', 'true');
   els.overlay.hidden = false;

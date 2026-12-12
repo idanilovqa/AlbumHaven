@@ -318,6 +318,8 @@ function openTagEditor(album, options = {}) {
   if (typeof refreshTagEditorFolderCompleteness === 'function') void refreshTagEditorFolderCompleteness(tagEditor);
   if (els.list) els.list.hidden = true;
   if (els.form) els.form.hidden = true;
+  // The shell paints before the render: it already names this album, never the one shown last (owner, 2026-12-11).
+  if (els.subtitle) els.subtitle.textContent = tagEditorSubtitleText(album, tracks.length, tagEditor.selectedPaths.length);
   if (els.applyButton) els.applyButton.disabled = true;
   els.overlay.setAttribute?.('aria-busy', 'true');
   els.overlay.hidden = false;

@@ -34362,6 +34362,10 @@ function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-r
   return `<section class="utility-detail-section duplicate-copy-review"><h4 class="utility-detail-section-title">Duplicate copies</h4>${content}</section>`;
 }
 
+// Open In File Explorer for the selected entry (an album, or a CUE sheet without album).
+function buildProblematicOpenFolderButtonHtml(disabled) {
+  return ButtonComponent.renderActionButton({ ariaLabel: 'Open In File Explorer', title: 'Open In File Explorer', presentation: 'bare', className: 'track-modal-folder album-details-header__action', iconClass: 'album-details-header__action-icon album-details-header__action-icon--folder', disabled, attributes: { 'data-open-problematic-album-folder': '1' } });
+}
 // Folders reach only path readers: the server sends them to no one else (owner, 2026-11-25).
 function buildProblematicFolderMeta(kind, folders, singular, plural) {
   const values = Array.isArray(folders) ? folders.map(folder => String(folder || '')).filter(Boolean) : [];
@@ -34442,7 +34446,7 @@ function buildProblematicAlbumDetail(album) {
           ${ButtonComponent.renderActionButton({ ariaLabel: 'Find on MusicBrainz', title: 'Find on MusicBrainz', presentation: 'bare', className: 'ui-external-link--musicbrainz', iconClass: 'ui-external-link__icon', attributes: { 'data-open-musicbrainz-url': buildMusicBrainzReleaseSearchUrl(album) } })}
         </div>
         <div class="utility-detail-context-actions">
-          ${ButtonComponent.renderActionButton({ ariaLabel: 'Open In File Explorer', title: 'Open In File Explorer', presentation: 'bare', className: 'track-modal-folder album-details-header__action', iconClass: 'album-details-header__action-icon album-details-header__action-icon--folder', disabled: !album.allowed_actions?.['library.files.open_location'], attributes: { 'data-open-problematic-album-folder': '1' } })}
+          ${buildProblematicOpenFolderButtonHtml(!album.allowed_actions?.['library.files.open_location'])}
           ${hasCoverProblemReason ? ButtonComponent.renderActionButton({ ariaLabel: 'Fetch cover', title: 'Fetch cover', icon: 'cover', presentation: 'bare', className: 'album-details-header__action', disabled: !album.allowed_actions?.['library.covers.fetch'], attributes: { 'data-fetch-problematic-cover': '1' } }) : ''}
           ${ButtonComponent.renderActionButton({ ariaLabel: 'Edit Tags', title: 'Edit Tags', presentation: 'bare', className: 'track-modal-edit-tags album-details-header__action', iconClass: 'album-details-header__action-icon album-details-header__action-icon--edit', disabled: !album.allowed_actions?.['library.files.edit_tags'], attributes: { 'data-open-tag-editor': '1' } })}
         </div>
@@ -37831,13 +37835,23 @@ function buildCueSheetProblemDetail(item) {
     item.cue_title ? `Title: ${item.cue_title}` : '',
     trackCount ? `${trackCount} track${trackCount === 1 ? '' : 's'}` : '',
   ].filter(Boolean);
+  // Its path and folder reach path readers only (owner, 2026-12-11: "put path to the cue sheet, so user can open
+  // it ... for owners only"); the folder opens only where this client may open one.
+  const canOpenFolder = Boolean(item.allowed_actions?.['library.files.open_location'])
+    && Array.isArray(item.open_directory_paths) && item.open_directory_paths.length > 0;
   return `<div class="utility-detail-header" data-cue-sheet-problem="${escapeHtml(item.key)}">
       <div class="utility-detail-cover">${buildAlbumArtboxHtml({ state: 'missing', label: `CUE sheet ${name}` })}</div>
       <div class="utility-detail-summary">
         <h3 class="utility-detail-title">${escapeHtml(name)}</h3>
         ${facts.map((fact) => `<div class="utility-detail-meta">${escapeHtml(fact)}</div>`).join('')}
+        ${buildProblematicFolderMeta('cue', [item.display_path], 'Path', 'Paths')}
         <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'error', message: reason })}</div>
       </div>
+      ${canOpenFolder ? `<div class="utility-detail-header-actions">
+        <div class="utility-detail-context-actions">
+          ${buildProblematicOpenFolderButtonHtml(false)}
+        </div>
+      </div>` : ''}
     </div>
     <p class="utility-detail-meta" data-cue-sheet-problem-message>${escapeHtml(item.problem_message || '')}</p>`;
 }

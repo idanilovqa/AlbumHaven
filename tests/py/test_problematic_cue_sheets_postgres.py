@@ -76,7 +76,9 @@ def test_live_a_sheet_without_album_is_listed_with_its_type_and_leaves_once_its_
     assert (item["name"], item["album_artist"], item["track_count"]) == ("image.cue", "Owner", 2)
     assert item["problem_reasons"] == [problematic_index.CUE_SHEET_WITHOUT_ALBUM]
     assert item["problem_message"] == PROBLEM
-    assert "Owner/Untagged Rip" not in str(item), "the entry names the sheet, never its folder"
+    # Owner, 2026-12-11: "you need to put path to the cue sheet, so user can open it". The stored entry holds the
+    # sheet's path; the route sends it to path readers only.
+    assert item["display_path"] == str(Path(untagged["path"]).with_name("image.cue"))
     assert _marked_sources(fixture) == set(), "the read drained the sheet's mark"
     # Its type is a filter of the list, and a filter or a search reaches it like any other entry.
     first = fixture.repository.build_problematic_files_page(limit=50)

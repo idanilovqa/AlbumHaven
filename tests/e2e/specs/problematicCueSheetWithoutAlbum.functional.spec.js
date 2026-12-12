@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 import { expect, test } from '../support/baseFixtures.js';
 import { createWatchedCueAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
 
@@ -55,16 +57,27 @@ test('FTC-UTIL-PROBLEMS-025 a scanned CUE sheet whose audio has no album is list
       expect(listed[0].meta).not.toContain(ARTIST_FOLDER);
     });
 
-    await stepLogger.step('Its detail names the sheet, its type and the problem, and offers no album action', async () => {
+    // Owner, 2026-12-11: "you need to put path to the cue sheet, so user can open it. and obviously open folder,
+    // if the way user operates the app allows for that. for owners only". This run is the owner on the computer
+    // running Album Haven, so the detail shows the sheet's path and offers its folder (never clicked: it would open
+    // the system file explorer).
+    await stepLogger.step('Its detail names the sheet, its path, its type and the problem, and offers only its folder', async () => {
       const detail = await utilityProblematicFilesActions.selectAlbumByTitle(SHEET);
       expect(detail.title).toBe(SHEET);
       expect(detail.artist).toBe('CUE sheet');
       expect(detail.problemReasons).toEqual([TYPE]);
       expect(await utilityProblematicFilesActions.readCueSheetProblemMessage()).toBe(MESSAGE);
+      const { rendered: folders, payload } = await utilityProblematicFilesActions.readSelectedDetailFolders();
+      expect(Object.keys(folders)).toEqual(['cue']);
+      expect(folders.cue.label).toBe('Path:');
+      expect(folders.cue.folders).toEqual([path.join(fixture.albumDirectory, SHEET)]);
+      expect(payload.allowed['library.files.open_location']).toBe(true);
       expect(await utilityProblematicFilesActions.readSelectedDetailLinks()).toEqual([]);
       const { utilityProblematicFilesTab: tab } = utilityProblematicFilesActions;
       await expect(tab.detailEditTagsButton).toHaveCount(0);
-      await expect(tab.detailOpenInExplorerButton).toHaveCount(0);
+      await expect(tab.detailOpenInExplorerButton).toBeVisible();
+      await expect(tab.detailOpenInExplorerButton).toBeEnabled();
+      await expect(tab.detailOpenInExplorerButton).toHaveAccessibleName('Open In File Explorer');
     });
 
     await stepLogger.step('Its type is a filter of the list that shows the sheet alone', async () => {

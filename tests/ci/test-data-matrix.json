@@ -106051,13 +106051,14 @@
       "cue-sheet-without-album-listed-once-by-file-name",
       "cue-sheet-without-album-type-and-message-in-detail",
       "cue-sheet-without-album-type-is-a-filter",
-      "cue-sheet-without-album-not-in-library-search"
+      "cue-sheet-without-album-not-in-library-search",
+      "cue-sheet-without-album-path-and-folder-for-owner"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:cue-sheet-without-album",
       "filesystemCopy": "media/cases/cue-sheet-without-album"
     },
-    "ownerApproval": "approved"
+    "ownerApproval": "pending"
   },
   {
     "config": "playwright.config.js",

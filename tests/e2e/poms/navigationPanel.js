@@ -564,13 +564,13 @@ export class NavigationPanel extends BasePage {
   async readArtistTreeRank(artist) {
     const targetArtist = String(artist || '').trim();
     // parity-check: allow-read-only-measurement-evaluate -- an artist's position in the sidebar's list, and whether the list is a window of the root tree (0374)
-    const held = await this.page.evaluate((selector, target) => {
+    const held = await this.page.evaluate(({ selector, target }) => {
       const list = document.querySelector(selector)?.albumHavenSidebarArtistList;
       return {
         index: list ? list.findIndex(item => String(item?.artist || '') === target) : -1,
         windowed: Boolean(list?.windowed),
       };
-    }, this.sidebarListSelector, targetArtist);
+    }, { selector: this.sidebarListSelector, target: targetArtist });
     if (held.index >= 0 || !held.windowed) return held.index;
     const data = await this.readArtistTreeWindow({ artist: targetArtist, size: 1 });
     return Number.isSafeInteger(data.artist_rank) ? data.artist_rank : -1;

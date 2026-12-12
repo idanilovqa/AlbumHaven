@@ -1,10 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.12.15 - 2026-12-12
 
 - Multi-root follow-on fixes from the Sandbox1 acceptance:
   - Search: reloading the page during a search keeps its results on screen and never opens Loose Tracks. While a search lists artists, the Artists tree buttons carry the search dot, drawn in the player's main colour in every theme.
-  - Gallery: folding or unfolding the side panel keeps a scrolled gallery still. Cards keep their row height, covers stay sharp, labels keep their indent, and nothing jumps when the fold ends.
+  - Gallery: folding or unfolding the side panel keeps a scrolled gallery still. Cards keep their row height, covers stay sharp, labels keep their indent, and nothing jumps when the fold ends. The fold starts from where the settled gallery is scrolled and checks its first frame, so the cards stay still at the click, also near the gallery's end. Section headings that have not changed stay in place while the gallery measures its cards.
+  - Cover Look Up: a saved cover carries its art quality into the open Album Details, and after an ordered save the gallery card shows the new picture without downloading it again.
+  - Album Details: a library change that arrives while Album Details shows its kept copy only checks whether the album changed.
+  - Problematic Files: a later page of the list joins an album whose details a search already loaded.
   - Album Details: the second artbox stores, stacks and browses up to three ordered covers of its own, through the same Cover Look Up as the first. Stepping one artbox never changes the other, and both show their front art at one size. A second artbox saved with no cover stays, empty, and the cover stack never blanks or reloads after a shuffle or a save.
   - Problematic Files: a CUE sheet whose audio has no album is listed, with its path; owners can open its folder.
   - Saves: each track file's system identity is stored when it is indexed, and media writes hold Postgres reservations that check that identity before writing. A whole-root reservation holds a bounded number of locks.

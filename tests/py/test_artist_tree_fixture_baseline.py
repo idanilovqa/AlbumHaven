@@ -57,3 +57,26 @@ def test_an_owner_an_earlier_start_reconciled_is_not_rewritten(monkeypatch, reco
 
     isolatedPostgres.provision_performance_auth_owner("owned-runtime")
     assert calls == ["owner@example.test"] + ["reconcile"] * reconciles
+
+
+@pytest.mark.parametrize("row, expected", [({"account_id": 7}, 7), (None, None)])
+def test_the_reconciled_owner_check_reads_the_dict_rows_its_connection_returns(monkeypatch, row, expected):
+    # _connect always returns dict rows (psycopg dict_row); a positional read fails every start.
+    executed = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, sql, params):
+            executed.append(params)
+            return SimpleNamespace(fetchone=lambda: row)
+
+    monkeypatch.setattr(isolatedPostgres, "_connect", lambda _url: Connection())
+    assert isolatedPostgres._reconciled_owner_account_id("postgresql://unused", " owner@example.test ") == expected
+    assert executed == [{"email": "owner@example.test"}]
+    assert isolatedPostgres._reconciled_owner_account_id("postgresql://unused", "") is None
+    assert len(executed) == 1

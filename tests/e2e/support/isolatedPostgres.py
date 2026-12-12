@@ -147,7 +147,7 @@ def _reconciled_owner_account_id(runtime_database_url: str, email: object) -> in
         return None
     with _connect(runtime_database_url) as connection:
         row = connection.execute(
-            """select app.accounts.id
+            """select app.accounts.id as account_id
                from app.bootstrap_owners
                join app.accounts on app.accounts.id = app.bootstrap_owners.account_id
                join library.libraries on library.libraries.library_kind = 'local'
@@ -166,7 +166,7 @@ def _reconciled_owner_account_id(runtime_database_url: str, email: object) -> in
                              where app.account_credentials.account_id = app.accounts.id)""",
             {"email": str(email).strip()},
         ).fetchone()
-    return int(row[0]) if row else None
+    return int(row["account_id"]) if row else None
 
 
 class _ProcessIdentityState(Enum):

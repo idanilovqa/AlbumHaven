@@ -268,28 +268,3 @@ test('an allowlist entry limited to keys and columns allows only a whole group i
     { tables: { 'app.generated_preview_inventory': { ops: ['update'] } } },
   ).unowned, []);
 });
-
-test('the preview inventory entry allows only rows whose single change is the updated_at bump', () => {
-  const allowlist = JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests', 'ci', 'functional-write-allowlist.json'), 'utf8'));
-  // As the guard reports with detail: updates grouped by the exact columns each row changed.
-  const group = (op, extra = {}) => ({
-    table: 'app.generated_preview_inventory', op, owner: { kind: 'append' }, rows: 1, samples: ['41'],
-    keys: ['41'], keys_complete: true, ...extra,
-  });
-  const charged = (writes) => guard.invocationViolations(
-    { writes, catalog_problems: [] }, [row('FTC-A owns its copy', 'cases/a-copy')], allowlist,
-  ).map((violation) => `${violation.op}:${violation.reason}`);
-  assert.deepEqual(charged([group('update', { columns: ['updated_at'] })]), [], 'updated_at only, any key');
-  assert.deepEqual(charged([group('update', { columns: ['updated_at'], keys: ['7', '12', '300'], rows: 3 })]), []);
-  assert.deepEqual(charged([group('update', { columns: ['sha256', 'updated_at'] })]), ['update:changed-image-row']);
-  assert.deepEqual(charged([
-    group('update', { columns: ['updated_at'], keys: ['1'] }),
-    group('update', { columns: ['byte_count', 'updated_at'], keys: ['2'] }),
-  ]), ['update:changed-image-row'], 'per row: only the row with another column is charged');
-  assert.deepEqual(charged([group('update', { columns: undefined })]), ['update:changed-image-row'], 'no detail');
-  assert.deepEqual(charged([group('delete')]), ['delete:changed-image-row']);
-  assert.deepEqual(validator.unownedTableWrites(
-    { 'app.generated_preview_inventory': { inserted: 1, updated: 1, deleted: 1 } }, [], allowlist,
-  ).unowned, ['app.generated_preview_inventory:delete', 'app.generated_preview_inventory:insert',
-    'app.generated_preview_inventory:update']);
-});

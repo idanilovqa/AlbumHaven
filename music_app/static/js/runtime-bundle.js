@@ -20903,6 +20903,8 @@ function acceptPlaybackClaim(result, prepared) {
     if (typeof rememberStreamingReferenceRate === 'function') {
       rememberStreamingReferenceRate(prepared.path, result.sampleRate);
     }
+    // The saved player names this song by its resume token from now on (player-saved-tokens.js).
+    if (typeof rememberPlaybackResumeToken === 'function') rememberPlaybackResumeToken(prepared.path, result.resumeToken);
   }
   const claim = { ...claimed, claimToken: result.claimToken, leaseDeadline, scrobblingAvailable,
     soundDeadline: result.sentAt + PLAYBACK_SOUND_WITHOUT_SERVER_MS,
@@ -46618,6 +46620,10 @@ function tagEditorCueTrack(tracks) {
   return tagEditorCueTracks.get(tracks);
 }
 
+function tagEditorSubtitleText(album, fileCount, selectedCount) {
+  return `${album.tag_editor_title || album.name || 'Album'} - ${fileCount} file${fileCount === 1 ? '' : 's'} in editor - ${selectedCount} selected`;
+}
+
 function renderTagEditor(options = {}) {
   const els = getTagEditorElements();
   if (!els.overlay || !els.list || !els.form) return;
@@ -46740,7 +46746,7 @@ function renderTagEditor(options = {}) {
   }
 
   if (els.subtitle) {
-    els.subtitle.textContent = `${album.tag_editor_title || album.name || 'Album'} - ${tracks.length} file${tracks.length === 1 ? '' : 's'} in editor - ${selectedPaths.length} selected`;
+    els.subtitle.textContent = tagEditorSubtitleText(album, tracks.length, selectedPaths.length);
   }
   renderTagEditorArtwork(selectedPaths);
   if (els.autoNumberButton) {
@@ -54949,13 +54955,14 @@ const saveFoldDecisions = (() => {
         keep() {
           if (save.decision && stillOwns()) showFolds(save.decision);
         },
-        // After the click's render and its saving alert, so neither hides this.
+        // After the click's render. An unchecked fold is its own notice: the save's alert keeps its
+        // progress and its result (owner, 2026-12-11).
         follow() {
           if (!question) return;
           void question.answer.then((decision) => {
             if (failed || !stillOwns()) return;
             if (!decision) {
-              showRepairAlert(SAVE_FOLD_UNCHECKED, 'warning', 8000, { title: 'Fold not checked' });
+              showToast(SAVE_FOLD_UNCHECKED, 'warning', 8000);
               return;
             }
             if (save.decision === decision) return;
@@ -55707,6 +55714,8 @@ function openTagEditor(album, options = {}) {
   if (typeof refreshTagEditorFolderCompleteness === 'function') void refreshTagEditorFolderCompleteness(tagEditor);
   if (els.list) els.list.hidden = true;
   if (els.form) els.form.hidden = true;
+  // The shell paints before the render: it already names this album, never the one shown last (owner, 2026-12-11).
+  if (els.subtitle) els.subtitle.textContent = tagEditorSubtitleText(album, tracks.length, tagEditor.selectedPaths.length);
   if (els.applyButton) els.applyButton.disabled = true;
   els.overlay.setAttribute?.('aria-busy', 'true');
   els.overlay.hidden = false;

@@ -48,6 +48,9 @@ export class TagEditorActions {
   async waitForOpen(options = {}) {
     const timeout = options.timeout || 30000;
     await expect(this.tagEditor.dialog).toBeVisible({ timeout });
+    // The editor paints its shell first, busy and still titled for the album it showed last, then renders
+    // this album's tracks and form two frames later (scheduleTagEditorRenderAfterPaint).
+    await expect(this.tagEditor.overlay).not.toHaveAttribute('aria-busy', /.*/u, { timeout });
     if (options.expectedTrackCount !== undefined) {
       await expect(this.tagEditor.trackButtons).toHaveCount(
         Number(options.expectedTrackCount),
@@ -1243,12 +1246,15 @@ export class TagEditorActions {
       await this.tagEditor.applyButton.click();
       await expect(this.tagEditor.confirmDialog).toBeVisible({ timeout });
       await this.tagEditor.confirmButton.click();
-      await expect(this.tagEditor.repairAlertMessage).toHaveText(
-        TAG_EDIT_RUNNING_MESSAGE,
-        { timeout },
-      );
-      await expect(this.tagEditor.repairAlert).toBeVisible({ timeout });
+      // A save can answer while the confirm click's own handler still draws the optimistic Gallery, so the
+      // running notice may already be replaced when the click returns (FTC-TAGS-026P, heavy run 48737705019).
+      // The lifecycle samples below prove it was shown; only a save held in flight is read on screen here.
       if (typeof options.whilePostInFlight === 'function') {
+        await expect(this.tagEditor.repairAlertMessage).toHaveText(
+          TAG_EDIT_RUNNING_MESSAGE,
+          { timeout },
+        );
+        await expect(this.tagEditor.repairAlert).toBeVisible({ timeout });
         expect(postSettled).toBe(false);
         await options.whilePostInFlight({ isPostSettled: () => postSettled });
       }

@@ -770,8 +770,11 @@ def _apply_cover_selection_for_tracks(
     config: Mapping[str, object],
     logger,
     library_state: dict[str, object],
+    committed: bool = False,
     **changes,
 ):
+    """Applies the selection to the runtime state. A `committed` selection (already persisted) answers with its
+    albums read back by key (design slice 3), never from the runtime mirror, which a worker-run scan never fills."""
     dependency_kwargs: dict[str, object] = {}
     if _callback_accepts_parameter(apply_cover_selection_for_tracks, "config"):
         dependency_kwargs["config"] = config
@@ -779,7 +782,17 @@ def _apply_cover_selection_for_tracks(
         dependency_kwargs["logger"] = logger
     if _callback_accepts_parameter(apply_cover_selection_for_tracks, "library_state"):
         dependency_kwargs["library_state"] = library_state
-    return apply_cover_selection_for_tracks(track_paths, **changes, **dependency_kwargs)
+    applied = apply_cover_selection_for_tracks(track_paths, **changes, **dependency_kwargs)
+    from music_app.services.library_browse_postgres import (
+        PostgresLibraryBrowseRepository,
+        is_library_browse_postgres_available,
+    )
+
+    if not committed or not is_library_browse_postgres_available(dict(config)):
+        return applied
+    repository = PostgresLibraryBrowseRepository(dict(config))
+    return (repository.build_album_payloads_by_track_paths(set(track_paths)),
+            repository.build_problematic_album_payload_by_track_paths(set(track_paths)))
 
 
 def _run_cover_lookup_task(
@@ -1498,6 +1511,7 @@ def _run_cover_lookup_save_remote_task(
                     config=config,
                     logger=logger,
                     library_state=library_state,
+                    committed=persist_cover_selection_for_tracks is not None,
                     **apply_changes,
                 )
 
@@ -1568,6 +1582,7 @@ def _run_cover_lookup_save_remote_task(
                 config=config,
                 logger=logger,
                 library_state=library_state,
+                committed=persist_cover_selection_for_tracks is not None,
                 **apply_changes,
             )
 

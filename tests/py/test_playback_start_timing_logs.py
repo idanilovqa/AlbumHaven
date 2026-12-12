@@ -141,7 +141,7 @@ def test_reference_batches_log_their_time_and_size_without_naming_a_track(playba
         def issue_batch(self, _actor, tracks, on_media=None):
             if any(track.get("cueSegmentRef") == "gone-cue-track" for track in tracks):
                 raise PlaybackContractError(404)
-            return {"protocol": 1, "tracks": [{"clientKey": track["clientKey"], "playbackRef": "r"} for track in tracks]}
+            return {"protocol": 1, "tracks": [{"clientKey": track["clientKey"], "playbackRef": "r", "resumeToken": "t"} for track in tracks]}
 
     monkeypatch.setattr(playback_control_asgi, "PlaybackReferenceService", References)
     track = {"clientKey": "queue-item", "path": "/private/library/song.flac"}

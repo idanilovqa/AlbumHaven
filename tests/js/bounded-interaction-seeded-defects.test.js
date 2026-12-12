@@ -634,6 +634,18 @@ const DEFECTS = [
     expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/gallery_projection_postgres\.py#_republish_headers_from_snapshot at .* from py:music_app\/services\/scoped_relation_projection\.py#publish_affected_relation_projection:publisher:name/,
   },
   {
+    // Background work out of the server process (design slice 1, owner 12-09): a route only enqueues a job; one that
+    // ran a job handler itself would put the background work back on the request path it was moved off.
+    id: 'BI-19 status read that runs a background job handler inline instead of enqueueing it',
+    language: 'py',
+    file: 'music_app/routes/api_read_asgi_routes.py',
+    anchor: '    # Where background work runs, its workers and its live jobs',
+    replacement: '    _seeded_rebuild_job(None)\n    # Where background work runs, its workers and its live jobs',
+    prelude: 'from music_app.worker.runner import JobKind as _SeededJobKind\n\n\ndef _seeded_rebuild_job(context):\n    return None\n\n\n'
+      + 'def _seeded_register(registry):\n    registry.add_kind(_SeededJobKind("seeded.rebuild", "projections", _seeded_rebuild_job))\n',
+    expected: /^rejected BI-19 job-handler:py:music_app\/routes\/api_read_asgi_routes\.py#_seeded_rebuild_job at music_app\/routes\/api_read_asgi_routes\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#status:route:GET \/status/,
+  },
+  {
     // Owner, 11-18 (PR #107): every page render read layout settings through a new connection, 112-590 ms each.
     id: 'BI-15 page render whose layout repository opens its own Postgres connection instead of leasing the pool',
     language: 'py',

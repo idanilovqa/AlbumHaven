@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { defineConfig } = require('@playwright/test');
+const { FAILURE_ONLY_CAPTURE, FAILURE_ONLY_TRACE } = require('./scripts/playwright-trace-options.cjs');
 
 const chromeExecutable = String(process.env.PLAYWRIGHT_CHROME_EXECUTABLE || '').trim();
 const componentRunId = String(process.env.PLAYWRIGHT_COMPONENT_RUN_ID || `pid-${process.pid}`)
@@ -27,6 +28,7 @@ module.exports = defineConfig({
   outputDir: path.join(componentArtifactsRoot, componentRunId),
   snapshotPathTemplate: '{testDir}/{testFileDir}/{testFileName}-snapshots/{projectName}/{arg}-{platform}{ext}',
   timeout: 30000,
+  ...FAILURE_ONLY_CAPTURE,
   workers: 1,
   fullyParallel: false,
   reporter: [['list']],
@@ -36,7 +38,7 @@ module.exports = defineConfig({
     ...(chromeExecutable ? {} : { channel: 'chrome' }),
     headless: true,
     viewport: { width: 480, height: 640 },
-    trace: 'retain-on-failure',
+    trace: FAILURE_ONLY_TRACE,
     screenshot: 'only-on-failure',
   },
 });

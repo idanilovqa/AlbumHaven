@@ -323,7 +323,7 @@ def test_a_claim_naming_its_song_by_path_prepares_only_that_songs_stream(tmp_pat
             issued = []
             for track in tracks:
                 on_media(References.library[track["path"]])
-                issued.append({"clientKey": track["clientKey"], "playbackRef": "ref"})
+                issued.append({"clientKey": track["clientKey"], "playbackRef": "ref", "resumeToken": "resume"})
             return {"tracks": issued, "expiresAt": "later"}
 
     class Claims:

@@ -2918,6 +2918,29 @@ def test_asgi_repair_album_rejects_ignored_payload_when_mutation_seam_is_selecte
     }
 
 
+def _keyed_repair_repository(track_path, keyed_reads):
+    """Design slice 3: a selected-row repair reads the repaired files' entries and their aliases by key, never the
+    runtime mirror (empty once a worker runs the scan), and builds no album fragments."""
+
+    class KeyedPostgresBrowseRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_track_file_entries_by_paths(self, paths):
+            keyed_reads.append(("files", set(paths)))
+            return {track_path: {"path": track_path, "title": "Mojibake Title", "album": "Album",
+                                 "album_artist": "Artist"}}
+
+        def alias_to_canonical_for_names(self, names):
+            keyed_reads.append(("aliases", set(names)))
+            return {}
+
+        def __getattr__(self, name):
+            raise AssertionError(f"selected-row repairs read by key only, not {name}")
+
+    return KeyedPostgresBrowseRepository
+
+
 def test_asgi_repair_album_selected_rows_require_refresh_without_legacy_fragments_with_postgres_browse(
     app, asgi_app, monkeypatch
 ):
@@ -2930,20 +2953,10 @@ def test_asgi_repair_album_selected_rows_require_refresh_without_legacy_fragment
         "library_browse": "postgres",
         "separate_releases": "postgres",
     }
-    app.library_state["file_cache"] = {
-        track_path: {
-            "path": track_path,
-            "title": "Mojibake Title",
-            "album": "Album",
-            "album_artist": "Artist",
-        }
-    }
-    app.library_state["relation_views"] = {"alias_to_canonical": {}}
+    app.library_state["file_cache"] = {}  # empty: the scan runs in the worker
+    app.library_state["relation_views"] = {}
     app.library_state["separate_release_keys"] = set()
-
-    class FailingPostgresBrowseRepository:
-        def __init__(self, _config):
-            raise AssertionError("selected-row repairs must not instantiate Postgres projection")
+    keyed_reads: list[tuple[str, set[str]]] = []
 
     applied_repairs: list[tuple[str, dict[str, str]]] = []
     ignored_saves: list[set[str]] = []
@@ -2969,7 +2982,8 @@ def test_asgi_repair_album_selected_rows_require_refresh_without_legacy_fragment
             "selected Postgres media-write repair responses must not use legacy file-cache album fragments"
         )
 
-    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", FailingPostgresBrowseRepository, raising=False)
+    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", _keyed_repair_repository(track_path, keyed_reads),
+                        raising=False)
     monkeypatch.setattr(asgi_routes, "build_text_repairs_for_entry", fake_build_text_repairs)
     monkeypatch.setattr(asgi_routes, "_build_artist_alias_repairs_for_entry", lambda _entry, _aliases: {})
     monkeypatch.setattr(asgi_routes, "_build_disc_marker_repairs_for_entry", lambda _entry: {})
@@ -3013,6 +3027,8 @@ def test_asgi_repair_album_selected_rows_require_refresh_without_legacy_fragment
     assert ignored_saves == []
     assert separate_saves == [{"existing-release", "selected-row-release"}]
     assert queued_tasks and queued_tasks[0]["updated_file_cache"][track_path]["title"] == "Fixed Title"
+    assert keyed_reads == [("files", {track_path}), ("aliases", {"Artist"})]
+    assert app.library_state["separate_release_keys"] == {"existing-release", "selected-row-release"}
 
 
 def test_asgi_repair_album_selected_postgres_save_task_completion_requires_refresh_without_legacy_fragments(
@@ -3028,20 +3044,10 @@ def test_asgi_repair_album_selected_postgres_save_task_completion_requires_refre
         "library_browse": "postgres",
         "separate_releases": "postgres",
     }
-    app.library_state["file_cache"] = {
-        track_path: {
-            "path": track_path,
-            "title": "Mojibake Title",
-            "album": "Album",
-            "album_artist": "Artist",
-        }
-    }
-    app.library_state["relation_views"] = {"alias_to_canonical": {}}
+    app.library_state["file_cache"] = {}  # empty: the scan runs in the worker
+    app.library_state["relation_views"] = {}
     app.library_state["separate_release_keys"] = set()
-
-    class FailingPostgresBrowseRepository:
-        def __init__(self, _config):
-            raise AssertionError("selected media-write repair save tasks must not instantiate Postgres fragments")
+    keyed_reads: list[tuple[str, set[str]]] = []
 
     def fake_build_text_repairs(entry):
         assert entry["path"] == track_path
@@ -3072,7 +3078,8 @@ def test_asgi_repair_album_selected_postgres_save_task_completion_requires_refre
             ),
         )
 
-    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", FailingPostgresBrowseRepository, raising=False)
+    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", _keyed_repair_repository(track_path, keyed_reads),
+                        raising=False)
     monkeypatch.setattr(asgi_routes, "build_text_repairs_for_entry", fake_build_text_repairs)
     monkeypatch.setattr(asgi_routes, "_build_artist_alias_repairs_for_entry", lambda _entry, _aliases: {})
     monkeypatch.setattr(asgi_routes, "_build_disc_marker_repairs_for_entry", lambda _entry: {})
@@ -3121,6 +3128,7 @@ def test_asgi_repair_album_selected_postgres_save_task_completion_requires_refre
     assert save_payload["updated_albums"] == []
     assert save_payload["updated_problematic_album"] is None
     assert save_payload["requires_view_refresh"] is True
+    assert keyed_reads == [("files", {track_path}), ("aliases", {"Artist"})]
 
 
 def test_asgi_edit_tags_exception_only_uses_selected_postgres_album_fragments(

@@ -60,6 +60,7 @@ async function visibleFilenames(page) {
     top: element.getBoundingClientRect().top,
     name: element.querySelector('.utility-rule-album-title').textContent,
     busy: element.getAttribute('aria-busy') === 'true',
+    revertDisabled: element.querySelector('[data-revert-problem-ignore]').disabled,
   })));
   for (let index = 1; index < boxes.length; index += 1) {
     expect(boxes[index].top).toBeGreaterThan(boxes[index - 1].top);
@@ -79,6 +80,8 @@ test('a queued and then saved Ignore shows each rule at its reload position', as
   const queued = await visibleFilenames(page);
   expect(queued.map(row => row.name)).toEqual(SERVER_ORDER.map(item => item.filename));
   expect(queued.map(row => row.busy)).toEqual(SERVER_ORDER.map(item => !EXISTING.includes(item)));
+  // A rule whose request is in flight cannot be reverted yet.
+  expect(queued.map(row => row.revertDisabled)).toEqual(queued.map(row => row.busy));
 
   await page.evaluate(async added => {
     window.releaseCreate({ ok: true, json: async () => ({ ok: true, applied_items: added }) });
@@ -86,6 +89,6 @@ test('a queued and then saved Ignore shows each rule at its reload position', as
   }, ADDED);
   const saved = await visibleFilenames(page);
   expect(saved.map(row => row.name)).toEqual(SERVER_ORDER.map(item => item.filename));
-  expect(saved.every(row => !row.busy)).toBe(true);
+  expect(saved.every(row => !row.busy && !row.revertDisabled)).toBe(true);
   await expect(page.locator('[data-revert-problem-ignore]')).toHaveCount(SERVER_ORDER.length);
 });

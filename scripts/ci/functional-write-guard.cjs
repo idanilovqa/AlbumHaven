@@ -71,11 +71,19 @@ function rowVerdict(write, cases, allowlist, ownedFolderWrite) {
   }
   if (owner.folders) {
     const ownersOf = (folder) => cases.filter((entry) => entry.patterns.some((pattern) => pattern.test(folder)));
-    const charged = owner.folders.map(ownersOf);
-    const owned = owner.match === 'any' ? charged.some((list) => list.length) : charged.every((list) => list.length);
+    // match 'all': a folder -> rows map of rows that each need every folder owned; only the rows in
+    // unowned folders are charged. match 'any': one row group owned when any of its folders is.
+    const folders = Array.isArray(owner.folders) ? owner.folders : Object.keys(owner.folders);
+    const charged = folders.map(ownersOf);
+    const owners = [...new Set(charged.flat().map((entry) => entry.case))];
+    if (owner.match === 'any') return { reason: charged.some((list) => list.length) ? null : 'unowned-folder', owners };
+    const unowned = folders.filter((_folder, index) => !charged[index].length);
+    if (!unowned.length) return { reason: null, owners };
     return {
-      reason: owned ? null : 'unowned-folder',
-      owners: [...new Set(charged.flat().map((entry) => entry.case))],
+      reason: 'unowned-folder',
+      owners,
+      folders: unowned,
+      rows: Array.isArray(owner.folders) ? write.rows : unowned.reduce((sum, folder) => sum + owner.folders[folder], 0),
     };
   }
   if (owner.account) {
@@ -121,8 +129,9 @@ function invocationViolations(report, matrixRows, allowlist, knownPolluters = { 
       table: write.table, op: write.op, reason: verdict.reason, rows: 0, folders: [], samples: [],
       known: knownViolations.has(key),
     };
-    violation.rows += Number(write.rows) || 0;
-    for (const folder of write.owner?.folders || []) {
+    violation.rows += Number(verdict.rows ?? write.rows) || 0;
+    const folders = verdict.folders || (Array.isArray(write.owner?.folders) ? write.owner.folders : []);
+    for (const folder of folders) {
       if (violation.folders.length < SAMPLES && !violation.folders.includes(folder)) violation.folders.push(folder);
     }
     for (const sample of write.samples || []) {

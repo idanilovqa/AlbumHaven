@@ -595,7 +595,8 @@ function runFunctionalShard(contract, shardName, options = {}) {
       },
     );
     const output = String(result.stdout || '');
-    if (output) process.stdout.write(output);
+    // The writes report can name every folder of the library; the runner prints its verdict instead.
+    if (output && mode !== 'writes') process.stdout.write(output);
     if (mode === 'build' && !result.error && result.status === 0) {
       const summary = lastJsonLine(output, (line) => line?.golden_image === 'built');
       imageKey = /^[0-9a-f]{64}$/.test(String(summary?.key || '')) ? summary.key : '';

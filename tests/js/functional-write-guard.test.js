@@ -46,6 +46,14 @@ test('a row in a shared base album is an unowned-folder violation', () => {
   assert.deepEqual(found.map((entry) => [entry.table, entry.reason, entry.rows]), [['library.local_tracks', 'unowned-folder', 16]]);
 });
 
+test('a table group charges only the rows in unowned folders and names them', () => {
+  const found = violations([write('library.local_tracks', 'update', {
+    folders: { 'cases/a-copy': 3, 'ДДТ/Студийные записи': 16, 'Mastodon/Crack The Skye': 2 }, match: 'all',
+  }, 21)]);
+  assert.deepEqual(found.map((entry) => [entry.reason, entry.rows, entry.folders]),
+    [['unowned-folder', 18, ['ДДТ/Студийные записи', 'Mastodon/Crack The Skye']]]);
+});
+
 test('an album-level row spanning an owned and a shared folder is unowned; an artist row needs only one', () => {
   const found = violations([
     write('library.local_albums', 'update', { folders: ['cases/a-copy', 'Mastodon/Crack The Skye'], match: 'all' }),

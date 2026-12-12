@@ -1640,6 +1640,14 @@ def test_cleanup_only_reaps_stale_owner_resets_tables_and_releases_without_start
 
     monkeypatch.setattr(isolatedLibraryApp, "reset_application_tables", reset)
 
+    def end_exited_app_sessions(database_urls):
+        owner = json.loads((lock_path / "owner.json").read_text(encoding="utf-8"))
+        assert owner["token"] != "stale", "the stopped app's sessions end once the cleanup owns the lock"
+        events.append(f"sessions.end:{','.join(database_urls)}")
+        return []
+
+    monkeypatch.setattr(isolatedLibraryApp, "end_sessions_of_exited_isolated_apps", end_exited_app_sessions)
+
     def unexpected(name):
         def fail(*_args, **_kwargs):
             raise AssertionError(f"cleanup-only unexpectedly called {name}")
@@ -1663,7 +1671,7 @@ def test_cleanup_only_reaps_stale_owner_resets_tables_and_releases_without_start
     else:
         isolatedLibraryApp.main()
 
-    assert events == ["database.reset:setup"]
+    assert events == ["sessions.end:setup,runtime", "database.reset:setup"]
     assert not lock_path.exists()
 
 

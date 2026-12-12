@@ -106,18 +106,22 @@ def provision_performance_auth_owner(runtime_database_url: str, *, seed_expanded
 
     config = build_auth_config()
     config["ALBUM_HAVEN_APP_DATABASE_URL"] = runtime_database_url
-    credential = hash_password(
-        PERFORMANCE_AUTH_PASSWORD,
-        username=PERFORMANCE_AUTH_USERNAME,
-        email=PERFORMANCE_AUTH_EMAIL,
-        breached_checker=lambda _password: False,
-        argon2=config["argon2"],
-        policy_version=config["argon2_policy_version"],
-    )
-    owner = PostgresAuthBootstrapService(config).reconcile_owner(
-        encoded_hash=credential.encoded_hash,
-        hash_policy_version=credential.policy_version,
-    )
+    # reconcile_owner rewrites the owner rows (and their updated_at) even when nothing differs, so an
+    # owner an earlier start of this database already reconciled is left as it is (P9-CI-033).
+    account_id = _reconciled_owner_account_id(runtime_database_url, config.get("bootstrap_email_normalized"))
+    if account_id is None:
+        credential = hash_password(
+            PERFORMANCE_AUTH_PASSWORD,
+            username=PERFORMANCE_AUTH_USERNAME,
+            email=PERFORMANCE_AUTH_EMAIL,
+            breached_checker=lambda _password: False,
+            argon2=config["argon2"],
+            policy_version=config["argon2_policy_version"],
+        )
+        account_id = PostgresAuthBootstrapService(config).reconcile_owner(
+            encoded_hash=credential.encoded_hash,
+            hash_policy_version=credential.policy_version,
+        ).account_id
 
     if seed_expanded_artist_tree:
         # Fixture setup only, before app startup. Existing rows belong to saved
@@ -128,11 +132,41 @@ def provision_performance_auth_owner(runtime_database_url: str, *, seed_expanded
                        (account_id, client_profile, preferences)
                    values (%s, 'web_desktop', %s::jsonb)
                    on conflict (account_id, client_profile) do nothing""",
-                (owner.account_id, json.dumps({"shellLayoutPreferences": {
+                (account_id, json.dumps({"shellLayoutPreferences": {
                     "contextualPaneWidthPx": 320, "infoDrawerWidthPx": 360,
                     "artistTreeFolded": False,
                 }})),
             )
+
+
+def _reconciled_owner_account_id(runtime_database_url: str, email: object) -> int | None:
+    """The bootstrap owner's account when every row reconcile_owner writes already holds what it would
+    write (PostgresAuthBootstrapService.reconcile_owner): the identity, the local library's owner and
+    membership, and a credential. None when any of them differs."""
+    if not str(email or "").strip():
+        return None
+    with _connect(runtime_database_url) as connection:
+        row = connection.execute(
+            """select app.accounts.id
+               from app.bootstrap_owners
+               join app.accounts on app.accounts.id = app.bootstrap_owners.account_id
+               join library.libraries on library.libraries.library_kind = 'local'
+                and library.libraries.owner_account_id = app.accounts.id
+               join library.library_memberships on library.library_memberships.library_id = library.libraries.id
+                and library.library_memberships.account_id = app.accounts.id
+                and library.library_memberships.membership_role = 'owner'
+               where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+                 and app.accounts.display_name = 'Rendref' and app.accounts.account_kind = 'bootstrap_owner'
+                 and app.accounts.username_display = 'Rendref' and app.accounts.username_normalized = 'rendref'
+                 and app.accounts.contact_email = %(email)s and app.accounts.contact_email_normalized = %(email)s
+                 and app.accounts.is_active and app.accounts.disabled_at is null
+                 and app.accounts.disabled_reason is null
+                 and (select count(*) from library.libraries where library_kind = 'local') = 1
+                 and exists (select 1 from app.account_credentials
+                             where app.account_credentials.account_id = app.accounts.id)""",
+            {"email": str(email).strip()},
+        ).fetchone()
+    return int(row[0]) if row else None
 
 
 class _ProcessIdentityState(Enum):

@@ -45,7 +45,7 @@ from music_app.services.library import (
     split_album_artist_members,
     split_release_artists,
 )
-from music_app.services.library_inventory_postgres import local_inventory_identity_key
+from music_app.services.library_inventory_postgres import local_inventory_identity_key, read_without_sequential_scans
 from music_app.services.library_roots import build_root_provenance_payload, summarize_root_provenance_payloads
 from music_app.services.metadata import normalize_exception_value
 from music_app.services.music_identity_matching import same_artist_credit_spelling
@@ -588,10 +588,11 @@ class PostgresScanCacheAdapter:
         if not paths:
             return {}
         with self._connect_to_database() as connection:
-            rows = connection.execute(
+            # Keyed by path: a small library's statistics would scan whole tables instead.
+            rows = read_without_sequential_scans(connection, lambda: connection.execute(
                 _load_file_entries_sql(targeted_paths=True),
                 {"source": _SOURCE, "paths": sorted(paths)},
-            ).fetchall()
+            ).fetchall(), reset=False)
         return dict(
             hydrated
             for row in rows

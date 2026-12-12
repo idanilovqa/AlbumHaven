@@ -11084,6 +11084,8 @@ def test_postgres_album_payloads_by_track_paths_exclude_stale_track_files_from_b
             return False
 
         def execute(self, sql, params=None):
+            if str(sql).startswith("SET LOCAL enable_seqscan"):  # the read's planner setting, not the read
+                return FakeCursor()
             executed.append(sql)
             executed.append(dict(params or {}))
             return FakeCursor()
@@ -11196,6 +11198,8 @@ def test_postgres_album_payloads_by_track_paths_applies_separate_release_split_t
             return False
 
         def execute(self, sql, params=None):
+            if str(sql).startswith("SET LOCAL enable_seqscan"):  # the read's planner setting, not the read
+                return FakeCursor()
             executed.append(sql)
             executed.append(dict(params or {}))
             return FakeCursor()
@@ -11304,6 +11308,8 @@ def test_postgres_album_payloads_by_track_paths_excludes_any_custom_exception_ty
             return False
 
         def execute(self, sql, params=None):
+            if str(sql).startswith("SET LOCAL enable_seqscan"):  # the read's planner setting, not the read
+                return FakeCursor()
             executed.append(sql)
             executed.append(dict(params or {}))
             return FakeCursor()
@@ -11370,6 +11376,8 @@ def test_postgres_album_payloads_by_track_paths_excludes_exception_track_and_kee
             return False
 
         def execute(self, sql, params=None):
+            if str(sql).startswith("SET LOCAL enable_seqscan"):  # the read's planner setting, not the read
+                return FakeCursor()
             executed.append(sql)
             executed.append(dict(params or {}))
             return FakeCursor()
@@ -19835,7 +19843,9 @@ def test_cover_lookup_track_path_reads_lease_the_shared_browse_pool(monkeypatch)
             return []
 
     class _Connection:
-        def execute(self, _sql, params):
+        def execute(self, _sql, params=None):
+            if _sql.startswith("SET LOCAL enable_seqscan"):  # the read's planner setting, not the read
+                return _Rows()
             assert params == {"track_paths": ["N:/Album/01.flac"]}
             return _Rows()
 

@@ -2855,41 +2855,48 @@ def persist_preloaded_fixture_library_root(
         raise RuntimeError("Preloaded fixture has no persisted main-library root.")
 
     rebase_preloaded_fixture_paths(database_url, media_root)
-    save_library_root_settings(
-        config,
-        {
-            **current_settings,
-            "main_library_roots": [
-                {
-                    **current_main_roots[0],
-                    "path": str(media_root),
-                    "layout_mode": "artist",
-                },
-                *current_main_roots[1:],
-            ]
-        },
-    )
+    main_root = {**current_main_roots[0], "path": str(media_root), "layout_mode": "artist"}
+    # Each write below is skipped when an earlier start of this image already made it (P9-CI-033).
+    if main_root != current_main_roots[0]:
+        save_library_root_settings(
+            config,
+            {**current_settings, "main_library_roots": [main_root, *current_main_roots[1:]]},
+        )
     with connect(database_url) as connection:
         row = connection.execute(
             """
-            update library.libraries
-            set metadata = jsonb_set(
-              coalesce(library.libraries.metadata, '{}'::jsonb),
-              '{scan_cache,library_root_identity}',
-              to_jsonb(%(root_identity)s::text),
-              true
+            with local_library as (
+              select library.libraries.id
+              from library.libraries
+              join app.bootstrap_owners
+                on app.bootstrap_owners.account_id = library.libraries.owner_account_id
+              where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+                and library.libraries.name = 'Local Library'
+                and library.libraries.library_kind = 'local'
+            ), updated as (
+              update library.libraries
+              set metadata = jsonb_set(
+                coalesce(library.libraries.metadata, '{}'::jsonb),
+                '{scan_cache,library_root_identity}',
+                to_jsonb(%(root_identity)s::text),
+                true
+              )
+              from local_library
+              where library.libraries.id = local_library.id
+                and library.libraries.metadata #>> '{scan_cache,library_root_identity}'
+                    is distinct from %(root_identity)s::text
             )
-            from app.bootstrap_owners
-            where app.bootstrap_owners.account_id = library.libraries.owner_account_id
-              and app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
-              and library.libraries.name = 'Local Library'
-              and library.libraries.library_kind = 'local'
-            returning library.libraries.id
+            select id from local_library
             """,
             {"root_identity": library_root_cache_identity(config)},
         ).fetchone()
         if row is None:
             raise RuntimeError("Preloaded fixture has no bootstrap local library.")
+
+
+# How old a seeded verified miss may be and still stand for this start: far under the app's negative
+# cache lifetime, and longer than any functional shard runs.
+FUNCTIONAL_COVER_MISS_FRESH_SECONDS = 6 * 60 * 60
 
 
 def seed_functional_cover_search_cache(
@@ -2994,13 +3001,24 @@ def seed_functional_cover_search_cache(
 
     cache = CoverSearchCache(setup_database_url, connect=connect)
     seed_time = time.time() if updated_at is None else float(updated_at)
-    seeded_keys: set[str] = set()
+    seeded_keys: list[str] = []
     for artist, album, year, edition in cache_rows:
         cache_key = cover_query_key(artist, album, edition or None, year)
         if cache_key in seeded_keys:
             raise RuntimeError(f"functional cover-cache seed key is duplicated: {cache_key}")
-        seeded_keys.add(cache_key)
-        cache.set(cache_key, {"updated_at": seed_time, "missing": True})
+        seeded_keys.append(cache_key)
+    # A miss an earlier start of this image seeded and that is still fresh is left as it is, so a
+    # start on a settled image rewrites nothing (P9-CI-033).
+    current = cache.get_many(seeded_keys)
+    for cache_key in seeded_keys:
+        entry = current.get(cache_key) or {}
+        seeded_at = entry.get("updated_at")
+        fresh = (
+            entry.get("missing") is True and set(entry) == {"updated_at", "missing"}
+            and isinstance(seeded_at, (int, float)) and 0 <= seed_time - seeded_at < FUNCTIONAL_COVER_MISS_FRESH_SECONDS
+        )
+        if not fresh:
+            cache.set(cache_key, {"updated_at": seed_time, "missing": True})
     cache.save()
     return len(seeded_keys)
 
@@ -3175,9 +3193,17 @@ def seed_cover_lookup_local_inventory(database_url, library_root):
     if root is None:
         raise RuntimeError("Canonical cover fixture must resolve to an album root before startup")
     repository = LocalCoverInventoryRepository(inventory_config)
+    candidates = discover_local_cover_inventory(root, inventory_config)
+    published = repository.get(root)
+    if (
+        published and published["available"] and published["complete"] and not published["error"]
+        and published["candidates"] == candidates and repository.root_for_tracks(paths) == root
+    ):
+        # An earlier start of this image published exactly this inventory (P9-CI-033).
+        return
     repository.request_context(paths, foreground=False)
     repository.publish_context(context_key(paths), 1, root, foreground=False)
-    repository.publish(root, 1, discover_local_cover_inventory(root, inventory_config))
+    repository.publish(root, 1, candidates)
 
 
 def ensure_provider_storage_policy_cover_spec(

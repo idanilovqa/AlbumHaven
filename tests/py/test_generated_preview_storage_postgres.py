@@ -200,6 +200,8 @@ def test_record_inventory_upserts_only_published_preview_metadata():
     assert "insert into app.generated_preview_inventory" in sql
     assert "on conflict (managed_relative_path) do update" in sql
     assert "current_path = excluded.current_path" in sql
+    # An identical preview keeps its updated_at; the row still returns for the relocation steps.
+    assert "else generated_preview_inventory.updated_at" in sql and "returning *" in sql
     assert "insert into app.generated_preview_relocation_items" in sql
     assert "for update" in sql
     assert "reopened as" in sql
@@ -437,3 +439,49 @@ def test_covered_source_paths_lists_where_the_moves_previews_came_from():
     sql, params = connection.calls[0]
     assert "select distinct source_path from app.generated_preview_relocation_items" in sql
     assert params == {"operation_id": "10e2fc89-439a-4f74-a508-97596cf20771"}
+
+
+def test_an_identical_inventory_upsert_keeps_updated_at_and_a_change_moves_it():
+    # Real Postgres: an unchanged preview leaves its row's value as it was (P9-CI-033, owner-approved).
+    import os
+    import time
+
+    import psycopg
+    from psycopg.rows import dict_row
+
+    from tests.e2e.support import isolatedPostgres
+
+    if not os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV):
+        pytest.skip("Dedicated isolated Postgres URLs are not configured.")
+    setup_url, runtime_url = isolatedPostgres.resolve_isolated_database_urls()
+    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    repository = PostgresGeneratedPreviewStorageRepository({"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url})
+    relative = f"v1/cover_variants/ab/ab{os.getpid():x}{time.monotonic_ns():x}.jpg"
+    preview = {
+        "current_path": f"D:/Music/Album/.album-haven/cover_variants/{relative[-30:]}",
+        "album_preview_path": f"D:/Music/Album/.album-haven/cover_variants/{relative[-30:]}",
+        "managed_relative_path": relative,
+        "byte_count": 123,
+        "sha256": "b" * 64,
+    }
+
+    def updated_at():
+        with psycopg.connect(setup_url, row_factory=dict_row) as connection:
+            return connection.execute(
+                "select updated_at from app.generated_preview_inventory where managed_relative_path = %s",
+                (relative,),
+            ).fetchone()["updated_at"]
+
+    try:
+        first = repository.record_inventory(**preview)
+        recorded = updated_at()
+        time.sleep(0.05)
+        again = repository.record_inventory(**preview)
+        assert again["id"] == first["id"] and updated_at() == recorded
+        time.sleep(0.05)
+        repository.record_inventory(**{**preview, "byte_count": 124})
+        assert updated_at() > recorded
+    finally:
+        with psycopg.connect(setup_url) as connection:
+            connection.execute("delete from app.generated_preview_inventory where managed_relative_path = %s", (relative,))
+            connection.commit()

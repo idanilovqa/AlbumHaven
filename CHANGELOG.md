@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.14 - 2026-12-12
+## Unreleased
 
 - Multi-root follow-on fixes from the Sandbox1 acceptance:
   - Search: reloading the page during a search keeps its results on screen and never opens Loose Tracks. While a search lists artists, the Artists tree buttons carry the search dot, drawn in the player's main colour in every theme.
@@ -8,6 +8,16 @@
   - Album Details: the second artbox stores, stacks and browses up to three ordered covers of its own, through the same Cover Look Up as the first. Stepping one artbox never changes the other, and both show their front art at one size. A second artbox saved with no cover stays, empty, and the cover stack never blanks or reloads after a shuffle or a save.
   - Problematic Files: a CUE sheet whose audio has no album is listed, with its path; owners can open its folder.
   - Saves: each track file's system identity is stored when it is indexed, and media writes hold Postgres reservations that check that identity before writing. A whole-root reservation holds a bounded number of locks.
+
+## 0.12.14 - 2026-12-12
+
+- Tests only, no change to the app: the long loop test (FTC-UTIL-LOOPS-021) measures the bottom player and the saved-loop buttons only after their animations end, and it deletes the loops it saved even when it fails, so a retry starts from an empty Loops tab.
+
+## 0.12.13 - 2026-12-11
+
+- Cover Look Up: after the library watcher finds a new album and looks up its cover automatically, the first Cover Look Up opening shows the found cover's card from the image the lookup already downloaded, instead of downloading it from the provider again. This also makes the browser test FTC-COVERS-018 stable.
+- Player: a song you start and then leave right away (reload or close the page) is still restored when you come back.
+- Edit Tags: while the editor opens, its title names the album you are opening, never the one it showed last.
 
 ## 0.12.12 - 2026-12-11
 

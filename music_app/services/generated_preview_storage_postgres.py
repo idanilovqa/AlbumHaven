@@ -487,7 +487,15 @@ def _record_inventory_sql() -> str:
               album_preview_path = excluded.album_preview_path,
               byte_count = excluded.byte_count,
               sha256 = excluded.sha256,
-              updated_at = now()
+              -- Unchanged when the recorded preview is identical; the row still returns for what follows.
+              updated_at = case
+                when (generated_preview_inventory.current_path, generated_preview_inventory.album_preview_path,
+                      generated_preview_inventory.byte_count, generated_preview_inventory.sha256)
+                     is distinct from
+                     (excluded.current_path, excluded.album_preview_path, excluded.byte_count, excluded.sha256)
+                then now()
+                else generated_preview_inventory.updated_at
+              end
           returning *
         ), desired as (
           select storage.*,

@@ -1536,7 +1536,22 @@ class VirtualArtistGrid {
     return this._userScrollIntentGeneration;
   }
 
+  // A restore that moves the gallery is logged with where it moved from and the anchor it followed: a settle once
+  // restored an anchor thousands of pixels back with no input (FTC-GALLERY-NAV-036).
   restoreScrollAnchor(anchor) {
+    const from = Number(this.scrollEl?.scrollTop || 0);
+    this.restoreScrollAnchorPosition(anchor);
+    if (!this.scrollEl || !anchor || Math.abs(Number(this.scrollEl.scrollTop || 0) - from) <= 1) return;
+    this.recordDiagnosticEvent('scroll-anchor-restored', {
+      from,
+      albumKey: String(anchor.albumKey || ''),
+      sectionOccurrenceKey: String(anchor.sectionOccurrenceKey || anchor.sectionKey || ''),
+      offsetTop: Number(anchor.offsetTop || 0),
+      capturedScrollTop: Number(anchor.scrollTop || 0),
+    });
+  }
+
+  restoreScrollAnchorPosition(anchor) {
     if (!this.scrollEl || !anchor) return;
     this.scrollEl.scrollLeft = Number(anchor.scrollLeft || 0);
     // At the root, hydration must preserve the top rather than follow a preview card.
@@ -2909,7 +2924,11 @@ class VirtualArtistGrid {
     this._deferredResizeOptions = null;
     if (isArtistTreeTransitioning() && !options.artistTreeSettlement) return;
     this.lastKey = '';
+    const before = { layoutWidthBefore: this._layoutWidth, columnsBefore: this.columns, cardTrackWidthBefore: this.cardTrackWidth };
     if (this.recalculate(options) === false) return;
+    this.recordDiagnosticEvent('resize-applied', {
+      ...before, layoutWidth: this._layoutWidth, columns: this.columns, cardTrackWidth: this.cardTrackWidth,
+    });
     this.render(true);
     this.scheduleMeasureRows(true);
   }

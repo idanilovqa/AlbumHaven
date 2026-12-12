@@ -27,6 +27,24 @@ const MISSING_PROJECTION_SETUP_GROUPS = Object.freeze(new Set(['startup-projecti
 // The specs whose path makes the managed app seed every functional cover as a miss at start
 // (run-playwright.cjs shouldSeedAllFunctionalCoverMisses): their start differs from the settled one.
 const SEED_ALL_COVER_MISSES_SPEC = /(?:^|[\\/])sparseTagEditReconciliation\.spec\.js$/i;
+const FIRST_START_CASES_PATH = path.join(__dirname, '..', '..', 'tests', 'ci', 'functional-first-start-cases.json');
+
+// The reviewed cases that assert the fixture's first start (tests/ci/functional-first-start-cases.json).
+function loadFirstStartCases(filePath = FIRST_START_CASES_PATH) {
+  const list = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  for (const entry of list.cases || []) {
+    if (!entry.case || !String(entry.reason || '').trim()) {
+      throw new Error(`a first-start case needs its case and the first-start behavior it asserts: ${JSON.stringify(entry)}`);
+    }
+  }
+  return new Set((list.cases || []).map((entry) => entry.case));
+}
+
+// The cases that always run in an invocation of their own: known polluters until fixed, and first-start
+// cases, whose unsettled start the image restore contains.
+function isolatedFunctionalCases(knownPolluters = loadKnownPolluters(), firstStartCases = loadFirstStartCases()) {
+  return new Set([...knownPolluterCases(knownPolluters), ...firstStartCases]);
+}
 const OWNER_RUNTIME_ENV_KEYS = Object.freeze([
   'MUSIC_DIR',
   'MUSIC_APP_DATA_DIR',
@@ -351,7 +369,7 @@ function appEnvironmentKey(ownedCase) {
 // invocation, each mutator gets its own, and isolated app processes share their setup group.
 // The shard runner executes these groups; the packer keeps each group whole on one shard.
 // A case on the known-polluter list (functional-write-guard.cjs) always gets an invocation of its own.
-function functionalInvocationGroups(ownedCases, matrixRows, isolatedCases = knownPolluterCases()) {
+function functionalInvocationGroups(ownedCases, matrixRows, isolatedCases = isolatedFunctionalCases()) {
   const matrixByCase = new Map(matrixRows.map((row) => [caseKey(row), row]));
   const groups = [];
   const groupByKey = new Map();
@@ -443,7 +461,7 @@ function functionalInvocationGroups(ownedCases, matrixRows, isolatedCases = know
   return groups;
 }
 
-function executionWavesForShard(shard, matrixRows, isolatedCases = knownPolluterCases()) {
+function executionWavesForShard(shard, matrixRows, isolatedCases = isolatedFunctionalCases()) {
   const ownedCases = (shard.invocations || []).flatMap((invocation) => (
     (invocation.cases || []).map((ownedCase) => ({
       ...ownedCase,
@@ -504,16 +522,10 @@ function runFunctionalShard(contract, shardName, options = {}) {
   const caseMatrix = options.caseMatrix || loadFunctionalCaseMatrix(repoRoot);
   const writeAllowlist = options.writeAllowlist || loadFunctionalWriteAllowlist(repoRoot);
   const knownPolluters = options.knownPolluters || loadKnownPolluters();
-  const executionWaves = executionWavesForShard(shard, caseMatrix, knownPolluterCases(knownPolluters));
-  // Required here, not at load: the review-scope job loads this module without installed packages.
-  const firstStartCases = options.firstStartCases || require('./functional-restart-cases.cjs').detectRestartCases(
-    repoRoot,
-    caseMatrix,
-    // A spec that is not there fails its own invocation; it restarts nothing.
-    new Set(executionWaves.flatMap((wave) => wave.invocations.flatMap((invocation) => (
-      invocation.cases.map((ownedCase) => normalizeTestPath(ownedCase.test))
-    ))).filter((spec) => fs.existsSync(path.join(repoRoot, spec)))),
-  ).restartCases;
+  const firstStartCases = options.firstStartCases || loadFirstStartCases();
+  const executionWaves = executionWavesForShard(shard, caseMatrix, isolatedFunctionalCases(knownPolluters, firstStartCases));
+  // One shard proves the settled start settles; the others only build the started image.
+  const provesSettledStart = options.provesSettledStart ?? shardName === contract.shards[0].name;
   const settledInvocations = executionWaves.flatMap((wave) => wave.invocations)
     .filter((invocation) => startsSettled(invocation, firstStartCases));
   const outputRoot = assertRunnerTempChild(
@@ -537,6 +549,8 @@ function runFunctionalShard(contract, shardName, options = {}) {
     'functional source fixture root',
   );
   const sourceFixtureRoot = path.resolve(String(env.ALBUM_HAVEN_FIXTURE_ROOT || '').trim());
+  // The media the settled start leaves, captured beside the started image (runMediaCheckpoint).
+  const startedMediaRoot = path.join(fixtureWorkRoot, 'started-media', 'media');
   if (!String(env.ALBUM_HAVEN_FIXTURE_ROOT || '').trim()
     || !fs.statSync(sourceFixtureRoot, { throwIfNoEntry: false })?.isDirectory()
     || !fs.statSync(path.join(sourceFixtureRoot, 'media'), { throwIfNoEntry: false })?.isDirectory()) {
@@ -623,15 +637,18 @@ function runFunctionalShard(contract, shardName, options = {}) {
   // A restore after an invocation also checks it: the media it changed outside its cases' ownership
   // is reported, and fails the shard (naming those cases) once ownership is enforced. The media is
   // restored either way, so the cases that follow run on restored state.
-  const runMediaCheckpoint = (mode, guarded = null) => {
+  // `variant` names the media the restore returns to: the fixture's, or (for the started image) the
+  // media as the settled start left it, captured beside the image (mode 'capture').
+  const runMediaCheckpoint = (mode, guarded = null, variant = 'ready') => {
     const startedAt = performance.now();
     const result = spawnSyncFn(
       process.execPath,
       [
         mediaCheckpointPath,
         `--mode=${mode}`,
-        `--source-media-root=${path.join(immutableFixtureRoot, 'media')}`,
+        `--source-media-root=${variant === 'started' ? startedMediaRoot : path.join(immutableFixtureRoot, 'media')}`,
         `--writable-media-root=${path.join(sourceFixtureRoot, 'media')}`,
+        ...(mode === 'capture' ? [`--target-media-root=${startedMediaRoot}`] : []),
       ],
       {
         cwd: repoRoot,
@@ -643,7 +660,7 @@ function runFunctionalShard(contract, shardName, options = {}) {
     );
     const output = String(result.stdout || '');
     if (output) process.stdout.write(output);
-    timing(`media-${mode}`, startedAt);
+    timing(`media-${mode}`, startedAt, { variant });
     if (!guarded || mode !== 'restore' || result.error || result.status !== 0) return result;
     const report = lastJsonLine(output, (line) => Array.isArray(line?.changed));
     if (!report) return { ...result, status: 1 };
@@ -734,29 +751,30 @@ function runFunctionalShard(contract, shardName, options = {}) {
     })}\n`);
     return { ok: true, report };
   };
-  // Freezes ready after one settled start as the started image, then proves a second start on it
-  // writes nothing new (reported; a write there is startup work that never settles). Leaves the job
-  // database dirty.
+  // Freezes ready after one settled start as the started image, its rows and the media it wrote
+  // together. On the proving shard only, a second start then shows it writes nothing new (reported; a
+  // write there is startup work that never settles). Leaves the job database dirty and the media
+  // equal to the started image's.
   const settleStartedImage = () => {
     const first = settleStart('settle-start-1');
     if (first.signal) return { signal: first.signal };
     if (first.error || first.status !== 0) return { ok: false };
     const firstWrites = reportStartWrites(1, 'ready');
     if (firstWrites.signal) return firstWrites;
-    // The files the first start wrote: the started image keeps its rows, the media goes back.
-    const firstMedia = runMediaCheckpoint('restore');
-    if (firstMedia.signal) return { signal: firstMedia.signal };
+    const captured = runMediaCheckpoint('capture');
+    if (captured.signal) return { signal: captured.signal };
     const frozen = runImage('freeze');
     if (frozen.signal) return { signal: frozen.signal };
-    if (!firstWrites.ok || firstMedia.error || firstMedia.status !== 0 || frozen.error || frozen.status !== 0) {
+    if (!firstWrites.ok || captured.error || captured.status !== 0 || frozen.error || frozen.status !== 0) {
       return { ok: false };
     }
+    if (!provesSettledStart) return { ok: true };
     const second = settleStart('settle-start-2');
     if (second.signal) return { signal: second.signal };
     if (second.error || second.status !== 0) return { ok: false };
     const secondWrites = reportStartWrites(2, 'started');
     if (secondWrites.signal) return secondWrites;
-    const secondMedia = runMediaCheckpoint('restore');
+    const secondMedia = runMediaCheckpoint('restore', null, 'started');
     if (secondMedia.signal) return { signal: secondMedia.signal };
     process.stdout.write(`[functional-shard-settled-start] ${JSON.stringify({
       shard: shardName,
@@ -799,15 +817,22 @@ function runFunctionalShard(contract, shardName, options = {}) {
   // The build leaves the job database equal to the ready image; any invocation, fixture or scenario
   // load afterwards may change it.
   let pristineVariant = 'ready';
+  // The variant whose media the writable tree holds ('missing' and 'deploy' use the fixture's).
+  let mediaVariant = 'ready';
+  const mediaOf = (variant) => (variant === 'started' ? 'started' : 'ready');
   if (settledInvocations.length) {
     const settled = settleStartedImage();
     if (settled.signal) return { exitCode: 1, signal: settled.signal };
     pristineVariant = null;
     if (settled.ok) {
+      mediaVariant = 'started';
       for (const invocation of settledInvocations) invocation.imageVariant = 'started';
     } else {
-      // Without a started image every invocation starts on ready, as before.
+      // Without a started image every invocation starts on ready, as before, on the fixture's media.
       failed = true;
+      const mediaReadyResult = runMediaCheckpoint('restore');
+      if (mediaReadyResult.signal) return { exitCode: 1, signal: mediaReadyResult.signal };
+      if (mediaReadyResult.error || mediaReadyResult.status !== 0) return { exitCode: 1, signal: null };
     }
   }
 
@@ -816,10 +841,19 @@ function runFunctionalShard(contract, shardName, options = {}) {
   execution: for (const wave of executionWaves) {
     for (const invocation of wave.invocations) {
       if (previousInvocation) {
-        const mediaRestoreResult = runMediaCheckpoint('restore', previousInvocation);
+        const mediaRestoreResult = runMediaCheckpoint('restore', previousInvocation, mediaVariant);
         if (mediaRestoreResult.signal) return { exitCode: 1, signal: mediaRestoreResult.signal };
         if (mediaRestoreResult.unowned) failed = true;
         if (mediaRestoreResult.error || mediaRestoreResult.status !== 0) {
+          failed = true;
+          break execution;
+        }
+      }
+      if (mediaVariant !== mediaOf(invocation.imageVariant)) {
+        mediaVariant = mediaOf(invocation.imageVariant);
+        const mediaSwitchResult = runMediaCheckpoint('restore', null, mediaVariant);
+        if (mediaSwitchResult.signal) return { exitCode: 1, signal: mediaSwitchResult.signal };
+        if (mediaSwitchResult.error || mediaSwitchResult.status !== 0) {
           failed = true;
           break execution;
         }
@@ -945,9 +979,14 @@ function runFunctionalShard(contract, shardName, options = {}) {
       if (result.error || result.status !== 0) failed = true;
     }
   }
-  const mediaRestoreResult = runMediaCheckpoint('restore', previousInvocation);
+  const mediaRestoreResult = runMediaCheckpoint('restore', previousInvocation, mediaVariant);
   if (mediaRestoreResult.signal) return { exitCode: 1, signal: mediaRestoreResult.signal };
   if (mediaRestoreResult.unowned || mediaRestoreResult.error || mediaRestoreResult.status !== 0) failed = true;
+  if (mediaVariant !== 'ready') {
+    const mediaReadyResult = runMediaCheckpoint('restore');
+    if (mediaReadyResult.signal) return { exitCode: 1, signal: mediaReadyResult.signal };
+    if (mediaReadyResult.error || mediaReadyResult.status !== 0) failed = true;
+  }
   const restoreResult = runImage('restore', 'ready');
   if (restoreResult.signal) return { exitCode: 1, signal: restoreResult.signal };
   if (restoreResult.error || restoreResult.status !== 0) failed = true;
@@ -962,8 +1001,10 @@ function runFunctionalShard(contract, shardName, options = {}) {
 
 // An invocation starts on the settled image ('started') only when its app starts exactly as the
 // runner's settle-only start did (default config and project, no app environment, fixture scenario,
-// MusicBrainz fixture or cover-miss seeding) and none of its cases tests a start: a case that restarts
-// the app (firstStartCases) keeps the unsettled 'ready' image, and 'missing' stays as it is.
+// MusicBrainz fixture or cover-miss seeding) and none of its cases asserts the first start
+// (firstStartCases, a reviewed list). Those keep the unsettled 'ready' image in invocations of their
+// own, and 'missing' stays as it is. A case that restarts the app starts settled: a restart on a
+// settled image writes nothing new.
 function startsSettled(invocation, firstStartCases) {
   return invocation.imageVariant === 'ready'
     && invocation.config === 'playwright.config.js'
@@ -1126,6 +1167,7 @@ module.exports = {
   unownedTableWrites,
   runFunctionalShard,
   startsSettled,
+  loadFirstStartCases,
   validateFunctionalShardContract,
 };
 

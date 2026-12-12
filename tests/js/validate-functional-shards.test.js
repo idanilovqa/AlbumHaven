@@ -650,15 +650,22 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
       && call.args.some((arg) => arg.includes('album_haven_ci_f_123'))
     )));
     assert.equal(playwrightCalls.length, invocationCount, 'a failed invocation must not hide later cases');
-    assert.deepEqual(
-      mediaCalls.map((call) => call.args[1]),
-      // Two after the settle-only starts.
-      [...Array(invocationCount + 2).fill('--mode=restore'), '--mode=verify'],
-    );
+    const modes = mediaCalls.map((call) => call.args[1]);
+    // The settled start's media captured, put back after the proving start, a restore after every
+    // invocation (and one more wherever the next invocation's image keeps other media), then the verify.
+    assert.deepEqual(modes.slice(0, 2), ['--mode=capture', '--mode=restore']);
+    assert.equal(modes.at(-1), '--mode=verify');
+    assert.ok(modes.slice(2, -1).every((mode) => mode === '--mode=restore'));
+    assert.ok(modes.length >= invocationCount + 3);
+    const startedMedia = path.join(runnerTemp, 'fixture-work', 'started-media', 'media');
+    const sourceOf = (call) => call.args.find((arg) => arg.startsWith('--source-media-root=')).split('=').slice(1).join('=');
     assert.ok(mediaCalls.every((call) => (
-      call.args.includes(`--source-media-root=${path.join(sourceFixtureRoot, 'media')}`)
+      [path.join(sourceFixtureRoot, 'media'), startedMedia].includes(sourceOf(call))
       && call.args.includes(`--writable-media-root=${path.join(fixtureRoot, 'media')}`)
     )));
+    // The job ends on the fixture's own media.
+    assert.equal(sourceOf(mediaCalls.at(-2)), path.join(sourceFixtureRoot, 'media'));
+    assert.equal(sourceOf(mediaCalls.at(-1)), path.join(sourceFixtureRoot, 'media'));
   const scenarios = calls.filter((call) => call.args[0].endsWith('load-fixture-profile.py'));
   assert.equal(scenarios.length, 1);
   assert.ok(scenarios[0].args.includes('--scenario=notificationIdentity'));
@@ -1305,7 +1312,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
 
 function runImageVariantShard(validator, {
   buildResult = goldenImageBuilt(), mediaChanged = () => [], writeAllowlist, touchedTables = {}, rowAudit,
-  firstStartCases, settleResult = { status: 0, signal: null }, startWrites = () => [],
+  firstStartCases, settleResult = { status: 0, signal: null }, startWrites = () => [], provesSettledStart,
 } = {}) {
   const { shard, matrix } = invocationIsolationFixture();
   const rebuild = matrix.find((row) => row.case === 'explicit isolated A');
@@ -1332,6 +1339,7 @@ function runImageVariantShard(validator, {
       caseMatrix: matrix,
       ...(writeAllowlist ? { writeAllowlist } : {}),
       ...(firstStartCases ? { firstStartCases } : {}),
+      ...(provesSettledStart === undefined ? {} : { provesSettledStart }),
       env: {
         RUNNER_TEMP: runnerTemp,
         ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT: path.join(runnerTemp, 'output'),
@@ -1402,7 +1410,19 @@ validatorTest('a settle-only start runs the default functional start with no cas
   assert.match(output, /\[functional-shard-settled-start\] \{"shard":"invocation-isolation","settledInvocations":2,"secondStartWrites":0\}/);
 });
 
-validatorTest('a case that restarts the app keeps the unsettled ready image', () => {
+validatorTest('a shard that does not prove the settled start makes one settle-only start and keeps its media', () => {
+  const validator = loadValidator();
+  const { result, calls, output } = runImageVariantShard(validator, { provesSettledStart: false });
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+  assert.equal(calls.filter((call) => call.args[0].endsWith('run-playwright.cjs') && !isTestInvocation(call)).length, 1);
+  assert.doesNotMatch(output, /functional-shard-settled-start/);
+  const media = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs')).map((call) => call.args[1]);
+  assert.equal(media[0], '--mode=capture');
+  const invocations = calls.filter(isTestInvocation);
+  assert.ok(invocations.length > 0);
+});
+
+validatorTest('a case that asserts the first start keeps the unsettled ready image', () => {
   const validator = loadValidator();
   const { result, calls } = runImageVariantShard(validator, { firstStartCases: new Set(['reads baseline B']) });
   assert.deepEqual(result, { exitCode: 0, signal: null });
@@ -1429,6 +1449,13 @@ validatorTest('a failed settle-only start fails the shard and every case still r
   assert.deepEqual(result, { exitCode: 1, signal: null });
   assert.equal(calls.filter(isTestInvocation).length, 3);
   assert.ok(!imageSequence(calls).some((step) => step.includes('started') || step.includes('freeze')));
+  // The failed start's files go back before the first case.
+  const settleAt = calls.findIndex((call) => call.args[0].endsWith('run-playwright.cjs') && !isTestInvocation(call));
+  const firstCaseAt = calls.findIndex(isTestInvocation);
+  assert.ok(calls.slice(settleAt, firstCaseAt).some((call) => (
+    call.args[0].endsWith('restore-functional-media.cjs') && call.args.includes('--mode=restore')
+    && !call.args.some((arg) => arg.includes('started-media'))
+  )));
 });
 
 validatorTest('only a default functional start without app environment, scenario or cover-miss seeding starts settled', () => {
@@ -1465,26 +1492,34 @@ validatorTest('start-up rebuild cases start on the missing-projection image and 
       return shard.invocations[0].cases.filter((ownedCase) => pattern.test(ownedCase.case))
         .map((ownedCase) => ownedCase.case).join(', ');
     }
-    if (call.args[0].endsWith('restore-functional-media.cjs')) return `media:${call.args[1]}`;
+    if (call.args[0].endsWith('restore-functional-media.cjs')) {
+      const started = call.args.some((arg) => arg.startsWith('--source-media-root=') && arg.includes('started-media'));
+      return `media:${call.args[1]}${started ? ':started' : ''}`;
+    }
     return ['image', ...call.args.filter((arg) => /^--(mode|variant)=/.test(arg))].join(':');
   });
   assert.deepEqual(sequence, [
     'image:--mode=build',
-    // One settled start on ready, frozen as started, then a second start that must write nothing.
+    // One settled start on ready, frozen as started with the media it wrote; this proving shard then
+    // makes a second start that must write nothing, and puts the started media back.
     'settle:1',
-    'media:--mode=restore',
+    'media:--mode=capture',
     'image:--mode=freeze',
     'settle:1',
+    'media:--mode=restore:started',
+    // The isolated before-shared rebuild case runs first, on the image taken before preparation and
+    // the fixture's own media.
     'media:--mode=restore',
-    // The isolated before-shared rebuild case runs first, on the image taken before preparation.
     'image:--mode=restore:--variant=missing',
     'explicit isolated A',
     'media:--mode=restore',
+    'media:--mode=restore:started',
     'image:--mode=restore:--variant=started',
     'reads baseline B',
-    'media:--mode=restore',
+    'media:--mode=restore:started',
     'image:--mode=restore:--variant=started',
     'mutates baseline A',
+    'media:--mode=restore:started',
     'media:--mode=restore',
     'image:--mode=restore:--variant=ready',
     'media:--mode=verify',
@@ -1897,4 +1932,23 @@ validatorTest('an enforced media guard fails the shard naming the cases and late
     mediaChanged: () => ['Shared Artist/Shared Album/01.mp3'],
   });
   assert.deepEqual(reporting.result, { exitCode: 0, signal: null });
+});
+
+validatorTest('every reviewed first-start case names a functional matrix case, says why, and runs alone', () => {
+  const validator = loadValidator();
+  const matrix = JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'), 'utf8'));
+  const firstStart = validator.loadFirstStartCases();
+  assert.ok(firstStart.size > 0);
+  for (const name of firstStart) assert.ok(matrix.some((row) => row.case === name), `${name} is not a matrix case`);
+  const contract = JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests', 'ci', 'functional-shards.json'), 'utf8'));
+  for (const shard of contract.shards) {
+    for (const wave of validator.executionWavesForShard(shard, matrix)) {
+      for (const invocation of wave.invocations) {
+        if (invocation.cases.some((ownedCase) => firstStart.has(ownedCase.case))) assert.equal(invocation.cases.length, 1);
+      }
+    }
+  }
+  const listPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'first-start-')), 'list.json');
+  fs.writeFileSync(listPath, JSON.stringify({ cases: [{ case: 'FTC-X-001 a case' }] }));
+  assert.throws(() => validator.loadFirstStartCases(listPath), /first-start behavior it asserts/);
 });

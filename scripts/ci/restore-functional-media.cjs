@@ -147,6 +147,25 @@ function restoreMediaTree({ sourceMediaRoot, writableMediaRoot }) {
   return { restored, removed, unchanged, changed: changed.sort() };
 }
 
+// Copies the writable media, as one settled start left it, to a new source tree that restores of the
+// started golden image use (P9-CI-033). The target must not exist yet.
+function captureMediaTree({ writableMediaRoot, targetMediaRoot }) {
+  const writableRoot = path.resolve(String(writableMediaRoot || '').trim());
+  const targetRoot = path.resolve(String(targetMediaRoot || '').trim());
+  if (path.basename(targetRoot).toLowerCase() !== 'media'
+    || path.basename(path.dirname(writableRoot)).toLowerCase() !== 'shared') {
+    throw new Error('functional media capture needs the shared writable media and a new media target');
+  }
+  if (fs.existsSync(targetRoot)) throw new Error('functional media capture target already exists');
+  const relative = path.relative(writableRoot, targetRoot);
+  if (!relative.startsWith('..') && !path.isAbsolute(relative)) {
+    throw new Error('functional media capture target must not be inside the writable media');
+  }
+  fs.mkdirSync(path.dirname(targetRoot), { recursive: true });
+  fs.cpSync(writableRoot, targetRoot, { recursive: true, errorOnExist: true, verbatimSymlinks: true });
+  return verifyMediaTree(targetRoot, writableRoot);
+}
+
 function argumentValue(argv, name) {
   const prefix = `${name}=`;
   return argv.find((argument) => String(argument).startsWith(prefix))?.slice(prefix.length) || '';
@@ -164,10 +183,16 @@ function main(argv = process.argv.slice(2)) {
     process.stdout.write(`${JSON.stringify(verifyMediaTree(sourceMediaRoot, writableMediaRoot))}\n`);
     return 0;
   }
-  throw new Error('functional media restore mode must be restore or verify');
+  if (mode === 'capture') {
+    const targetMediaRoot = argumentValue(argv, '--target-media-root');
+    process.stdout.write(`${JSON.stringify(captureMediaTree({ writableMediaRoot, targetMediaRoot }))}\n`);
+    return 0;
+  }
+  throw new Error('functional media restore mode must be restore, verify or capture');
 }
 
 module.exports = {
+  captureMediaTree,
   inventoryTree,
   restoreMediaTree,
   verifyMediaTree,

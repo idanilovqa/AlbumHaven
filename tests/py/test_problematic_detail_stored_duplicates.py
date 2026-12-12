@@ -14,7 +14,6 @@ from types import SimpleNamespace
 import pytest
 
 from music_app.services import library_browse_postgres, problematic_albums, problematic_index
-from music_app.services.artist_family_links import AlbumArtistFamily
 
 _KEY = "ддт::прекрасная любовь"
 _TRACKS = 12
@@ -187,57 +186,3 @@ def test_the_track_path_detail_reads_the_known_artist_on_its_own_lease(monkeypat
     assert payload is not None
     assert payload["musicbrainz_artist"]["artist_mbid"].endswith("000000000001")
     assert counts == {"leases": 1, "artist_reads": 1}
-
-
-def test_a_marked_album_checks_its_copies_from_the_candidate_rows_as_the_list_rebuild_does(monkeypatch):
-    """FTC-DUPES-005: a change (an Artist Family link) marked the album and no pass has rewritten its stored
-    result, which is from before that change. The list rebuilds the marked album inline with its copies, so the
-    detail checks them from the candidate rows too instead of showing the stale result's empty reasons."""
-    repository_type = library_browse_postgres.PostgresLibraryBrowseRepository
-    counts = {"candidate_reads": [], "family_reads": 0}
-    monkeypatch.setattr(problematic_index, "duplicate_results_readable", lambda _repository, **_options: True)
-    monkeypatch.setattr(problematic_index, "listed_as_missing", lambda _repository, _key, _connection: False)
-    monkeypatch.setattr(problematic_albums, "load_ignored_repair_keys", lambda _config: set())
-    monkeypatch.setattr(repository_type, "_suggestion_aliases", lambda _self, _albums, **_options: {})
-    own = _rows(1, _KEY, "ДДТ", "/music/ДДТ/Прекрасная Любовь")
-    solo = _rows(2, "юрий шевчук::прекрасная любовь", "Юрий Шевчук", "/music/Юрий Шевчук/Прекрасная любовь")
-
-    def candidates(_connection, keys, *, repository):
-        counts["candidate_reads"].append(list(keys))
-        return [1, 2]
-
-    def family(_connection, _rows):
-        counts["family_reads"] += 1
-        return AlbumArtistFamily(album_artists={1: 10, 2: 20}, related={10: frozenset({20}), 20: frozenset({10})})
-
-    monkeypatch.setattr(library_browse_postgres, "_load_duplicate_candidate_album_ids", candidates)
-    monkeypatch.setattr(library_browse_postgres, "_artist_family_for_rows", family)
-    monkeypatch.setattr(
-        library_browse_postgres, "_execute_problematic_sql",
-        lambda _connection, _url, _build_sql, params: SimpleNamespace(
-            fetchall=lambda: [row for row in [*own, *solo] if row["album_id"] in params["album_ids"]]),
-    )
-
-    class Connection:
-        def execute(self, sql, params=None):
-            text = str(sql)
-            if text.startswith("SET LOCAL") or "library.ignored_repair_intents" in text:
-                return SimpleNamespace(fetchall=lambda: [])
-            if "library.album_duplicate_results" in text:
-                assert "library.problematic_index_dirty_albums" in text
-                # The stored result predates the family link: no copy.
-                return SimpleNamespace(fetchall=lambda: [
-                    {"album_id": 1, "album_key": _KEY, "result": None, "marked": True}])
-            raise AssertionError(f"an unexpected statement: {text[:160]}")
-
-    @contextlib.contextmanager
-    def lease(_self):
-        yield Connection()
-
-    monkeypatch.setattr(repository_type, "_browse_connection_context", lease)
-    payload = repository_type(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://fixture"}).build_problematic_file_detail_payload(_KEY)
-
-    assert payload is not None and payload["key"] == _KEY
-    assert "Duplicate files" in payload["problem_reasons"]
-    assert counts == {"candidate_reads": [[_KEY]], "family_reads": 1}

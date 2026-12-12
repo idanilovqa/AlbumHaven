@@ -4173,13 +4173,7 @@ class PostgresLibraryBrowseRepository:
         )
 
         def requested_album_ids(reading: Any, album_keys: list[str]) -> list[int]:
-            nonlocal stored_duplicates
             album_ids, results = _albums_with_stored_duplicate_results(reading, album_keys)
-            if results is None:
-                # A change marked the album and no pass has rewritten its stored result: the detail checks its
-                # copies from the candidate rows, as the list's inline rebuild of that album does (FTC-DUPES-005).
-                stored_duplicates = None
-                return _load_duplicate_candidate_album_ids(reading, album_keys, repository=self)
             stored_duplicates.update(results)
             return album_ids
 
@@ -6880,21 +6874,16 @@ def _load_duplicate_candidate_album_ids(
 
 def _albums_with_stored_duplicate_results(
     connection: Any, album_keys: list[str],
-) -> tuple[list[int], dict[str, dict[str, object]] | None]:
+) -> tuple[list[int], dict[str, dict[str, object]]]:
     """The albums stored under ``album_keys`` and their stored duplicate results (migration 0268), in one keyed
     read. The save, watcher and scan paths keep those results current album by album through the change journal,
     cross-artist and Artist Family copies included, so a Problematic Files detail lists its copies from them
     instead of running the candidate, family and linking checks on open. An album without a stored result has
-    no copy that changes its card. The results are None while a change has marked one of the albums for the index
-    and no pass has evaluated it: a stored result is then from before that change (an Artist Family link, say)."""
+    no copy that changes its card."""
     if not album_keys:
         return [], {}
     rows = connection.execute(
-        f"""select albums.id as album_id, albums.album_key, results.result,
-                   exists (
-                     select 1 from library.problematic_index_dirty_albums dirty
-                     where dirty.library_id = albums.library_id and dirty.album_id = albums.id
-                   ) as marked
+        f"""select albums.id as album_id, albums.album_key, results.result
             from library.local_albums albums
             left join library.album_duplicate_results results
               on results.library_id = albums.library_id and results.album_id = albums.id
@@ -6903,14 +6892,12 @@ def _albums_with_stored_duplicate_results(
     ).fetchall()
     album_ids: list[int] = []
     results: dict[str, dict[str, object]] = {}
-    marked = False
     for row in rows:
         payload = _row_mapping(row)
         album_ids.append(int(payload["album_id"]))
-        marked = marked or payload.get("marked") is True
         if payload.get("result") is not None:
             results[str(payload["album_key"])] = _decode_duplicate_result(payload["result"])
-    return sorted(album_ids), None if marked else results
+    return sorted(album_ids), results
 
 
 def _stored_duplicate_result_for_projection(result: Mapping[str, object]) -> dict[str, object]:

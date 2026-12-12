@@ -432,11 +432,13 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
       expect(rearPictures.length, 'the saved stack shows its two rear covers').toBe(2);
       const rearOriginals = new Set();
       for (const picture of rearPictures) rearOriginals.add(fullSizeAddress(await picture.getAttribute('src')));
+      const frontOriginal = await mainShell.locator('[data-open-lightbox="1"][data-cover-src]').first().getAttribute('data-cover-src');
       for (const url of savedCoverImages) {
         if (url.searchParams.get('size') === '480') continue;
         expect(
           rearOriginals.has(`${url.pathname}${url.search}`),
-          `${url.search} is a display-size preview, or the viewer preload of one of this album's rear covers`,
+          `${url.search} is a display-size preview, or the viewer preload of one of this album's rear covers`
+            + ` (rear originals ${JSON.stringify([...rearOriginals])}; front cover's ${frontOriginal})`,
         ).toBe(true);
       }
     });

@@ -10,14 +10,18 @@ const staticRoot = path.resolve(__dirname, '../../music_app/static');
 const origin = 'http://album-details-artbox-independent.test';
 const colors = { main: '#c0392b', 'main-1': '#d35400', 'main-2': '#f1c40f', a: '#2e86c1', b: '#28b463', c: '#8e44ad' };
 
-async function mountAlbumDetails(page, { mainCovers, secondCovers }) {
-  await page.setViewportSize({ width: 1100, height: 900 });
+async function mountAlbumDetails(page, { mainCovers, secondCovers, phone = false }) {
+  await page.setViewportSize(phone ? { width: 390, height: 844 } : { width: 1100, height: 900 });
+  const cover = '<div class="track-modal-cover" id="track-modal-cover"></div>';
+  const body = phone
+    ? `<div class="track-modal-body"><div class="mobile-album-overview"><div class="mobile-album-overview__rail"></div>${cover}</div><div class="track-modal-main"></div></div>`
+    : `<div class="track-modal-body">${cover}<div class="track-modal-main"></div></div>`;
   await page.route(`${origin}/**`, (route) => route.fulfill({ status: 404, body: '' }));
   await page.route(`${origin}/`, (route) => route.fulfill({
     contentType: 'text/html',
     body: `<!doctype html><html><body>
-      <div class="track-modal" id="track-modal"><div class="track-modal-dialog" role="dialog" aria-modal="true">
-        <div class="track-modal-body"><div class="track-modal-cover" id="track-modal-cover"></div><div class="track-modal-main"></div></div>
+      <div class="track-modal${phone ? ' is-mobile-page' : ''}" id="track-modal"${phone ? ' data-mobile-album-layout="classic_bar"' : ''}><div class="track-modal-dialog" role="dialog" aria-modal="true">
+        ${body}
       </div></div></body></html>`,
   }));
   // Each cover is a distinct solid picture, so a swapped cover changes the picture.
@@ -35,6 +39,7 @@ async function mountAlbumDetails(page, { mainCovers, secondCovers }) {
     'css/runtime/album-artbox-and-gallery-card.css',
     'css/runtime/album-details-components.css',
     'css/runtime/track-modal-and-lightbox.css',
+    'css/mobile-layout.css',
   ]) await page.addStyleTag({ path: path.join(staticRoot, css) });
   await page.addScriptTag({ content: 'var state = { ui: {}, modalReleases: [], modalReleaseIndex: 0, coverLookup: { modal: {} } };' });
   for (const script of [
@@ -225,3 +230,29 @@ async function expectStepsMoveNothingElse(page, stepped) {
     }
 }
 
+// Owner 2026-12-11: "can the square size of front art in multi-cover artbox be the same as in 1 cover artbox? it is
+// slightly smaller now". In one Album Details, the front cover of a multi-cover artbox is the very square a one-cover
+// artbox shows, for the album cover and the second artbox alike; the rear cards peek around it.
+const FRONT_ART = '.album-artbox';
+async function frontSquare(page, selector) {
+  return page.locator(`${selector} ${FRONT_ART}`).first().evaluate((node) => {
+    const bounds = node.closest('.album-details-cover-stack__front, .track-modal-cover-shell').querySelector('.album-artbox')
+      .getBoundingClientRect();
+    return { width: Math.round(bounds.width * 100) / 100, height: Math.round(bounds.height * 100) / 100 };
+  });
+}
+
+for (const phone of [false, true]) {
+  for (const [label, mainCovers, secondCovers] of [
+    ['a multi-cover album cover beside a one-cover second artbox', ['main', 'main-1', 'main-2'], ['a']],
+    ['a one-cover album cover beside a multi-cover second artbox', ['main'], ['a', 'b', 'c']],
+  ]) {
+    test(`the front cover of ${label} is the one-cover square (${phone ? 'phone' : 'desktop'})`, async ({ page }) => {
+      await mountAlbumDetails(page, { mainCovers, secondCovers, phone });
+      const [main, second] = [await frontSquare(page, MAIN), await frontSquare(page, SECOND)];
+      expect(main.width).toBeGreaterThan(100);
+      expect(main.height).toBe(main.width);
+      expect(second, 'both artboxes show the same front square').toEqual(main);
+    });
+  }
+}

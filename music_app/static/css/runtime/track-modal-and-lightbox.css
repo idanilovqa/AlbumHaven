@@ -160,6 +160,12 @@
   .album-details-cover-stack {
     margin-inline: 16px;
   }
+  /* The column is wider only for a stack's rear cards; a one-cover artbox beside a stack keeps the stack's front
+     square and place, so every artbox shows its front art at the same size (owner 2026-12-11). */
+  .track-modal-body:has(.album-details-cover-stack) .track-modal-cover-shell:not(:has(.album-details-cover-stack)) {
+    box-sizing: border-box;
+    padding: 12px 16px;
+  }
 }
 .album-details-cover-stack {
   --album-cover-pointer-x: 0px;

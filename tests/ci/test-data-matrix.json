@@ -78738,6 +78738,66 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumDetailsArtboxIndependentStep.spec.js",
+    "case": "the front cover of a multi-cover album cover beside a one-cover second artbox is the one-cover square (desktop)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "multi-cover-album-cover-front-is-the-one-cover-square-desktop"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsArtboxIndependentStep.spec.js",
+    "case": "the front cover of a one-cover album cover beside a multi-cover second artbox is the one-cover square (desktop)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "multi-cover-second-artbox-front-is-the-one-cover-square-desktop"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsArtboxIndependentStep.spec.js",
+    "case": "the front cover of a multi-cover album cover beside a one-cover second artbox is the one-cover square (phone)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "multi-cover-album-cover-front-is-the-one-cover-square-phone"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsArtboxIndependentStep.spec.js",
+    "case": "the front cover of a one-cover album cover beside a multi-cover second artbox is the one-cover square (phone)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "multi-cover-second-artbox-front-is-the-one-cover-square-phone"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/galleryHeaderMobileActions.spec.js",
     "case": "desktop aligns artist, info, and country without a separator dot",
     "profile": null,

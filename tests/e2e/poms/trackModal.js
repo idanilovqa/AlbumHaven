@@ -104,6 +104,10 @@ export class TrackModal extends BasePage {
   coverShellAdditionalArtboxButton(shell) { return shell.locator('[data-open-additional-artbox="1"]'); }
   coverShellCoverButton(shell) { return shell.locator('.track-modal-cover-button'); }
   coverShellImage(shell) { return shell.locator('img').first(); }
+  // The picture an artbox shows at its front (never a rear card's, nor the stand-in a shuffle lends it).
+  coverShellFrontImage(shell) {
+    return shell.locator('.track-modal-cover-button img:not(.album-details-cover-stack__stand-in)');
+  }
   // The stack of an album's saved covers; it carries their count.
   coverShellCoverStack(shell) { return shell.locator('.album-details-cover-stack'); }
   // The covers stacked behind the front one, and their pictures.

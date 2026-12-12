@@ -4479,7 +4479,9 @@
       "second-artbox-saves-three-ordered-covers",
       "second-artbox-untick-saves-empty",
       "first-artbox-same-long-press-and-numbered-clicks",
-      "second-artbox-stack-browses-its-own-covers"
+      "second-artbox-stack-browses-its-own-covers",
+      "second-artbox-steps-leave-the-one-cover-album-cover-unchanged",
+      "first-artbox-steps-leave-the-one-cover-second-artbox-unchanged"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:watcher-two-artboxes-same-rules",
@@ -78672,6 +78674,36 @@
       "a second artbox with three covers shows its own stack beside the album cover stack"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsArtboxIndependentStep.spec.js",
+    "case": "stepping a three-cover second artbox leaves the one-cover main artbox exactly as it is",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "second-artbox-step-leaves-the-one-cover-main-artbox-unchanged"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsArtboxIndependentStep.spec.js",
+    "case": "stepping a three-cover main artbox leaves the second artbox exactly as it is",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "main-artbox-step-leaves-the-second-artbox-unchanged"
+    ],
+    "ownerApproval": "pending"
   },
   {
     "config": "playwright.component.config.js",

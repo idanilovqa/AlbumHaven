@@ -82477,7 +82477,7 @@
       "databaseIdentity": "case:ddt-remixes-partial-title-save",
       "filesystemCopy": "media/cases/ddt-remixes-partial-title-save"
     },
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -94754,7 +94754,7 @@
       "databaseIdentity": "case:loose-tracks-owner-008",
       "filesystemCopy": "media/cases/loose-tracks-owner-008"
     },
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -107235,6 +107235,6 @@
       "databaseIdentity": "case:lossy-formats-playback",
       "filesystemCopy": "media/cases/lossy-formats-playback"
     },
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   }
 ]

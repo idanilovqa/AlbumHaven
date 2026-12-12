@@ -41,9 +41,9 @@ async function expectEmptySecondArtbox(albumDetails) {
   await expect(shell).toBeVisible();
   await expect(albumDetails.coverShellAddArtButton(shell)).toBeVisible();
   await expect(albumDetails.coverShellAddArtButton(shell)).toHaveText(/^\+\s*Add art$/);
-  await expect(shell.locator('img')).toHaveCount(0);
+  await expect(albumDetails.coverShellImages(shell)).toHaveCount(0);
   await expect(albumDetails.coverShellCoverButton(shell)).toHaveCount(0);
-  await expect(shell.locator('[data-additional-artbox-quick-search="1"]')).toHaveCount(0);
+  await expect(albumDetails.coverShellQuickSearchButton(shell)).toHaveCount(0);
 }
 
 test('FTC-COVERS-034 watcher prefers front-named local art over a larger booklet image', {

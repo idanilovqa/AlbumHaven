@@ -18,7 +18,7 @@ test('FTC-ALBUM-DETAILS-045 an album opened again shows at once from memory, ask
   tagEditorActions,
   trackModalActions,
 }) => {
-  const network = await observeAlbumDetailsRequests(page);
+  const network = await observeAlbumDetailsRequests(page, { keepBrowserCache: true });
   const evidence = { fixture: 'functional-core', opens: [] };
   let albumKey = '';
   const albumRequests = () => network.records.filter(record => record.kind === 'details' && record.albumKey === albumKey);

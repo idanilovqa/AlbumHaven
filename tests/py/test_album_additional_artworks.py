@@ -30,7 +30,6 @@ def _local(path):
     (2, [_local("x")]),
     (1, [{"source_kind": "pasted", "cover_path": "x", "remote_url": None}]),
     # Owner 2026-12-11: the second artbox holds up to three ordered covers, like the album cover.
-    (1, []),
     (1, [_local("a"), _local("b"), _local("c"), _local("d")]),
     (1, [_local("a"), _local("a")]),
 ])
@@ -109,6 +108,15 @@ def test_second_artbox_saves_up_to_three_ordered_covers_in_postgres(isolated_alb
         "D:/A/a.jpg", "https://img.example/b.jpg",
     ]
     assert repository.remove(album_id=album_id, slot=1) == []
+
+
+def test_second_artbox_saved_with_no_cover_is_emptied_in_postgres(isolated_album_id):
+    """Owner 2026-12-11: "no covers selected should be an option". No cover deletes the artbox's ordered rows."""
+    runtime_url, album_id = isolated_album_id
+    repository = AlbumAdditionalArtworkRepository({"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url})
+    repository.save(album_id=album_id, slot=1, covers=[_local("D:/A/a.jpg"), _local("D:/A/b.jpg")], account_id=None)
+    assert repository.save(album_id=album_id, slot=1, covers=[], account_id=None) == []
+    assert repository.list_for_album(album_id=album_id) == []
 
 
 def test_postgres_keeps_at_most_three_covers_in_the_second_artbox(isolated_album_id):

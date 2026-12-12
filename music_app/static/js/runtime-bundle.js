@@ -5920,19 +5920,22 @@ function secondArtboxCoverRequest(reference) {
   return url ? { source_kind: 'remote', remote_url: url } : null;
 }
 
-// Save for the second artbox: its ordered covers replace the saved ones; "no cover" empties it, freeing its art.
+// Save for the second artbox: its ordered covers replace the saved ones. No cover empties it, freeing its art, by
+// the album cover's own rules (clearsSavedCovers, hasChangedOrderedCoverSelection): the only ticked cover clicked
+// again, or every numbered cover unticked (owner 2026-12-11: "no covers selected should be an option").
 async function saveSecondArtboxCovers() {
   const modal = state.coverLookup.modal;
   const album = modal.album;
   if (!album || modal.saving) return;
-  if (clearsSavedCovers()) {
+  const selections = Array.isArray(modal.orderedCoverSelections) ? modal.orderedCoverSelections : [];
+  if (!hasChangedOrderedCoverSelection(selections) && !clearsSavedCovers()) return;
+  if (!selections.length) {
     await removeAlbumAdditionalArtbox();
     closeCoverLookupModal();
     return;
   }
-  const selections = Array.isArray(modal.orderedCoverSelections) ? modal.orderedCoverSelections : [];
   const covers = selections.map((entry) => secondArtboxCoverRequest(entry?.reference)).filter(Boolean);
-  if (!selections.length || covers.length !== selections.length || !hasChangedOrderedCoverSelection(selections)) return;
+  if (covers.length !== selections.length) return;
   modal.saving = true;
   syncCoverLookupSaveButton();
   try {

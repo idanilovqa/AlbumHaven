@@ -2977,7 +2977,9 @@ def _save_local_second_artbox(config, get_library_state, repository, chosen_imag
 
 @router.post("/utilities/cover-lookup/additional-artwork")
 async def utilities_cover_lookup_additional_artwork(request: Request) -> JSONResponse:
-    """Choose the ordered art, up to three covers, for an album's second artbox (slot 1). Slot 0 stays the album cover."""
+    """Choose the ordered art, up to three covers, for an album's second artbox (slot 1). Slot 0 stays the album cover.
+
+    No covers empties the artbox, as no cover does for the album cover (owner 2026-12-11)."""
     from music_app.services.album_additional_artworks_postgres import (
         ADDITIONAL_ARTWORK_SLOTS,
         MAX_ARTBOX_COVERS,
@@ -2996,9 +2998,9 @@ async def utilities_cover_lookup_additional_artwork(request: Request) -> JSONRes
     if slot not in ADDITIONAL_ARTWORK_SLOTS:
         return _json_response(({"ok": False, "error": "Only one additional artbox is allowed"}, 400))
     requested = payload.get("covers")
-    if (not isinstance(requested, list) or not 1 <= len(requested) <= MAX_ARTBOX_COVERS
+    if (not isinstance(requested, list) or len(requested) > MAX_ARTBOX_COVERS
             or not all(isinstance(item, Mapping) for item in requested)):
-        return _json_response(({"ok": False, "error": "Select up to three covers"}, 400))
+        return _json_response(({"ok": False, "error": "Select up to three covers, or none."}, 400))
     album, album_context, album_id, error = await _additional_artwork_album_context(request, payload)
     if error is not None:
         return _json_response(error)

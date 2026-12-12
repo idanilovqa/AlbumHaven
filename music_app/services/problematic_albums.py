@@ -9,6 +9,7 @@ from music_app.routes.api_problematic_albums import build_problematic_albums_pay
 from music_app.routes.api_problematic_albums import build_problematic_album_detail_payload as build_problematic_album_detail_read_payload
 from music_app.services.ignored_repairs import load_ignored_repair_keys
 from music_app.services.library import album_detail_to_dict, get_album_duplicate_sources
+from music_app.services.process_state_registry import register_process_state
 from music_app.services.runtime_shutdown import create_daemon_executor
 from music_app.services.separate_releases import load_separate_release_keys
 
@@ -22,6 +23,14 @@ _PROBLEMATIC_ALBUMS_PREWARM_EXECUTOR = create_daemon_executor(max_workers=1, thr
 _PROBLEMATIC_ALBUMS_PREWARM_LOCK = Lock()
 _PROBLEMATIC_ALBUMS_CACHE_LOCK = Lock()
 _PROBLEMATIC_ALBUMS_PREWARM_SIGNATURES: set[tuple[object, ...]] = set()
+
+
+def _reset_prewarm_signatures() -> None:
+    with _PROBLEMATIC_ALBUMS_PREWARM_LOCK:
+        _PROBLEMATIC_ALBUMS_PREWARM_SIGNATURES.clear()
+
+
+register_process_state("problematic_albums.prewarm_signatures", _reset_prewarm_signatures)
 
 
 def _log_problematic_albums_timing(kind: str, *, logger=None, **details: object) -> None:

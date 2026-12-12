@@ -16960,15 +16960,7 @@ def test_opened_rules_are_rebuilt_after_a_library_change_instead_of_on_the_next_
     cache_key = (database_url, "rules")
     timers, prewarmed = [], []
 
-    class RecordingTimer:
-        def __init__(self, delay, function, args):
-            timers.append((function, args))
-            self.daemon = False
-
-        def start(self):
-            pass
-
-    monkeypatch.setattr(browse, "Timer", RecordingTimer)
+    monkeypatch.setattr(browse, "start_timer", lambda _delay, function, args=(): timers.append((function, args)))
     monkeypatch.setattr(browse.PostgresLibraryBrowseRepository, "queue_utility_projection_prewarm",
                         lambda self, kind: prewarmed.append(kind))
     repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": database_url})

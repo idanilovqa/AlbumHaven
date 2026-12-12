@@ -26,6 +26,7 @@ from threading import Lock
 from typing import Any, NoReturn
 
 from music_app.services.library_inventory_postgres import read_without_sequential_scans
+from music_app.services.process_state_registry import register_process_state
 from music_app.services.runtime_shutdown import create_daemon_executor
 
 _LOGGER = logging.getLogger(__name__)
@@ -97,6 +98,17 @@ _PROGRESS: dict[str, dict[str, int]] = {}
 _DUPLICATES_READY: set[str] = set()
 # Library scans running now, by database (the scan worker registers each, see ``library_scan``).
 _SCANNING: dict[str, int] = {}
+
+
+def _reset_process_state() -> None:
+    with _QUEUED_LOCK:
+        for state in (_QUEUED, _RETRY_NOT_BEFORE, _PARKED_BACKFILLS, _WARMED, _READY, _RUNNING,
+                      _UNAVAILABLE_DATABASES, _PROGRESS, _DUPLICATES_READY, _SCANNING):
+            state.clear()
+
+
+register_process_state("problematic_index", _reset_process_state)
+
 
 _LIBRARY_SQL = """
     select libraries.id

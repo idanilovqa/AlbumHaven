@@ -687,11 +687,12 @@ def _awaited_submit(node: ast.Call) -> ast.Call | None:
 def _launched_callable(node: ast.Call) -> tuple[str, ast.AST] | None:
     """The callable a thread or executor runs in the background, with its trigger."""
     _, name = _call_name(node)
-    if name in {"Thread", "Timer"}:
+    # process_state_registry.start_timer(delay, function, args) runs `function` on a Timer of its own.
+    if name in {"Thread", "Timer", "start_timer"}:
         for keyword in node.keywords:
             if keyword.arg in {"target", "function"}:
                 return "thread", keyword.value
-        # Thread(group, target) and Timer(interval, function).
+        # Thread(group, target), Timer(interval, function) and start_timer(delay, function).
         return ("thread", node.args[1]) if len(node.args) > 1 else None
     if name == "submit" and node.args:
         return "executor", _context_run_target(node.args, 0)

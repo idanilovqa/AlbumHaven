@@ -367,6 +367,9 @@ def probe(path):
 def delayed():
     pass
 
+def retried(config):
+    pass
+
 def watch_folders():
     pass
 
@@ -378,6 +381,7 @@ def start(pool, loop, config):
     pool.submit(functools.partial(warm_cache, config))
     loop.run_in_executor(None, lambda: probe(config))
     threading.Timer(5, delayed).start()
+    start_timer(5, retried, (config,))
     threading.Thread(target=watch_folders).start()
     return pool.submit(awaited).result()
 """)
@@ -386,6 +390,7 @@ def start(pool, loop, config):
         "delayed:background:thread",
         "probe:background:executor",
         "rebuild_everything:background:thread",
+        "retried:background:thread",
         "warm_cache:background:executor",
         "watch_folders:watcher:name",
     ]

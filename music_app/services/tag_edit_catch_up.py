@@ -17,6 +17,7 @@ from time import monotonic
 from types import SimpleNamespace
 from typing import Callable
 
+from music_app.services.process_state_registry import register_process_state, start_timer
 from music_app.services.runtime_shutdown import create_daemon_executor
 
 _LOGGER = logging.getLogger(__name__)
@@ -26,6 +27,15 @@ _RETRY_DELAYS = (0.5, 2.0, 10.0, 60.0)
 _LOCK = threading.Lock()
 _RUNNING: dict[str, Future] = {}
 _WAITING: dict[str, dict[str, object]] = {}
+
+
+def _reset_catch_ups() -> None:
+    with _LOCK:
+        _RUNNING.clear()
+        _WAITING.clear()
+
+
+register_process_state("tag_edit_catch_up", _reset_catch_ups)
 
 # "settled" (the library holds the save), "failed" (a reconcile attempt failed) or "busy" (the intent is
 # still held by its request: a silent retry, never reported).
@@ -72,9 +82,7 @@ def _run(config, intent_id: str, on_settled: OutcomeCallback | None) -> dict[str
             _WAITING[intent_id] = {"config": config, "on_settled": on_settled, "attempts": attempts,
                                    "retry_at": monotonic() + _RETRY_DELAYS[min(attempts, len(_RETRY_DELAYS)) - 1]}
             if attempts <= len(_RETRY_DELAYS):
-                timer = threading.Timer(_RETRY_DELAYS[attempts - 1], retry_waiting_catch_ups)
-                timer.daemon = True
-                timer.start()
+                start_timer(_RETRY_DELAYS[attempts - 1], retry_waiting_catch_ups)
             elif outcome == "busy":
                 # Still held after every timed retry: the page gets its answer; the drain keeps retrying.
                 outcome = "failed"

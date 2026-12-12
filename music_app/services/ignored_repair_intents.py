@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from threading import Lock, Timer
+from threading import Lock
 
+from music_app.services.process_state_registry import register_process_state, start_timer
 from music_app.services.runtime_shutdown import create_daemon_executor
 
 _LOGGER = logging.getLogger(__name__)
@@ -24,6 +25,14 @@ DRAIN_RETRY_SECONDS = 60
 _EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-ignored-repair-intents")
 _QUEUED: set[str] = set()
 _QUEUED_LOCK = Lock()
+
+
+def _reset_queued() -> None:
+    with _QUEUED_LOCK:
+        _QUEUED.clear()
+
+
+register_process_state("ignored_repair_intents.queued", _reset_queued)
 
 
 def drain(config: Mapping[str, object]) -> int:
@@ -74,9 +83,7 @@ def _report_stuck(connection, config: Mapping[str, object]) -> None:
 
 
 def _schedule_retry(config: Mapping[str, object]) -> None:
-    timer = Timer(DRAIN_RETRY_SECONDS, queue_drain, args=(dict(config),))
-    timer.daemon = True
-    timer.start()
+    start_timer(DRAIN_RETRY_SECONDS, queue_drain, (dict(config),))
 
 
 def queue_drain(config: Mapping[str, object]) -> None:

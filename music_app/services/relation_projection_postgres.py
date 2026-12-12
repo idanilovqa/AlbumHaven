@@ -16,6 +16,7 @@ from music_app.services.artist_family_postgres import (
     replace_artist_family_projection_in_transaction,
 )
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
+from music_app.services.process_state_registry import register_process_state
 from music_app.services.relation_projection_builder import (
     COMPATIBILITY_SEMANTICS_SQL,
     build_postgres_relation_views,
@@ -534,6 +535,14 @@ def build_ready_relation_projection_metadata(
 
 _RELATION_REPAIRS_LOCK = Lock()
 _RELATION_REPAIRS: dict[str, Future] = {}
+
+
+def _reset_relation_repairs() -> None:
+    with _RELATION_REPAIRS_LOCK:
+        _RELATION_REPAIRS.clear()
+
+
+register_process_state("relation_projection_postgres.repairs", _reset_relation_repairs)
 
 
 def ensure_relation_projection_ready(

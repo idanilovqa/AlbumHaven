@@ -16,12 +16,15 @@ Neither loads the whole relation alias map nor snapshots a whole gallery scope (
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import Future, wait
 import logging
 import os
 from threading import Lock
 import time
 from typing import Any
+
+from music_app.services.process_state_registry import register_process_state
+from music_app.services.runtime_shutdown import create_daemon_executor
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,7 +36,7 @@ PACING_PAUSE_MS_ENV = "ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_PAUSE_MS"
 # The live library's announcement of a committed batch: (inventory revision, the batch's album keys).
 ANNOUNCE_CONFIG_KEY = "_GALLERY_CATCH_UP_ANNOUNCE"
 
-_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="albumhaven-gallery-catch-up")
+_EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-gallery-catch-up")
 _LOCK = Lock()
 _RUNNING: set[str] = set()
 _FUTURES: set[Future] = set()
@@ -42,6 +45,17 @@ _PACING_LOGGED = False
 # /status schedules at most one coverage check per database every this many seconds, whatever the polling tabs.
 STATUS_CHECK_INTERVAL_SECONDS = 10.0
 _LAST_STATUS_CHECK: dict[str, float] = {}
+
+
+def _reset_process_state() -> None:
+    global _PACING_LOGGED
+    with _LOCK:
+        for state in (_RUNNING, _FUTURES, _PROGRESS, _LAST_STATUS_CHECK):
+            state.clear()
+        _PACING_LOGGED = False
+
+
+register_process_state("gallery_membership_catch_up", _reset_process_state)
 
 
 def _value(row: object, key: str) -> object:

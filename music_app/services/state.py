@@ -48,6 +48,7 @@ from music_app.services.library_browse_postgres import (
 from music_app.services.problematic_albums import (
     invalidate_problematic_albums_payload_cache,
 )
+from music_app.services.process_state_registry import start_timer
 from music_app.services.utility_rules import invalidate_utility_rules_payload_cache
 from music_app.services.ignored_repairs import migrate_legacy_album_exclusions
 from music_app.services.startup_bootstrap import library_browse_postgres_is_effective
@@ -109,9 +110,7 @@ class _WatcherCoverRefreshAfterScan(_WatcherCoverRefreshStale):
 
 
 def _schedule_watcher_cover_refresh_retry(delay_seconds: float, callback: Callable[[], None]) -> None:
-    timer = threading.Timer(delay_seconds, callback)
-    timer.daemon = True
-    timer.start()
+    start_timer(delay_seconds, callback)
 _SCAN_FILE_ERROR_HISTORY_LIMIT = 50
 
 

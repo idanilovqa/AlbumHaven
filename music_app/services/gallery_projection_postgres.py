@@ -12,6 +12,7 @@ from threading import Lock
 from psycopg.types.json import Jsonb
 
 from music_app.services.library_roots import library_category_slugs
+from music_app.services.process_state_registry import register_process_state
 
 BUILDER_VERSION = "root-gallery-v5"
 _LOGGER = logging.getLogger(__name__)
@@ -19,6 +20,18 @@ _PENDING = {}
 _PENDING_LOCK = Lock()
 _PREPARATIONS: dict[str | tuple[str, str], Future] = {}
 _PREPARATIONS_LOCK = Lock()
+
+
+def _reset_process_state() -> None:
+    with _PENDING_LOCK:
+        _PENDING.clear()
+    with _PREPARATIONS_LOCK:
+        _PREPARATIONS.clear()
+
+
+register_process_state("gallery_projection_postgres", _reset_process_state)
+
+
 _OCCURRENCE_FIELDS = frozenset({
     "artist_id", "artist_name", "artist_sort_name", "album_id", "album_key",
     "album_title", "album_release_year", "featured_kind", "missing_album_key",

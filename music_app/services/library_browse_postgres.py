@@ -14,7 +14,7 @@ import logging
 from pathlib import Path
 from os.path import basename, normcase
 import re
-from threading import Event, Lock, Timer
+from threading import Event, Lock
 from time import perf_counter, thread_time
 from types import SimpleNamespace
 from typing import Any, TypeVar
@@ -28,6 +28,7 @@ from music_app.routes.api_rules_helpers import (
 )
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService, valid_tag_rating_sql
 from music_app.services.edition_title_normalization import reviewable_edition_title
+from music_app.services.process_state_registry import register_process_state, start_timer
 from music_app.services.search_alias_maps import include_alias_names
 from music_app.services.gallery_display import (
     DEFAULT_GALLERY_DISPLAY_MODE,
@@ -165,6 +166,23 @@ _UTILITY_PROJECTION_PREWARM_EXECUTOR = create_daemon_executor(
 )
 
 
+def _reset_process_state() -> None:
+    with _UTILITY_PROJECTION_CACHE_LOCK:
+        for state in (
+            _UTILITY_PROJECTION_CACHE, _UTILITY_PROJECTION_PREWARM_INFLIGHT, _UTILITY_PROJECTION_SINGLEFLIGHT,
+            _UTILITY_PROJECTION_GENERATIONS, _UTILITY_COVER_CHANGES, _UTILITY_PROJECTION_REWARM,
+            _UTILITY_PROJECTION_REWARM_PENDING,
+        ):
+            state.clear()
+    # Schema checks, made once per database: a fresh process makes them again.
+    _PROBLEMATIC_PATH_COLUMN_FALLBACK_DATABASES.clear()
+    _SEARCH_UTF8_FALLBACK_DATABASES.clear()
+    _DUPLICATE_IDENTITY_HELPERS_READY.clear()
+
+
+register_process_state("library_browse_postgres", _reset_process_state)
+
+
 class _SearchPreviewRows(list[object]):
     def __init__(self, rows: Iterable[object]) -> None:
         row_list = list(rows)
@@ -229,11 +247,7 @@ def invalidate_postgres_utility_projection_cache(
                 rewarms.append((cache_key, rewarm))
     for cache_key, rewarm in rewarms:
         # Let the invalidating write commit (and bursts settle) before rebuilding.
-        timer = Timer(
-            _UTILITY_PROJECTION_REWARM_DELAY_SECONDS, _run_utility_projection_rewarm, (cache_key, rewarm),
-        )
-        timer.daemon = True
-        timer.start()
+        start_timer(_UTILITY_PROJECTION_REWARM_DELAY_SECONDS, _run_utility_projection_rewarm, (cache_key, rewarm))
 
 
 _UTILITY_PROJECTION_KINDS = (

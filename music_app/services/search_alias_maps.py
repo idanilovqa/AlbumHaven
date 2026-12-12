@@ -26,6 +26,8 @@ import threading
 import unicodedata
 from typing import Any
 
+from music_app.services.process_state_registry import register_process_state
+
 _ALIAS_SECTIONS = ("alias_to_canonical", "canonical_to_aliases")
 
 # The 0341 indexes' expression: whitespace runs collapsed, then library.fold_search_accents.
@@ -216,6 +218,7 @@ class _AliasAnswerCache:
 
 
 ANSWER_CACHE = _AliasAnswerCache()
+register_process_state("search_alias_maps.answers", ANSWER_CACHE.clear)
 
 
 def _answers_by_name(rows: Iterable[Mapping[str, object]], folded_names: Iterable[str]) -> dict[str, tuple]:

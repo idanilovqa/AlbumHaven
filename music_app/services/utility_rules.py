@@ -6,6 +6,7 @@ from time import perf_counter
 
 from music_app.routes.api_rules_helpers import build_utility_rules_payload as build_utility_rules_read_payload
 from music_app.services.library_album_index import library_album_index
+from music_app.services.process_state_registry import register_process_state
 from music_app.services.runtime_shutdown import create_daemon_executor
 
 
@@ -17,6 +18,14 @@ _UTILITY_RULES_PREWARM_EXECUTOR = create_daemon_executor(max_workers=1, thread_n
 _UTILITY_RULES_PREWARM_LOCK = Lock()
 _UTILITY_RULES_CACHE_LOCK = Lock()
 _UTILITY_RULES_PREWARM_SIGNATURES: set[tuple[object, ...]] = set()
+
+
+def _reset_prewarm_signatures() -> None:
+    with _UTILITY_RULES_PREWARM_LOCK:
+        _UTILITY_RULES_PREWARM_SIGNATURES.clear()
+
+
+register_process_state("utility_rules.prewarm_signatures", _reset_prewarm_signatures)
 
 
 def _log_utility_rules_timing(kind: str, *, logger=None, **details: object) -> None:

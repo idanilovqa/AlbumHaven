@@ -29,6 +29,7 @@ from music_app.services.library_album_index import merge_file_cache_entries
 from music_app.services.non_album_view_payloads import album_container_sibling_entries
 from music_app.services.edit_tag_timings import EditTagTimingRecorder, collect_persistence_stages
 from music_app.services.metadata import normalize_exception_value
+from music_app.services.process_state_registry import register_process_state
 from music_app.services.runtime_shutdown import create_daemon_executor
 
 
@@ -57,6 +58,14 @@ _STRUCTURAL_TAG_EDIT_EXECUTOR = create_daemon_executor(
 )
 _SAVE_TASKS: dict[str, JsonDict] = {}
 _SAVE_TASKS_LOCK = Lock()
+
+
+def _reset_save_tasks() -> None:
+    with _SAVE_TASKS_LOCK:
+        _SAVE_TASKS.clear()
+
+
+register_process_state("save_tasks", _reset_save_tasks)
 _MISSING_STRUCTURAL_FIELD = object()
 
 

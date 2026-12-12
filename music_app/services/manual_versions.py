@@ -4,12 +4,21 @@ from threading import RLock
 from time import monotonic
 
 from music_app.services.persistence_selection import select_runtime_persistence_adapter
+from music_app.services.process_state_registry import register_process_state
 from music_app.services.rule_state_postgres import RuleStatePostgresAdapter
 
 
 _CACHE_TTL_SECONDS = 5.0
 _CACHE_LOCK = RLock()
 _MANUAL_VERSION_LINKS_CACHE: dict[tuple[object, ...], tuple[float, dict[str, str]]] = {}
+
+
+def _reset_cache() -> None:
+    with _CACHE_LOCK:
+        _MANUAL_VERSION_LINKS_CACHE.clear()
+
+
+register_process_state("manual_versions", _reset_cache)
 
 
 def _cache_key(config: dict) -> tuple[object, ...]:

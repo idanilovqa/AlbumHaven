@@ -558,3 +558,108 @@ test('a gallery scrolled far down keeps its top card still from the click until 
     }
   }
 });
+
+// Owner 2026-12-12 (Sandbox1, second console log): the 2px move came back on a short search result, 41 albums at
+// 1920x911, scrolled to 122px from the end of the gallery. Near the end, the scroll range the fold preview draws in
+// is not the settled gallery's. Through two folds and unfolds, the top card on screen stays within 0.5px of where it
+// was before the click on every frame, until a second after the gallery settles.
+test('a gallery scrolled near its end keeps its top card still from the click until a second after the fold settles', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 911 });
+  await mountShellGallery(page, { fallback: [['Hans Zimmer', 41, 0]] });
+  await page.evaluate(() => { document.documentElement.dataset.compactPlayerMotion = 'slow'; });
+  await page.locator('#albums-scroll').evaluate((scroll) => { scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight - 120; });
+  await page.waitForTimeout(500);
+  const start = await page.locator('#albums-scroll').evaluate(scroll => ({
+    scrollTop: scroll.scrollTop, maxScrollTop: scroll.scrollHeight - scroll.clientHeight, columns: virtualGrid.columns,
+  }));
+  expect(start.maxScrollTop - start.scrollTop, `scrolled near the end: ${JSON.stringify(start)}`).toBeLessThanOrEqual(122);
+  for (const label of ['collapse 1', 'expand 1', 'collapse 2', 'expand 2']) {
+    const key = await page.locator('#albums-scroll').evaluate((scroll) => {
+      const box = card => card.getBoundingClientRect();
+      return [...scroll.querySelectorAll('.album-card')].filter(card => box(card).bottom > scroll.getBoundingClientRect().top + 1)
+        .sort((a, b) => box(a).top - box(b).top || box(a).left - box(b).left)[0].dataset.galleryCardKey;
+    });
+    const frames = await page.evaluate(cardKey => new Promise((resolve) => {
+      const scroll = document.getElementById('albums-scroll');
+      const read = () => {
+        const card = document.querySelector(`[data-gallery-card-key="${cardKey}"]`);
+        return {
+          top: card ? Math.round((card.getBoundingClientRect().top - scroll.getBoundingClientRect().top) * 100) / 100 : null,
+          scrollTop: scroll.scrollTop, maxScrollTop: scroll.scrollHeight - scroll.clientHeight,
+          phase: virtualGrid._scrollAnchorVisualPhase, preview: Boolean(virtualGrid._pinchPreview),
+        };
+      };
+      const samples = [read()];
+      let until = Infinity;
+      const tick = () => {
+        samples.push(read());
+        if (performance.now() < until) requestAnimationFrame(tick);
+        else resolve(samples);
+      };
+      window.addEventListener('album-haven:artist-tree-settled', () => { until = performance.now() + 1000; }, { once: true });
+      toggleArtistTreeFold();
+      samples.push(read());
+      requestAnimationFrame(tick);
+    }), key);
+    const tops = frames.map(frame => frame.top);
+    expect(tops.length, `${label}: frames recorded`).toBeGreaterThan(20);
+    for (const [index, top] of tops.entries()) {
+      expect(top, `${label}: the top card at frame ${index}`).not.toBeNull();
+      expect(Math.abs(top - tops[0]), `${label}: the top card at frame ${index} is at ${top}, before the click at ${tops[0]}; ${JSON.stringify(frames[index])}, first ${JSON.stringify(frames[0])}`).toBeLessThanOrEqual(0.5);
+    }
+  }
+});
+
+// Owner 2026-12-12 (Sandbox1, console log on 2aea6f6db): the 2px move at the click and back at the settle came back.
+// The anchored card measured 2px from where the preview drew it, so the preview took a scroll offset 2px past the
+// settled one. A fold takes its first frame from the settled gallery instead of a measurement: here the cards
+// measure 2px off while the preview lays them out, and the top card on screen still stays within 0.5px of where it
+// was before the click on every frame, until a second after the gallery settles.
+test('a fold starts from the settled scroll offset, whatever its cards measure from, and keeps the top card still from the click until a second after the fold settles', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 911 });
+  await mountShellGallery(page, { fallback: [['Hans Zimmer', 42, 0]] });
+  // While the preview lays its cards out, before its first frame, they measure 2px below where they are drawn.
+  await page.addStyleTag({ content: '#artist-groups:not([data-mobile-pinch-preview]) .album-card[style*="position: absolute"] { translate: 0 2px; }' });
+  await page.evaluate(() => { document.documentElement.dataset.compactPlayerMotion = 'slow'; });
+  // Far down the gallery, a row's covers 3px above its top: that row's first card is the one the motion keeps still.
+  await page.locator('#albums-scroll').evaluate((scroll) => { scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight - 300; });
+  await page.waitForTimeout(500);
+  await page.locator('#albums-scroll').evaluate((scroll) => {
+    const top = card => Math.round(card.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop);
+    scroll.scrollTop = Math.min(...[...scroll.querySelectorAll('.album-card')].map(top).filter(value => value >= scroll.scrollTop)) + 3;
+  });
+  expect(await page.locator('#albums-scroll').evaluate(scroll => scroll.scrollTop)).toBeGreaterThan(1000);
+  await page.waitForTimeout(500);
+  for (const label of ['collapse 1', 'expand 1', 'collapse 2', 'expand 2']) {
+    // The first card of the top row on screen; cards further along it may wrap to another row.
+    const key = await page.locator('#albums-scroll').evaluate((scroll) => {
+      const box = card => card.getBoundingClientRect();
+      return [...scroll.querySelectorAll('.album-card')].filter(card => box(card).bottom > scroll.getBoundingClientRect().top + 1)
+        .sort((a, b) => box(a).top - box(b).top || box(a).left - box(b).left)[0].dataset.galleryCardKey;
+    });
+    const tops = await page.evaluate(cardKey => new Promise((resolve) => {
+      const scroll = document.getElementById('albums-scroll');
+      const read = () => {
+        const card = document.querySelector(`[data-gallery-card-key="${cardKey}"]`);
+        return card ? Math.round((card.getBoundingClientRect().top - scroll.getBoundingClientRect().top) * 100) / 100 : null;
+      };
+      const samples = [read()];
+      let until = Infinity;
+      const tick = () => {
+        samples.push(read());
+        if (performance.now() < until) requestAnimationFrame(tick);
+        else resolve(samples);
+      };
+      window.addEventListener('album-haven:artist-tree-settled', () => { until = performance.now() + 1000; }, { once: true });
+      toggleArtistTreeFold();
+      // Frame 1 is the click's own task; frame 2, read after the fold's first animation frame, is the first painted.
+      samples.push(read());
+      requestAnimationFrame(tick);
+    }), key);
+    expect(tops.length, `${label}: frames recorded`).toBeGreaterThan(20);
+    for (const [index, top] of tops.entries()) {
+      expect(top, `${label}: the top card at frame ${index}`).not.toBeNull();
+      expect(Math.abs(top - tops[0]), `${label}: the top card at frame ${index} is at ${top}, before the click at ${tops[0]}`).toBeLessThanOrEqual(0.5);
+    }
+  }
+});

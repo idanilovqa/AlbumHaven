@@ -5554,8 +5554,8 @@ function handleUtilityAlbumArtboxError(image) {
 // BEGIN js/runtime/album-additional-artbox.js
 
 /* Album Details second artbox (slot 1): up to three ordered user-chosen covers under the album cover (owner
-   2026-12-11). Slot 0 stays the album cover. The artbox always holds art: an empty "Add art" box exists only
-   until Album Details closes. Both artboxes use the same Cover Look Up; this file is the second artbox's store. */
+   2026-12-11). Slot 0 stays the album cover. Saved, the artbox holds art: an empty "Add art" box (after Add another
+   artbox, or a Save with no cover) exists only until Album Details closes. Both artboxes use the same Cover Look Up; this file is the second artbox's store. */
 const ALBUM_ADDITIONAL_ARTBOX_SLOT = 1;
 const albumAdditionalArtboxState = { pendingAlbumKey: '' };
 
@@ -5792,17 +5792,21 @@ async function postAlbumAdditionalArtwork(url, body) {
   return data;
 }
 
-async function removeAlbumAdditionalArtbox() {
+// Remove artbox takes the box away; emptying it (keepEmptyArtbox: Save with no cover) leaves the empty "Add art" box,
+// as the box was right after Add another artbox (owner 2026-12-11: "It should not disappear after save, just be empty
+// like in default state"). Both delete the artbox's rows.
+async function removeAlbumAdditionalArtbox({ keepEmptyArtbox = false } = {}) {
   const album = getCurrentAlbumDetailsRelease();
   if (!album) return;
   if (!getAlbumAdditionalArtwork(album)) {
-    clearPendingAlbumAdditionalArtbox();
+    if (!keepEmptyArtbox) clearPendingAlbumAdditionalArtbox();
     rerenderCurrentAlbumDetails();
     return;
   }
   // Owner (11-09): removing the artbox is immediate; the server confirms in the background, and a refusal puts
   // the art back with its error.
   const previous = Array.isArray(album.additional_artworks) ? album.additional_artworks : [];
+  if (keepEmptyArtbox) albumAdditionalArtboxState.pendingAlbumKey = String(album.key || '');
   applyAlbumAdditionalArtworks(album.key, previous.filter((artwork) => Number(artwork?.slot) !== ALBUM_ADDITIONAL_ARTBOX_SLOT));
   void postAlbumAdditionalArtwork('/utilities/cover-lookup/additional-artwork/remove', {
     album, slot: ALBUM_ADDITIONAL_ARTBOX_SLOT,
@@ -5930,7 +5934,7 @@ async function saveSecondArtboxCovers() {
   const selections = Array.isArray(modal.orderedCoverSelections) ? modal.orderedCoverSelections : [];
   if (!hasChangedOrderedCoverSelection(selections) && !clearsSavedCovers()) return;
   if (!selections.length) {
-    await removeAlbumAdditionalArtbox();
+    await removeAlbumAdditionalArtbox({ keepEmptyArtbox: true });
     closeCoverLookupModal();
     return;
   }

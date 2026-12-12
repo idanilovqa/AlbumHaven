@@ -1286,7 +1286,7 @@ class _ArtboxConnection:
             rows = [{"accepted_order": 1, "newer": False}]
         elif query == user_cover_choice._RECORD_WRITE_BACK_SQL:
             rows = [{"private_path": path, "origin": "automatic"} for path in self._stored["track_paths"]]
-        elif query == album_additional_artworks_postgres._LIST_SQL:
+        elif query == album_additional_artworks_postgres._SAVE_SQL:
             rows = [{"slot": 1, "source_kind": "local", "cover_path": self._stored["source"], "remote_url": None}]
         return SimpleNamespace(fetchall=lambda: rows, fetchone=lambda: rows[0] if rows else None,
                                description=True, rowcount=-1)
@@ -1340,13 +1340,13 @@ def test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_
         scoped_read()
         return None, 41, None
 
-    read_chosen_image = user_cover_choice.read_chosen_image
+    read_chosen_images = user_cover_choice.read_chosen_images
 
-    def read_then_wait(connect, path):
-        chosen = read_chosen_image(connect, path)
+    def read_then_wait(connect, paths):
+        chosen = read_chosen_images(connect, paths)
         if current["job_write"]:  # an automatic job replaces the clicked file and commits while the save waits
             prepared, current["automatic_writes"] = current["job_write"]
-            os.replace(prepared, path)
+            os.replace(prepared, paths[0])
         return chosen
 
     monkeypatch.setattr(library_browse_postgres, "PostgresLibraryBrowseRepository", SelectedAlbumRepository)
@@ -1354,7 +1354,7 @@ def test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_
     monkeypatch.setattr(api_wave_d_asgi_routes, "_resolved_snapshot_album_context", album_identity)
     monkeypatch.setattr(postgres_connections, "leased_connection", lease)
     monkeypatch.setattr(album_additional_artworks_postgres, "_pooled_connection", lease)
-    monkeypatch.setattr(user_cover_choice, "read_chosen_image", read_then_wait)
+    monkeypatch.setattr(user_cover_choice, "read_chosen_images", read_then_wait)
     invalidated: list[set[str]] = []
 
     def invalidate_artwork_listing(paths):
@@ -1385,7 +1385,7 @@ def test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_
             status, _headers, body = run_asgi_request(
                 library_app, "POST", "/utilities/cover-lookup/additional-artwork",
                 json_body={"album": {"name": "Album", "album_artist": "Selected", "tracks": [{"path": path} for path in track_paths]},
-                           "slot": 1, "source_kind": "local", "source_cover_ref": source_ref},
+                           "slot": 1, "covers": [{"source_kind": "local", "source_cover_ref": source_ref}]},
             )
             assert status == 200, body
 

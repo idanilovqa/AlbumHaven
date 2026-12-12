@@ -52,12 +52,12 @@ class AlbumAdditionalArtworkRepository:
         with self._connect_to_database() as connection:
             if prepare is not None:
                 prepare(connection)
-            connection.execute(_DELETE_SQL, {"album_id": album_id, "slot": slot})
-            for position, row in enumerate(rows, start=1):
-                connection.execute(_INSERT_SQL, {
-                    **row, "album_id": album_id, "slot": slot, "position": position, "account_id": account_id,
-                })
-            saved = connection.execute(_LIST_SQL, {"album_id": album_id}).fetchall()
+            # One statement whatever the number of covers. Slot 1 is the album's only extra artbox, so the rows it
+            # returns are the album's whole list.
+            saved = connection.execute(_SAVE_SQL, {
+                "album_id": album_id, "slot": slot, "account_id": account_id,
+                **{f"{field}s": [row[field] for row in rows] for field in ("source_kind", "cover_path", "remote_url")},
+            }).fetchall()
             if commit_guard is not None:
                 commit_guard(connection.commit)
             else:
@@ -110,11 +110,28 @@ where album_id = %(album_id)s
 order by slot, position
 """
 
-_INSERT_SQL = """
-insert into library.local_album_additional_artworks
-  (album_id, slot, position, source_kind, cover_path, remote_url, selected_by_account_id, selected_at)
-values
-  (%(album_id)s, %(slot)s, %(position)s, %(source_kind)s, %(cover_path)s, %(remote_url)s, %(account_id)s, now())
+# The ordered covers take positions 1..n (an existing position is updated, so no key is ever held twice) and every
+# later position is deleted; the two touch different rows, so their order within the statement does not matter.
+_SAVE_SQL = """
+with chosen as (
+  insert into library.local_album_additional_artworks
+    (album_id, slot, position, source_kind, cover_path, remote_url, selected_by_account_id, selected_at)
+  select %(album_id)s, %(slot)s, cover.position, cover.source_kind, cover.cover_path, cover.remote_url,
+         %(account_id)s, now()
+  from unnest(%(source_kinds)s::text[], %(cover_paths)s::text[], %(remote_urls)s::text[])
+    with ordinality as cover(source_kind, cover_path, remote_url, position)
+  on conflict (album_id, slot, position) do update set
+    source_kind = excluded.source_kind,
+    cover_path = excluded.cover_path,
+    remote_url = excluded.remote_url,
+    selected_by_account_id = excluded.selected_by_account_id,
+    selected_at = excluded.selected_at
+  returning slot, position, source_kind, cover_path, remote_url
+), dropped as (
+  delete from library.local_album_additional_artworks
+  where album_id = %(album_id)s and slot = %(slot)s and position > cardinality(%(source_kinds)s::text[])
+)
+select slot, position, source_kind, cover_path, remote_url from chosen order by position
 """
 
 _DELETE_SQL = """

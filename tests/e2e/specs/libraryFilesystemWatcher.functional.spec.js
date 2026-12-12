@@ -653,7 +653,8 @@ test('FTC-COVERS-073 both artboxes take the same long press, up to three numbere
       await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '1');
       await expect(stack).not.toHaveClass(/\bis-shuffling\b/, { timeout: 5000 });
       shown.push(await shownSrc());
-      await stack.getByRole('button', { name: `Show cover 3 of 3 for ${SAME_RULES_TARGET.album}`, exact: true }).click();
+      await albumDetails.clickCoverStackRear(
+        stack.getByRole('button', { name: `Show cover 3 of 3 for ${SAME_RULES_TARGET.album}`, exact: true }));
       await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '2');
       await expect(stack).not.toHaveClass(/\bis-shuffling\b/, { timeout: 5000 });
       shown.push(await shownSrc());

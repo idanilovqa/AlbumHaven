@@ -113,6 +113,27 @@ export class TrackModal extends BasePage {
   // The covers stacked behind the front one, and their pictures.
   coverShellCoverStackRears(shell) { return shell.locator('.album-details-cover-stack__rear'); }
   coverShellCoverStackRearPictures(shell) { return shell.locator('.album-details-cover-stack__rear img'); }
+  // A rear card shows only its edge past the front cover, which takes a click on its middle. As a user does, the click
+  // lands on the card's visible bottom-right edge, a few px in: the first point of its box, from the bottom-right
+  // corner inwards, that the card itself is under (owner 2026-12-11, FTC-COVERS-073).
+  async clickCoverStackRear(rear) {
+    await rear.scrollIntoViewIfNeeded();
+    // parity-check: allow-read-only-measurement-evaluate -- find the point of the rear card's visible edge to click
+    const position = await rear.evaluate((card) => {
+      const box = card.getBoundingClientRect();
+      for (let up = 3; up < box.height / 2; up += 1) {
+        for (let left = 3; left < box.width / 2; left += 3) {
+          if (card.contains(document.elementFromPoint(box.right - left, box.bottom - up))) {
+            return { x: box.width - left, y: box.height - up };
+          }
+        }
+      }
+      return null;
+    });
+    if (!position) throw new Error('The rear cover card shows no edge to click.');
+    await rear.click({ position });
+  }
+
   coverShellCoverStackStep(shell, direction) {
     return shell.locator(`.album-details-cover-nav--${direction > 0 ? 'next' : 'previous'}`);
   }

@@ -160,11 +160,11 @@ def _project_missing_album_actions_for_request(
                 if can_read_paths:
                     value.update(problematic_detail_folders(value))
             if value.get("entity_kind") == problematic_index.CUE_SHEET_ENTITY_KIND:
-                # A CUE sheet entry names its path, and the folder Open in File Explorer opens, to path readers
-                # only (owner, 2026-12-11: "put path to the cue sheet, so user can open it ... for owners only").
+                # A CUE sheet entry names its folder, the one Open in File Explorer opens, to path readers only
+                # (owner, 2026-12-11: "put path to the cue sheet, so user can open it ... for owners only"; "The path
+                # should be the path to the folder, not to the file"). The stored sheet path never leaves.
                 display_path = value.pop("display_path", None)
                 if can_read_paths and display_path:
-                    value["display_path"] = display_path
                     value["open_directory_paths"] = [str(PurePath(display_path).parent)]
                 value["allowed_actions"] = action_payload
             if isinstance(value.get("duplicate_sources"), list):

@@ -49,7 +49,7 @@ _LOGGER = logging.getLogger(__name__)
 # 10: a CUE sheet whose audio file has no album in the library is listed as its own entry, "CUE sheet without
 # album" (owner, 2026-12-11; journal migration 0376); this backfill lists the sheets stored before it. A loose
 # card also names its folder in the path's own letter case, not the folded group key (owner, 2026-12-11).
-# 11: a CUE sheet entry stores the sheet's path, which the list shows and opens for path readers only (owner,
+# 11: a CUE sheet entry stores the sheet's path, whose folder the list shows and opens for path readers only (owner,
 # 2026-12-11: "you need to put path to the cue sheet, so user can open it").
 BUILDER_VERSION = "11"
 # Bump when a stored duplicate result changes for the same library data; a different
@@ -110,8 +110,8 @@ _SCANNING: dict[str, int] = {}
 
 # A CUE sheet whose audio file has no album in the library is listed on its own, never in the library (owner,
 # 2026-12-11: "Show them in PF list only (not in the library). With proper type."). Its item names the sheet's
-# file and stores its path (``display_path``, sent to path readers only), and is kept current through its source's
-# mark (migration 0376).
+# file and stores its path (``display_path``; the route sends path readers only its folder), and is kept current
+# through its source's mark (migration 0376).
 CUE_SHEET_WITHOUT_ALBUM = "CUE sheet without album"
 CUE_SHEET_ENTITY_KIND = "cue_sheet"
 CUE_SHEET_KEY_PREFIX = "cue-sheet::"  # library.problematic_cue_source_key
@@ -706,8 +706,8 @@ _PROBLEM_CUE_SOURCES_SQL = """
 def _cue_sheet_item(key: str, source_kind: str, source_identity: str, source_bytes: bytes | None,
                     problem: str, root_path: str) -> dict[str, object]:
     """A CUE sheet's Problematic Files entry: its file name, with the sheet's own performer, title and track
-    count when it names them, and its path (the audio file's for an embedded sheet). The route sends that path
-    to path readers only (``display_path``, cover_reference_boundary.GATED_FIELDS)."""
+    count when it names them, and its path (the audio file's for an embedded sheet). The route sends path readers
+    only its folder, never the path itself (``display_path``, cover_reference_boundary.GATED_FIELDS)."""
     from pathlib import Path, PurePosixPath
 
     from music_app.services.cue_program import decode_cue_text, parse_cue_program

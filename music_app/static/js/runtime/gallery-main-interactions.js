@@ -816,6 +816,14 @@ function updateGalleryMainControls() {
     modeButton.setAttribute('aria-description', looseTracksMatches ? 'Contains tracks matching your search' : '');
   });
   revealHiddenRailForLooseTrackMatches(looseTracksMatches);
+  // Owner 2026-12-11: the Artists tree buttons carry the same dot while the search's artist tree has results. It
+  // reads the search answer's own tree (artists_sidebar), already in the view: no request, no scan.
+  const artistTreeMatches = Boolean(String(state.view?.query || '').trim())
+    && Array.isArray(state.view?.artists_sidebar) && state.view.artists_sidebar.length > 0;
+  document.querySelectorAll('[data-library-navigation-mode="artists"]').forEach((modeButton) => {
+    modeButton.dataset.searchMatch = String(artistTreeMatches);
+    modeButton.setAttribute('aria-description', artistTreeMatches ? 'Contains artists matching your search' : '');
+  });
   const viewCluster = document.querySelector('[data-gallery-view-cluster]');
   if (viewCluster) {
     viewCluster.querySelectorAll('[data-gallery-view-choice]').forEach(button => {

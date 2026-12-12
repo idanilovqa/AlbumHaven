@@ -1822,7 +1822,7 @@ function revealArtistTreeForSearch() {
 }
 
 // Ending a search (an empty submit or Home) removes the mobile Artists button's search-results dot and the
-// Custom Collections (Loose Tracks) mode buttons' search-match dot in the same frame (INT-016/INT-021).
+// Custom Collections (Loose Tracks) and Artists tree buttons' search-match dots in the same frame (INT-016/INT-021).
 function clearMobileSearchResultsMarker() {
   const button = document?.getElementById?.('mobile-library-button');
   button?.removeAttribute('data-search-results');
@@ -1831,11 +1831,13 @@ function clearMobileSearchResultsMarker() {
   for (const key of ['library_non_album_search_match', 'library_non_album_tracks_search_matched']) {
     if (state.view?.[key]) state.view[key] = false;
   }
-  document?.querySelectorAll?.('.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]')
-    ?.forEach((modeButton) => {
+  for (const selector of ['.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]',
+    '[data-library-navigation-mode="artists"]']) {
+    document?.querySelectorAll?.(selector)?.forEach((modeButton) => {
       modeButton.dataset.searchMatch = 'false';
       modeButton.setAttribute('aria-description', '');
     });
+  }
 }
 
 function handleGalleryBootstrapSearchSubmit(event) {

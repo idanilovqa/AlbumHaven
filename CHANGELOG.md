@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.14 - 2026-12-12
+
+- Tests only, no change to the app: the long loop test (FTC-UTIL-LOOPS-021) measures the bottom player and the saved-loop buttons only after their animations end, and it deletes the loops it saved even when it fails, so a retry starts from an empty Loops tab.
+
 ## 0.12.13 - 2026-12-11
 
 - Cover Look Up: after the library watcher finds a new album and looks up its cover automatically, the first Cover Look Up opening shows the found cover's card from the image the lookup already downloaded, instead of downloading it from the provider again. This also makes the browser test FTC-COVERS-018 stable.

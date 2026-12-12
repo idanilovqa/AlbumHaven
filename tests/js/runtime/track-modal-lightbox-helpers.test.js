@@ -4495,6 +4495,36 @@ test('FTC-ALBUM-DETAILS-045: an album opened again after a library change shows 
   assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha', 'alpha', 'alpha']);
 });
 
+// PR Gates 49006878732 (functional-5): the gallery applied another album's save only after the reopen. The open album
+// then loaded its whole details again (304, then 200). An album shown from memory asks only whether it changed: the
+// check already running under the applied revision answers, and a later library change asks again with the ETag.
+test('FTC-ALBUM-DETAILS-045: a library change applied while a copy is shown asks only whether it changed', async () => {
+  let answer = null;
+  const { context, before } = await openedThenLibraryChanged({
+    conditional: () => new Promise((resolve) => { answer = resolve; }),
+  });
+  context.openTrackModal(REOPEN_CARD);
+
+  context.invalidateAllHydratedTrackModalAlbumDetails(1);
+  const refresh = context.refreshOpenTrackModalAfterInventoryMutation();
+  answer(notModifiedResponse('"one"'));
+  assert.equal(await refresh, true);
+  await flushMicrotasks();
+
+  assert.deepEqual(context.fetchCalls.slice(before).map((call) => call.requestOptions.headers['If-None-Match']), ['"one"'],
+    'one bodiless check, never the whole album again');
+  assert.deepEqual(context.refreshOpenTrackModalVersionStateCalls, []);
+
+  context.state.status.inventory_mutation_revision = 2;
+  context.invalidateAllHydratedTrackModalAlbumDetails(2);
+  const later = context.refreshOpenTrackModalAfterInventoryMutation();
+  answer(notModifiedResponse('"one"'));
+  assert.equal(await later, true);
+  assert.deepEqual(context.fetchCalls.slice(before).map((call) => call.requestOptions.headers['If-None-Match']), ['"one"', '"one"'],
+    'a newer library change asks again, still with the ETag');
+  assert.deepEqual(context.refreshOpenTrackModalVersionStateCalls, []);
+});
+
 // Hosted run 48825551369: with no prewarm, a complete gallery card opens at once and the details answer arrives
 // afterwards with its rows. That answer is kept as well (by the album's key and id, not by the object shown), so after
 // a library change the reopen is served from memory and only asks whether it changed.

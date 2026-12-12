@@ -8,6 +8,8 @@ const OPENED_ALBUM_DETAILS_LIMIT = 20;
 const openedAlbumDetails = new Map();
 // The check in flight per kept copy, so opening it again while one runs asks nothing more.
 const openedAlbumDetailsChecks = new Map();
+// The library revision each running check was asked under.
+const openedAlbumDetailsCheckRevisions = new WeakMap();
 // The ETag of each /album-details answer, by the album object fetchTrackModalAlbumDetails returned.
 const albumDetailsAnswerEtags = new WeakMap();
 
@@ -101,10 +103,17 @@ function openedAlbumDetailsShown(albumKey) {
 function checkOpenedAlbumDetails(albumKey, copy) {
   const albumId = openedAlbumDetailsId(copy);
   const entryKey = openedAlbumDetailsEntryKey(albumId, albumKey);
-  const running = openedAlbumDetailsChecks.get(entryKey);
-  if (running) return running;
-  const etag = openedAlbumDetails.get(entryKey)?.etag || '';
   const revision = knownInventoryMutationRevision();
+  const running = openedAlbumDetailsChecks.get(entryKey);
+  // A check asked before a newer library change answers for an older library: the copy asks again once it ends.
+  if (running) {
+    if (openedAlbumDetailsCheckRevisions.get(running) >= revision) return running;
+    return running.then(() => {
+      const kept = findOpenedAlbumDetails(albumKey, albumId, { peek: true });
+      return kept ? checkOpenedAlbumDetails(albumKey, kept) : undefined;
+    });
+  }
+  const etag = openedAlbumDetails.get(entryKey)?.etag || '';
   const check = fetchTrackModalAlbumDetails(albumKey, { albumId, etag })
     .then((answer) => {
       if (!answer || answer.fromDeviceCopy) return;
@@ -129,7 +138,15 @@ function checkOpenedAlbumDetails(albumKey, copy) {
       openedAlbumDetailsChecks.delete(entryKey);
     });
   openedAlbumDetailsChecks.set(entryKey, check);
+  openedAlbumDetailsCheckRevisions.set(check, revision);
   return check;
+}
+
+// A library change applied while Album Details shows [albumKey] from a kept copy asks only whether that copy is
+// still current, never for the whole album again. Null: no copy is kept, so the album is loaded.
+function checkShownOpenedAlbumDetails(albumKey, albumId) {
+  const copy = findOpenedAlbumDetails(albumKey, albumId, { peek: true });
+  return copy ? checkOpenedAlbumDetails(albumKey, copy) : null;
 }
 
 // An action that edits what Album Details shows starts from current details: it waits for a running check.

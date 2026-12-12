@@ -3982,6 +3982,18 @@ async function openBrowserStreamingTrack(track, {
   if (engine.startRequestId !== startRequestId) return null;
   engine.lifecycleEpoch ??= 0;
   const lifecycleEpoch = engine.lifecycleEpoch;
+  // An open names the codecs this browser decodes. One sent before they are known gets FLAC (no raw
+  // audio is ever sent), which the metadata check cannot accept yet: a song restored at page load
+  // waits for the check the idle moment started. Once known, no start waits for it again.
+  if (!engine.encodedCodecs && typeof ensureStreamingDecoders === 'function') {
+    try {
+      await ensureStreamingDecoders();
+    } catch (error) {
+      if (engine.startRequestId !== startRequestId) return null;
+      throw error;
+    }
+    if (engine.startRequestId !== startRequestId || engine.lifecycleEpoch !== lifecycleEpoch) return null;
+  }
   let sampleRate = 0;
   // Only a start that is to sound guesses, and only from a rate this browser has played: nobody
   // waits on a paused one (a restore), whose refused guess would leave a second generation that
@@ -3991,7 +4003,6 @@ async function openBrowserStreamingTrack(track, {
     ? rememberedStreamingSampleRate(track)
     : 0;
   try {
-    if (typeof ensureStreamingDecoders === 'function') void ensureStreamingDecoders();
     if (guessedSampleRate) {
       sampleRate = guessedSampleRate;
     } else {

@@ -241,3 +241,30 @@ test('the shard runner fingerprints the image and reports each invocation\'s wri
   assert.deepEqual(parsed.violations.map((entry) => [entry.table, entry.reason, entry.known]),
     [['library.local_tracks', 'unowned-folder', false]]);
 });
+
+test('an allowlist entry limited to keys and columns allows only a whole group inside them', () => {
+  const allowlist = { tables: { 'app.generated_preview_inventory': { ops: ['update'], keys: ['1', '2'], columns: ['updated_at'] } } };
+  const bump = (extra) => ({
+    table: 'app.generated_preview_inventory', op: 'update', owner: { kind: 'append' }, rows: 1, samples: ['1'],
+    keys: ['1'], keys_complete: true, columns: ['updated_at'], ...extra,
+  });
+  const charged = (entry) => guard.invocationViolations(
+    { writes: [entry], catalog_problems: [] }, [row('FTC-A owns its copy', 'cases/a-copy')], allowlist,
+  ).map((violation) => violation.reason);
+  assert.deepEqual(charged(bump()), []);
+  assert.deepEqual(charged(bump({ keys: ['1', '2'], rows: 2 })), []);
+  assert.deepEqual(charged(bump({ keys: ['1', '3'], rows: 2 })), ['changed-image-row'], 'another key');
+  assert.deepEqual(charged(bump({ columns: ['updated_at', 'sha256'] })), ['changed-image-row'], 'another column');
+  assert.deepEqual(charged(bump({ keys_complete: false })), ['changed-image-row'], 'keys cut short');
+  assert.deepEqual(charged(bump({ keys: undefined, keys_complete: undefined, columns: undefined })), ['changed-image-row'], 'no detail');
+  assert.deepEqual(charged(bump({ table: 'app.other_inventory' })), ['changed-image-row'], 'another table');
+  // The table-level check never counts a limited entry as allowing the table.
+  assert.deepEqual(
+    validator.unownedTableWrites({ 'app.generated_preview_inventory': { updated: 1 } }, [], allowlist).unowned,
+    ['app.generated_preview_inventory:update'],
+  );
+  assert.deepEqual(validator.unownedTableWrites(
+    { 'app.generated_preview_inventory': { updated: 1 } }, [],
+    { tables: { 'app.generated_preview_inventory': { ops: ['update'] } } },
+  ).unowned, []);
+});

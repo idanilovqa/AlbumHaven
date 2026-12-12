@@ -1400,8 +1400,9 @@ validatorTest('a settle-only start runs the default functional start with no cas
     assert.equal(settle.options.env.DATABASE_IMAGE_CLONER_URL, undefined);
   }
   assert.ok(calls.filter(isTestInvocation).every((call) => call.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY === undefined));
+  // The two start reports come first; the invocations' own reports (with detail too) follow.
   const detailed = writesCalls.filter((args) => args.includes('--detail'));
-  assert.deepEqual(detailed.map((args) => args.find((arg) => arg.startsWith('--variant='))),
+  assert.deepEqual(detailed.slice(0, 2).map((args) => args.find((arg) => arg.startsWith('--variant='))),
     ['--variant=ready', '--variant=started']);
   const reports = output.split('\n').filter((line) => line.startsWith('[functional-shard-start-writes] '))
     .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
@@ -2026,4 +2027,16 @@ validatorTest('the proving second start runs on the shard the assignment predict
     { name: 'functional-1', predictedSeconds: 2469 }, { name: 'functional-2', predictedSeconds: 2400 },
     { name: 'functional-3', predictedSeconds: 2450 },
   ] }), 'functional-2');
+});
+
+validatorTest('invocation write reports carry column detail on the images that keep their rows', () => {
+  const validator = loadValidator();
+  const { writesCalls } = runImageVariantShard(validator);
+  const variantOf = (args) => args.find((arg) => arg.startsWith('--variant=')).split('=')[1];
+  const reports = writesCalls;
+  assert.ok(reports.some((args) => variantOf(args) === 'started'));
+  for (const args of reports) {
+    assert.equal(args.includes('--detail'), ['ready', 'started'].includes(variantOf(args)), args.join(' '));
+  }
+  assert.ok(reports.some((args) => !['ready', 'started'].includes(variantOf(args))), 'a missing-image report has no detail');
 });

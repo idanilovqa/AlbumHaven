@@ -60,9 +60,20 @@ function knownPolluterCases(list = loadKnownPolluters()) {
 
 // Why a changed row is not owned by any of the invocation's cases, or null when it is; `owners` names
 // the cases a folder row is charged to.
+// An allowlist entry names its operations, and may limit them to row keys and changed columns: then the
+// whole write group must be inside them, from a report with detail (every key listed, the columns of
+// its updates), or the group is not allowed.
+function allowedWrite(write, entry) {
+  if (!entry?.ops?.includes(write.op)) return false;
+  if (entry.keys && !(write.keys_complete && write.keys?.every((key) => entry.keys.includes(key)))) return false;
+  if (entry.columns && !(Array.isArray(write.columns) && write.columns.every((column) => entry.columns.includes(column)))) {
+    return false;
+  }
+  return true;
+}
+
 function rowVerdict(write, cases, allowlist, ownedFolderWrite) {
-  const allowed = allowlist.tables?.[write.table]?.ops || [];
-  if (allowed.includes(write.op)) return { reason: null, owners: [] };
+  if (allowedWrite(write, allowlist.tables?.[write.table])) return { reason: null, owners: [] };
   const owner = write.owner || {};
   if (owner.moved) {
     const from = rowVerdict({ ...write, owner: owner.moved.from }, cases, allowlist, ownedFolderWrite);

@@ -13,6 +13,12 @@
       "ops": ["insert", "update"],
       "reason": "Worker sign-in and the per-request session activity timestamp, on every case."
     },
+    "app.generated_preview_inventory": {
+      "ops": ["update"],
+      "keys": ["1", "2"],
+      "columns": ["updated_at"],
+      "reason": "App finding in the owner's ledger (P9-CI-033): each app start re-upserts the first generated previews' inventory rows and bumps updated_at although nothing changed (music_app/services/generated_preview_storage_postgres.py:484-489). Limited to the rows the settled start's proving second start bumps (keys 1 and 2) and to updated_at, so inserts, deletes, other keys and other columns stay charged. Removed in the same pull request as the app fix."
+    },
     "app.security_audit_events": {
       "ops": ["insert"],
       "reason": "Login audit of the worker sign-in (music_app/services/auth_audit_postgres.py:168)."

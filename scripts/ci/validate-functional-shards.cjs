@@ -309,7 +309,11 @@ function unownedTableWrites(touchedTables, matrixRows, allowlist) {
     for (const op of ops || []) entry.add(op);
     allowed.set(table, entry);
   };
-  for (const [table, entry] of Object.entries(allowlist.tables || {})) allow(table, entry.ops);
+  // An entry limited to row keys or columns allows only those rows (functional-write-guard.cjs), never
+  // the table as a whole.
+  for (const [table, entry] of Object.entries(allowlist.tables || {})) {
+    if (!entry.keys && !entry.columns) allow(table, entry.ops);
+  }
   for (const row of matrixRows) {
     for (const owned of row.preparationAudit?.owns?.tables || []) allow(owned.table, owned.ops);
   }
@@ -828,7 +832,10 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   // Report only (P9-CI-033): the rows the invocation changed that none of its cases owns. Returns the
   // signal that stopped the report, if any.
   const reportInvocationWrites = (invocation, invocationName) => {
-    const writesResult = runImage('writes', invocation.imageVariant);
+    // Column detail where the image keeps its rows (ready, started): the evidence for resolver kinds and
+    // for allowlist entries limited to keys and columns.
+    const detail = ['ready', 'started'].includes(invocation.imageVariant);
+    const writesResult = runImage('writes', invocation.imageVariant, detail ? ['--detail'] : []);
     if (writesResult.signal) return writesResult.signal;
     const report = lastJsonLine(writesResult.stdout, (line) => line?.golden_image === 'writes');
     if (writesResult.error || writesResult.status !== 0 || !report) {
@@ -847,6 +854,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       scannedRows: report.scanned_rows,
       writesMs: report.writes_ms,
       violations,
+      ...(report.details ? { details: report.details } : {}),
     })}\n`);
     if (knownPolluters.enforced && violations.some((violation) => !violation.known)) failed = true;
     return null;

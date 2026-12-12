@@ -279,6 +279,8 @@ function readIndentAndSpacing() {
       familyLabel: divider ? [left(divider)] : [],
       firstCard: cards.length ? [Math.min(...cards.map(left))] : [],
     },
+    // Each visible card's top edge in the gallery's viewport, by key.
+    tops: Object.fromEntries(cards.map(element => [element.dataset.galleryCardKey, Math.round((box(element).top - scroll.top) * 100) / 100])),
     // The visible card rows, top to bottom: each card's body (its height beyond its square cover), and whether the
     // row holds the two-line title.
     rows: Object.values(cards.reduce((rows, element) => {
@@ -461,6 +463,46 @@ test('collapse and expand keep every card in a row at the settled row height and
         if (row.twoLines) expect(Math.abs(row.bodies[0] - twoLineBody), where).toBeLessThanOrEqual(0.5);
         else if (row.bodies.length > 1) expect(Math.abs(row.bodies[0] - oneLineBody), where).toBeLessThanOrEqual(0.5);
       }
+    }
+  }
+});
+
+// Owner 2026-12-11 (Sandbox1): while the side panel folds or unfolds, the cards must not shift a pixel or two up and
+// back. Every card's top edge stays where it is or moves one way, toward where the settled gallery puts it, on every
+// frame from the gallery at rest before the motion to the gallery settled after it, and the last frame of the motion
+// is the settled gallery.
+test('collapse and expand move every card top one way toward its settled place, and the last frame of the motion is the settled gallery', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mountShellGallery(page, {
+    fallback: [['Hans Zimmer', 14, 0], ['Lisa Gerrard', 9, 0], ['Brian Eno', 9, 0]],
+    titles: { 'Hans Zimmer-1': 'The Lion King (Expanded Score) Original Motion Picture Soundtrack' },
+  });
+  await page.evaluate(() => { document.documentElement.dataset.compactPlayerMotion = 'slow'; });
+  const rest = () => page.evaluate(() => new Promise(resolve => setTimeout(() => requestAnimationFrame(resolve), 300)));
+  for (const scrollTop of [0, 517]) {
+    await page.locator('#albums-scroll').evaluate((scroll, top) => { scroll.scrollTop = top; }, scrollTop);
+    await rest();
+    for (const direction of ['collapse', 'expand']) {
+      const before = await page.evaluate(readIndentAndSpacing);
+      const recorded = await recordMotion(page, `${direction}-${scrollTop}-still-mid-motion.png`);
+      const final = recorded[recorded.length - 1];
+      const frames = [before, ...recorded];
+      for (const key of Object.keys(final.tops)) {
+        const tops = frames.map(frame => frame.tops[key]).filter(top => top !== undefined);
+        const down = tops[tops.length - 1] >= tops[0];
+        let extreme = tops[0];
+        for (const [index, top] of tops.entries()) {
+          const back = down ? extreme - top : top - extreme;
+          expect(back, `${direction} at scroll ${scrollTop}: card ${key} moved ${back}px against its way ${down ? 'down' : 'up'} at its sample ${index} (${tops.join(', ')})`).toBeLessThanOrEqual(0.5);
+          extreme = down ? Math.max(extreme, top) : Math.min(extreme, top);
+        }
+      }
+      const last = recorded.filter(frame => frame.preview).at(-1);
+      for (const [key, top] of Object.entries(last.tops)) {
+        if (final.tops[key] === undefined) continue;
+        expect(Math.abs(top - final.tops[key]), `${direction} at scroll ${scrollTop}: card ${key} on the last frame of the motion is at ${top}, settled at ${final.tops[key]}`).toBeLessThanOrEqual(0.5);
+      }
+      await rest();
     }
   }
 });

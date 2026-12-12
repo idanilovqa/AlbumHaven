@@ -173,8 +173,10 @@ class RequestBoundaryHelperTests(unittest.TestCase):
 
     def helper(self, *, paths_allowed, delete_allowed=False, projection=None):
         import ast
+        from pathlib import PurePath
         from types import SimpleNamespace
         from unittest.mock import Mock
+        from music_app.services import problematic_index
         tree = self.route_tree()
         node = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
                     and node.name == "_project_missing_album_actions_for_request")
@@ -189,6 +191,8 @@ class RequestBoundaryHelperTests(unittest.TestCase):
             "project_duplicate_copy_review": projection or project_duplicate_copy_review,
             "project_missing_album_actions": Mock(return_value={}),
             "DuplicateCopyReferenceService": DuplicateCopyReferenceService,
+            "PurePath": PurePath,
+            "problematic_index": problematic_index,
         }
         exec(compile(ast.Module(body=[node], type_ignores=[]), "<actual request helper AST>", "exec"), namespace)
         return namespace[node.name], allowed

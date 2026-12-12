@@ -586,6 +586,51 @@ test('first playback does not wait for background decoder verification', async (
   await start;
 });
 
+// FTC-UTIL-LOOPS-021: a song restored at page load opened before the decoders were verified. Its open
+// named no codecs, the server (which never streams raw audio) answered FLAC, and the metadata check,
+// with no codecs known yet, refused it: the restored song never played.
+test('a start before this page knows its decoders opens once they are verified, naming them', async () => {
+  let finishDecoderVerification;
+  const decoderVerification = new Promise((resolve) => {
+    finishDecoderVerification = resolve;
+  });
+  const harness = createEngineHarness({
+    ensureStreamingDecoders: () => decoderVerification,
+  });
+  delete harness.engine.encodedCodecs;
+
+  const start = harness.api.start(makeTrack(), { startSeconds: 2 });
+  await harness.settle();
+  assert.equal(harness.sent('open').length, 0, 'no open goes out before the codecs are known');
+
+  harness.engine.encodedCodecs = ['mp3', 'flac'];
+  finishDecoderVerification(['mp3', 'flac']);
+  await start;
+  await harness.settle();
+  const opens = harness.sent('open');
+  assert.equal(opens.length, 1);
+  assert.deepEqual(opens[0].codecs, ['mp3', 'flac']);
+  harness.sockets[0].receive({
+    type: 'metadata',
+    generation: opens[0].generation,
+    streamId: opens[0].streamId,
+    role: 'current',
+    sampleRate: harness.engine.sampleRate,
+    channels: 2,
+    codec: 'flac',
+    skipFrames: 0,
+    totalFrames: 1_000_000,
+    provisionalTotalFrames: 1_000_000,
+    requestedStartFrame: opens[0].startFrame,
+    timelineStartFrame: opens[0].startFrame,
+    initialCreditBytes: 65_536,
+  });
+  await harness.settle();
+  assert.equal(harness.engine.diagnostics.lastError, undefined);
+  assert.notEqual(harness.engine.mode, 'error');
+  assert.equal(harness.engine.roles.current?.metadataAccepted, true);
+});
+
 test('accepted rendered PCM credits each captured session before queued promotion and excludes stale wire messages', async () => {
   const boundaries=[];
   const harness=createEngineHarness({measuredListening:true,handleStreamingPlaybackBoundary:event=>boundaries.push(event)});

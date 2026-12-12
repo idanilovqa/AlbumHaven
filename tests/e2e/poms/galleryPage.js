@@ -1770,6 +1770,19 @@ export class GalleryPage extends BasePage {
         latestScroll: event(grid?.latestScroll),
         latestRender: event(grid?.latestRender),
         events: (grid?.events || []).slice(-40).map(event),
+        // The latest deferral, resize and anchor restore, which a burst of renders can push out of the list.
+        latest: Object.fromEntries([
+          'group-update-deferred', 'resize-deferred', 'resize-applied', 'artist-tree-settlement-deferred',
+          'scroll-anchor-restored', 'scroll-restore-settled',
+        ].map((type) => {
+          const entry = grid?.lastByType?.[type];
+          return [type, entry && {
+            ...event(entry),
+            ...Object.fromEntries(['from', 'albumKey', 'sectionOccurrenceKey', 'offsetTop', 'capturedScrollTop',
+              'layoutWidthBefore', 'layoutWidth', 'columnsBefore', 'columns', 'cardTrackWidthBefore', 'cardTrackWidth',
+              'touchGestureActive'].filter(key => key in entry).map(key => [key, entry[key]])),
+          }];
+        })),
       };
     }, this.galleryScrollSelector);
   }

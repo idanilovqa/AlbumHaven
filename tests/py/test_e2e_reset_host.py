@@ -11,11 +11,11 @@ import pytest
 from fastapi import FastAPI
 
 from music_app.services import process_state_registry, runtime_shutdown
-from music_app.services.process_state_registry import E2E_RESET_TOKEN_ENV
 from tests.e2e.support import e2eResetHost
 from tests.e2e.support.e2eResetHost import (
     E2E_QUIESCE_PATH,
     E2E_RESET_PATHS,
+    E2E_RESET_TOKEN_ENV,
     E2E_RESET_TOKEN_HEADER,
     E2E_RESUME_PATH,
     E2EResetHost,
@@ -39,7 +39,7 @@ def token(monkeypatch):
                         lambda task: getattr(task.get_coro(), "cr_code", None) is EventLoopWatchdog._beat.__code__)
     yield TOKEN
     # A failed round trip must not leave this process's executors shut down for later tests.
-    runtime_shutdown.reopen_runtime_after_e2e_reset()
+    runtime_shutdown.reopen_runtime()
 
 
 # A module-level owner the stand-in apps hand their leaked work to, as an app could hand a worker to
@@ -124,14 +124,6 @@ async def _get(host, path="/generation"):
     return status, decode_json(body) if status == 200 else body
 
 
-def test_a_production_start_refuses_while_the_token_is_set(monkeypatch):
-    from music_app import create_asgi_app
-
-    monkeypatch.setenv(E2E_RESET_TOKEN_ENV, TOKEN)
-    with pytest.raises(RuntimeError, match=f"{E2E_RESET_TOKEN_ENV} is set: Album Haven refuses to start"):
-        create_asgi_app()
-
-
 @pytest.mark.parametrize("token_set", [False, True])
 def test_no_app_serves_the_reset_paths(monkeypatch, token_set):
     from music_app import create_asgi_app
@@ -140,7 +132,7 @@ def test_no_app_serves_the_reset_paths(monkeypatch, token_set):
         monkeypatch.setenv(E2E_RESET_TOKEN_ENV, TOKEN)
     else:
         monkeypatch.delenv(E2E_RESET_TOKEN_ENV, raising=False)
-    app = create_asgi_app(allow_e2e_reset=token_set)
+    app = create_asgi_app()
 
     assert not {path for path in collect_route_methods(app) if path.startswith("/__e2e/")}
     for path in sorted(E2E_RESET_PATHS):
@@ -153,20 +145,28 @@ def test_the_host_refuses_to_exist_without_the_token(monkeypatch):
 
     with pytest.raises(RuntimeError, match=E2E_RESET_TOKEN_ENV):
         E2EResetHost(StubApps())
-    with pytest.raises(RuntimeError, match="Only the E2E reset host"):
-        runtime_shutdown.reopen_runtime_after_e2e_reset()
 
 
-def test_no_production_source_builds_the_host_or_reaches_the_resettable_shutdown():
-    """Production ships only the refusal and the resettable shutdown, and nothing it runs calls the
-    latter: only the harness's host does, and it raises without the token a production start refuses."""
+def _production_sources() -> list[Path]:
+    """The package and every launcher: the root entrypoints and each script that starts the app."""
+    launchers = [script for script in sorted((ROOT / "scripts").rglob("*.py"))
+                 if any(name in script.read_text(encoding="utf-8") for name in ("create_asgi_app", "uvicorn"))]
+    return [*sorted(ROOT.glob("*.py")), *launchers, *sorted((ROOT / "music_app").rglob("*.py"))]
+
+
+def test_no_production_source_builds_the_host_or_reopens_the_runtime():
+    """Only the harness's host, which needs the token, reopens a shut-down runtime and drains its
+    executors; no launcher and nothing the package runs does, and none names the reset."""
     definitions = ROOT / "music_app" / "services" / "runtime_shutdown.py"
-    for source in [ROOT / "app.py", ROOT / "start_https.py", *sorted((ROOT / "music_app").rglob("*.py"))]:
+    sources = _production_sources()
+    assert {ROOT / "app.py", ROOT / "start_https.py", ROOT / "scripts" / "render_capabilities_demo.py",
+            definitions} <= set(sources)
+    for source in sources:
         text = source.read_text(encoding="utf-8")
-        assert "tests.e2e" not in text and "E2EResetHost(" not in text, source
-        assert "allow_e2e_reset=True" not in text, source
+        assert "tests.e2e" not in text and "E2EResetHost" not in text, source
+        assert E2E_RESET_TOKEN_ENV not in text and "/__e2e/" not in text, source
         if source != definitions:
-            assert "reopen_runtime_after_e2e_reset(" not in text and "drain_registered_executors(" not in text, source
+            assert "reopen_runtime(" not in text and "drain_registered_executors(" not in text, source
 
 
 @pytest.mark.parametrize("supplied", [None, "", "wrong-token", TOKEN + "x"])
@@ -289,7 +289,7 @@ def test_around_the_apps_own_shutdown_and_start_the_host_reads_no_file_and_no_ro
 
         asyncio.run(scenario())
         # The host's final shutdown is a process exit; the next run starts as a new process would.
-        runtime_shutdown.reopen_runtime_after_e2e_reset()
+        runtime_shutdown.reopen_runtime()
         return {metric: getattr(counts, metric) for metric in (
             "filesystem_enumerations", "stat_calls", "open_calls", "sql_statements", "pool_leases")}
 

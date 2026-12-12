@@ -16,15 +16,16 @@ the next one starts, so no browser is attached while the host has no app. Any re
 arrives then is held with a 503 and counted, and resume reports the count (`held`), which the
 harness fails the invocation on: a test can never meet the hold unnoticed.
 
-The host needs ALBUM_HAVEN_E2E_RESET_TOKEN, and every reset request must carry that token in a
-header. Every production launcher creates the app without `allow_e2e_reset`, so it refuses to start
-while the variable is set (`music_app.services.process_state_registry.refuse_e2e_reset_token`).
+The host refuses to exist without ALBUM_HAVEN_E2E_RESET_TOKEN, and every reset request must carry
+that token in a header. Production has no reset surface: no app serves these paths, and no
+production source builds the host or calls `reopen_runtime`.
 """
 
 from __future__ import annotations
 
 import asyncio
 import hmac
+import os
 import threading
 from collections.abc import Callable
 
@@ -32,14 +33,11 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse
 
-from music_app.services.process_state_registry import (
-    E2E_RESET_TOKEN_ENV,
-    cancel_timers,
-    e2e_reset_token,
-    reset_process_state,
-)
-from music_app.services.runtime_shutdown import drain_registered_executors, reopen_runtime_after_e2e_reset
+from music_app import create_asgi_app
+from music_app.services.process_state_registry import cancel_timers, reset_process_state
+from music_app.services.runtime_shutdown import drain_registered_executors, reopen_runtime
 
+E2E_RESET_TOKEN_ENV = "ALBUM_HAVEN_E2E_RESET_TOKEN"
 E2E_RESET_TOKEN_HEADER = "x-album-haven-e2e-reset-token"
 E2E_QUIESCE_PATH = "/__e2e/reset/quiesce"
 E2E_RESUME_PATH = "/__e2e/reset/resume"
@@ -51,17 +49,11 @@ _SERVER_THREAD_PREFIXES = ("AnyIO worker thread", "asyncio_")
 e2e_reset_router = APIRouter()
 
 
-def _create_harness_app():
-    from music_app import create_asgi_app
-
-    return create_asgi_app(allow_e2e_reset=True)
-
-
 class E2EResetHost:
     """An ASGI app that serves the reset routes and forwards every other request to the current app."""
 
-    def __init__(self, create_app: Callable[[], object] = _create_harness_app) -> None:
-        self._token = e2e_reset_token()
+    def __init__(self, create_app: Callable[[], object] = create_asgi_app) -> None:
+        self._token = str(os.environ.get(E2E_RESET_TOKEN_ENV) or "").strip()
         if not self._token:
             raise RuntimeError(f"The E2E reset host needs {E2E_RESET_TOKEN_ENV}.")
         self._create_app = create_app
@@ -191,7 +183,7 @@ def _is_server_task(_task: asyncio.Task) -> bool:
 
 
 def _reset_runtime() -> tuple[int, tuple[str, ...]]:
-    return reopen_runtime_after_e2e_reset(), reset_process_state()
+    return reopen_runtime(), reset_process_state()
 
 
 async def _wait_for(condition: asyncio.Condition, predicate: Callable[[], bool]) -> bool:

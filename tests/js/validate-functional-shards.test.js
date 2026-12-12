@@ -597,6 +597,8 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
     const result = validator.runFunctionalShard({ shards: [shard] }, shard.name, {
       repoRoot,
       caseMatrix: matrix,
+      // Grouping alone: the committed known-polluter list isolates its own cases (tested apart).
+      knownPolluters: { schemaVersion: 1, enforced: false, entries: [] },
       env: {
         RUNNER_TEMP: runnerTemp,
         ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT: path.join(runnerTemp, 'output'),
@@ -811,7 +813,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const shard = suiteShard(contract, 'metadata-mutations');
-  const waves = validator.executionWavesForShard(shard, matrix);
+  const waves = validator.executionWavesForShard(shard, matrix, new Set(validator.loadFirstStartCases()));
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
   const waveByCase = new Map();
 
@@ -1251,6 +1253,9 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
     const result = validator.runFunctionalShard({ shards: [shard] }, shard.name, {
       repoRoot,
       caseMatrix: matrix,
+      // Grouping alone: the committed known-polluter list isolates its own cases (tested apart).
+      knownPolluters: { schemaVersion: 1, enforced: false, entries: [] },
+      provesSettledStart: false,
       env: {
         RUNNER_TEMP: runnerTemp,
         ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT: path.join(runnerTemp, 'output'),
@@ -1282,16 +1287,19 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
 
     assert.deepEqual(result, { exitCode: 0, signal: null });
     const checkpointCalls = calls.filter((call) => call.executable === 'fixture-python');
-    const playwrightCalls = calls.filter((call) => call.args[0].endsWith('run-playwright.cjs'));
+    const playwrightCalls = calls.filter(isTestInvocation);
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
     assert.deepEqual(
       checkpointCalls.map((call) => call.args.find((arg) => arg.startsWith('--mode='))),
-      ['--mode=build', '--mode=restore', '--mode=verify'],
+      // The readers run on the started image: one settled start freezes it, then one restore per
+      // invocation plus one, as on every started-image shard.
+      ['--mode=build', '--mode=freeze', '--mode=restore', '--mode=restore', '--mode=verify'],
     );
     assert.equal(playwrightCalls.length, 1);
     assert.deepEqual(
       mediaCalls.map((call) => call.args[1]),
-      ['--mode=restore', '--mode=verify'],
+      // The settled start's media captured with the started image, then the same restores as the image.
+      ['--mode=capture', '--mode=restore', '--mode=restore', '--mode=verify'],
     );
     assert.equal(playwrightCalls[0].options.env.ALBUM_HAVEN_FIXTURE_ROOT, fixtureRoot);
     assert.deepEqual(

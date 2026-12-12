@@ -3911,6 +3911,23 @@ test('FTC-COVERS-018 a new album the watcher finds gets an automatic lookup that
       await expect(suggestedCard).not.toHaveClass(/\bis-suggested\b/);
       await expect(suggestedCard).not.toHaveClass(/\bis-active\b/);
       await expect(coverLookupActions.coverLookup.activeLocalCoverCard).toHaveClass(/\bis-active\b/);
+      // Owner "Approve changes", 2026-12-12 (f5d2c2a8f): the first click on the cover ticked when Cover Look Up
+      // opens unticks it and saves nothing; clicking it again ticks it, and Save then saves it.
+      const currentCoverCard = coverLookupActions.coverLookup.localCoverCardByName('cover.jpg');
+      await expect(currentCoverCard).toHaveClass(/\bis-active\b/);
+      const untickSaveRequests = [];
+      const recordUntickSave = (request) => {
+        const { pathname } = new URL(request.url());
+        if (request.method() !== 'GET' && (pathname.startsWith('/utilities/cover-lookup/local-select')
+          || /\/albums\/\d+\/selected-covers$/u.test(pathname))) untickSaveRequests.push(`${request.method()} ${pathname}`);
+      };
+      const lookupPage = coverLookupActions.coverLookup.page;
+      lookupPage.on('request', recordUntickSave);
+      await coverLookupActions.coverLookup.localCoverActionWithin(currentCoverCard).click();
+      await expect(currentCoverCard).not.toHaveClass(/\bis-active\b/);
+      await expect(coverLookupActions.coverLookup.selectedCoverCards).toHaveCount(0);
+      lookupPage.off('request', recordUntickSave);
+      expect(untickSaveRequests, 'unticking the opening cover sends no save').toEqual([]);
       await coverLookupActions.selectLocalCoverByNameAndSave('cover.jpg');
       await trackModalActions.openCoverLookup();
       await coverLookupActions.waitForModalReady();

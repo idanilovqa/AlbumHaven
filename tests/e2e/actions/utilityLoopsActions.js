@@ -421,6 +421,8 @@ export class UtilityLoopsActions {
     // One CSS layout quantum, accounting for the saved-loop 0.8 scale.
     await expect.poll(async () => Math.abs((await entryCard.readLoopPodWidth(entry)) - expectedWidth))
       .toBeLessThanOrEqual(1 / (64 * 0.8));
+    // Within that quantum is still the width transition's last frame (51.984375 of 52): measure once it ends.
+    await expect.poll(() => entryCard.readLoopPodRunningTransitions(entry)).toBe(0);
     return entryCard.readLoopActionVisualSnapshot(entry);
   }
 

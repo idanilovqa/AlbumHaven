@@ -5813,6 +5813,12 @@ test('loop hover evidence moves the real mouse to target geometry without locato
     /toHaveAttribute\('data-loop-action-engaged', 'true'\)[\s\S]*expectedWidth = style === 'companion' \? \(editing \? 88 : 58\) : \(editing \? 65 : 34\)[\s\S]*readLoopPodWidth\(entry\)[\s\S]*toBeLessThanOrEqual\(1 \/ \(64 \* 0\.8\)\)[\s\S]*readLoopActionVisualSnapshot/,
     'saved-loop hover must settle the approved style and edit-state pod width before measuring geometry',
   );
+  // LOOPS-021: a width within the tolerance can still be the transition's last frame (51.984375 of 52).
+  assert.match(
+    savedHelper,
+    /toBeLessThanOrEqual\(1 \/ \(64 \* 0\.8\)\)[\s\S]*readLoopPodRunningTransitions\(entry\)\)\)?\s*\.toBe\(0\)[\s\S]*readLoopActionVisualSnapshot/,
+    'saved-loop hover must wait for the pod width transition to finish before measuring geometry',
+  );
   assert.doesNotMatch(savedHelper, /waitForTimeout|timeout\s*:/);
 });
 

@@ -114,9 +114,8 @@ def _columns_for(name: str, entry: dict[str, Any] | None) -> list[str]:
     return columns
 
 
-def _select(name: str, shape: dict[str, Any], columns: list[str]) -> sql.Composed:
-    schema, table = name.split(".", 1)
-    key = (
+def _key(shape: dict[str, Any]) -> sql.Composable:
+    return (
         sql.SQL("concat_ws(E'\\x1f', {})").format(
             sql.SQL(", ").join(sql.SQL("{}::text").format(sql.Identifier(column)) for column in shape["primary_key"])
         )
@@ -124,10 +123,22 @@ def _select(name: str, shape: dict[str, Any], columns: list[str]) -> sql.Compose
         # No primary key: the row itself is its key, so a change reads as a delete and an insert.
         else sql.SQL("md5(t::text)")
     )
-    selected = [key, sql.SQL("pg_catalog.hashtextextended(t::text, 0)::text")]
+
+
+def _select(name: str, shape: dict[str, Any], columns: list[str]) -> sql.Composed:
+    schema, table = name.split(".", 1)
+    selected = [_key(shape), sql.SQL("pg_catalog.hashtextextended(t::text, 0)::text")]
     selected += [sql.SQL("{}::text").format(sql.Identifier(column)) for column in columns]
     return sql.SQL("copy (select {} from {}.{} as t) to stdout").format(
         sql.SQL(", ").join(selected), sql.Identifier(schema), sql.Identifier(table)
+    )
+
+
+def _select_rows(name: str, shape: dict[str, Any]) -> sql.Composed:
+    """Each row's key and its whole value as JSON: kept for the start probe's column-level detail."""
+    schema, table = name.split(".", 1)
+    return sql.SQL("copy (select {}, pg_catalog.row_to_json(t)::text from {}.{} as t) to stdout").format(
+        _key(shape), sql.Identifier(schema), sql.Identifier(table)
     )
 
 
@@ -171,8 +182,9 @@ def _set_checksum_session(connection: Any) -> None:
 
 
 def fingerprint(connection: Any, guard_root: Path, variant: str,
-                catalog: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Writes the variant's row fingerprints next to the image (never into it)."""
+                catalog: dict[str, dict[str, Any]] | None = None, *, keep_rows: bool = False) -> dict[str, Any]:
+    """Writes the variant's row fingerprints next to the image (never into it); with ``keep_rows``, each
+    row's whole value too, for ``writes(detail=True)``."""
     started = time.perf_counter()
     catalog = load_catalog() if catalog is None else catalog
     _set_checksum_session(connection)
@@ -185,6 +197,8 @@ def fingerprint(connection: Any, guard_root: Path, variant: str,
         columns = [column for column in _columns_for(name, catalog.get(name)) if column in shape["columns"]]
         data = _copy_rows(connection, _select(name, shape, columns))
         (target / f"{name}.tsv").write_bytes(data)
+        if keep_rows:
+            (target / f"{name}.rows.tsv").write_bytes(_copy_rows(connection, _select_rows(name, shape)))
         rows = data.count(b"\n")
         manifest["tables"][name] = {"relfilenode": shape["relfilenode"], "columns": columns, "rows": rows}
         total_rows += rows
@@ -383,8 +397,9 @@ def _owner(entry: dict[str, Any] | None, values: dict[str, str | None], resolver
 
 
 def writes(connection: Any, guard_root: Path, variant: str, media_root: str,
-           catalog: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
-    """The rows changed since the clone of ``variant``, grouped by table, operation and owner."""
+           catalog: dict[str, dict[str, Any]] | None = None, *, detail: bool = False) -> dict[str, Any]:
+    """The rows changed since the clone of ``variant``, grouped by table, operation and owner. With
+    ``detail`` (a variant fingerprinted with ``keep_rows``), also which columns each update changed."""
     started = time.perf_counter()
     catalog = load_catalog() if catalog is None else catalog
     base = guard_root / variant
@@ -462,7 +477,9 @@ def writes(connection: Any, guard_root: Path, variant: str, media_root: str,
             previous = _owner(entry, former, resolver)
             owner = owner if owner == previous else ("moved", previous, owner)
         add(name, op, key, owner)
+    details = _details(connection, base, shapes, changes) if detail else None
     return {
+        **({"details": details} if details is not None else {}),
         "golden_image": "writes",
         "variant": variant,
         "changed_tables": len(changed),
@@ -475,6 +492,54 @@ def writes(connection: Any, guard_root: Path, variant: str, media_root: str,
         "catalog_problems": manifest.get("problems", []),
         "writes_ms": round((time.perf_counter() - started) * 1000),
     }
+
+
+DETAIL_VALUE_CHARS = 80
+
+
+def _short(value: Any) -> Any:
+    text = json.dumps(value, ensure_ascii=False, sort_keys=True) if isinstance(value, (dict, list)) else value
+    return text[:DETAIL_VALUE_CHARS] + "..." if isinstance(text, str) and len(text) > DETAIL_VALUE_CHARS else text
+
+
+def _details(connection: Any, base: Path, shapes: dict[str, dict[str, Any]],
+             changes: list[tuple[str, str, str, dict, dict | None]]) -> dict[str, Any]:
+    """Per table and operation: the columns updates changed, and a few rows as column -> [before, after]
+    (inserts and deletes show their row). Values are cut short; the fixture is synthetic."""
+    keys: dict[str, set[str]] = defaultdict(set)
+    for name, _op, key, _row, _former in changes:
+        keys[name].add(key)
+
+    def whole_rows(data: bytes, wanted: set[str]) -> dict[str, dict[str, Any]]:
+        rows = {}
+        for line in data.decode("utf-8").split("\n"):
+            if line:
+                key, value = line.split("\t", 1)
+                if str(_field(key)) in wanted:
+                    rows[str(_field(key))] = json.loads(str(_field(value)))
+        return rows
+
+    rows: dict[str, tuple[dict, dict]] = {}
+    for name, wanted in keys.items():
+        stored = base / f"{name}.rows.tsv"
+        rows[name] = (
+            whole_rows(stored.read_bytes(), wanted) if stored.exists() else {},
+            whole_rows(_copy_rows(connection, _select_rows(name, shapes[name])), wanted),
+        )
+    details: dict[str, Any] = {}
+    for name, op, key, _row, _former in changes:
+        before = rows[name][0].get(key) or {}
+        after = rows[name][1].get(key) or {}
+        entry = details.setdefault(name, {}).setdefault(op, {"columns": [], "samples": []})
+        if op == "update":
+            changed = sorted(column for column in set(before) | set(after) if before.get(column) != after.get(column))
+            entry["columns"] = sorted(set(entry["columns"]) | set(changed))
+            sample = {column: [_short(before.get(column)), _short(after.get(column))] for column in changed}
+        else:
+            sample = {column: _short(value) for column, value in (after or before).items()}
+        if len(entry["samples"]) < SAMPLES:
+            entry["samples"].append({"key": key.replace("\x1f", "/"), **sample})
+    return details
 
 
 def _group_owner_json(owner: tuple, group: dict[str, Any]) -> dict[str, Any]:

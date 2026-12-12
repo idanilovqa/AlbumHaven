@@ -1135,6 +1135,75 @@ test('managed performance attempt preserves and finally removes its runner-owned
   }
 });
 
+test('a settle-only attempt starts and stops the managed app without running Playwright', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'run-playwright-settle-only-'));
+  const ownedRoot = _private.createOwnedIsolatedE2ETempRoot({
+    tempRoot,
+    readProcessCreationIdentityFn: () => TEST_PROCESS_CREATION_IDENTITY,
+  });
+  const child = createFakeChildProcess(4251);
+  const events = [];
+  try {
+    const result = await _private.runManagedPlaywrightAttempt({
+      passthroughArgv: ['test', '--config=playwright.config.js', '--project=functional'],
+      childEnv: { ALBUM_HAVEN_E2E_TEMP_ROOT: ownedRoot, ALBUM_HAVEN_E2E_SETTLE_ONLY: '1' },
+      runTimeoutMs: 1000,
+      managesScanApp: false,
+      managesIsolatedApp: true,
+      preservesPreloadedDatabase: true,
+      servesRealApp: false,
+      supportAppPort: 4173,
+      realAppPort: 5001,
+      isolatedAppPort: 5001,
+      isolatedProviderPort: 5003,
+      managedPorts: [5001, 5003],
+      ownedIsolatedTempRoot: ownedRoot,
+      isHeadless: true,
+      browserName: 'chrome',
+      async startManagedIsolatedAppFn() { events.push('start'); return child; },
+      async stopManagedIsolatedAppFn() { events.push('stop'); },
+      async runPlaywrightProcessFn() { throw new Error('a settle-only start runs no Playwright'); },
+      cleanupIsolatedLibraryDatabaseFn() { events.push('database-cleanup'); },
+      cleanupIsolatedE2ETempRootsFn(_ignoredTempRoot, ownedRoots) {
+        return _private.cleanupIsolatedE2ETempRoots(tempRoot, ownedRoots);
+      },
+      reportManagedPortOwnersFn() { return []; },
+    });
+    assert.deepEqual(events.filter((event) => event !== 'database-cleanup'), ['start', 'stop']);
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.lifecycle.exitReason, 'settled-start');
+    assert.equal(_private.hasCompletedSettledStart(result), true);
+    assert.equal(_private.hasCompletedAuthoritativePassLifecycle(result), false);
+    const stderr = { write() {} };
+    assert.equal(_private.finalizeMainResult(result, { processObject: { exitCode: 0 }, stderr }), 0);
+    const unproven = structuredClone(result);
+    unproven.lifecycle.managedAttempt.isolatedAppCleanup.status = 'failed';
+    assert.equal(_private.hasCompletedSettledStart(unproven), false);
+    assert.notEqual(_private.finalizeMainResult(unproven, { processObject: { exitCode: 0 }, stderr }), 0);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('the settle-only flag never skips Playwright for a run the wrapper does not manage', async () => {
+  let ran = false;
+  await _private.runManagedPlaywrightAttempt({
+    passthroughArgv: ['test'],
+    childEnv: { ALBUM_HAVEN_E2E_SETTLE_ONLY: '1' },
+    runTimeoutMs: 1000,
+    managesScanApp: false,
+    managesIsolatedApp: false,
+    servesRealApp: false,
+    supportAppPort: 4173,
+    realAppPort: 5001,
+    managedPorts: [],
+    isHeadless: true,
+    browserName: 'chromium',
+    async runPlaywrightProcessFn() { ran = true; return { exitCode: 0, lifecycle: {} }; },
+  });
+  assert.equal(ran, true);
+});
+
 test('managed scan readiness failure still tears down its runner-owned leased root', async () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'run-playwright-readiness-root-'));
   const ownedRoot = _private.createOwnedIsolatedE2ETempRoot({

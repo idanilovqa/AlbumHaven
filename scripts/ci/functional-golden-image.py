@@ -7,8 +7,11 @@ then freezes it as two template databases next to it:
   that assert the app's own start-up rebuild (``startupRebuilt``, ``missing_projection``) run on it.
 * ``<database>_img_ready``: the same fixture after the deploy-time preparation a production server
   starts with (relationships, gallery scopes, Loose Tracks, the duplicate results deploy step;
-  load-fixture-profile.prepare_relation_projection). Every other case starts on it, so an app start
-  reads its projections instead of rebuilding them.
+  load-fixture-profile.prepare_relation_projection). Cases that assert a first start (its sign-in,
+  start-up repairs or rebuilds) and invocations that start the app differently start on it.
+* ``<database>_img_started``: ``ready`` after one settled default start of the test app (``freeze``,
+  after the runner's settle-only start: harness seeding, sign-in, prewarm, background idle). Every other
+  case starts on it, so its own start rewrites nothing a previous start already wrote.
 
 ``restore`` replaces the job database with a fresh clone of one image (CREATE DATABASE ... TEMPLATE)
 instead of replaying every table. It refuses while any session still uses the job database: state
@@ -46,7 +49,7 @@ import functional_write_guard as write_guard  # noqa: E402
 
 IMAGE_VERSION = 1
 IMAGE_SCHEMA = "ci_golden_image"
-VARIANTS = ("missing", "deploy", "ready")
+VARIANTS = ("missing", "deploy", "ready", "started")
 APPLICATION_SCHEMAS = ("app", "integration", "library", "ops")
 FUNCTIONAL_PROFILE = "functional-core"
 LOADER_PATH = REPOSITORY_ROOT / "scripts" / "ci" / "load-fixture-profile.py"
@@ -319,6 +322,50 @@ def prepare_in_child(preparation: str, database_url: str) -> None:
         raise RuntimeError(f"golden image preparation {preparation} failed with exit code {result.returncode}")
 
 
+def freeze_variant(
+    *, database_url: str, cloner_url: str, key: str, variant: str, guard_root: Path | None,
+    connect: Callable[..., Any] = psycopg.connect,
+) -> dict[str, Any] | None:
+    """Records the job database's identity as ``variant``, fingerprints it, and clones it as that image."""
+    suffix = database_suffix(database_url)
+    database_name = f"album_haven_ci_{suffix}"
+    fingerprint = None
+    with connect(database_url, autocommit=True) as connection:
+        record_identity(connection, key=key, variant=variant)
+        if guard_root is not None:
+            # The settled start's probe explains, column by column, what a start changes in these two.
+            fingerprint = write_guard.fingerprint(
+                connection, guard_root, variant, keep_rows=variant in ("ready", "started"),
+            )
+    with connect(cloner_url, autocommit=True) as cloner:
+        target = image_database(database_name, variant)
+        clone_database(cloner, source=database_name, target=target, owner=f"album_haven_migrator_{suffix}")
+        cloner.execute(sql.SQL("alter database {} with allow_connections false").format(sql.Identifier(target)))
+    return fingerprint
+
+
+def freeze_started(
+    *, database_url: str, cloner_url: str, expected_key: str, guard_root: Path | None,
+    connect: Callable[..., Any] = psycopg.connect,
+) -> dict[str, Any]:
+    """Freezes the job database, a ``ready`` clone after one settled app start, as the ``started`` image."""
+    started = time.perf_counter()
+    validate_cloner_url(cloner_url, database_suffix(database_url))
+    with connect(database_url, autocommit=True) as connection:
+        loader.validate_connected_identity(connection, database_url)
+        key, variant, _inventory = read_identity(connection)
+    if key != expected_key or variant != "ready":
+        raise RuntimeError("only a ready clone of the expected golden image may be frozen as started")
+    fingerprint = freeze_variant(
+        database_url=database_url, cloner_url=cloner_url, key=key, variant="started", guard_root=guard_root,
+        connect=connect,
+    )
+    return {
+        "golden_image": "frozen", "variant": "started", "freeze_ms": round((time.perf_counter() - started) * 1000),
+        **({"fingerprints": {"started": fingerprint}} if fingerprint is not None else {}),
+    }
+
+
 def build(
     *, database_url: str, cloner_url: str, fixture_root: Path,
     profile: str = FUNCTIONAL_PROFILE,
@@ -330,10 +377,7 @@ def build(
 ) -> dict[str, Any]:
     started = time.perf_counter()
     phases: dict[str, int] = {}
-    suffix = database_suffix(database_url)
-    validate_cloner_url(cloner_url, suffix)
-    database_name = f"album_haven_ci_{suffix}"
-    owner = f"album_haven_migrator_{suffix}"
+    validate_cloner_url(cloner_url, database_suffix(database_url))
     prepare = prepare_relation_projection or partial(prepare_in_child, "ready")
     deploy = prepare_deploy_state or partial(prepare_in_child, "deploy")
 
@@ -352,14 +396,12 @@ def build(
     fingerprints: dict[str, Any] = {}
 
     def freeze(variant: str, since: float) -> float:
-        with connect(database_url, autocommit=True) as connection:
-            record_identity(connection, key=key, variant=variant)
-            if guard_root is not None:
-                fingerprints[variant] = write_guard.fingerprint(connection, guard_root, variant)
-        with connect(cloner_url, autocommit=True) as cloner:
-            target = image_database(database_name, variant)
-            clone_database(cloner, source=database_name, target=target, owner=owner)
-            cloner.execute(sql.SQL("alter database {} with allow_connections false").format(sql.Identifier(target)))
+        fingerprint = freeze_variant(
+            database_url=database_url, cloner_url=cloner_url, key=key, variant=variant, guard_root=guard_root,
+            connect=connect,
+        )
+        if fingerprint is not None:
+            fingerprints[variant] = fingerprint
         return phase(f"freeze-{variant}", since)
 
     mark = freeze("missing", started)
@@ -473,7 +515,7 @@ def touched(*, database_url: str, connect: Callable[..., Any] = psycopg.connect)
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", required=True, choices=("build", "restore", "verify", "touched", "writes", "prepare"))
+    parser.add_argument("--mode", required=True, choices=("build", "freeze", "restore", "verify", "touched", "writes", "prepare"))
     parser.add_argument("--database-url", required=True)
     parser.add_argument("--cloner-url")
     parser.add_argument("--fixture-root")
@@ -483,6 +525,7 @@ def main() -> int:
     parser.add_argument("--expected-key")
     parser.add_argument("--preparation", choices=sorted(PREPARATIONS))
     parser.add_argument("--guard-root")
+    parser.add_argument("--detail", action="store_true")
     args = parser.parse_args()
     if args.mode == "build":
         if not args.cloner_url or not args.fixture_root:
@@ -490,6 +533,13 @@ def main() -> int:
         result = build(
             database_url=args.database_url, cloner_url=args.cloner_url, fixture_root=Path(args.fixture_root),
             profile=args.profile, with_deploy=args.with_deploy_variant,
+            guard_root=Path(args.guard_root) if args.guard_root else None,
+        )
+    elif args.mode == "freeze":
+        if not args.cloner_url or not args.expected_key:
+            parser.error("freeze requires --cloner-url and --expected-key")
+        result = freeze_started(
+            database_url=args.database_url, cloner_url=args.cloner_url, expected_key=args.expected_key,
             guard_root=Path(args.guard_root) if args.guard_root else None,
         )
     elif args.mode == "restore":
@@ -513,6 +563,7 @@ def main() -> int:
             loader.validate_connected_identity(connection, args.database_url)
             result = write_guard.writes(
                 connection, Path(args.guard_root), args.variant, write_guard.media_root_from_env(),
+                detail=args.detail,
             )
     else:
         if not args.expected_key:

@@ -84,6 +84,9 @@ const ISOLATED_LIBRARY_APP_PATH = path.join(repoRoot, 'tests', 'e2e', 'support',
 const SCAN_PERFORMANCE_APP_PATH = path.join(repoRoot, 'tests', 'e2e', 'support', 'scanPerformanceApp.py');
 const MANAGED_SCAN_APP_ENV = 'PLAYWRIGHT_MANAGED_SCAN_APP';
 const MANAGED_ISOLATED_APP_ENV = 'PLAYWRIGHT_MANAGED_APP';
+// Set by the functional shard runner only: start the managed app exactly as a test run would (sign-in,
+// prewarm, background idle), run no tests, then stop it. The golden image freezes the settled result.
+const SETTLE_ONLY_ENV = 'ALBUM_HAVEN_E2E_SETTLE_ONLY';
 const MANAGED_ISOLATED_RESTART_CONTROL_DIR_ENV = 'ALBUM_HAVEN_E2E_RESTART_CONTROL_DIR';
 const MANAGED_ISOLATED_PRESERVE_ON_SHUTDOWN_ENV = 'ALBUM_HAVEN_E2E_PRESERVE_ON_SHUTDOWN';
 const MANAGED_ISOLATED_REUSE_STATE_ENV = 'ALBUM_HAVEN_E2E_REUSE_STATE';
@@ -153,6 +156,7 @@ const SAFE_LIFECYCLE_STAGE_STATUSES = new Set([
 ]);
 const SAFE_LIFECYCLE_EXIT_REASONS = new Set([
   'authoritative-pass',
+  'settled-start',
   'wrapper-child-lifecycle-mismatch',
   'child-close-result-mismatch',
   'fake-database-cleanup-error',
@@ -271,10 +275,22 @@ function hasCompletedAuthoritativePassLifecycle(result) {
   );
 }
 
+// A settle-only start: the managed app started, settled and stopped with every cleanup proven.
+function hasCompletedSettledStart(result) {
+  const lifecycle = result?.lifecycle || {};
+  return result?.exitCode === 0
+    && lifecycle.exitReason === 'settled-start'
+    && lifecycle.managedAttempt?.isolatedAppCleanup?.status === 'completed'
+    && ['not-required', 'completed'].includes(String(lifecycle.fakeDatabaseCleanup?.status || 'unknown'))
+    && ['not-required', 'completed', undefined].includes(lifecycle.managedAttempt?.tempCleanup?.status);
+}
+
 function finalizeMainResult(result, options = {}) {
   const processObject = options.processObject || process;
   const stderr = options.stderr || process.stderr;
-  const requestedExitCode = hasCompletedAuthoritativePassLifecycle(result) ? 0 : 1;
+  const requestedExitCode = hasCompletedAuthoritativePassLifecycle(result) || hasCompletedSettledStart(result)
+    ? 0
+    : 1;
   const priorExitCode = Number(processObject.exitCode || 0);
   const lifecycle = result?.lifecycle || {};
   const managedAttempt = lifecycle.managedAttempt || {};
@@ -3483,7 +3499,10 @@ async function runManagedPlaywrightAttempt(options = {}) {
   );
   const cleanupIsolatedLibraryDatabaseFn = options.cleanupIsolatedLibraryDatabaseFn
     || cleanupIsolatedLibraryDatabase;
-  const runPlaywrightProcessFn = options.runPlaywrightProcessFn || runPlaywrightProcess;
+  const settleOnly = managesIsolatedApp && String(childEnv[SETTLE_ONLY_ENV] || '').trim() === '1';
+  const runPlaywrightProcessFn = settleOnly
+    ? async () => ({ exitCode: 0, lifecycle: { exitReason: 'settled-start' } })
+    : options.runPlaywrightProcessFn || runPlaywrightProcess;
   const cleanupIsolatedE2ETempRootsFn = (
     options.cleanupIsolatedE2ETempRootsFn || cleanupIsolatedE2ETempRoots
   );
@@ -4035,6 +4054,7 @@ module.exports = {
     runManagedPlaywrightAttempt,
     buildAuthoritativePassFinalDecisionDiagnostic,
     hasCompletedAuthoritativePassLifecycle,
+    hasCompletedSettledStart,
     finalizeMainResult,
     runPlaywrightProcess,
     stopProcessTree,

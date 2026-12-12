@@ -140,7 +140,7 @@ def test_writes_names_each_changed_row_by_its_folder_and_never_writes(tmp_path):
         connection.commit()
     try:
         with _read_only(setup_url) as connection:
-            guard.fingerprint(connection, tmp_path, "ready")
+            guard.fingerprint(connection, tmp_path, "ready", keep_rows=True)
         with isolatedPostgres._connect(setup_url) as connection:
             connection.execute("update library.local_tracks set title = 'Changed' where id = %s",
                                (tracks["Shared Artist/Shared Album"][1],))
@@ -151,7 +151,7 @@ def test_writes_names_each_changed_row_by_its_folder_and_never_writes(tmp_path):
             )
             connection.commit()
         with _read_only(setup_url) as connection:
-            report = guard.writes(connection, tmp_path, "ready", media_root)
+            report = guard.writes(connection, tmp_path, "ready", media_root, detail=True)
         tracks_changed = {
             entry["op"]: entry["owner"]["folders"] for entry in report["writes"]
             if entry["table"] == "library.local_tracks" and entry["owner"].get("match") == "all"
@@ -159,6 +159,13 @@ def test_writes_names_each_changed_row_by_its_folder_and_never_writes(tmp_path):
         assert tracks_changed["update"].get("Shared Artist/Shared Album") == 1
         assert tracks_changed["insert"].get("Owned Artist/Owned Album") == 1
         assert "Owned Artist/Owned Album" not in tracks_changed["update"]
+        # The detail names the changed column with its value before and after, and shows inserted rows.
+        updated = report["details"]["library.local_tracks"]["update"]
+        assert "title" in updated["columns"]
+        shared_track = str(tracks["Shared Artist/Shared Album"][1])
+        assert [sample["title"] for sample in updated["samples"] if sample["key"] == shared_track] == [["Track", "Changed"]]
+        inserted = report["details"]["library.local_tracks"]["insert"]["samples"]
+        assert any(sample.get("title") == "New" for sample in inserted)
     finally:
         with isolatedPostgres._connect(setup_url) as connection:
             connection.execute("delete from library.local_track_files where library_root_id = %s", (root_id,))
@@ -167,6 +174,12 @@ def test_writes_names_each_changed_row_by_its_folder_and_never_writes(tmp_path):
             connection.execute("delete from library.local_artists where id = %s", (artist_id,))
             connection.execute("delete from library.library_roots where id = %s", (root_id,))
             connection.commit()
+
+
+def test_detail_values_are_cut_short():
+    assert guard._short("x" * 200) == "x" * guard.DETAIL_VALUE_CHARS + "..."
+    assert guard._short({"b": 1, "a": "é"}) == '{"a": "é", "b": 1}'
+    assert guard._short(None) is None
 
 
 def test_a_reference_the_live_rows_no_longer_name_resolves_through_the_image():

@@ -46,6 +46,7 @@ class _FakeServer:
 
     def __init__(self, *, sessions=(0,), identity=(KEY, "ready"), inventory=None, live=None, session_rows=()):
         self.statements: list[tuple[str, str]] = []
+        self.parameters: list[object] = []
         self.sessions = list(sessions)
         self.session_rows = list(session_rows)
         self.identity = identity
@@ -73,6 +74,7 @@ class _FakeConnection:
     def execute(self, statement, params=None):
         text = statement if isinstance(statement, str) else statement.as_string(None)
         self.server.statements.append((self.url, text))
+        self.server.parameters.append(params)
         if "current_database(), current_user" in text:
             database = self.url.rsplit("/", 1)[1]
             return _Result([(database, self.url.split("//", 1)[1].split("@", 1)[0])])
@@ -263,6 +265,31 @@ def test_build_freezes_the_loaded_fixture_before_preparing_the_ready_image(tmp_p
     assert result["golden_image"] == "built" and len(result["key"]) == 64
     assert set(result["phase_ms"]) == {"freeze-missing", "prepare-ready-projections", "freeze-ready"}
     assert not any("_img_deploy" in text for text in texts)
+
+
+def test_freeze_takes_the_settled_ready_clone_as_the_started_image():
+    server = _FakeServer(identity=(KEY, "ready"))
+    result = image.freeze_started(
+        database_url=MIGRATOR_URL, cloner_url=CLONER_URL, expected_key=KEY, guard_root=None, connect=server.connect,
+    )
+    assert result["golden_image"] == "frozen" and result["variant"] == "started"
+    texts = [text for _, text in server.statements]
+    identity = next(i for i, text in enumerate(texts) if 'insert into "ci_golden_image".identity' in text)
+    clone = next(i for i, text in enumerate(texts) if 'database "album_haven_ci_f_1_img_started" template' in text)
+    assert identity < clone
+    assert server.parameters[identity][:2] == (KEY, "started")
+    assert 'alter database "album_haven_ci_f_1_img_started" with allow_connections false' in texts
+
+
+@pytest.mark.parametrize("identity", [("c" * 64, "ready"), (KEY, "missing"), (KEY, "started")])
+def test_freeze_refuses_anything_but_a_ready_clone_of_the_expected_image(identity):
+    server = _FakeServer(identity=identity)
+    with pytest.raises(RuntimeError, match="only a ready clone"):
+        image.freeze_started(
+            database_url=MIGRATOR_URL, cloner_url=CLONER_URL, expected_key=KEY, guard_root=None,
+            connect=server.connect,
+        )
+    assert not any("_img_started" in text for _, text in server.statements)
 
 
 def test_build_with_the_deploy_variant_freezes_it_between_missing_and_ready(tmp_path, monkeypatch):

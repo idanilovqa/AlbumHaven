@@ -63426,12 +63426,19 @@ class VirtualArtistGrid {
       a = this.adjustPinchLayout(preview.layouts[low], preview);
       b = high === low ? a : this.adjustPinchLayout(preview.layouts[high], preview);
     }
+    // The scroll offset that holds the anchored artwork point under the finger. The browser keeps a whole-pixel
+    // scroll offset, so the preview sets the rounded one and moves its whole stack by the remainder: the anchor
+    // lands on its point, not up to half a pixel off, and every card keeps its place relative to the others.
+    const target = preview.anchor.scrollTop <= 1 ? 0
+      : Math.max(0, Number(preview.contentOffset || 0) + anchorY(a, b) - preview.anchor.offsetTop);
+    const scrollTop = Math.round(target);
+    const shift = scrollTop - target;
     preview.contextLayout = { a, b, progress };
     preview.cards.forEach((card, key) => {
       const first = a.point(key), second = b.point(key);
       if (!first || !second) return;
       card.style.left = `${mix(first.x, second.x)}px`;
-      card.style.top = `${mix(first.y, second.y)}px`;
+      card.style.top = `${mix(first.y, second.y) + shift}px`;
     });
     preview.sections.forEach((node, key) => {
       const first = a.section(key), second = b.section(key);
@@ -63439,16 +63446,15 @@ class VirtualArtistGrid {
       const section = this.pinchSection(preview, key);
       const header = section.kind === 'label' ? node : node.querySelector(':scope > :not(.artist-rows)');
       if (header) {
-        this.placePinchBlock(preview, header, mix(first.top, second.top) + (first.inset || 0), width,
+        this.placePinchBlock(preview, header, mix(first.top, second.top) + (first.inset || 0) + shift, width,
           { foldsTopMargin: section.kind === 'label' });
       }
       node.querySelectorAll('.artist-subsection-label').forEach((label, index) => {
-        this.placePinchBlock(preview, label, mix(first.labels[index], second.labels[index]), width);
+        this.placePinchBlock(preview, label, mix(first.labels[index], second.labels[index]) + shift, width);
       });
     });
-    this.containerEl.style.height = `${mix(a.height, b.height)}px`;
-    const anchorPoint = Number(preview.contentOffset || 0) + anchorY(a, b);
-    this.scrollEl.scrollTop = preview.anchor.scrollTop <= 1 ? 0 : Math.max(0, anchorPoint - preview.anchor.offsetTop);
+    this.containerEl.style.height = `${mix(a.height, b.height) + shift}px`;
+    this.scrollEl.scrollTop = scrollTop;
     this.scrollEl.scrollLeft = 0;
     this.primeVisibleCoverImages();
   }

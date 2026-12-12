@@ -105936,7 +105936,7 @@
     "expectedContracts": [
       "quick-clicks-on-the-cover-arrows-select-no-text-and-leave-no-focus-ring"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -106296,7 +106296,7 @@
     "expectedContracts": [
       "the-search-dot-on-the-loose-tracks-and-artists-buttons-is-the-player-s-colour-the-unthemed-default"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -106311,7 +106311,7 @@
     "expectedContracts": [
       "the-search-dot-on-the-loose-tracks-and-artists-buttons-is-the-player-s-colour-black-dark"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -106326,7 +106326,7 @@
     "expectedContracts": [
       "the-search-dot-on-the-loose-tracks-and-artists-buttons-is-the-player-s-colour-steel-blue-dark"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -106341,7 +106341,7 @@
     "expectedContracts": [
       "the-search-dot-on-the-loose-tracks-and-artists-buttons-is-the-player-s-colour-paper-light"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -106356,7 +106356,7 @@
     "expectedContracts": [
       "the-search-dot-on-the-loose-tracks-and-artists-buttons-is-the-player-s-colour-parchment-pine-light"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -106371,7 +106371,7 @@
     "expectedContracts": [
       "the-desktop-side-bar-fits-3-inches-of-blood-without-truncation-with-the-view-rail-shown-or-hidden"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -106386,7 +106386,7 @@
     "expectedContracts": [
       "searching-stays-centred-over-the-tree-with-the-view-rail-shown-or-hidden-320px-side-bar"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -106401,7 +106401,7 @@
     "expectedContracts": [
       "searching-stays-centred-over-the-tree-with-the-view-rail-shown-or-hidden-480px-side-bar"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",

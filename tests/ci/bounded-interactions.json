@@ -12288,6 +12288,78 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/e2e_reset_asgi.py#quiesce_for_e2e_reset",
+      "action": "Quiesce a harness-created app for an in-place E2E reset: stop the library watcher and drain the registered executors",
+      "entrypoints": [
+        "py:music_app/routes/e2e_reset_asgi.py#quiesce_for_e2e_reset:route:POST /__e2e/reset/quiesce"
+      ],
+      "owners": [
+        "music_app/routes/e2e_reset_asgi.py",
+        "music_app/services/process_state_registry.py",
+        "music_app/services/runtime_shutdown.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 40000
+      },
+      "budgets": {
+        "filesystem_enumerations": 0,
+        "stat_calls": 0,
+        "open_calls": 0,
+        "sql_statements": 0,
+        "pool_leases": 0
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_e2e_reset_routes.py::test_quiesce_and_resume_contract_does_no_library_database_or_filesystem_work",
+      "testIdentity": "test_quiesce_and_resume_contract_does_no_library_database_or_filesystem_work",
+      "rollback": "Test harness only: the route exists only in an app the E2E harness creates with ALBUM_HAVEN_E2E_RESET_TOKEN set. Reverting removes it; the harness then restarts the app per invocation as before."
+    },
+    {
+      "id": "py:routes/e2e_reset_asgi.py#resume_after_e2e_reset",
+      "action": "Resume a quiesced harness-created app: run every registered process-state reset and restart the library watcher",
+      "entrypoints": [
+        "py:music_app/routes/e2e_reset_asgi.py#resume_after_e2e_reset:route:POST /__e2e/reset/resume"
+      ],
+      "owners": [
+        "music_app/routes/e2e_reset_asgi.py",
+        "music_app/services/process_state_registry.py",
+        "music_app/services/runtime_shutdown.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 40000
+      },
+      "budgets": {
+        "filesystem_enumerations": 0,
+        "stat_calls": 0,
+        "open_calls": 0,
+        "sql_statements": 0,
+        "pool_leases": 0
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_e2e_reset_routes.py::test_quiesce_and_resume_contract_does_no_library_database_or_filesystem_work",
+      "testIdentity": "test_quiesce_and_resume_contract_does_no_library_database_or_filesystem_work",
+      "rollback": "Test harness only: the route exists only in an app the E2E harness creates with ALBUM_HAVEN_E2E_RESET_TOKEN set. Reverting removes it; the harness then restarts the app per invocation as before."
+    },
+    {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#assign_artist_match",
       "action": "Serve PUT /{local_artist_id}/match",
       "entrypoints": [

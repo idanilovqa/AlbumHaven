@@ -15,6 +15,7 @@ from starlette.datastructures import QueryParams
 from starlette.responses import Response
 from starlette.routing import Match
 
+from music_app.routes.e2e_reset_asgi import E2E_RESET_PATHS
 from music_app.services.current_actor_asgi import current_actor_from_request
 from music_app.services.policy_asgi import require_action
 from music_app.services.policy import ResourceScope
@@ -307,7 +308,7 @@ def install_private_route_boundary(app: FastAPI) -> None:
     @app.middleware("http")
     async def require_private_authentication(request: Request, call_next):
         _redact_lifecycle_link_query(request)
-        if _is_public(request.method, request.url.path):
+        if _is_public(request.method, request.url.path) or _is_e2e_reset(request):
             return await call_next(request)
         route_path = _matched_route_path(app, request)
         action = private_action_for_route(request.method, route_path) or "app.access"
@@ -476,6 +477,16 @@ def _is_public(method: str, path: str) -> bool:
     if path.startswith("/downloads/"):
         return normalized_method in _READ_METHODS
     return False
+
+
+def _is_e2e_reset(request: Request) -> bool:
+    """The E2E reset routes run while the database holds no session, so they carry their own token
+    instead (`music_app/routes/e2e_reset_asgi.py`). They exist only in an app the harness created."""
+    return (
+        request.method == "POST"
+        and request.url.path in E2E_RESET_PATHS
+        and bool(getattr(request.app.state, "e2e_reset_token", ""))
+    )
 
 
 def private_action_for_route(method: str, route_path: str) -> str | None:

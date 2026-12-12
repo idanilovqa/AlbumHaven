@@ -62,6 +62,28 @@ def create_daemon_executor(*, max_workers: int, thread_name_prefix: str) -> Daem
     return executor
 
 
+def drain_executor(executor: ThreadPoolExecutor, timeout: float) -> None:
+    """Returns once every task queued on `executor` before the call has finished: one barrier
+    task per worker can only all start after the earlier tasks end."""
+    workers = int(getattr(executor, "_max_workers", 1) or 1)
+    barrier = threading.Barrier(workers + 1)
+    futures = [executor.submit(barrier.wait, timeout) for _ in range(workers)]
+    barrier.wait(timeout)
+    for future in futures:
+        future.result(timeout)
+
+
+def drain_registered_executors(*, timeout: float, rounds: int = 2) -> int:
+    """Drains every registered executor, `rounds` times, since a task may queue work on another
+    executor. Returns how many executors were drained."""
+    with _EXECUTOR_REGISTRY_LOCK:
+        executors = list(_REGISTERED_EXECUTORS)
+    for _round in range(rounds):
+        for executor in executors:
+            drain_executor(executor, timeout)
+    return len(executors)
+
+
 def shutdown_registered_executors(*, wait: bool = False, cancel_futures: bool = True) -> None:
     with _EXECUTOR_REGISTRY_LOCK:
         executors = list(_REGISTERED_EXECUTORS)

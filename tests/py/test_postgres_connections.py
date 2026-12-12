@@ -306,6 +306,15 @@ def test_losing_the_last_connection_to_an_outage_fails_checkouts_at_once(driver)
     assert time.perf_counter() - started < 0.5
 
 
+def test_a_cold_pool_without_a_warm_minimum_leases_its_first_connection_at_once(driver):
+    # psycopg-pool 3.3.4 (upstream #438) grows a pool from check() only below min_size, so this
+    # min_size=0 pool never opened a connection and every first lease timed out.
+    started = time.perf_counter()
+
+    assert _checkout(2) is driver.connections[0]
+    assert time.perf_counter() - started < 1
+
+
 def test_a_slow_healthy_first_connection_is_waited_for(driver):
     driver.delay = 5.5
 

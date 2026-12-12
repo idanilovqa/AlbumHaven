@@ -779,6 +779,7 @@ test('a search opening Loose Tracks reveals a match that only a later chunk adds
   context.state.view.query = 'needle';
   context.state.view.album_count = 0;
   context.state.view.artist_groups = [];
+  context.state.ui.looseOnlySearchSubmittedQuery = 'needle';
   const page = openChunkedLooseTracksPage(context, tracks);
   const revealed = [];
   context.revealAlbumTrackTableDisc = (section) => revealed.push(section);
@@ -4185,6 +4186,7 @@ for (const [label, view, opens] of [
     page.context.fetch = async () => ({ ok: true, status: 200, json: async () => ({ library_non_album_tracks: tracks }) });
     page.context.buildApiUrl = (current) => `/view-data?q=${encodeURIComponent(current.query || '')}`;
     page.context.state.view = { ...page.context.state.view, selected_artist: '', query: 'Eva', ...view };
+    page.context.state.ui.looseOnlySearchSubmittedQuery = 'Eva';
     const opened = [];
     page.context.openNonAlbumModal = (options) => opened.push(options);
     page.context.scheduleBrowserAnimationFrame = () => 0;
@@ -4208,6 +4210,7 @@ test('a search that showed albums opens nothing when a save leaves it only loose
   page.context.state.view = {
     ...page.context.state.view, selected_artist: '', query: 'Eva', album_count: 1, artist_groups: [{ albums: [{ key: 'a' }] }],
   };
+  page.context.state.ui.looseOnlySearchSubmittedQuery = 'Eva';
   const opened = [];
   page.context.openNonAlbumModal = (options) => opened.push(options);
   page.context.scheduleBrowserAnimationFrame = () => 0;
@@ -4242,6 +4245,7 @@ for (const [label, setup] of [
     page.context.buildApiUrl = (current) => `/view-data?q=${encodeURIComponent(current.query || '')}`;
     page.context.state.view = { ...page.context.state.view, selected_artist: '', query: 'Eva', album_count: 0, artist_groups: [] };
     page.context.state.ui ||= {};
+    page.context.state.ui.looseOnlySearchSubmittedQuery = 'Eva';
     const overlay = { hidden: true };
     page.context.getNonAlbumModalElements = () => ({ overlay, table: null });
     page.context.whenNonAlbumRowsRendered = async () => {};

@@ -10,6 +10,7 @@ import threading
 import time
 from collections.abc import Mapping
 
+from music_app.services.process_state_registry import register_process_state
 from music_app.worker import background_mode, connection_factory, database_url
 from music_app.worker.instances import STALE_AFTER_SECONDS, WorkerInstances
 from music_app.worker.jobs import JobStore
@@ -19,6 +20,14 @@ STARTUP_GRACE_SECONDS = 120.0
 _HEALTH_CACHE_SECONDS = 10.0
 _health_lock = threading.Lock()
 _health_cache: dict[str, tuple[float, str | None]] = {}
+
+
+def _reset_health_cache() -> None:
+    with _health_lock:
+        _health_cache.clear()
+
+
+register_process_state("worker_status.health", _reset_health_cache)
 _process_started = time.monotonic()
 
 

@@ -72,6 +72,7 @@ from music_app.services.listen_history_postgres import (
 )
 from music_app.services.log_history import HistoryScope
 from music_app.services.measured_listen_history import VERSION as MEASURED_VERSION
+from music_app.services.process_state_registry import register_process_state
 
 # With nothing waiting, the worker sleeps until woken, and checks this often with one query.
 _IDLE_CHECK_SECONDS = 30 * 60
@@ -92,6 +93,17 @@ _WORKER_WAKE_EVENT: threading.Event | None = None
 _REQUESTS: dict[int, "_RetryRequest"] = {}
 _RUNNING: dict[int, "_RetryRequest"] = {}
 _SUBMISSIONS: dict[int, dict[str, str]] = {}
+
+
+def _reset_retry_requests() -> None:
+    global _CHECK_REQUESTED
+    with _WORKER_LOCK:
+        for state in (_REQUESTS, _RUNNING, _SUBMISSIONS):
+            state.clear()
+        _CHECK_REQUESTED = False
+
+
+register_process_state("lastfm_retry.requests", _reset_retry_requests)
 # Set when a listen was left unsent: the worker checks for sendable listens at once.
 _CHECK_REQUESTED = False
 

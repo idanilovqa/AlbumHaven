@@ -15,6 +15,7 @@ from music_app.services.cover_provider_deadline import (
     automatic_cover_budget_active,
     remaining_automatic_cover_seconds,
 )
+from music_app.services.process_state_registry import register_process_state
 
 _MIN_REQUEST_INTERVAL_SECONDS = 1.05
 _MAX_ATTEMPTS = 3
@@ -32,6 +33,18 @@ _BLOCK_REASON = ""
 _MIRROR_DOWN_UNTIL = 0.0
 _CACHE_MISS = object()
 _URL_CACHE: dict[str, dict[str, object]] = {}
+
+
+def _reset_process_state() -> None:
+    global _NEXT_ALLOWED_AT_MONOTONIC, _BLOCKED_UNTIL, _BLOCK_REASON, _MIRROR_DOWN_UNTIL
+    with _CACHE_LOCK:
+        _URL_CACHE.clear()
+    with _STATE_LOCK:
+        _NEXT_ALLOWED_AT_MONOTONIC = _BLOCKED_UNTIL = _MIRROR_DOWN_UNTIL = 0.0
+        _BLOCK_REASON = ""
+
+
+register_process_state("musicbrainz_http", _reset_process_state)
 
 
 def _cache_key(url: str, accept: str) -> str:

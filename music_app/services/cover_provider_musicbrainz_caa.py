@@ -11,6 +11,7 @@ from music_app.services.music_identity_matching import (
     automatic_artist_identity_match_allowed,
     same_artist_identity,
 )
+from music_app.services.process_state_registry import register_process_state
 
 _LOGGER = logging.getLogger(__name__)
 _PUBLIC_MUSICBRAINZ_BASE_URL = "https://musicbrainz.org/ws/2"
@@ -44,6 +45,10 @@ def clear_musicbrainz_release_cache() -> None:
 def clear_musicbrainz_release_context_cache() -> None:
     with _BANDCAMP_CONTEXT_CACHE_LOCK:
         _BANDCAMP_CONTEXT_CACHE.clear()
+
+
+register_process_state("cover_provider_musicbrainz_caa.releases", clear_musicbrainz_release_cache)
+register_process_state("cover_provider_musicbrainz_caa.contexts", clear_musicbrainz_release_context_cache)
 
 
 def _cache_key(

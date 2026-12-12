@@ -30,6 +30,7 @@ from music_app.services.cover_lookup_notifications import (
     upsert_cover_lookup_notifications,
 )
 from music_app.services.cover_lookup_jobs import build_cover_lookup_job_contract
+from music_app.services.process_state_registry import register_process_state
 
 
 _COVER_LOOKUP_TASKS: dict[str, dict[str, object]] = {}
@@ -1339,3 +1340,6 @@ def reset_cover_lookup_runtime_state() -> None:
         _NEXT_STALE_COVER_LOOKUP_RECONCILIATION = 0.0
     _COVER_LOOKUP_CANCEL_EVENTS.clear()
     _COVER_LOOKUP_FUTURES.clear()
+
+
+register_process_state("cover_lookup_tasks", reset_cover_lookup_runtime_state)

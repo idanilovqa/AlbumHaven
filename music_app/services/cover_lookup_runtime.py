@@ -24,6 +24,7 @@ from music_app.services.album_cover_candidate_snapshots_postgres import (
     AlbumCoverCandidateSnapshotRepository,
 )
 from music_app.services.app_logging import log_app_event
+from music_app.services.process_state_registry import register_process_state
 from music_app.services.runtime_shutdown import create_daemon_executor
 from music_app.services.cover_lookup_jobs import CoverLookupRuntimeJob, build_cover_lookup_job_contract
 from music_app.services.cover_lookup_tasks import (
@@ -459,6 +460,16 @@ _REMOTE_IMAGE_CACHE_MAX_BYTES = 64 * 1024 * 1024
 _REMOTE_IMAGE_CACHE: OrderedDict[str, tuple[bytes, str | None]] = OrderedDict()
 _REMOTE_IMAGE_CACHE_BYTES = 0
 _REMOTE_IMAGE_CACHE_LOCK = Lock()
+
+
+def _reset_remote_image_cache() -> None:
+    global _REMOTE_IMAGE_CACHE_BYTES
+    with _REMOTE_IMAGE_CACHE_LOCK:
+        _REMOTE_IMAGE_CACHE.clear()
+        _REMOTE_IMAGE_CACHE_BYTES = 0
+
+
+register_process_state("cover_lookup_runtime.remote_images", _reset_remote_image_cache)
 
 
 # Apple, Deezer and YouTube Music offer no thumbnail, so a REMOTE card received the full original

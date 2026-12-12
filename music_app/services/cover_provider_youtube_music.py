@@ -25,6 +25,7 @@ from music_app.services.cover_provider_candidates import (
     dedupe_cover_candidates,
     normalize_remote_image_url,
 )
+from music_app.services.process_state_registry import register_process_state
 
 try:
     from ytmusicapi import YTMusic
@@ -64,6 +65,9 @@ def reset_youtube_music_client_state() -> None:
     global _YTMUSIC_CLIENT
     with _YTMUSIC_CLIENT_LOCK:
         _YTMUSIC_CLIENT = None
+
+
+register_process_state("cover_provider_youtube_music.client", reset_youtube_music_client_state)
 
 
 def youtube_music_enabled(*, config, youtube_music_client_class=None) -> bool:

@@ -5,6 +5,7 @@ from music_app.services.log_history import HistoryScope, history_scope_for_reque
 from music_app.services.loop_request_scope import saved_loop_scope
 from music_app.services.loops import project_loop_for_client, project_loop_order_for_client
 from music_app.services.loops import probe_loop_source_duration
+from music_app.services.process_state_registry import register_process_state
 from music_app.services.saved_loops_postgres import LoopOrderError
 import math
 import logging
@@ -262,6 +263,7 @@ def _safe_lastfm_connection_error(error: LastfmError) -> str:
 # remembered total stale at once.
 _LASTFM_TOTAL_TTL_SECONDS = 300.0
 _LASTFM_TOTAL_CACHE: dict[int, tuple[float, int, int | None]] = {}
+register_process_state("api_wave_b_asgi_routes.lastfm_totals", _LASTFM_TOTAL_CACHE.clear)
 
 
 def _lastfm_total_scrobbles(

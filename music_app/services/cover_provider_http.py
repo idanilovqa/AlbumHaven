@@ -23,6 +23,7 @@ from music_app.services.cover_provider_deadline import (
     extend_automatic_cover_deadline,
     remaining_automatic_cover_seconds,
 )
+from music_app.services.process_state_registry import register_process_state
 
 try:
     import certifi
@@ -37,6 +38,14 @@ _HTTP_TRACE_LOCAL = threading.local()
 _SERVICE_REQUEST_INTERVAL_SECONDS = {"apple": 1.5, "deezer": 0.12, "bandcamp": 1.0}
 _SERVICE_PACE_LOCK = threading.Lock()
 _SERVICE_NEXT_ALLOWED_AT: dict[str, float] = {}
+
+
+def _reset_service_pacing() -> None:
+    with _SERVICE_PACE_LOCK:
+        _SERVICE_NEXT_ALLOWED_AT.clear()
+
+
+register_process_state("cover_provider_http.pacing", _reset_service_pacing)
 _DEFAULT_LOGGER = logging.getLogger(__name__)
 _NO_WINDOW_CREATION_FLAGS = (
     getattr(subprocess, "CREATE_NO_WINDOW", 0)

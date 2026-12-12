@@ -11,6 +11,7 @@ from psycopg.types.json import Jsonb
 
 from config import Config
 from music_app.services.postgres_connections import leased_connection
+from music_app.services.process_state_registry import register_process_state
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -200,6 +201,14 @@ def cover_cache_writable(config) -> bool:
 _STAGED_ENTRY_LIMIT = 4096
 _PROCESS_CACHES: dict[tuple[str, bool], CoverSearchCache] = {}
 _PROCESS_CACHES_LOCK = threading.Lock()
+
+
+def _reset_process_caches() -> None:
+    with _PROCESS_CACHES_LOCK:
+        _PROCESS_CACHES.clear()
+
+
+register_process_state("cover_provider_cache.process_caches", _reset_process_caches)
 
 
 def cover_search_cache_for(config) -> CoverSearchCache:

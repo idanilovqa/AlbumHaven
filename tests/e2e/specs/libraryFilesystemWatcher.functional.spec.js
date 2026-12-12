@@ -421,8 +421,23 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
       }
       page.off('request', recordSavedCoverImage);
       expect(savedCoverImages.length, 'the artbox shows the saved covers').toBeGreaterThan(0);
+      // Owner "Approve changes", 2026-12-12 (95f4fd659): Album Details preloads the original size of this album's
+      // rear covers for the viewer. Those addresses, and no other original, may be fetched after the save.
+      const fullSizeAddress = (source) => {
+        const url = new URL(source, page.url());
+        url.searchParams.delete('size');
+        return `${url.pathname}${url.search}`;
+      };
+      const rearPictures = await albumDetails.coverShellCoverStackRearPictures(mainShell).all();
+      expect(rearPictures.length, 'the saved stack shows its two rear covers').toBe(2);
+      const rearOriginals = new Set();
+      for (const picture of rearPictures) rearOriginals.add(fullSizeAddress(await picture.getAttribute('src')));
       for (const url of savedCoverImages) {
-        expect(url.searchParams.get('size'), `${url.search} is a display-size preview, never the original`).toBe('480');
+        if (url.searchParams.get('size') === '480') continue;
+        expect(
+          rearOriginals.has(`${url.pathname}${url.search}`),
+          `${url.search} is a display-size preview, or the viewer preload of one of this album's rear covers`,
+        ).toBe(true);
       }
     });
 

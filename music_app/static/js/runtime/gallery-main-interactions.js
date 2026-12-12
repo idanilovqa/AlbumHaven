@@ -811,7 +811,7 @@ function updateGalleryMainControls() {
   });
   // Loose Tracks is a row of the Custom Collections tree; that tree's mode buttons carry the same search dot.
   const looseTracksMatches = typeof hasNonAlbumSearchMatches === 'function' && hasNonAlbumSearchMatches({ libraryWide: true });
-  document.querySelectorAll('.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]').forEach((modeButton) => {
+  document.querySelectorAll(':is(.library-navigation-mode-action, .shell-navigation-compact-action)[data-library-navigation-mode="custom-collections"]').forEach((modeButton) => {
     modeButton.dataset.searchMatch = String(Boolean(looseTracksMatches));
     modeButton.setAttribute('aria-description', looseTracksMatches ? 'Contains tracks matching your search' : '');
   });

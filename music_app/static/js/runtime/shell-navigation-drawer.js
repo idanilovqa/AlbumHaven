@@ -221,19 +221,12 @@ function prefetchShownCustomCollectionArtwork(collections) {
     .finally(() => { customCollectionArtworkPrefetch = null; });
 }
 
-// Owner 2026-11-17: a blue dot on the Custom Collections button while the search matches any loose track.
-// The catalog is cached per search, so redraws reuse it.
+// Loads the current search's Custom Collections catalog and opens its best collection when the search just submitted
+// asks for that choice. The catalog is cached per search, so redraws reuse it. The Custom Collections buttons' search
+// dot is not set here: data-search-match, from the view's loose-track answer, is its only signal (owner 2026-12-12).
 async function syncCustomCollectionSearchIndicator() {
   const query = String(state.view?.query || '').trim();
-  const mark = (matches) => document.querySelectorAll?.('[data-library-navigation-mode="custom-collections"]')
-    .forEach((button) => {
-      if (matches) button.setAttribute('data-search-results', 'true');
-      else button.removeAttribute('data-search-results');
-    });
-  if (!query) {
-    mark(false);
-    return;
-  }
+  if (!query) return;
   // Owner 2026-11-18: a search with no artist match must not flash the Artists tree's empty result before its best
   // collection opens; the tree keeps saying "Searching" until that choice is made.
   const deciding = state.ui.customCollectionSearchAutoOpenQuery === query && !state.ui.pendingViewTransition
@@ -251,7 +244,6 @@ async function syncCustomCollectionSearchIndicator() {
     return;
   }
   if (String(state.view?.query || '').trim() !== query) return;
-  mark(Number(customCollectionCatalogTrackCount()) > 0);
   openBestCustomCollectionForSearch(query);
   if (deciding) setLibraryTreeSearchLoading(false);
 }

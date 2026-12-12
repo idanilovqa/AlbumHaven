@@ -590,7 +590,7 @@ function renderSidebar() {
   if (!el) return;
   // The tree follows the main panel (owner 2026-11-18); a switch redraws the tree itself.
   if (typeof syncLibraryNavigationToMainPanel === 'function' && syncLibraryNavigationToMainPanel()) return;
-  // The Custom Collections button's search dot and tree follow the current search (owner 2026-11-17).
+  // The Custom Collections tree follows the current search (owner 2026-11-17).
   if (typeof syncCustomCollectionSearchIndicator === 'function') void syncCustomCollectionSearchIndicator();
   // The gallery's artist or search names the tab while no page is open (owner 2026-11-17).
   if (typeof syncAlbumHavenDocumentTitle === 'function') syncAlbumHavenDocumentTitle();

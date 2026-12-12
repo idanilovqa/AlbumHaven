@@ -292,9 +292,10 @@ test('custom collections tree loads its bounded catalog, not Loose Tracks, and i
   assert.equal(artistList.dataset.sidebarStructureSignature, undefined);
 });
 
-test('a search narrows the collections tree and dots the Custom Collections button', async () => {
-  // Owner 2026-11-17: searching also searches Custom Collections: a blue dot on the button, only matching
-  // collections in the tree, and their tables filtered to the matches.
+test('a search narrows the collections tree, and the catalog never sets the buttons\' search dot', async () => {
+  // Owner 2026-11-17: searching also searches Custom Collections: only matching collections in the tree, and their
+  // tables filtered to the matches. Owner 2026-12-12: the buttons' dot has one signal, data-search-match, set from
+  // the view's loose-track answer (gallery-main-interactions.js); the catalog no longer sets a second one.
   const { context, artistList } = loadHelper();
   stubCollectionTree(context);
   const buttons = [{ attributes: new Map() }, { attributes: new Map() }].map((button) => Object.assign(button, {
@@ -302,7 +303,7 @@ test('a search narrows the collections tree and dots the Custom Collections butt
     removeAttribute(name) { this.attributes.delete(name); },
   }));
   context.document.querySelectorAll = selector => (
-    selector === '[data-library-navigation-mode="custom-collections"]' ? buttons : []
+    selector.includes('[data-library-navigation-mode="custom-collections"]') ? buttons : []
   );
   const requests = [];
   context.URL = URL;
@@ -321,7 +322,7 @@ test('a search narrows the collections tree and dots the Custom Collections butt
 
   await context.syncCustomCollectionSearchIndicator();
   assert.equal(requests.at(-1), '/library/custom-collections?q=night');
-  assert.deepEqual(buttons.map(button => button.attributes.get('data-search-results')), ['true', 'true']);
+  assert.deepEqual(buttons.map(button => button.attributes.size), [0, 0]);
   // Owner 2026-11-17: every sidebar redraw during a search refetched the catalog and all its artwork.
   await context.syncCustomCollectionSearchIndicator();
   await context.syncCustomCollectionSearchIndicator();
@@ -332,13 +333,13 @@ test('a search narrows the collections tree and dots the Custom Collections butt
 
   context.state.view.query = 'nothing';
   await context.syncCustomCollectionSearchIndicator();
-  assert.deepEqual(buttons.map(button => button.attributes.has('data-search-results')), [false, false]);
+  assert.deepEqual(buttons.map(button => button.attributes.size), [0, 0]);
   await context.setLibraryNavigationMode('custom-collections');
   assert.match(artistList.innerHTML, /<p class="navigation-tree-empty">No match found<\/p>/);
 
   context.state.view.query = '';
   await context.syncCustomCollectionSearchIndicator();
-  assert.deepEqual(buttons.map(button => button.attributes.has('data-search-results')), [false, false]);
+  assert.deepEqual(buttons.map(button => button.attributes.size), [0, 0]);
 });
 
 test('reopening custom collections paints the cached catalog at once and refreshes it in place', async () => {
@@ -1214,7 +1215,8 @@ test('every search-results marker uses the selection accent, falling back to the
   const chrome = fs.readFileSync(path.join(cssRoot, 'app-chrome.css'), 'utf8');
   const mobile = fs.readFileSync(path.join(cssRoot, 'mobile-layout.css'), 'utf8');
   assert.match(chrome, /--search-results-accent:\s*var\(--navigation-tree-selection-accent-color,\s*var\(--appearance-player-accent,\s*var\(--appearance-play,/);
-  assert.match(chrome, /\[data-search-results='true'\]::after\s*\{[^}]*background:\s*var\(--search-results-accent\)/s);
+  // Owner 2026-12-12: no page-local search dot; every button's dot is the ActionButton indicator dot.
+  assert.doesNotMatch(chrome, /\[data-search-(?:results|match)=['"]true['"]\][^{]*::(?:before|after)/);
   // The phone search button's query marker is the shared indicator dot (button-component.css, owner 2026-12-01).
   const buttons = fs.readFileSync(path.join(cssRoot, 'button-component.css'), 'utf8');
   assert.match(buttons, /\[data-indicator='dot'\]:not\(\[aria-expanded='true'\], \.trigger-anchor-open\)::before/);

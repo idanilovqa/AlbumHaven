@@ -16,20 +16,28 @@ from tests.e2e.support import isolatedPostgres  # noqa: E402
 
 
 def _resolver(media_root: str = "C:/runner/fixture/media") -> guard._Resolver:
-    image = {
-        "library.local_track_files": {
-            "1": ("h", {"id": "1", "track_id": "10", "private_path": "C:\\runner\\fixture\\media\\Owned\\Album\\CD 1\\01.flac"}),
-            "2": ("h", {"id": "2", "track_id": "20", "private_path": "C:\\runner\\fixture\\media\\ДДТ\\Студийные записи\\01.flac"}),
-        },
-        "library.local_tracks": {"10": ("h", {"id": "10", "album_id": "100"}), "20": ("h", {"id": "20", "album_id": "200"})},
-        "library.local_albums": {
-            "100": ("h", {"id": "100", "album_key": "owned", "artist_id": "7"}),
-            "200": ("h", {"id": "200", "album_key": "ddt", "artist_id": "7"}),
-        },
-        "app.bootstrap_owners": {"1": ("h", {"account_id": "42"})},
-        "app.accounts": {"42": ("h", {"id": "42"}), "43": ("h", {"id": "43"})},
+    """Rows encoded as COPY writes them (a backslash doubled), keyed by primary key."""
+    decoded = {
+        "library.local_track_files": [
+            {"id": "1", "track_id": "10", "private_path": "C:\\runner\\fixture\\media\\Owned\\Album\\CD 1\\01.flac"},
+            {"id": "2", "track_id": "20", "private_path": "C:\\runner\\fixture\\media\\ДДТ\\Студийные записи\\01.flac"},
+        ],
+        "library.local_tracks": [{"id": "10", "album_id": "100"}, {"id": "20", "album_id": "200"}],
+        "library.local_albums": [
+            {"id": "100", "album_key": "owned", "artist_id": "7"}, {"id": "200", "album_key": "ddt", "artist_id": "7"},
+        ],
+        "app.bootstrap_owners": [{"account_id": "42"}],
+        "app.accounts": [{"id": "42"}, {"id": "43"}],
     }
-    return guard._Resolver(media_root, image, {})
+    columns = {name: list(table) for name, table in guard.RESOLUTION_TABLES.items()}
+    image = {
+        name: {
+            row.get("id", str(index)): ("h", "\t".join(row[column].replace("\\", "\\\\") for column in columns[name]))
+            for index, row in enumerate(rows)
+        }
+        for name, rows in decoded.items()
+    }
+    return guard._Resolver(media_root, image, {}, columns)
 
 
 def test_copy_text_fields_are_unescaped_and_null_is_none():

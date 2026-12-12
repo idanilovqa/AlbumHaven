@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -138,34 +139,28 @@ def _copy_rows(connection: Any, statement: sql.Composed) -> bytes:
     return b"".join(chunks)
 
 
-_UNESCAPE = {"\\\\": "\\", "\\t": "\t", "\\n": "\n", "\\r": "\r"}
+_ESCAPE = re.compile(r"\\(.)")
+_UNESCAPED = {"t": "\t", "n": "\n", "r": "\r"}
 
 
 def _field(value: str) -> str | None:
     if value == "\\N":
         return None
-    if "\\" not in value:
-        return value
-    out, index = [], 0
-    while index < len(value):
-        pair = value[index:index + 2]
-        if pair in _UNESCAPE:
-            out.append(_UNESCAPE[pair])
-            index += 2
-        else:
-            out.append(value[index])
-            index += 1
-    return "".join(out)
+    return _ESCAPE.sub(lambda match: _UNESCAPED.get(match.group(1), match.group(1)), value) if "\\" in value else value
 
 
-def _parse(data: bytes, columns: list[str]) -> dict[str, tuple[str, dict[str, str | None]]]:
-    rows: dict[str, tuple[str, dict[str, str | None]]] = {}
+def _parse(data: bytes) -> dict[str, tuple[str, str]]:
+    """Each row's key and hash, with its owner columns still encoded: only changed rows decode them."""
+    rows: dict[str, tuple[str, str]] = {}
     for line in data.decode("utf-8").split("\n"):
-        if not line:
-            continue
-        fields = [_field(value) for value in line.split("\t")]
-        rows[str(fields[0])] = (str(fields[1]), dict(zip(columns, fields[2:])))
+        if line:
+            key, row_hash, *tail = line.split("\t", 2)
+            rows[str(_field(key))] = (row_hash, tail[0] if tail else "")
     return rows
+
+
+def _values(columns: list[str], tail: str) -> dict[str, str | None]:
+    return dict(zip(columns, (_field(value) for value in tail.split("\t")))) if columns else {}
 
 
 def _set_checksum_session(connection: Any) -> None:
@@ -215,12 +210,32 @@ def _changed_tables(connection: Any, shapes: dict[str, dict[str, Any]], manifest
     )
 
 
+class _Lazy:
+    """Builds the wrapped object on its first attribute access."""
+
+    def __init__(self, build):
+        self._build = build
+        self._value = None
+
+    def __getattr__(self, name: str) -> Any:
+        if self._value is None:
+            self._value = self._build()
+        return getattr(self._value, name)
+
+
 class _Resolver:
     """Resolves owner references to media-root-relative folders from the image's and the live rows."""
 
-    def __init__(self, media_root: str, image: dict[str, dict], live: dict[str, dict]):
+    def __init__(self, media_root: str, image: dict[str, dict], live: dict[str, dict],
+                 columns: dict[str, list[str]]):
         self.media_root = _normalized(media_root).rstrip("/") + "/" if media_root else ""
-        merged = {name: {**image.get(name, {}), **live.get(name, {})} for name in RESOLUTION_TABLES}
+        merged = {
+            name: {
+                key: (row_hash, _values(columns.get(name, []), tail))
+                for key, (row_hash, tail) in {**image.get(name, {}), **live.get(name, {})}.items()
+            }
+            for name in RESOLUTION_TABLES
+        }
         files_by_track: dict[str, set[str]] = defaultdict(set)
         for _hash, values in merged["library.local_track_files"].values():
             folder = self.path(values.get("private_path"))
@@ -316,23 +331,23 @@ def writes(connection: Any, guard_root: Path, variant: str, media_root: str,
     changed = _changed_tables(connection, shapes, manifest)
     image: dict[str, dict] = {}
     live: dict[str, dict] = {}
+    columns = {name: known["columns"] for name, known in manifest["tables"].items()}
 
     def image_rows(name: str) -> dict:
         if name not in image:
-            known = manifest["tables"].get(name)
-            image[name] = _parse((base / f"{name}.tsv").read_bytes(), known["columns"]) if known else {}
+            image[name] = _parse((base / f"{name}.tsv").read_bytes()) if name in manifest["tables"] else {}
         return image[name]
 
     for name in changed:
         shape = shapes[name]
-        known = manifest["tables"].get(name)
-        columns = known["columns"] if known else [
+        columns.setdefault(name, [
             column for column in _columns_for(name, catalog.get(name)) if column in shape["columns"]
-        ]
-        live[name] = _parse(_copy_rows(connection, _select(name, shape, columns)), columns)
-    for name in RESOLUTION_TABLES:
-        image_rows(name)
-    resolver = _Resolver(media_root, image, live)
+        ])
+        live[name] = _parse(_copy_rows(connection, _select(name, shape, columns[name])))
+    # Built on the first owner lookup: an invocation that changed no owned row never reads the album files.
+    resolver = _Lazy(lambda: _Resolver(
+        media_root, {name: image_rows(name) for name in RESOLUTION_TABLES}, live, columns,
+    ))
     groups: dict[tuple, dict[str, Any]] = {}
 
     def add(name: str, op: str, key: str, owner: tuple) -> None:
@@ -347,17 +362,18 @@ def writes(connection: Any, guard_root: Path, variant: str, media_root: str,
         after = live[name]
         scanned_rows += len(before) + len(after)
         entry = catalog.get(name)
-        for key, (row_hash, values) in after.items():
+        decode = lambda tail, table=name: _values(columns[table], tail)  # noqa: E731
+        for key, (row_hash, tail) in after.items():
             previous = before.get(key)
             if previous is None:
-                add(name, "insert", key, _owner(entry, values, resolver))
+                add(name, "insert", key, _owner(entry, decode(tail), resolver))
             elif previous[0] != row_hash:
-                owner = _owner(entry, values, resolver)
-                former = _owner(entry, previous[1], resolver)
+                owner = _owner(entry, decode(tail), resolver)
+                former = _owner(entry, decode(previous[1]), resolver)
                 add(name, "update", key, owner if owner == former else ("moved", former, owner))
-        for key, (_hash, values) in before.items():
+        for key, (_hash, tail) in before.items():
             if key not in after:
-                add(name, "delete", key, _owner(entry, values, resolver))
+                add(name, "delete", key, _owner(entry, decode(tail), resolver))
     return {
         "golden_image": "writes",
         "variant": variant,

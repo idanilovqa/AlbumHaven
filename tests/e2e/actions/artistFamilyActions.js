@@ -230,7 +230,58 @@ export class ArtistFamilyActions {
     await this.waitForChipActive(name, true, options);
   }
 
-  async expectInterviewAlbumExcludedFromFamily({ primaryArtist, excludedArtist, excludedAlbum,
+  // Diagnostic (ALBUM-DETAILS-021): every write to the Gallery's family selection and every change of the
+  // panel's pressed chips, in order, so a failure says which path brought back an earlier selection.
+  async startFamilySelectionRecorder() {
+    return this.artistFamily.page.evaluateHandle((selectors) => {
+      const records = [];
+      const stack = () => String(new Error().stack || '').split('\n').slice(3, 9).map(line => line.trim()).join(' < ');
+      const push = (kind, main) => records.push({ at: Date.now(), kind, artist: String(state.view?.selected_artist || ''),
+        familyArtists: Array.isArray(main?.familyArtists) ? main.familyArtists.slice() : null,
+        explicit: main?.familySelectionExplicit === true, stack: stack() });
+      const watch = (main) => {
+        if (!main || typeof main !== 'object' || Object.hasOwn(main, '__familyRecorder')) return main;
+        let artists = main.familyArtists;
+        Object.defineProperty(main, '__familyRecorder', { value: true });
+        Object.defineProperty(main, 'familyArtists', { configurable: true, enumerable: true, get: () => artists,
+          set: (value) => { artists = value; push('familyArtists', main); } });
+        return main;
+      };
+      const gallery = state.gallery;
+      let current = watch(gallery.mainState);
+      Object.defineProperty(gallery, 'mainState', { configurable: true, enumerable: true, get: () => current,
+        set: (value) => { current = watch(value); push('mainState', value); } });
+      push('start', current);
+      const pressed = () => Array.from(document.querySelectorAll(selectors.chipSelector))
+        .filter(chip => chip.classList.contains('is-active'))
+        .map(chip => (chip.querySelector(selectors.chipLabelSelector)?.textContent || '').trim());
+      let lastPressed = '';
+      const observer = new MutationObserver(() => {
+        const now = JSON.stringify(pressed());
+        if (now === lastPressed) return;
+        lastPressed = now;
+        records.push({ at: Date.now(), kind: 'chips', pressed: JSON.parse(now), galleryReplaced: state.gallery !== gallery });
+      });
+      observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+      return { records, observer };
+    }, { chipSelector: this.artistFamily.chipSelector, chipLabelSelector: this.artistFamily.chipLabelSelector });
+  }
+
+  async expectInterviewAlbumExcludedFromFamily(options) {
+    const recorder = await this.startFamilySelectionRecorder();
+    try {
+      await this.expectInterviewAlbumExcludedFromFamilyNow(options);
+    } catch (error) {
+      const records = await recorder.evaluate(({ records }) => records).catch(() => []);
+      error.message = `${error.message}\nFamily selection writes: ${JSON.stringify(records)}`;
+      throw error;
+    } finally {
+      await recorder.evaluate(({ observer }) => observer.disconnect()).catch(() => {});
+      await recorder.dispose().catch(() => {});
+    }
+  }
+
+  async expectInterviewAlbumExcludedFromFamilyNow({ primaryArtist, excludedArtist, excludedAlbum,
     controls, query = '', galleryActions, navigationPanelActions, searchToolbarActions }) {
     await navigationPanelActions.selectSidebarArtistByName(primaryArtist);
     await navigationPanelActions.waitForSidebarSelection(primaryArtist);

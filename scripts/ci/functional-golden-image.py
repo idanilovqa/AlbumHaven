@@ -212,7 +212,7 @@ def _sessions_on(cloner: Any, database_name: str) -> int:
 
 
 # The isolated app names its connections "album-haven-e2e:isolated-app:<client pid>" (PGAPPNAME).
-_E2E_APPLICATION_NAME = re.compile(r"^album-haven-e2e:[a-z-]+:(\d+)$")
+_E2E_APPLICATION_NAME = re.compile(r"^album-haven-e2e:isolated-app:(\d+)$")
 
 
 def _client_alive(pid: int) -> bool | None:

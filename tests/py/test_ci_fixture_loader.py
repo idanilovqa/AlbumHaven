@@ -2189,6 +2189,7 @@ def test_bootstrap_contract_uses_strict_suffixed_database_and_role_names(tmp_pat
     # The cloner owns only this job's databases and its golden images, and is never handed to the app.
     assert contract["privilegeProbes"]["cloner"]["deny"] == ["superuser", "createrole", "replication", "bypassrls"]
     assert contract["teardown"]["dropImageDatabases"] == [
+        "album_haven_ci_run_123_attempt_2_python_windows_img_started",
         "album_haven_ci_run_123_attempt_2_python_windows_img_ready",
         "album_haven_ci_run_123_attempt_2_python_windows_img_deploy",
         "album_haven_ci_run_123_attempt_2_python_windows_img_missing",
@@ -2361,6 +2362,7 @@ def test_bootstrap_contract_limits_teardown_to_exact_owned_database_and_roles(tm
         "terminateDatabase": "album_haven_ci_run_123_attempt_2_python_windows",
         "dropDatabase": "album_haven_ci_run_123_attempt_2_python_windows",
         "dropImageDatabases": [
+            "album_haven_ci_run_123_attempt_2_python_windows_img_started",
             "album_haven_ci_run_123_attempt_2_python_windows_img_ready",
             "album_haven_ci_run_123_attempt_2_python_windows_img_deploy",
             "album_haven_ci_run_123_attempt_2_python_windows_img_missing",

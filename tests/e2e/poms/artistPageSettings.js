@@ -148,7 +148,8 @@ export class ArtistPageSettings extends BasePage {
 
   async readLibraryWideSearchIndicatorWidth() {
     // parity-check: allow-read-only-measurement-evaluate measures the visible search-match dot.
-    return this.looseTracksSearchDotButton.evaluate(node => getComputedStyle(node, '::after').width);
+    // The ActionButton component draws the one indicator dot on ::before (button-component.css, 05944324e).
+    return this.looseTracksSearchDotButton.evaluate(node => getComputedStyle(node, '::before').width);
   }
 
   customCollectionTreeItem(collectionName) {

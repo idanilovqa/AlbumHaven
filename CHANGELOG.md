@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.13 - 2026-12-11
+
+- Cover Look Up: after the library watcher finds a new album and looks up its cover automatically, the first Cover Look Up opening shows the found cover's card from the image the lookup already downloaded, instead of downloading it from the provider again. This also makes the browser test FTC-COVERS-018 stable.
+
 ## 0.12.12 - 2026-12-11
 
 - Tests only, no change to the app: two browser tests that failed now and then are stable. The Problematic Files exclusion test (FTC-UTIL-PROBLEMS-001) no longer waits forever for a "saving" state that can end before the test looks. The cover lookup test (FTC-COVERS-007) waits for a cancel to be accepted before it lets the held provider answer.

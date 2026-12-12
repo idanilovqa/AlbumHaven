@@ -49,3 +49,21 @@ def test_reset_returns_the_names_in_registration_order():
     register_process_state("a", lambda: None)
 
     assert reset_process_state() == ("b", "a")
+
+
+def test_a_cancelled_timer_never_runs_and_a_fired_one_leaves_the_set():
+    import threading
+
+    from music_app.services.process_state_registry import cancel_timers, start_timer
+
+    ran = threading.Event()
+    start_timer(0.0, ran.set).join(5)
+    assert ran.is_set()
+    assert process_state_registry._TIMERS == set()
+
+    late = threading.Event()
+    start_timer(30.0, late.set)
+    assert cancel_timers(timeout=5) == 1
+    assert not late.is_set()
+    assert process_state_registry._TIMERS == set()
+

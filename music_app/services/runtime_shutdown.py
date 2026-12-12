@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import gc
 import threading
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures.thread import _worker
+from queue import SimpleQueue
 from threading import Lock
 
 
@@ -50,6 +52,19 @@ class DaemonThreadPoolExecutor(ThreadPoolExecutor):
         worker_thread.daemon = True
         worker_thread.start()
         self._threads.add(worker_thread)
+
+    def reopen(self) -> None:
+        """E2E reset host only: takes tasks again after a shutdown whose workers have all ended."""
+        with self._shutdown_lock:
+            if not self._shutdown:
+                return
+            if any(thread.is_alive() for thread in self._threads):
+                raise RuntimeError(f"{self._thread_name_prefix} still has running workers.")
+            self._work_queue = SimpleQueue()
+            self._idle_semaphore = threading.Semaphore(0)
+            self._threads = set()
+            self._broken = False
+            self._shutdown = False
 
 
 def create_daemon_executor(*, max_workers: int, thread_name_prefix: str) -> DaemonThreadPoolExecutor:
@@ -144,3 +159,29 @@ def request_runtime_shutdown(app=None) -> bool:
 
     shutdown_registered_executors(wait=False, cancel_futures=True)
     return True
+
+
+def reopen_runtime_after_e2e_reset() -> int:
+    """E2E reset host only (`music_app/routes/e2e_reset_asgi.py`), after the stopped app's workers
+    ended: undoes `request_runtime_shutdown`, which a production process runs once, at exit.
+
+    Reopens the shut-down executors something still holds (a module's own executor) and forgets
+    those only the stopped app held, so the next app's start registers its own. Returns how many
+    it reopened."""
+    from music_app.services.process_state_registry import e2e_reset_token
+
+    global _RUNTIME_SHUTDOWN_REQUESTED
+    if not e2e_reset_token():
+        raise RuntimeError("Only the E2E reset host reopens the runtime.")
+    with _EXECUTOR_REGISTRY_LOCK:
+        closed = [weakref.ref(executor) for executor in _REGISTERED_EXECUTORS if executor._shutdown]
+        _REGISTERED_EXECUTORS[:] = [executor for executor in _REGISTERED_EXECUTORS if not executor._shutdown]
+    gc.collect()
+    held = [executor for executor in (reference() for reference in closed) if executor is not None]
+    for executor in held:
+        executor.reopen()
+    with _EXECUTOR_REGISTRY_LOCK:
+        _REGISTERED_EXECUTORS.extend(held)
+    with _RUNTIME_SHUTDOWN_LOCK:
+        _RUNTIME_SHUTDOWN_REQUESTED = False
+    return len(held)

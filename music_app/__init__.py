@@ -652,11 +652,12 @@ def _configure_asgi_app(app, runtime) -> None:
 
 
 def create_asgi_app(*, allow_e2e_reset: bool = False):
-    """The Album Haven ASGI app. Every launcher calls it without arguments; only the E2E harness
-    passes `allow_e2e_reset`, which serves the reset routes while ALBUM_HAVEN_E2E_RESET_TOKEN is set."""
+    """The Album Haven ASGI app. Every launcher calls it without arguments, so it refuses to start
+    while ALBUM_HAVEN_E2E_RESET_TOKEN is set; only the E2E reset host passes `allow_e2e_reset`
+    (`music_app/routes/e2e_reset_asgi.py`)."""
     from music_app.routes.e2e_reset_asgi import refuse_e2e_reset_token
 
-    e2e_reset_token = refuse_e2e_reset_token(allow_e2e_reset=allow_e2e_reset)
+    refuse_e2e_reset_token(allow_e2e_reset=allow_e2e_reset)
     from fastapi import FastAPI
 
     from config import APP_NAME, APP_VERSION
@@ -1416,10 +1417,5 @@ def create_asgi_app(*, allow_e2e_reset: bool = False):
         openapi_url=None,
     )
     _configure_asgi_app(app, runtime)
-    app.state.e2e_reset_token = e2e_reset_token
-    if e2e_reset_token:
-        from music_app.routes.e2e_reset_asgi import e2e_reset_router
-
-        app.include_router(e2e_reset_router)
     _startup_timing(runtime.logger, "configured")
     return app

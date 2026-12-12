@@ -1862,9 +1862,11 @@ function orderedCoverAlbumId(album) {
 }
 
 // The fields a cover save changes on an album: its cover and its cover selection, never its identity or tracks.
+// The saved album's cover fields, with the art quality the server measured on the saved art: the replaced
+// cover's flag would bring its poor-art alert back over the new cover (FTC-COVERS-032).
 function savedAlbumCoverFields(savedAlbum) {
-  return Object.fromEntries(Object.entries(savedAlbum || {}).filter(([field]) => (
-    ['cover_', 'remote_cover_', 'local_cover_', 'selected_cover'].some((prefix) => field.startsWith(prefix)))));
+  return Object.fromEntries(Object.entries(savedAlbum || {}).filter(([field]) => field === 'poor_art_quality'
+    || ['cover_', 'remote_cover_', 'local_cover_', 'selected_cover'].some((prefix) => field.startsWith(prefix))));
 }
 
 function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true, savedCover = null) {

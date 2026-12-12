@@ -819,8 +819,12 @@ function scheduleArtistTreeResizeAfterTransition(onSettled = null) {
   const handleTransitionRun = (event) => {
     if (isEdge(event)) edgeMoving = true;
   };
+  // A toggle during the motion replaces the edge's transition, and the replaced one is cancelled after this toggle
+  // has started listening (owner 2026-12-12, Sandbox1 recording: folding back mid-motion settled the gallery at the
+  // half-open width, and the edge's later travel reflowed it without its anchor, toward the top). Only an end of
+  // this toggle's own transition, which has run, settles; with no transition of its own, the timer does.
   const handleTransitionEnd = (event) => {
-    if (isEdge(event)) finish();
+    if (isEdge(event) && edgeMoving) finish();
   };
 
   root?.addEventListener?.('transitionrun', handleTransitionRun);

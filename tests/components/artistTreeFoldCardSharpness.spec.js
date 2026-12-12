@@ -104,6 +104,7 @@ async function mountShellGallery(page, artists = FALLBACK_ARTISTS) {
       mode, cardMinWidth,
       renderAlbumHtml: album => `<article class="album-card" data-gallery-card-key="${album.key}">
         <button type="button" class="cover album-card__artbox-trigger" data-open-tracklist="1" data-album-key="${album.key}"
+          data-album="${escapeHtml(JSON.stringify({ name: album.name }))}"
           aria-label="Open ${album.name} tracklist"><img src="${cover}" alt=""></button>
         ${mode === 'covers' ? '' : `<div class="album-body">${album.name}</div>`}</article>`,
     });
@@ -599,13 +600,15 @@ test('a gallery scrolled far down keeps its top card still from the click until 
   });
   expect(await page.locator('#albums-scroll').evaluate(scroll => scroll.scrollTop)).toBeGreaterThan(1000);
   await page.waitForTimeout(500);
+  // The first card of the top row on screen when the folds start; cards further along it may wrap to another row.
+  // Folds in a row keep that card still (owner 2026-12-12: folding back returns the gallery to where it was), so
+  // it stays the card held still through every fold, whichever card a fold leaves first in the top row.
+  const key = await page.locator('#albums-scroll').evaluate((scroll) => {
+    const box = card => card.getBoundingClientRect();
+    return [...scroll.querySelectorAll('.album-card')].filter(card => box(card).bottom > scroll.getBoundingClientRect().top + 1)
+      .sort((a, b) => box(a).top - box(b).top || box(a).left - box(b).left)[0].dataset.galleryCardKey;
+  });
   for (const label of ['collapse 1', 'expand 1', 'collapse 2', 'expand 2']) {
-    // The first card of the top row on screen; cards further along it may wrap to another row.
-    const key = await page.locator('#albums-scroll').evaluate((scroll) => {
-      const box = card => card.getBoundingClientRect();
-      return [...scroll.querySelectorAll('.album-card')].filter(card => box(card).bottom > scroll.getBoundingClientRect().top + 1)
-        .sort((a, b) => box(a).top - box(b).top || box(a).left - box(b).left)[0].dataset.galleryCardKey;
-    });
     const tops = await page.evaluate(cardKey => new Promise((resolve) => {
       const scroll = document.getElementById('albums-scroll');
       const read = () => {
@@ -646,12 +649,15 @@ test('a gallery scrolled near its end keeps its top card still from the click un
     scrollTop: scroll.scrollTop, maxScrollTop: scroll.scrollHeight - scroll.clientHeight, columns: virtualGrid.columns,
   }));
   expect(start.maxScrollTop - start.scrollTop, `scrolled near the end: ${JSON.stringify(start)}`).toBeLessThanOrEqual(122);
+  // The first card of the top row on screen when the folds start; cards further along it may wrap to another row.
+  // Folds in a row keep that card still (owner 2026-12-12: folding back returns the gallery to where it was), so
+  // it stays the card held still through every fold, whichever card a fold leaves first in the top row.
+  const key = await page.locator('#albums-scroll').evaluate((scroll) => {
+    const box = card => card.getBoundingClientRect();
+    return [...scroll.querySelectorAll('.album-card')].filter(card => box(card).bottom > scroll.getBoundingClientRect().top + 1)
+      .sort((a, b) => box(a).top - box(b).top || box(a).left - box(b).left)[0].dataset.galleryCardKey;
+  });
   for (const label of ['collapse 1', 'expand 1', 'collapse 2', 'expand 2']) {
-    const key = await page.locator('#albums-scroll').evaluate((scroll) => {
-      const box = card => card.getBoundingClientRect();
-      return [...scroll.querySelectorAll('.album-card')].filter(card => box(card).bottom > scroll.getBoundingClientRect().top + 1)
-        .sort((a, b) => box(a).top - box(b).top || box(a).left - box(b).left)[0].dataset.galleryCardKey;
-    });
     const frames = await page.evaluate(cardKey => new Promise((resolve) => {
       const scroll = document.getElementById('albums-scroll');
       const read = () => {
@@ -703,13 +709,15 @@ test('a fold starts from the settled scroll offset, whatever its cards measure f
   });
   expect(await page.locator('#albums-scroll').evaluate(scroll => scroll.scrollTop)).toBeGreaterThan(1000);
   await page.waitForTimeout(500);
+  // The first card of the top row on screen when the folds start; cards further along it may wrap to another row.
+  // Folds in a row keep that card still (owner 2026-12-12: folding back returns the gallery to where it was), so
+  // it stays the card held still through every fold, whichever card a fold leaves first in the top row.
+  const key = await page.locator('#albums-scroll').evaluate((scroll) => {
+    const box = card => card.getBoundingClientRect();
+    return [...scroll.querySelectorAll('.album-card')].filter(card => box(card).bottom > scroll.getBoundingClientRect().top + 1)
+      .sort((a, b) => box(a).top - box(b).top || box(a).left - box(b).left)[0].dataset.galleryCardKey;
+  });
   for (const label of ['collapse 1', 'expand 1', 'collapse 2', 'expand 2']) {
-    // The first card of the top row on screen; cards further along it may wrap to another row.
-    const key = await page.locator('#albums-scroll').evaluate((scroll) => {
-      const box = card => card.getBoundingClientRect();
-      return [...scroll.querySelectorAll('.album-card')].filter(card => box(card).bottom > scroll.getBoundingClientRect().top + 1)
-        .sort((a, b) => box(a).top - box(b).top || box(a).left - box(b).left)[0].dataset.galleryCardKey;
-    });
     const tops = await page.evaluate(cardKey => new Promise((resolve) => {
       const scroll = document.getElementById('albums-scroll');
       const read = () => {
@@ -736,3 +744,67 @@ test('a fold starts from the settled scroll offset, whatever its cards measure f
     }
   }
 });
+
+// Owner 2026-12-12 (Sandbox1, 4f8287cf2, screen recording): "When I collapse/expand in a sequence on a scrolled
+// down gallery I end up at the top of the gallery with time. This shoud not happen. I should stay where I am". In the
+// recording each collapse/expand pair moved a 6- and 7-column Hans Zimmer gallery up a row: every fold kept the first
+// card of the top row still, but in the other column count that card sits further along a row that starts earlier,
+// so the next fold kept an earlier card still. Through twelve collapse/expand pairs in a row, waiting for each fold to
+// settle or folding back before it does, the gallery comes back to the same top card at the same pixel each time.
+async function topCardOnScreen(page) {
+  return page.locator('#albums-scroll').evaluate((scroll) => {
+    const box = card => card.getBoundingClientRect();
+    const top = scroll.getBoundingClientRect().top;
+    const card = [...scroll.querySelectorAll('.album-card')].filter(element => box(element).bottom > top + 1)
+      .sort((a, b) => box(a).top - box(b).top || box(a).left - box(b).left)[0];
+    return { key: card.dataset.galleryCardKey, top: Math.round((box(card).top - top) * 100) / 100, scrollTop: scroll.scrollTop };
+  });
+}
+
+// Toggles the panel, toggles it back `foldBackAfterMs` later (or a moment after the first fold settles), and
+// resolves a moment after the gallery settles from the second toggle.
+async function foldAndUnfold(page, foldBackAfterMs) {
+  await page.evaluate(foldBackAfter => new Promise((resolve) => {
+    const settled = () => new Promise(done => window.addEventListener('album-haven:artist-tree-settled', done, { once: true }));
+    const pause = ms => new Promise(done => setTimeout(done, ms));
+    const folded = settled();
+    toggleArtistTreeFold();
+    (foldBackAfter === null ? folded.then(() => pause(300)) : pause(foldBackAfter)).then(() => {
+      const unfolded = settled();
+      toggleArtistTreeFold();
+      return unfolded;
+    }).then(() => pause(300)).then(resolve);
+  }), foldBackAfterMs);
+}
+
+for (const [position, fromEnd] of [['far down', 2400], ['near its end', 120]]) {
+  for (const [timing, foldBackAfterMs] of [['after each fold settles', null], ['before each fold settles', 200]]) {
+    test(`a gallery scrolled ${position} keeps its top card at the same pixel through twelve collapse and expand pairs folded back ${timing}`, async ({ page }) => {
+      test.setTimeout(90_000);
+      await page.setViewportSize({ width: 1920, height: 911 });
+      await mountShellGallery(page, { fallback: [['Hans Zimmer', 120, 0]] });
+      await page.locator('#albums-scroll').evaluate((scroll, distance) => {
+        scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight - distance;
+      }, fromEnd);
+      await page.waitForTimeout(500);
+      if (fromEnd > 300) {
+        // A row's covers 3px above the top of the viewport, as in the recording.
+        await page.locator('#albums-scroll').evaluate((scroll) => {
+          const top = card => Math.round(card.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop);
+          scroll.scrollTop = Math.min(...[...scroll.querySelectorAll('.album-card')].map(top).filter(value => value >= scroll.scrollTop)) + 3;
+        });
+        await page.waitForTimeout(500);
+      }
+      const start = await topCardOnScreen(page);
+      expect(start.scrollTop, `scrolled ${position}: ${JSON.stringify(start)}`).toBeGreaterThan(1000);
+      const columns = await page.evaluate(() => virtualGrid.columns);
+      for (let pair = 1; pair <= 12; pair += 1) {
+        await foldAndUnfold(page, foldBackAfterMs);
+        const now = await topCardOnScreen(page);
+        expect(await page.evaluate(() => virtualGrid.columns), `pair ${pair}: the unfolded column count`).toBe(columns);
+        expect(now.key, `pair ${pair}: the top card, before the first pair ${JSON.stringify(start)}, now ${JSON.stringify(now)}`).toBe(start.key);
+        expect(now.top, `pair ${pair}: the top card's place, before the first pair ${JSON.stringify(start)}, now ${JSON.stringify(now)}`).toBe(start.top);
+      }
+    });
+  }
+}

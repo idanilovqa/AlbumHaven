@@ -7053,6 +7053,61 @@ def test_asgi_problematic_detail_names_folders_only_to_path_readers(app, asgi_ap
         assert "duplicate_folders" not in detail
 
 
+_CUE_SHEET_PATH = "D:/Music/Owner/Untagged Rip/AlbumHaven-CUE-No-Album.cue"
+
+
+@pytest.mark.parametrize(("can_read_paths", "can_open_location"), [(True, True), (True, False), (False, False)])
+def test_asgi_problematic_cue_sheet_path_and_folder_reach_only_path_readers(
+    app, asgi_app, monkeypatch, can_read_paths, can_open_location,
+):
+    """Owner, 2026-12-11: "you need to put path to the cue sheet, so user can open it. and obviously open folder,
+    if the way user operates the app allows for that. for owners only". A CUE sheet entry of a list page or a
+    search carries its path and folder to path readers only, and the actions that say whether this client may
+    open the folder; no other reader's response holds the path or its folder."""
+    from pathlib import PurePath
+    from types import SimpleNamespace
+
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    def sheet():
+        return {"key": "cue-sheet::0123456789abcdef01234567", "entity_kind": "cue_sheet",
+                "name": "AlbumHaven-CUE-No-Album.cue", "album_artist": "", "track_count": 3, "track_paths": [],
+                "display_path": _CUE_SHEET_PATH, "problem_reasons": ["CUE sheet without album"],
+                "detail_loaded": False}
+
+    class FakePostgresRepository:
+        def __init__(self, _config):
+            self.last_problematic_page_phase_ms = {}
+
+        def build_problematic_files_page(self, *, limit, cursor="", reasons=()):
+            return {"count": 1, "items": [sheet()], "complete": True}
+
+        def build_problematic_files_search(self, query, *, limit, cursor="", reasons=()):
+            return {"count": 1, "items": [sheet()], "complete": True}
+
+    actions = {"library.paths.read": can_read_paths, "library.files.open_location": can_open_location}
+    app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
+    app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
+    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresRepository)
+    monkeypatch.setattr(asgi_read_routes, "load_problematic_artist_items", lambda _request: [])
+    monkeypatch.setattr(asgi_read_routes, "allowed_actions_for_request",
+                        lambda *args: SimpleNamespace(as_payload=lambda: dict(actions)))
+    monkeypatch.setattr("music_app.services.cover_reference_boundary.allowed_actions_for_request",
+                        lambda *args, **kwargs: SimpleNamespace(as_payload=lambda: dict(actions)), raising=False)
+
+    for query in ({"limit": "50"}, {"limit": "50", "q": "cue"}):
+        status, _headers, body = _run_asgi_request(asgi_app, "GET", "/utilities/problematic-files", query=query)
+        assert status == 200
+        [item] = _decode_json(body)["items"]
+        assert item["allowed_actions"]["library.files.open_location"] is can_open_location
+        if not can_read_paths:
+            assert "display_path" not in item and "open_directory_paths" not in item
+            assert "Untagged Rip" not in body.decode("utf-8"), "no path or folder of the sheet leaves"
+            continue
+        assert item["display_path"] == _CUE_SHEET_PATH
+        assert item["open_directory_paths"] == [str(PurePath(_CUE_SHEET_PATH).parent)]
+
+
 def test_problematic_detail_folders_name_no_duplicate_folder_without_a_duplicate_problem():
     from pathlib import Path
 

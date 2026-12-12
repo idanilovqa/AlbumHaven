@@ -49,7 +49,9 @@ _LOGGER = logging.getLogger(__name__)
 # 10: a CUE sheet whose audio file has no album in the library is listed as its own entry, "CUE sheet without
 # album" (owner, 2026-12-11; journal migration 0376); this backfill lists the sheets stored before it. A loose
 # card also names its folder in the path's own letter case, not the folded group key (owner, 2026-12-11).
-BUILDER_VERSION = "10"
+# 11: a CUE sheet entry stores the sheet's path, which the list shows and opens for path readers only (owner,
+# 2026-12-11: "you need to put path to the cue sheet, so user can open it").
+BUILDER_VERSION = "11"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
 # 3: cross-artist copies of one release (owner, 2026-12-06). 4: copies under related album artists, linked in the
@@ -108,7 +110,8 @@ _SCANNING: dict[str, int] = {}
 
 # A CUE sheet whose audio file has no album in the library is listed on its own, never in the library (owner,
 # 2026-12-11: "Show them in PF list only (not in the library). With proper type."). Its item names the sheet's
-# file, not its folder, and is kept current through its source's mark (migration 0376).
+# file and stores its path (``display_path``, sent to path readers only), and is kept current through its source's
+# mark (migration 0376).
 CUE_SHEET_WITHOUT_ALBUM = "CUE sheet without album"
 CUE_SHEET_ENTITY_KIND = "cue_sheet"
 CUE_SHEET_KEY_PREFIX = "cue-sheet::"  # library.problematic_cue_source_key
@@ -675,9 +678,11 @@ _MARKED_GROUPS_SQL = """
 # source through 0181's revision index). A source is listed while no revision of it is active, and the latest
 # one has the problem and its sheet was not found missing.
 _LISTED_CUE_SOURCES_SQL = """
-    select sources.item_key, sources.root_id, sources.source_kind, sources.source_identity, latest.source_bytes
+    select sources.item_key, sources.root_id, sources.source_kind, sources.source_identity, latest.source_bytes,
+           roots.root_path
     from unnest(%(keys)s::text[], %(roots)s::bigint[], %(kinds)s::text[], %(identities)s::text[])
       as sources(item_key, root_id, source_kind, source_identity)
+    join library.library_roots roots on roots.id = sources.root_id
     cross join lateral (
       select program.is_active, program.problems, program.source_status, program.source_bytes
       from library.cue_programs program
@@ -699,14 +704,16 @@ _PROBLEM_CUE_SOURCES_SQL = """
 
 
 def _cue_sheet_item(key: str, source_kind: str, source_identity: str, source_bytes: bytes | None,
-                    problem: str) -> dict[str, object]:
-    """A CUE sheet's Problematic Files entry: its file name, never its folder, with the sheet's own performer,
-    title and track count when it names them."""
-    from pathlib import PurePosixPath
+                    problem: str, root_path: str) -> dict[str, object]:
+    """A CUE sheet's Problematic Files entry: its file name, with the sheet's own performer, title and track
+    count when it names them, and its path (the audio file's for an embedded sheet). The route sends that path
+    to path readers only (``display_path``, cover_reference_boundary.GATED_FIELDS)."""
+    from pathlib import Path, PurePosixPath
 
     from music_app.services.cue_program import decode_cue_text, parse_cue_program
 
-    name = PurePosixPath(source_identity.partition("#embedded-cue")[0]).name or "CUE sheet"
+    relative = source_identity.partition("#embedded-cue")[0]
+    name = PurePosixPath(relative).name or "CUE sheet"
     program = parse_cue_program(decode_cue_text(bytes(source_bytes or b"")), source_name=name)
     return {
         "key": key,
@@ -716,6 +723,7 @@ def _cue_sheet_item(key: str, source_kind: str, source_identity: str, source_byt
         "cue_title": program.album_title or "",
         "cue_source_kind": source_kind,
         "track_count": sum(1 for track in program.tracks if track.mode == "AUDIO"),
+        "display_path": str(Path(root_path) / relative),
         "track_paths": [],
         "problem_reasons": [CUE_SHEET_WITHOUT_ALBUM],
         "problem_message": problem,
@@ -746,7 +754,7 @@ def _cue_sheet_rows(connection: Any, library_id: int, sources: list[object] | No
     for row in listed:
         item = _cue_sheet_item(str(_value(row, "item_key")), str(_value(row, "source_kind")),
                                str(_value(row, "source_identity")), _value(row, "source_bytes"),
-                               CUE_AUDIO_WITHOUT_ALBUM)
+                               CUE_AUDIO_WITHOUT_ALBUM, str(_value(row, "root_path")))
         sort_name, sort_artist, sort_year, sort_key = _browse()._problematic_summary_sort_key(item)
         rows.append({
             "library_id": library_id, "item_key": item["key"], "album_id": None,

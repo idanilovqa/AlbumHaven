@@ -98,3 +98,37 @@ test('selecting a sheet never requests an album detail', async () => {
   assert.equal(await context.loadProblematicAlbumDetail(sheet.key), sheet);
   assert.deepEqual(requests, []);
 });
+
+// Owner, 2026-12-11: "you need to put path to the cue sheet, so user can open it. and obviously open folder, if
+// the way user operates the app allows for that. for owners only". The server sends the path and folder to path
+// readers only, and allows opening a folder only to an owner on a client that can open one.
+const SHEET_PATH = 'D:\\Music\\Owner\\Untagged Rip\\AlbumHaven-CUE-No-Album.cue';
+const ownerSheet = (openLocation) => cueSheet({
+  display_path: SHEET_PATH, open_directory_paths: ['D:\\Music\\Owner\\Untagged Rip'],
+  allowed_actions: { 'library.files.open_location': openLocation, 'library.paths.read': true },
+});
+
+test('an owner on a client that opens folders sees the sheet path and Open In File Explorer', () => {
+  const { context } = loadContext([ownerSheet(true)]);
+  const html = context.buildCueSheetProblemDetail(ownerSheet(true));
+  assert.match(html, /data-problematic-detail-folders="cue"><span class="utility-detail-meta-label">Path:<\/span>/);
+  assert.match(html, /<span class="utility-detail-meta-value" data-problematic-detail-folder>D:\\Music\\Owner\\Untagged Rip\\AlbumHaven-CUE-No-Album\.cue<\/span>/);
+  const [button] = html.match(/<button[^>]*data-open-problematic-album-folder="1"[^>]*>/g) || [];
+  assert.ok(button, 'the detail offers Open In File Explorer');
+  assert.match(button, /aria-label="Open In File Explorer"/);
+  assert.doesNotMatch(button, /\sdisabled/);
+});
+
+test('a client that cannot open folders shows the owner the path but no folder action', () => {
+  const { context } = loadContext([ownerSheet(false)]);
+  const html = context.buildCueSheetProblemDetail(ownerSheet(false));
+  assert.match(html, /data-problematic-detail-folder>D:\\Music/);
+  assert.doesNotMatch(html, /data-open-problematic-album-folder/);
+});
+
+test('a reader the server sends no path shows neither the path nor the folder action', () => {
+  const sheet = cueSheet({ allowed_actions: { 'library.files.open_location': false, 'library.paths.read': false } });
+  const { context } = loadContext([sheet]);
+  const html = context.buildCueSheetProblemDetail(sheet);
+  assert.doesNotMatch(html, /data-problematic-detail-folders|data-open-problematic-album-folder|D:\\/);
+});

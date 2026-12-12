@@ -17904,8 +17904,11 @@ function scheduleArtistTreeResizeAfterTransition(onSettled = null) {
   const root = document.documentElement;
   let fallbackTimer = null;
   let settled = false;
+  let edgeMoving = false;
   const cleanup = () => {
+    root?.removeEventListener?.('transitionrun', handleTransitionRun);
     root?.removeEventListener?.('transitionend', handleTransitionEnd);
+    root?.removeEventListener?.('transitioncancel', handleTransitionEnd);
     if (fallbackTimer !== null) clearTimeout(fallbackTimer);
     fallbackTimer = null;
     if (cancelPendingArtistTreeResize === cleanup) cancelPendingArtistTreeResize = null;
@@ -17917,21 +17920,24 @@ function scheduleArtistTreeResizeAfterTransition(onSettled = null) {
     onSettled?.();
     announceArtistTreeSettled();
   };
+  const isEdge = event => event.target === root && event.propertyName === '--compact-rail-width';
+  const handleTransitionRun = (event) => {
+    if (isEdge(event)) edgeMoving = true;
+  };
   const handleTransitionEnd = (event) => {
-    if (event.target === root && event.propertyName === '--compact-rail-width') finish();
+    if (isEdge(event)) finish();
   };
 
+  root?.addEventListener?.('transitionrun', handleTransitionRun);
   root?.addEventListener?.('transitionend', handleTransitionEnd);
+  root?.addEventListener?.('transitioncancel', handleTransitionEnd);
   const styles = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(root) : null;
   const duration = parseCssTimeMs(styles?.getPropertyValue?.('--compact-motion-duration'));
   // The edge's transition starts at the next frame, later on a busy one, so the timer can fire while the edge is
-  // still easing its last pixel in. The tree settles when that transition has finished (owner 2026-12-11): a
-  // gallery settled early jumps its cards the rest of the way. The timer alone settles a motion with no transition.
+  // still easing its last pixel in. The tree settles when that transition ends or is cancelled (owner 2026-12-11):
+  // a gallery settled early jumps its cards the rest of the way. The timer alone settles a motion with no transition.
   fallbackTimer = setTimeout(() => {
-    const edge = root?.getAnimations?.().find(animation => animation.transitionProperty === '--compact-rail-width'
-      && animation.playState === 'running');
-    if (edge) edge.finished.then(finish, finish);
-    else finish();
+    if (!edgeMoving) finish();
   }, duration + 50);
   cancelPendingArtistTreeResize = cleanup;
 }

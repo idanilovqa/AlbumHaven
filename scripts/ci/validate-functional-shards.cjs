@@ -11,7 +11,6 @@ const {
   mediaPattern,
   regexEscape,
 } = require('./functional-write-guard.cjs');
-const { detectRestartCases } = require('./functional-restart-cases.cjs');
 
 // Every functional shard loads and runs against this one fixture profile.
 const FUNCTIONAL_FIXTURE_PROFILE = 'functional-core';
@@ -506,7 +505,8 @@ function runFunctionalShard(contract, shardName, options = {}) {
   const writeAllowlist = options.writeAllowlist || loadFunctionalWriteAllowlist(repoRoot);
   const knownPolluters = options.knownPolluters || loadKnownPolluters();
   const executionWaves = executionWavesForShard(shard, caseMatrix, knownPolluterCases(knownPolluters));
-  const firstStartCases = options.firstStartCases || detectRestartCases(
+  // Required here, not at load: the review-scope job loads this module without installed packages.
+  const firstStartCases = options.firstStartCases || require('./functional-restart-cases.cjs').detectRestartCases(
     repoRoot,
     caseMatrix,
     // A spec that is not there fails its own invocation; it restarts nothing.

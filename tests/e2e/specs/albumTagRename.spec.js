@@ -37,10 +37,11 @@ const ARTIST_VIEW_URL = `/?surface=albums&artist=${encodeURIComponent(FIXTURE_AR
 const albumDetailsTitle = (albumName, year = FIXTURE_YEAR) => (
   `${FIXTURE_ARTIST} • ${albumName} • ${year}`
 );
+// A card may name its cover by a relative address (/cover/...) or an absolute one; both are the page's own origin.
 const coverResourceIdentity = (source) => {
-  const url = new URL(String(source || ''));
+  const url = new URL(String(source || ''), 'http://album-haven.page/');
   url.searchParams.delete('v');
-  return url.href;
+  return `${url.pathname}${url.search}`;
 };
 const SPLIT_ORIGINAL_ALBUM = 'Selected Track Split Fixture';
 const SPLIT_RENAMED_ALBUM = 'Selected Track Split Fixture 2';

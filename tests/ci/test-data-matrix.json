@@ -46530,6 +46530,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/artistTreeFoldCardSharpness.spec.js",
+    "case": "a gallery scrolled far down keeps its top card still from the click until a second after the fold settles",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-fold-keeps-scrolled-top-card-still"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/artistTreeReflow.spec.js",
     "case": "folding Artist Tree reclaims layout width and preserves the persistent player node",
     "profile": null,

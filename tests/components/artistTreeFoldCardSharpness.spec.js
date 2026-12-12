@@ -506,3 +506,55 @@ test('collapse and expand move every card top one way toward its settled place, 
     }
   }
 });
+
+// Owner 2026-12-12 (Sandbox1, video and console log): in a gallery scrolled far down, every card moved up 2px when
+// the side panel started to fold or unfold and back down once it settled. The fold preview held the anchored card
+// still from the gallery's own box, 2px away from where its cards are laid out. Here the gallery's box sits 2px
+// above its cards. Through two folds and unfolds, the top card on screen, the one the motion keeps still, stays
+// within 0.5px of where it was before the click on every frame, until a second after the gallery settles.
+test('a gallery scrolled far down keeps its top card still from the click until a second after the fold settles', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 911 });
+  await mountShellGallery(page, { fallback: [['Hans Zimmer', 42, 0]] });
+  await page.addStyleTag({ content: '#artist-groups { border-top: 2px solid transparent; }' });
+  await page.evaluate(() => { document.documentElement.dataset.compactPlayerMotion = 'slow'; });
+  // Far down the gallery, a row's covers 3px above its top: that row's first card is the one the motion keeps still.
+  await page.locator('#albums-scroll').evaluate((scroll) => { scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight - 300; });
+  await page.waitForTimeout(500);
+  await page.locator('#albums-scroll').evaluate((scroll) => {
+    const top = card => Math.round(card.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop);
+    scroll.scrollTop = Math.min(...[...scroll.querySelectorAll('.album-card')].map(top).filter(value => value >= scroll.scrollTop)) + 3;
+  });
+  expect(await page.locator('#albums-scroll').evaluate(scroll => scroll.scrollTop)).toBeGreaterThan(1000);
+  await page.waitForTimeout(500);
+  for (const label of ['collapse 1', 'expand 1', 'collapse 2', 'expand 2']) {
+    // The first card of the top row on screen; cards further along it may wrap to another row.
+    const key = await page.locator('#albums-scroll').evaluate((scroll) => {
+      const box = card => card.getBoundingClientRect();
+      return [...scroll.querySelectorAll('.album-card')].filter(card => box(card).bottom > scroll.getBoundingClientRect().top + 1)
+        .sort((a, b) => box(a).top - box(b).top || box(a).left - box(b).left)[0].dataset.galleryCardKey;
+    });
+    const tops = await page.evaluate(cardKey => new Promise((resolve) => {
+      const scroll = document.getElementById('albums-scroll');
+      const read = () => {
+        const card = document.querySelector(`[data-gallery-card-key="${cardKey}"]`);
+        return card ? Math.round((card.getBoundingClientRect().top - scroll.getBoundingClientRect().top) * 100) / 100 : null;
+      };
+      const samples = [read()];
+      let until = Infinity;
+      const tick = () => {
+        samples.push(read());
+        if (performance.now() < until) requestAnimationFrame(tick);
+        else resolve(samples);
+      };
+      window.addEventListener('album-haven:artist-tree-settled', () => { until = performance.now() + 1000; }, { once: true });
+      toggleArtistTreeFold();
+      samples.push(read());
+      requestAnimationFrame(tick);
+    }), key);
+    expect(tops.length, `${label}: frames recorded`).toBeGreaterThan(20);
+    for (const [index, top] of tops.entries()) {
+      expect(top, `${label}: the top card at frame ${index}`).not.toBeNull();
+      expect(Math.abs(top - tops[0]), `${label}: the top card at frame ${index} is at ${top}, before the click at ${tops[0]}`).toBeLessThanOrEqual(0.5);
+    }
+  }
+});

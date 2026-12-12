@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "enforced": false,
+  "note": "P9-CI-033. Cases whose writes the functional write guard (scripts/ci/functional-write-guard.cjs) charges to no owner, each with the fix item (a-f) that removes it and its violations as 'table:reason'. The list grants nothing: a listed case always runs in an invocation of its own, and an entry is removed by the change that fixes it. Report-only until the first report run fills it; then enforced turns true and any violation outside the list fails the shard.",
+  "entries": []
+}

@@ -13,7 +13,9 @@ then freezes it as two template databases next to it:
 ``restore`` replaces the job database with a fresh clone of one image (CREATE DATABASE ... TEMPLATE)
 instead of replaying every table. It refuses while any session still uses the job database: state
 is never restored behind a live app. ``verify`` proves the final clone matches its image's recorded
-inventory. Only the harness-only cloner role the bootstrap creates (CREATEDB plus the job migrator's
+inventory. With a guard root, ``build`` also writes each variant's row fingerprints there, outside every
+database, and ``writes`` reports the rows an invocation changed and whose they are (functional_write_guard,
+P9-CI-033). Only the harness-only cloner role the bootstrap creates (CREATEDB plus the job migrator's
 ownership) creates or drops databases; the app and tests never receive it.
 """
 from __future__ import annotations
@@ -39,6 +41,8 @@ sys.path.insert(0, str(REPOSITORY_ROOT))
 from tests.e2e.support import localPostgresGuard  # noqa: E402
 
 localPostgresGuard.install()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import functional_write_guard as write_guard  # noqa: E402
 
 IMAGE_VERSION = 1
 IMAGE_SCHEMA = "ci_golden_image"
@@ -319,6 +323,7 @@ def build(
     *, database_url: str, cloner_url: str, fixture_root: Path,
     profile: str = FUNCTIONAL_PROFILE,
     with_deploy: bool = False,
+    guard_root: Path | None = None,
     connect: Callable[..., Any] = psycopg.connect,
     prepare_relation_projection: Callable[[str], None] | None = None,
     prepare_deploy_state: Callable[[str], None] | None = None,
@@ -344,9 +349,13 @@ def build(
             migrations_sha256=migration_ledger_sha256(connection),
             profile=profile,
         )
+    fingerprints: dict[str, Any] = {}
+
     def freeze(variant: str, since: float) -> float:
         with connect(database_url, autocommit=True) as connection:
             record_identity(connection, key=key, variant=variant)
+            if guard_root is not None:
+                fingerprints[variant] = write_guard.fingerprint(connection, guard_root, variant)
         with connect(cloner_url, autocommit=True) as cloner:
             target = image_database(database_name, variant)
             clone_database(cloner, source=database_name, target=target, owner=owner)
@@ -366,6 +375,7 @@ def build(
         "working_variant": "ready",
         "build_ms": round((time.perf_counter() - started) * 1000),
         "phase_ms": phases,
+        **({"fingerprints": fingerprints} if guard_root is not None else {}),
     }
 
 
@@ -463,7 +473,7 @@ def touched(*, database_url: str, connect: Callable[..., Any] = psycopg.connect)
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", required=True, choices=("build", "restore", "verify", "touched", "prepare"))
+    parser.add_argument("--mode", required=True, choices=("build", "restore", "verify", "touched", "writes", "prepare"))
     parser.add_argument("--database-url", required=True)
     parser.add_argument("--cloner-url")
     parser.add_argument("--fixture-root")
@@ -472,6 +482,7 @@ def main() -> int:
     parser.add_argument("--with-deploy-variant", action="store_true")
     parser.add_argument("--expected-key")
     parser.add_argument("--preparation", choices=sorted(PREPARATIONS))
+    parser.add_argument("--guard-root")
     args = parser.parse_args()
     if args.mode == "build":
         if not args.cloner_url or not args.fixture_root:
@@ -479,6 +490,7 @@ def main() -> int:
         result = build(
             database_url=args.database_url, cloner_url=args.cloner_url, fixture_root=Path(args.fixture_root),
             profile=args.profile, with_deploy=args.with_deploy_variant,
+            guard_root=Path(args.guard_root) if args.guard_root else None,
         )
     elif args.mode == "restore":
         if not args.cloner_url or not args.variant or not args.expected_key:
@@ -494,6 +506,14 @@ def main() -> int:
         result = {"golden_image": "prepared", "preparation": args.preparation}
     elif args.mode == "touched":
         result = touched(database_url=args.database_url)
+    elif args.mode == "writes":
+        if not args.guard_root or not args.variant:
+            parser.error("writes requires --guard-root and --variant")
+        with psycopg.connect(args.database_url, autocommit=True) as connection:
+            loader.validate_connected_identity(connection, args.database_url)
+            result = write_guard.writes(
+                connection, Path(args.guard_root), args.variant, write_guard.media_root_from_env(),
+            )
     else:
         if not args.expected_key:
             parser.error("verify requires --expected-key")

@@ -854,12 +854,14 @@ function rerenderOpenLibraryNonAlbumModal() {
 // Owner (11-29): a search whose only matches are loose tracks opens Loose Tracks by itself, at the matching rows,
 // which carry the album tables' search-match highlight. Once per search; a search with albums opens nothing.
 // A search that showed albums stays that search: when a save then leaves it only loose tracks, nothing opens.
+// Only the search submitted on this page decides (state.ui.looseOnlySearchSubmittedQuery): a reload, direct load
+// or Back/Forward restores its search results and never opens Loose Tracks (owner 2026-12-11, Sandbox1).
 let looseOnlySearchOpenedScope = '';
 let looseOnlySearchWithAlbums = '';
 function openLooseTracksForLooseOnlySearch(scopeKey, matched = true) {
   const view = state.view || {};
   const query = String(view.query || '').trim();
-  if (!query) return;
+  if (!query || state.ui?.looseOnlySearchSubmittedQuery !== query) return;
   const search = `${Number(state.ui?.gallerySearchGeneration || 0)}:${query}`;
   if (Number(view.album_count) > 0 || (view.artist_groups || []).some((group) => group?.albums?.length)) {
     looseOnlySearchWithAlbums = search;

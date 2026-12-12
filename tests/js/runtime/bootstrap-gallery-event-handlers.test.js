@@ -2032,7 +2032,7 @@ test('mobile Home removes the Custom Collections (Loose Tracks) search-match dot
   };
   const querySelectorAll = context.document.querySelectorAll?.bind(context.document);
   context.document.querySelectorAll = selector => {
-    if (selector === '.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]') return [looseTracks];
+    if (selector === ':is(.library-navigation-mode-action, .shell-navigation-compact-action)[data-library-navigation-mode="custom-collections"]') return [looseTracks];
     if (selector === '[data-library-navigation-mode="artists"]') return [artists];
     return querySelectorAll?.(selector) || [];
   };

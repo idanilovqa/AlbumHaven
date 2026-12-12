@@ -466,6 +466,79 @@ for (const viewport of [{ width: 1200, height: 800 }, { width: 390, height: 760 
   });
 }
 
+// The buttons that carry the search dot (data-search-match), as the app renders them: the view rail's Artists and
+// Custom Collections buttons, the folded panel's Artist Tree and Custom Collections buttons, and the gallery menu's
+// Loose Tracks (Non-album tracks) row.
+const searchDotButtonSelector = [
+  '.library-navigation-mode-action[data-library-navigation-mode="artists"]',
+  '.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]',
+  '#shell-navigation-compact [data-library-navigation-mode]',
+  '[data-open-non-album-tracks]',
+].join(', ');
+async function mountSearchDotButtons(page) {
+  const compact = (label, mode, id = '') => renderActionButton({
+    ariaLabel: label, title: label, id, className: 'shell-navigation-compact-action', presentation: 'bare',
+    attributes: { 'data-toggle-artist-tree-fold': '1', 'data-library-navigation-mode': mode, 'aria-pressed': 'false' },
+  });
+  await page.locator('#app-shell').evaluate((shell, { compactHtml, playerHtml }) => {
+    shell.querySelector('#shell-navigation-rail').insertAdjacentHTML('beforeend', `<nav id="shell-navigation-compact">${compactHtml}</nav>`);
+    shell.querySelector('.gallery-bar').insertAdjacentHTML('beforeend', '<div class="gallery-menu"><button class="gallery-menu-action" type="button" data-open-non-album-tracks="1">Non-album tracks</button></div>');
+    document.body.insertAdjacentHTML('beforeend', `<div class="global-player shell-bottom-player"><div class="player-shell">${playerHtml}</div></div>`);
+  }, {
+    compactHtml: compact('Artist Tree', 'artists', 'artist-tree-navigation-button') + compact('Custom Collections', 'custom-collections'),
+    playerHtml: renderPlaybackControlCluster({ variant: 'expanded-player', ownerId: 'global-player', loopControlStyle: 'capsule' }),
+  });
+}
+// Each button's drawn dot (whichever pseudo-element draws it), placed from the button's top-right corner.
+const readSearchDots = nodes => nodes.map((node) => {
+  const drawnPseudo = ['::before', '::after'].find((pseudo) => {
+    const style = getComputedStyle(node, pseudo);
+    return style.content !== 'none' && style.display !== 'none' && style.width === style.height && style.borderRadius === '50%';
+  });
+  const dot = getComputedStyle(node, drawnPseudo || '::after');
+  const where = node.closest('#shell-navigation-compact') ? 'folded' : node.matches('[data-open-non-album-tracks]') ? 'menu' : 'rail';
+  return {
+    button: `${where} ${node.dataset.libraryNavigationMode || 'loose-tracks'}`,
+    drawn: Boolean(drawnPseudo),
+    colour: dot.backgroundColor, ring: dot.boxShadow,
+    width: dot.width, height: dot.height, top: dot.top, right: dot.right, radius: dot.borderRadius,
+  };
+});
+
+// Owner 2026-12-12 bug report: "Dot itself should be a component, as always, it cannot be randomply of different
+// size. Did you ad hoc-ed dot on each button separately?" Every search dot is the ActionButton indicator dot: one
+// size, place from the button's top-right corner, ring and colour, on the rail and in the folded panel alike.
+test('every search dot is the same component dot on the rail, the folded panel and the Loose Tracks row', async ({ page }) => {
+  await mount(page, { width: 1200, height: 800 });
+  await mountSearchDotButtons(page);
+  const dotButtons = page.locator(searchDotButtonSelector);
+  await expect(dotButtons).toHaveCount(5);
+  await dotButtons.evaluateAll(nodes => nodes.forEach(node => node.setAttribute('data-search-match', 'true')));
+  const dots = await dotButtons.evaluateAll(readSearchDots);
+  const [first] = dots;
+  for (const dot of dots) {
+    expect(dot.drawn, `${dot.button} shows the search dot`).toBe(true);
+    expect({ width: dot.width, height: dot.height, radius: dot.radius, top: dot.top, right: dot.right, colour: dot.colour, ring: dot.ring },
+      `${dot.button} is the same dot as ${first.button}`).toEqual({
+      width: '8px', height: '8px', radius: '50%', top: first.top, right: first.right, colour: first.colour, ring: first.ring,
+    });
+  }
+  // The other dots are the same component in their own tones: the hidden-sources state dot (info) and the
+  // Problematic Files type filter (error) keep the search dot's size, place and ring.
+  await page.locator('.gallery-bar').evaluate((bar) => bar.insertAdjacentHTML('beforeend',
+    '<button class="search-field-button" type="button" data-indicator="dot" aria-label="Sources">S</button>'
+    + '<button class="search-field-button utility-problem-filter-button" type="button" data-indicator="dot" data-indicator-tone="error" aria-label="Filters">F</button>'));
+  const toneDots = await page.locator('.gallery-bar [data-indicator="dot"]').evaluateAll(readSearchDots);
+  expect(toneDots).toHaveLength(2);
+  for (const dot of toneDots) {
+    expect({ drawn: dot.drawn, width: dot.width, height: dot.height, radius: dot.radius, top: dot.top, right: dot.right, ring: dot.ring },
+      `the ${dot.colour} state dot is the search dot's shape`).toEqual({
+      drawn: true, width: '8px', height: '8px', radius: '50%', top: first.top, right: first.right, ring: first.ring,
+    });
+  }
+  expect(new Set([first.colour, ...toneDots.map(dot => dot.colour)]).size, 'each tone has its own colour').toBe(3);
+});
+
 // Owner 2026-12-11: "Since we find results in artist tree, let's add green dot in artist tree button too, when it has
 // results (just like we have green dot in loose tracks button)", and "In white mode please still keep the dot green.
 // Actually, it should be the color of the player." The dot is drawn on the view rail's Artists and Custom Collections
@@ -494,29 +567,10 @@ for (const theme of [
     if (theme.selectionAccent) {
       await page.evaluate(colour => document.documentElement.style.setProperty('--navigation-tree-selection-accent-color', colour), theme.selectionAccent);
     }
-    await page.locator('#app-shell').evaluate((shell, playerHtml) => {
-      shell.querySelector('#shell-navigation-rail').insertAdjacentHTML('beforeend', '<nav id="shell-navigation-compact"><button type="button" class="shell-navigation-compact-action" id="artist-tree-navigation-button" data-library-navigation-mode="artists" aria-label="Artist Tree">Tree</button></nav>');
-      document.body.insertAdjacentHTML('beforeend', `<div class="global-player shell-bottom-player"><div class="player-shell">${playerHtml}</div></div>`);
-    }, renderPlaybackControlCluster({ variant: 'expanded-player', ownerId: 'global-player', loopControlStyle: 'capsule' }));
-    const dotButtons = page.locator([
-      '.library-navigation-mode-action[data-library-navigation-mode="artists"]',
-      '.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]',
-      '#artist-tree-navigation-button',
-    ].join(', '));
-    await expect(dotButtons).toHaveCount(3);
-    const readDots = () => dotButtons.evaluateAll(nodes => nodes.map((node) => {
-      const dot = getComputedStyle(node, '::after');
-      return {
-        button: node.id || node.dataset.libraryNavigationMode,
-        drawn: dot.content !== 'none' && dot.display !== 'none',
-        colour: dot.backgroundColor,
-        width: dot.width,
-        height: dot.height,
-        top: dot.top,
-        right: dot.right,
-        radius: dot.borderRadius,
-      };
-    }));
+    await mountSearchDotButtons(page);
+    const dotButtons = page.locator(searchDotButtonSelector);
+    await expect(dotButtons).toHaveCount(5);
+    const readDots = () => dotButtons.evaluateAll(readSearchDots);
 
     // No search: no dot anywhere.
     for (const dot of await readDots()) expect(dot.drawn, `${dot.button} has no dot without a search`).toBe(false);
@@ -528,10 +582,10 @@ for (const theme of [
     for (const dot of dots) {
       expect(dot.drawn, `${dot.button} shows the search dot`).toBe(true);
       expect(dot.colour, `${dot.button} dot is the player's colour`).toBe(player);
-      expect({ width: dot.width, height: dot.height, radius: dot.radius }, `${dot.button} dot shape`).toEqual({ width: '6px', height: '6px', radius: '50%' });
+      expect({ width: dot.width, height: dot.height, radius: dot.radius }, `${dot.button} dot shape`).toEqual({ width: '8px', height: '8px', radius: '50%' });
     }
     // The Artists buttons carry the very dot Loose Tracks carries, in the same place.
-    const loose = dots.find(dot => dot.button === 'custom-collections');
+    const loose = dots.find(dot => dot.button === 'rail custom-collections');
     for (const dot of dots) expect({ top: dot.top, right: dot.right }, `${dot.button} dot place`).toEqual({ top: loose.top, right: loose.right });
 
     // The search ends: every dot goes in the same frame.

@@ -178,20 +178,7 @@
 #utility-modal .search-field { --search-field-background: var(--appearance-control, var(--panel-2)); }
 #utility-modal .search-field-action > .utility-problem-filter-button[hidden] { display: none; }
 .utility-problem-filter-button.is-active {
-  position: relative;
   color: var(--text);
-}
-/* Selected problem types are edited in the menu; the dot only says some are on. */
-.utility-problem-filter-button.is-active::after {
-  content: '';
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #ef4444;
-  pointer-events: none;
 }
 .utility-problem-filter-menu {
   position: absolute;

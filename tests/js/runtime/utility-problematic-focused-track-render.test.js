@@ -1062,7 +1062,7 @@ test('empty scoped log history renders its captured console and keeps export exp
     count: { textContent: '' },
     search: { disabled: false, placeholder: '', value: '' },
     // The shared field button still carries the Problematic Files filter's active state.
-    problemFilterButton: { disabled: false, hidden: false, setAttribute() {}, classList: new Set(['is-active']) },
+    problemFilterButton: { disabled: false, hidden: false, attributes: { 'data-indicator': 'dot' }, setAttribute(name, value) { this.attributes[name] = value; }, classList: new Set(['is-active']) },
     problemFilterMenu: { hidden: false },
     problemFilterChips: { innerHTML: 'old chips' },
     sidebarLabel: { textContent: '' },
@@ -1103,6 +1103,7 @@ test('empty scoped log history renders its captured console and keeps export exp
   runProblematicRenderer(context);
   context.renderUtilityLogHistory();
   assert.equal(elements.problemFilterButton.classList.has('is-active'), false, 'the Period button is not a selected PF filter');
+  assert.equal(elements.problemFilterButton.attributes['data-indicator'], 'none', 'the Period button shows no filter dot');
   assert.match(elements.detail.innerHTML, /No events in this snapshot/);
   assert.match(elements.detail.innerHTML, /Recent activity/);
   assert.equal(elements.count.textContent, '0');

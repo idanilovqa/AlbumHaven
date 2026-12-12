@@ -1831,7 +1831,7 @@ function clearMobileSearchResultsMarker() {
   for (const key of ['library_non_album_search_match', 'library_non_album_tracks_search_matched']) {
     if (state.view?.[key]) state.view[key] = false;
   }
-  for (const selector of ['.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]',
+  for (const selector of [':is(.library-navigation-mode-action, .shell-navigation-compact-action)[data-library-navigation-mode="custom-collections"]',
     '[data-library-navigation-mode="artists"]']) {
     document?.querySelectorAll?.(selector)?.forEach((modeButton) => {
       modeButton.dataset.searchMatch = 'false';

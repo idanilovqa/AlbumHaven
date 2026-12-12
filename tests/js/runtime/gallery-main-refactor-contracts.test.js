@@ -1390,7 +1390,7 @@ test('the Custom Collections mode buttons (where Loose Tracks lives) show the se
     window: {},
     document: {
       querySelectorAll: selector => (
-        selector === '.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]' ? [tab] : []
+        selector === ':is(.library-navigation-mode-action, .shell-navigation-compact-action)[data-library-navigation-mode="custom-collections"]' ? [tab] : []
       ),
       querySelector: () => null,
       getElementById: () => null,

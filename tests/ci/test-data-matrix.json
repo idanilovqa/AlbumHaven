@@ -106345,6 +106345,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/customCollections.spec.js",
+    "case": "every search dot is the same component dot on the rail, the folded panel and the Loose Tracks row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "every-search-dot-is-the-same-component-dot-on-the-rail-the-folded-panel-and-the-loose-tracks-row"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
     "case": "the search dot on the Loose Tracks and Artists buttons is the player's colour (the unthemed default)",
     "profile": null,
     "setupScope": "suite",

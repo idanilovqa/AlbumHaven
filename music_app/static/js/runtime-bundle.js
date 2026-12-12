@@ -8553,7 +8553,7 @@ function renderSidebar() {
   if (!el) return;
   // The tree follows the main panel (owner 2026-11-18); a switch redraws the tree itself.
   if (typeof syncLibraryNavigationToMainPanel === 'function' && syncLibraryNavigationToMainPanel()) return;
-  // The Custom Collections button's search dot and tree follow the current search (owner 2026-11-17).
+  // The Custom Collections tree follows the current search (owner 2026-11-17).
   if (typeof syncCustomCollectionSearchIndicator === 'function') void syncCustomCollectionSearchIndicator();
   // The gallery's artist or search names the tab while no page is open (owner 2026-11-17).
   if (typeof syncAlbumHavenDocumentTitle === 'function') syncAlbumHavenDocumentTitle();
@@ -10267,7 +10267,7 @@ function updateGalleryMainControls() {
   });
   // Loose Tracks is a row of the Custom Collections tree; that tree's mode buttons carry the same search dot.
   const looseTracksMatches = typeof hasNonAlbumSearchMatches === 'function' && hasNonAlbumSearchMatches({ libraryWide: true });
-  document.querySelectorAll('.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]').forEach((modeButton) => {
+  document.querySelectorAll(':is(.library-navigation-mode-action, .shell-navigation-compact-action)[data-library-navigation-mode="custom-collections"]').forEach((modeButton) => {
     modeButton.dataset.searchMatch = String(Boolean(looseTracksMatches));
     modeButton.setAttribute('aria-description', looseTracksMatches ? 'Contains tracks matching your search' : '');
   });
@@ -17355,19 +17355,12 @@ function prefetchShownCustomCollectionArtwork(collections) {
     .finally(() => { customCollectionArtworkPrefetch = null; });
 }
 
-// Owner 2026-11-17: a blue dot on the Custom Collections button while the search matches any loose track.
-// The catalog is cached per search, so redraws reuse it.
+// Loads the current search's Custom Collections catalog and opens its best collection when the search just submitted
+// asks for that choice. The catalog is cached per search, so redraws reuse it. The Custom Collections buttons' search
+// dot is not set here: data-search-match, from the view's loose-track answer, is its only signal (owner 2026-12-12).
 async function syncCustomCollectionSearchIndicator() {
   const query = String(state.view?.query || '').trim();
-  const mark = (matches) => document.querySelectorAll?.('[data-library-navigation-mode="custom-collections"]')
-    .forEach((button) => {
-      if (matches) button.setAttribute('data-search-results', 'true');
-      else button.removeAttribute('data-search-results');
-    });
-  if (!query) {
-    mark(false);
-    return;
-  }
+  if (!query) return;
   // Owner 2026-11-18: a search with no artist match must not flash the Artists tree's empty result before its best
   // collection opens; the tree keeps saying "Searching" until that choice is made.
   const deciding = state.ui.customCollectionSearchAutoOpenQuery === query && !state.ui.pendingViewTransition
@@ -17385,7 +17378,6 @@ async function syncCustomCollectionSearchIndicator() {
     return;
   }
   if (String(state.view?.query || '').trim() !== query) return;
-  mark(Number(customCollectionCatalogTrackCount()) > 0);
   openBestCustomCollectionForSearch(query);
   if (deciding) setLibraryTreeSearchLoading(false);
 }
@@ -37463,6 +37455,8 @@ function renderProblemFilterControls(els) {
     els.problemFilterButton.setAttribute('aria-label', `Filters${countSuffix}`);
     els.problemFilterButton.setAttribute('title', `Filter by problem type${countSuffix}`);
     els.problemFilterButton.classList.toggle('is-active', Boolean(selected.length));
+    // The ActionButton indicator dot, in its error tone (data-indicator-tone in the template), says some types are on.
+    els.problemFilterButton.setAttribute('data-indicator', selected.length ? 'dot' : 'none');
     els.problemFilterButton.setAttribute('aria-expanded', state.utility.problemDropdownOpen ? 'true' : 'false');
     els.problemFilterButton.hidden = false;
     els.problemFilterButton.disabled = !completeReasonTypesAvailable || !reasonTypes.length;
@@ -41564,7 +41558,7 @@ function renderUtilityLogHistory() {
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'History';
   const value = getUtilityLogHistoryController().getState();
   if (els.search) { els.search.disabled = false; els.search.readOnly = true; els.search.value = value.temporaryRowId ? value.periodLabel || '' : ''; els.search.placeholder = 'Choose a log period'; }
-  if (els.problemFilterButton) { els.problemFilterButton.hidden = false; els.problemFilterButton.disabled = false; els.problemFilterButton.classList.remove('is-active'); els.problemFilterButton.setAttribute('aria-label', 'Period'); els.problemFilterButton.setAttribute('title', 'Choose a log period'); els.problemFilterButton.setAttribute('aria-haspopup', 'dialog'); els.problemFilterButton.setAttribute('aria-controls', 'app-form-modal'); }
+  if (els.problemFilterButton) { els.problemFilterButton.hidden = false; els.problemFilterButton.disabled = false; els.problemFilterButton.classList.remove('is-active'); els.problemFilterButton.setAttribute('data-indicator', 'none'); els.problemFilterButton.setAttribute('aria-label', 'Period'); els.problemFilterButton.setAttribute('title', 'Choose a log period'); els.problemFilterButton.setAttribute('aria-haspopup', 'dialog'); els.problemFilterButton.setAttribute('aria-controls', 'app-form-modal'); }
   if (els.problemFilterMenu) els.problemFilterMenu.hidden = true;
   const scroll = els.list.scrollTop;
   reconcileUtilityLogHistoryTree(els, value);
@@ -72321,7 +72315,7 @@ function clearMobileSearchResultsMarker() {
   for (const key of ['library_non_album_search_match', 'library_non_album_tracks_search_matched']) {
     if (state.view?.[key]) state.view[key] = false;
   }
-  for (const selector of ['.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]',
+  for (const selector of [':is(.library-navigation-mode-action, .shell-navigation-compact-action)[data-library-navigation-mode="custom-collections"]',
     '[data-library-navigation-mode="artists"]']) {
     document?.querySelectorAll?.(selector)?.forEach((modeButton) => {
       modeButton.dataset.searchMatch = 'false';

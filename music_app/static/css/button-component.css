@@ -217,11 +217,15 @@ transform: translate(-50%, -50%);
 @keyframes action-button-spin {
   to { transform: translate(-50%, -50%) rotate(360deg); }
 }
-/* Indicator dot (owner-approved 2026-12-01): a solid state marker on a compact icon button, such as an
-   active search or a hidden gallery source. It waits while the button's own menu or field is open,
-   whose open-anchor highlight owns ::before. */
-:is(.action-button, .search-field-button)[data-indicator='dot'] { position: relative; }
-:is(.action-button, .search-field-button)[data-indicator='dot']:not([aria-expanded='true'], .trigger-anchor-open)::before {
+/* Indicator dot (owner-approved 2026-12-01): the one dot every button carries, one solid fill of one size and place
+   (owner 2026-12-12: "Dot itself should be a component, as always, it cannot be randomly of different size").
+   data-indicator='dot' marks a state, such as an active search or a hidden gallery source, in the info tone.
+   data-search-match='true' marks a navigation button whose tree or list holds search results, in the player's
+   colour (owner 2026-12-11: its play control, --appearance-play, in every theme; never the info blue).
+   It waits while the button's own menu or field is open, whose open-anchor highlight owns ::before. */
+:is(.action-button, .search-field-button, .gallery-menu-action):is([data-indicator='dot'], [data-search-match='true']) { position: relative; }
+:is(.action-button, .search-field-button, .gallery-menu-action)[data-search-match='true']:not([aria-expanded='true'], .trigger-anchor-open)::before,
+:is(.action-button, .search-field-button, .gallery-menu-action)[data-indicator='dot']:not([aria-expanded='true'], .trigger-anchor-open)::before {
 content: '';
 position: absolute;
 top: 5px;
@@ -231,6 +235,13 @@ height: 8px;
 border-radius: 50%;
 background: var(--appearance-info, #64a8ff);
 pointer-events: none;
+}
+:is(.action-button, .search-field-button, .gallery-menu-action)[data-search-match='true']:not([aria-expanded='true'], .trigger-anchor-open)::before {
+background: var(--appearance-play, #0fa66f);
+}
+/* Error tone: a filter that hides problem rows, such as the Problematic Files type filter. */
+:is(.action-button, .search-field-button)[data-indicator='dot'][data-indicator-tone='error']:not([aria-expanded='true'], .trigger-anchor-open)::before {
+background: var(--appearance-error, #ef4444);
 }
 .action-button--round { border-radius: 50%; }
 /* Small: an icon beside a label inside one control, no taller than the label's line. */

@@ -41,11 +41,11 @@ class AlbumAdditionalArtworkRepository:
         prepare: Callable[[Any], object] | None = None,
         commit_guard: Callable[[Callable[[], object]], object] | None = None,
     ) -> list[dict[str, object]]:
-        """Replace the artbox's ordered covers: each a source_kind with its cover_path or remote_url."""
+        """Replace the artbox's ordered covers: each a source_kind with its cover_path or remote_url. None empties it."""
         if slot not in ADDITIONAL_ARTWORK_SLOTS:
             raise ValueError("Only one additional artbox is allowed")
-        if not 1 <= len(covers) <= MAX_ARTBOX_COVERS:
-            raise ValueError("Select up to three covers")
+        if len(covers) > MAX_ARTBOX_COVERS:
+            raise ValueError("Select up to three covers, or none.")
         rows = [_cover_row(cover) for cover in covers]
         if len({(row["source_kind"], row["cover_path"], row["remote_url"]) for row in rows}) != len(rows):
             raise ValueError("Select up to three distinct covers")

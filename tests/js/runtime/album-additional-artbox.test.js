@@ -357,6 +357,25 @@ test('UI-14: saving the second artbox with nothing selected empties it', async (
   assert.equal(calls.closed, 1);
 });
 
+// Owner 2026-12-11: "second artbox cannot deselect all covers and save, like first can". Unticking every numbered
+// cover is the album cover's "no cover" too: Save empties the artbox.
+test('saving the second artbox with every numbered cover unticked empties it, as the album cover does', async () => {
+  const saved = ['ref-back', 'ref-inlay', 'ref-cd'];
+  const album = {
+    ...testimony(),
+    additional_artworks: saved.map((ref, index) => ({ slot: 1, position: index + 1, source_kind: 'local', cover_ref: ref })),
+  };
+  const { context, calls } = load({ savedArtworks: [], withLookup: true });
+  openSecondArtboxLookup(context, album);
+  assert.equal(context.state.coverLookup.modal.orderedCoverSelections.length, 3);
+  for (const ref of saved) context.applyCoverLookupSelectionIntent(localEntry(ref));
+  assert.equal(context.state.coverLookup.modal.orderedCoverSelections.length, 0, 'no cover is selected');
+  await context.coverLookupArtboxStore().save();
+  assert.deepEqual(calls.fetches.map((call) => call.url), ['/utilities/cover-lookup/additional-artwork/remove']);
+  assert.equal(calls.closed, 1);
+  assert.equal(context.getAlbumAdditionalArtwork(album), null, 'Album Details shows no second artbox');
+});
+
 test('request capture: saving then removing the second artbox posts once each, whatever the possible matches', async () => {
   const id = 'js:runtime/album-additional-artbox.js#postAlbumAdditionalArtwork';
   const album = () => ({ key: 'synthetic-artist::synthetic-album', name: 'Synthetic Album', cover_ref: 'cover-ref-front' });

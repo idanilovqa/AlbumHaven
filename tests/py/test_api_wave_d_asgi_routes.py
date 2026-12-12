@@ -7186,8 +7186,12 @@ def test_asgi_second_artbox_saves_up_to_three_ordered_covers(app, monkeypatch):
     assert read == [[str(inlay.resolve()), str(back.resolve())]], "every clicked image is read in one pass"
 
     assert post(local_back, local_inlay, remote, local_back)[0] == 400
-    assert post()[0] == 400
     assert len(saved) == 1
+    # Owner 2026-12-11: "second artbox cannot deselect all covers and save, like first can". No cover empties it.
+    status, body = post()
+    assert (status, body["additional_artworks"]) == (200, [])
+    assert saved[-1]["covers"] == [] and read[-1:] == [[str(inlay.resolve()), str(back.resolve())]], (
+        "no cover reads no image")
     with pytest.raises(ValueError):
         real_repository({}, connect=lambda _url: pytest.fail("must not connect")).save(
             album_id=41, slot=1, account_id=None,

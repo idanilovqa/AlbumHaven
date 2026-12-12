@@ -277,8 +277,33 @@ export class ArtistFamilyActions {
         );
         return result;
       };
+      const scroller = document.getElementById('albums-scroll');
+      const scrollMetrics = () => ({ top: Math.round(scroller?.scrollTop || 0), height: scroller?.scrollHeight || 0,
+        client: scroller?.clientHeight || 0 });
+      let lastScroll = '';
+      const onScroll = () => {
+        const metrics = scrollMetrics();
+        const key = JSON.stringify(metrics);
+        if (key === lastScroll) return;
+        lastScroll = key;
+        records.push({ at: Date.now(), kind: 'scroll', ...metrics });
+      };
+      scroller?.addEventListener('scroll', onScroll, { passive: true });
+      const originalSetGroups = virtualGrid.setGroups;
+      virtualGrid.setGroups = function recordedSetGroups(primaryGroups, familyGroups, fallbackGroups, options, ...rest) {
+        const before = scrollMetrics();
+        const result = originalSetGroups.call(this, primaryGroups, familyGroups, fallbackGroups, options, ...rest);
+        records.push({ at: Date.now(), kind: 'setGroups', primary: summarizeGroups(primaryGroups),
+          family: summarizeGroups(familyGroups), fallback: summarizeGroups(fallbackGroups),
+          options: Object.fromEntries(Object.entries(options || {}).filter(([, value]) => typeof value !== 'object'
+            && typeof value !== 'function')),
+          before, after: scrollMetrics(), stack: stack() });
+        return result;
+      };
       const restore = () => {
         window.fetch = originalFetch;
+        virtualGrid.setGroups = originalSetGroups;
+        scroller?.removeEventListener('scroll', onScroll);
         Object.defineProperty(state, 'view', { configurable: true, enumerable: true, writable: true, value: view });
         Object.defineProperty(gallery, 'mainState', { configurable: true, enumerable: true, writable: true, value: current });
       };
@@ -293,7 +318,7 @@ export class ArtistFamilyActions {
         const headerText = header();
         if (headerText !== lastHeader) {
           lastHeader = headerText;
-          records.push({ at: Date.now(), kind: 'header', text: headerText });
+          records.push({ at: Date.now(), kind: 'header', text: headerText, ...scrollMetrics() });
         }
         const now = JSON.stringify(pressed());
         if (now === lastPressed) return;
@@ -307,6 +332,7 @@ export class ArtistFamilyActions {
 
   async expectInterviewAlbumExcludedFromFamily(options) {
     const recorder = await this.startFamilySelectionRecorder(options.excludedAlbum);
+    this.familyRecorder = recorder;
     try {
       await this.expectInterviewAlbumExcludedFromFamilyNow(options);
     } catch (error) {
@@ -315,6 +341,7 @@ export class ArtistFamilyActions {
       throw error;
     } finally {
       await recorder.evaluate(({ observer, restore }) => { observer.disconnect(); restore(); }).catch(() => {});
+      this.familyRecorder = null;
       await recorder.dispose().catch(() => {});
     }
   }
@@ -326,6 +353,7 @@ export class ArtistFamilyActions {
     await searchToolbarActions.waitForQuery(query);
     await this.waitForViewReady(primaryArtist, { queryValue: query });
     await this.selectAllChips();
+    await this.familyRecorder?.evaluate(({ records }) => records.push({ at: Date.now(), kind: 'test', step: 'scroll to controls' }));
     for (const [artist, album] of controls) {
       await galleryActions.scrollToAlbumUnderHeading(artist, album);
       await galleryActions.waitForAlbumVisibleUnderHeading(artist, album);

@@ -51,7 +51,9 @@ def test_each_reference_resolves_to_media_relative_folders():
     assert resolver.folders("album", "200") == ({"ДДТ/Студийные записи"}, "all")
     assert resolver.folders("album_key", "owned") == ({"Owned/Album/CD 1"}, "any")
     assert resolver.folders("artist", "7") == ({"Owned/Album/CD 1", "ДДТ/Студийные записи"}, "any")
-    assert resolver.folders("path", "c:/RUNNER/fixture/media/Owned/Album/cover.jpg") == ({"Owned/Album/cover.jpg"}, "all")
+    assert resolver.folders("path", "c:/RUNNER/fixture/media/Owned/Album/cover.jpg") == ({"Owned/Album"}, "all")
+    assert resolver.folders("folder", "C:/runner/fixture/media/Owned/Album") == ({"Owned/Album"}, "all")
+    assert resolver.folders("path", "C:/runner/fixture/media/loose.mp3") == (None, "all")
     assert resolver.folders("path", "D:/elsewhere/loop.wav") == (None, "all")
     assert resolver.folders("track", "999") == (None, "all")
 
@@ -62,10 +64,11 @@ def test_owner_rules_follow_the_catalog():
     assert guard._owner(track, {"id": "20"}, resolver) == ("folders", "all", ("ДДТ/Студийные записи",))
     mbid = {"owner": [["track_id", "track"], ["album_id", "album"]]}
     assert guard._owner(mbid, {"track_id": None, "album_id": "100"}, resolver)[2] == ("Owned/Album/CD 1",)
+    accounts = guard._LiveResolver(None, "C:/runner/fixture/media", resolver, {"42"}, {"42", "43"})
     account = {"account": "account_id"}
-    assert guard._owner(account, {"account_id": "42"}, resolver) == ("account", "worker")
-    assert guard._owner(account, {"account_id": "43"}, resolver) == ("account", "image")
-    assert guard._owner(account, {"account_id": "99"}, resolver) == ("account", "created")
+    assert guard._owner(account, {"account_id": "42"}, accounts) == ("account", "worker")
+    assert guard._owner(account, {"account_id": "43"}, accounts) == ("account", "image")
+    assert guard._owner(account, {"account_id": "99"}, accounts) == ("account", "created")
     assert guard._owner({"kind": "aggregate"}, {}, resolver) == ("kind", "aggregate")
     assert guard._owner(None, {}, resolver) == ("kind", "unclassified")
     assert guard._owner(track, {"id": "999"}, resolver) == ("unresolved", "track:id")
@@ -74,7 +77,7 @@ def test_owner_rules_follow_the_catalog():
 def test_the_catalog_names_valid_references_and_kinds(tmp_path):
     assert guard.load_catalog()
     bad = tmp_path / "catalog.json"
-    bad.write_text('{"tables": {"library.x": {"owner": [["id", "folder"]]}}}', encoding="utf-8")
+    bad.write_text('{"tables": {"library.x": {"owner": [["id", "row"]]}}}', encoding="utf-8")
     with pytest.raises(ValueError, match="owner references"):
         guard.load_catalog(bad)
     bad.write_text('{"tables": {"library.x": {}}}', encoding="utf-8")
@@ -149,13 +152,13 @@ def test_writes_names_each_changed_row_by_its_folder_and_never_writes(tmp_path):
             connection.commit()
         with _read_only(setup_url) as connection:
             report = guard.writes(connection, tmp_path, "ready", media_root)
-        ours = [
-            (entry["op"], entry["owner"]) for entry in report["writes"]
-            if entry["table"] == "library.local_tracks" and set(entry["owner"].get("folders", [])) & set(tracks)
-        ]
-        assert ("update", {"folders": ["Shared Artist/Shared Album"], "match": "all"}) in ours
-        assert ("insert", {"folders": ["Owned Artist/Owned Album"], "match": "all"}) in ours
-        assert len(ours) == 2
+        tracks_changed = {
+            entry["op"]: entry["owner"]["folders"] for entry in report["writes"]
+            if entry["table"] == "library.local_tracks" and entry["owner"].get("match") == "all"
+        }
+        assert tracks_changed["update"].get("Shared Artist/Shared Album") == 1
+        assert tracks_changed["insert"].get("Owned Artist/Owned Album") == 1
+        assert "Owned Artist/Owned Album" not in tracks_changed["update"]
     finally:
         with isolatedPostgres._connect(setup_url) as connection:
             connection.execute("delete from library.local_track_files where library_root_id = %s", (root_id,))
@@ -164,3 +167,12 @@ def test_writes_names_each_changed_row_by_its_folder_and_never_writes(tmp_path):
             connection.execute("delete from library.local_artists where id = %s", (artist_id,))
             connection.execute("delete from library.library_roots where id = %s", (root_id,))
             connection.commit()
+
+
+def test_a_reference_the_live_rows_no_longer_name_resolves_through_the_image():
+    live = guard._LiveResolver(None, "C:/runner/fixture/media", _resolver(), set(), set())
+    live.live[("track", "10")] = {"Owned/Moved"}
+    assert live.folders("track", "10") == ({"Owned/Moved"}, "all")
+    # Track 20 was deleted: only the image still names its folder.
+    assert live.folders("track", "20") == ({"ДДТ/Студийные записи"}, "all")
+    assert live.folders("artist", "7")[1] == "any"

@@ -32,7 +32,7 @@ from psycopg import sql
 
 CATALOG_PATH = Path(__file__).resolve().parents[2] / "tests" / "ci" / "functional-ownership-resolvers.json"
 APPLICATION_SCHEMAS = ("app", "integration", "library", "ops")
-OWNER_REFERENCES = ("album", "album_key", "track", "track_file", "artist", "path")
+OWNER_REFERENCES = ("album", "album_key", "track", "track_file", "artist", "path", "folder")
 KINDS = ("aggregate", "append", "ephemeral", "global")
 # The rows that resolve the owner references to folders, read from the image and the live database.
 RESOLUTION_TABLES = {
@@ -228,7 +228,7 @@ class _Resolver:
 
     def __init__(self, media_root: str, image: dict[str, dict], live: dict[str, dict],
                  columns: dict[str, list[str]]):
-        self.media_root = _normalized(media_root).rstrip("/") + "/" if media_root else ""
+        self.media_root = _media_root(media_root)
         merged = {
             name: {
                 key: (row_hash, _values(columns.get(name, []), tail))
@@ -238,9 +238,9 @@ class _Resolver:
         }
         files_by_track: dict[str, set[str]] = defaultdict(set)
         for _hash, values in merged["library.local_track_files"].values():
-            folder = self.path(values.get("private_path"))
-            if folder is not None and values.get("track_id"):
-                files_by_track[str(values["track_id"])].add(folder.rsplit("/", 1)[0] if "/" in folder else folder)
+            folders = _path_folders(self.media_root, "path", values.get("private_path"))
+            if folders and values.get("track_id"):
+                files_by_track[str(values["track_id"])] |= folders
         self.track_folders = files_by_track
         self.file_folders = {
             str(values["id"]): files_by_track.get(str(values.get("track_id")), set())
@@ -263,24 +263,11 @@ class _Resolver:
                 artist_albums[str(values["artist_id"])].add(str(values["id"]))
         self.key_albums = key_albums
         self.artist_albums = artist_albums
-        self.worker_accounts = {
-            str(values.get("account_id")) for _hash, values in merged["app.bootstrap_owners"].values()
-        }
-        self.image_accounts = {str(key) for key in image.get("app.accounts", {})}
-
-    def path(self, value: str | None) -> str | None:
-        if not value or not self.media_root:
-            return None
-        normalized = _normalized(value)
-        if not normalized.lower().startswith(self.media_root.lower()):
-            return None
-        return normalized[len(self.media_root):].strip("/")
 
     def folders(self, reference: str, value: str) -> tuple[set[str] | None, str]:
         """The folders a reference names, and whether all of them ('all') or any ('any') must be owned."""
-        if reference == "path":
-            folder = self.path(value)
-            return ({folder} if folder else None), "all"
+        if reference in ("path", "folder"):
+            return _path_folders(self.media_root, reference, value), "all"
         if reference == "track_file":
             return self.file_folders.get(value) or None, "all"
         if reference == "track":
@@ -290,6 +277,58 @@ class _Resolver:
         albums = self.key_albums.get(value, set()) if reference == "album_key" else self.artist_albums.get(value, set())
         folders = set().union(*(self.album_folders.get(album, set()) for album in albums)) if albums else set()
         return folders or None, "any"
+
+
+
+# The current files of each referenced track, album, album key or artist, for the live database.
+_LIVE_FILES = {
+    "track_file": "select f.id::text, f.private_path from library.local_track_files f "
+                  "join unnest(%s::text[]) as v(value) on f.id::text = v.value",
+    "track": "select f.track_id::text, f.private_path from library.local_track_files f "
+             "join unnest(%s::text[]) as v(value) on f.track_id::text = v.value",
+    "album": "select t.album_id::text, f.private_path from library.local_tracks t "
+             "join library.local_track_files f on f.track_id = t.id "
+             "join unnest(%s::text[]) as v(value) on t.album_id::text = v.value",
+    "album_key": "select a.album_key, f.private_path from library.local_albums a "
+                 "join library.local_tracks t on t.album_id = a.id "
+                 "join library.local_track_files f on f.track_id = t.id "
+                 "join unnest(%s::text[]) as v(value) on a.album_key = v.value",
+    "artist": "select a.artist_id::text, f.private_path from library.local_albums a "
+              "join library.local_tracks t on t.album_id = a.id "
+              "join library.local_track_files f on f.track_id = t.id "
+              "join unnest(%s::text[]) as v(value) on a.artist_id::text = v.value",
+}
+
+
+class _LiveResolver:
+    """Resolves the changed rows' references in a few bulk queries on the live database; a reference
+    the live rows no longer name (a deleted track or album) falls back to the image's fingerprints."""
+
+    def __init__(self, connection: Any, media_root: str, image: Any, worker_accounts: set[str],
+                 image_accounts: set[str]):
+        self.connection = connection
+        self.media_root = _media_root(media_root)
+        self.image = image
+        self.worker_accounts = worker_accounts
+        self.image_accounts = image_accounts
+        self.live: dict[tuple[str, str], set[str]] = {}
+
+    def prefetch(self, references: dict[str, set[str]]) -> None:
+        for reference, values in references.items():
+            if reference not in _LIVE_FILES or not values:
+                continue
+            for value, private_path in self.connection.execute(_LIVE_FILES[reference], (sorted(values),)).fetchall():
+                folders = _path_folders(self.media_root, "path", private_path)
+                if folders:
+                    self.live.setdefault((reference, str(value)), set()).update(folders)
+
+    def folders(self, reference: str, value: str) -> tuple[set[str] | None, str]:
+        if reference in ("path", "folder"):
+            return _path_folders(self.media_root, reference, value), "all"
+        found = self.live.get((reference, value))
+        if found:
+            return set(found), "any" if reference in ("album_key", "artist") else "all"
+        return self.image.folders(reference, value)
 
     def account(self, value: str) -> str:
         if value in self.worker_accounts:
@@ -301,13 +340,37 @@ def _normalized(value: str) -> str:
     return str(value).replace("\\", "/")
 
 
-def _owner(entry: dict[str, Any] | None, values: dict[str, str | None], resolver: _Resolver) -> tuple:
+def _media_root(media_root: str) -> str:
+    return _normalized(media_root).rstrip("/") + "/" if media_root else ""
+
+
+def _path_folders(media_root: str, reference: str, value: str | None) -> set[str] | None:
+    """The media-root-relative folder a path names: a file's folder ('path') or the folder itself."""
+    if not value or not media_root:
+        return None
+    normalized = _normalized(value)
+    if not normalized.lower().startswith(media_root.lower()):
+        return None
+    relative = normalized[len(media_root):].strip("/")
+    if reference == "path":
+        relative = relative.rsplit("/", 1)[0] if "/" in relative else ""
+    return {relative} if relative else None
+
+
+def _reference(entry: dict[str, Any] | None, values: dict[str, str | None]) -> tuple[str, str, str] | None:
+    """The row's first non-null owner reference: (column, reference, value)."""
+    for column, reference in (entry or {}).get("owner") or []:
+        if values.get(column) is not None:
+            return column, reference, str(values[column])
+    return None
+
+
+def _owner(entry: dict[str, Any] | None, values: dict[str, str | None], resolver: Any) -> tuple:
     if entry is None:
         return ("kind", "unclassified")
-    for column, reference in entry.get("owner") or []:
-        value = values.get(column)
-        if value is None:
-            continue
+    found = _reference(entry, values)
+    if found is not None:
+        column, reference, value = found
         folders, match = resolver.folders(reference, value)
         if folders is None:
             return ("unresolved", f"{reference}:{column}")
@@ -344,48 +407,80 @@ def writes(connection: Any, guard_root: Path, variant: str, media_root: str,
             column for column in _columns_for(name, catalog.get(name)) if column in shape["columns"]
         ])
         live[name] = _parse(_copy_rows(connection, _select(name, shape, columns[name])))
-    # Built on the first owner lookup: an invocation that changed no owned row never reads the album files.
-    resolver = _Lazy(lambda: _Resolver(
+    # Built only when a reference is missing from the live rows (a deleted track or album), and for
+    # the account sets (a few rows).
+    image_resolver = _Lazy(lambda: _Resolver(
         media_root, {name: image_rows(name) for name in RESOLUTION_TABLES}, live, columns,
     ))
-    groups: dict[tuple, dict[str, Any]] = {}
-
-    def add(name: str, op: str, key: str, owner: tuple) -> None:
-        group = groups.setdefault((name, op, owner), {"rows": 0, "samples": []})
-        group["rows"] += 1
-        if len(group["samples"]) < SAMPLES:
-            group["samples"].append(key.replace("\x1f", "/"))
-
+    # The worker account is the bootstrap owner, in the image or created by the app's start.
+    worker_accounts = {
+        str(_values(columns["app.bootstrap_owners"], tail).get("account_id"))
+        for _hash, tail in image_rows("app.bootstrap_owners").values()
+    } | {str(row[0]) for row in connection.execute("select account_id from app.bootstrap_owners").fetchall()}
+    resolver = _LiveResolver(connection, media_root, image_resolver, worker_accounts, set(image_rows("app.accounts")))
+    changes: list[tuple[str, str, str, dict, dict | None]] = []
     scanned_rows = 0
     for name in changed:
         before = image_rows(name)
         after = live[name]
         scanned_rows += len(before) + len(after)
-        entry = catalog.get(name)
         decode = lambda tail, table=name: _values(columns[table], tail)  # noqa: E731
         for key, (row_hash, tail) in after.items():
             previous = before.get(key)
             if previous is None:
-                add(name, "insert", key, _owner(entry, decode(tail), resolver))
+                changes.append((name, "insert", key, decode(tail), None))
             elif previous[0] != row_hash:
-                owner = _owner(entry, decode(tail), resolver)
-                former = _owner(entry, decode(previous[1]), resolver)
-                add(name, "update", key, owner if owner == former else ("moved", former, owner))
+                changes.append((name, "update", key, decode(tail), decode(previous[1])))
         for key, (_hash, tail) in before.items():
             if key not in after:
-                add(name, "delete", key, _owner(entry, decode(tail), resolver))
+                changes.append((name, "delete", key, decode(tail), None))
+    references: dict[str, set[str]] = defaultdict(set)
+    for name, _op, _key, values, former in changes:
+        for row in (values, former):
+            found = _reference(catalog.get(name), row) if row is not None else None
+            if found is not None:
+                references[found[1]].add(found[2])
+    resolver.prefetch(references)
+    groups: dict[tuple, dict[str, Any]] = {}
+
+    def add(name: str, op: str, key: str, owner: tuple) -> None:
+        # Rows that need all their folders owned merge into one folder -> rows map per table and
+        # operation: a whole-library rescan stays one group per table.
+        merged = owner[0] == "folders" and owner[1] == "all"
+        group = groups.setdefault((name, op, ("folders", "all") if merged else owner),
+                                  {"rows": 0, "samples": [], **({"folder_rows": {}} if merged else {})})
+        group["rows"] += 1
+        for folder in owner[2] if merged else ():
+            group["folder_rows"][folder] = group["folder_rows"].get(folder, 0) + 1
+        if len(group["samples"]) < SAMPLES:
+            group["samples"].append(key.replace("\x1f", "/"))
+
+    for name, op, key, values, former in changes:
+        entry = catalog.get(name)
+        owner = _owner(entry, values, resolver)
+        if former is not None:
+            previous = _owner(entry, former, resolver)
+            owner = owner if owner == previous else ("moved", previous, owner)
+        add(name, op, key, owner)
     return {
         "golden_image": "writes",
         "variant": variant,
         "changed_tables": len(changed),
         "scanned_rows": scanned_rows,
         "writes": [
-            {"table": name, "op": op, "owner": _owner_json(owner), **group}
+            {"table": name, "op": op, "owner": _group_owner_json(owner, group), "rows": group["rows"],
+             "samples": group["samples"]}
             for (name, op, owner), group in sorted(groups.items(), key=lambda item: (item[0][0], item[0][1], str(item[0][2])))
         ],
         "catalog_problems": manifest.get("problems", []),
         "writes_ms": round((time.perf_counter() - started) * 1000),
     }
+
+
+def _group_owner_json(owner: tuple, group: dict[str, Any]) -> dict[str, Any]:
+    if owner == ("folders", "all"):
+        return {"folders": dict(sorted(group["folder_rows"].items())), "match": "all"}
+    return _owner_json(owner)
 
 
 def _owner_json(owner: tuple) -> dict[str, Any]:

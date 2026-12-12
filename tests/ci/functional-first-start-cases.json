@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "note": "P9-CI-033. Functional cases that assert what the fixture's first app start does (a start-up conversion, repair or first sign-in), so they start on the unsettled ready golden image, each in an invocation of its own that is never merged; the image restore contains their writes. Every other default-shaped case starts on the started image, restarting cases included: a restart on a settled image writes nothing new. Reviewed list: add a case only with the first-start behavior it asserts.",
+  "cases": [
+    {
+      "case": "FTC-UTIL-PROBLEMS-001 scopes exclusions with optimistic persistence and reload",
+      "reason": "Reads the problem exclusions the first start converts from the fixture's legacy ignore rules (18 file-field rules become 1 album rule) before excluding over them."
+    }
+  ]
+}

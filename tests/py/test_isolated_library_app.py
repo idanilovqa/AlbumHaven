@@ -588,7 +588,7 @@ def test_provider_storage_policy_seed_gates_the_owned_performance_album(
         def execute(self, sql, params):
             recorded["sql"] = " ".join(str(sql).split())
             recorded["params"] = params
-            return SimpleNamespace(rowcount=1)
+            return SimpleNamespace(fetchone=lambda: (1,))
 
     monkeypatch.setitem(
         sys.modules,
@@ -603,13 +603,16 @@ def test_provider_storage_policy_seed_gates_the_owned_performance_album(
         fixture_profile=fixture_profile,
     )
 
-    candidates = json.loads(recorded["params"][0])
+    params = recorded["params"]
+    candidates = json.loads(params["candidates"])
     assert {
         (candidate["artist"], candidate["album"], candidate["year"])
         for candidate in candidates
     } == {expected_target}
-    assert recorded["params"][1] == candidates[0]["id"]
-    assert recorded["params"][2:] == expected_target
+    assert params["best"] == candidates[0]["id"]
+    assert (params["artist"], params["album"], params["year"]) == expected_target
+    # An unchanged snapshot is not rewritten (P9-CI-033).
+    assert "is distinct from ( excluded.candidates, excluded.best_candidate_id" in recorded["sql"]
 
 
 def test_provider_storage_policy_seed_targets_only_the_synthetic_fixture_album(monkeypatch):
@@ -625,7 +628,7 @@ def test_provider_storage_policy_seed_targets_only_the_synthetic_fixture_album(m
         def execute(self, sql, params):
             recorded["sql"] = " ".join(str(sql).split())
             recorded["params"] = params
-            return SimpleNamespace(rowcount=1)
+            return SimpleNamespace(fetchone=lambda: (1,))
 
     monkeypatch.setitem(
         sys.modules,
@@ -640,12 +643,13 @@ def test_provider_storage_policy_seed_targets_only_the_synthetic_fixture_album(m
         fixture_profile="synthetic-large-library",
     )
 
-    assert recorded["params"][2:] == (
+    params = recorded["params"]
+    assert (params["artist"], params["album"], params["year"]) == (
         isolatedLibraryApp.DDT_STUDIO_RECORDS_FIXTURE_ARTIST,
         isolatedLibraryApp.DDT_REMIXES_FIXTURE_ALBUM,
         isolatedLibraryApp.DDT_REMIXES_FIXTURE_YEAR,
     )
-    candidates = json.loads(recorded["params"][0])
+    candidates = json.loads(params["candidates"])
     assert {
         (candidate["artist"], candidate["album"], candidate["year"])
         for candidate in candidates
@@ -2190,7 +2194,7 @@ def test_provider_storage_policy_candidates_ignore_source_spec_identity(monkeypa
 
         def execute(self, sql, params):
             recorded_calls.append((str(sql), params))
-            return SimpleNamespace(rowcount=1)
+            return SimpleNamespace(fetchone=lambda: (1,))
 
     monkeypatch.setitem(
         sys.modules,
@@ -2212,10 +2216,10 @@ def test_provider_storage_policy_candidates_ignore_source_spec_identity(monkeypa
 
     _sql, params = recorded_calls[0]
     expected_identity = ("Mastodon", "Crack The Skye", 2009)
-    assert params[-3:] == expected_identity
+    assert (params["artist"], params["album"], params["year"]) == expected_identity
     assert {
         (candidate["artist"], candidate["album"], candidate["year"])
-        for candidate in json.loads(params[0])
+        for candidate in json.loads(params["candidates"])
     } == {expected_identity}
 
 
@@ -6251,5 +6255,117 @@ def test_cover_inventory_seed_republishes_only_what_changed(tmp_path, monkeypatc
     monkeypatch.setattr(cover_workflow, "resolve_album_root_from_track_paths", lambda _config, _paths: root)
     monkeypatch.setattr(local_cover_inventory, "LocalCoverInventoryRepository", Repository)
     monkeypatch.setattr(local_cover_inventory, "discover_local_cover_inventory", lambda *_args: [{"path": "cover.jpg"}])
+    monkeypatch.setattr(isolatedLibraryApp, "_pending_relation_marks", lambda _url: False)
     isolatedLibraryApp.seed_cover_lookup_local_inventory("postgresql://fixture", tmp_path)
     assert done == writes
+
+
+@pytest.mark.parametrize("pending, drains", [
+    # ready: nothing pending before, the publish marks the album -> the seed drains its own mark.
+    ([False, True, False], 1),
+    # the publish marked nothing -> no drain.
+    ([False, False], 0),
+    # missing/deploy: the fixture's own marks are pending -> kept for the app's first start.
+    ([True], 0),
+])
+def test_cover_inventory_seed_drains_only_the_relation_marks_it_made(tmp_path, monkeypatch, pending, drains):
+    import psycopg
+    from music_app.services import cover_workflow, local_cover_inventory, scoped_relation_projection
+
+    root = tmp_path / "Mastodon" / "Crack The Skye"
+    replays = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, *_args):
+            return [("track.mp3",)]
+
+    class Repository:
+        def __init__(self, _config):
+            pass
+
+        def get(self, _root):
+            return None
+
+        def root_for_tracks(self, _paths):
+            return root
+
+        def request_context(self, *_args, **_kwargs):
+            pass
+
+        publish_context = publish = request_context
+
+    answers = iter(pending)
+    monkeypatch.setattr(psycopg, "connect", lambda _url: Connection())
+    monkeypatch.setattr(cover_workflow, "resolve_album_root_from_track_paths", lambda _config, _paths: root)
+    monkeypatch.setattr(local_cover_inventory, "LocalCoverInventoryRepository", Repository)
+    monkeypatch.setattr(local_cover_inventory, "discover_local_cover_inventory", lambda *_args: [{"path": "cover.jpg"}])
+    monkeypatch.setattr(isolatedLibraryApp, "_pending_relation_marks", lambda _url: next(answers))
+    monkeypatch.setattr(scoped_relation_projection, "ensure_pending_relation_projection_ready",
+                        lambda config, **options: replays.append((config, options)))
+    isolatedLibraryApp.seed_cover_lookup_local_inventory("postgresql://fixture", tmp_path)
+    assert replays == [({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://fixture"}, {"keyed_only": True})] * drains
+    assert next(answers, "consumed") == "consumed"
+
+
+def test_cover_inventory_seed_fails_when_its_replay_leaves_marks(tmp_path, monkeypatch):
+    import psycopg
+    from music_app.services import cover_workflow, local_cover_inventory, scoped_relation_projection
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, *_args):
+            return [("track.mp3",)]
+
+    class Repository:
+        def __init__(self, _config):
+            pass
+
+        def get(self, _root):
+            return None
+
+        def root_for_tracks(self, _paths):
+            return tmp_path
+
+        def request_context(self, *_args, **_kwargs):
+            pass
+
+        publish_context = publish = request_context
+
+    answers = iter([False, True, True])
+    monkeypatch.setattr(psycopg, "connect", lambda _url: Connection())
+    monkeypatch.setattr(cover_workflow, "resolve_album_root_from_track_paths", lambda _config, _paths: tmp_path)
+    monkeypatch.setattr(local_cover_inventory, "LocalCoverInventoryRepository", Repository)
+    monkeypatch.setattr(local_cover_inventory, "discover_local_cover_inventory", lambda *_args: [])
+    monkeypatch.setattr(isolatedLibraryApp, "_pending_relation_marks", lambda _url: next(answers))
+    monkeypatch.setattr(scoped_relation_projection, "ensure_pending_relation_projection_ready", lambda config, **options: None)
+    with pytest.raises(RuntimeError, match="left pending relation marks"):
+        isolatedLibraryApp.seed_cover_lookup_local_inventory("postgresql://fixture", tmp_path)
+
+
+def test_provider_storage_policy_seed_fails_unless_it_resolves_one_album(monkeypatch):
+    class FakeConnection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, _sql, _params):
+            return SimpleNamespace(fetchone=lambda: (0,))
+
+    monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=lambda _url: FakeConnection()))
+    with pytest.raises(RuntimeError, match="resolved 0"):
+        isolatedLibraryApp.persist_provider_storage_policy_candidates(
+            "postgresql://fixture", 4175, {"cover_id": "c"}, fixture_profile="functional-core",
+        )

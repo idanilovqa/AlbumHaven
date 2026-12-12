@@ -2119,6 +2119,11 @@ function rememberSavedOrderedFrontCover(album, saved) {
     selected_covers_loaded: true, selected_covers: saved.slice(0, 1),
   })[0]) : '';
   if (primarySrc) state.coverLookup.optimisticAlbumCovers[savedOrderedCoverSignature(album)] = { src: primarySrc, coverRef: '' };
+  // The gallery card shows the card's decoded picture by its address, as after a single-cover save: fetching it
+  // again through the cover cache drew a shown picture anew (FTC-COVERS-067).
+  if (saved[0]?.preview_url && typeof galleryCoverPreviewCache !== 'undefined') {
+    galleryCoverPreviewCache.showDecodedAddress(primarySrc);
+  }
 }
 
 // After a confirmed save, the gallery card, Album Details and every other view of the album show

@@ -43,9 +43,6 @@ RESOLUTION_TABLES = {
     "app.accounts": ("id",),
 }
 SAMPLES = 3
-# With detail, a write group lists every changed row's key up to this many, so an allowlist entry
-# limited to keys can tell the whole group is in it; a longer group is never allowed by key.
-GROUP_KEYS = 64
 
 
 def load_catalog(path: Path = CATALOG_PATH) -> dict[str, dict[str, Any]]:
@@ -459,30 +456,19 @@ def writes(connection: Any, guard_root: Path, variant: str, media_root: str,
             if found is not None:
                 references[found[1]].add(found[2])
     resolver.prefetch(references)
-    details, row_columns = _details(connection, base, shapes, changes) if detail else (None, {})
     groups: dict[tuple, dict[str, Any]] = {}
 
     def add(name: str, op: str, key: str, owner: tuple) -> None:
         # Rows that need all their folders owned merge into one folder -> rows map per table and
         # operation: a whole-library rescan stays one group per table.
         merged = owner[0] == "folders" and owner[1] == "all"
-        # With detail, updates group by the columns each row changed, so an allowlist entry limited to
-        # columns is judged per row: a row that changed any other column lands in a group of its own.
-        row_changed = tuple(row_columns.get((name, key), ())) if detail and op == "update" else ()
-        group = groups.setdefault((name, op, ("folders", "all") if merged else owner, row_changed),
+        group = groups.setdefault((name, op, ("folders", "all") if merged else owner),
                                   {"rows": 0, "samples": [], **({"folder_rows": {}} if merged else {})})
         group["rows"] += 1
         for folder in owner[2] if merged else ():
             group["folder_rows"][folder] = group["folder_rows"].get(folder, 0) + 1
         if len(group["samples"]) < SAMPLES:
             group["samples"].append(key.replace("\x1f", "/"))
-        if detail:
-            keys = group.setdefault("keys", [])
-            group["keys_complete"] = group["rows"] <= GROUP_KEYS
-            if len(keys) < GROUP_KEYS:
-                keys.append(key.replace("\x1f", "/"))
-            if op == "update":
-                group.setdefault("columns", set()).update(row_columns.get((name, key), ()))
 
     for name, op, key, values, former in changes:
         entry = catalog.get(name)
@@ -491,6 +477,7 @@ def writes(connection: Any, guard_root: Path, variant: str, media_root: str,
             previous = _owner(entry, former, resolver)
             owner = owner if owner == previous else ("moved", previous, owner)
         add(name, op, key, owner)
+    details = _details(connection, base, shapes, changes) if detail else None
     return {
         **({"details": details} if details is not None else {}),
         "golden_image": "writes",
@@ -499,11 +486,8 @@ def writes(connection: Any, guard_root: Path, variant: str, media_root: str,
         "scanned_rows": scanned_rows,
         "writes": [
             {"table": name, "op": op, "owner": _group_owner_json(owner, group), "rows": group["rows"],
-             "samples": group["samples"],
-             **{field: group[field] for field in ("keys", "keys_complete") if field in group},
-             **({"columns": sorted(group["columns"])} if "columns" in group else {})}
-            for (name, op, owner, _changed), group in sorted(
-                groups.items(), key=lambda item: (item[0][0], item[0][1], str(item[0][2]), item[0][3]))
+             "samples": group["samples"]}
+            for (name, op, owner), group in sorted(groups.items(), key=lambda item: (item[0][0], item[0][1], str(item[0][2])))
         ],
         "catalog_problems": manifest.get("problems", []),
         "writes_ms": round((time.perf_counter() - started) * 1000),
@@ -535,10 +519,9 @@ def _short(value: Any) -> Any:
 
 
 def _details(connection: Any, base: Path, shapes: dict[str, dict[str, Any]],
-             changes: list[tuple[str, str, str, dict, dict | None]]) -> tuple[dict[str, Any], dict]:
+             changes: list[tuple[str, str, str, dict, dict | None]]) -> dict[str, Any]:
     """Per table and operation: the columns updates changed, and a few rows as column -> [before, after]
-    (inserts and deletes show their row). Values are cut short; the fixture is synthetic. Also each
-    updated row's changed columns, by (table, key)."""
+    (inserts and deletes show their row). Values are cut short; the fixture is synthetic."""
     keys: dict[str, set[str]] = defaultdict(set)
     for name, _op, key, _row, _former in changes:
         keys[name].add(key)
@@ -560,7 +543,6 @@ def _details(connection: Any, base: Path, shapes: dict[str, dict[str, Any]],
             whole_rows(_copy_rows(connection, _select_rows(name, shapes[name])), wanted),
         )
     details: dict[str, Any] = {}
-    row_columns: dict[tuple[str, str], list[str]] = {}
     for name, op, key, _row, _former in changes:
         before = rows[name][0].get(key) or {}
         after = rows[name][1].get(key) or {}
@@ -568,7 +550,6 @@ def _details(connection: Any, base: Path, shapes: dict[str, dict[str, Any]],
         if op == "update":
             changed = sorted(column for column in set(before) | set(after) if before.get(column) != after.get(column))
             entry["columns"] = sorted(set(entry["columns"]) | set(changed))
-            row_columns[(name, key)] = changed
             for column in changed:
                 found = _json_paths(before.get(column), after.get(column))
                 if found:
@@ -579,7 +560,7 @@ def _details(connection: Any, base: Path, shapes: dict[str, dict[str, Any]],
             sample = {column: _short(value) for column, value in (after or before).items()}
         if len(entry["samples"]) < SAMPLES:
             entry["samples"].append({"key": key.replace("\x1f", "/"), **sample})
-    return details, row_columns
+    return details
 
 
 def _group_owner_json(owner: tuple, group: dict[str, Any]) -> dict[str, Any]:

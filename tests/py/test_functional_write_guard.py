@@ -166,14 +166,6 @@ def test_writes_names_each_changed_row_by_its_folder_and_never_writes(tmp_path):
         assert [sample["title"] for sample in updated["samples"] if sample["key"] == shared_track] == [["Track", "Changed"]]
         inserted = report["details"]["library.local_tracks"]["insert"]["samples"]
         assert any(sample.get("title") == "New" for sample in inserted)
-        # Each write group lists its rows' keys and its updates' changed columns, for allowlist entries
-        # limited to keys and columns.
-        update_group = next(entry for entry in report["writes"]
-                            if entry["table"] == "library.local_tracks" and entry["op"] == "update")
-        assert update_group["keys"] == [shared_track] and update_group["keys_complete"] is True
-        assert "title" in update_group["columns"]
-        assert "columns" not in next(entry for entry in report["writes"]
-                                     if entry["table"] == "library.local_tracks" and entry["op"] == "insert")
     finally:
         with isolatedPostgres._connect(setup_url) as connection:
             connection.execute("delete from library.local_track_files where library_root_id = %s", (root_id,))

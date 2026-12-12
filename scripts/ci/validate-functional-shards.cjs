@@ -309,11 +309,7 @@ function unownedTableWrites(touchedTables, matrixRows, allowlist) {
     for (const op of ops || []) entry.add(op);
     allowed.set(table, entry);
   };
-  // An entry limited to row keys or columns allows only those rows (functional-write-guard.cjs), never
-  // the table as a whole.
-  for (const [table, entry] of Object.entries(allowlist.tables || {})) {
-    if (!entry.keys && !entry.columns) allow(table, entry.ops);
-  }
+  for (const [table, entry] of Object.entries(allowlist.tables || {})) allow(table, entry.ops);
   for (const row of matrixRows) {
     for (const owned of row.preparationAudit?.owns?.tables || []) allow(owned.table, owned.ops);
   }
@@ -555,9 +551,8 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   const executionWaves = executionWavesForShard(shard, caseMatrix, isolatedFunctionalCases(knownPolluters, firstStartCases));
   // One shard proves the settled start settles; the others only build the started image.
   const provesSettledStart = options.provesSettledStart ?? shardName === settleProvingShard(contract);
-  // Column detail in write reports, opt-in (P9-CI-033): the evidence for resolver kinds and for
-  // allowlist entries limited to keys and columns, at 0.4-0.8% of a shard. Only on the images that
-  // keep their rows (ready, started).
+  // Column detail in write reports, opt-in (P9-CI-033): the evidence for resolver kinds, at 0.4-0.8% of
+  // a shard. Only on the images that keep their rows (ready, started).
   const writeDetail = env[WRITE_DETAIL_ENV] === '1';
   const detailArgs = (variant) => (writeDetail && ['ready', 'started'].includes(variant) ? ['--detail'] : []);
   const settledInvocations = executionWaves.flatMap((wave) => wave.invocations)

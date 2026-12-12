@@ -1105,7 +1105,11 @@ class VirtualArtistGrid {
     this.setPinchStyle(this.topSpacerEl, { height: '0px' });
     this.setPinchStyle(this.bottomSpacerEl, { height: '0px' });
     this.setPinchStyle(this.scrollEl, { overflowX: 'hidden' });
-    preview.contentOffset = this.containerEl.getBoundingClientRect().top
+    // Where the moving cards are laid out from, read off the anchored card itself while it sits at top 0
+    // (mountPinchWindow), not the gallery's own box (owner 2026-12-12, Sandbox1): any offset between the two moved
+    // every card 2px when the preview took over from the settled gallery, and back when it handed over.
+    const origin = preview.cards.get(preview.anchorKey) || this.containerEl;
+    preview.contentOffset = origin.getBoundingClientRect().top
       + this.scrollEl.scrollTop - this.scrollEl.getBoundingClientRect().top;
     this.containerEl.setAttribute('data-mobile-pinch-preview', 'true');
     preview.prepared = true;

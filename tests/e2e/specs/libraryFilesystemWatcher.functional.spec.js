@@ -508,26 +508,31 @@ test('FTC-COVERS-073 both artboxes take the same long press, up to three numbere
   // Owner 2026-12-11: stepping one artbox never changes the other. The other keeps the very picture element it showed,
   // at its address, decoded and shown, at the click and once the shuffle settles (stepping the second artbox swapped,
   // blanked and reloaded the album cover).
-  const watchFrontPicture = (shell) => albumDetails.coverShellFrontImage(shell)
-    .evaluate((image) => { image.e2eWatchedPicture = true; return image.getAttribute('src'); });
-  const readFrontPicture = (shell) => albumDetails.coverShellFrontImage(shell).evaluateAll((images) => images.map((image) => ({
-    watched: image.e2eWatchedPicture === true,
-    src: image.getAttribute('src'),
-    decoded: image.isConnected && image.complete && image.naturalWidth > 0,
-    loading: Boolean(image.closest('.track-modal-cover-visual')?.classList.contains('is-loading')),
-  })));
-  const allDecoded = (pictures) => pictures.evaluateAll((images) => images.length > 0
-    && images.every((image) => image.complete && image.naturalWidth > 0));
-  const stepKeepsOtherArtbox = async ({ stepped, other, otherSrc, steps }) => {
+  const watchFrontPicture = async (shell) => {
+    const image = albumDetails.coverShellFrontImage(shell);
+    return { handle: await image.elementHandle(), src: await image.getAttribute('src') };
+  };
+  const readFrontPicture = (shell, watched) => albumDetails.coverShellFrontImage(shell)
+    // parity-check: allow-read-only-measurement-evaluate -- read the other artbox's shown picture and whether it is the watched one
+    .evaluateAll((images, original) => images.map((image) => ({
+      watched: image === original,
+      src: image.getAttribute('src'),
+      decoded: image.isConnected && image.complete && image.naturalWidth > 0,
+      loading: Boolean(image.closest('.track-modal-cover-visual')?.classList.contains('is-loading')),
+    })), watched.handle);
+  const allDecoded = (pictures) => pictures
+    // parity-check: allow-read-only-measurement-evaluate -- read whether every picture has decoded
+    .evaluateAll((images) => images.length > 0 && images.every((image) => image.complete && image.naturalWidth > 0));
+  const stepKeepsOtherArtbox = async ({ stepped, other, watched, steps }) => {
     const stack = albumDetails.coverShellCoverStack(stepped);
-    const kept = [{ watched: true, src: otherSrc, decoded: true, loading: false }];
+    const kept = [{ watched: true, src: watched.src, decoded: true, loading: false }];
     for (const [direction, activeIndex] of steps) {
       await albumDetails.coverShellArtbox(stepped).hover();
       await albumDetails.coverShellCoverStackStep(stepped, direction).click();
-      expect(await readFrontPicture(other), `step ${direction} to cover ${activeIndex + 1}, at the click`).toEqual(kept);
+      expect(await readFrontPicture(other, watched), `step ${direction} to cover ${activeIndex + 1}, at the click`).toEqual(kept);
       await expect(stack).toHaveAttribute('data-album-details-cover-active-index', String(activeIndex));
       await expect(stack).not.toHaveClass(/\bis-shuffling\b/, { timeout: 5000 });
-      expect(await readFrontPicture(other), `step ${direction} to cover ${activeIndex + 1}, settled`).toEqual(kept);
+      expect(await readFrontPicture(other, watched), `step ${direction} to cover ${activeIndex + 1}, settled`).toEqual(kept);
     }
   };
   let fixture;
@@ -657,7 +662,7 @@ test('FTC-COVERS-073 both artboxes take the same long press, up to three numbere
       await stepKeepsOtherArtbox({
         stepped: secondShell,
         other: mainShell,
-        otherSrc: await watchFrontPicture(mainShell),
+        watched: await watchFrontPicture(mainShell),
         steps: [[1, 2], [1, 0], [-1, 2], [-1, 1], [-1, 0], [1, 1]],
       });
       await expect(albumDetails.coverShellCoverStack(mainShell)).toHaveCount(0);
@@ -713,7 +718,7 @@ test('FTC-COVERS-073 both artboxes take the same long press, up to three numbere
       await stepKeepsOtherArtbox({
         stepped: mainShell,
         other: secondShell,
-        otherSrc: await watchFrontPicture(secondShell),
+        watched: await watchFrontPicture(secondShell),
         steps: [[1, 1], [1, 2], [-1, 1], [-1, 0], [-1, 2], [1, 0]],
       });
     });

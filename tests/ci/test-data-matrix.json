@@ -78688,7 +78688,7 @@
     "expectedContracts": [
       "second-artbox-step-leaves-the-one-cover-main-artbox-unchanged"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -78703,7 +78703,7 @@
     "expectedContracts": [
       "main-artbox-step-leaves-the-second-artbox-unchanged"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -106058,7 +106058,7 @@
       "databaseIdentity": "case:cue-sheet-without-album",
       "filesystemCopy": "media/cases/cue-sheet-without-album"
     },
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",

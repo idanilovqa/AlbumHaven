@@ -1332,6 +1332,22 @@ class VirtualArtistGrid {
     this.containerEl.style.height = `${mix(a.height, b.height) + shift}px`;
     this.scrollEl.scrollTop = scrollTop;
     this.scrollEl.scrollLeft = 0;
+    // A fold's first draw, before the browser paints it, checks where the anchored card landed (owner 2026-12-12,
+    // Sandbox1: its origin measured 2px from where it was drawn, which moved every card up at the click and back at
+    // the settle). Any error is taken out of the origin and the frame is drawn again in the same task.
+    if (preview.fold && !preview.originChecked) {
+      preview.originChecked = true;
+      const anchorCard = preview.cards.get(preview.anchorKey);
+      // A scroll offset the browser clamped is not an origin error.
+      const error = anchorCard && preview.anchor.scrollTop > 1 && this.scrollEl.scrollTop === scrollTop
+        ?anchorCard.getBoundingClientRect().top - this.scrollEl.getBoundingClientRect().top - preview.anchor.offsetTop
+        : 0;
+      if (Math.abs(error) > 0.01) {
+        preview.contentOffset = Number(preview.contentOffset || 0) + error;
+        this.drawPinchPreview(preview);
+        return;
+      }
+    }
     this.primeVisibleCoverImages();
   }
 

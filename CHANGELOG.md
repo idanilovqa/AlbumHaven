@@ -3,6 +3,8 @@
 ## 0.12.13 - 2026-12-11
 
 - Cover Look Up: after the library watcher finds a new album and looks up its cover automatically, the first Cover Look Up opening shows the found cover's card from the image the lookup already downloaded, instead of downloading it from the provider again. This also makes the browser test FTC-COVERS-018 stable.
+- Player: a song you start and then leave right away (reload or close the page) is still restored when you come back.
+- Edit Tags: while the editor opens, its title names the album you are opening, never the one it showed last.
 
 ## 0.12.12 - 2026-12-11
 

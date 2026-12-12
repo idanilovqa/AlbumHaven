@@ -439,7 +439,8 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
     for (const [key, measurement] of Object.entries(interactionMetrics)) {
       expect.soft(
         measurement.maxLongTaskMs,
-        `${key} produced a ${measurement.maxLongTaskMs} ms browser main-thread task.`,
+        `${key} produced a ${measurement.maxLongTaskMs} ms browser main-thread task. `
+          + `Longest frames: ${JSON.stringify(measurement.longFrames)}`,
       ).toBeLessThanOrEqual(MAX_INTERACTION_LONG_TASK_MS);
       selectedArtistFocusedLocalReport.recordTerminalTimingOutcome(
         INTERACTION_BUDGETS[key].metricId,

@@ -12,6 +12,7 @@ import shutil
 import time
 from pathlib import Path
 
+import psycopg
 import pytest
 
 from tests.e2e.support import isolatedPostgres
@@ -516,10 +517,14 @@ def _seed_albums(fixture, count, *, tag="bulk", own_artist=True, analyse=True):
                   select library_id from library.local_tracks where id = source.track_id)
                  and tracks.track_key = {track_key}
                 where source.id = %(file)s""", {"count": count, "file": source["file_id"]})
-        if analyse:
-            # Statistics, as production's tables have after autovacuum; (d) also runs without them.
-            connection.execute("analyze " + ", ".join(INVENTORY_TABLES))
     _finish_live_reconciliation(fixture.config)
+    if analyse:
+        # The tables as production's are after autovacuum; (d) also runs without it. VACUUM, not ANALYZE alone
+        # inside the seeding transaction: that left the new rows counted as unanalysed and not all-visible,
+        # so autovacuum ran at a moment of its own choosing, and whether it had run before a measured save
+        # changed that save's heap fetches by about 50 rows (PR Gates 49012323344: 1027 -> 1066).
+        with psycopg.connect(fixture.setup_url, autocommit=True) as connection:
+            connection.execute("vacuum (analyze) " + ", ".join(INVENTORY_TABLES))
 
 
 # The inventory tables, whose size is the library's, and the albums' featured artists.

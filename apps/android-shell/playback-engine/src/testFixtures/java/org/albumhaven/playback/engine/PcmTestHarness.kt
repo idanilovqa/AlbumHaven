@@ -146,8 +146,9 @@ class FakeAhpcServer(tracks: List<SyntheticTrack>) : PcmControlSender {
         var position = start
         var sequence = 0L
         var outstanding = 0
-        /** The fake codec's bytes of the stream, and how many of them were sent. */
-        var encodedBytes = ByteArray(0)
+        /** The stream's encoded length, a reader of its bytes (from, length), and how many of them were sent. */
+        var encodedSize = 0
+        var readEncoded: (Int, Int) -> ByteArray = { _, _ -> ByteArray(0) }
         var sentBytes = 0
     }
 
@@ -265,7 +266,8 @@ class FakeAhpcServer(tracks: List<SyntheticTrack>) : PcmControlSender {
         for (frame in start until track.frames) buffer.putFloat(track.sample(frame, 0)).putFloat(track.sample(frame, 1))
         repeat(ENCODED_TRAILING_FRAMES) { buffer.putFloat(-1f).putFloat(JUNK_TAG) }
         val bytes = buffer.array()
-        stream.encodedBytes = bytes
+        stream.encodedSize = bytes.size
+        stream.readEncoded = { from, length -> bytes.copyOfRange(from, from + length) }
         stream.outstanding = INITIAL_CREDIT_BYTES
         metadata.put("codec", codec).put("skipFrames", ENCODED_SKIP_FRAMES).put("totalFrames", kept)
             .put("initialCreditBytes", INITIAL_CREDIT_BYTES)
@@ -279,14 +281,15 @@ class FakeAhpcServer(tracks: List<SyntheticTrack>) : PcmControlSender {
     /** [stream] as real FLAC, with a table naming each frame as the server's FLAC table does. */
     private fun openFlac(json: JSONObject, stream: ServerStream, metadata: JSONObject, kept: Long) {
         val flac = flacFixture(stream.track, stream.start)
-        stream.encodedBytes = flac.bytes
+        stream.encodedSize = flac.size.toInt()
+        stream.readEncoded = flac::read
         stream.outstanding = INITIAL_CREDIT_BYTES
         metadata.put("codec", "flac").put("skipFrames", 0).put("totalFrames", kept).put("initialCreditBytes", INITIAL_CREDIT_BYTES)
         outbox += metadata.toString()
         if (sendsSeekTable && json.optBoolean("seekTable")) {
             outbox += JSONObject().put("type", "seek-table").put("generation", stream.generation).put("streamId", stream.id)
                 .put("prefixBytes", FLAC_HEADER_BYTES).put("prerollFrames", 0)
-                .put("offsets", JSONArray(flac.frameOffsets + flac.bytes.size.toLong()))
+                .put("offsets", JSONArray(flac.frameOffsets + flac.size))
                 .put("samples", JSONArray(flac.frameSamples + kept)).toString()
         }
         if (decoding) drain(stream)
@@ -317,16 +320,16 @@ class FakeAhpcServer(tracks: List<SyntheticTrack>) : PcmControlSender {
     }
 
     private fun drain(stream: ServerStream) {
-        val bytes = stream.encodedBytes
-        while (stream.outstanding > 0 && stream.sentBytes < bytes.size && streams[stream.id] === stream) {
-            val length = minOf(stream.outstanding, encodedChunkBytes, bytes.size - stream.sentBytes)
+        val size = stream.encodedSize
+        while (stream.outstanding > 0 && stream.sentBytes < size && streams[stream.id] === stream) {
+            val length = minOf(stream.outstanding, encodedChunkBytes, size - stream.sentBytes)
             outbox += encodedFrame(stream.role, stream.generation, stream.id, stream.sequence,
-                bytes.copyOfRange(stream.sentBytes, stream.sentBytes + length))
+                stream.readEncoded(stream.sentBytes, length))
             stream.sequence += 1
             stream.sentBytes += length
             stream.outstanding -= length
         }
-        if (stream.sentBytes == bytes.size && streams[stream.id] === stream) {
+        if (stream.sentBytes == size && streams[stream.id] === stream) {
             val total = stream.track.frames
             outbox += JSONObject().put("type", "eos").put("generation", stream.generation)
                 .put("streamId", stream.id).put("role", stream.role.wire)

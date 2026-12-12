@@ -8,8 +8,38 @@ const val FLAC_BLOCK_FRAMES = 4_096
 /** The length of `fLaC` and its one STREAMINFO block, which every frame offset counts from the start. */
 const val FLAC_HEADER_BYTES = 42
 
-/** A real FLAC stream and where each of its frames starts: its byte offset and its first sample. */
-class FlacFixture(val bytes: ByteArray, val frameOffsets: List<Long>, val frameSamples: List<Long>)
+/**
+ * A real FLAC stream and where each of its frames starts: its byte offset and its first sample. Its frames are
+ * written when read, so a long track never sits in memory whole (the API 29 emulator's app heap can be 16 MB).
+ */
+class FlacFixture internal constructor(
+    private val track: SyntheticTrack,
+    private val start: Long,
+    private val header: ByteArray,
+    val frameOffsets: List<Long>,
+    val frameSamples: List<Long>,
+    val size: Long,
+) {
+    /** The whole stream; only for short tracks. */
+    val bytes: ByteArray get() = read(0, size.toInt())
+
+    /** [length] bytes from [from], writing only the frames they overlap. */
+    fun read(from: Int, length: Int): ByteArray {
+        val out = ByteArray(length)
+        val until = from + length
+        if (from < header.size) header.copyInto(out, 0, from, minOf(header.size, until))
+        var index = frameOffsets.binarySearch(from.toLong()).let { if (it >= 0) it else maxOf(0, -it - 2) }
+        while (index < frameOffsets.size && frameOffsets[index] < until) {
+            val offset = frameOffsets[index].toInt()
+            val count = (frameSamples.getOrNull(index + 1) ?: (track.frames - start)) - frameSamples[index]
+            val frame = flacFrame(track, start + frameSamples[index], count.toInt(), number = frameSamples[index] / FLAC_BLOCK_FRAMES)
+            val first = maxOf(from, offset)
+            frame.copyInto(out, first - from, first - offset, minOf(until, offset + frame.size) - offset)
+            index += 1
+        }
+        return out
+    }
+}
 
 /**
  * [track] from [start] to its end as real FLAC, the bytes a device's own decoder plays: stereo
@@ -27,16 +57,21 @@ fun flacFixture(track: SyntheticTrack, start: Long): FlacFixture {
     out.write(ByteArray(16)) // No MD5.
     val offsets = mutableListOf<Long>()
     val samples = mutableListOf<Long>()
+    var size = out.size().toLong()
     var first = 0L
     while (first < total) {
         val count = minOf(FLAC_BLOCK_FRAMES.toLong(), total - first).toInt()
-        offsets += out.size().toLong()
+        offsets += size
         samples += first
-        out.write(flacFrame(track, start + first, count, number = first / FLAC_BLOCK_FRAMES))
+        size += flacFrameBytes(count, number = first / FLAC_BLOCK_FRAMES)
         first += count
     }
-    return FlacFixture(out.toByteArray(), offsets, samples)
+    return FlacFixture(track, start, out.toByteArray(), offsets, samples, size)
 }
+
+/** The length [flacFrame] writes: its header, two verbatim subframes and its CRC-16. */
+private fun flacFrameBytes(count: Int, number: Long): Int =
+    4 + utf8Number(number).size + (if (count == FLAC_BLOCK_FRAMES) 0 else 2) + 1 + 2 * (1 + 2 * count) + 2
 
 private fun flacFrame(track: SyntheticTrack, from: Long, count: Int, number: Long): ByteArray {
     val frame = ByteArrayOutputStream()

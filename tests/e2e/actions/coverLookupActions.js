@@ -1126,6 +1126,10 @@ export class CoverLookupActions {
       ['clipboard-read', 'clipboard-write'],
       { origin: new URL(this.coverLookup.page.url()).origin },
     );
+    // The person copies in the window they work in. The page's window can hold no real focus here (its only page,
+    // document.hasFocus() false), and the clipboard refuses an unfocused document: "Document is not focused".
+    await this.coverLookup.page.bringToFront();
+    await this.coverLookup.page.waitForFunction(() => document.hasFocus());
     await this.coverLookup.page.keyboard.press('ControlOrMeta+C');
     // parity-check: allow-read-only-measurement-evaluate -- read clipboard text after the real platform copy shortcut
     const clipboardText = await this.coverLookup.page.evaluate(

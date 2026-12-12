@@ -2,6 +2,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('../playwright-exit-codes.cjs');
+const {
+  declaredMediaPaths,
+  declaredPathsNeverCreated,
+  invocationViolations,
+  knownPolluterCases,
+  loadKnownPolluters,
+  mediaPattern,
+  regexEscape,
+} = require('./functional-write-guard.cjs');
 
 // Every functional shard loads and runs against this one fixture profile.
 const FUNCTIONAL_FIXTURE_PROFILE = 'functional-core';
@@ -236,10 +245,6 @@ function validateFunctionalShardContract(contract, discoveredCases, matrixRows =
   return errors;
 }
 
-function regexEscape(value) {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 function assertRunnerTempChild(candidatePath, runnerTemp, label) {
   const rawRoot = String(runnerTemp || '').trim();
   const rawCandidate = String(candidatePath || '').trim();
@@ -296,28 +301,13 @@ function unownedTableWrites(touchedTables, matrixRows, allowlist) {
   return { unowned: unowned.sort(), enforced: ownershipIsEnforced(matrixRows, allowlist) };
 }
 
-// A media-root-relative glob ('**' any depth, '*' within one folder) as an anchored, case-insensitive
-// pattern; a pattern without a wildcard also owns everything below it, like a declared folder copy.
-function mediaPattern(glob) {
-  const normalized = String(glob || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-  if (!normalized) return null;
-  const source = normalized.split('**').map((part) => part.split('*').map(regexEscape).join('[^/]*')).join('.*');
-  return new RegExp(`^${source}${/\*/.test(normalized) ? '' : '(?:/.*)?'}$`, 'i');
-}
-
 // The changed media paths an invocation's cases do not own: neither a declared copy
 // (mutationOwnership.filesystemCopy below media/), nor a P9-CI-011 owns.files entry on the media root,
 // nor the shared allowlist (caches the app writes on any view). Enforced under the same rule as tables.
 function unownedMediaChanges(changedPaths, matrixRows, allowlist) {
   const patterns = [
     ...(allowlist.media || []).map((entry) => entry.glob),
-    ...matrixRows.flatMap((row) => {
-      const copy = String(row.mutationOwnership?.filesystemCopy || '').replace(/\\/g, '/');
-      const owned = (row.preparationAudit?.owns?.files || [])
-        .filter((entry) => entry.root === 'media')
-        .map((entry) => entry.path);
-      return [...(copy.toLowerCase().startsWith('media/') ? [copy.slice('media/'.length)] : []), ...owned];
-    }),
+    ...matrixRows.flatMap(declaredMediaPaths),
   ].map(mediaPattern).filter(Boolean);
   const unowned = (changedPaths || []).filter((changed) => !patterns.some((pattern) => pattern.test(changed)));
   return { unowned: unowned.sort(), enforced: ownershipIsEnforced(matrixRows, allowlist) };
@@ -357,7 +347,8 @@ function appEnvironmentKey(ownedCase) {
 // The invocations a set of cases runs as, in run order within each wave: readers share one
 // invocation, each mutator gets its own, and isolated app processes share their setup group.
 // The shard runner executes these groups; the packer keeps each group whole on one shard.
-function functionalInvocationGroups(ownedCases, matrixRows) {
+// A case on the known-polluter list (functional-write-guard.cjs) always gets an invocation of its own.
+function functionalInvocationGroups(ownedCases, matrixRows, isolatedCases = knownPolluterCases()) {
   const matrixByCase = new Map(matrixRows.map((row) => [caseKey(row), row]));
   const groups = [];
   const groupByKey = new Map();
@@ -410,7 +401,7 @@ function functionalInvocationGroups(ownedCases, matrixRows) {
       ownedCase.config,
       ownedCase.project,
       appEnvironmentKey(ownedCase),
-      isGlobalMutation || isOwnedMutation
+      isGlobalMutation || isOwnedMutation || isolatedCases.has(ownedCase.case)
         ? caseKey(ownedCase)
         : isIsolatedAppProcess ? setupGroup || caseKey(ownedCase) : 'compatible',
     ].join('\0');
@@ -449,7 +440,7 @@ function functionalInvocationGroups(ownedCases, matrixRows) {
   return groups;
 }
 
-function executionWavesForShard(shard, matrixRows) {
+function executionWavesForShard(shard, matrixRows, isolatedCases = knownPolluterCases()) {
   const ownedCases = (shard.invocations || []).flatMap((invocation) => (
     (invocation.cases || []).map((ownedCase) => ({
       ...ownedCase,
@@ -458,7 +449,7 @@ function executionWavesForShard(shard, matrixRows) {
     }))
   ));
   const waves = new Map();
-  for (const group of functionalInvocationGroups(ownedCases, matrixRows)) {
+  for (const group of functionalInvocationGroups(ownedCases, matrixRows, isolatedCases)) {
     let wave = waves.get(group.wave);
     if (!wave) {
       wave = { wave: group.wave, invocations: [], rows: [] };
@@ -509,7 +500,8 @@ function runFunctionalShard(contract, shardName, options = {}) {
   const shard = filterFunctionalShardCases(ownedShard, options.focusedCases);
   const caseMatrix = options.caseMatrix || loadFunctionalCaseMatrix(repoRoot);
   const writeAllowlist = options.writeAllowlist || loadFunctionalWriteAllowlist(repoRoot);
-  const executionWaves = executionWavesForShard(shard, caseMatrix);
+  const knownPolluters = options.knownPolluters || loadKnownPolluters();
+  const executionWaves = executionWavesForShard(shard, caseMatrix, knownPolluterCases(knownPolluters));
   const outputRoot = assertRunnerTempChild(
     env.ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT,
     env.RUNNER_TEMP,
@@ -552,6 +544,8 @@ function runFunctionalShard(contract, shardName, options = {}) {
       'functional fixture reload requires DATABASE_MIGRATOR_URL, DATABASE_IMAGE_CLONER_URL and PLAYWRIGHT_PYTHON',
     );
   }
+  // The write guard's row fingerprints: harness data beside the image, never uploaded.
+  const guardRoot = path.join(fixtureWorkRoot, 'write-guard');
   fs.mkdirSync(outputRoot, { recursive: true });
   fs.mkdirSync(blobRoot, { recursive: true });
   fs.mkdirSync(fixtureWorkRoot, { recursive: true });
@@ -588,6 +582,7 @@ function runFunctionalShard(contract, shardName, options = {}) {
         `--database-url=${databaseUrl}`,
         ...(['restore', 'build'].includes(mode) ? [`--cloner-url=${clonerUrl}`] : []),
         ...(mode === 'build' ? [`--fixture-root=${sourceFixtureRoot}`] : []),
+        ...(['build', 'writes'].includes(mode) ? [`--guard-root=${guardRoot}`] : []),
         ...(variant ? [`--variant=${variant}`] : []),
         ...(['restore', 'verify'].includes(mode) ? [`--expected-key=${imageKey}`] : []),
       ],
@@ -640,6 +635,15 @@ function runFunctionalShard(contract, shardName, options = {}) {
     process.stdout.write(`[functional-shard-media-ownership] ${JSON.stringify({
       shard: shardName, cases: guarded.cases.length, ...ownership,
     })}\n`);
+    // Report only (P9-CI-033): declared case folders no code creates.
+    const neverCreated = declaredPathsNeverCreated(guarded.matrixRows, {
+      fixtureMediaRoot: path.join(immutableFixtureRoot, 'media'),
+      changedPaths: report.changed,
+      sourceText: caseSourceText,
+    });
+    if (neverCreated.length) {
+      process.stdout.write(`[functional-shard-declared-paths] ${JSON.stringify({ shard: shardName, neverCreated })}\n`);
+    }
     if (ownership.enforced && ownership.unowned.length) {
       process.stderr.write(
         `functional-shards: ${guarded.cases.map((ownedCase) => ownedCase.case).join('; ')} `
@@ -648,6 +652,51 @@ function runFunctionalShard(contract, shardName, options = {}) {
       return { ...result, unowned: true };
     }
     return result;
+  };
+  // A case's spec and the E2E helpers, read once: a declared folder must at least be named there.
+  const sourceTexts = new Map();
+  const readSource = (relativePath) => {
+    if (!sourceTexts.has(relativePath)) {
+      sourceTexts.set(relativePath, fs.readFileSync(path.join(repoRoot, relativePath), 'utf8'));
+    }
+    return sourceTexts.get(relativePath);
+  };
+  let helperText = null;
+  const caseSourceText = (row) => {
+    if (helperText === null) {
+      const helperRoot = path.join(repoRoot, 'tests', 'e2e', 'helpers');
+      helperText = fs.readdirSync(helperRoot)
+        .filter((name) => /\.c?js$/.test(name))
+        .map((name) => fs.readFileSync(path.join(helperRoot, name), 'utf8'))
+        .join('\n');
+    }
+    return `${readSource(normalizeTestPath(row.test))}\n${helperText}`;
+  };
+  // Report only (P9-CI-033): the rows the invocation changed that none of its cases owns. Returns the
+  // signal that stopped the report, if any.
+  const reportInvocationWrites = (invocation, invocationName) => {
+    const writesResult = runImage('writes', invocation.imageVariant);
+    if (writesResult.signal) return writesResult.signal;
+    const report = lastJsonLine(writesResult.stdout, (line) => line?.golden_image === 'writes');
+    if (writesResult.error || writesResult.status !== 0 || !report) {
+      process.stdout.write(`[functional-shard-write-guard] ${JSON.stringify({
+        shard: shardName, invocation: invocationName, error: 'writes report failed',
+      })}\n`);
+      if (knownPolluters.enforced) failed = true;
+      return null;
+    }
+    const violations = invocationViolations(report, invocation.matrixRows, writeAllowlist, knownPolluters);
+    process.stdout.write(`[functional-shard-write-guard] ${JSON.stringify({
+      shard: shardName,
+      invocation: invocationName,
+      cases: invocation.cases.map((ownedCase) => ownedCase.case),
+      changedTables: report.changed_tables,
+      scannedRows: report.scanned_rows,
+      writesMs: report.writes_ms,
+      violations,
+    })}\n`);
+    if (knownPolluters.enforced && violations.some((violation) => !violation.known)) failed = true;
+    return null;
   };
   const buildResult = runImage('build');
   if (buildResult.signal) return { exitCode: 1, signal: buildResult.signal };
@@ -791,6 +840,8 @@ function runFunctionalShard(contract, shardName, options = {}) {
             );
           }
         }
+        const writesSignal = reportInvocationWrites(invocation, invocationName);
+        if (writesSignal) return { exitCode: 1, signal: writesSignal };
       }
       if (result.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
         return { exitCode: PROCESS_CLEANUP_FAILURE_EXIT_CODE, signal: null };

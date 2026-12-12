@@ -27087,7 +27087,7 @@
           "app.saved_loops insert + app.saved_loop_orders insert/revision++ for the shared Fake Loop Source track via POST /loops/create music_app/routes/api_wave_b_asgi_routes.py:862 -> music_app/services/loops.py:315 -> music_app/services/saved_loops_postgres.py:125-145,564-589 (loop \"Transition Loop\") (nested, parent Warmup) at loops.functional.spec.js:1018-1019",
           "ops.log_history_events insert + ops.log_history_heads revision++ (\"Loop created\") via log_app_event history=True api_wave_b_asgi_routes.py:937-948 -> music_app/services/app_logging.py:149-166 -> music_app/services/log_history_postgres.py:35-43 (x2)",
           "app.saved_loop_waveform_peaks insert per loop when Utility Loops requests loop waveforms (playback_stream_asgi.py:270-283; music_app/services/saved_loop_waveform_peak_cache_postgres.py:119)",
-          "POST /loops/delete (api_wave_b_asgi_routes.py:1001) is a soft delete: app.saved_loops metadata removed=true stays, app.saved_loop_waveform_peaks row deleted, positions rewritten, app.saved_loop_orders revision++ (saved_loops_postgres.py:147-167) for Transition Loop (loops.functional.spec.js:1119); Warmup Loop delete is cancelled (loops.functional.spec.js:1124-1127) so its live row, order and peaks stay",
+          "POST /loops/delete (api_wave_b_asgi_routes.py:1001) is a soft delete: app.saved_loops metadata removed=true stays, app.saved_loop_waveform_peaks row deleted, positions rewritten, app.saved_loop_orders revision++ (saved_loops_postgres.py:147-167) for Transition Loop (loops.functional.spec.js:1119); the Warmup Loop delete prompt is cancelled (loops.functional.spec.js:1124-1127), then the case's finally deletes every loop the attempt saved (deleteSavedLoopsByName), pass or fail",
           "app.playback_claims (account+library singleton row) upsert via PUT /playback/state music_app/routes/playback_control_asgi.py:182 -> music_app/services/playback_claims_postgres.py:240",
           "app.playback_last_played upsert when a gone claim is read (playback_claims_postgres.py:214-233); delete on a new start (playback_claims_postgres.py:111-114)",
           "integration.listen_history insert when a paused/completed session measured >10 s (client music_app/static/js/runtime/player-listen-session-helpers.js:116-125,522-547 -> POST /playback/session/complete music_app/routes/api_wave_b_asgi_routes.py:817 -> music_app/services/lastfm_sync_bridge.py:148 -> music_app/services/measured_listen_history.py:197); conditional on heard time",
@@ -27095,8 +27095,8 @@
           "library.mp3_stream_maps (media_path) upsert on a cache miss when the played MP3 is streamed (music_app/services/playback_pcm.py:14 and playback_encoded.py:14 -> music_app/services/mp3_stream_map.py:258-267,203-225)"
         ],
         "filesystem": [
-          "DATA_DIR/loops/account-<id>/library-<id>/<loopId>.mp3 created by ffmpeg (music_app/services/loops.py:196-215, api_wave_b_asgi_routes.py:910-917) for Warmup and Transition; Transition file removed on delete (loops.py:370-381), Warmup Loop file remains",
-          "DATA_DIR/loop_previews/account-<id>/library-<id>/<previewId>.mp3 from pitch steps (loops.functional.spec.js:841,1049 -> POST /loops/pitch-preview api_wave_b_asgi_routes.py:961 -> loops.py:252-279); previews of the kept Warmup Loop remain"
+          "DATA_DIR/loops/account-<id>/library-<id>/<loopId>.mp3 created by ffmpeg (music_app/services/loops.py:196-215, api_wave_b_asgi_routes.py:910-917) for Warmup and Transition; both files removed on delete (loops.py:370-381)",
+          "DATA_DIR/loop_previews/account-<id>/library-<id>/<previewId>.mp3 from pitch steps (loops.functional.spec.js:841,1049 -> POST /loops/pitch-preview api_wave_b_asgi_routes.py:961 -> loops.py:252-279); previews of Warmup Loop remain after its delete"
         ],
         "settings": [
           "account layout preference playerAppearance.seekbarMode=waveform for profile web_desktop of the shared rendref account: app.user_client_layout_preferences via PUT /account/layout-preferences (music_app/routes/client_layout_asgi.py:47; music_app/services/client_layout_preferences.py:177; client music_app/static/js/runtime/appearance-backgrounds-bridge.js:78-91, music_app/static/js/client-device-preferences.js:114); NOT restored: layoutPreferenceIsolation is not auto and not requested (tests/e2e/support/baseFixtures.js:364-369) (loops.functional.spec.js:476)"
@@ -27117,12 +27117,12 @@
       ],
       "cleanup": {
         "owner": "tests/e2e/support/baseFixtures.js:550-553 for the claim; otherwise harness whole restore only",
-        "mechanism": "only Transition Loop is deleted (soft delete); claim released",
+        "mechanism": "every loop the attempt saved is deleted (soft delete) in a finally, so a retry on the same database starts from zero saved loops; claim released",
         "provesConsistency": false,
-        "evidence": "Warmup Loop row/file/previews/peaks, Transition tombstone, order revisions, two log events, seekbar=waveform preference, listen/waveform rows persist; the case itself requires zero saved loops at start (loops.functional.spec.js:675-677) so a second run on the same DB would fail"
+        "evidence": "Warmup and Transition tombstones, Warmup previews, order revisions, log events, seekbar=waveform preference, listen/waveform rows persist; the case requires zero live saved loops at start (loops.functional.spec.js:675-677), which its own finally restores"
       },
       "integrity": "case assertions on loop counts and playback; harness restore only",
-      "processGroup": "own-app: depends on an account with zero saved loops and leaves a saved loop plus an account-wide seekbar preference",
+      "processGroup": "own-app: depends on an account with zero saved loops and leaves an account-wide seekbar preference",
       "boundary": {
         "kind": "global-isolated",
         "reason": "saves the shared account seekbar preference without restore (affects every later case on the account) and leaves a live saved loop that breaks its own zero-loop precondition"

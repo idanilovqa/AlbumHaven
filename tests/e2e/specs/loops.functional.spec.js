@@ -396,6 +396,31 @@ test(`${CASE_ID} fake-data bottom-player loop save and Utility Loops playback st
   utilityLoopsActions,
   utilityTabBarActions,
 }) => {
+  // The case starts from no saved loops and a retry reuses this database, so every attempt deletes the loops it saved.
+  const savedLoopNames = new Set();
+  let passed = false;
+  try {
+    await runBottomPlayerLoopJourney({ galleryActions, globalPlayerActions, playbackEvidence, page, settingsModalAppBarActions, stepLogger, trackModalActions, utilityAppearanceActions, utilityLoopsActions, utilityTabBarActions }, savedLoopNames);
+    passed = true;
+  } finally {
+    // After a failure, a cleanup error must not replace that failure in the report.
+    await deleteSavedLoopsByName({ settingsModalAppBarActions, utilityLoopsActions, utilityTabBarActions }, savedLoopNames)
+      .catch((error) => { if (passed) throw error; });
+  }
+});
+
+async function runBottomPlayerLoopJourney({
+  galleryActions,
+  globalPlayerActions,
+  playbackEvidence,
+  page,
+  settingsModalAppBarActions,
+  stepLogger,
+  trackModalActions,
+  utilityAppearanceActions,
+  utilityLoopsActions,
+  utilityTabBarActions,
+}, savedLoopNames) {
   const surfaces = new InteractionSurfaces(page);
   let nestedLoopDurationSeconds = 0;
   let fullTrackDurationSeconds = 0;
@@ -680,6 +705,7 @@ test(`${CASE_ID} fake-data bottom-player loop save and Utility Loops playback st
     await settingsModalAppBarActions.closeSettings();
 
     const save = await globalPlayerActions.saveLoopWithName('Warmup Loop', { submitWithEnter: true });
+    savedLoopNames.add('Warmup Loop');
     expect(save.requestCount).toBe(1);
     await globalPlayerActions.pauseIfPlaying();
   });
@@ -1018,6 +1044,7 @@ test(`${CASE_ID} fake-data bottom-player loop save and Utility Loops playback st
     await utilityLoopsActions.activateCreateAnotherLoopByName('Warmup Loop');
     await globalPlayerActions.waitForLoopNameDialog();
     const nestedSave = await globalPlayerActions.submitLoopName('Transition Loop');
+    savedLoopNames.add('Transition Loop');
     expect(nestedSave.requestCount).toBe(1);
     const immediateGroup = await utilityLoopsActions.readGroupSummaryByTitle(LOOP_TRACK_TITLE);
     expect(immediateGroup.count).toBe(2);
@@ -1118,6 +1145,7 @@ test(`${CASE_ID} fake-data bottom-player loop save and Utility Loops playback st
     const secondOpen = await utilityLoopsActions.openDeleteConfirmationByName('Transition Loop');
     expect(secondOpen.nativeDialogs).toEqual([]);
     expect((await utilityLoopsActions.confirmDeleteByName('Transition Loop')).requestCount).toBe(1);
+    savedLoopNames.delete('Transition Loop');
     expect((await utilityLoopsActions.readDetailSummary()).entryCount).toBe(1);
     expect((await utilityLoopsActions.readGroupSummaryByTitle(LOOP_TRACK_TITLE)).count).toBe(1);
 
@@ -1127,8 +1155,21 @@ test(`${CASE_ID} fake-data bottom-player loop save and Utility Loops playback st
     expect((await utilityLoopsActions.cancelDeleteConfirmationByName('Warmup Loop')).requestCount)
       .toBe(0);
   });
+}
 
-});
+async function deleteSavedLoopsByName({ settingsModalAppBarActions, utilityLoopsActions, utilityTabBarActions }, names) {
+  if (!names.size) return;
+  if (!await settingsModalAppBarActions.settingsModalAppBar.modal.isVisible()) {
+    await settingsModalAppBarActions.openSettings();
+  }
+  await utilityTabBarActions.openTab('loops');
+  await utilityLoopsActions.waitForReady();
+  await utilityLoopsActions.selectGroupByTitle(LOOP_TRACK_TITLE);
+  for (const name of names) {
+    await utilityLoopsActions.openDeleteConfirmationByName(name);
+    expect((await utilityLoopsActions.confirmDeleteByName(name)).requestCount).toBe(1);
+  }
+}
 
 test('FTC-UTIL-LOOPS-026 delete confirmation foregrounds the open Utility modal', { tag: '@area:loops' }, async ({
   galleryActions,

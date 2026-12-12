@@ -5650,6 +5650,71 @@ test('native exact-artist 10/10 clear restores the cached root around the comple
   assert.deepEqual(calls.renderLibraryLoader, []);
 });
 
+for (const { start, pinned } of [{ start: 0, pinned: true }, { start: 400, pinned: false }]) {
+  test(`clearing a search over a root window at rank ${start} ${pinned ? 'pins' : 'does not pin'} a selection the window does not hold`, () => {
+    const rootWindow = [
+      { artist: 'Earlier Artist', count: 4 },
+      { artist: 'Zebra Artist', count: 2 },
+    ];
+    const { context, calls } = createContext({
+      searchInputValue: '',
+      cachedRootView: {
+        query: '',
+        selected_artist: '',
+        all_artists_active: false,
+        gallery_scope: 'all',
+        visible_library_categories: ['main_library', 'hoard', 'new_arrivals'],
+        artists_sidebar: rootWindow,
+        artists_sidebar_start: start,
+        artist_count: 900,
+        show_all_artists_sidebar_link: true,
+      },
+    });
+    const selectedRow = { artist: 'Ария', count: 10 };
+    const mountedPrimaryGroup = {
+      artist: 'Ария',
+      artist_display: 'Ария',
+      albums: Array.from({ length: 10 }, (_, index) => ({ key: `aria-album-${index + 1}` })),
+    };
+    context.state.view = {
+      surface: { active: 'albums' },
+      query: 'Ария',
+      selected_artist: 'Ария',
+      all_artists_active: false,
+      gallery_scope: 'all',
+      visible_library_categories: ['main_library', 'hoard', 'new_arrivals'],
+      // Filtered to one family member, as FTC-SEARCH-NAV-026 clears it: the filtered gallery stays mounted.
+      related_filter_artists: ['Виталий Дубинин'],
+      primary_filter_active: false,
+      search_context: { selected_artist: 'Ария', selected_artist_source: 'auto_top_match' },
+      primary_artist_groups: [mountedPrimaryGroup],
+      family_artist_groups: [],
+      artist_groups: [{ artist: 'Виталий Дубинин', artist_display: 'Виталий Дубинин', albums: [{ key: 'dubinin-1' }] }],
+      artists_sidebar: [selectedRow],
+      artist_count: 1,
+    };
+    context.state.ui.preSearchView = {
+      selected_artist: '',
+      related_filter_artists: [],
+      primary_filter_active: false,
+    };
+    context.state.ui.preSearchViewOrigin = 'canonical_root';
+    context.state.ui.pendingSearchClearOnBlur = true;
+    context.handleGalleryBootstrapSearchBlur(FOCUS_TO_SEARCH_BUTTON);
+    submitSearch(context, '');
+
+    assert.equal(calls.applyViewPayload.length, 1);
+    const restored = calls.applyViewPayload[0].payload;
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(restored.artists_sidebar)),
+      pinned ? [selectedRow, ...rootWindow] : rootWindow,
+    );
+    assert.equal(restored.artists_sidebar_start, start);
+    assert.equal(restored.artist_count, 900);
+    assert.deepEqual(calls.fetchAndRender, []);
+  });
+}
+
 test('native exact-artist clear uses the selected-gallery completion denominator before the grouped root sidebar count', () => {
   const cachedRootSidebar = [
     { artist: 'Earlier Artist', count: 4 },

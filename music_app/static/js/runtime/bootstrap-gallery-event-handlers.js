@@ -2185,8 +2185,9 @@ function buildClearedSearchView() {
   };
 }
 
-// The held tree itself, never a copy: artist trees are replaced, never edited in place. A window of the root
-// tree (0374) is restored as it is: a selection outside it is revealed by reading the window around it.
+// The held tree itself, never a copy: artist trees are replaced, never edited in place. A selection the tree
+// does not hold is pinned on top, as before the tree was windowed; only a window past the tree's first rows
+// (0374) is restored as it is, and a selection outside it is revealed by reading the window around it.
 function buildRestoredSearchSidebar(cachedSidebar, selectedArtist, { windowed = false } = {}) {
   const restoredSidebar = Array.isArray(cachedSidebar) ? cachedSidebar : [];
   const normalizedSelectedArtist = String(selectedArtist || '').trim();
@@ -2716,7 +2717,7 @@ function tryRestoreClearedSearchView(nextView, options = {}) {
     ? buildRestoredSearchSidebar(
       sidebarRestoreSource.artists_sidebar,
       nextView.selected_artist,
-      { windowed: Number.isSafeInteger(sidebarRestoreSource.artists_sidebar_start) },
+      { windowed: Number(sidebarRestoreSource.artists_sidebar_start) > 0 },
     )
     : null;
   if (!cachedSidebar || !cachedSidebar.length) {

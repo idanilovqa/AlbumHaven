@@ -100,13 +100,14 @@ function sameFile(left, right) {
 }
 
 // Gives a copied file its source's modified time. Windows copies keep it to the 100 ns; elsewhere it is
-// set again, which holds to the millisecond. A time that still differs fails the restore rather than
-// leave a file the prepared cache rows no longer match.
+// set again from the time in seconds, which a file system holds exactly only when the source's time came
+// the same way (or is whole). A time that still differs fails the restore rather than leave a file the
+// prepared cache rows no longer match.
 function keepModifiedTime(mtimeNs, destination) {
   const modified = () => fs.statSync(destination, { bigint: true }).mtimeNs;
   if (modified() === mtimeNs) return;
-  const time = new Date(Number(mtimeNs / 1_000_000n));
-  fs.utimesSync(destination, time, time);
+  const seconds = Number(mtimeNs) / 1e9;
+  fs.utimesSync(destination, seconds, seconds);
   if (modified() !== mtimeNs) {
     throw new Error(`functional media copy did not keep the modified time: ${destination}`);
   }

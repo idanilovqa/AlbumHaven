@@ -13,8 +13,8 @@ function loadRestoreModule() {
   return require(modulePath);
 }
 
-// Fixture files keep a whole-millisecond modified time, which every platform's copy can keep.
-const FIXTURE_TIME = new Date(Date.UTC(2024, 0, 2, 3, 4, 5, 678));
+// Fixture files keep a whole-second modified time, which every platform's copy can keep exactly.
+const FIXTURE_TIME = new Date(Date.UTC(2024, 0, 2, 3, 4, 5));
 
 function write(root, relativePath, value, time = FIXTURE_TIME) {
   const destination = path.join(root, ...relativePath.split('/'));
@@ -160,9 +160,9 @@ test('media restore keeps every restored file at its source size and modified ti
     write(sourceRoot, 'Artist/Album/01.mp3', 'baseline-one');
     write(sourceRoot, 'Artist/Album/02.mp3', 'baseline-two');
     fs.cpSync(sourceRoot, writableRoot, { recursive: true, preserveTimestamps: true });
-    write(writableRoot, 'Artist/Album/01.mp3', 'mutated', new Date());
+    write(writableRoot, 'Artist/Album/01.mp3', 'mutated', new Date(Date.UTC(2025, 0, 1)));
     // The same bytes with a new modified time still count as changed.
-    write(writableRoot, 'Artist/Album/02.mp3', 'baseline-two', new Date());
+    write(writableRoot, 'Artist/Album/02.mp3', 'baseline-two', new Date(Date.UTC(2025, 0, 1)));
 
     assert.deepEqual(
       restore.restoreMediaTree({ sourceMediaRoot: sourceRoot, writableMediaRoot: writableRoot }).changed,
@@ -173,7 +173,7 @@ test('media restore keeps every restored file at its source size and modified ti
       assert.equal(fs.statSync(path.join(writableRoot, ...file.split('/'))).size,
         fs.statSync(path.join(sourceRoot, ...file.split('/'))).size, file);
     }
-    write(writableRoot, 'Artist/Album/02.mp3', 'baseline-two', new Date());
+    write(writableRoot, 'Artist/Album/02.mp3', 'baseline-two', new Date(Date.UTC(2025, 0, 1)));
     assert.throws(() => restore.verifyMediaTree(sourceRoot, writableRoot), /differs: Artist\/Album\/02\.mp3/);
 
     const startedRoot = path.join(tempRoot, 'fixture-work', 'started-media', 'media');

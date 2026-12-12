@@ -27116,20 +27116,20 @@
         "none materialized; uses shared track \"Fake Loop Source\" of Signed Scrobble Journey (loops.functional.spec.js:17-23); loop names Warmup Loop / Transition Loop are fixed, not unique"
       ],
       "cleanup": {
-        "owner": "tests/e2e/support/baseFixtures.js:550-553 for the claim; otherwise harness whole restore only",
-        "mechanism": "only Transition Loop is deleted (soft delete); claim released",
+        "owner": "tests/e2e/support/baseFixtures.js:550-553 for the claim; loops.functional.spec.js:30-52 (deleteOwnedLoops) for the saved loops; otherwise harness whole restore only",
+        "mechanism": "every loop the case saved is deleted (soft delete) when it ends, passed or failed; claim released",
         "provesConsistency": false,
-        "evidence": "Warmup Loop row/file/previews/peaks, Transition tombstone, order revisions, two log events, seekbar=waveform preference, listen/waveform rows persist; the case itself requires zero saved loops at start (loops.functional.spec.js:675-677) so a second run on the same DB would fail"
+        "evidence": "Transition and Warmup tombstones, order revisions, log events, seekbar=waveform preference, listen/waveform rows persist; the case requires zero live saved loops at start (loops.functional.spec.js:700-702), which deleteOwnedLoops restores for an in-run retry"
       },
       "integrity": "case assertions on loop counts and playback; harness restore only",
-      "processGroup": "own-app: depends on an account with zero saved loops and leaves a saved loop plus an account-wide seekbar preference",
+      "processGroup": "own-app: depends on an account with zero saved loops and leaves an account-wide seekbar preference",
       "boundary": {
         "kind": "global-isolated",
-        "reason": "saves the shared account seekbar preference without restore (affects every later case on the account) and leaves a live saved loop that breaks its own zero-loop precondition"
+        "reason": "saves the shared account seekbar preference without restore (affects every later case on the account)"
       },
       "evidence": [
-        "tests/e2e/specs/loops.functional.spec.js:387-1130",
-        "tests/e2e/specs/loops.functional.spec.js:476,675-677,682,1018-1019,1119,1124-1127",
+        "tests/e2e/specs/loops.functional.spec.js:30-52,412-1156",
+        "tests/e2e/specs/loops.functional.spec.js:501,700-702,707,1043-1044,1144,1149-1152",
         "music_app/services/saved_loops_postgres.py:125-167",
         "music_app/services/loops.py:252-279,370-381",
         "tests/e2e/support/baseFixtures.js:364-369",

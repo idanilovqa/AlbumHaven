@@ -1,4 +1,5 @@
 import { BasePage } from './basePage.js';
+import { waitForSettledMotion } from '../helpers/settledMotion.js';
 import { CompactPlayer } from './components/compactPlayer.js';
 import { PlaybackControlCluster } from './components/playbackControlCluster.js';
 import { SharedButton } from './components/sharedButton.js';
@@ -424,13 +425,9 @@ export class GlobalPlayer extends BasePage {
   }
 
   async readLoopActionVisualSnapshot() {
-    // Opening the editor widens the loop pod over 320 ms, and a hover changes colours with transitions: measure the
-    // drawn state, not a frame of the transition.
-    // parity-check: allow-read-only-measurement-evaluate -- wait for the playback controls' running transitions to finish
-    await this.expandedPlaybackControls.root.evaluate((root) => Promise.all(root.getAnimations({ subtree: true })
-      .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
-      // A transition replaced by a newer one settles with it.
-      .map(animation => animation.finished.then(() => 'finished', () => 'replaced'))));
+    // Opening the editor widens the loop pod over 320 ms, a hover changes colours with transitions, and a seekbar
+    // change unfolds the player's height from the document root: measure the drawn state, not a frame of the motion.
+    await waitForSettledMotion(this.player);
     const [
       clusterBounds,
       rootBounds,

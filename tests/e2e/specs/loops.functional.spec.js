@@ -6,6 +6,7 @@ import { GlobalPlayerActions, SettingsModalAppBarActions, UtilityAppearanceActio
 import { GlobalPlayer, SettingsModalAppBar, UtilityAppearanceTab, UtilityTabBar } from '../poms/index.js';
 import { LoginPage } from '../phase7/poms/authPages.js';
 import { expectTimingBudget } from '../helpers/timingBudget.js';
+import { authenticatedPagePost } from '../helpers/authenticatedPageRequest.js';
 import { PERFORMANCE_AUTH_PASSWORD, PERFORMANCE_AUTH_USERNAME } from '../support/performanceAuthentication.js';
 import {
   createLongPrefetchTrack,
@@ -25,6 +26,30 @@ const MEDIA_DURATION_TOLERANCE_SECONDS = 0.15;
 // The playing song's waveform appears about a second after its audio starts.
 const FIRST_SONG_WAVEFORM_BUDGET = Object.freeze({ targetMaximum: 1100, graceMs: 400 });
 const HANDLE_POSITION_TOLERANCE_SECONDS = 0.25;
+
+// The isolated app outlives a failed attempt, so its retry would open on the loops that attempt saved instead of the
+// empty Loops tab: delete every loop the test saved, whichever step it stopped at.
+const ownedLoopsTest = test.extend({
+  deleteOwnedLoops: [async ({ page }, use) => {
+    const loopIds = new Set();
+    const pending = [];
+    const recordCreatedLoop = (response) => {
+      if (response.request().method() !== 'POST' || new URL(response.url()).pathname !== '/loops/create') return;
+      pending.push(response.json().then(body => body?.loop?.id && loopIds.add(String(body.loop.id)), () => {}));
+    };
+    page.on('response', recordCreatedLoop);
+    await use();
+    page.off('response', recordCreatedLoop);
+    await Promise.all(pending);
+    for (const loopId of loopIds) {
+      const response = await authenticatedPagePost(page, '/loops/delete', { data: { loop_id: loopId } });
+      // 404: the test deleted it itself.
+      if (!response.ok() && response.status() !== 404) {
+        throw new Error(`Deleting owned loop ${loopId} failed with HTTP ${response.status()}.`);
+      }
+    }
+  }, { auto: true }],
+});
 
 function resolveOwnedLoopFixtureMedia(loopId) {
   const tempRoot = String(process.env.ALBUM_HAVEN_E2E_TEMP_ROOT || '').trim();
@@ -384,7 +409,7 @@ test('FTC-SETTINGS-L02 native panel drag persists order while another loop retai
   }
 });
 
-test(`${CASE_ID} fake-data bottom-player loop save and Utility Loops playback stay grouped under one track`, { tag: '@area:loops' }, async ({
+ownedLoopsTest(`${CASE_ID} fake-data bottom-player loop save and Utility Loops playback stay grouped under one track`, { tag: '@area:loops' }, async ({
   galleryActions,
   globalPlayerActions,
   playbackEvidence,

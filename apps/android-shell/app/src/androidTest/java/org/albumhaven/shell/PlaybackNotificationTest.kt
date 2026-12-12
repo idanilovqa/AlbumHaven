@@ -48,7 +48,8 @@ class PlaybackNotificationTest {
     private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
     private val track = SyntheticTrack(tag = 5, frames = 120L * RATE)
     private val short = SyntheticTrack(tag = 6, frames = 3L * RATE)
-    private val origin = DeviceOrigin(FakeAhpcServer(listOf(track, short))).start(DeviceOrigin.DEV_PORT)
+    // The real service decodes with the device's own decoders, which play real FLAC, not the fake codec.
+    private val origin = DeviceOrigin(FakeAhpcServer(listOf(track, short)).also { it.realFlac = true }).start(DeviceOrigin.DEV_PORT)
     private var connection: ServiceConnection? = null
     private lateinit var handle: PlaybackServiceHandle
     private val item = item(track)

@@ -50,9 +50,12 @@ class _InventoryTables:
         self.statements = 0
         self.values_sent = 0
         self.album_walk_steps = 0
+        # The one-time signature backfill's row (0363); `unsigned` marks a listing stored before signatures.
+        self.backfill: dict[str, object] | None = None
+        self.batch_rows_read = 0
 
-    def seed(self, album: Path, tracks: list[Path]) -> None:
-        self.listings[root_key(album)] = {"revision": 1, "indexed": 1, "claimed": False}
+    def seed(self, album: Path, tracks: list[Path], *, unsigned: bool = False) -> None:
+        self.listings[root_key(album)] = {"revision": 1, "indexed": 1, "claimed": False, "unsigned": unsigned}
         self.contexts[context_key([str(track) for track in tracks])] = {
             "paths": [root_key(track) for track in tracks], "root": root_key(album), "revision": 1, "claimed": False,
         }
@@ -80,6 +83,8 @@ class _InventoryTables:
         self.written += 1
 
     def _answer(self, sql: str, params) -> list[dict[str, object]]:
+        if "local_cover_signature_backfill" in sql or sql.startswith("with batch as"):
+            return self._backfill(sql, params)
         if "pg_try_advisory_lock" in sql:
             return [{"acquired": True}]
         if "pg_advisory_unlock" in sql:
@@ -109,7 +114,8 @@ class _InventoryTables:
             return []
         if "update library.local_cover_inventories set candidates" in sql:
             row = self.listings[params["root"]]
-            self._write(row, indexed=row["revision"], claimed=False)
+            signed = all("picture_signature" in candidate for candidate in params["candidates"].obj)
+            self._write(row, indexed=row["revision"], claimed=False, unsigned=not signed)
             return [{"root_path": params["root"]}]
         if "update library.local_albums as albums set metadata" in sql:
             # A published folder's albums already record its images' hashes: no album row changes.
@@ -130,6 +136,33 @@ class _InventoryTables:
         if "set root_path = null" in sql:
             return self._invalidate_contexts(params)
         raise AssertionError(f"unexpected inventory statement: {sql}")
+
+    def _backfill(self, sql: str, params) -> list[dict[str, object]]:
+        if sql.startswith("insert into library.local_cover_signature_backfill"):
+            if self.backfill is None:
+                self.backfill = {"after_root_path": None, "walked_folders": 0, "total_folders": len(self.listings),
+                                 "completed": False}
+                self.written += 1
+            return []
+        if sql.startswith("select after_root_path"):
+            return [dict(self.backfill)] if self.backfill else []
+        if sql.startswith("with batch as"):
+            after = params["after"] or ""
+            batch = sorted(key for key in self.listings if key > after)[:params["limit"]]
+            self.batch_rows_read += len(batch)
+            for key in batch:
+                row = self.listings[key]
+                if row["unsigned"] and row["indexed"] == row["revision"]:
+                    self._write(row, revision=row["revision"] + 1, claimed=False)
+            return [{"root_path": key, "unsigned": self.listings[key]["unsigned"]} for key in batch]
+        if "set completed_at = now()" in sql:
+            self._write(self.backfill, completed=True)
+            return []
+        if "set after_root_path" in sql:
+            self._write(self.backfill, after_root_path=params["through"],
+                        walked_folders=self.backfill["walked_folders"] + params["walked"])
+            return []
+        raise AssertionError(f"unexpected backfill statement: {sql}")
 
     def _claim_context(self, params) -> list[dict[str, object]]:
         for key, row in self.contexts.items():
@@ -185,7 +218,7 @@ class _InventoryTables:
         return changed
 
 
-def _seed_library(base: Path, album_count: int):
+def _seed_library(base: Path, album_count: int, *, unsigned: bool = False):
     """`album_count` listed albums in Main and one in a second root, all untouched for a day."""
     roots = [
         {"id": root_id, "path": str((base / root_id).resolve()), "layout_mode": "artist", "category": category}
@@ -210,7 +243,7 @@ def _seed_library(base: Path, album_count: int):
                 "track_number": number, "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION, "release_date": None,
                 "library_root_id": "main" if index < album_count else "extra",
             }
-        tables.seed(album, tracks)
+        tables.seed(album, tracks, unsigned=unsigned)
     for folder in [path for path in base.rglob("*") if path.is_dir()]:
         os.utime(folder, (long_ago, long_ago))
     config = {
@@ -631,6 +664,85 @@ def test_local_cover_inventory_contract_relists_only_changed_folders_at_producti
     growth = entry["growth"]
     measure_scale_pair(
         interaction_id=_WORKER,
+        small=entry["cardinalities"]["small"],
+        large=entry["cardinalities"]["production"],
+        run=run,
+        budgets=entry["budgets"],
+        growth=(growth["metric"], growth["largeMinusSmallMax"]),
+    )
+
+
+_SIGNATURE_BACKFILL = "py:services/local_cover_inventory.py#LocalCoverInventoryWorker._run_signature_backfill"
+
+
+def test_signature_backfill_contract_works_in_fixed_batches_and_ends_at_its_marker(tmp_path, monkeypatch):
+    """Owner 2026-12-08 (0363): the one-time pass over listings stored before picture signatures. However large the
+    library, each batch reads, marks and lists at most one batch of folders; every folder is listed once; and a
+    start after the completion marker reads that row and nothing else. Measured: the heaviest batch."""
+    from dataclasses import asdict, fields
+
+    from music_app.services import local_cover_inventory
+    from tests.py.bounded_interactions import _checked_in_entries
+
+    def run(album_count: int) -> OperationCounts:
+        library = _seed_library(tmp_path / str(album_count), album_count - 1, unsigned=True)
+        tables, worker = library.tables, library.worker
+        repository = worker.repository
+        monkeypatch.setattr(cover_workflow, "get_library_roots", lambda _config: list(library.roots))
+        counts = OperationCounts()
+        heaviest = OperationCounts()
+        mark = {}
+
+        def snapshot():
+            return {**asdict(counts), "sql_statements": tables.statements, "affected_rows": tables.written,
+                    "candidate_rows": tables.batch_rows_read}
+
+        def measured(method):
+            def call(*args):
+                result = method(*args)
+                now = snapshot()
+                for field in fields(OperationCounts):
+                    if isinstance(now.get(field.name), (int, float)):
+                        delta = now[field.name] - mark.get(field.name, 0)
+                        setattr(heaviest, field.name, max(getattr(heaviest, field.name), delta))
+                mark.update(now)
+                return result
+            return call
+
+        monkeypatch.setattr(repository, "advance_signature_backfill", measured(repository.advance_signature_backfill))
+        worker._foreground_at -= 3600  # nobody is browsing: background work runs
+        with count_filesystem_and_media(monkeypatch, counts):
+            mark.update(snapshot())
+            backfill = threading.Thread(target=worker._run_signature_backfill)
+            backfill.start()
+
+            def next_pass(_timeout=None):
+                if not backfill.is_alive():
+                    worker._stop.set()
+                time.sleep(0.001)
+                return True
+
+            monkeypatch.setattr(worker._wake, "wait", next_pass)
+            worker._run()
+            backfill.join(10)
+        assert not backfill.is_alive()
+        assert sorted(tables.listed) == sorted(tables.listings), "every unsigned folder is listed exactly once"
+        assert not any(row["unsigned"] for row in tables.listings.values())
+        assert tables.backfill["completed"] and tables.backfill["walked_folders"] == album_count
+        assert worker.signature_backfill_progress is None
+        assert tables.album_walk_steps == 0, "nothing walks the library's albums"
+
+        written, tables.statements = tables.written, 0
+        restarted = LocalCoverInventoryWorker(library.config, repository=repository, logger=worker._logger)
+        restarted._run_signature_backfill()
+        assert (tables.statements, tables.written) == (2, written), "after the marker: its row is read, nothing else"
+        assert local_cover_inventory._SIGNATURE_BACKFILL_BATCH == 100
+        return heaviest
+
+    entry = _checked_in_entries()[_SIGNATURE_BACKFILL]
+    growth = entry["growth"]
+    measure_scale_pair(
+        interaction_id=_SIGNATURE_BACKFILL,
         small=entry["cardinalities"]["small"],
         large=entry["cardinalities"]["production"],
         run=run,

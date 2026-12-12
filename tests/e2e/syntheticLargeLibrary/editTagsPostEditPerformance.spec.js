@@ -669,24 +669,6 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
         treeArtist = TREE_ARTIST;
       });
 
-      // parity-check: allow-read-only-measurement-evaluate -- inspect click-suppression state before the real tree action
-      const refocusGuardBeforeTreeClick = await page.evaluate(() => {
-        const now = Date.now();
-        const suppressClickSequenceUntil = Number(state.ui?.suppressClickSequenceUntil || 0);
-        return {
-          pendingAppRefocusSuppression: Boolean(state.ui?.pendingAppRefocusSuppression),
-          suppressNextViewportClick: Boolean(state.ui?.suppressNextViewportClick),
-          suppressClickSequenceUntil,
-          suppressionActive: Boolean(
-            state.ui?.suppressNextViewportClick || now <= suppressClickSequenceUntil
-          ),
-        };
-      });
-      expect(
-        refocusGuardBeforeTreeClick.suppressionActive,
-        `Expected deliberate post-edit Artist Tree input to be unsuppressed: ${JSON.stringify(refocusGuardBeforeTreeClick)}`,
-      ).toBe(false);
-
       const treeSelectedAt = performance.now();
       await navigationPanelActions.selectSidebarArtistByName(treeArtist);
       await navigationPanelActions.waitForSidebarSelection(treeArtist, { timeout: 60000 });

@@ -432,7 +432,16 @@ function openAlbumOnDiscogs(album) {
     showRepairAlert('No album selected for Discogs search.', 'error');
     return;
   }
-  window.open(buildDiscogsSearchUrl(album), '_blank', 'noopener,noreferrer');
+  // Owner 2026-11-16: a known Discogs artist opens its page; only an unknown one falls back to a search.
+  window.open(album.musicbrainz_artist?.discogs_url || buildDiscogsSearchUrl(album), '_blank', 'noopener,noreferrer');
+}
+
+function buildMusicBrainzReleaseSearchUrl(album) {
+  // Owner 2026-11-16: a certain MusicBrainz artist opens its page; only an unknown one falls back to a search.
+  if (album?.musicbrainz_artist?.musicbrainz_url) return album.musicbrainz_artist.musicbrainz_url;
+  const query = [album?.album_artist, album?.name, album?.year]
+    .map(value => String(value ?? '').trim()).filter(Boolean).join(' ');
+  return `https://musicbrainz.org/search?query=${encodeURIComponent(query)}&type=release&method=indexed`;
 }
 
 function buildUtilityCollapsibleSection(sectionKey, title, contentHtml) {
@@ -559,13 +568,108 @@ function buildDetectedProblemsHtml(album) {
   const selected = Object.values(state.utility.proposalSelections || {}).some(Boolean);
   return `<div class="sr-only" data-problem-exclusion-status role="status" tabindex="-1"></div>
     <div class="utility-album-problem-labels">${albumProblems}</div>
-    <h4 class="utility-detail-section-title">Detected problems</h4>
-    ${table ? `<div class="utility-detected-table">${table}</div>` : `<p class="utility-detail-meta">${albumRows.length ? 'Only album-level problems found. No per-track problems.' : 'No per-track problems found.'}</p>`}
+    ${table ? `<h4 class="utility-detail-section-title">Detected problems</h4><div class="utility-detected-table">${table}</div>` : ''}
     ${albumProblems || tableRows.length || separateActions || getIgnoredRepairRowKeys().length ? `<div class="utility-detected-actions">
       ${separateActions}
       ${ButtonComponent.renderButton({ label: 'Create Exception', variant: 'primary', className: 'utility-exception-action', disabled: !getIgnoredRepairRowKeys().length || !album.allowed_actions?.['library.rules.manage'], attributes: { 'data-open-exclusion-confirm': '1' } })}
       ${tableRows.length ? ButtonComponent.renderButton({ label: 'Apply', variant: 'primary', className: 'utility-detail-apply', disabled: !selected || !album.allowed_actions?.['library.files.edit_tags'] || !getApplicableProblemSuggestions().length || Boolean(state.utility.proposalApplyBusy), attributes: { 'data-apply-problem-suggestions': '1' } }) : ''}
     </div>` : ''}`;
+}
+
+function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-review') {
+  const copies = Array.isArray(album?.duplicate_copy_review) ? album.duplicate_copy_review : [];
+  if (copies.length < 2) return '';
+  const canDelete = album?.allowed_actions?.['library.inventory.manage'] === true
+    && album?.allowed_actions?.['library.covers.delete'] === true;
+  const lengthLabel = (seconds) => {
+    if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return 'Unknown';
+    const total = Math.round(seconds);
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor(total / 60) % 60;
+    const remainder = String(total % 60).padStart(2, '0');
+    return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${remainder}` : `${minutes}:${remainder}`;
+  };
+  const meta = (value) => `<span class="duplicate-copy-review__meta">${escapeHtml(value)}</span>`;
+  const columnsConfig = [
+    { key: 'number', label: '#' }, { key: 'track', label: 'Track / file' },
+    { key: 'artist', label: 'Artist' }, { key: 'year', label: 'Year' },
+    { key: 'format', label: 'Format' }, { key: 'quality', label: 'Quality' },
+    { key: 'length', label: 'Length' },
+  ].map(column => ({ ...column, visibility: 'desktop' })).concat([
+    { key: 'mobile-track', label: 'Track / file', visibility: 'mobile' },
+    { key: 'mobile-technical', label: 'Technical / length', visibility: 'mobile' },
+  ]);
+  const content = copies.map((copy, copyIndex) => {
+    const copyLabel = `Copy ${copy.copy_number}`;
+    const deleteButton = canDelete && copy.copy_ref
+      ? ButtonComponent.renderActionButton({
+        icon: 'delete',
+        semantic: 'destructive',
+        ariaLabel: `Permanently delete ${copyLabel} folder`,
+        title: `Permanently delete ${copyLabel} folder`,
+        className: 'duplicate-copy-review__delete',
+        attributes: {
+          'data-delete-duplicate-copy': String(copy.copy_number),
+          'data-copy-ref': String(copy.copy_ref),
+          'data-copy-label': copyLabel,
+        },
+      }) : '';
+    const id = `${idPrefix}-${copyIndex + 1}`;
+    const tracks = Array.isArray(copy.tracks) ? copy.tracks : [];
+    const table = buildUtilityCompactTable({
+      id: `${id}-tracks`, ariaLabel: `${copyLabel} files`,
+      headers: 'visible', density: 'compact', frame: 'none', overflow: 'none',
+      mobile: 'grouped', mobileColumns: 'minmax(0,1.4fr) minmax(0,1fr)',
+      columns: '32px minmax(0,1.5fr) minmax(0,1fr) 44px 54px minmax(0,1.2fr) 54px',
+      columnsConfig,
+      rows: tracks.map((track, index) => {
+        const number = track.track_number ?? '—';
+        const position = `${track.disc_number ? `${track.disc_number}.` : ''}${number}`;
+        const title = track.title || track.file_name || 'Unknown track';
+        const file = track.path || track.file_name || 'Unknown file';
+        const artist = track.artist || 'Unknown';
+        const year = track.year ?? 'Unknown';
+        const format = track.format || 'Unknown';
+        const bitDepth = track.bit_depth == null && ['MP3', 'AAC', 'OGG', 'OPUS', 'M4A'].includes(String(format).toUpperCase())
+          ? 'Not applicable' : track.bit_depth == null ? 'Unknown' : `${track.bit_depth}-bit`;
+        const quality = [
+          `Codec: ${track.codec || 'Unknown'}`,
+          `Bitrate: ${track.bitrate == null ? 'Unknown' : `${track.bitrate / 1000} kbps`}`,
+          `Sample rate: ${track.sample_rate == null ? 'Unknown' : `${track.sample_rate / 1000} kHz`}`,
+          `Bit depth: ${bitDepth}`,
+        ].map(meta).join('');
+        const length = lengthLabel(track.duration_seconds);
+        const trackHtml = `<span class="duplicate-copy-review__track-title">${escapeHtml(title)}</span><span class="duplicate-copy-review__meta duplicate-copy-review__path">${escapeHtml(file)}</span>`;
+        return { key: String(index + 1), cells: {
+          number: escapeHtml(position), track: trackHtml,
+          artist: escapeHtml(artist), year: escapeHtml(year), format: escapeHtml(format),
+          quality, length: escapeHtml(length),
+          'mobile-track': `<span>${escapeHtml(`${position} · ${title}`)}</span>${meta(`${artist} · ${year}`)}${meta(file)}`,
+          'mobile-technical': `<span>${escapeHtml(format)}</span>${quality}${meta(`Length: ${length}`)}`,
+        } };
+      }),
+      emptyHtml: 'No track details available.',
+    });
+    // Native disclosure owns keyboard and open state. New payload markup starts
+    // collapsed; CSS-only resize keeps the mounted disclosure intact.
+    return buildCompactDataTableDisclosure({
+      className: 'duplicate-copy-review__copy',
+      summaryClassName: 'duplicate-copy-review__heading',
+      contentClassName: 'duplicate-copy-review__content',
+      attributes: {
+        ...(copy.copy_ref ? { 'data-copy-ref': copy.copy_ref } : {}),
+      },
+      summaryAttributes: { id },
+      summaryHtml: `<span class="duplicate-copy-review__summary"><span><strong>${escapeHtml(copyLabel)}</strong> · ${escapeHtml(copy.track_count)} ${copy.track_count === 1 ? 'track' : 'tracks'} · ${escapeHtml(lengthLabel(copy.total_duration_seconds))}</span>${meta(copy.folder_path || copy.folder_name || 'Unknown folder')}</span>${deleteButton}`,
+      contentHtml: table,
+    });
+  }).join('');
+  return `<section class="utility-detail-section duplicate-copy-review"><h4 class="utility-detail-section-title">Duplicate copies</h4>${content}</section>`;
+}
+
+// Open In File Explorer for the selected entry (an album, or a CUE sheet without album).
+function buildProblematicOpenFolderButtonHtml(disabled) {
+  return ButtonComponent.renderActionButton({ ariaLabel: 'Open In File Explorer', title: 'Open In File Explorer', presentation: 'bare', className: 'track-modal-folder album-details-header__action', iconClass: 'album-details-header__action-icon album-details-header__action-icon--folder', disabled, attributes: { 'data-open-problematic-album-folder': '1' } });
 }
 // Folders reach only path readers: the server sends them to no one else (owner, 2026-11-25).
 function buildProblematicFolderMeta(kind, folders, singular, plural) {
@@ -582,6 +686,12 @@ function buildProblemCurrentValuesHtml(values) {
 }
 function buildProblematicAlbumDetail(album) {
   if (!album) {
+    if (state.utility.duplicateCopyRemovalPending) {
+      return `<div class="utility-empty-state utility-duplicate-removal-pending" role="status" aria-live="polite">
+        <div class="ui-spinner" aria-hidden="true"></div>
+        <div>A copy of this album is going to be deleted. You can browse other entries.</div>
+      </div>`;
+    }
     return '<div class="utility-empty-state">Select an album to inspect its problematic tags.</div>';
   }
   const reasons = Array.isArray(album.problem_reasons) ? album.problem_reasons : [];
@@ -635,15 +745,21 @@ function buildProblematicAlbumDetail(album) {
           </button>
         ` : ''}
       </div>
-        <div class="utility-detail-context-actions">
-          ${ButtonComponent.renderActionButton({ presentation: 'bare', ariaLabel: 'Open In File Explorer', title: 'Open In File Explorer', iconClass: 'album-details-header__action-icon album-details-header__action-icon--folder', disabled: !album.allowed_actions?.['library.files.open_location'], attributes: { 'data-open-problematic-album-folder': '1' } })}
-          ${ButtonComponent.renderActionButton({ presentation: 'bare', ariaLabel: 'Edit Tags', title: 'Edit Tags', iconClass: 'album-details-header__action-icon album-details-header__action-icon--edit', disabled: !album.allowed_actions?.['library.files.edit_tags'], attributes: { 'data-open-tag-editor': '1' } })}
-          ${hasCoverProblemReason ? ButtonComponent.renderActionButton({ presentation: 'bare', ariaLabel: 'Fetch cover', title: 'Fetch cover', icon: 'cover', disabled: !album.allowed_actions?.['library.covers.fetch'], attributes: { 'data-fetch-problematic-cover': '1' } }) : ''}
-          ${ButtonComponent.renderActionButton({ presentation: 'bare', ariaLabel: 'Find on Discogs', title: 'Find on Discogs', icon: 'search', attributes: { 'data-find-on-discogs': '1' } })}
+      <div class="utility-detail-header-actions">
+        <div class="utility-detail-service-actions">
+          ${ButtonComponent.renderActionButton({ ariaLabel: 'Find on Discogs', title: 'Find on Discogs', presentation: 'bare', className: 'ui-external-link--discogs', iconClass: 'ui-external-link__icon', attributes: { 'data-find-on-discogs': '1' } })}
+          ${ButtonComponent.renderActionButton({ ariaLabel: 'Find on MusicBrainz', title: 'Find on MusicBrainz', presentation: 'bare', className: 'ui-external-link--musicbrainz', iconClass: 'ui-external-link__icon', attributes: { 'data-open-musicbrainz-url': buildMusicBrainzReleaseSearchUrl(album) } })}
         </div>
+        <div class="utility-detail-context-actions">
+          ${buildProblematicOpenFolderButtonHtml(!album.allowed_actions?.['library.files.open_location'])}
+          ${hasCoverProblemReason ? ButtonComponent.renderActionButton({ ariaLabel: 'Fetch cover', title: 'Fetch cover', icon: 'cover', presentation: 'bare', className: 'album-details-header__action', disabled: !album.allowed_actions?.['library.covers.fetch'], attributes: { 'data-fetch-problematic-cover': '1' } }) : ''}
+          ${ButtonComponent.renderActionButton({ ariaLabel: 'Edit Tags', title: 'Edit Tags', presentation: 'bare', className: 'track-modal-edit-tags album-details-header__action', iconClass: 'album-details-header__action-icon album-details-header__action-icon--edit', disabled: !album.allowed_actions?.['library.files.edit_tags'], attributes: { 'data-open-tag-editor': '1' } })}
+        </div>
+      </div>
     </div>
     ${moveActionsHtml ? buildUtilityCollapsibleSection('moves', 'Move Album', moveActionsHtml) : ''}
     ${buildDetectedProblemsHtml(album)}
+    ${buildDuplicateCopyReviewHtml(album)}
   `;
 }
 
@@ -1851,6 +1967,22 @@ function takeAlbumsCreditingArtist(groups, artist) {
   return taken;
 }
 
+const COPY_TRACK_COUNT_FIELDS = ['copy_track_count', 'copy_total_duration_seconds', 'copy_total_duration_display'];
+
+// A save's albums list every track row, copies included; the server says which copy the card counts
+// (DUP-COUNT-01). Its answer replaces any the visible card held; without one the card counts its tracks.
+function adoptServerCopyTrackCount(album, serverAlbum) {
+  const known = Boolean(serverAlbum) && Object.prototype.hasOwnProperty.call(serverAlbum, 'copy_track_count');
+  if (!album || typeof album !== 'object' || (!known && COPY_TRACK_COUNT_FIELDS.every((field) => album[field] == null))) {
+    return album;
+  }
+  const adopted = { ...album };
+  COPY_TRACK_COUNT_FIELDS.forEach((field) => {
+    adopted[field] = known ? (serverAlbum[field] ?? null) : null;
+  });
+  return adopted;
+}
+
 function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
   const incomingCandidates = Array.isArray(updatedAlbums) ? updatedAlbums.filter(Boolean) : [];
   const originalAlbum = options.originalAlbum || null;
@@ -1875,7 +2007,7 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
       const remainingPaths = new Set(remainingTracks.map(track => String(track.path || '')));
       const duration = remainingTracks.reduce((sum, track) => sum + (Number(track.duration_seconds) || 0), 0);
       // Save responses contain edited destinations, not necessarily the untouched source.
-      incomingCandidates.push({ ...originalAlbum, tracks: remainingTracks,
+      incomingCandidates.push({ ...originalAlbum, tracks: remainingTracks, copy_track_count: null,
         track_paths: Array.from(remainingPaths), track_count_preview: remainingTracks.length,
         total_duration_seconds: duration, total_duration_display: formatCanonicalAlbumDuration(duration),
         ...(Array.isArray(originalAlbum.track_rows) ? { track_rows: originalAlbum.track_rows.filter(row => remainingPaths.has(String(row.path || row.track_ref || ''))) } : {}),
@@ -1887,8 +2019,9 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
     incomingCandidates,
     visibleAlbums,
     originalAlbum,
-  ).map((candidate) => (
-    enrichChangedLogicalReleaseFromHydratedAlbumIndex(candidate, originalAlbum)
+  ).map((candidate, index) => adoptServerCopyTrackCount(
+    enrichChangedLogicalReleaseFromHydratedAlbumIndex(candidate, originalAlbum),
+    incomingCandidates[index],
   ));
   const removalPaths = new Set();
   candidates.forEach((album) => {
@@ -1898,7 +2031,10 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
     getAlbumTrackPaths(originalAlbum).forEach((path) => removalPaths.add(path));
   }
 
-  const replacementIdentityAliases = new Set();
+  // An album the save emptied is gone from the library, whatever tracks its card lists.
+  const replacementIdentityAliases = new Set(
+    (options.retiredAlbumKeys || []).map((key) => String(key || '').trim()).filter(Boolean),
+  );
   [...candidates, originalAlbum].filter(Boolean).forEach((album) => {
     [
       album.key,
@@ -2628,15 +2764,18 @@ async function watchSaveTask(taskId, context = {}) {
         const completionMessage = String(
           context.tagEditAlert?.completionMessage || '',
         ).trim();
+        // EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): a partly saved edit names the tracks it could not save.
+        const unsaved = context.tagEditAlert?.unsaved;
         // Owner (2026-11-19): "Saved" shows once the server has accepted the save; the Gallery
         // refetch below still runs and corrects the cards.
-        if (completionMessage && !completionAnnounced) {
+        if ((completionMessage || unsaved) && !completionAnnounced) {
           completionAnnounced = true;
           const completionWarnings = (Array.isArray(data.warnings) ? data.warnings : [])
             .map((warning) => String(warning || '').trim())
             .filter(Boolean);
           const hasCompletionWarning = completionWarnings.length > 0;
-          showRepairAlert(
+          if (unsaved) showRepairAlert([unsaved.message, ...completionWarnings].join(' '), 'warning', null, unsaved.options);
+          else showRepairAlert(
             [completionMessage, ...completionWarnings].join(' '),
             hasCompletionWarning ? 'warning' : 'success',
             hasCompletionWarning ? 8000 : 2000,
@@ -2696,6 +2835,8 @@ async function watchSaveTask(taskId, context = {}) {
           Array.isArray(data.updated_albums) ? data.updated_albums : [],
           context.tagEdits,
         );
+        // Albums the save joined into another: their cards go, even those that list no tracks.
+        const retiredAlbumKeys = Array.isArray(data.retired_album_keys) ? data.retired_album_keys : [];
         const structuralTagEditRequiresMountedGalleryChildReplacement = (
           tagEditsRequireMountedGalleryChildReplacement(context.tagEdits)
         );
@@ -2771,6 +2912,7 @@ async function watchSaveTask(taskId, context = {}) {
                   originalAlbum,
                   preserveScroll: true,
                   tagEdits: context.tagEdits,
+                  retiredAlbumKeys,
                 },
               );
               if (reconciledAlbums.length) modalUpdatedAlbums = reconciledAlbums;
@@ -2849,6 +2991,7 @@ async function watchSaveTask(taskId, context = {}) {
                       originalAlbum,
                       preserveScroll: true,
                       tagEdits: context.tagEdits,
+                      retiredAlbumKeys,
                     },
                   );
                   if (reconciledAlbums.length) modalUpdatedAlbums = reconciledAlbums;
@@ -2875,6 +3018,7 @@ async function watchSaveTask(taskId, context = {}) {
                 originalAlbum,
                 preserveScroll: true,
                 tagEdits: context.tagEdits,
+                retiredAlbumKeys,
               },
             );
             if (reconciledAlbums.length) modalUpdatedAlbums = reconciledAlbums;
@@ -2892,6 +3036,7 @@ async function watchSaveTask(taskId, context = {}) {
               originalAlbum,
               preserveScroll: true,
               tagEdits: context.tagEdits,
+              retiredAlbumKeys,
             },
           );
           if (reconciledAlbums.length) modalUpdatedAlbums = reconciledAlbums;
@@ -3000,6 +3145,8 @@ async function watchSaveTask(taskId, context = {}) {
           await settleProblematicSaveTaskMutation(normalizedId, { reconcileSelection: true });
         }
         restoreOwnedAbsoluteScroll();
+        // The saved collections replace the tree's counts from the edit (owner 2026-11-18).
+        if (typeof syncCustomCollectionsAfterTagEdit === 'function') syncCustomCollectionsAfterTagEdit({ fresh: true });
         settleTagEditViewMutation(tagEditMutationClaim);
         return;
       }
@@ -3074,19 +3221,33 @@ async function watchSaveTask(taskId, context = {}) {
   settleTagEditViewMutation(tagEditMutationClaim);
 }
 
+// The copies of Album Details kept once opened are not touched here: forgetTagEditedAlbumDetails drops only those of
+// the albums the save changed, and every other card the save's answer refreshes leaves its copy alone.
 function cacheTagEditCandidateAlbums(candidates, sourceAliasOwner, sourceAliases, options = {}) {
   if (typeof cacheHydratedTrackModalAlbum !== 'function') return;
+  const cacheOptions = { ...options, keepOpenedCopies: true };
   candidates.filter((candidate) => candidate !== sourceAliasOwner).forEach((candidate) => {
     const candidateRequestKey = String(getAlbumRequestKey(candidate) || '').trim();
-    cacheHydratedTrackModalAlbum(candidateRequestKey, candidate, options);
+    cacheHydratedTrackModalAlbum(candidateRequestKey, candidate, cacheOptions);
   });
   if (!sourceAliasOwner) return;
   const sourceRequestKey = String(getAlbumRequestKey(sourceAliasOwner) || '').trim();
   cacheHydratedTrackModalAlbum(
     sourceRequestKey,
     sourceAliasOwner,
-    { ...options, aliases: sourceAliases },
+    { ...cacheOptions, aliases: sourceAliases },
   );
+}
+
+// A tag save drops the kept copies (album-details-cache.js) of the album it edited and of any album its tracks moved
+// to, so an old copy never shows over the user's change. The other albums its answer names keep theirs.
+function forgetTagEditedAlbumDetails(originalAlbum, candidates) {
+  if (typeof forgetOpenedAlbumDetails !== 'function' || typeof getTrackModalAlbumKeyAliases !== 'function') return;
+  const originalPaths = getAlbumTrackPaths(originalAlbum);
+  const edited = [originalAlbum, ...candidates.filter((candidate) => (
+    albumsShareLogicalReleaseIdentity(candidate, originalAlbum) || albumsShareTrackPath(candidate, originalPaths)
+  ))];
+  forgetOpenedAlbumDetails(edited.flatMap((album) => getTrackModalAlbumKeyAliases(getAlbumRequestKey(album), album)));
 }
 
 function preserveHydratedModalAfterFailedSave(candidate, originalAlbum, enabled = false) {
@@ -3182,6 +3343,7 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
         : completeTagEditMergeDestination(candidate)
     ));
   if (!candidates.length) return;
+  forgetTagEditedAlbumDetails(originalAlbum, candidates);
   if (!modalOpen) {
     if (typeof cacheHydratedTrackModalAlbum !== 'function') return;
     const aliases = new Set([
@@ -3268,7 +3430,10 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
   renderTrackModalRelease(state.modalReleases[state.modalReleaseIndex] || modalAlbum);
 }
 
-function updateTrackModalIfStillShowingAlbum(originalAlbum, updatedAlbums) {
+// `coverFields`: the change was a cover save, which never changes the album. The open release keeps its identity,
+// tracks, release tabs and second artbox and takes only the saved cover fields (owner 2026-12-11, Dragonland -
+// Holy War: rebuilding the releases from the save's answer dropped the second artbox and closed Album Details).
+function updateTrackModalIfStillShowingAlbum(originalAlbum, updatedAlbums, options = {}) {
   const modalOpen = !document.getElementById('track-modal')?.hidden;
   if (!modalOpen) return;
   const currentAlbum = state.modalReleases[state.modalReleaseIndex] || null;
@@ -3278,6 +3443,11 @@ function updateTrackModalIfStillShowingAlbum(originalAlbum, updatedAlbums) {
   if (!currentPaths.size || !originalPaths.size) return;
   const stillShowingOriginalAlbum = Array.from(currentPaths).some((path) => originalPaths.has(path));
   if (!stillShowingOriginalAlbum) return;
+  if (options.coverFields) {
+    Object.assign(currentAlbum, options.coverFields);
+    renderTrackModalRelease(currentAlbum);
+    return;
+  }
   updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums);
 }
 
@@ -3952,6 +4122,44 @@ const MUSICBRAINZ_RETRY_POLL_LIMIT = 90;
 
 function isMusicBrainzArtistProblem(item) {
   return item?.entity_kind === 'artist';
+}
+
+// A CUE sheet whose audio file has no album is listed on its own (owner, 2026-12-11): its entry names the sheet
+// file and the problem, and has no album to open, edit or play.
+function isCueSheetProblem(item) {
+  return item?.entity_kind === 'cue_sheet';
+}
+
+function buildCueSheetProblemDetail(item) {
+  const name = String(item.name || '').trim() || 'CUE sheet';
+  const reason = String(item.problem_reasons?.[0] || '');
+  const trackCount = Number(item.track_count || 0);
+  const facts = [
+    item.cue_source_kind === 'embedded' ? 'CUE sheet embedded in its audio file' : 'CUE sheet',
+    item.album_artist ? `Performer: ${item.album_artist}` : '',
+    item.cue_title ? `Title: ${item.cue_title}` : '',
+    trackCount ? `${trackCount} track${trackCount === 1 ? '' : 's'}` : '',
+  ].filter(Boolean);
+  // Its folder reaches path readers only (owner, 2026-12-11: "put path to the cue sheet, so user can open it ... for
+  // owners only"; "The path should be the path to the folder, not to the file"), and opens only where this client
+  // may open one. Its Path row and problem label sit where an album's do.
+  const folders = Array.isArray(item.open_directory_paths) ? item.open_directory_paths : [];
+  const canOpenFolder = Boolean(item.allowed_actions?.['library.files.open_location']) && folders.length > 0;
+  return `<div class="utility-detail-header" data-cue-sheet-problem="${escapeHtml(item.key)}">
+      <div class="utility-detail-cover">${buildAlbumArtboxHtml({ state: 'missing', label: `CUE sheet ${name}` })}</div>
+      <div class="utility-detail-summary">
+        <h3 class="utility-detail-title">${escapeHtml(name)}</h3>
+        ${facts.map((fact) => `<div class="utility-detail-meta">${escapeHtml(fact)}</div>`).join('')}
+        ${buildProblematicFolderMeta('cue', folders, 'Path', 'Paths')}
+      </div>
+      ${canOpenFolder ? `<div class="utility-detail-header-actions">
+        <div class="utility-detail-context-actions">
+          ${buildProblematicOpenFolderButtonHtml(false)}
+        </div>
+      </div>` : ''}
+    </div>
+    <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'error', message: reason })}</div>
+    <p class="utility-detail-meta" data-cue-sheet-problem-message>${escapeHtml(item.problem_message || '')}</p>`;
 }
 
 function readMusicBrainzArtistMbid(value) {

@@ -49,3 +49,11 @@
     0 0 6px color-mix(in srgb, var(--startup-progress-fill) 90%, transparent),
     0 0 16px color-mix(in srgb, var(--startup-progress-fill) 55%, transparent);
 }
+/* Load failure (owner 2026-12-05): the message and Reload sit centred, close under the header. */
+.startup-progress:has(> [data-startup-error]:not([hidden])) { gap: 12px; }
+/* :not([hidden]): this rule is as specific as `.startup-progress [hidden]` and comes later, so without it
+   the message and Reload showed under the bar on every load (owner 2026-12-09). */
+.startup-progress [data-startup-error]:not([hidden]) {
+  display: grid; justify-items: center; gap: 12px; text-align: center;
+}
+.startup-progress [data-startup-error] p { margin: 0; }

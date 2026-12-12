@@ -18,7 +18,8 @@ const OPEN_BUDGET = Object.freeze(performanceTimingBudget('problematic-files-foc
 const SELECT_PROMPT = 'Select an entry from the list to see the details.';
 const MIXED_REASON = 'Mixed album metadata in one folder';
 const TOOLTIP_SUFFIX = '. Open this track in Problematic Files';
-const normalizedPath = (value) => String(value || '').replace(/\\/g, '/').toLocaleLowerCase();
+const slashPath = (value) => String(value || '').replace(/\\/g, '/');
+const normalizedPath = (value) => slashPath(value).toLocaleLowerCase();
 
 test('FTC-UTIL-PROBLEMS-017 a fixed album leaves a filtered list that stays filtered and unselected and in place', { tag: ['@area:problematic-files', '@area:tag-edit'] }, async ({
   context,
@@ -366,6 +367,9 @@ test('FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and 
         const [card] = await utilityProblematicFilesActions.readVisibleListItems();
         expect(card.title, 'a loose card, never an Unknown Album').toBe('Loose Tracks');
         expect(normalizedPath(card.meta), 'the card names its folder').toBe(normalizedPath(`${folder}${subtitleTail}`));
+        // Owner (2026-12-11): the folder keeps its capitals, as the mixed-case "PF Loose ..." folder is written.
+        expect(slashPath(card.meta), 'the card names its folder in its own letter case')
+          .toBe(slashPath(`${folder}${subtitleTail}`));
         await utilityProblematicFilesActions.selectListItemByKey(card.key);
         looseEntryKeys.set(title, card.key);
         const [row] = (await utilityProblematicFilesActions.readDetectedTrackTable()).rows;

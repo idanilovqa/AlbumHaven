@@ -18,6 +18,16 @@ const test = base.extend({
 });
 
 const CASE_ID = 'FTC-APPEARANCE-001';
+// SETTINGS-NETZERO-01: Cancel closes Settings (an unsaved draft is discarded through the close button's dialog), so
+// a test that keeps working reopens Settings on the same Appearance section and sees the saved values.
+async function cancelAndReopenAppearance({ settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions }, section) {
+  await utilityAppearanceActions.cancel();
+  await settingsModalAppBarActions.openSettings();
+  await utilityTabBarActions.openTab('appearance');
+  await utilityAppearanceActions.waitForReady();
+  await utilityAppearanceActions.openSection(section);
+  await expect(utilityAppearanceActions.utilityAppearanceTab.editorFooter.status).toHaveText('Saved to your account');
+}
 test.describe(() => {
 test.use({ hasTouch: true });
 
@@ -45,7 +55,7 @@ test('FTC-SETTINGS-A01 shared search preserves the staged loop style and Save hy
   expect(await appearance.isRetainedEditor(editor)).toBe(true);
   await editor.dispose();
   await appearance.sidebar.search.fill('');
-  await utilityAppearanceActions.cancel();
+  await cancelAndReopenAppearance({ settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions }, 'seekbar');
   await expect(appearance.loopStyleButton(savedStyle)).toHaveAttribute('aria-pressed', 'true');
   await utilityAppearanceActions.expectSupportedDeviceControls();
   await appearance.loopStyleButton('companion').click();
@@ -91,7 +101,7 @@ test('FTC-SETTINGS-A01 shared search preserves the staged loop style and Save hy
   await appearance.editorFooter.reset.root.click();
   await expect(appearance.loopStyleButton('capsule')).toHaveAttribute('aria-pressed', 'true');
   await expect(appearance.liveLoopCluster).toHaveAttribute('data-loop-control-style', 'companion');
-  await utilityAppearanceActions.cancel();
+  await cancelAndReopenAppearance({ settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions }, 'seekbar');
   await expect(appearance.loopStyleButton('companion')).toHaveAttribute('aria-pressed', 'true');
   await settingsModalAppBarActions.closeSettings();
   await galleryActions.selectAlbumDetailsByIdentity({ artist: 'Album Haven Last.fm Fixture', album: 'Signed Scrobble Journey', year: '2026' });
@@ -460,7 +470,9 @@ test(`${CASE_ID} applies every Appearance control family to real UI and preserve
     await utilityAppearanceActions.openSection('seekbar');
     await utilityAppearanceActions.selectPlayerTab('waveform');
     await utilityAppearanceActions.chooseRecentWaveformColor('fill', PLAYER_COLORS.waveformEdge);
-    await utilityAppearanceActions.cancel();
+    await cancelAndReopenAppearance({ settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions }, 'seekbar');
+    await utilityAppearanceActions.selectPlayerTab('waveform');
+    await expect(appearance.waveformHex('fill')).toHaveValue(PLAYER_COLORS.waveformFill);
     await utilityAppearanceActions.choosePlayerTheme('classic-green');
     await expect(appearance.playerStyleHex('surface.start')).not.toHaveValue(PLAYER_COLORS.surfaceStart);
     const latestSet = appearance.latestPlayerSetButton;
@@ -476,8 +488,8 @@ test(`${CASE_ID} applies every Appearance control family to real UI and preserve
     await expect(appearance.waveformHex('edge')).toHaveValue(PLAYER_COLORS.waveformEdge);
     await expect(appearance.playerStyleHex('handles.color')).toHaveValue(PLAYER_COLORS.handle);
     await expect(appearance.compactStyleButton('floating')).toHaveAttribute('aria-pressed', 'true');
-    // Restoring the saved aggregate leaves no pending work to cancel or save.
-    await expect(appearance.editorFooter.secondary.root).toBeDisabled();
+    // Restoring the saved aggregate leaves no pending work to save; Cancel stays enabled to close Settings.
+    await expect(appearance.editorFooter.secondary.root).toBeEnabled();
     await expect(appearance.editorFooter.primary.root).toBeDisabled();
     await expect(appearance.editorFooter.status).toHaveText('Saved to your account');
   });
@@ -491,7 +503,7 @@ test(`${CASE_ID} applies every Appearance control family to real UI and preserve
     await expect(appearance.editorFooter.status).toHaveText('Unsaved appearance changes');
     await utilityAppearanceActions.openSection('backgrounds');
     await expect(appearance.paletteButton('steelblue')).toHaveAttribute('aria-pressed', 'true');
-    await utilityAppearanceActions.cancel();
+    await cancelAndReopenAppearance({ settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions }, 'backgrounds');
     await expect(appearance.paletteButton('paper')).toHaveAttribute('aria-pressed', 'true');
     const cancelled = await utilityAppearanceActions.readAppliedStyleSnapshot();
     expect(cancelled.palette).toBe(savedSnapshot.palette);
@@ -512,12 +524,43 @@ test(`${CASE_ID} applies every Appearance control family to real UI and preserve
     for (const role of interactionRoles) {
       await expect(appearance.interactionColorButton(role, 'blue')).toHaveAttribute('aria-pressed', 'false');
     }
-    await utilityAppearanceActions.cancel();
+    await cancelAndReopenAppearance({ settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions }, 'selection-accent');
     for (const role of interactionRoles) {
       await expect(appearance.interactionColorButton(role, 'blue')).toHaveAttribute('aria-pressed', 'true');
     }
     const restored = await utilityAppearanceActions.readPreviewStyles();
     expect(restored['navigation-hover'].backgroundColor).toBe(INTERACTION_COLORS.navigationHover);
+  });
+
+  await stepLogger.step('SETTINGS-NETZERO-01: Cancel asks the close button\'s question for a real change only', async () => {
+    await utilityAppearanceActions.openSection('backgrounds');
+    await expect(appearance.editorFooter.status).toHaveText('Saved to your account');
+    const { palette: savedPalette, panel: savedPanel } = await appearance.readPressedPalette();
+    await utilityAppearanceActions.choosePalette('black', 0);
+    await expect(appearance.editorFooter.status).toHaveText('Unsaved appearance changes');
+    for (const [name, control] of [['Cancel', appearance.editorFooter.secondary.root],
+      ['the close button', settingsModalAppBarActions.settingsModalAppBar.closeButton]]) {
+      await expect(control, `${name} is enabled`).toBeEnabled();
+      await control.click();
+      await expect(appearance.appConfirmDialog.title, `${name} asks`).toHaveText('Discard appearance changes?');
+      await expect(appearance.appConfirmDialog.cancelButton).toHaveText('Keep editing');
+      await expect(appearance.appConfirmDialog.acceptButton).toHaveText('Discard changes');
+      await appearance.appConfirmDialog.cancelButton.click();
+      await expect(appearance.appConfirmDialog.overlay).toBeHidden();
+      await expect(appearance.settingsModal, `Keep editing after ${name} keeps Settings`).toBeVisible();
+      await expect(appearance.paletteButton('black')).toHaveAttribute('aria-pressed', 'true');
+    }
+    // Back to the saved palette: the edits add up to the saved state, so Cancel closes at once.
+    await utilityAppearanceActions.choosePalette(savedPalette, savedPanel);
+    await expect(appearance.editorFooter.status).toHaveText('Saved to your account');
+    await appearance.editorFooter.secondary.root.click();
+    await expect(appearance.settingsModal).toBeHidden();
+    await expect(appearance.appConfirmDialog.overlay).toBeHidden();
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('appearance');
+    await utilityAppearanceActions.waitForReady();
+    await utilityAppearanceActions.openSection('backgrounds');
+    await expect(appearance.paletteButton(savedPalette)).toHaveAttribute('aria-pressed', 'true');
   });
 
   await stepLogger.step('Use the app confirmation dialog to keep or discard an unsaved draft', async () => {

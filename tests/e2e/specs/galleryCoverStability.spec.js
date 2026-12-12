@@ -213,7 +213,8 @@ test('FTC-COVERS-015 shows the exact Joseph 2023 cover decoded in the card, moda
       expect(failedFullResponse.status).toBe(404);
       const fallbackCheckpoint = await readDecodedImageCheckpoint(trackModalActions.trackModal.lightboxImage);
       expectJosephFixtureCheckpoint(expect, fallbackCheckpoint, { josephReference });
-      expect(new URL(fallbackCheckpoint.src, page.url()).href).toBe(
+      // The viewer may show the decoded page picture of the preview (a blob:) at once; it names its real address.
+      expect(new URL(fallbackCheckpoint.productionSrc || fallbackCheckpoint.src, page.url()).href).toBe(
         new URL(lightboxSources.preview, page.url()).href,
       );
     });

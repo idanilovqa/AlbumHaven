@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import shutil
@@ -10,7 +11,7 @@ import subprocess
 import pytest
 
 from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
-from music_app.services.mp3_stream_map import read_mp3_stream_map
+from music_app.services.mp3_stream_map import read_mp3_start_window, read_mp3_stream_map
 from music_app.services.playback_encoded import read_flac_layout
 from music_app.services.playback_seek_table import (
     FLAC_HEADER_BYTES,
@@ -19,6 +20,7 @@ from music_app.services.playback_seek_table import (
     lookup,
     mp3_seek_table,
     read_flac_seek_table,
+    scanned_mp3_seek_table,
     whole_through,
 )
 
@@ -58,6 +60,108 @@ def test_a_local_mp3_seek_is_the_servers_own_window(ffmpeg, tmp_path):
         assert local.byte_offset == expected.start_byte - window.start_byte
         assert local.skip_frames == expected.skip_frames
         assert local.total_frames == expected.total_frames
+
+
+def _mp3_variants(ffmpeg: str, folder: Path) -> list[Path]:
+    """CBR (an Info frame), VBR (a Xing frame), and each with the trailers a tagger appends."""
+    cbr = _generate(ffmpeg, folder / "cbr.mp3", 30, "-ac", "2", "-c:a", "libmp3lame", "-b:a", "320k")
+    vbr = _generate(ffmpeg, folder / "vbr.mp3", 30, "-ac", "2", "-c:a", "libmp3lame", "-q:a", "0")
+    id3v1 = folder / "id3v1.mp3"
+    id3v1.write_bytes(vbr.read_bytes() + b"TAG" + b"\0" * 125)
+    ape = folder / "ape.mp3"
+    footer = b"APETAGEX" + (2000).to_bytes(4, "little") + (32).to_bytes(4, "little") + b"\0" * 16
+    ape.write_bytes(cbr.read_bytes() + footer)
+    return [cbr, vbr, id3v1, ape]
+
+
+def test_an_open_from_the_head_sends_exactly_the_full_maps_window(ffmpeg, tmp_path):
+    for path in _mp3_variants(ffmpeg, tmp_path):
+        stream_map = read_mp3_stream_map(path)
+        data = path.read_bytes()
+        early = MP3_PREROLL_FRAMES * stream_map.samples_per_frame - stream_map.first_sample
+        for start_frame in (0, 1, 1_000, early):
+            start = read_mp3_start_window(path, start_frame)
+            window = stream_map.window(start_frame)
+            assert (start.sample_rate, start.window, start.stream_map) == (stream_map.sample_rate, window, None), (
+                path.name, start_frame)
+            # The bytes the head read already holds are the window's own first bytes.
+            assert len(start.first_bytes) > 16_384
+            assert start.first_bytes == data[window.start_byte:window.start_byte + len(start.first_bytes)]
+        # A later start sends from a later frame, which only the frames' map knows.
+        assert read_mp3_start_window(path, early + stream_map.samples_per_frame) is None
+
+
+def test_an_open_from_the_head_reads_its_head_and_tail_once_each(ffmpeg, tmp_path, monkeypatch):
+    from music_app.services import mp3_stream_map as maps
+
+    path = _generate(ffmpeg, tmp_path / "long.mp3", 600, "-ac", "2", "-c:a", "libmp3lame", "-b:a", "320k")
+    read = []
+    original_open = Path.open
+
+    class Counted:
+        def __init__(self, source):
+            self._source = source
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._source.close()
+
+        def read(self, *args):
+            data = self._source.read(*args)
+            read.append(len(data))
+            return data
+
+        def __getattr__(self, name):
+            return getattr(self._source, name)
+
+    def no_scan(_path):
+        raise AssertionError("an open from the head never scans every frame")
+
+    maps.forget_stream_maps()
+    monkeypatch.setattr(Path, "open", lambda self, *args, **kwargs: Counted(original_open(self, *args, **kwargs)))
+    monkeypatch.setattr(maps, "read_mp3_stream_map", no_scan)
+    start = maps.mp3_stream_start(path)
+    maps.forget_stream_maps()
+
+    assert path.stat().st_size > 20_000_000
+    assert start is not None and start.stream_map is None and start.sample_rate == 44_100
+    # Two reads (each blocking call waits its turn for the GIL under load): 64 KiB, and the end.
+    assert len(read) == 2 and sum(read) <= 64 * 1024 + 136, read
+
+
+def test_a_head_that_cannot_prove_the_window_leaves_the_open_to_the_frame_map(ffmpeg, tmp_path):
+    cbr, vbr, *_ = _mp3_variants(ffmpeg, tmp_path)
+    truncated = tmp_path / "truncated.mp3"
+    truncated.write_bytes(vbr.read_bytes()[:-5_000])
+    joined = tmp_path / "joined.mp3"
+    joined.write_bytes(cbr.read_bytes() + vbr.read_bytes())
+    no_header = _generate(ffmpeg, tmp_path / "plain.mp3", 5, "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k",
+                          "-write_xing", "0")
+    for path in (truncated, joined, no_header):
+        assert read_mp3_start_window(path) is None, path.name
+    assert read_mp3_start_window(tmp_path / "missing.mp3") is None
+
+
+def test_a_stream_opened_from_its_head_gets_the_seek_table_of_its_frames(ffmpeg, tmp_path):
+    from music_app.services import mp3_stream_map as maps
+
+    path = _generate(ffmpeg, tmp_path / "a.mp3", 20, "-ac", "2", "-c:a", "libmp3lame", "-b:a", "192k")
+    maps.forget_stream_maps()
+    start = maps.mp3_stream_start(path)
+    try:
+        assert start.stream_map is None
+        table = scanned_mp3_seek_table(path, 0, start.window)
+        stream_map = read_mp3_stream_map(path)
+        assert table == mp3_seek_table(stream_map, stream_map.window(0))
+        # Once mapped, an open reads the map and its table comes with it.
+        again = maps.mp3_stream_start(path)
+        assert again.stream_map is not None and again.window == start.window
+        # A map that disagrees with the window already sent gives no table.
+        assert scanned_mp3_seek_table(path, 0, replace(start.window, end_byte=start.window.end_byte - 1)) is None
+    finally:
+        maps.forget_stream_maps()
 
 
 def test_a_long_tracks_table_stays_small_and_only_adds_preroll(ffmpeg, tmp_path):

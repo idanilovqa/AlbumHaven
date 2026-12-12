@@ -30,6 +30,7 @@ from music_app.services.mp3_stream_map import prepare_mp3_stream_maps
 from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService
 from music_app.services.playback_claims_postgres import PostgresPlaybackClaims, validate_taker
 from music_app.services.playback_handover import GONE
+from music_app.services.playback_io import run_playback_io
 from music_app.services.playback_session_payloads import normalize_playback_track_payload
 from music_app.services.policy_asgi import allowed_actions_for_request, require_action
 
@@ -50,6 +51,10 @@ HANDOVER_ANSWER_SECONDS = 1.5
 CLIENT_LEFT_READ_SECONDS = 0.02
 # How long a plain press waits for a paused holder's word that nothing of it sounds: its output's drain.
 YIELD_ANSWER_SECONDS = 1.5
+# How long a renewal, once its claim is renewed, still waits for its Last.fm lookup. A later lookup is not
+# said, and the client leaves listen writes to the server's own answer (Sandbox1, 2026-12-08: waiting for it
+# made renewals 1.2 s).
+SCROBBLING_ANSWER_WAIT_SECONDS = 0.05
 ARTWORK_PREFIX = "/playback/artwork/"
 # A resume token never expires, and its payload names library files.
 redact_access_log_paths(ARTWORK_PREFIX)
@@ -60,8 +65,10 @@ def playback_config(request):
 
 
 async def playback_call(function, *args, **kwargs):
+    """Runs a playback step on playback's own threads and connections (`run_playback_io`), never behind
+    the shared thread pool's browse and background work."""
     try:
-        return await run_in_threadpool(function, *args, **kwargs)
+        return await run_playback_io(function, *args, **kwargs)
     except PlaybackContractError as error:
         headers = {"Retry-After": str(error.retry_after)} if error.retry_after else None
         raise HTTPException(error.status_code, str(error), headers=headers) from None
@@ -110,12 +117,14 @@ async def timed_playback_step(step: str, *keys: str):
 
 @router.post("/playback/refs")
 async def playback_refs(request: Request) -> JSONResponse:
-    async with timed_playback_step("refs", "tracks") as timing:
+    async with timed_playback_step("refs", "tracks", "cue_tracks") as timing:
         payload = await playback_payload(request)
         tracks = payload.get("tracks")
         if not isinstance(tracks, list) or not 1 <= len(tracks) <= 100:
             raise HTTPException(400, "Invalid playback reference batch.")
         timing["tracks"] = len(tracks)
+        # A refusal (404) names no track, so the line says whether CUE tracks were asked for.
+        timing["cue_tracks"] = sum(isinstance(track, dict) and "cueSegmentRef" in track for track in tracks)
         media: list[Path] = []
         result = await reference_call(request, lambda service: service.issue_batch(
             request.state.current_actor, tracks, on_media=media.append))
@@ -196,16 +205,13 @@ async def acquire_playback(request: Request):
             return await _confirmed_takeover(request, payload)
         renews = payload.get("claimToken") is not None
         timing["renew"] = timing["quiet"] = renews
-        track, reference = await _claimed_track(request, payload)
+        claimed = _ClaimedTrack(request, payload)
         claims = PostgresPlaybackClaims(playback_config(request))
+        # Beside the renewal, never before or after it: it once added 0.5-0.9 s to every heartbeat.
+        lookup = _start_scrobbling_lookup(request) if renews else None
 
         def acquire(**yielded):
-            return playback_call(claims.acquire, request.state.current_actor, client_id=payload.get("clientId"),
-                client_surface=payload.get("clientSurface"), track=track,
-                claim_token=payload.get("claimToken"), handoff=payload.get("handoff"),
-                takeover=payload.get("takeover", False), position=payload.get("position"),
-                silences_itself=payload.get("silencesItself", False), paused=payload["state"] == "paused",
-                **yielded)
+            return playback_call(claimed.acquire, claims, **yielded)
 
         try:
             result = await acquire()
@@ -214,14 +220,34 @@ async def acquire_playback(request: Request):
             if refused.status_code != 409 or refused.headers or renews or payload.get("handoff") is not None:
                 raise
             result = await _start_over_quiet_holder(request, claims, payload.get("clientId"), acquire, refused)
+        finally:
+            _prepare_streams(claimed.media)
         if not renews:
             _tell_others_claimed(request, payload.get("clientId"))
-        scrobbling = {}
-        if renews:
-            claimed_at = time.perf_counter()
-            scrobbling = await _scrobbling_status(request)
-            timing["scrobbling_ms"] = round((time.perf_counter() - claimed_at) * 1000)
-    return JSONResponse({**result, **reference, **scrobbling}, headers={"Cache-Control": "no-store"})
+        scrobbling = await _scrobbling_answer(lookup, timing)
+    return JSONResponse({**result, **claimed.reference, **scrobbling}, headers={"Cache-Control": "no-store"})
+
+
+def _start_scrobbling_lookup(request):
+    started_at = time.perf_counter()
+    lookup = asyncio.ensure_future(_scrobbling_status(request))
+    lookup.started_at = started_at
+    # A renewal that fails or answers first leaves it running: its outcome is never left unread.
+    lookup.add_done_callback(lambda done: done.cancelled() or done.exception())
+    return lookup
+
+
+async def _scrobbling_answer(lookup, timing):
+    """The renewal's `scrobbling` field: its lookup's answer if it is in within a moment of the renewal,
+    else nothing (the client then leaves listen writes to the server's own answer)."""
+    if lookup is None:
+        return {}
+    done, _pending = await asyncio.wait({lookup}, timeout=SCROBBLING_ANSWER_WAIT_SECONDS)
+    if not done:
+        timing["scrobbling_ms"] = "late"
+        return {}
+    timing["scrobbling_ms"] = round((time.perf_counter() - lookup.started_at) * 1000)
+    return lookup.result()
 
 
 def _tell_others_claimed(request, client_id):
@@ -257,24 +283,46 @@ async def _start_over_quiet_holder(request, claims, client_id, acquire, refused)
         await hub.settled(*holder, taken=taken)
 
 
-async def _claimed_track(request, payload):
-    """The claim's track and what the answer adds to it. A start is one request (the
-    shortened wait): a browser without a reference names its song by path and is issued one in the same call.
+class _ClaimedTrack:
+    """The claim's track and what the answer adds to it. A start is one request (the shortened wait): a
+    browser without a reference names its song by path, and the same playback-lane call issues its reference
+    and takes the claim, so the claim does not read again the file row the issue has just read.
     """
-    track = payload.get("track")
-    if not isinstance(track, dict) or "path" not in track:
-        return track, {}
-    if payload.get("clientSurface") != "private_web" or "playbackRef" in track:
-        raise HTTPException(400, "Invalid playback request.")
-    media: list[Path] = []
-    issued = await reference_call(request, lambda service: service.issue_batch(
-        request.state.current_actor, [{"clientKey": "claim", "path": track["path"]}], on_media=media.append))
-    _prepare_streams(media)
-    reference = issued["tracks"][0]["playbackRef"]
-    named = {key: value for key, value in track.items() if key != "path"}
-    # The resume token lets the page save its song at once, not after the queue's token batch (FTC-PLAYER-015).
-    return {**named, "playbackRef": reference}, {"playbackRef": reference, "referenceExpiresAt": issued["expiresAt"],
-                                                  "resumeToken": issued["tracks"][0]["resumeToken"]}
+
+    def __init__(self, request, payload):
+        self._request, self._payload = request, payload
+        self.track = payload.get("track")
+        self.reference: dict[str, str] = {}
+        self.media: list[Path] = []
+        self._issue_path = isinstance(self.track, dict) and "path" in self.track
+        if self._issue_path and (payload.get("clientSurface") != "private_web" or "playbackRef" in self.track):
+            raise HTTPException(400, "Invalid playback request.")
+
+    def acquire(self, claims, **yielded):
+        """Runs on the playback lane."""
+        request, payload = self._request, self._payload
+        actor = request.state.current_actor
+        if self._issue_path:
+            self._issue_path = False
+            issued = PlaybackReferenceService(playback_config(request)).issue_batch(
+                actor, [{"clientKey": "claim", "path": self.track["path"]}], on_media=self.media.append)
+            issued_track = issued["tracks"][0]
+            reference = issued_track["playbackRef"]
+            named = {key: value for key, value in self.track.items() if key != "path"}
+            self.track = {**named, "playbackRef": reference}
+            self.reference = {"playbackRef": reference, "referenceExpiresAt": issued["expiresAt"]}
+            if "sampleRate" in issued_track:
+                self.reference["sampleRate"] = issued_track["sampleRate"]
+            # The resume token lets the page save its song at once, not after the queue's token batch
+            # (FTC-PLAYER-015). A CUE segment has none.
+            if "resumeToken" in issued_track:
+                self.reference["resumeToken"] = issued_track["resumeToken"]
+        return claims.acquire(actor, client_id=payload.get("clientId"),
+            client_surface=payload.get("clientSurface"), track=self.track,
+            claim_token=payload.get("claimToken"), handoff=payload.get("handoff"),
+            takeover=payload.get("takeover", False), position=payload.get("position"),
+            silences_itself=payload.get("silencesItself", False), paused=payload["state"] == "paused",
+            reference_issued=bool(self.reference), **yielded)
 
 
 @asynccontextmanager
@@ -374,7 +422,7 @@ async def _scrobbling_status(request):
     if not all(allowed.allows(action) for action in _SCROBBLING_ACTIONS):
         return {"scrobbling": {"available": False}}
     try:
-        available = await run_in_threadpool(lastfm_scrobbling_available, playback_config(request),
+        available = await run_playback_io(lastfm_scrobbling_available, playback_config(request),
             account_id=request.state.current_actor.account_id)
     except Exception as error:
         logger.warning("Last.fm scrobbling availability could not be read for a playback claim (%s).",
@@ -401,8 +449,9 @@ async def stage_playback_handoff(request: Request):
     if completion is not None:
         if not isinstance(completion, dict):
             raise HTTPException(400, "Invalid playback completion.")
-        # Recording the listen is the same write as /playback/session/complete.
+        # Recording the listen is the same write as /playback/session/complete, naming its track the same way.
         await require_action("integration.lastfm.complete")(request)
+        completion = await resolve_listen_track(request, completion)
     actor = request.state.current_actor
     try:
         entry, completion_digest = prepare_handoff_completion(
@@ -415,10 +464,13 @@ async def stage_playback_handoff(request: Request):
     except ValueError as error:
         raise HTTPException(getattr(error, "status_code", 400), str(error)) from None
 
+    # The listen the completion is stored as: its own, or the one it continues.
+    stored = {}
+
     def persist_completion(connection, account_id, library_id):
-        persist_measured_playback_completion(
+        stored["listen"] = persist_measured_playback_completion(
             config, entry, account_id=account_id, library_id=library_id, connection=connection,
-            append_listen_history_entry=append_listen_history_entry,
+            append_listen_history_entry=append_listen_history_entry, handoff_id=handoff.get("id"),
         )
 
     try:
@@ -430,8 +482,8 @@ async def stage_playback_handoff(request: Request):
             persist_completion=persist_completion if entry is not None else None)
     except ValueError as error:
         raise HTTPException(getattr(error, "status_code", 400), "Invalid playback completion.") from None
-    if entry is not None and allowed_actions_for_request(request, (_SCROBBLE_ACTION,)).allows(_SCROBBLE_ACTION):
-        await _scrobble_staged_completion(config, completion, entry, actor)
+    if stored.get("listen") is not None and allowed_actions_for_request(request, (_SCROBBLE_ACTION,)).allows(_SCROBBLE_ACTION):
+        await _scrobble_staged_completion(config, completion, stored["listen"], actor)
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
@@ -507,20 +559,30 @@ async def resolve_listen_track(request, payload, *, replay=False):
     """A listen write names its track by the browser's `path` or by a native `playbackRef`, never both;
     a replayed native listen may instead name it by its `resumeToken`, which outlives a reference.
 
-    A reference or token resolves exactly as a PCM open does and becomes the inventory path the
-    browser sends for the same track, so the stored listen is identical. `cover_path` is never stored.
+    A physical reference or a token resolves exactly as a PCM open does and becomes the inventory
+    path the browser sends for the same track, so the stored listen is identical. A logical (CUE)
+    reference becomes the ordinary track ID; the physical CUE image path is never attributed.
+    `cover_path` is never stored.
     """
     names = [key for key in ("playbackRef", "resumeToken") if key in payload]
     if not names:
+        if "canonical_match" in payload and not payload.get("path") and not payload.get("track_ref"):
+            raise HTTPException(400, "Invalid playback request.")
         return payload
-    if len(names) > 1 or "path" in payload or "cover_path" in payload or (names == ["resumeToken"] and not replay):
+    if (len(names) > 1 or "path" in payload or "cover_path" in payload or "canonical_match" in payload
+            or (names == ["resumeToken"] and not replay)):
         raise HTTPException(400, "Invalid playback request.")
     await require_action("library.media.read")(request)
     actor = request.state.current_actor
+    resolved = {key: value for key, value in payload.items() if key not in names}
     if names == ["resumeToken"]:
-        path = await reference_call(request, lambda service: service.resolve_resume_library_path(
+        resolved["path"] = await reference_call(request, lambda service: service.resolve_resume_library_path(
             actor, payload["resumeToken"]))
+        return resolved
+    identity = await reference_call(request, lambda service: service.resolve_listen_identity(
+        actor, payload["playbackRef"]))
+    if "library_track_id" in identity:
+        resolved["canonical_match"] = identity
     else:
-        path = await reference_call(request, lambda service: service.resolve_library_path(
-            actor, payload["playbackRef"]))
-    return {**{key: value for key, value in payload.items() if key not in names}, "path": path}
+        resolved.update(identity)
+    return resolved

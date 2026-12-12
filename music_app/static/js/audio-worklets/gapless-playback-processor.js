@@ -15,6 +15,22 @@
   // waveform, which clicks.
   const SILENCE_FADE_FRAMES = 384;
 
+  // What one render quantum consumed from up to two streams, kept in place: the audio thread renders
+  // ~375 quanta a second and must not allocate per frame. Per-frame arrays and per-quantum closures
+  // here made the browser report a steady ~17 output underruns a second (Sandbox1, 2026-12-08).
+  function addConsumedSample(evidence, sample) {
+    if (!Number.isFinite(sample)) return;
+    evidence.finiteSamples += 1;
+    const magnitude = Math.abs(sample);
+    if (magnitude > 0) evidence.nonZeroSamples += 1;
+    if (magnitude > evidence.peakSample) evidence.peakSample = magnitude;
+    if (evidence.samples.length < 32) evidence.samples.push(sample);
+  }
+
+  function newConsumedEvidence() {
+    return { finiteSamples: 0, nonZeroSamples: 0, peakSample: 0, samples: [] };
+  }
+
   function isIntegerBetween(value, minimum, maximum = MAX_GENERATION) {
     return Number.isInteger(value) && value >= minimum && value <= maximum;
   }
@@ -148,6 +164,8 @@
       this.boundaryIncomingLeft = new Float32Array(MAX_BOUNDARY_CAPTURE_FRAMES);
       this.boundaryIncomingRight = new Float32Array(MAX_BOUNDARY_CAPTURE_FRAMES);
       this.retainedLoopSamples = new Float32Array(CHANNELS);
+      // Reused by every quantum (`recordConsumedSample`).
+      this.consumedQuantum = {};
       this.loopActive = false;
       this.shortLoopActive = false;
       this.retainedLoopStreamId = null;
@@ -843,6 +861,37 @@
       for (; this.silenceAnswers > 0; this.silenceAnswers -= 1) this.port.postMessage({ type: 'silenced' });
     }
 
+    recordConsumedSample(ring, streamId, role, leftSample, rightSample, audible = false) {
+      const consumed = this.consumedQuantum;
+      if (!consumed.firstRing) {
+        consumed.firstRing = ring;
+        consumed.firstStreamId = streamId;
+        consumed.firstRole = role;
+        consumed.firstFrames = 1;
+        consumed.firstAudible = audible;
+        consumed.firstEvidence = newConsumedEvidence();
+        addConsumedSample(consumed.firstEvidence, leftSample);
+        addConsumedSample(consumed.firstEvidence, rightSample);
+        return;
+      }
+      if (ring === consumed.firstRing && streamId === consumed.firstStreamId) {
+        consumed.firstFrames += 1;
+        consumed.firstAudible ||= audible;
+        addConsumedSample(consumed.firstEvidence, leftSample);
+        addConsumedSample(consumed.firstEvidence, rightSample);
+        return;
+      }
+      if (!consumed.secondRing) {
+        consumed.secondRing = ring;
+        consumed.secondStreamId = streamId;
+        consumed.secondEvidence = newConsumedEvidence();
+      }
+      consumed.secondFrames += 1;
+      consumed.secondAudible ||= audible;
+      addConsumedSample(consumed.secondEvidence, leftSample);
+      addConsumedSample(consumed.secondEvidence, rightSample);
+    }
+
     process(inputs, outputs) {
       const keepAlive = this.renderQuantum(inputs, outputs);
       const output = outputs[0];
@@ -902,63 +951,20 @@
           timelineFrame: this.timelineFrame,
         });
       }
-      let firstConsumedRing = null;
-      let firstConsumedStreamId = null;
-      let firstConsumedRole = 'current';
-      let firstConsumedFrames = 0;
-      let firstConsumedAudible = false;
-      let firstConsumedEvidence = null;
-      let secondConsumedRing = null;
-      let secondConsumedStreamId = null;
-      let secondConsumedFrames = 0;
-      let secondConsumedAudible = false;
-      let secondConsumedEvidence = null;
+      const consumed = this.consumedQuantum;
+      consumed.firstRing = null;
+      consumed.firstStreamId = null;
+      consumed.firstRole = 'current';
+      consumed.firstFrames = 0;
+      consumed.firstAudible = false;
+      consumed.firstEvidence = null;
+      consumed.secondRing = null;
+      consumed.secondStreamId = null;
+      consumed.secondFrames = 0;
+      consumed.secondAudible = false;
+      consumed.secondEvidence = null;
       let pendingPlaybackNotification = null;
       let pendingBufferingStart = false;
-      const appendConsumedEvidence = (evidence, leftSample, rightSample) => {
-        const result = evidence || {
-          finiteSamples: 0, nonZeroSamples: 0, peakSample: 0, samples: [],
-        };
-        for (const sample of [leftSample, rightSample]) {
-          if (!Number.isFinite(sample)) continue;
-          result.finiteSamples += 1;
-          const magnitude = Math.abs(sample);
-          if (magnitude > 0) result.nonZeroSamples += 1;
-          result.peakSample = Math.max(result.peakSample, magnitude);
-          if (result.samples.length < 32) result.samples.push(sample);
-        }
-        return result;
-      };
-      const recordConsumedSample = (
-        ring, streamId, role, leftSample, rightSample, audible = false,
-      ) => {
-        if (!firstConsumedRing) {
-          firstConsumedRing = ring;
-          firstConsumedStreamId = streamId;
-          firstConsumedRole = role;
-          firstConsumedFrames = 1;
-          firstConsumedAudible = audible;
-          firstConsumedEvidence = appendConsumedEvidence(null, leftSample, rightSample);
-          return;
-        }
-        if (ring === firstConsumedRing && streamId === firstConsumedStreamId) {
-          firstConsumedFrames += 1;
-          firstConsumedAudible ||= audible;
-          firstConsumedEvidence = appendConsumedEvidence(
-            firstConsumedEvidence, leftSample, rightSample,
-          );
-          return;
-        }
-        if (!secondConsumedRing) {
-          secondConsumedRing = ring;
-          secondConsumedStreamId = streamId;
-        }
-        secondConsumedFrames += 1;
-        secondConsumedAudible ||= audible;
-        secondConsumedEvidence = appendConsumedEvidence(
-          secondConsumedEvidence, leftSample, rightSample,
-        );
-      };
       let boundaryPending = false;
       let boundaryOutgoingStreamId = null;
       let boundaryIncomingStreamId = null;
@@ -1019,7 +1025,7 @@
           const loopRight = this.retainedLoopSamples[retainedSource + 1];
           left[outputFrame] = loopLeft;
           right[outputFrame] = loopRight;
-          recordConsumedSample(
+          this.recordConsumedSample(
             this.current,
             this.retainedLoopStreamId,
             'continuity',
@@ -1071,7 +1077,7 @@
             const loopRight = this.retainedLoopSamples[retainedSource + 1];
             left[outputFrame] = loopLeft;
             right[outputFrame] = loopRight;
-            recordConsumedSample(
+            this.recordConsumedSample(
               this.current,
               this.retainedLoopStreamId,
               'continuity',
@@ -1151,7 +1157,7 @@
         const leftSample = left[outputFrame];
         const rightSample = right[outputFrame];
         const isBoundaryIncoming = boundaryPending && ring.streamId === boundaryIncomingStreamId;
-        recordConsumedSample(
+        this.recordConsumedSample(
           ring,
           ring.streamId,
           isBoundaryIncoming ? 'continuity' : 'current',
@@ -1168,28 +1174,28 @@
         outputFrame += 1;
       }
 
-      if (firstConsumedRing) {
+      if (consumed.firstRing) {
         this.port.postMessage({
           type: 'consumed',
           generation: this.generation,
-          streamId: firstConsumedStreamId,
-          role: firstConsumedRole,
-          frames: firstConsumedFrames,
-          bufferedFrames: firstConsumedRing.bufferedFrames,
-          audible: firstConsumedAudible,
-          ...firstConsumedEvidence,
+          streamId: consumed.firstStreamId,
+          role: consumed.firstRole,
+          frames: consumed.firstFrames,
+          bufferedFrames: consumed.firstRing.bufferedFrames,
+          audible: consumed.firstAudible,
+          ...consumed.firstEvidence,
         });
       }
-      if (secondConsumedRing) {
+      if (consumed.secondRing) {
         this.port.postMessage({
           type: 'consumed',
           generation: this.generation,
-          streamId: secondConsumedStreamId,
+          streamId: consumed.secondStreamId,
           role: 'continuity',
-          frames: secondConsumedFrames,
-          bufferedFrames: secondConsumedRing.bufferedFrames,
-          audible: secondConsumedAudible,
-          ...secondConsumedEvidence,
+          frames: consumed.secondFrames,
+          bufferedFrames: consumed.secondRing.bufferedFrames,
+          audible: consumed.secondAudible,
+          ...consumed.secondEvidence,
         });
       }
       if (boundaryPending && boundaryIncomingCount > 0) {

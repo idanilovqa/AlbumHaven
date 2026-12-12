@@ -4,6 +4,9 @@ import { waitForLibraryStartupEntryVisible } from './realAppBenchmarkHelpers.js'
 export async function readStartupDiagnostics(page, selectors) {
   const diagnosticsHandle = await page.waitForFunction((selectors) => {
     const metrics = window.__ALBUM_HAVEN_STARTUP_METRICS__ || {};
+    // A completed visible refresh records its mark at its paint, two frames later (startupMetrics.schedulePaintMark);
+    // the snapshot waits for that paint instead of reading the frame before it. The mark's time is unchanged.
+    if (metrics.initialVisibleRefreshCompleted && !metrics.marks?.initial_visible_refresh_complete) return null;
     const navigationEntry = performance.getEntriesByType('navigation')[0];
     const paintEntries = performance.getEntriesByType('paint');
     const resourceEntries = performance.getEntriesByType('resource');

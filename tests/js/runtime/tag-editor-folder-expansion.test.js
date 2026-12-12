@@ -94,6 +94,31 @@ test('the Edit Tags open-folder action opens the focused track folder through th
 
 });
 
+test('a CUE track shows the image it plays beside the artwork', () => {
+  // Owner 2026-11-17: the path beside the artbox was empty for CUE tracks (they have no file of their own).
+  // Owner 2026-12-05: it showed an opaque reference where the image's name belongs.
+  const artwork = { innerHTML: '' };
+  const tagEditor = {
+    anchorPath: 'cue:two',
+    album: { cover_ref: 'album-cover' },
+    tracks: [
+      { cue_segment_ref: 'cue:one', cue_structure: { media_file_name: 'image.flac' } },
+      { cue_segment_ref: 'cue:two', cue_structure: { media_file_name: 'image.flac' } },
+    ],
+  };
+  const context = loadHelpers({ state: { tagEditor }, getTagEditorElements: () => ({ artwork }) });
+
+  context.renderTagEditorArtwork(['cue:one', 'cue:two']);
+  assert.match(artwork.innerHTML, /<img src="\/cover\/album-cover"/);
+  assert.match(artwork.innerHTML, /<div class="tag-editor-folder-path" title="image\.flac">image\.flac<\/div>/);
+  assert.doesNotMatch(artwork.innerHTML, /data-open-tag-editor-folder/, 'a CUE identity is no folder to open');
+
+  tagEditor.tracks[1].cue_structure = { media_path: 'xF6AkLzaSWqZIsAOfkP9dg' };
+  context.renderTagEditorArtwork(['cue:one', 'cue:two']);
+  assert.match(artwork.innerHTML, />No image<\/div>/);
+  assert.doesNotMatch(artwork.innerHTML, /xF6AkLzaSWqZIsAOfkP9dg/);
+});
+
 test('loading folder files preserves selection and pending values while deduplicating paths', async () => {
   const requests = [];
   const button = {

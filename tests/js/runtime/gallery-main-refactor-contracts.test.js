@@ -866,6 +866,12 @@ test('current GalleryBar owner keeps desktop and mobile metadata to two lines wi
   assert.match(markup, />Hard Rock</);
   assert.match(markup, />Fourth Genre</);
   assert.doesNotMatch(markup, /gallery-bar__actions[\s\S]*MusicBrainz/);
+  // The information panel keeps the country and up to three genres.
+  const panelMetadata = requireContract(context, 'buildGalleryArtistInfoMetadataHtml')(projection);
+  assert.match(panelMetadata, /^<span class="ui-metadata-pill ui-metadata-pill--country">Russia<\/span>/);
+  assert.equal((panelMetadata.match(/ui-metadata-pill--genre/g) || []).length, 3);
+  assert.doesNotMatch(panelMetadata, /Fourth Genre/);
+  assert.match(galleryMainInteractionsSource, /buildGalleryArtistInfoMetadataHtml\(group\.artist_musicbrainz\)/);
 
   assert.match(buttonComponentCssSource, /\.ui-metadata-pill\s*\{[^}]*display:\s*inline-flex/s);
   assert.match(buttonComponentCssSource, /\.ui-metadata-pill--genre\s*\{[^}]*background:\s*#11202a[^}]*border[^;]*#4199c3[^}]*color:\s*#8bd9ff/is);
@@ -1076,8 +1082,11 @@ test('stored artist metadata survives the existing sticky-context projection int
 
   assert.match(galleryMainInteractionsSource, /data-gallery-context-metadata/);
   assert.match(galleryMainInteractionsSource, /buildGalleryArtistMetadataHtml\s*\(/);
+  assert.match(galleryMainInteractionsSource, /buildGalleryArtistSummaryHtml\s*\(/);
   assert.equal((galleryBarTemplateSource.match(/data-gallery-context-metadata/g) || []).length, 1,
     'the shared GalleryBar macro keeps one metadata slot for the gallery context');
+  assert.match(galleryBarTemplateSource, /gallery-bar__title[\s\S]*data-gallery-context-name[\s\S]*data-gallery-context-metadata[\s\S]*data-gallery-context-artist-divider[\s\S]*<\/div><span class="gallery-bar__artist-mobile-summary" data-gallery-context-mobile-summary hidden><\/span><span class="gallery-bar__summary"/,
+    'the server template keeps artist metadata beside the name and information action');
   assert.match(indexTemplateSource, /gallery_bar\([^)]*gallery_context=true/);
 });
 
@@ -1374,14 +1383,16 @@ test('a stale enabled artist Loose Tracks button cannot open an empty new artist
   assert.equal(opened, 0);
 });
 
-test('the phone Loose Tracks tab shows the search dot like the desktop button', () => {
+test('the Custom Collections mode buttons (where Loose Tracks lives) show the search dot like the desktop button', () => {
   const tab = { dataset: {}, setAttribute(name, value) { this[name] = value; } };
   const context = loadRuntime({
     state: { view: { query: 'Dragonland', selected_artist: '' } },
     window: {},
     document: {
-      querySelectorAll: () => [],
-      querySelector: selector => (selector === '.mobile-artists-mode-button[data-navigation-mode="collections"]' ? tab : null),
+      querySelectorAll: selector => (
+        selector === '.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]' ? [tab] : []
+      ),
+      querySelector: () => null,
       getElementById: () => null,
     },
     getVisibleNonAlbumTracks: () => [],
@@ -1393,6 +1404,66 @@ test('the phone Loose Tracks tab shows the search dot like the desktop button', 
   context.hasNonAlbumSearchMatches = () => false;
   context.updateGalleryMainControls();
   assert.equal(tab.dataset.searchMatch, 'false');
+});
+
+// Owner 2026-12-11: the Artists tree buttons carry the same search dot while the search's artist tree has results.
+test('the Artists tree buttons show the search dot only while the search answer lists artists', () => {
+  const buttons = [
+    { dataset: {}, setAttribute(name, value) { this[name] = value; } },
+    { dataset: {}, setAttribute(name, value) { this[name] = value; } },
+  ];
+  const view = { query: 'Rarity', selected_artist: 'E2E Rarity Artist', artists_sidebar: [{ name: 'E2E Rarity Artist' }] };
+  const context = loadRuntime({
+    state: { view, ui: {} },
+    window: {},
+    document: {
+      querySelectorAll: selector => (selector === '[data-library-navigation-mode="artists"]' ? buttons : []),
+      querySelector: () => null,
+      getElementById: () => null,
+    },
+    getVisibleNonAlbumTracks: () => [],
+  });
+  context.ensureGalleryMainState = () => ({ sources: {} });
+  context.hasNonAlbumSearchMatches = () => false;
+  const shown = () => buttons.map(button => [button.dataset.searchMatch, button['aria-description']]);
+
+  context.updateGalleryMainControls();
+  assert.deepEqual(shown(), Array(2).fill(['true', 'Contains artists matching your search']));
+  view.artists_sidebar = [];
+  context.updateGalleryMainControls();
+  assert.deepEqual(shown(), Array(2).fill(['false', '']), 'a search with no artist results shows no dot');
+  Object.assign(view, { query: '', artists_sidebar: [{ name: 'E2E Rarity Artist' }] });
+  context.updateGalleryMainControls();
+  assert.deepEqual(shown(), Array(2).fill(['false', '']), 'the full tree without a search shows no dot');
+});
+
+test('a search matching loose tracks opens the auto-hidden desktop side bar once; gallery-only matches leave it hidden', () => {
+  const rail = { classList: { contains: name => name === 'is-library-mode-rail-hidden' } };
+  const reveals = [];
+  const context = loadRuntime({
+    state: { view: { query: 'Dragonland', selected_artist: '' } },
+    window: {},
+    document: {
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      getElementById: id => (id === 'shell-navigation-rail' ? rail : null),
+    },
+    getVisibleNonAlbumTracks: () => [],
+  });
+  context.ensureGalleryMainState = () => ({ sources: {} });
+  context.isArtistsDrawerMobileViewport = () => false;
+  context.setDesktopLibraryModeRailVisibleAndRefit = visible => reveals.push(visible);
+  context.hasNonAlbumSearchMatches = () => false;
+  context.updateGalleryMainControls();
+  assert.deepEqual(reveals, []);
+  context.hasNonAlbumSearchMatches = () => true;
+  context.updateGalleryMainControls();
+  context.updateGalleryMainControls();
+  assert.deepEqual(reveals, [true]);
+  context.state.view.query = 'Other';
+  context.isArtistsDrawerMobileViewport = () => true;
+  context.updateGalleryMainControls();
+  assert.deepEqual(reveals, [true]);
 });
 
 test('a search with an artist selected loads that artist\'s loose tracks only once its menu is open', () => {
@@ -2196,7 +2267,7 @@ test('art-only Gallery hover frame covers the complete card edge', () => {
   );
   assert.match(
     galleryMainCssSource,
-    /\.album-card\[data-gallery-release-year\]\[data-gallery-display="covers"\]:is\(:hover, :focus-within\)::after\s*\{[^}]*border-color:\s*var\(--gallery-artbox-hover-frame,[^}]*opacity:\s*1;/s,
+    /\.album-card\[data-gallery-release-year\]\[data-gallery-display="covers"\]:is\(:hover, :has\(:focus-visible\)\)::after\s*\{[^}]*border-color:\s*var\(--gallery-artbox-hover-frame,[^}]*opacity:\s*1;/s,
   );
   assert.doesNotMatch(galleryMainCssSource, /\.gallery-card__year-frame\s*\{/);
 });
@@ -3207,6 +3278,34 @@ test('context sections measure actual wrapped labels and retain a virtual offscr
   assert.deepEqual(plain(context.getGalleryMainContextSections()).map(section => section.labelBottom), [268, 952]);
 });
 
+test('pinch context keeps the current artist until the modeled next label crosses the header', () => {
+  const sections = [
+    { kind: 'artist', sectionKey: 'artist:first', top: 0, group: { artist: 'First', albums: [{}, {}] } },
+    { kind: 'artist', sectionKey: 'artist:second', top: 400, group: { artist: 'Second', albums: [{}] } },
+  ];
+  const context = loadRuntime({
+    virtualGrid: {
+      sectionHeaderHeight: 52,
+      sections,
+      getRenderedSectionKey: section => section.sectionKey,
+      _pinchPreview: {},
+      pinchContextLabelBottom: section => ({ 'artist:first': 180, 'artist:second': 640 })[section.sectionKey],
+    },
+    document: {
+      getElementById: () => ({ scrollTop: 500, getBoundingClientRect: () => ({ top: 100 }) }),
+      querySelectorAll: () => [
+        { dataset: { scrollArtist: 'First' }, querySelector: () => ({ getBoundingClientRect: () => ({ bottom: 900 }) }) },
+        { dataset: { scrollArtist: 'Second' }, querySelector: () => ({ getBoundingClientRect: () => ({ bottom: 120 }) }) },
+      ],
+    },
+  });
+
+  const groups = plain(context.getGalleryMainContextSections());
+  assert.deepEqual(groups.map(group => group.labelBottom), [180, 640], 'temporary transformed DOM labels cannot own pinch context');
+  assert.equal(context.resolveGalleryBarContext({ scrollTop: 639, groups }).artist, 'First');
+  assert.equal(context.resolveGalleryBarContext({ scrollTop: 640, groups }).artist, 'Second');
+});
+
 test('canonical parent Cards route does not fall back to an unrelated saved Rows default', () => {
   const mainState = {};
   const context = loadRuntime({ URL,
@@ -3454,6 +3553,23 @@ test('the artist panel ends its text with one disabled Open full page and lists 
   assert.doesNotMatch(disabled, /opacity/, 'dimming the colour keeps the fade behind it opaque');
 });
 
+test('Loose Tracks opens only from the Custom Collections tree, never a separate GalleryBar button', () => {
+  // Owner NAV-01: "that separate Loose tracks button ... freezes the app. get rid of it."
+  const template = fs.readFileSync(path.join(__dirname, '../../../music_app/templates/index.html'), 'utf8');
+  assert.doesNotMatch(template, /data-open-non-album-tracks="1"[^>]*data-library-wide="1"/);
+  assert.doesNotMatch(template, /class="gallery-action-button"[^>]*aria-label="Loose Tracks"/);
+});
+
+test('a clicked gallery card shows no frame behind Album Details; keyboard focus still does', () => {
+  // Owner 2026-11-15: "when clicking on the album and it opens the hover frame remains visible".
+  for (const file of ['gallery-main.css', 'mobile-layout.css', 'runtime/non-album-and-player.css']) {
+    const source = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css', file), 'utf8');
+    assert.doesNotMatch(source, /\.album-card[^{,]*:focus-within/, `${file} frames a card after a mouse click`);
+  }
+  const shared = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/runtime/non-album-and-player.css'), 'utf8');
+  assert.match(shared, /\.album-card:has\(:focus-visible\)(?:\s*,\s*[^{,]+)*\s*\{[^}]*border-color/);
+});
+
 test('bounded interaction: a GalleryBar refit visits only its own genres and keeps one size observer at any page size', async () => {
   const { createInteractionCounter, countedCollection, measureScalePair } = require('../helpers/bounded-interaction-counter');
   const GENRES = 6;
@@ -3515,35 +3631,6 @@ test('bounded interaction: a GalleryBar refit visits only its own genres and kee
     budgets: { itemsVisited: 12, observers: 0 },
     growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
   });
-});
-
-// Owner rule: the drawer's mode buttons only switch which tree is shown; only choosing a tree item loads a page.
-test('tree mode buttons switch the shown tree without opening or closing a page', () => {
-  const calls = [];
-  const overlay = { hidden: true };
-  const context = loadRuntime({
-    state: { view: { selected_artist: 'Metallica' }, ui: { nonAlbumLibraryWide: false } },
-    window: {},
-    document: { querySelectorAll: () => [], querySelector: () => null, getElementById: id => (id === 'non-album-modal' ? overlay : null) },
-    usesMobilePageLayout: () => true,
-    openNonAlbumModal: options => calls.push(['open', options]),
-    closeNonAlbumModal: () => calls.push(['close']),
-    closeArtistsDrawer: () => calls.push(['close-drawer']),
-    showLibraryNavigationTree: mode => calls.push(['show', mode]),
-    syncLibraryNavigationMode: mode => calls.push(['sync', mode]),
-  });
-  const click = (mode) => context.handleGalleryMainClick({
-    target: { closest: selector => (selector === '[data-navigation-mode]' ? { dataset: { navigationMode: mode } } : null) },
-    preventDefault() {},
-  });
-
-  assert.equal(click('collections'), true);
-  assert.deepEqual(calls, [['show', 'collections']], 'Loose Tracks mode only shows the Custom Collections tree');
-  overlay.hidden = false;
-  context.state.ui.nonAlbumLibraryWide = true;
-  calls.length = 0;
-  assert.equal(click('artists'), true);
-  assert.deepEqual(calls, [['show', 'artists']], 'Artists mode leaves the open page in place and only shows the Artists tree');
 });
 
 test('choosing library-wide Loose Tracks in the phone drawer opens it and closes the drawer', () => {

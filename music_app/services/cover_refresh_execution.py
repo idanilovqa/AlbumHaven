@@ -38,6 +38,7 @@ from music_app.services.edit_state import rebuild_affected_albums_in_state
 from music_app.services.library import build_albums_from_file_cache
 from music_app.services.library_album_index import publish_library_albums
 from music_app.services.library_roots import configured_library_root_paths_snapshot, library_category_label
+from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.scan_cache_persistence import CoverSelectionWithoutAlbum, shared_scan_cache_connection
 from music_app.services.user_cover_choice import write_back_sequence, written_back_since
 
@@ -288,10 +289,14 @@ def _build_automatic_cover_write_guard(
             same_art = isinstance(prepared_cover_bytes, bytes) and images_are_visually_similar(
                 current_cover, prepared_cover_bytes
             )
-            if preserve_user_ownership and (
-                not same_art or cover_revision_for_path(current_cover) != expected_cover_revision
-            ):
-                return False
+            if preserve_user_ownership:
+                # The user's chosen file (owner 2026-12-07: never overwritten) must still hold the searched art.
+                chosen_cover = Path(getattr(write_action, "user_selected_cover_path", None) or current_cover)
+                chosen_is_same_art = same_art if chosen_cover == current_cover else images_are_visually_similar(
+                    chosen_cover, prepared_cover_bytes
+                )
+                if not chosen_is_same_art or cover_revision_for_path(chosen_cover) != expected_cover_revision:
+                    return False
             replaced_cover_paths = tuple({str(current_cover), str(current_cover.resolve())})
             written_holder: dict[str, Path] = {}
 
@@ -478,6 +483,18 @@ def execute_cover_job(
                 cover_refresh_provider.search_primary_remote_cover(**kwargs, search_run=search_run)
             )
         return cover_refresh_provider.ensure_best_cover_for_folder(**provider_kwargs)
+    except OrderedCoverSelectionConflict:
+        # The writer refused an album saved through the ordered selection, before any media write.
+        # No fallback image is offered for recovery: the saved covers stay exactly as they are.
+        return None, False, {
+            "artist": artist,
+            "album": album,
+            "folder": str(folder),
+            "force_search": force_search,
+            "reason": "ordered_cover_selection_conflict",
+            "selection_conflict": True,
+            "resolver_trace": [],
+        }
     except Exception as exc:
         _LOGGER.warning("Cover refresh failed for %s: %s", folder, exc)
         return (

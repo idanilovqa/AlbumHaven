@@ -43,7 +43,11 @@ operate, or contribute to the application.
   copies or overrides of these rules. Never add buttons to the web
   navigation-tree header; a new side-bar entry goes vertically under the
   existing side-bar buttons in their style. Never place the same control in
-  two places, and never render an empty or icon-less button.
+  two places, and never render an empty or icon-less button. An alert that
+  expands (a SmallAlert on hover or focus) never moves other content: it
+  keeps its collapsed box in the layout and overlays its neighbours, and it
+  expands straight to its final size and line count in one motion.
+  `tests/components/smallAlertOverlay.spec.js` guards this on real hosts.
 - Artist Gallery headers stay exactly two lines on web and mobile: artist name,
   info icon, and country on line one; album count, a fat dot, and only the
   highest-ranked genre on line two. Neither line may wrap. If the first line
@@ -98,6 +102,30 @@ operate, or contribute to the application.
   visible identity in page chrome, its exact unobscured content boundary, and
   the absence of clipped leading content after layout settles.
 - Report security problems through the process in `SECURITY.md`.
+
+## Mandatory pre-implementation data-volume gate
+
+- Before writing production code, trace each affected user interaction from its
+  event handler through rendering, API/service calls, queries, projections, and
+  storage. Record the expected production cardinality, number of calls or
+  passes, and synchronous work on the interaction path.
+- Reject a design before implementation if one click, navigation, render, or
+  refresh can trigger per-item rescans of a shared collection, N+1 queries,
+  full-library or full-snapshot loads, synchronous projection/index rebuilds,
+  filesystem-root traversal, or repeated parsing, sorting, or filtering of
+  unchanged data. Small fixtures or a fast development machine do not make
+  unbounded interaction work acceptable.
+- Reuse an existing indexed, cached, snapshot-backed, paginated, virtualized,
+  incremental, or otherwise bounded repository pattern when one exists. If the
+  proven implementation lives on another active branch, compare and preserve
+  its performance ownership before changing the UI around it.
+- Add a failing focused regression test before production code. Use
+  production-calibration cardinality where practical and assert bounded query,
+  traversal, rebuild, and helper-call counts in addition to correct output and
+  visible responsiveness.
+- Stop and redesign when bounded behavior cannot be demonstrated before
+  implementation. During review, treat an unbounded interaction path as a
+  correctness defect even when functional tests pass.
 
 ## Mandatory component reuse
 

@@ -34,7 +34,16 @@ outline-offset: -1px;
 transition: background 150ms ease, border-color 150ms ease, color 150ms ease, outline-color 150ms ease;
 }
 .ui-button[hidden] { display: none !important; }
+/* The label's capitals, not its font box, sit in the middle of the button. The page font (Segoe UI) has a far
+   taller ascent than descent, so a centred 1em line drew the label about 1px low. The label's box is trimmed
+   to cap height and baseline and padded back to 1em, so the button keeps its size. An icon-only ActionButton
+   has no label to trim and keeps its centred content box, so its icon does not move. */
 .ui-button__content { display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
+.ui-button:not(.action-button) > .ui-button__content { display: block; text-box: trim-both cap alphabetic; padding-block: calc((1em - 1cap) / 2); }
+/* A label written straight into a button has no box of its own to trim, and a flex container cannot trim its
+   text, so that button lays out as a block, which a native button centres vertically by itself. Only the
+   fixed-height sizes do, so trimming never changes a button's height. */
+button.ui-button:is(.ui-button--medium, .ui-button--small):not(.action-button, .ui-text-link):not(:has(> *)) { display: inline-block; text-box: trim-both cap alphabetic; }
 .ui-button--medium { box-sizing: border-box; height: 34px; min-height: 34px; padding: 0 12px; }
 .ui-button--small { box-sizing: border-box; height: 26px; min-height: 26px; padding: 0 8px; font-size: 0.75rem; }
 .ui-button--primary {
@@ -42,6 +51,21 @@ border-color: var(--appearance-primary-button, var(--accent));
 background: var(--appearance-primary-button, var(--accent));
 color: var(--appearance-primary-button-ink, #fff);
 font-weight: 700;
+}
+/* Filled red for a confirmed destructive action, e.g. "Delete copy" (owner 2026-11-16). */
+.ui-button--destructive {
+border-color: var(--appearance-error, #ef5350);
+background: var(--appearance-error, #ef5350);
+color: #fff;
+font-weight: 700;
+}
+.ui-button--destructive:hover:not(:disabled):not([aria-disabled='true']) {
+border-color: color-mix(in srgb, var(--appearance-error, #ef5350) 80%, white);
+background: color-mix(in srgb, var(--appearance-error, #ef5350) 88%, white);
+color: #fff;
+}
+.ui-button--destructive:focus-visible {
+outline-color: color-mix(in srgb, var(--appearance-error, #ef5350) 72%, white);
 }
 .ui-button--secondary {
 border-color: var(--appearance-line, var(--border));
@@ -160,7 +184,8 @@ display: inline-block;
 width: 12px;
 height: 12px;
 margin-right: 7px;
-vertical-align: -2px;
+/* Centred on the label's capitals: its 16px border box rises half a cap height above the baseline. */
+vertical-align: calc(0.5cap - 8px);
 border: 2px solid currentColor;
 border-right-color: transparent;
 border-radius: 50%;
@@ -208,6 +233,20 @@ background: var(--appearance-info, #64a8ff);
 pointer-events: none;
 }
 .action-button--round { border-radius: 50%; }
+/* Small: an icon beside a label inside one control, no taller than the label's line. */
+.action-button--small {
+width: 18px;
+height: 18px;
+min-width: 18px;
+min-height: 18px;
+flex: 0 0 18px;
+border-radius: 4px;
+}
+.action-button--small .action-button__content,
+.action-button--small .action-button__icon {
+width: 13px;
+height: 13px;
+}
 .action-button:hover:not(:disabled):not([aria-disabled='true']) {
 border-color: var(--appearance-item-action-hover-border, var(--appearance-line, #526173));
 background: var(--appearance-item-action-hover-background, var(--appearance-hover, #293a50));
@@ -349,6 +388,45 @@ border-color: var(--muted, var(--appearance-muted, #9ca3af)) !important;
 box-shadow: none !important;
 }
 
+/* Text Switch (owner 2026-11-18): full is an On/Off pair, compact one button naming its state. On uses the main
+   action button's colours (owner: "the same color as main action button");
+   the app-wide button hover never refills either. */
+.ui-text-switch--full {
+display: inline-flex;
+flex: 0 0 auto;
+gap: 3px;
+padding: 3px;
+border: 1px solid var(--appearance-line, var(--border));
+border-radius: 10px;
+background: color-mix(in srgb, var(--appearance-main-surface, var(--bg)) 72%, black 28%);
+}
+:root :is(.ui-text-switch__option, .ui-text-switch--compact) {
+min-height: 28px;
+min-width: 44px;
+padding: 0 11px;
+border-radius: 7px;
+background: transparent !important;
+color: var(--appearance-muted, var(--muted));
+font: inherit;
+font-size: 11px;
+font-weight: 700;
+cursor: pointer;
+/* As a Button label: the capitals, not the font box, are centred; min-height keeps the switch's size. */
+text-box: trim-both cap alphabetic;
+}
+:root .ui-text-switch__option { border: 0 !important; }
+:root .ui-text-switch--compact { flex: 0 0 auto; border: 1px solid var(--appearance-line, var(--border)) !important; }
+:root :is(.ui-text-switch__option, .ui-text-switch--compact):not(:disabled):not([aria-pressed="true"]):hover { color: var(--appearance-ink, var(--text)); }
+:root :is(.ui-text-switch__option--on, .ui-text-switch--compact)[aria-pressed="true"] {
+background: var(--appearance-primary-button, var(--accent)) !important;
+border-color: var(--appearance-primary-button, var(--accent)) !important;
+color: var(--appearance-primary-button-ink, #fff);
+}
+:root .ui-text-switch__option--off[aria-pressed="true"] {
+background: var(--appearance-control, color-mix(in srgb, var(--text) 12%, transparent)) !important;
+color: var(--appearance-ink, var(--text));
+}
+:root :is(.ui-text-switch__option, .ui-text-switch--compact):disabled { cursor: default; opacity: .55; }
 /* Shared server-path field (PathInput): text input plus folder-browse action inside one surface. */
 .ui-path-input { box-sizing: border-box; display: flex; align-items: center; min-width: 0; width: 100%; border: 1px solid var(--appearance-line, var(--border, var(--line))); border-radius: 10px; background: var(--appearance-control, var(--surface, var(--surface-2))); padding-right: 4px; }
 .ui-path-input input, .ui-path-input input:focus { flex: 1 1 auto; min-width: 0; min-height: 38px; padding: 0 12px; border: 0; background: transparent; color: inherit; box-shadow: none; outline: none; }

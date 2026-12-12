@@ -24,10 +24,10 @@ const {
 } = require('../../scripts/ci/pack-functional-shards.cjs');
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 142],
-  ['cover-providers', 56],
-  ['metadata-mutations', 49],
-  ['playback-utilities', 112],
+  ['gallery-search-visual', 161],
+  ['cover-providers', 72],
+  ['metadata-mutations', 63],
+  ['playback-utilities', 120],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.config.js',
@@ -166,7 +166,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract is the measured packer assignment of all 359 cases', () => {
+test('functional shard contract is the measured packer assignment of all 416 cases', () => {
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const weights = readJson(path.join(repoRoot, 'tests', 'ci', 'functional-shard-weights.json'));
@@ -194,7 +194,7 @@ test('functional shard contract is the measured packer assignment of all 359 cas
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 359);
+  assert.equal(cases.length, 416);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -626,8 +626,8 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
     const playwrightCalls = calls.filter((call) => call.args[0].endsWith('run-playwright.cjs'));
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
-  const invocationCount = 47;
-  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 49);
+  const invocationCount = 61;
+  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 63);
     assert.equal(checkpointCalls.length, invocationCount + 2);
     assert.deepEqual(
       checkpointCalls.map((call) => call.args.find((arg) => arg.startsWith('--mode='))),
@@ -821,7 +821,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     assert.ok(globalMutations.length <= 1);
     for (const ownedCase of cases) waveByCase.set(ownedCase.case, wave.wave);
   }
-  assert.equal(waveByCase.size, 49);
+  assert.equal(waveByCase.size, 63);
   for (const caseName of [
     'FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards',
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',
@@ -951,7 +951,25 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 68);
+  assert.equal(sharedReaderNames.length, 79);
+  // Loose Tracks cases that need real loose tracks seed the looseTracks scenario on their own app: functional-core
+  // has none, so a shared reader would find All Loose Tracks empty (CI #270).
+  for (const looseCase of [
+    'FTC-NON-ALBUM-018 ends Loose Tracks range selection after release outside the table',
+    'FTC-LOOSE-NAV-002 reopening the Artist Tree over Loose Tracks selects no artist after a search',
+  ]) {
+    const owned = waves.flatMap(wave => wave.invocations).filter(invocation => invocation.cases.some(ownedCase => ownedCase.case === looseCase));
+    assert.equal(owned.length, 1, looseCase);
+    assert.equal(owned[0].fixtureScenario, 'looseTracks', looseCase);
+    assert.equal(owned[0].baselineMode, 'owned-mutation', looseCase);
+  }
+  const directCollectionCase = 'FTC-NON-ALBUM-019 direct Custom Collection URL repaints its tree after deferred projection hydration';
+  assert.equal(sharedReaderNames.includes(directCollectionCase), false);
+  const directCollectionInvocations = waves[1].invocations.filter(invocation => invocation.cases.some(ownedCase => ownedCase.case === directCollectionCase));
+  assert.equal(directCollectionInvocations.length, 1);
+  assert.equal(directCollectionInvocations[0].baselineMode, 'isolated-app-process');
+  assert.equal(directCollectionInvocations[0].appProcessOrder, 'after-shared');
+  assert.deepEqual(directCollectionInvocations[0].cases.map(ownedCase => ownedCase.case), [directCollectionCase]);
   const artistTreeCase = 'FTC-ARTIST-TREE-002 preserves collapsed and expanded preferences after reload';
   assert.equal(sharedReaderNames.includes(artistTreeCase), false);
   const artistTreeInvocations = waves[1].invocations.filter(invocation => invocation.cases.some(ownedCase => ownedCase.case === artistTreeCase));
@@ -1070,7 +1088,14 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-PLAYBACK-OFFLINE-004 owner round 7 with Wi-Fi off and on: a click in the received audio plays at once, the head never jumps to the start, the song plays on by itself when the server is back, one Play continues it, and one press plays another song',
       'FTC-PLAYBACK-OFFLINE-005 owner round 7 with the server answering 530 for a minute after Wi-Fi returns: a click in the received audio plays at once, the head never jumps to the start, the song plays on by itself when the server is back, one Play continues it, and one press plays another song',
       'FTC-PLAYER-028 A press on the next track of the playing album starts it as soon as the server confirms the press',
+      'FTC-PLAYER-031 each track of a CUE album in one WAV image is heard within the press budget',
+      'FTC-PLAYER-032 a CUE album in one WAV image plays across every track boundary without stalling',
+      'FTC-PLAYER-033 another computer shows the song playing elsewhere while it plays through a slow, loaded stream',
+      "FTC-PLAYER-034 a weakening and recovering connection changes the playing song's step without a pause or stall, on a 4x slower processor, while another computer shows it playing elsewhere",
+      'FTC-PLAYER-035 a song whose file was removed says "Playback unavailable for this track" in the player, and a playable song restores it',
+      'FTC-PLAYER-036 a WavPack and TTA album appears in the gallery with its tags and lengths, and both formats play',
       "FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)",
+      'FTC-UTIL-PROBLEMS-025 a scanned CUE sheet whose audio has no album is listed in Problematic Files with its type and message, and never in the library',
     ].sort(),
   );
   assert.deepEqual(waveInvocations(4).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(), [
@@ -1108,12 +1133,13 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
     ].sort(),
   );
   const lateNonAlbumInvocations = groupInvocations('late-non-album-mutations');
-  assert.deepEqual(lateNonAlbumInvocations.map((invocation) => invocation.cases.length), [1, 1, 1, 1, 1, 1]);
+  assert.deepEqual(lateNonAlbumInvocations.map((invocation) => invocation.cases.length), [1, 1, 1, 1, 1, 1, 1]);
   assert.deepEqual(
     lateNonAlbumInvocations.flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(),
     [
       'FTC-NON-ALBUM-012 renders exception groups as the approved compact track table',
       'FTC-NON-ALBUM-016 keeps named Custom Collections out of Gallery and in library-wide Loose Tracks',
+      'FTC-GALLERY-NAV-042 browser Back and Forward move between collections, All Loose Tracks and a search gallery',
       'FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problematic Files',
       'FTC-NON-ALBUM-014 clears Album durably and refreshes Problematic Files',
       'FTC-TAGS-004 and FTC-NON-ALBUM-014 preserve rapid Album and Exception edits across gallery transitions',

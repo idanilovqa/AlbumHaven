@@ -2,38 +2,58 @@ const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { renderActionButton } = require(path.join(__dirname, '..', '..', 'music_app/static/js/button-component.js'));
 
-// Owner (11-08): in the mobile library drawer only the selected mode (Artists or Loose Tracks) is expanded with
-// its label; the other is an icon button. Markup mirrors index.html's .mobile-artists-mode group.
+// Owner (11-08): in the mobile library drawer the selected mode is drawn selected and the other stays an icon button
+// with its icon (owner 11-09: the unselected button showed no icon at all). The #159 merge kept the follow-on's side
+// panel (owner 2026-12-06, 43c09cd6c): the modes are the view rail's Artists and Custom Collections buttons, whose
+// tree holds Loose Tracks. Markup mirrors index.html's .library-navigation-mode-rail.
 const root = path.join(__dirname, '..', '..');
-const icon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13"/></svg>';
+const icon = '<svg class="action-button__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13"/></svg>';
 const mode = (label, value, pressed) => renderActionButton({
-  ariaLabel: label, title: label, className: 'mobile-artists-mode-button',
-  attributes: { 'aria-pressed': String(pressed), 'data-navigation-mode': value },
-}).replace('</span></button>', `${icon}<span>${label}</span></span></button>`);
+  ariaLabel: label, title: label, presentation: 'bare',
+  className: `library-navigation-mode-action${pressed ? ' is-active' : ''}`,
+  attributes: { 'aria-pressed': String(pressed), 'data-library-navigation-mode': value },
+}).replace('<span class="action-button__icon" aria-hidden="true"></span>', icon);
 
-for (const selected of ['artists', 'collections']) {
-  test(`mobile library drawer expands only the selected mode (${selected})`, async ({ page }) => {
+for (const selected of ['artists', 'custom-collections']) {
+  test(`mobile library drawer expands only the selected mode (${selected === 'artists' ? 'artists' : 'collections'})`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.setContent(`<!doctype html><html><body><div class="shell-layout"><aside class="sidebar shell-navigation-rail"><div id="artist-tree-expanded">
-      <div class="sidebar-top shell-navigation-rail-header"><div class="mobile-artists-mode" role="group" aria-label="Library navigation">${mode('Artists', 'artists', selected === 'artists')}${mode('Loose Tracks', 'collections', selected === 'collections')}</div></div>
+    await page.setContent(`<!doctype html><html><body><div class="shell-layout"><aside class="sidebar shell-navigation-rail is-mobile-drawer is-mobile-drawer-open" id="shell-navigation-rail"><div id="artist-tree-expanded">
+      <div class="sidebar-top shell-navigation-rail-header"><h2 id="library-navigation-heading">${selected === 'artists' ? 'Artists' : 'Custom Collections'}</h2></div>
+      <div class="library-navigation-body navigation-tree-shell">
+        <nav class="library-navigation-mode-rail navigation-tree-mode-bar" aria-label="Library views">${mode('Artists', 'artists', selected === 'artists')}${mode('Custom Collections', 'custom-collections', selected === 'custom-collections')}</nav>
+        <div class="artist-list navigation-tree" id="sidebar-list" data-navigation-tree="${selected}"></div>
+      </div>
     </div></aside></div></body></html>`);
-    for (const file of ['base.css', 'app-chrome.css', 'button-component.css', 'mobile-layout.css']) {
+    for (const file of ['base.css', 'runtime/base-layout.css', 'app-chrome.css', 'button-component.css', 'navigation-tree.css', 'mobile-layout.css']) {
       await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
     }
-    const buttons = await page.locator('[data-navigation-mode]').evaluateAll((nodes) => nodes.map((node) => ({
-      mode: node.dataset.navigationMode, width: node.getBoundingClientRect().width,
-      labelShown: getComputedStyle(node.querySelector('span > span')).display !== 'none',
-      iconShown: node.querySelector('svg').checkVisibility() && node.querySelector('svg').getBoundingClientRect().width >= 18,
-      name: node.getAttribute('aria-label'),
-    })));
+    const buttons = await page.locator('[data-library-navigation-mode]').evaluateAll((nodes) => nodes.map((node) => {
+      const svg = node.querySelector('svg');
+      const box = node.getBoundingClientRect();
+      return {
+        mode: node.dataset.libraryNavigationMode,
+        pressed: node.getAttribute('aria-pressed'),
+        width: box.width,
+        height: box.height,
+        visible: node.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
+        iconShown: svg.checkVisibility({ visibilityProperty: true }) && svg.getBoundingClientRect().width >= 18,
+        background: getComputedStyle(node).backgroundColor,
+        name: node.getAttribute('aria-label'),
+      };
+    }));
+    expect(buttons.map((button) => button.mode)).toEqual(['artists', 'custom-collections']);
+    const active = buttons.find((button) => button.mode === selected);
+    const inactive = buttons.find((button) => button.mode !== selected);
     for (const button of buttons) {
-      const isSelected = button.mode === selected;
-      expect(button.labelShown, button.mode).toBe(isSelected);
-      // Owner (11-09): the unselected Loose Tracks button showed no icon at all.
+      expect(button.visible, button.mode).toBe(true);
       expect(button.iconShown, button.mode).toBe(true);
-      if (isSelected) expect(button.width).toBeGreaterThan(60);
-      else expect(Math.round(button.width)).toBe(40);
       expect(button.name).toBeTruthy();
+      expect(button.width, button.mode).toBeGreaterThanOrEqual(36);
     }
+    // Only the selected mode is drawn selected, not only announced.
+    expect(active.pressed).toBe('true');
+    expect(inactive.pressed).toBe('false');
+    expect(active.background).not.toBe('rgba(0, 0, 0, 0)');
+    expect(active.background).not.toBe(inactive.background);
   });
 }

@@ -10,6 +10,13 @@ export class UtilityTabBarActions {
     await this.waitForTabActive(tabKey);
   }
 
+  // Clicks a Settings tab; the returned timing reads the page time since that click (FTC-SETTINGS-TABS-001).
+  async clickTabTimed(tabKey) {
+    const timing = await this.utilityTabBar.startTabClickTiming();
+    await this.utilityTabBar.tabByKey(tabKey).click();
+    return timing;
+  }
+
   async waitForTabActive(tabKey, options = {}) {
     await this.utilityTabBar.waitForPageCondition((expected) => {
       const activeTab = document.querySelector(expected.activeTabSelector);

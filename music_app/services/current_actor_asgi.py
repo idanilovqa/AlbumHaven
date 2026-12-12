@@ -13,9 +13,16 @@ from music_app.services import playback_timing
 from music_app.services.auth_sessions_postgres import PostgresAuthSessionService
 from music_app.services.current_actor import CurrentActor
 from music_app.services.current_actor_postgres import PostgresCurrentActorResolver
+from music_app.services.playback_io import run_playback_io
 
 
 _SESSION_COOKIE = "__Host-album_haven_session"
+
+
+def _resolve_off_loop(on_playback_lane: bool, function, *args):
+    """A playback request's actor is read on playback's own threads and connections, so a press never waits
+    behind browse or background work for its session (Sandbox1, 2026-12-08)."""
+    return (run_playback_io if on_playback_lane else run_in_threadpool)(function, *args)
 
 
 async def current_actor_from_request(request: Request, *, refresh: bool = False) -> CurrentActor:
@@ -28,22 +35,25 @@ async def current_actor_from_request(request: Request, *, refresh: bool = False)
         return cached
     resolver = _resolver(request)
     raw_session_token = request.cookies.get(_SESSION_COOKIE)
+    on_playback_lane = str(request.scope.get("path", "")).startswith("/playback/")
     if refresh:
-        actor = await run_in_threadpool(
-            playback_timing.timed_work("refresh", resolver.resolve), raw_session_token
+        # The timing wrapper is taken on the loop, where the control's timing context lives.
+        actor = await _resolve_off_loop(
+            on_playback_lane,
+            resolve_current_actor_in_worker,
+            request,
+            playback_timing.timed_work("refresh", resolver.resolve),
         )
     else:
         inflight = getattr(request.app.state, "current_actor_inflight", None)
         if inflight is None:
             inflight = {}
             request.app.state.current_actor_inflight = inflight
-        inflight_key = (id(resolver), raw_session_token)
+        inflight_key = (id(resolver), raw_session_token, on_playback_lane)
         resolution = inflight.get(inflight_key)
         if resolution is None or resolution.done():
             resolution = asyncio.create_task(
-                run_in_threadpool(
-                    resolver.resolve, raw_session_token
-                )
+                _resolve_off_loop(on_playback_lane, resolver.resolve, raw_session_token)
             )
             inflight[inflight_key] = resolution
 
@@ -55,6 +65,20 @@ async def current_actor_from_request(request: Request, *, refresh: bool = False)
 
             resolution.add_done_callback(_clear_inflight)
         actor = await asyncio.shield(resolution)
+    if not isinstance(actor, CurrentActor):
+        raise RuntimeError("Current actor resolver returned invalid context.")
+    request.state.current_actor = actor
+    return actor
+
+
+def resolve_current_actor_in_worker(request: Request, resolve=None) -> CurrentActor:
+    """Resolve the session again in the calling worker thread and replace the request's actor.
+
+    A route already in a worker re-checks authority here instead of taking another hop.
+    """
+
+    resolve = resolve or playback_timing.timed_work("refresh", _resolver(request).resolve)
+    actor = resolve(request.cookies.get(_SESSION_COOKIE))
     if not isinstance(actor, CurrentActor):
         raise RuntimeError("Current actor resolver returned invalid context.")
     request.state.current_actor = actor

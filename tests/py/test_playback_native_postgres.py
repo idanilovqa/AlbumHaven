@@ -286,6 +286,35 @@ def test_a_lapsed_claim_renews_by_its_token_and_nobody_else_starts_meanwhile(pla
     assert service.get(fixture.actor, client_id)["can_start_here"] is True
 
 
+def test_another_computer_sees_the_song_playing_through_a_stall_of_its_holder(playback_inventory):
+    # Owner, Sandbox1 2026-12-09: "playback stuttered so much, that opening the tab from another computer
+    # did not even show Playing in another tab". A holder whose stream stalls, and whose renewals arrive
+    # late behind a loaded server, still plays: every look from another computer, at every second of the
+    # stall and after it, names its song and refuses to start over it.
+    fixture = playback_inventory
+    clock = [datetime(2026, 12, 9, tzinfo=timezone.utc)]
+    service = claims_service(fixture, lambda: clock[0])
+    reference = issue(reference_service(fixture, lambda: clock[0]), fixture)["tracks"][0]["playbackRef"]
+    track = {"playbackRef": reference, "title": "Track", "artist": "Owner", "album": "Album", "artworkUrl": None}
+    holder, other = str(uuid4()), str(uuid4())
+    token = service.acquire(fixture.actor, client_id=holder, client_surface="private_web", track=track,
+                            position={"ms": 1_000, "durationMs": 300_000})["claimToken"]
+
+    # Ten-second heartbeats, of which the stall delays two by 15 s each.
+    for late_renewal_seconds in (10, 25, 25, 10):
+        for _second in range(late_renewal_seconds):
+            clock[0] += timedelta(seconds=1)
+            seen = service.get(fixture.actor, other)
+            assert seen["track"] == track, f"another computer lost the song {clock[0]}"
+            assert seen["can_start_here"] is False and seen["is_playing_here"] is False
+        renewed = service.acquire(fixture.actor, client_id=holder, client_surface="private_web", track=track,
+                                  claim_token=token, position={"ms": 1_000, "durationMs": 300_000})
+        assert renewed["claimToken"] == token
+
+    service.release(fixture.actor, client_id=holder, claim_token=token)
+    assert service.get(fixture.actor, other)["can_start_here"] is True
+
+
 def test_a_takeover_flag_alone_replaces_no_holder(playback_inventory):
     # Nothing starts without an answer. Installed apps still send the flag.
     fixture = playback_inventory
@@ -1104,6 +1133,40 @@ def test_pcm_reference_opens_current_file_without_returning_path(playback_invent
 
     asyncio.run(scenario())
     assert str(decoder_factory.instances[0].command.path) == fixture.paths[1]
+
+
+def test_pcm_reference_probes_current_file_without_a_raw_path(
+    playback_inventory,
+    playback_app,
+    monkeypatch,
+):
+    fixture = playback_inventory
+    playback_app.state.config.update(fixture.config)
+    playback_app.state.auth_policy_config = {"hmac": fixture.config["hmac"]}
+    playback_app.state.media_host_library_id = fixture.actor.current_library_id
+    playback_app.state.current_actor_resolver = SimpleNamespace(
+        resolve=lambda _token: fixture.actor
+    )
+    token = issue(
+        reference_service(fixture, lambda: datetime.now(timezone.utc)), fixture
+    )["tracks"][0]["playbackRef"]
+    expected_path = Path(fixture.paths[1])
+    monkeypatch.setattr(
+        "music_app.routes.playback_stream_asgi.read_native_sample_rate",
+        lambda path: 44_100 if path == expected_path else 0,
+    )
+
+    async def scenario():
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json(
+                {"type": "probe", "requestId": 7, "playbackRef": token}
+            )
+            result = await socket.receive_json()
+            assert result["type"] == "probe-result"
+            assert result["requestId"] == 7
+            assert result["sampleRate"] == 44_100
+
+    asyncio.run(scenario())
 
 
 def test_shared_protocol_fixtures_match_live_reference_and_claim_contracts(playback_inventory):
@@ -2291,6 +2354,10 @@ def test_resume_tokens_are_account_bound_path_free_and_outlive_references(playba
         fields = decoded_token_fields(token)
         assert fields[:4] == [1, 1, fixture.actor.account_id, fixture.actor.current_library_id]
         assert all(path not in token and Path(path).stem not in token for path in fixture.paths)
+    assert service.resolve_resume_library_paths(fixture.actor, tokens) == {
+        tokens[0]: fixture.paths[1],
+        tokens[1]: fixture.paths[0],
+    }
 
     now += timedelta(days=30)
     with pytest.raises(ValueError):

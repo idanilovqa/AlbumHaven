@@ -69,10 +69,10 @@ onmessage = ({ data }) => {
   };
 };`;
 const STREAMING_QUEUED_NEXT_PREPARE_SECONDS = 3;
-const STREAMING_REPLACEMENT_PREPARE_SECONDS = 2;
-const STREAMING_ENCODED_REPLACEMENT_PREPARE_SECONDS = 1;
+// Compressed audio keeps arriving far faster than it plays, so a replacement's head is one second.
+const STREAMING_REPLACEMENT_PREPARE_SECONDS = 1;
 const STREAMING_SEEK_PREPARE_SECONDS = 0.25;
-const STREAMING_REPLACEMENT_ACTIVE_OUTGOING_CUSHION_SECONDS = STREAMING_REPLACEMENT_PREPARE_SECONDS;
+const STREAMING_REPLACEMENT_ACTIVE_OUTGOING_CUSHION_SECONDS = 2;
 const STREAMING_WAVEFORM_READY_SECONDS = 1;
 const STREAMING_RESTORE_AUTOPLAY_SETTLEMENT_MS = 750;
 // A kept track only saves a server stream; a slow or stuck browser cache must not hold the start.
@@ -94,6 +94,9 @@ const STREAMING_ENCODED_CREDIT_WINDOW_BYTES = 4 * STREAMING_ENCODED_CREDIT_BYTES
 // it. A browser with neither asks first. The idle graph is built at this rate when nothing is known.
 const STREAMING_GUESSED_SAMPLE_RATE = 44_100;
 const STREAMING_SAMPLE_RATE_STORAGE_KEY = 'albumhaven.playbackSampleRate.v1';
+// The rate each format last played at, so an MP3 after a 48 kHz FLAC guesses its own rate.
+const STREAMING_RATE_BY_FORMAT_STORAGE_KEY = 'albumhaven.playbackSampleRateByFormat.v1';
+const STREAMING_RATE_FORMAT_LIMIT = 8;
 // The bytes of a stream kept for seeks inside it; a longer stream seeks through the server.
 const STREAMING_KEPT_INITIAL_BYTES = 256 * 1024;
 const STREAMING_KEPT_MAX_BYTES = 64 * 1024 * 1024;
@@ -102,7 +105,23 @@ const STREAMING_KEEPALIVE_INTERVAL_MS = 25_000;
 const STREAMING_PRIMED_TRACKS = 3;
 const STREAMING_RECENT_STALL_MS = 60_000;
 const STREAMING_REQUIRED_HEADROOM = 1.5;
+// Owner decision (2026-12-08): every format steps down this ladder when the connection cannot
+// carry its step; every step below the original is MP3 at that rate.
+const STREAMING_QUALITY_LADDER = ['original', '320', '192', '128'];
+const STREAMING_STEP_BITS_PER_SECOND = { 320: 320_000, 192: 192_000, 128: 128_000 };
+// A file sent as its own bytes steps down only to a rate clearly below its own (the server holds
+// the same margin).
+const STREAMING_MP3_STEP_DOWN_MARGIN = 1.1;
+// Owner decisions (2026-12-08; WavPack and TTA 2026-12-09): these travel as their own bytes to a client
+// that decodes them.
+const STREAMING_OWN_AUDIO_CODECS = ['opus', 'vorbis', 'aac', 'wavpack', 'tta'];
+// About what FLAC of a file's audio sends when the file travels as neither its own bytes nor FLAC.
+const STREAMING_FLAC_OF_AUDIO_BITS_PER_SECOND = 700_000;
 const STREAMING_TRANSFER_WINDOW_BYTES = 32 * 1024 * 1024;
+const STREAMING_RECENT_TRANSFER_WINDOWS = [
+  ['recentTransferBytes', 'recentTransferMs', 4_000],
+  ['lastTransferBytes', 'lastTransferMs', 1_000],
+];
 const STREAMING_OUTPUT_REPORT_INTERVAL_MS = 5000;
 
 function streamingEngineState() {
@@ -632,10 +651,15 @@ function detachStreamingTransport(code) {
   const continuity = engine.roles.continuity;
   const continuityHere = continuity?.cachedTrack || continuity?.encoded?.wire.serverless
     || continuity?.encoded?.wire.eos;
-  if (continuity && (!whole || !continuityHere)) {
+  // A switch of the song's step not yet cut is given up: the next song it set aside is still pending.
+  const switching = Boolean(continuity?.continuityOptions?.qualitySwitch);
+  if (engine.qualitySwitch) releaseStreamingQualitySwitchHold(engine);
+  if (continuity && (switching || !whole || !continuityHere)) {
     closeStreamingContinuityRole('socket-lost');
-    engine.pendingContinuityTrack = continuity.track;
-    engine.pendingContinuityOptions = continuity.continuityOptions;
+    if (!switching) {
+      engine.pendingContinuityTrack = continuity.track;
+      engine.pendingContinuityOptions = continuity.continuityOptions;
+    }
   } else if (continuity) {
     continuity.local = true;
   }
@@ -839,6 +863,7 @@ function maybeOpenStreamingSplice() {
 function joinStreamingSplice(current, continuity, message) {
   const engine = streamingEngineState();
   continuity.boundaryNotified = true;
+  if (continuity.continuityOptions.qualitySwitch) finishStreamingQualitySwitch(continuity);
   takeOverStreamingCurrentRole(current, continuity, Number(message.renderedFrame) || 0);
   engine.diagnostics.boundaryCapture = message.capture || null;
   Object.assign(engine.snapshot, {
@@ -997,8 +1022,10 @@ function checkStreamingSocketLiveness({ readLate = false } = {}) {
   const deadline = engine.socketReadDeadline;
   if (seekWaits && deadline?.socket === socket && performance.now() < deadline.atMs) return;
   engine.socketReadDeadline = null;
-  // Not even the heartbeat for 5 s: the server cannot be reached, said until a probe is answered.
-  if (!seekWaits && typeof noteServerUnreachable === 'function') noteServerUnreachable();
+  // Not even the heartbeat for 5 s: the socket is replaced, and the server is checked. Only health
+  // checks that fail to connect or get no answer make it Server unavailable; a server too busy to
+  // send its heartbeat but answering is not.
+  if (!seekWaits && typeof confirmServerUnreachable === 'function') void confirmServerUnreachable();
   replaceSilentStreamingSocket(socket);
 }
 
@@ -1414,22 +1441,10 @@ function grantStreamingCredit(roleState, requestedFrames) {
   );
   const serverAvailableFrames = Math.max(0, streamingFrames(STREAMING_MAX_CREDIT_SECONDS) - inFlightFrames);
   const frames = Math.min(requestedFrames, availableFrames, serverAvailableFrames);
-  if (frames <= 0) return 0;
-  if (roleState.encoded) {
-    if (roleState.eosReceived) return 0;
-    roleState.encoded.localCreditFrames += frames;
-    engine.diagnostics.inFlightFrames[role] += frames;
-    void pumpStreamingEncodedRole(roleState);
-    return frames;
-  }
-  const accepted = sendStreamingControl({
-    type: 'credit',
-    generation: roleState.generation,
-    streamId: roleState.streamId,
-    frames,
-  });
-  if (!accepted) return 0;
+  if (frames <= 0 || !roleState.encoded || roleState.eosReceived) return 0;
+  roleState.encoded.localCreditFrames += frames;
   engine.diagnostics.inFlightFrames[role] += frames;
+  void pumpStreamingEncodedRole(roleState);
   return frames;
 }
 
@@ -1514,10 +1529,9 @@ function validateStreamingMetadata(message, roleState) {
     && message.role === roleState.role
     && message.sampleRate === streamingEngineState().sampleRate
     && message.channels === 2
-    && (message.codec === undefined
-      || (streamingEngineState().encodedCodecs?.includes(message.codec)
-        && Number.isInteger(message.skipFrames) && message.skipFrames >= 0
-        && Number.isInteger(message.totalFrames) && message.totalFrames >= 0))
+    && streamingEngineState().encodedCodecs?.includes(message.codec)
+    && Number.isInteger(message.skipFrames) && message.skipFrames >= 0
+    && Number.isInteger(message.totalFrames) && message.totalFrames >= 0
     && Number.isInteger(message.provisionalTotalFrames)
     && message.provisionalTotalFrames >= 0
     && message.requestedStartFrame === roleState.startFrame
@@ -1533,6 +1547,7 @@ function handleStreamingControl(message) {
     settleStreamingSampleRateProbe(message.requestId, Number(message.sampleRate) || 0, {
       fallbackSampleRate: Number(message.fallbackSampleRate) || 0,
       sizeBytes: Number(message.sizeBytes) || 0,
+      codec: typeof message.codec === 'string' ? message.codec : '',
     });
     return;
   }
@@ -1607,18 +1622,8 @@ function handleStreamingControl(message) {
       engine.unheardRequested = message.timingUnheard === true;
     }
     markStreamingPress('metadataMs', roleState);
-    if (message.codec) {
-      createStreamingEncodedRole(roleState, message);
-      refillStreamingEncodedBytes(roleState);
-      // Compressed audio keeps arriving far faster than it plays, so a shorter head is safe.
-      if (engine.pendingSeek?.kind === 'replacement'
-          && engine.pendingSeek.streamId === roleState.streamId) {
-        roleState.targetBufferFrames = Math.min(
-          roleState.targetBufferFrames,
-          streamingFrames(STREAMING_ENCODED_REPLACEMENT_PREPARE_SECONDS),
-        );
-      }
-    }
+    createStreamingEncodedRole(roleState, message);
+    refillStreamingEncodedBytes(roleState);
     roleState.provisionalTotalFrames = message.provisionalTotalFrames;
     roleState.timelineStartFrame = message.timelineStartFrame;
     if (roleState.continuityOptions?.kind === 'seek') {
@@ -1630,6 +1635,9 @@ function handleStreamingControl(message) {
     if (roleState.role === 'current') {
       if (typeof setLocalStorageItem === 'function') {
         setLocalStorageItem(STREAMING_SAMPLE_RATE_STORAGE_KEY, String(message.sampleRate));
+        if ((roleState.quality || 'original') === 'original') {
+          rememberStreamingFormatRate(streamingRateFormat(roleState.track), message.sampleRate);
+        }
       }
       Object.assign(engine.snapshot, {
         sampleRate: message.sampleRate,
@@ -2006,8 +2014,6 @@ function discardSupersededBufferedSeek() {
 
 function acceptStreamingPcm(roleState, frameCount, pcm) {
   const engine = streamingEngineState();
-  // Uncompressed audio has no arrival of its own before this.
-  if (!roleState.encoded) markStreamingPress('firstBytesMs', roleState);
   markStreamingPress('decodedMs', roleState);
   const role = roleState.role;
   const capacityFrames = streamingRoleCapacityFrames(roleState);
@@ -2174,16 +2180,17 @@ function createStreamingEncodedRole(
   decoder.ready.then(() => {
     encoded.ready = true;
     return pumpStreamingEncodedRole(roleState);
-  }).catch(() => failStreamingEncodedRole(roleState, 'decoder-unavailable'));
+  }).catch(() => failStreamingEncodedRole(roleState, 'decoder-unavailable', message.codec));
 }
 
 function streamingEncodedBufferBytes(roleState) {
   const engine = streamingEngineState();
   const sizeBytes = Number(engine.trackFormats?.get(String(roleState.track?.path || ''))?.sizeBytes);
   const durationSeconds = Number(roleState.track?.durationSeconds);
-  const bytesPerSecond = roleState.quality !== '320' && sizeBytes > 0 && durationSeconds > 0
-    ? sizeBytes / durationSeconds
-    : STREAMING_FALLBACK_BYTES_PER_SECOND;
+  const stepBitsPerSecond = STREAMING_STEP_BITS_PER_SECOND[roleState.quality];
+  let bytesPerSecond = STREAMING_FALLBACK_BYTES_PER_SECOND;
+  if (stepBitsPerSecond) bytesPerSecond = stepBitsPerSecond / 8;
+  else if (sizeBytes > 0 && durationSeconds > 0) bytesPerSecond = sizeBytes / durationSeconds;
   return Math.min(
     STREAMING_ENCODED_BUFFER_MAX_BYTES,
     Math.max(
@@ -2198,6 +2205,8 @@ function refillStreamingEncodedBytes(roleState) {
   if (encoded.eos || roleState.closed) return;
   // The stream being left must not compete with the audio the listener just asked for.
   if (streamingEngineState().pendingSeek?.currentStreamId === roleState.streamId) return;
+  // Nor must the stream a switch of the song's step leaves compete with the new step's.
+  if (streamingEngineState().qualitySwitch?.currentStreamId === roleState.streamId) return;
   const { wire } = encoded;
   if (wire.eos) return;
   const frames = STREAMING_ENCODED_CREDIT_BYTES;
@@ -2257,19 +2266,32 @@ function takeStreamingEncodedSlice(queue) {
   return head.subarray(0, STREAMING_ENCODED_DECODE_SLICE_BYTES);
 }
 
+// Decoded frames the worklet may take: a switch of the song's step holds the playing stream at its
+// splice frame, decoding and handing over nothing past it (`holdAtFrame`).
+function streamingDeliverableFrames(encoded) {
+  if (encoded.holdAtFrame === undefined) return encoded.decodedFrames;
+  const deliveredThrough = streamingDecodedThroughFrame(encoded) - encoded.decodedFrames;
+  return Math.max(0, Math.min(encoded.decodedFrames, encoded.holdAtFrame - deliveredThrough));
+}
+
 async function pumpStreamingEncodedRole(roleState) {
   const encoded = roleState.encoded;
   if (!encoded?.ready || encoded.pumping || !streamingRoleIsLive(roleState)) return;
   encoded.pumping = true;
   try {
     while (streamingRoleIsLive(roleState)) {
-      if (encoded.localCreditFrames > 0 && encoded.decodedFrames > 0) {
-        const frameCount = Math.min(encoded.localCreditFrames, encoded.decodedFrames);
+      const deliverableFrames = streamingDeliverableFrames(encoded);
+      if (encoded.localCreditFrames > 0 && deliverableFrames > 0) {
+        const frameCount = Math.min(encoded.localCreditFrames, deliverableFrames);
         encoded.localCreditFrames -= frameCount;
         encoded.deliveredFrames += frameCount;
         acceptStreamingPcm(roleState, frameCount, takeStreamingDecodedPcm(encoded, frameCount));
-      } else if ((encoded.localCreditFrames > 0 || !encoded.remainingFrames)
-          && encoded.queue.length) {
+      } else if (!encoded.remainingFrames && encoded.queue.length) {
+        // Every frame the role keeps is decoded (a cut stream's included): the rest is never decoded.
+        encoded.queue = [];
+        encoded.queuedBytes = 0;
+      } else if (encoded.localCreditFrames > 0 && encoded.queue.length
+          && !(streamingDecodedThroughFrame(encoded) >= encoded.holdAtFrame)) {
         const bytes = takeStreamingEncodedSlice(encoded.queue);
         encoded.queuedBytes -= bytes.length;
         appendStreamingDecodedAudio(encoded, await encoded.decoder.decode(bytes));
@@ -2287,7 +2309,7 @@ async function pumpStreamingEncodedRole(roleState) {
       finishStreamingEncodedRole(roleState);
     }
   } catch (_error) {
-    failStreamingEncodedRole(roleState, 'decode-error');
+    failStreamingEncodedRole(roleState, 'decode-error', encoded.codec);
   } finally {
     encoded.pumping = false;
     sweepStreamingEncodedDecoders();
@@ -2296,7 +2318,7 @@ async function pumpStreamingEncodedRole(roleState) {
 
 function finishStreamingEncodedRole(roleState) {
   const encoded = roleState.encoded;
-  if (encoded.remainingFrames > 0) reportStreamingDecoderFallback('short-decode');
+  if (encoded.remainingFrames > 0) reportStreamingDecoderFallback('short-decode', encoded.codec);
   const startFrame = encoded.eos.authoritativeTotalFrames - encoded.deliveredFrames
     - encoded.remainingFrames;
   const eos = {
@@ -2311,17 +2333,28 @@ function finishStreamingEncodedRole(roleState) {
   handleStreamingControl(eos);
 }
 
-function reportStreamingDecoderFallback(reason) {
+// Owner decision (2026-12-08): raw audio is never sent. A decoder that could not load gives up its own
+// codec, whose songs then stream as FLAC; any other failure leaves only FLAC, or MP3 when FLAC failed.
+const STREAMING_FALLBACK_CODECS = ['flac', 'mp3'];
+
+function reportStreamingDecoderFallback(reason, failedCodec = null) {
   const engine = streamingEngineState();
-  engine.encodedCodecs = [];
+  const listed = engine.encodedCodecs || [];
+  engine.encodedCodecs = reason === 'decoder-unavailable'
+    ? listed.filter((codec) => codec !== failedCodec)
+    : STREAMING_FALLBACK_CODECS.filter((codec) => codec !== failedCodec && listed.includes(codec)).slice(0, 1);
   engine.diagnostics.decoderFallback = reason;
   sendStreamingControl({ type: 'decoder-fallback', reason });
 }
 
-function failStreamingEncodedRole(roleState, reason) {
+function failStreamingEncodedRole(roleState, reason, failedCodec = null) {
   const engine = streamingEngineState();
   if (!streamingRoleIsLive(roleState)) return;
-  reportStreamingDecoderFallback(reason);
+  reportStreamingDecoderFallback(reason, failedCodec);
+  if (!STREAMING_FALLBACK_CODECS.some((codec) => engine.encodedCodecs.includes(codec))) {
+    failStreamingEngine('decoder', new Error('No FLAC or MP3 decoder is left to play this song.'), reason);
+    return;
+  }
   const { track, continuityOptions } = roleState;
   if (roleState.role === 'continuity' && continuityOptions?.kind !== 'seek') {
     closeStreamingContinuityRole('decoder-fallback');
@@ -2369,6 +2402,15 @@ function handleStreamingEncodedBytes(view, buffer, failProtocol) {
       engine.transferBytes /= 2;
       engine.transferMs /= 2;
     }
+    // The last few seconds, and the last one, which a switch of the playing song's step follows.
+    for (const [bytesKey, msKey, windowMs] of STREAMING_RECENT_TRANSFER_WINDOWS) {
+      engine[bytesKey] = (Number(engine[bytesKey]) || 0) + byteCount;
+      engine[msKey] = (Number(engine[msKey]) || 0) + (now - wire.lastArrivalMs);
+      if (engine[msKey] > windowMs) {
+        engine[bytesKey] /= 2;
+        engine[msKey] /= 2;
+      }
+    }
   }
   markStreamingPress('firstBytesMs', roleState);
   wire.nextSequence += 1;
@@ -2389,8 +2431,8 @@ function handleStreamingEncodedBytes(view, buffer, failProtocol) {
   }
 }
 
-function handleStreamingPcm(buffer) {
-  const engine = streamingEngineState();
+// Every AHPC frame carries encoded bytes (version 2): raw audio is never sent (owner decision, 2026-12-08).
+function handleStreamingFrame(buffer) {
   const failProtocol = (message) => failStreamingEngine(
     'socket',
     { message: `PCM protocol error: ${message}` },
@@ -2407,8 +2449,7 @@ function handleStreamingPcm(buffer) {
       failProtocol('bad AHPC magic');
       return;
     }
-    const version = view.getUint8(4);
-    if (version !== 1 && version !== 2) {
+    if (view.getUint8(4) !== 2) {
       failProtocol('unsupported AHPC version');
       return;
     }
@@ -2421,48 +2462,9 @@ function handleStreamingPcm(buffer) {
       failProtocol('nonzero reserved flags');
       return;
     }
-    if (version === 2) {
-      handleStreamingEncodedBytes(view, buffer, failProtocol);
-      return;
-    }
-    const wireRole = roleCode === 0 ? 'current' : 'continuity';
-    const generation = view.getUint32(8, false);
-    const streamId = view.getUint32(12, false);
-    const sequence = view.getUint32(16, false);
-    const frameCount = view.getUint32(20, false);
-    if (frameCount <= 0 || buffer.byteLength !== 24 + (frameCount * 8)) {
-      failProtocol('declared frame length does not match payload');
-      return;
-    }
-    const roleState = streamingRoleForId(streamId);
-    if (!roleState || generation !== engine.generation
-        || generation !== roleState.generation
-        || !streamingWireRoleAccepted(roleState, wireRole)
-        || sequence !== roleState.nextSequence) {
-      engine.diagnostics.staleMessages += 1;
-      return;
-    }
-    if (!roleState.metadataAccepted) {
-      failProtocol('PCM arrived before metadata');
-      return;
-    }
-    const role = roleState.role;
-    if (frameCount > engine.diagnostics.inFlightFrames[role]) {
-      failProtocol('frame exceeds granted credit');
-      return;
-    }
-    const capacityFrames = streamingRoleCapacityFrames(roleState);
-    if (frameCount > capacityFrames - engine.diagnostics.bufferedFrames[role]) {
-      failProtocol('frame exceeds inherited backing capacity');
-      return;
-    }
-    const pcm = new Float32Array(frameCount * 2);
-    for (let index = 0; index < pcm.length; index += 1) {
-      pcm[index] = view.getFloat32(24 + (index * 4), true);
-    }
-    acceptStreamingPcm(roleState, frameCount, pcm);
+    handleStreamingEncodedBytes(view, buffer, failProtocol);
   } catch (error) {
-    failProtocol(error?.message || 'PCM decode failed');
+    failProtocol(error?.message || 'frame decode failed');
   }
 }
 
@@ -2919,6 +2921,7 @@ function handleStreamingWorkletMessage(message) {
     engine.diagnostics.buffering = true;
     engine.mode = 'buffering';
     engine.stallStartedAtMs = performance.now();
+    lowerStreamingQualityCeiling(roleState.quality);
     engine.lastStallAtMs = engine.stallStartedAtMs;
     grantStreamingCredit(roleState, streamingFrames(STREAMING_MAX_CREDIT_SECONDS));
     publishStreamingDiagnostics();
@@ -2975,6 +2978,7 @@ function handleStreamingWorkletMessage(message) {
         : absoluteRenderedFrame;
     }
     maybeNotifyStreamingWaveformReady();
+    if (typeof maybeSwitchStreamingQuality === 'function') maybeSwitchStreamingQuality(roleState);
     if (roleState.role === 'current' && !roleState.eosReceived && message.frames > 0) {
       const pendingReplacement = engine.pendingSeek;
       const restoringReplacementCushion = pendingReplacement?.kind === 'replacement'
@@ -3004,55 +3008,169 @@ function knownStreamingSampleRate(track) {
   return streamingEngineState().trackSampleRates?.get(String(track?.path || '')) || 0;
 }
 
-// A FLAC may be sent as 320 kbps MP3; the track says its format (its name is an opaque reference).
-function isFlacStreamingTrack(track) {
-  return String(track?.fileFormat || '').toLowerCase() === 'flac';
+// The track says its format (its name is an opaque reference). A CUE track's `cue:` name has none:
+// the server encodes its segment at the chosen step (owner rule, 2026-11-22), an MP3 sheet's
+// segment staying MP3. Owner decisions (2026-12-08, 2026-12-09): FLAC, MP3, and OGG, Opus, AAC, WavPack
+// and TTA the client decodes travel as themselves; the server sends any other file as FLAC of its audio.
+function streamingTrackFormat(track) {
+  return track?.cueSegmentRef ? 'cue' : String(track?.fileFormat || '').toLowerCase();
 }
 
+function streamingTrackBitsPerSecond(track) {
+  const sizeBytes = Number(streamingEngineState().trackFormats?.get(String(track?.path || ''))?.sizeBytes) || 0;
+  const durationSeconds = Number(track?.durationSeconds) || 0;
+  return sizeBytes > 0 && durationSeconds > 0 ? (sizeBytes * 8) / durationSeconds : 0;
+}
+
+// Whether the track travels as its own bytes: an MP3, or an OGG, Opus, AAC, WavPack or TTA whose codec
+// (named by its rate probe) the client decodes.
+function streamingTrackSendsOwnBytes(track) {
+  const engine = streamingEngineState();
+  if (streamingTrackFormat(track) === 'mp3') return true;
+  const codec = engine.trackFormats?.get(String(track?.path || ''))?.codec;
+  return STREAMING_OWN_AUDIO_CODECS.includes(codec) && Boolean(engine.encodedCodecs?.includes(codec));
+}
+
+// The steps a track may stream at, best first, with the bits per second each sends (null: unknown).
+function streamingQualitySteps(track) {
+  const format = streamingTrackFormat(track);
+  const sourceBits = streamingTrackBitsPerSecond(track) || null;
+  if (streamingTrackSendsOwnBytes(track)) {
+    // Its own bytes step down only to a rate below its own: never up, and an MP3 never to 320k.
+    return [['original', sourceBits], ...(format === 'mp3' ? ['192', '128'] : ['320', '192', '128'])
+      .filter((step) => sourceBits > STREAMING_STEP_BITS_PER_SECOND[step] * STREAMING_MP3_STEP_DOWN_MARGIN)
+      .map((step) => [step, STREAMING_STEP_BITS_PER_SECOND[step]])];
+  }
+  if (!format) return [['original', sourceBits]];
+  const originalBits = format === 'flac' || format === 'cue' || sourceBits === null
+    ? sourceBits
+    : Math.max(sourceBits, STREAMING_FLAC_OF_AUDIO_BITS_PER_SECOND);
+  return [['original', originalBits],
+    ...['320', '192', '128'].map((step) => [step, STREAMING_STEP_BITS_PER_SECOND[step]])];
+}
+
+// The lowest-numbered step a start may take: each stall lowers it one step below the step that
+// stalled, and each minute without a stall lets it climb one step back.
+function streamingQualityCeiling() {
+  const engine = streamingEngineState();
+  const lastStallAtMs = Number(engine.lastStallAtMs) || 0;
+  if (!lastStallAtMs) return 0;
+  const sinceStallMs = Math.max(0, performance.now() - lastStallAtMs);
+  return Math.max(0, Math.max(1, Number(engine.qualityCeiling) || 0)
+    - Math.floor(sinceStallMs / STREAMING_RECENT_STALL_MS));
+}
+
+function lowerStreamingQualityCeiling(stalledQuality) {
+  const engine = streamingEngineState();
+  const stalledStep = Math.max(0, STREAMING_QUALITY_LADDER.indexOf(stalledQuality || 'original'));
+  engine.qualityCeiling = Math.min(
+    STREAMING_QUALITY_LADDER.length - 1,
+    Math.max(streamingQualityCeiling(), stalledStep + 1),
+  );
+}
+
+// Chosen at a track's start or a seek only: the playing track keeps its step, so it never glitches.
 function chooseStreamingQuality(track) {
   const engine = streamingEngineState();
-  const path = String(track?.path || '');
-  if (!isFlacStreamingTrack(track) || !engine.encodedCodecs?.includes('mp3')) {
-    return 'original';
-  }
+  if (!engine.encodedCodecs?.includes('mp3')) return 'original';
   if (engine.roles.current?.track?.path === track?.path) {
     return engine.roles.current.quality || 'original';
   }
-  if (engine.qualityPreference === 'original' || engine.qualityPreference === '320') {
-    return engine.qualityPreference;
+  const steps = streamingQualitySteps(track);
+  const preference = engine.qualityPreference;
+  if (preference === 'original') return 'original';
+  if (STREAMING_QUALITY_LADDER.includes(preference)) {
+    const preferred = STREAMING_QUALITY_LADDER.indexOf(preference);
+    const ownBytes = streamingTrackSendsOwnBytes(track);
+    return (steps.find(([step, bits]) => (step === 'original'
+      ? ownBytes && !(bits > STREAMING_STEP_BITS_PER_SECOND[preference] * STREAMING_MP3_STEP_DOWN_MARGIN)
+      : STREAMING_QUALITY_LADDER.indexOf(step) >= preferred)) || steps.at(-1))[0];
   }
-  const lastStallAtMs = Number(engine.lastStallAtMs) || 0;
-  if (lastStallAtMs && performance.now() - lastStallAtMs < STREAMING_RECENT_STALL_MS) return '320';
+  const ceiling = streamingQualityCeiling();
+  const allowed = steps.filter(([step]) => STREAMING_QUALITY_LADDER.indexOf(step) >= ceiling);
+  const candidates = allowed.length ? allowed : [steps.at(-1)];
   const transferSeconds = (Number(engine.transferMs) || 0) / 1000;
-  const durationSeconds = Number(track.durationSeconds) || 0;
-  const sizeBytes = Number(engine.trackFormats?.get(path)?.sizeBytes) || 0;
-  if (!transferSeconds || !durationSeconds || !sizeBytes) return 'original';
+  if (!transferSeconds) return candidates[0][0];
   const measuredBitsPerSecond = (engine.transferBytes * 8) / transferSeconds;
-  return measuredBitsPerSecond < (sizeBytes * 8 * STREAMING_REQUIRED_HEADROOM) / durationSeconds
-    ? '320'
-    : 'original';
+  // A step of unknown rate (a track whose size was not read) is taken as fitting.
+  return (candidates.find(([, bits]) => bits === null
+    || bits * STREAMING_REQUIRED_HEADROOM <= measuredBitsPerSecond) || candidates.at(-1))[0];
 }
 
-// A FLAC choosing its quality from the measured connection needs its size, which the probe reads.
+// A track choosing its step from the measured connection needs its size, which the probe reads. An
+// MP3 needs it only when the connection or a stall could step it below its own bytes.
 function streamingQualityNeedsTrackSize(track) {
   const engine = streamingEngineState();
-  const path = String(track?.path || '');
-  return isFlacStreamingTrack(track)
-    && Boolean(engine.encodedCodecs?.includes('mp3'))
-    && engine.qualityPreference !== 'original' && engine.qualityPreference !== '320'
-    && Number(engine.transferMs) > 0 && Number(track.durationSeconds) > 0
-    && !(Number(engine.trackFormats?.get(path)?.sizeBytes) > 0);
+  const format = streamingTrackFormat(track);
+  if (!format || !engine.encodedCodecs?.includes('mp3')
+      || STREAMING_QUALITY_LADDER.includes(engine.qualityPreference)
+      || !(Number(track?.durationSeconds) > 0) || streamingTrackBitsPerSecond(track) > 0) {
+    return false;
+  }
+  const transferSeconds = (Number(engine.transferMs) || 0) / 1000;
+  if (!streamingTrackSendsOwnBytes(track)) return transferSeconds > 0;
+  const measuredBitsPerSecond = transferSeconds ? (engine.transferBytes * 8) / transferSeconds : Infinity;
+  return streamingQualityCeiling() > 0
+    || measuredBitsPerSecond < STREAMING_STEP_BITS_PER_SECOND['320'] * STREAMING_REQUIRED_HEADROOM;
 }
 
-// The rate of the song loaded now, else the last one this browser played; 0 when it has played
-// none. An idle graph's rate is no evidence: it was itself built on a guess.
-function rememberedStreamingSampleRate() {
+// The format a remembered rate is kept for: a library's MP3s and FLACs often differ (Sandbox1,
+// 2026-12-08: an MP3 after a 48 kHz FLAC was opened at 48 kHz, refused and opened again).
+function streamingRateFormat(track) {
+  const format = String(track?.fileFormat || '').toLowerCase();
+  return /^[a-z0-9]{1,8}$/.test(format) ? format : '';
+}
+
+function validStreamingSampleRate(value) {
+  const rate = Number(value);
+  return Number.isInteger(rate) && rate >= 8_000 && rate <= 192_000 ? rate : 0;
+}
+
+function storedStreamingFormatRates() {
+  try {
+    const stored = JSON.parse(typeof getLocalStorageItem === 'function'
+      ? getLocalStorageItem(STREAMING_RATE_BY_FORMAT_STORAGE_KEY) || '{}' : '{}');
+    return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+  } catch {
+    return {};
+  }
+}
+
+function rememberStreamingFormatRate(format, sampleRate) {
+  if (!format || !validStreamingSampleRate(sampleRate) || typeof setLocalStorageItem !== 'function') return;
+  const { [format]: _previous, ...others } = storedStreamingFormatRates();
+  const kept = Object.entries(others).slice(-(STREAMING_RATE_FORMAT_LIMIT - 1));
+  setLocalStorageItem(STREAMING_RATE_BY_FORMAT_STORAGE_KEY,
+    JSON.stringify(Object.fromEntries([...kept, [format, sampleRate]])));
+}
+
+// The rate the library scanned for the track (its row carries it), else the rate the server named for
+// its reference, else the rate this browser last played its format at, else the rate of the song
+// loaded now, else the last one this browser played; 0 when it has played none. An idle graph's rate
+// is no evidence: it was itself built on a guess.
+function rememberedStreamingSampleRate(track = null) {
+  const scanned = validStreamingSampleRate(track?.sampleRate);
+  if (scanned) return scanned;
   const engine = streamingEngineState();
+  const referenced = engine.referenceSampleRates?.get(String(track?.path || '')) || 0;
+  if (referenced) return referenced;
+  const format = streamingRateFormat(track);
+  const formatRate = format ? validStreamingSampleRate(storedStreamingFormatRates()[format]) : 0;
+  if (formatRate) return formatRate;
   if (engine.roles.current && engine.sampleRate) return engine.sampleRate;
-  const remembered = typeof getLocalStorageItem === 'function'
-    ? Number(getLocalStorageItem(STREAMING_SAMPLE_RATE_STORAGE_KEY))
+  return typeof getLocalStorageItem === 'function'
+    ? validStreamingSampleRate(getLocalStorageItem(STREAMING_SAMPLE_RATE_STORAGE_KEY))
     : 0;
-  return Number.isInteger(remembered) && remembered >= 8_000 && remembered <= 192_000 ? remembered : 0;
+}
+
+// The native rate a playback reference's answer named, used only as the start's guess: the probe
+// still owns the rate (and size) a stream is chosen by.
+function rememberStreamingReferenceRate(path, sampleRate) {
+  if (!path || !validStreamingSampleRate(sampleRate)) return;
+  const engine = streamingEngineState();
+  engine.referenceSampleRates ??= new Map();
+  if (engine.referenceSampleRates.size >= STREAMING_MAX_KNOWN_TRACK_RATES) engine.referenceSampleRates.clear();
+  engine.referenceSampleRates.set(String(path), sampleRate);
 }
 
 function guessedStreamingSampleRate() {
@@ -3062,7 +3180,7 @@ function guessedStreamingSampleRate() {
 function streamingPlaybackRate(track) {
   const engine = streamingEngineState();
   const nativeRate = knownStreamingSampleRate(track);
-  if (chooseStreamingQuality(track) !== '320') return nativeRate;
+  if (chooseStreamingQuality(track) === 'original') return nativeRate;
   return engine.trackFormats?.get(String(track?.path || ''))?.fallbackSampleRate || nativeRate;
 }
 
@@ -3108,8 +3226,10 @@ function requestStreamingSampleRate(track) {
   });
 }
 
-// How a control names its song: by the opaque reference the server gave it, else by its path.
+// How a control names its song: by its playback reference (a CUE track's `cue:` path names no
+// file, its reference names the segment), else by the opaque reference the server gave it, else by its path.
 function streamingTrackName(track) {
+  if (track?.playbackRef) return { playbackRef: String(track.playbackRef) };
   const trackId = String(track?.trackId || '');
   return trackId ? { track: trackId } : { path: String(track?.path || '') };
 }
@@ -3238,7 +3358,7 @@ function connectStreamingSocket() {
   socket.onmessage = ({ data }) => {
     socket.lastHeardMs = performance.now();
     if (data instanceof ArrayBuffer) {
-      handleStreamingPcm(data);
+      handleStreamingFrame(data);
       return;
     }
     if (typeof data !== 'string') return;
@@ -3366,7 +3486,7 @@ async function prepareIdleStreamingPlayback() {
   }
 }
 
-function openStreamingRole(role, track, startFrame = 0, continuityOptions = null) {
+function openStreamingRole(role, track, startFrame = 0, continuityOptions = null, quality = chooseStreamingQuality(track)) {
   const engine = streamingEngineState();
   const roleState = {
     role,
@@ -3379,7 +3499,7 @@ function openStreamingRole(role, track, startFrame = 0, continuityOptions = null
     nextSequence: 0,
     metadataAccepted: false,
     continuityOptions,
-    quality: chooseStreamingQuality(track),
+    quality,
     backingCapacityFrames: ensureStreamingBackingCapacities()[role],
   };
   if (role === 'continuity') {
@@ -3425,7 +3545,7 @@ function openStreamingRole(role, track, startFrame = 0, continuityOptions = null
     sampleRate: engine.sampleRate,
     durationSeconds: Number(track.durationSeconds) || 0,
     ...(engine.encodedCodecs?.length ? { codecs: engine.encodedCodecs, seekTable: true } : {}),
-    ...(roleState.quality === '320' ? { quality: '320' } : {}),
+    ...(roleState.quality && roleState.quality !== 'original' ? { quality: roleState.quality } : {}),
     ...streamingClientSendTime(),
   });
   if (!accepted) {
@@ -3444,7 +3564,8 @@ function openStreamingRole(role, track, startFrame = 0, continuityOptions = null
 // Keeps a whole track once it is heard. A successor prepared ahead waits until it is promoted, so
 // a song fetched and then skipped is never kept as recently played.
 function keepStreamingWire(wire, eos, role) {
-  if (wire.serverless || wire.streamStart !== 0 || !wire.bytes
+  // A CUE track's path and length stay the same when a correction moves it, so its bytes are never kept.
+  if (wire.serverless || wire.streamStart !== 0 || !wire.bytes || wire.track?.cueSegmentRef
       || typeof keepStreamingCachedTrack !== 'function') return;
   if (role !== 'current') {
     wire.keepWhenHeard = eos;
@@ -3708,10 +3829,10 @@ function cutOverToAuthorizedStreamingTrack(prepared) {
   }
   prepared.continuityOptions = { kind: 'seek', startSeconds: 0, endSeconds: 0 };
   prepared.continuityIdentity = streamingContinuityIdentity(prepared.track, prepared.continuityOptions);
-  const prepareSeconds = prepared.encoded
-    ? STREAMING_ENCODED_REPLACEMENT_PREPARE_SECONDS
-    : STREAMING_REPLACEMENT_PREPARE_SECONDS;
-  prepared.targetBufferFrames = Math.min(prepared.targetBufferFrames, streamingFrames(prepareSeconds));
+  prepared.targetBufferFrames = Math.min(
+    prepared.targetBufferFrames,
+    streamingFrames(STREAMING_REPLACEMENT_PREPARE_SECONDS),
+  );
   maybeGrantDeferredReplacementCredit();
   maybePrepareStreamingSeek(prepared);
 }
@@ -3780,7 +3901,7 @@ async function openBrowserStreamingTrack(track, {
   };
   // A switch to a track's start can open at this rate; the server refuses a wrong one.
   if (canPrepareReplacement() && !knownStreamingSampleRate(track)
-      && (startSeconds > 0 || chooseStreamingQuality(track) === '320')) {
+      && (startSeconds > 0 || chooseStreamingQuality(track) !== 'original')) {
     await requestStreamingSampleRate(track);
     if (engine.startRequestId !== startRequestId) return null;
   }
@@ -3867,7 +3988,7 @@ async function openBrowserStreamingTrack(track, {
   // never draws its waveform while paused; and a blind guess would cost its own refused open.
   const guessedSampleRate = autoplay && !knownStreamingSampleRate(track)
     && chooseStreamingQuality(track) === 'original' && !streamingQualityNeedsTrackSize(track)
-    ? rememberedStreamingSampleRate()
+    ? rememberedStreamingSampleRate(track)
     : 0;
   try {
     if (typeof ensureStreamingDecoders === 'function') void ensureStreamingDecoders();
@@ -4223,6 +4344,8 @@ async function seekBrowserStreaming(seconds) {
         || engine.roles.current !== current) return null;
   }
   cancelStreamingWaveformGeneration(engine.generation);
+  // A switch of the song's step gives way; the seek opens at the step it was switching to.
+  const switchedQuality = typeof takeStreamingQualitySwitch === 'function' ? takeStreamingQualitySwitch() : null;
   const staleContinuity = engine.roles.continuity;
   const pendingQueuedOptions = engine.pendingContinuityOptions?.kind === 'queued-next'
     ? engine.pendingContinuityOptions
@@ -4257,8 +4380,8 @@ async function seekBrowserStreaming(seconds) {
   engine.loopContinuity = null;
   engine.waveformReadyIdentity = null;
   const seekOptions = { kind: 'seek', startSeconds, endSeconds: startSeconds };
-  const replacement = openLocalStreamingSeekRole(current, startFrame, seekOptions)
-    || (offline ? null : openStreamingRole('continuity', currentTrack, startFrame, seekOptions));
+  const replacement = (!switchedQuality && openLocalStreamingSeekRole(current, startFrame, seekOptions))
+    || (offline ? null : openStreamingRole('continuity', currentTrack, startFrame, seekOptions, switchedQuality || undefined));
   if (!replacement) return offline ? jumpWhileDetached(currentTrack, startSeconds) : null;
   // Audio read from a cut stream ends where the stream from the next socket will join it.
   if (offline && detached.spliceFrame !== null) endStreamingEncodedRoleAt(replacement, detached.spliceFrame);
@@ -4298,8 +4421,8 @@ async function scheduleBrowserStreamingContinuity(track, options = {}) {
   const normalized = normalizeStreamingContinuityOptions(options);
   if (normalized.kind === 'queued-next') {
     // Most albums share one rate, so an unknown track is opened at this rate and
-    // the server refuses it if wrong. Only a 320 kbps stream needs its rate first.
-    if (!knownStreamingSampleRate(track) && chooseStreamingQuality(track) === '320') {
+    // the server refuses it if wrong. Only a stream stepped down to MP3 needs its rate first.
+    if (!knownStreamingSampleRate(track) && chooseStreamingQuality(track) !== 'original') {
       return await requestStreamingSampleRate(track)
         ? scheduleStreamingContinuity(track, normalized)
         : null;
@@ -4324,6 +4447,16 @@ async function scheduleBrowserStreamingContinuity(track, options = {}) {
       });
     }
     return prepared;
+  }
+  // A switch of the playing song's step holds the role: the next song waits for it, and a loop takes the
+  // role from a switch not yet cut.
+  if (engine.qualitySwitch && (engine.qualitySwitch.streamId === null
+      || engine.roles.continuity?.streamId === engine.qualitySwitch.streamId)
+      && (normalized.kind === 'queued-next'
+        || !giveUpStreamingQualitySwitch('loop', performance.now(), { restoreQueued: false }))) {
+    engine.pendingContinuityTrack = track;
+    engine.pendingContinuityOptions = normalized;
+    return null;
   }
   if (engine.pendingPromotion || engine.detached) {
     engine.pendingContinuityTrack = track;

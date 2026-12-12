@@ -949,6 +949,8 @@ def search_cover_art_archive_candidates(
                 "album": release_title,
                 "year": release_year,
                 "release_mbid": release_id,
+                # The release page the source badge links to, never the image.
+                "album_url": f"https://musicbrainz.org/release/{urllib.parse.quote(release_id, safe='')}",
                 "art_kind": art_kind,
                 "art_label": art_label,
                 "score": round(float(release_score or 0.0), 4),

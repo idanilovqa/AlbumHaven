@@ -6,6 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from music_app.services.postgres_connections import leased_connection as _leased_connection
+from music_app.services.postgres_connections import tcp_keepalives
 
 try:  # pragma: no cover - optional outside the Postgres runtime.
     import psycopg
@@ -324,7 +325,7 @@ def _connect(database_url: str):
 def _lock_session_connect(database_url: str):
     if psycopg is None:
         raise RuntimeError("psycopg is required for generated preview storage.")
-    return psycopg.connect(database_url, row_factory=dict_row, connect_timeout=2)
+    return psycopg.connect(database_url, row_factory=dict_row, connect_timeout=2, **tcp_keepalives(database_url))
 
 
 def _transaction(connection: Any):

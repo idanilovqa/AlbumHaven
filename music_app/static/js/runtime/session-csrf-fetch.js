@@ -72,10 +72,13 @@
     // A Request input or a streamed body cannot be sent twice.
     const replayable = !(typeof Request === 'function' && input instanceof Request)
       && !(typeof ReadableStream === 'function' && requestInit?.body instanceof ReadableStream);
+    // Live change events wait while this tab's own writes are in flight, including the one retry.
+    window.albumHavenWritesInFlight = Number(window.albumHavenWritesInFlight || 0) + 1;
+    const settle = () => { window.albumHavenWritesInFlight -= 1; };
     return send().then(async (response) => {
       if (!replayable || response?.status !== 403 || typeof response.clone !== 'function') return response;
       const detail = await response.clone().json().then((data) => data?.detail, () => null);
       return detail === 'CSRF validation failed.' ? send() : response;
-    });
+    }).finally(settle);
   };
 })();

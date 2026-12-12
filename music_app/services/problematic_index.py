@@ -25,8 +25,10 @@ from contextlib import contextmanager
 from threading import Lock
 from typing import Any, NoReturn
 
+from music_app.services.artist_family_links import AlbumArtistFamily, family_related_albums_sql, load_library_artist_family
 from music_app.services.library_inventory_postgres import read_without_sequential_scans
 from music_app.services.runtime_shutdown import create_daemon_executor
+from music_app.services.postgres_connections import tcp_keepalives
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,10 +39,24 @@ _LOGGER = logging.getLogger(__name__)
 # each track's own reasons for its Loose Tracks "!" (own plus the folder's shared ones).
 # 5: copies one folder holds (owner, 2026-12-01: FLAC and MP3 of one track, several MP3s, a CUE image) list
 # the album with "Duplicate files".
-BUILDER_VERSION = "5"
+# 6: an album whose tracks name one other artist lists "Album artist does not match track artist", and one release
+# under two album artists, one's album artist the other's track artist, can be a copy (owner, 2026-12-06).
+# 7: one release under two album artists the Artist Family relates can be a copy (owner, 2026-12-07).
+# 8: the backfill also evaluates an album whose only problem is "Album artist does not match track artist"; its
+# candidate query had no arm for it, so such an album was listed only once a change marked it (owner, 2026-12-07).
+# 9: a file found under two paths (indexed twice, or another path the scan withheld; design 2026-12-08) lists
+# "Same file found under another path".
+# 10: a CUE sheet whose audio file has no album in the library is listed as its own entry, "CUE sheet without
+# album" (owner, 2026-12-11; journal migration 0376); this backfill lists the sheets stored before it. A loose
+# card also names its folder in the path's own letter case, not the folded group key (owner, 2026-12-11).
+# 11: a CUE sheet entry stores the sheet's path, whose folder the list shows and opens for path readers only (owner,
+# 2026-12-11: "you need to put path to the cue sheet, so user can open it").
+BUILDER_VERSION = "11"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
-DUPLICATE_RESULTS_VERSION = "2"
+# 3: cross-artist copies of one release (owner, 2026-12-06). 4: copies under related album artists, linked in the
+# stored Artist Family (owner, 2026-12-07).
+DUPLICATE_RESULTS_VERSION = "4"
 # What fills the duplicate results, and the migration that creates them: named by the
 # startup refusal.
 PREPARE_COMMAND = "python scripts/prepare_duplicate_results.py"
@@ -98,6 +114,14 @@ _DUPLICATES_READY: set[str] = set()
 # Library scans running now, by database (the scan worker registers each, see ``library_scan``).
 _SCANNING: dict[str, int] = {}
 
+# A CUE sheet whose audio file has no album in the library is listed on its own, never in the library (owner,
+# 2026-12-11: "Show them in PF list only (not in the library). With proper type."). Its item names the sheet's
+# file and stores its path (``display_path``; the route sends path readers only its folder), and is kept current
+# through its source's mark (migration 0376).
+CUE_SHEET_WITHOUT_ALBUM = "CUE sheet without album"
+CUE_SHEET_ENTITY_KIND = "cue_sheet"
+CUE_SHEET_KEY_PREFIX = "cue-sheet::"  # library.problematic_cue_source_key
+
 _LIBRARY_SQL = """
     select libraries.id
     from app.bootstrap_owners owners
@@ -115,13 +139,15 @@ _LIBRARY_SQL = """
 # Lateral subqueries with OFFSET 0 keep every read a lookup per track, identity or album. As
 # plain joins the planner hash-joined every active file once an album was a large share of it.
 _SCOPE_SQL = """
-    with identities as materialized (
-      select library.duplicate_identity_text(files.scan_file_album_artist) as artist_identity,
+    with own as materialized (
+      -- The marked albums' files, read once: their identities and their track artists (cross-artist arm).
+      select distinct library.duplicate_identity_text(files.scan_file_artist) as track_artist_identity,
+             library.duplicate_identity_text(files.scan_file_album_artist) as album_artist_identity,
              library.duplicate_identity_text(files.scan_file_album) as album_identity,
              library.duplicate_identity_year(files.scan_file_year) as album_year
       from library.local_tracks tracks
       cross join lateral (
-        select files.scan_file_album_artist, files.scan_file_album, files.scan_file_year
+        select files.scan_file_artist, files.scan_file_album_artist, files.scan_file_album, files.scan_file_year
         from library.local_track_files files
         where files.track_id = tracks.id
           and files.scan_cache_stale is false
@@ -130,6 +156,8 @@ _SCOPE_SQL = """
       ) files
       where tracks.library_id = %(library_id)s
         and tracks.album_id = any(%(album_ids)s::bigint[])
+    ), identities as materialized (
+      select album_artist_identity as artist_identity, album_identity, album_year from own
       union
       select split_part(old, chr(31), 1), split_part(old, chr(31), 2),
              nullif(split_part(old, chr(31), 3), '')::integer
@@ -157,6 +185,48 @@ _SCOPE_SQL = """
         offset 0
       ) tracks
       where identities.artist_identity <> '' and identities.album_identity <> ''
+      union
+      -- A cross-artist copy (the keyed duplicate read's cross_artist_files): the same release whose
+      -- album artist is a scoped album's track artist, or whose track artist is its album artist.
+      select tracks.album_id
+      from own
+      cross join lateral (
+        select files.track_id
+        from library.local_track_files files
+        where library.duplicate_identity_text(files.scan_file_album_artist) = own.track_artist_identity
+          and library.duplicate_identity_text(files.scan_file_album) = own.album_identity
+          and library.duplicate_identity_year(files.scan_file_year) = own.album_year
+          and files.scan_cache_stale is false
+          and files.scan_file_entry_is_object is true
+          and own.track_artist_identity <> own.album_artist_identity
+        union all
+        select files.track_id
+        from library.local_track_files files
+        where library.duplicate_identity_text(files.scan_file_artist) = own.album_artist_identity
+          and library.duplicate_identity_text(files.scan_file_album) = own.album_identity
+          and library.duplicate_identity_year(files.scan_file_year) = own.album_year
+          and files.scan_cache_stale is false
+          and files.scan_file_entry_is_object is true
+          and library.duplicate_identity_text(files.scan_file_album_artist) <> own.album_artist_identity
+      ) files
+      cross join lateral (
+        select tracks.album_id
+        from library.local_tracks tracks
+        where tracks.id = files.track_id
+          and tracks.library_id = %(library_id)s and tracks.album_id is not null
+        offset 0
+      ) tracks
+      where own.track_artist_identity <> '' and own.album_artist_identity <> '' and own.album_identity <> ''
+      union
+      -- The same release under a related album artist (the keyed duplicate read's family arm).
+      select related_albums.id
+      from unnest(%(album_ids)s::bigint[]) as wanted(album_id)
+      cross join lateral (
+        select albums.library_id, albums.artist_id, albums.title, albums.release_year
+        from library.local_albums albums
+        where albums.id = wanted.album_id and albums.library_id = %(library_id)s
+        offset 0
+      ) requested""" + family_related_albums_sql("requested") + """
     )
     select scoped.id as album_id, albums.album_key,
       coalesce(array(
@@ -253,13 +323,17 @@ def search_text(item: Mapping[str, object]) -> str:
 
 
 def _duplicate_result_rows(repository: Any, connection: Any, library_id: int,
-                           albums: Mapping[str, int]) -> list[dict[str, object]]:
-    """The stored duplicate results of ``albums`` (album key -> album id) that change a card."""
+                           albums: Mapping[str, int], artist_family: AlbumArtistFamily | None = None,
+                           ) -> list[dict[str, object]]:
+    """The stored duplicate results of ``albums`` (album key -> album id) that change a card. A whole-library
+    pass passes the ``artist_family`` it read once."""
     encode = _browse().encode_duplicate_result
     return [
         {"library_id": library_id, "album_id": albums[key], "album_key": key, "result": encode(result),
          "linked_album_ids": result["_linked_album_ids"]}
-        for key, result in repository.compute_duplicate_results_for_album_keys(connection, albums).items()
+        for key, result in repository.compute_duplicate_results_for_album_keys(
+            connection, albums, artist_family=artist_family,
+        ).items()
     ]
 
 
@@ -301,6 +375,9 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
     scoped_ids = sorted({int(_value(row, "album_id")) for row in scope})
     identities_by_album = {int(_value(row, "album_id")): list(_value(row, "identities") or []) for row in scope}
     album_keys = [str(key) for row in scope if (key := _value(row, "album_key"))]
+    # A marked album's cached "no duplicate" may predate the change that marked it (an Artist Family link leaves
+    # the inventory fingerprint as it was), so the items below re-check these albums.
+    browse.forget_duplicate_absence(repository, album_keys)
     existing_ids = [album_id for row in scope if _value(row, "album_key") and (album_id := int(_value(row, "album_id")))]
     duplicate_rows = _duplicate_result_rows(repository, connection, library_id, {
         str(_value(row, "album_key")): int(_value(row, "album_id")) for row in scope if _value(row, "album_key")
@@ -388,16 +465,17 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
 
 def _write(connection: Any, library_id: int, index_rows: list[dict[str, object]],
            duplicate_rows: list[dict[str, object]], replaced_album_ids: list[int], *,
-           replace_loose: bool, loose_keys: list[str] = ()) -> None:
-    """``loose_keys`` names the loose groups re-evaluated: their items are replaced by key, and a group
-    with no loose file left loses its item."""
+           replace_loose: bool, item_keys: list[str] = ()) -> None:
+    """``item_keys`` names the loose groups and CUE sheets re-evaluated: their items are replaced by key, and
+    one no longer listed loses its item. ``replace_loose`` replaces every loose group's item."""
     connection.execute(
         """delete from library.problematic_index_items
            where library_id = %(library_id)s
-             and (album_id = any(%(album_ids)s::bigint[]) or (%(loose)s and album_id is null)
-                  or item_key = any(%(loose_keys)s::text[]))""",
+             and (album_id = any(%(album_ids)s::bigint[])
+                  or (%(loose)s and album_id is null and starts_with(item_key, %(loose_prefix)s))
+                  or item_key = any(%(item_keys)s::text[]))""",
         {"library_id": library_id, "album_ids": replaced_album_ids, "loose": replace_loose,
-         "loose_keys": list(loose_keys)},
+         "loose_prefix": _browse()._PROBLEMATIC_LOOSE_TRACKS_KEY_PREFIX, "item_keys": list(item_keys)},
     )
     if index_rows:
         connection.cursor().executemany(_UPSERT_SQL, index_rows)
@@ -442,7 +520,9 @@ def _worker_connection(repository: Any) -> Any:
     import psycopg
     from psycopg.rows import dict_row
 
-    return psycopg.connect(repository._database_url, row_factory=dict_row, autocommit=True)
+    return psycopg.connect(
+        repository._database_url, row_factory=dict_row, autocommit=True, **tcp_keepalives(repository._database_url),
+    )
 
 
 @contextmanager
@@ -507,7 +587,7 @@ def refresh(repository: Any, *, inline_limit: int = INLINE_ALBUM_LIMIT) -> bool:
                 (library_id, inline_limit + 1),
             ).fetchall() if ready else []
             groups = connection.execute(
-                _MARKED_GROUPS_SQL, (library_id, "", inline_limit + 1),
+                _MARKED_GROUPS_SQL, {"library_id": library_id, "after": "", "limit": inline_limit + 1},
             ).fetchall() if ready else []
         if library_id is None:
             return False
@@ -582,17 +662,124 @@ def _drain(repository: Any, connection: Any, library_id: int, marks: list[object
     ).rowcount
 
 
+# The marked items that are not albums, in key order: loose groups (0294; a folder) and CUE sources (0376; a
+# source identity), each a lookup by key.
 _MARKED_GROUPS_SQL = """
-    select item_key, root_id, folder, marked_xid::text as marked_xid from library.problematic_loose_groups
-    where library_id = %s and marked_xid is not null and item_key > %s order by item_key limit %s
+    select item_key, root_id, folder, source_kind, source_identity, marked_xid from (
+      (select item_key, root_id, folder, null::text as source_kind, null::text as source_identity,
+              marked_xid::text as marked_xid
+       from library.problematic_loose_groups
+       where library_id = %(library_id)s and marked_xid is not null and item_key > %(after)s
+       order by item_key limit %(limit)s)
+      union all
+      (select item_key, root_id, null, source_kind, source_identity, marked_xid::text
+       from library.problematic_dirty_cue_sources
+       where library_id = %(library_id)s and item_key > %(after)s
+       order by item_key limit %(limit)s)
+    ) marked order by item_key limit %(limit)s
 """
+
+
+# Whether each CUE source is listed now: its active program, else its latest revision, decides (one lookup per
+# source through 0181's revision index). A source is listed while no revision of it is active, and the latest
+# one has the problem and its sheet was not found missing.
+_LISTED_CUE_SOURCES_SQL = """
+    select sources.item_key, sources.root_id, sources.source_kind, sources.source_identity, latest.source_bytes,
+           roots.root_path
+    from unnest(%(keys)s::text[], %(roots)s::bigint[], %(kinds)s::text[], %(identities)s::text[])
+      as sources(item_key, root_id, source_kind, source_identity)
+    join library.library_roots roots on roots.id = sources.root_id
+    cross join lateral (
+      select program.is_active, program.problems, program.source_status, program.source_bytes
+      from library.cue_programs program
+      where program.library_id = %(library_id)s and program.library_root_id = sources.root_id
+        and program.source_kind = sources.source_kind and program.source_identity = sources.source_identity
+      order by program.is_active desc, program.updated_at desc, program.id desc
+      limit 1
+    ) latest
+    where latest.is_active is false and latest.source_status <> 'offline' and latest.problems ? %(problem)s
+"""
+
+# The backfill's sources: every one with a revision that has the problem (a whole-library pass reads them once).
+_PROBLEM_CUE_SOURCES_SQL = """
+    select distinct library.problematic_cue_source_key(library_root_id, source_kind, source_identity) as item_key,
+           library_root_id as root_id, source_kind, source_identity
+    from library.cue_programs
+    where library_id = %(library_id)s and problems ? %(problem)s
+"""
+
+
+def _cue_sheet_item(key: str, source_kind: str, source_identity: str, source_bytes: bytes | None,
+                    problem: str, root_path: str) -> dict[str, object]:
+    """A CUE sheet's Problematic Files entry: its file name, with the sheet's own performer, title and track
+    count when it names them, and its path (the audio file's for an embedded sheet). The route sends path readers
+    only its folder, never the path itself (``display_path``, cover_reference_boundary.GATED_FIELDS)."""
+    from pathlib import Path, PurePosixPath
+
+    from music_app.services.cue_program import decode_cue_text, parse_cue_program
+
+    relative = source_identity.partition("#embedded-cue")[0]
+    name = PurePosixPath(relative).name or "CUE sheet"
+    program = parse_cue_program(decode_cue_text(bytes(source_bytes or b"")), source_name=name)
+    return {
+        "key": key,
+        "entity_kind": CUE_SHEET_ENTITY_KIND,
+        "name": name,
+        "album_artist": program.performer or "",
+        "cue_title": program.album_title or "",
+        "cue_source_kind": source_kind,
+        "track_count": sum(1 for track in program.tracks if track.mode == "AUDIO"),
+        "display_path": str(Path(root_path) / relative),
+        "track_paths": [],
+        "problem_reasons": [CUE_SHEET_WITHOUT_ALBUM],
+        "problem_message": problem,
+        # A summary like every other; the client shows the entry itself, since there is no album detail to load.
+        "detail_loaded": False,
+    }
+
+
+def _cue_sheet_rows(connection: Any, library_id: int, sources: list[object] | None = None) -> list[dict[str, object]]:
+    """The index rows of the ``sources`` (item key, root id, source kind and identity) listed now; without
+    ``sources``, of every source with a revision that has the problem (the backfill)."""
+    from music_app.services.scan_cache_persistence import CUE_AUDIO_WITHOUT_ALBUM
+
+    if sources is None:
+        sources = connection.execute(
+            _PROBLEM_CUE_SOURCES_SQL, {"library_id": library_id, "problem": CUE_AUDIO_WITHOUT_ALBUM},
+        ).fetchall()
+    if not sources:
+        return []
+    listed = connection.execute(_LISTED_CUE_SOURCES_SQL, {
+        "library_id": library_id, "problem": CUE_AUDIO_WITHOUT_ALBUM,
+        "keys": [str(_value(row, "item_key")) for row in sources],
+        "roots": [int(_value(row, "root_id")) for row in sources],
+        "kinds": [str(_value(row, "source_kind")) for row in sources],
+        "identities": [str(_value(row, "source_identity")) for row in sources],
+    }).fetchall()
+    rows = []
+    for row in listed:
+        item = _cue_sheet_item(str(_value(row, "item_key")), str(_value(row, "source_kind")),
+                               str(_value(row, "source_identity")), _value(row, "source_bytes"),
+                               CUE_AUDIO_WITHOUT_ALBUM, str(_value(row, "root_path")))
+        sort_name, sort_artist, sort_year, sort_key = _browse()._problematic_summary_sort_key(item)
+        rows.append({
+            "library_id": library_id, "item_key": item["key"], "album_id": None,
+            "root_id": int(_value(row, "root_id")),
+            "sort_name": sort_name, "sort_artist": sort_artist, "sort_year": sort_year, "sort_key": sort_key,
+            "search_text": search_text(item), "duplicate_identities": [],
+            "item": json.dumps(item),
+        })
+    return rows
 
 
 def _drain_groups(repository: Any, connection: Any, library_id: int, groups: list[object], *,
                   try_lock: bool = False) -> int:
-    """Evaluate the loose groups ``groups`` and clear exactly their marks, never waiting for one a writer
-    holds; how many it cleared. A group whose last loose file went loses its item and keeps its row."""
-    folders = [(int(_value(row, "root_id")), str(_value(row, "folder"))) for row in groups]
+    """Evaluate the marked loose groups and CUE sources ``groups`` and clear exactly their marks, never waiting
+    for one a writer holds; how many it cleared. A group whose last loose file went loses its item and keeps its
+    row; a CUE source no longer listed loses its item."""
+    loose = [row for row in groups if _value(row, "source_identity") is None]
+    cue = [row for row in groups if _value(row, "source_identity") is not None]
+    folders = [(int(_value(row, "root_id")), str(_value(row, "folder"))) for row in loose]
     keys = [str(_value(row, "item_key")) for row in groups]
     with connection.transaction():
         connection.execute("set transaction isolation level repeatable read")
@@ -600,11 +787,12 @@ def _drain_groups(repository: Any, connection: Any, library_id: int, groups: lis
             return 0
         connection.execute("set local work_mem = '16MB'")
         connection.execute("set local jit = off")
-        index_rows, _duplicate_rows, _replaced = _index_rows(
+        index_rows = _index_rows(
             repository, connection, library_id, [], False, duplicates=False, loose_folders=folders,
-        )
-        _write(connection, library_id, index_rows, [], [], replace_loose=False, loose_keys=keys)
-    return connection.execute(
+        )[0] if loose else []
+        index_rows = [*index_rows, *_cue_sheet_rows(connection, library_id, cue)]
+        _write(connection, library_id, index_rows, [], [], replace_loose=False, item_keys=keys)
+    cleared = connection.execute(
         """with free as (
              select marked.item_key from library.problematic_loose_groups marked
              join unnest(%(keys)s::text[], %(xids)s::text[]) claimed(item_key, marked_xid)
@@ -613,8 +801,21 @@ def _drain_groups(repository: Any, connection: Any, library_id: int, groups: lis
              order by marked.item_key for update skip locked)
            update library.problematic_loose_groups marked set marked_xid = null from free
            where marked.library_id = %(library_id)s and marked.item_key = free.item_key""",
-        {"library_id": library_id, "keys": keys, "xids": [str(_value(row, "marked_xid")) for row in groups]},
-    ).rowcount
+        {"library_id": library_id, "keys": [str(_value(row, "item_key")) for row in loose],
+         "xids": [str(_value(row, "marked_xid")) for row in loose]},
+    ).rowcount if loose else 0
+    return cleared + (connection.execute(
+        """with free as (
+             select marked.item_key from library.problematic_dirty_cue_sources marked
+             join unnest(%(keys)s::text[], %(xids)s::text[]) claimed(item_key, marked_xid)
+               on marked.item_key = claimed.item_key and marked.marked_xid = claimed.marked_xid::xid8
+             where marked.library_id = %(library_id)s
+             order by marked.item_key for update skip locked)
+           delete from library.problematic_dirty_cue_sources marked using free
+           where marked.library_id = %(library_id)s and marked.item_key = free.item_key""",
+        {"library_id": library_id, "keys": [str(_value(row, "item_key")) for row in cue],
+         "xids": [str(_value(row, "marked_xid")) for row in cue]},
+    ).rowcount if cue else 0)
 
 
 def _backfill(repository: Any, connection: Any, library_id: int,
@@ -651,6 +852,7 @@ def _backfill(repository: Any, connection: Any, library_id: int,
             _PROGRESS[repository._database_url] = {"done": done, "total": len(album_ids)}
             if report:
                 report(_INDEX_PHASE, done, len(album_ids))
+        index_rows.extend(_cue_sheet_rows(connection, library_id))
         connection.execute("delete from library.problematic_index_items where library_id = %s", (library_id,))
         connection.cursor().executemany(_UPSERT_SQL, list({row["item_key"]: row for row in index_rows}.values()))
         connection.execute(
@@ -668,6 +870,15 @@ def _backfill(repository: Any, connection: Any, library_id: int,
                and pg_visible_in_snapshot(marked_xid, %(snapshot)s::pg_snapshot)
              order by item_key for update skip locked)
            update library.problematic_loose_groups marked set marked_xid = null from free
+           where marked.library_id = %(library_id)s and marked.item_key = free.item_key""",
+        {"library_id": library_id, "snapshot": snapshot},
+    )
+    connection.execute(
+        """with free as (
+             select item_key from library.problematic_dirty_cue_sources
+             where library_id = %(library_id)s and pg_visible_in_snapshot(marked_xid, %(snapshot)s::pg_snapshot)
+             order by item_key for update skip locked)
+           delete from library.problematic_dirty_cue_sources marked using free
            where marked.library_id = %(library_id)s and marked.item_key = free.item_key""",
         {"library_id": library_id, "snapshot": snapshot},
     )
@@ -712,17 +923,21 @@ def _backfill_duplicate_results(repository: Any, connection: Any, library_id: in
         connection.execute("set transaction isolation level repeatable read")
         connection.execute("set local work_mem = '16MB'")
         connection.execute("set local jit = off")
-        albums = {
-            str(_value(row, "album_key")): int(_value(row, "id"))
-            for row in connection.execute(
-                "select id, album_key from library.local_albums where library_id = %s", (library_id,),
-            ).fetchall()
-        }
+        album_rows = connection.execute(
+            "select id, album_key, artist_id from library.local_albums where library_id = %s", (library_id,),
+        ).fetchall()
+        albums = {str(_value(row, "album_key")): int(_value(row, "id")) for row in album_rows}
+        # The Artist Family once per pass (owner, 2026-12-07: related album artists' copies), never per batch.
+        artist_family = load_library_artist_family(connection, library_id, {
+            int(_value(row, "id")): int(artist_id) for row in album_rows if (artist_id := _value(row, "artist_id"))
+        })
         album_keys = sorted(albums)
         rows: list[dict[str, object]] = []
         for start in range(0, len(album_keys), BACKFILL_BATCH):
             batch = album_keys[start:start + BACKFILL_BATCH]
-            rows.extend(_duplicate_result_rows(repository, connection, library_id, {key: albums[key] for key in batch}))
+            rows.extend(_duplicate_result_rows(
+                repository, connection, library_id, {key: albums[key] for key in batch}, artist_family,
+            ))
             if report:
                 report("Duplicate results", start + len(batch), len(album_keys))
         connection.execute("delete from library.album_duplicate_results where library_id = %s", (library_id,))
@@ -806,7 +1021,9 @@ def _bring_up_to_date(repository: Any, connection: Any, library_id: int, *, rebu
             if report:
                 report("Changed albums", evaluated, evaluated)
         after_key = ""
-        while groups := connection.execute(_MARKED_GROUPS_SQL, (library_id, after_key, BACKFILL_BATCH)).fetchall():
+        while groups := connection.execute(
+            _MARKED_GROUPS_SQL, {"library_id": library_id, "after": after_key, "limit": BACKFILL_BATCH},
+        ).fetchall():
             try:
                 _drain_groups(repository, connection, library_id, groups)
             except Exception as error:
@@ -824,7 +1041,9 @@ def _bring_up_to_date(repository: Any, connection: Any, library_id: int, *, rebu
     left = int(_value(connection.execute(
         """select (select count(*) from library.problematic_index_dirty_albums where library_id = %(library_id)s)
              + (select count(*) from library.problematic_loose_groups
-                where library_id = %(library_id)s and marked_xid is not null) as marks""",
+                where library_id = %(library_id)s and marked_xid is not null)
+             + (select count(*) from library.problematic_dirty_cue_sources where library_id = %(library_id)s)
+             as marks""",
         {"library_id": library_id},
     ).fetchone(), "marks"))
     return left, free
@@ -839,7 +1058,11 @@ def _free_marks(connection: Any, library_id: int) -> int:
              + (select count(*) from (
                      select item_key from library.problematic_loose_groups
                      where library_id = %(library_id)s and marked_xid is not null
-                     order by item_key for update skip locked) free_groups) as marks""",
+                     order by item_key for update skip locked) free_groups)
+             + (select count(*) from (
+                     select item_key from library.problematic_dirty_cue_sources
+                     where library_id = %(library_id)s
+                     order by item_key for update skip locked) free_cue_sources) as marks""",
         {"library_id": library_id},
     ).fetchone(), "marks"))
 
@@ -873,7 +1096,9 @@ def serving_readiness(repository: Any) -> dict[str, object]:
             """select (select count(*) from library.problematic_index_dirty_albums where library_id = %(library_id)s)
                  as albums,
                (select count(*) from library.problematic_loose_groups
-                where library_id = %(library_id)s and marked_xid is not null) as groups""",
+                where library_id = %(library_id)s and marked_xid is not null) as groups,
+               (select count(*) from library.problematic_dirty_cue_sources
+                where library_id = %(library_id)s) as cue_sheets""",
             {"library_id": library_id},
         ).fetchone()
         return {
@@ -881,6 +1106,7 @@ def serving_readiness(repository: Any) -> dict[str, object]:
             "duplicate_results": _duplicate_results_state(connection, library_id),
             "changed_albums_waiting": int(_value(marks, "albums")),
             "changed_loose_groups_waiting": int(_value(marks, "groups")),
+            "changed_cue_sheets_waiting": int(_value(marks, "cue_sheets")),
         }
 
 
@@ -895,6 +1121,7 @@ def _serving_state(database_url: str, connect_timeout: int) -> tuple[bool, bool,
 
     with psycopg.connect(
         database_url, row_factory=dict_row, autocommit=True, connect_timeout=connect_timeout,
+        **tcp_keepalives(database_url),
     ) as connection:
         connection.execute("set default_transaction_read_only = on")
         connection.execute("set lock_timeout = '5s'")
@@ -1146,7 +1373,8 @@ def library_scan_running(database_url: str) -> bool:
 _WAITING_MARKS_SQL = """
     select exists (select 1 from library.problematic_index_dirty_albums where library_id = %(library_id)s)
         or exists (select 1 from library.problematic_loose_groups
-                   where library_id = %(library_id)s and marked_xid is not null) as marked
+                   where library_id = %(library_id)s and marked_xid is not null)
+        or exists (select 1 from library.problematic_dirty_cue_sources where library_id = %(library_id)s) as marked
 """
 
 
@@ -1331,11 +1559,13 @@ _READ_PAGE_SQL = f"""
        ) picked)
     )
     select item,
-           -- An album with a change the index has not evaluated yet (a read never waits for the evaluator
-           -- that holds it): its item is the one from before that change (FTC-UTIL-PROBLEMS-017).
-           exists (select 1 from library.problematic_index_dirty_albums dirty
-                   where dirty.library_id = (select library_id from library_scope)
-                     and dirty.album_id = page.album_id) as pending,
+           -- A page album a change marked and no pass has evaluated yet (one keyed lookup per row). A read never
+           -- waits for the evaluator that holds it: the stored item is the one from before that change, so the
+           -- read rebuilds it inline when it can (FTC-UTIL-PROBLEMS-007) and says `pending` (FTC-UTIL-PROBLEMS-017).
+           case when exists (
+             select 1 from library.problematic_index_dirty_albums dirty
+             where dirty.library_id = (select library_id from library_scope) and dirty.album_id = page.album_id
+           ) then page.album_id end as marked_album_id,
            -- The first page also names every filter reason of the list (one uncorrelated subquery, read once).
            case when %(with_reason_types)s then array(
              select distinct {_FILTER_REASON_SQL.format(reason="reason")}
@@ -1344,8 +1574,25 @@ _READ_PAGE_SQL = f"""
              cross join lateral jsonb_array_elements_text(coalesce(items.item -> 'problem_reasons', '[]'::jsonb)) reason
              where items.library_id = (select library_id from library_scope)
                and (items.root_id is null or roots.is_active is true)
-           ) end as reason_types
-    from page
+           ) end as reason_types,
+           -- The first marked albums, one past what a read evaluates inline (read once, one keyed lookup each):
+           -- the id of one the index does not list yet (a new album), 0 for one it lists. The read builds the
+           -- unlisted ones unless more are marked (FTC-UTIL-PROBLEMS-023).
+           array(
+             select case when not exists (
+                      select 1 from library.problematic_index_items items
+                      where items.library_id = dirty.library_id and items.album_id = dirty.album_id
+                    ) then dirty.album_id else 0 end
+             from (
+               select dirty.library_id, dirty.album_id from library.problematic_index_dirty_albums dirty
+               where dirty.library_id = (select library_id from library_scope) and dirty.album_id <> 0
+               order by dirty.album_id
+               limit {INLINE_ALBUM_LIMIT + 1}
+             ) dirty
+           ) as marked_unlisted_album_ids
+    -- An empty page still answers one row, which carries the unlisted marks.
+    from (select) as answer
+    left join page on true
     order by sort_name, sort_artist, sort_year, sort_key
     limit %(limit)s"""
 
@@ -1362,16 +1609,35 @@ def read_page(repository: Any, *, limit: int | None, after: tuple[str, str, str,
     return None if read is None else read[0]
 
 
-def read_first_page(repository: Any, *, limit: int) -> tuple[list[dict[str, object]], list[str]] | None:
+def read_first_page(repository: Any, *, limit: int,
+                    phase_ms: dict[str, float] | None = None) -> tuple[list[dict[str, object]], list[str]] | None:
     """The first ``limit + 1`` items and every filter reason of the list (the filter menu offers only those,
-    and no client holds the whole list); None until a ready index exists."""
-    return _read(repository, limit=limit, after=None, needle="", reasons=(), with_reason_types=True)
+    and no client holds the whole list); None until a ready index exists. ``phase_ms`` receives the time
+    the index refresh (with any inline evaluation of marked albums) and the page read took."""
+    return _read(repository, limit=limit, after=None, needle="", reasons=(), with_reason_types=True,
+                 phase_ms=phase_ms)
 
 
 def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str] | None, needle: str,
-          reasons: tuple[str, ...], with_reason_types: bool) -> tuple[list[dict[str, object]], list[str]] | None:
-    if not refresh(repository):
+          reasons: tuple[str, ...], with_reason_types: bool,
+          phase_ms: dict[str, float] | None = None) -> tuple[list[dict[str, object]], list[str]] | None:
+    started = time.perf_counter()
+    ready = refresh(repository)
+    if phase_ms is not None:
+        phase_ms["index_refresh"] = round((time.perf_counter() - started) * 1000, 2)
+    if not ready:
         return None
+    started = time.perf_counter()
+    try:
+        return _read_ready(repository, limit=limit, after=after, needle=needle, reasons=reasons,
+                           with_reason_types=with_reason_types)
+    finally:
+        if phase_ms is not None:
+            phase_ms["read"] = round((time.perf_counter() - started) * 1000, 2)
+
+
+def _read_ready(repository: Any, *, limit: int | None, after: tuple[str, str, str, str] | None, needle: str,
+                reasons: tuple[str, ...], with_reason_types: bool) -> tuple[list[dict[str, object]], list[str]]:
     with repository._browse_connection_context() as connection:
         rows = connection.execute(
             _READ_PAGE_SQL,
@@ -1380,66 +1646,167 @@ def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str
              "limit": None if limit is None else limit + 1},
         ).fetchall()
         # A loose group's per-track reasons serve Loose Tracks alone; the list never sends them.
-        items = [
-            {**{key: value for key, value in (json.loads(item) if isinstance(item, str) else dict(item)).items()
-                if key != "track_problem_reasons"},
-             **({"pending": True} if _value(row, "pending") else {})}
-            for row in rows
-            if (item := _value(row, "item")) is not None
-        ]
+        items = []
+        marked: dict[str, int] = {}
+        for row in rows:
+            if (item := _value(row, "item")) is None:
+                continue
+            items.append({key: value for key, value in (json.loads(item) if isinstance(item, str) else dict(item)).items()
+                          if key != "track_problem_reasons"})
+            if (album_id := _value(row, "marked_album_id")) is not None:
+                marked[str(items[-1].get("key") or "")] = int(album_id)
+        # The client keeps a settled save's own answer in place of a pending item (FTC-UTIL-PROBLEMS-017).
+        pending_keys = set(marked)
         reason_types = sorted(str(reason) for reason in (_value(rows[0], "reason_types") or []) if reason) if rows else []
-        return _with_pending_ignores(repository, connection, items), reason_types
+        marks = list(_value(rows[0], "marked_unlisted_album_ids") or []) if rows else []
+        # As many as a read evaluates inline (refresh); more (a library scan's) are the background pass's.
+        if len(marked) > INLINE_ALBUM_LIMIT:
+            marked = {}
+        unlisted = [] if len(marks) > INLINE_ALBUM_LIMIT else [int(album_id) for album_id in marks if album_id]
+        items = _with_pending_ignores(repository, connection, items, marked)
+        if unlisted:
+            items = _with_unlisted_marked_albums(
+                repository, connection, items, unlisted, limit=limit, after=after, needle=needle, reasons=reasons,
+                more_follow=limit is not None and len(items) > limit,
+            )
+        # A rebuilt item is still pending: its album keeps the mark until a pass evaluates it.
+        return [{**item, "pending": True} if str(item.get("key") or "") in pending_keys else item
+                for item in items], reason_types
 
 
-def _with_pending_ignores(repository: Any, connection: Any, items: list[dict[str, object]]) -> list[dict[str, object]]:
+def _with_unlisted_marked_albums(repository: Any, connection: Any, items: list[dict[str, object]],
+                                 album_ids: list[int], *, limit: int | None, after: tuple[str, str, str, str] | None,
+                                 needle: str, reasons: tuple[str, ...], more_follow: bool) -> list[dict[str, object]]:
+    """The page with the problem items of ``album_ids`` (marked albums the index does not list yet) in their
+    places, built from their own rows: the watcher's new album is listed while the background pass that holds
+    its mark has not written it (FTC-UTIL-PROBLEMS-023). Only those that belong to this page: after ``after``,
+    matching the search and filter, and not past the page's last item while more pages follow."""
+    browse = _browse()
+    sort_key = browse._problematic_summary_sort_key
+    listed = {str(item.get("key") or "") for item in items}
+    last = sort_key(items[-1]) if more_follow and items else None
+    page = list(items)
+    for item in _rebuilt_items(repository, connection, album_ids).values():
+        key = sort_key(item)
+        if (str(item.get("key") or "") in listed
+                or (after is not None and key <= tuple(after))
+                or (last is not None and key > last)
+                or (needle and needle not in search_text(item))
+                or (reasons and not set(reasons) & {
+                    browse._problematic_filter_reason(reason) for reason in item.get("problem_reasons") or ()})):
+            continue
+        place = next((index for index, held in enumerate(page) if sort_key(held) > key), len(page))
+        page.insert(place, {name: value for name, value in item.items() if name != "track_problem_reasons"})
+    return page if limit is None else page[:limit + 1]
+
+
+def _with_pending_ignores(repository: Any, connection: Any, items: list[dict[str, object]],
+                          marked: Mapping[str, int] | None = None) -> list[dict[str, object]]:
     """The page with the pending ignored-repair intents laid over it (6.5: overlay at read time, scoped to the
     page): each album item an intent names is built again from its own rows with the intents laid over them
     (library_browse_postgres._lay_pending_ignored_repairs), and leaves the page once nothing in it is left
-    to show. An Unignore can bring back only an item still on the page; the rest returns with the drain."""
+    to show. An Unignore can bring back only an item still on the page; the rest returns with the drain.
+
+    ``marked`` (item key -> album id) names the page's albums a change marked that no pass has evaluated yet,
+    because the background pass held them when this read's inline evaluation tried: they are built again from
+    their own rows the same way, so a page read just after a save never shows what the save repaired
+    (FTC-UTIL-PROBLEMS-007)."""
     from music_app.services.rule_state_postgres import ignored_repair_identity, pending_ignored_repairs
 
+    album_ids = dict(marked or {})
     # Only the intents that name the page's albums or files (and any pending replacement of every rule).
     identities = {str(value) for item in items for value in [item.get("key"), *(item.get("track_paths") or [])] if value}
     pending = pending_ignored_repairs(connection, identities) if identities else None
-    if not pending:
-        return items
-    named = {album for album in pending.added.values() if album} | {
-        ignored_repair_identity(key) for key in [*pending.added, *pending.removed]}
-    affected = [
-        str(item.get("key") or "") for item in items
-        if not pending.keeps_stored
-        or str(item.get("key") or "") in named
-        or named.intersection(map(str, item.get("track_paths") or []))
-    ]
-    album_ids = {
-        str(_value(row, "item_key")): int(_value(row, "album_id"))
-        for row in connection.execute(
-            f"""select item_key, album_id from library.problematic_index_items
-                where library_id = ({_LIBRARY_SQL}) and item_key = any(%s::text[]) and album_id is not null""",
-            (affected,),
-        ).fetchall()
-    } if affected else {}
+    if pending:
+        named = {album for album in pending.added.values() if album} | {
+            ignored_repair_identity(key) for key in [*pending.added, *pending.removed]}
+        affected = [
+            key for item in items
+            if (key := str(item.get("key") or "")) not in album_ids and (
+                not pending.keeps_stored
+                or key in named
+                or named.intersection(map(str, item.get("track_paths") or [])))
+        ]
+        album_ids.update({
+            str(_value(row, "item_key")): int(_value(row, "album_id"))
+            for row in connection.execute(
+                f"""select item_key, album_id from library.problematic_index_items
+                    where library_id = ({_LIBRARY_SQL}) and item_key = any(%s::text[]) and album_id is not null""",
+                (affected,),
+            ).fetchall()
+        } if affected else {})
     if not album_ids:
         return items
+    rebuilt_by_key = _rebuilt_items(repository, connection, list(album_ids.values()))
+    return [
+        rebuilt_by_key[key] if key in album_ids and key in rebuilt_by_key else item
+        for item in items
+        if (key := str(item.get("key") or "")) not in album_ids or key in rebuilt_by_key
+    ]
+
+
+def _rebuilt_items(repository: Any, connection: Any, album_ids: list[int]) -> dict[str, dict[str, object]]:
+    """The problem items of ``album_ids`` built from their own rows with the pending ignores laid over them,
+    by item key."""
     rebuilt = repository._build_problematic_files_payload_from_rows(
         connection=connection,
         rows=_browse()._lay_pending_ignored_repairs(
             # The page's approved statement budget has no room for the planner reset; what follows on this
             # connection (the page's pending intents and payload) is read by key.
             repository._load_problematic_file_rows(
-                connection=connection, album_ids=sorted(set(album_ids.values())), leave_seqscan_off=True,
+                connection=connection, album_ids=sorted(set(album_ids)), leave_seqscan_off=True,
             ),
             connection,
         ),
         missing_rows=[],
         include_initial_detail=False,
     )
-    rebuilt_by_key = {str(item.get("key") or ""): item for item in rebuilt.get("items") or []}
-    return [
-        rebuilt_by_key[key] if key in album_ids and key in rebuilt_by_key else item
-        for item in items
-        if (key := str(item.get("key") or "")) not in album_ids or key in rebuilt_by_key
-    ]
+    return {str(item.get("key") or ""): item for item in rebuilt.get("items") or []}
+
+
+# The albums a separate-release item can be built from, each read by key: the album stored under the release key,
+# the albums holding the tracks the index lists under the item (its primary key, then the unique path index), and
+# the first marked albums no pass has evaluated yet, as many as a read evaluates inline (the page lists those too).
+_SEPARATE_RELEASE_ALBUMS_SQL = f"""
+    with library_scope as materialized (select ({_LIBRARY_SQL}) as library_id),
+    marked as materialized (
+      select dirty.album_id from library.problematic_index_dirty_albums dirty
+      where dirty.library_id = (select library_id from library_scope) and dirty.album_id <> 0
+      order by dirty.album_id
+      limit {INLINE_ALBUM_LIMIT + 1}
+    ),
+    candidates as (
+      select albums.id as album_id from library.local_albums albums
+      where albums.library_id = (select library_id from library_scope) and albums.album_key = %(release_key)s
+      union
+      select tracks.album_id
+      from library.problematic_index_items items
+      cross join lateral jsonb_array_elements_text(coalesce(items.item -> 'track_paths', '[]'::jsonb)) listed(path)
+      join library.local_track_files files on files.private_path = listed.path
+      join library.local_tracks tracks on tracks.id = files.track_id and tracks.library_id = items.library_id
+      where items.library_id = (select library_id from library_scope) and items.item_key = %(item_key)s
+        and tracks.album_id is not null
+      union
+      select album_id from marked where (select count(*) from marked) <= {INLINE_ALBUM_LIMIT}
+    )
+    select albums.album_key, albums.title as album_title,
+      coalesce(nullif(albums.metadata ->> 'album_artist', ''), artists.name, '') as album_artist,
+      albums.metadata ->> 'edition' as album_edition
+    from candidates
+    join library.local_albums albums
+      on albums.id = candidates.album_id and albums.library_id = (select library_id from library_scope)
+    left join library.local_artists artists on artists.id = albums.artist_id and artists.library_id = albums.library_id
+"""
+
+
+def separate_release_album_identities(connection: Any, item_key: str, release_key: str) -> list[object]:
+    """The stored key, title, album artist and edition of each album the separate-release item ``item_key``
+    (``<release key>::year::<year>``) can be built from; the caller keeps those whose canonical identity names
+    ``release_key``. A separated release's albums may be stored under another artist credit, so they are found
+    through the item's tracks, never by reading every album of the library."""
+    return connection.execute(
+        _SEPARATE_RELEASE_ALBUMS_SQL, {"item_key": item_key, "release_key": release_key},
+    ).fetchall()
 
 
 def listed_as_missing(repository: Any, item_key: str, connection: Any) -> bool | None:

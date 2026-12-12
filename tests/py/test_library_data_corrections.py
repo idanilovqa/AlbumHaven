@@ -84,7 +84,8 @@ def test_an_interrupted_write_records_nothing_as_written(monkeypatch, error):
 def test_edit_tags_puts_the_written_record_in_the_save_intent(monkeypatch):
     routes = api_wave_a_asgi_routes
     prepared = []
-    lease = SimpleNamespace(prepare_intent=lambda **options: prepared.append(options["changes"]) or "intent-1")
+    lease = SimpleNamespace(prepare_intent=lambda **options: prepared.append(options["changes"]) or "intent-1",
+                            prepared_intent_id="intent-1")
     monkeypatch.setattr(routes, "PostgresTagEditIntentRepository",
                         lambda config: SimpleNamespace(intent_lease=lambda request_id: lease))
     for name, value in {

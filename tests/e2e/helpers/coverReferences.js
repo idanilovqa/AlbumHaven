@@ -57,21 +57,33 @@ export async function nameFixtureCover(coverPath) {
   return stdout.trim();
 }
 
-// The fixture file [reference] names, or '' for an empty or unknown reference.
-export async function coverPathForReference(reference) {
-  const value = String(reference || '').trim();
-  if (!value) return '';
-  const rows = await lookup([value], []);
-  return rows.find(([named]) => named === value)?.[1] || '';
+// A reference is a random name minted once for one file and never reused (migration 0200), so the file
+// it names is read once per test process. Each read starts Python and connects to the database, about
+// 2.5 s on a busy runner; FTC-ALBUM-DETAILS-031 ran out of its time reading Cover Look Up's cards.
+// A file's reference is always asked again: a database reset between tests names the file anew.
+export function createCoverReferences(query = lookup) {
+  const pathsByReference = new Map();
+  const remember = (rows) => rows.forEach(([reference, coverPath]) => pathsByReference.set(reference, coverPath));
+  return {
+    // The fixture file [reference] names, or '' for an empty or unknown reference.
+    async coverPathForReference(reference) {
+      const value = String(reference || '').trim();
+      if (!value) return '';
+      if (!pathsByReference.has(value)) remember(await query([value], []));
+      return pathsByReference.get(value) || '';
+    },
+    // The reference the server gave [coverPath], or '' when it has not named that file.
+    async coverReferenceForPath(coverPath) {
+      const value = String(coverPath || '').trim();
+      if (!value) return '';
+      const rows = await query([], [value]);
+      remember(rows);
+      return rows.find(([, named]) => named === value)?.[0] || '';
+    },
+  };
 }
 
-// The reference the server gave [coverPath], or '' when it has not named that file.
-export async function coverReferenceForPath(coverPath) {
-  const value = String(coverPath || '').trim();
-  if (!value) return '';
-  const rows = await lookup([], [value]);
-  return rows.find(([, named]) => named === value)?.[0] || '';
-}
+export const { coverPathForReference, coverReferenceForPath } = createCoverReferences();
 
 // The reference a `/cover/<reference>` URL names, or ''.
 export function coverReferenceFromUrl(url, base = 'http://localhost') {

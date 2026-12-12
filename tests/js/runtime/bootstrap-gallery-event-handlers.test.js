@@ -4,6 +4,20 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
+test('mobile library-home navigation retires an open Loose Tracks page first', () => {
+  const { context } = createContext();
+  let retirements = 0;
+  context.usesMobilePageLayout = () => true;
+  context.prepareMobileGalleryNavigation = () => {
+    retirements += 1;
+    return true;
+  };
+
+  context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
+
+  assert.equal(retirements, 1);
+});
+
 const helperPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'bootstrap-gallery-event-handlers.js');
 const helperSource = fs.readFileSync(helperPath, 'utf8');
 const viewStateHelperPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'view-state-helpers.js');
@@ -46,6 +60,7 @@ function createContext(options = {}) {
     renderGalleryOptionsMenu: 0,
     setCombineSimilarArtistsPreference: [],
     openNonAlbumTagEditor: 0,
+    clearNonAlbumTrackSelection: 0,
     renderUtilityModalContent: 0,
     renderCoverLookupDrawer: 0,
     stopCoverLookupPollingIfIdle: 0,
@@ -171,6 +186,9 @@ function createContext(options = {}) {
     },
     openNonAlbumTagEditor() {
       calls.openNonAlbumTagEditor += 1;
+    },
+    clearNonAlbumTrackSelection() {
+      calls.clearNonAlbumTrackSelection += 1;
     },
     confirmMissingAlbumRemoval(album, runtimeOptions) {
       calls.missingAlbumRemovalConfirms.push({ album, runtimeOptions });
@@ -531,6 +549,40 @@ test('scroll movement cancels an artist tree long press before the menu opens', 
   assert.deepEqual(opened, []);
 });
 
+test('Album Details cover controls delegate browsing without saving', () => {
+  const calls = [];
+  const context = {
+    document: { getElementById: () => null },
+    state: { relatedExpanded: false, versionPicker: {} },
+    handleGalleryMainClick: () => false,
+    hideVersionContextMenu() {},
+    overlayClickStartedOnOverlay: () => false,
+    browseTrackModalSelectedCover(value, options) { calls.push({ value, options }); },
+  };
+  vm.createContext(context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  const fire = (selector, attributes, classNames = []) => {
+    const button = {
+      classList: { contains: (name) => classNames.includes(name) },
+      getAttribute: (name) => attributes[name] || '',
+    };
+    let prevented = false;
+    context.handleGalleryBootstrapClick({
+      preventDefault() { prevented = true; },
+      target: { closest: (candidate) => (candidate === selector ? button : null) },
+    });
+    assert.equal(prevented, true);
+  };
+
+  fire('[data-album-details-cover-index]', { 'data-album-details-cover-index': '2' });
+  fire('[data-album-details-cover-step]', { 'data-album-details-cover-step': '-1' });
+
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    { value: 2, options: { absolute: true } },
+    { value: -1 },
+  ]);
+});
+
 test('handleGalleryBootstrapClick opens all loose tracks in the tag editor', () => {
   const { context, calls } = createContext();
   let prevented = false;
@@ -548,6 +600,23 @@ test('handleGalleryBootstrapClick opens all loose tracks in the tag editor', () 
 
   assert.equal(prevented, true);
   assert.equal(calls.openNonAlbumTagEditor, 1);
+});
+
+test('handleGalleryBootstrapClick clears Loose Tracks selection in one click', () => {
+  const { context, calls } = createContext();
+  let prevented = false;
+
+  context.handleGalleryBootstrapClick({
+    target: {
+      closest(selector) {
+        return selector === '[data-clear-non-album-track-selection="1"]' ? {} : null;
+      },
+    },
+    preventDefault() { prevented = true; },
+  });
+
+  assert.equal(prevented, true);
+  assert.equal(calls.clearNonAlbumTrackSelection, 1);
 });
 
 test('selecting a related artist clears an active primary-only family filter', () => {
@@ -625,29 +694,77 @@ test('unselecting the last related artist leaves primary-filter ownership to loc
   }]);
 });
 
-test('openNonAlbumTagEditor hands every displayed loose track to Edit Tags', () => {
+test('openNonAlbumTagEditor closes its Loose Tracks page and hands every displayed track to Edit Tags', () => {
   const { context } = createContext();
   const tracks = [
     { path: 'C:/Music/A/one.mp3', title: 'One', album_artist: 'A', exception_type: 'Non-album rarity' },
     { path: 'C:/Music/A/two.mp3', title: 'Two', album_artist: 'A', exception_type: 'Interview' },
   ];
   const calls = [];
+  let closes = 0;
   context.state.view.non_album_tracks = tracks;
   context.state.view.selected_artist = 'A';
   vm.runInContext(modalHelperSource, context, { filename: modalHelperPath });
-  context.closeNonAlbumModal = () => calls.push({ name: 'close' });
+  context.closeNonAlbumModal = () => { closes += 1; calls.push({ name: 'close' }); };
   context.openTagEditor = (album, options) => calls.push({ name: 'open', album, options });
 
   context.openNonAlbumTagEditor();
 
-  assert.equal(calls[0].name, 'close');
-  assert.equal(calls[1].name, 'open');
-  assert.deepEqual(Array.from(calls[1].album.tracks), tracks);
-  assert.equal(calls[1].album.name, '');
-  assert.equal(calls[1].album.album_artist, '');
-  assert.equal(calls[1].album.tag_editor_title, 'Non-album tracks');
-  assert.equal(calls[1].album.tag_editor_collection, true);
-  assert.deepEqual({ ...calls[1].options }, { tracksMode: 'all' });
+  // As on main: the page closes before the editor opens, so it never covers what the save leads to.
+  assert.equal(closes, 1);
+  assert.deepEqual(calls.map((call) => call.name), ['close', 'open']);
+  calls.shift();
+  assert.equal(calls[0].name, 'open');
+  assert.deepEqual(Array.from(calls[0].album.tracks), tracks);
+  assert.equal(calls[0].album.name, '');
+  assert.equal(calls[0].album.album_artist, '');
+  assert.equal(calls[0].album.tag_editor_title, 'Non-album tracks');
+  assert.equal(calls[0].album.tag_editor_collection, true);
+  assert.deepEqual({ ...calls[0].options }, { tracksMode: 'all' });
+});
+
+test('openNonAlbumTagEditor keeps member paths private while reusing the existing editor', () => {
+  const { context } = createContext();
+  const track = {
+    media_ref: 'opaque-resume-token',
+    playback_ref: 'opaque-playback-ref',
+    title: 'Path-free song',
+    album_artist: 'A',
+  };
+  const calls = [];
+  context.state.view.non_album_tracks = [track];
+  context.state.view.selected_artist = 'A';
+  vm.runInContext(modalHelperSource, context, { filename: modalHelperPath });
+  context.closeNonAlbumModal = () => {};
+  context.openTagEditor = (album, options) => calls.push({ album, options });
+
+  context.openNonAlbumTagEditor();
+
+  assert.equal(calls[0].album.tracks[0].path, 'opaque-resume-token');
+  assert.equal(calls[0].album.tracks[0].media_ref, 'opaque-resume-token');
+  assert.equal(JSON.stringify(calls[0]).includes('C:/'), false);
+});
+
+test('openNonAlbumTagEditor hands only selected loose tracks to the existing editor', () => {
+  const { context } = createContext();
+  const tracks = [
+    { path: 'C:/Music/A/one.mp3', title: 'One', album_artist: 'A' },
+    { path: 'C:/Music/A/two.mp3', title: 'Two', album_artist: 'A' },
+  ];
+  const calls = [];
+  context.state.view.non_album_tracks = tracks;
+  context.state.view.selected_artist = 'A';
+  vm.runInContext(modalHelperSource, context, { filename: modalHelperPath });
+  context.nonAlbumTrackSelectionController = {
+    getSelectedPaths: () => ['C:/Music/A/two.mp3'],
+  };
+  context.closeNonAlbumModal = () => {};
+  context.openTagEditor = (album, options) => calls.push({ album, options });
+
+  context.openNonAlbumTagEditor();
+
+  assert.deepEqual(Array.from(calls[0].album.selected_track_paths), ['C:/Music/A/two.mp3']);
+  assert.deepEqual({ ...calls[0].options }, { tracksMode: 'selected' });
 });
 
 function submitSearch(context, query) {
@@ -1722,6 +1839,45 @@ test('library-home navigation clears active search state before opening All arti
   assert.deepEqual(calls.buildApiUrlOptions.at(-1), {});
 });
 
+for (const mobile of [false, true]) {
+  test(`${mobile ? 'phone' : 'desktop'}: the logo returns the side panel to the Artists tree`, () => {
+    // Owner 2026-11-16: the logo reloaded the gallery top "but left the side bar at loose tracks".
+    const { context } = createContext({ useProductionBuildApiUrl: true });
+    context.usesMobilePageLayout = () => mobile;
+    context.state.ui.libraryNavigationMode = 'custom-collections';
+    const modes = [];
+    context.setLibraryNavigationMode = (mode) => { modes.push(mode); context.state.ui.libraryNavigationMode = mode; };
+
+    context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
+
+    // Owner 2026-11-18: the click does not switch the tree itself; the All artists gallery it opens does, through
+    // syncLibraryNavigationToMainPanel (covered in shell-navigation-drawer.test.js).
+    assert.deepEqual(modes, []);
+    assert.equal(context.state.ui.pendingSidebarAllArtistsActive, !mobile);
+  });
+}
+
+for (const mobile of [false, true]) {
+  test(`${mobile ? 'phone' : 'desktop'}: the logo ends the search-results pulse on the phone library button`, () => {
+    // Audit 2026-11-18 #10: the phone's empty submit goes through the logo, which left the pulse on.
+    const { context } = createContext({ useProductionBuildApiUrl: true });
+    context.usesMobilePageLayout = () => mobile;
+    const attributes = new Map([['data-search-results', 'true'], ['aria-description', 'Search results available in Artists']]);
+    const libraryButton = {
+      setAttribute(name, value) { attributes.set(name, value); },
+      removeAttribute(name) { attributes.delete(name); },
+    };
+    const getElementById = context.document.getElementById.bind(context.document);
+    context.document.getElementById = id => (id === 'mobile-library-button' ? libraryButton : getElementById(id));
+    context.state.view.query = 'night';
+
+    context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
+
+    assert.equal(attributes.has('data-search-results'), false);
+    assert.equal(attributes.has('aria-description'), false);
+  });
+}
+
 test('library-home navigation opens Home on mobile instead of All artists', () => {
   const { context, calls } = createContext({ useProductionBuildApiUrl: true });
   context.usesMobilePageLayout = () => true;
@@ -1734,14 +1890,26 @@ test('library-home navigation opens Home on mobile instead of All artists', () =
 
   assert.equal(wasPrevented(), true);
   assert.equal(context.document.getElementById('search-input').value, '');
-  assert.equal(calls.buildApiUrl.at(-1).surface.active, 'home');
-  assert.equal(calls.buildApiUrl.at(-1).surface_request, 'home');
-  assert.equal(calls.buildApiUrl.at(-1).selected_artist, '');
-  assert.equal(calls.buildApiUrl.at(-1).all_artists_active, false);
+  assert.equal(calls.applyViewPayload[0].payload.surface.active, 'home');
+  assert.equal(calls.applyViewPayload[0].payload.surface_request, 'home');
+  assert.equal(calls.applyViewPayload[0].payload.selected_artist, '');
+  assert.equal(calls.applyViewPayload[0].payload.all_artists_active, false);
   assert.equal(calls.applyViewPayload.length, 1);
   assert.equal(calls.applyViewPayload[0].payload.surface.active, 'home');
   assert.equal(calls.applyViewPayload[0].runtimeOptions.trackSidebarReveal, false);
   assert.equal(calls.fetchAndRender.at(-1).url, '/home-data');
+});
+
+test('mobile library-home logo never enters the generic view-data builder', () => {
+  const { context, calls } = createContext();
+  context.usesMobilePageLayout = () => true;
+  context.state.view.surface = { active: 'playlists' };
+  context.state.view.surface_request = 'playlists';
+
+  context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
+
+  assert.equal(calls.fetchAndRender.at(-1).url, '/home-data');
+  assert.equal(calls.buildApiUrl.length, 0);
 });
 
 test('mobile Home restores the cached full Artist Tree before its request completes', () => {
@@ -1787,14 +1955,15 @@ test('mobile Home leaves Loose Tracks mode and restores the full unqueried Artis
   const getElementById = context.document.getElementById.bind(context.document);
   context.document.getElementById = id => id === 'mobile-library-button' ? button : getElementById(id);
   context.usesMobilePageLayout = () => true;
-  context.syncLibraryNavigationMode = mode => navigationModes.push(mode);
+  context.setLibraryNavigationMode = mode => navigationModes.push(mode);
   context.state.ui.nonAlbumLibraryWide = true;
   context.state.view.query = 'flower kings';
   context.state.view.artists_sidebar = [{ artist: 'The Flower Kings', count: 1 }];
 
   context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
 
-  assert.deepEqual(navigationModes, ['artists']);
+  // The All artists gallery leaves Loose Tracks mode when it arrives (syncLibraryNavigationToMainPanel), not the click.
+  assert.deepEqual(navigationModes, []);
   assert.equal(button.attributes['data-search-results'], undefined);
   assert.equal(context.document.getElementById('search-input').value, '');
   assert.deepEqual(
@@ -1849,17 +2018,24 @@ test('mobile Home removes the Artists search-results dot left by an earlier sear
   assert.equal(context.document.getElementById('search-input').value, '');
 });
 
-test('mobile Home removes the Loose Tracks search-match dot and its search answers in the same click', () => {
+test('mobile Home removes the Custom Collections (Loose Tracks) search-match dot and its search answers in the same click', () => {
   const { context } = createContext({ useProductionBuildApiUrl: true });
   const looseTracks = {
     dataset: { searchMatch: 'true' },
     attributes: { 'aria-description': 'Contains tracks matching your search' },
     setAttribute(name, value) { this.attributes[name] = value; },
   };
-  const querySelector = context.document.querySelector?.bind(context.document);
-  context.document.querySelector = selector => (
-    selector === '.mobile-artists-mode-button[data-navigation-mode="collections"]' ? looseTracks : querySelector?.(selector)
-  );
+  const artists = {
+    dataset: { searchMatch: 'true' },
+    attributes: { 'aria-description': 'Contains artists matching your search' },
+    setAttribute(name, value) { this.attributes[name] = value; },
+  };
+  const querySelectorAll = context.document.querySelectorAll?.bind(context.document);
+  context.document.querySelectorAll = selector => {
+    if (selector === '.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]') return [looseTracks];
+    if (selector === '[data-library-navigation-mode="artists"]') return [artists];
+    return querySelectorAll?.(selector) || [];
+  };
   context.usesMobilePageLayout = () => true;
   context.state.view.query = 'Rarity';
   context.state.view.library_non_album_search_match = true;
@@ -1869,6 +2045,9 @@ test('mobile Home removes the Loose Tracks search-match dot and its search answe
 
   assert.equal(looseTracks.dataset.searchMatch, 'false');
   assert.equal(looseTracks.attributes['aria-description'], '');
+  // Owner 2026-12-11: the Artists tree buttons' search dot goes in the same click.
+  assert.equal(artists.dataset.searchMatch, 'false');
+  assert.equal(artists.attributes['aria-description'], '');
   assert.equal(context.state.view.library_non_album_search_match, false);
   assert.equal(context.state.view.library_non_album_tracks_search_matched, false);
 });
@@ -2318,6 +2497,52 @@ test('unrelated sidebar artist selection clears the stale family panel while its
   assert.deepEqual(JSON.parse(JSON.stringify(context.state.view.family_artist_groups)), []);
   assert.deepEqual(JSON.parse(JSON.stringify(context.state.view.artist_groups)), []);
   assert.deepEqual(calls.sequence, ['fetchAndRender']);
+});
+
+// Owner 2026-11-21: an artist clicked while the server restarted kept the tree and heading on it, the URL on the old
+// artist and an empty gallery; the cleared search then read "All artists 0" from that placeholder view.
+test('an unrelated sidebar artist that fails to load puts back the page it left and says so', async () => {
+  for (const newerNavigation of [false, true]) {
+    const { context, calls } = createContext({ fetchAndRenderResult: Promise.reject(new TypeError('Failed to fetch')) });
+    const sidebarArtists = [{ artist: 'Neal Morse', count: 3 }, { artist: 'Broadcast', count: 2 }];
+    const searchView = {
+      query: 'progressive',
+      selected_artist: 'Neal Morse',
+      all_artists_active: false,
+      gallery_scope: 'all',
+      visible_library_categories: ['main_library'],
+      related_filter_artists: [],
+      primary_filter_active: false,
+      related_artists: ['The Neal Morse Band'],
+      primary_artist_groups: [{ artist: 'Neal Morse', albums: [{ key: 'neal-morse-one' }] }],
+      family_artist_groups: [{ artist: 'The Neal Morse Band', albums: [{ key: 'nmb-one' }] }],
+      artist_groups: [{ artist: 'Neal Morse', albums: [{ key: 'neal-morse-one' }] }],
+      artists_sidebar: sidebarArtists,
+      artist_count: 2,
+      show_all_artists_sidebar_link: true,
+    };
+    context.state.view = searchView;
+    context.state.gallery.sidebarArtistsOverride = null;
+
+    context.handleSidebarArtistSelectionClick(createImmediateSidebarArtistEvent(sidebarArtists, 'Broadcast').event);
+    assert.equal(context.state.view.selected_artist, 'Broadcast');
+    const newerView = { ...searchView, selected_artist: 'Yes' };
+    if (newerNavigation) context.state.view = newerView;
+    await new Promise((resolve) => setImmediate(resolve));
+
+    if (newerNavigation) {
+      assert.equal(context.state.view, newerView);
+      assert.equal(calls.showToast.length, 0);
+    } else {
+      assert.equal(context.state.view.selected_artist, 'Neal Morse');
+      assert.equal(context.state.view.artist_count, 2);
+      assert.deepEqual(context.state.view.artist_groups, searchView.artist_groups);
+      assert.equal(context.state.gallery.sidebarArtistsOverride, null);
+      assert.deepEqual(calls.showToast.map(({ message, level }) => [message, level]), [
+        ['This artist could not be loaded. Try again.', 'error'],
+      ]);
+    }
+  }
 });
 
 test('tree selection preserves search while rendering an optimistic selected-artist view before fetch', () => {
@@ -3313,7 +3538,7 @@ test('album context Edit Tags closes the menu before opening the full-album edit
     key: 'context-album',
     allowed_actions: { 'library.files.edit_tags': true },
   };
-  const menu = { dataset: { albumKey: album.key } };
+  const menu = { dataset: { albumKey: album.key, originCardKey: 'context-album-card' } };
   const action = {
     getAttribute(name) {
       return name === 'data-album-card-action' ? 'edit-tags' : '';
@@ -3336,7 +3561,8 @@ test('album context Edit Tags closes the menu before opening the full-album edit
 
   assert.equal(order[0], 'close');
   assert.equal(order[1].editedAlbum, album);
-  assert.deepEqual({ ...order[1].options }, { tracksMode: 'all' });
+  // The card the menu was opened from stays framed while Edit Tags is open (owner, 2026-12-07).
+  assert.deepEqual({ ...order[1].options }, { tracksMode: 'all', originCardKey: 'context-album-card' });
 });
 
 test('album context Edit Tags retains its target across post-save gallery reconciliation', () => {
@@ -3373,7 +3599,7 @@ test('album context Edit Tags retains its target across post-save gallery reconc
 
   assert.equal(opened.length, 1);
   assert.equal(opened[0].album, rightClickedAlbum);
-  assert.deepEqual({ ...opened[0].options }, { tracksMode: 'all' });
+  assert.deepEqual({ ...opened[0].options }, { tracksMode: 'all', originCardKey: '' });
 });
 
 test('exact artist search immediately highlights the unique rendered sidebar artist', () => {
@@ -3978,6 +4204,53 @@ test('clearing an interactive canonical-root search reloads the full auto-select
   assert.equal(requestUrl.searchParams.get('artist'), 'The Neal Morse Band');
   assert.equal(requestUrl.searchParams.get('payload_tier'), 'gallery_summary');
   assert.equal(calls.fetchAndRender[0].runtimeOptions, undefined);
+});
+
+// Owner 2026-11-21: after opening an artist outside the best match's family, the cleared search read "All artists 1":
+// the restored tree took the artist page's own count.
+test('clearing a search onto an artist page restores the saved tree with its own artist count', () => {
+  const selectedGroup = { artist: 'Roine Stolt', artist_display: 'Roine Stolt', albums: [{ key: 'roine-stolt-signal' }] };
+  const { context, calls } = createContext({ searchInputValue: '', useProductionBuildApiUrl: true });
+  context.state.view = {
+    surface: { active: 'albums' },
+    query: 'Signal',
+    selected_artist: 'Roine Stolt',
+    all_artists_active: false,
+    gallery_scope: 'all',
+    visible_library_categories: ['main_library', 'hoard', 'new_arrivals'],
+    related_filter_artists: [],
+    primary_filter_active: false,
+    primary_artist_groups: [selectedGroup],
+    family_artist_groups: [],
+    artist_groups: [selectedGroup],
+    artists_sidebar: [{ artist: 'Signal Family Lead', count: 1 }, { artist: 'Roine Stolt', count: 1 }],
+    artist_count: 1,
+    album_count: 1,
+  };
+  context.state.ui.preSearchView = {
+    selected_artist: '',
+    related_filter_artists: [],
+    primary_filter_active: false,
+    artists_sidebar: [
+      { artist: 'Agents Of Mercy', count: 1 },
+      { artist: 'Roine Stolt', count: 10 },
+      { artist: 'Signal Family Lead', count: 1 },
+    ],
+    artist_count: 39,
+    show_all_artists_sidebar_link: true,
+  };
+  context.state.ui.preSearchViewOrigin = 'interactive';
+
+  context.handleGalleryBootstrapSearchSubmit(createSubmitEvent());
+
+  assert.equal(context.state.view.artist_count, 39);
+  assert.deepEqual(context.state.view.artists_sidebar.map(({ artist }) => artist),
+    ['Agents Of Mercy', 'Roine Stolt', 'Signal Family Lead']);
+  assert.equal(calls.fetchAndRender.length, 1);
+  const requestUrl = new URL(calls.fetchAndRender[0].url, 'http://localhost');
+  assert.equal(requestUrl.searchParams.get('artist'), 'Roine Stolt');
+  assert.equal(requestUrl.searchParams.get('q'), null);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.fetchAndRender[0].runtimeOptions)), { preserveSidebarState: true });
 });
 
 test('interactive-origin no-match clear restores Home with a bounded albums request without restoring a pre-search artist', () => {
@@ -4711,7 +4984,8 @@ test('canceling or clearing a pending search draft releases its cover suspension
   assert.deepEqual(calls.resumeSelectedArtistCoverLoadsAfterUserAction, [9, 10]);
 });
 
-test('cleared search blur refreshes only the sidebar and retains an incomplete selected gallery', () => {
+test('cleared search blur ends the search as Enter does and keeps the selected artist', () => {
+  // Owner 2026-11-18: an emptied field ends the search when focus leaves it, as Enter does.
   const { context, calls } = createContext({ searchInputValue: '' });
   const groups = [{ artist: 'Neal Morse', albums: [{ key: 'one', name: 'One' }] }];
   context.state.view.query = 'Neal';
@@ -4724,14 +4998,7 @@ test('cleared search blur refreshes only the sidebar and retains an incomplete s
   context.handleGalleryBootstrapSearchBlur();
   assert.equal(calls.fetchAndRender.length, 1);
   assert.equal(calls.buildApiUrl[0].query, '');
-  assert.equal(calls.buildApiUrl[0].selected_artist, '');
-  assert.equal(calls.buildApiUrlOptions[0].payloadTier, 'sidebar');
-  const options = calls.fetchAndRender[0].runtimeOptions;
-  assert.equal(options.retainMountedSelectedViewState.selected_artist, 'Neal Morse');
-  assert.equal(options.retainMountedSelectedViewState.query, '');
-  assert.equal(options.preserveScroll, true);
-  assert.equal(options.skipPendingViewTransition, true);
-  assert.equal(context.state.view.artist_groups, groups);
+  assert.equal(calls.buildApiUrl[0].selected_artist, 'Neal Morse');
   context.handleGalleryBootstrapSearchBlur();
   assert.equal(calls.fetchAndRender.length, 1, 'Repeated blur must not submit twice');
 });
@@ -4766,7 +5033,7 @@ test('abandoning an unsubmitted search draft on blur releases every search suspe
   const { context, calls } = createContext();
 
   context.handleGalleryBootstrapSearchInput('Devin');
-  context.handleGalleryBootstrapSearchBlur(FOCUS_TO_SEARCH_BUTTON);
+  context.handleGalleryBootstrapSearchBlur();
   await Promise.resolve();
 
   assert.equal(context.state.ui.albumDetailPrewarmSearchSuspended, false);
@@ -5165,58 +5432,19 @@ test('recordRecentSearchQuery keeps the new query in memory when session storage
   assert.deepEqual(JSON.parse(JSON.stringify(context.readRecentSearchQueries())), ['Joseph']);
 });
 
-// Clicking the search button blurs the input first; that click then submits on its own.
-const FOCUS_TO_SEARCH_BUTTON = Object.freeze({ relatedTarget: Object.freeze({ id: 'search-submit' }) });
-
-test('clicking empty space outside an emptied search box applies the clear', () => {
+test('native clear changes only the input draft until focus leaves the emptied field', () => {
   const { context, calls } = createContext({ searchInputValue: '' });
   context.state.view.query = 'Neal Morse';
 
   context.syncSearchClear();
-  context.handleGalleryBootstrapSearchBlur({ relatedTarget: null });
+  assert.equal(context.state.ui.searchDraftQuery, '');
+  assert.deepEqual(calls.buildApiUrl, [], 'clearing alone commits nothing');
 
+  // Owner 2026-11-18: clearing the search and clicking outside restores the full tree.
+  context.handleGalleryBootstrapSearchBlur();
+  assert.equal(context.state.ui.pendingSearchClearOnBlur, false);
   assert.equal(calls.buildApiUrl.length, 1);
   assert.equal(calls.buildApiUrl[0].query, '');
-  assert.equal(calls.fetchAndRender.length, 1);
-});
-
-test('on the phone layout a blur never applies the clear', () => {
-  const { context, calls } = createContext({ searchInputValue: '' });
-  context.usesMobilePageLayout = () => true;
-  context.state.view.query = 'Neal Morse';
-
-  context.syncSearchClear();
-  context.handleGalleryBootstrapSearchBlur({ relatedTarget: null });
-
-  assert.deepEqual(calls.buildApiUrl, []);
-  assert.deepEqual(calls.fetchAndRender, []);
-});
-
-test('a blur that keeps a typed query or an unchanged search does nothing', () => {
-  const typed = createContext({ searchInputValue: 'Neal' });
-  typed.context.state.view.query = 'Neal Morse';
-  typed.context.handleGalleryBootstrapSearchInput('Neal');
-  typed.context.handleGalleryBootstrapSearchBlur({ relatedTarget: null });
-  assert.deepEqual(typed.calls.fetchAndRender, []);
-  assert.deepEqual(typed.calls.buildApiUrl, []);
-
-  const unsearched = createContext({ searchInputValue: '' });
-  unsearched.context.handleGalleryBootstrapSearchBlur({ relatedTarget: null });
-  assert.deepEqual(unsearched.calls.fetchAndRender, []);
-});
-
-test('native clear changes only the input draft until empty search submission', () => {
-  const { context, calls } = createContext({ searchInputValue: '' });
-  context.state.view.query = 'Neal Morse';
-
-  context.syncSearchClear();
-  context.handleGalleryBootstrapSearchBlur(FOCUS_TO_SEARCH_BUTTON);
-
-  assert.equal(context.state.ui.searchDraftQuery, '');
-  assert.equal(context.state.ui.pendingSearchClearOnBlur, false);
-  assert.deepEqual(calls.scheduledSearchCommits, []);
-  assert.deepEqual(calls.buildApiUrl, []);
-  assert.deepEqual(calls.fetchAndRender, []);
 });
 
 test('selecting a recent search immediately submits that query', () => {
@@ -5360,9 +5588,8 @@ test('empty explicit submission commits the same cleared-search view as Apply', 
   };
   context.state.ui.pendingSearchClearOnBlur = true;
 
-  context.handleGalleryBootstrapSearchBlur(FOCUS_TO_SEARCH_BUTTON);
-  assert.deepEqual(calls.buildApiUrl, []);
-  submitSearch(context, '');
+  // Leaving the emptied field (owner 2026-11-18) commits exactly what Enter does.
+  context.handleGalleryBootstrapSearchBlur();
 
   assert.equal(calls.buildApiUrl.length, 1);
   assert.equal(calls.buildApiUrl[0].surface.active, 'albums');
@@ -5435,8 +5662,9 @@ test('native clear reloads the full selected-artist gallery when the search has 
   };
   context.state.ui.preSearchViewOrigin = 'canonical_root';
   context.state.ui.pendingSearchClearOnBlur = true;
-  context.handleGalleryBootstrapSearchBlur(FOCUS_TO_SEARCH_BUTTON);
-  submitSearch(context, '');
+  // Owner 2026-11-18: leaving an emptied field ends the search, as Enter does.
+  context.document.getElementById('search-input').value = '';
+  context.handleGalleryBootstrapSearchBlur();
 
   assert.deepEqual(calls.applyViewPayload, []);
   assert.equal(context.state.view.artist_groups, mountedGalleryGroups);
@@ -5495,8 +5723,9 @@ test('canonical search clear keeps browse scope for a retained artist request bu
   blankClear.context.state.ui.preSearchViewOrigin = 'canonical_root';
   blankClear.context.state.ui.pendingSearchClearOnBlur = true;
 
-  blankClear.context.handleGalleryBootstrapSearchBlur(FOCUS_TO_SEARCH_BUTTON);
-  submitSearch(blankClear.context, '');
+  // Owner 2026-11-18: leaving an emptied field ends the search, as Enter does.
+  blankClear.context.document.getElementById('search-input').value = '';
+  blankClear.context.handleGalleryBootstrapSearchBlur();
 
   assert.deepEqual(blankClear.calls.getReusableRootBrowseView, [{
     query: '',
@@ -5550,8 +5779,9 @@ test('canonical search clear keeps browse scope for a retained artist request bu
   retainedArtistClear.context.state.ui.preSearchViewOrigin = 'canonical_root';
   retainedArtistClear.context.state.ui.pendingSearchClearOnBlur = true;
 
-  retainedArtistClear.context.handleGalleryBootstrapSearchBlur(FOCUS_TO_SEARCH_BUTTON);
-  submitSearch(retainedArtistClear.context, '');
+  // Owner 2026-11-18: leaving an emptied field ends the search, as Enter does.
+  retainedArtistClear.context.document.getElementById('search-input').value = '';
+  retainedArtistClear.context.handleGalleryBootstrapSearchBlur();
 
   assert.deepEqual(retainedArtistClear.calls.getReusableRootBrowseView, [{
     query: '',
@@ -5632,8 +5862,9 @@ test('native exact-artist 10/10 clear restores the cached root around the comple
   };
   context.state.ui.preSearchViewOrigin = 'canonical_root';
   context.state.ui.pendingSearchClearOnBlur = true;
-  context.handleGalleryBootstrapSearchBlur(FOCUS_TO_SEARCH_BUTTON);
-  submitSearch(context, '');
+  // Owner 2026-11-18: leaving an emptied field ends the search, as Enter does.
+  context.document.getElementById('search-input').value = '';
+  context.handleGalleryBootstrapSearchBlur();
 
   assert.equal(calls.applyViewPayload.length, 1);
   assert.equal(calls.applyViewPayload[0].payload.query, '');
@@ -5713,8 +5944,9 @@ test('native exact-artist clear uses the selected-gallery completion denominator
   context.state.ui.preSearchViewOrigin = 'canonical_root';
   context.state.ui.pendingSearchClearOnBlur = true;
 
-  context.handleGalleryBootstrapSearchBlur(FOCUS_TO_SEARCH_BUTTON);
-  submitSearch(context, '');
+  // Owner 2026-11-18: leaving an emptied field ends the search, as Enter does.
+  context.document.getElementById('search-input').value = '';
+  context.handleGalleryBootstrapSearchBlur();
 
   assert.equal(calls.applyViewPayload.length, 1);
   assert.equal(calls.applyViewPayload[0].payload.query, '');
@@ -5793,8 +6025,9 @@ test('native exact-artist clear restores the captured sidebar preview instead of
   context.state.ui.preSearchViewOrigin = 'canonical_root';
   context.state.ui.pendingSearchClearOnBlur = true;
 
-  context.handleGalleryBootstrapSearchBlur(FOCUS_TO_SEARCH_BUTTON);
-  submitSearch(context, '');
+  // Owner 2026-11-18: leaving an emptied field ends the search, as Enter does.
+  context.document.getElementById('search-input').value = '';
+  context.handleGalleryBootstrapSearchBlur();
 
   assert.equal(calls.applyViewPayload.length, 1);
   assert.deepEqual(
@@ -5869,8 +6102,9 @@ test('native exact-artist clear fetches when a query-scoped denominator understa
   context.state.ui.preSearchViewOrigin = 'canonical_root';
   context.state.ui.pendingSearchClearOnBlur = true;
 
-  context.handleGalleryBootstrapSearchBlur(FOCUS_TO_SEARCH_BUTTON);
-  submitSearch(context, '');
+  // Owner 2026-11-18: leaving an emptied field ends the search, as Enter does.
+  context.document.getElementById('search-input').value = '';
+  context.handleGalleryBootstrapSearchBlur();
 
   assert.deepEqual(calls.applyViewPayload, []);
   assert.equal(context.state.view.query, 'query match');
@@ -5952,8 +6186,9 @@ test('native clear does not retain a query-filtered selected-artist group over t
   context.state.ui.preSearchViewOrigin = 'canonical_root';
   context.state.ui.pendingSearchClearOnBlur = true;
 
-  context.handleGalleryBootstrapSearchBlur(FOCUS_TO_SEARCH_BUTTON);
-  submitSearch(context, '');
+  // Owner 2026-11-18: leaving an emptied field ends the search, as Enter does.
+  context.document.getElementById('search-input').value = '';
+  context.handleGalleryBootstrapSearchBlur();
 
   assert.equal(context.state.view.query, 'Joseph');
   assert.equal(context.state.view.selected_artist, 'Neal Morse');
@@ -6043,8 +6278,9 @@ test(`cold direct-loaded Signal 1/1 clear preserves a complete cached root and m
 
   assert.equal(context.state.ui.pendingSearchClearOnBlur, true);
 
-  context.handleGalleryBootstrapSearchBlur(FOCUS_TO_SEARCH_BUTTON);
-  submitSearch(context, '');
+  // Owner 2026-11-18: leaving an emptied field ends the search, as Enter does.
+  context.document.getElementById('search-input').value = '';
+  context.handleGalleryBootstrapSearchBlur();
   assert.ok(galleryControlRefreshes >= 1, 'clearing search refreshes the Loose Tracks search dot');
 
   assert.equal(calls.applyViewPayload.length, 1);
@@ -6148,8 +6384,9 @@ test('native clear preserves an intentionally family-filtered mounted gallery an
   context.state.ui.preSearchViewOrigin = 'canonical_root';
 
   context.syncSearchClear();
-  context.handleGalleryBootstrapSearchBlur(FOCUS_TO_SEARCH_BUTTON);
-  submitSearch(context, '');
+  // Owner 2026-11-18: leaving an emptied field ends the search, as Enter does.
+  context.document.getElementById('search-input').value = '';
+  context.handleGalleryBootstrapSearchBlur();
 
   assert.equal(calls.applyViewPayload.length, 1);
   assert.equal(calls.applyViewPayload[0].payload.query, '');
@@ -6220,9 +6457,10 @@ test('native clear restores the captured pre-search artist tree when no reusable
   calls.buildApiUrlOptions.length = 0;
   calls.fetchAndRender.length = 0;
 
+  // Owner 2026-11-18: leaving an emptied field ends the search, as Enter does.
+  context.document.getElementById('search-input').value = '';
   context.syncSearchClear();
-  context.handleGalleryBootstrapSearchBlur(FOCUS_TO_SEARCH_BUTTON);
-  submitSearch(context, '');
+  context.handleGalleryBootstrapSearchBlur();
 
   assert.equal(context.state.view.query, '');
   assert.equal(context.state.view.selected_artist, 'Aria');
@@ -6283,8 +6521,9 @@ test('syncSearchClear injects the selected artist into a cached preview sidebar 
 
   assert.equal(context.state.ui.pendingSearchClearOnBlur, true);
 
-  context.handleGalleryBootstrapSearchBlur(FOCUS_TO_SEARCH_BUTTON);
-  submitSearch(context, '');
+  // Owner 2026-11-18: leaving an emptied field ends the search, as Enter does.
+  context.document.getElementById('search-input').value = '';
+  context.handleGalleryBootstrapSearchBlur();
 
   assert.deepEqual(JSON.parse(JSON.stringify(calls.applyViewPayload)), [{
     payload: {
@@ -6567,14 +6806,23 @@ for (const [mountedCount, loadedCategories, sidebarCategories = ['main_library',
   });
 }
 
-test('nonempty mobile search keeps Artists closed and marks filtered results available', () => {
+test('nonempty mobile search keeps Artists closed, marks results available and keeps its tree until results pick one', () => {
   const { context, calls } = createContext({ searchInputValue: 'Devin' });
   const button = { attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } };
   const originalGetElementById = context.document.getElementById.bind(context.document);
   context.document.getElementById = id => id === 'mobile-library-button' ? button : originalGetElementById(id);
   context.usesMobilePageLayout = () => true;
+  context.state.ui.libraryNavigationMode = 'custom-collections';
+  const navigationModes = [];
+  context.setLibraryNavigationMode = mode => {
+    navigationModes.push(mode);
+    context.state.ui.libraryNavigationMode = mode;
+  };
   context.openArtistsDrawer = () => { throw new Error('Search must not open Artists automatically'); };
   context.handleGalleryBootstrapSearchSubmit({ preventDefault() {} });
+  // Owner 2026-11-18: the best match may be a collection, so submitting does not switch to Artists.
+  assert.deepEqual(navigationModes, []);
+  assert.equal(context.state.ui.libraryNavigationMode, 'custom-collections');
   assert.equal(button.attributes['data-search-results'], 'true');
   assert.equal(button.attributes['aria-description'], 'Search results available in Artists');
   assert.equal(calls.buildApiUrl[0].query, 'Devin');
@@ -6587,16 +6835,27 @@ test('empty submitted search restores the gallery without opening the mobile Art
   context.handleGalleryBootstrapSearchSubmit({ preventDefault() {} });
 });
 
-test('search reveal expands only a folded desktop Artists tree', () => {
+test('search reveal keeps the tree mode and expands only a folded desktop tree', () => {
   const { context } = createContext();
   let folded = true;
   let toggles = 0;
+  const navigationModes = [];
+  context.state.ui.libraryNavigationMode = 'custom-collections';
+  context.setLibraryNavigationMode = mode => {
+    navigationModes.push(mode);
+    context.state.ui.libraryNavigationMode = mode;
+  };
   context.usesMobilePageLayout = () => false;
   context.document.getElementById = id => id === 'app-shell' ? { classList: { contains: name => name === 'is-artist-tree-folded' && folded } } : null;
-  context.toggleArtistTreeFold = () => { toggles += 1; folded = false; };
+  const toggleOptions = [];
+  context.toggleArtistTreeFold = (options) => { toggles += 1; toggleOptions.push(options); folded = false; };
   context.revealArtistTreeForSearch();
   context.revealArtistTreeForSearch();
   assert.equal(toggles, 1);
+  // Owner 2026-11-15: results must not render before the panel finishes opening.
+  assert.deepEqual(JSON.parse(JSON.stringify(toggleOptions)), [{ instant: true }]);
+  assert.deepEqual(navigationModes, []);
+  assert.equal(context.state.ui.libraryNavigationMode, 'custom-collections');
 });
 
 
@@ -6616,6 +6875,32 @@ for (const query of ['Devin', '']) {
     assert.equal(context.state.ui.artistsDrawerOpen, false);
   });
 }
+
+test('clearing a search keeps the selected artist and shows all artists in the tree again', () => {
+  // Owner 2026-11-16: after clearing "alien: complete" the gallery kept Jerry Goldsmith (correct) but the tree
+  // stayed at one artist: "you should KEEP the selected artist. But the tree itself should show ALL ARTISTS".
+  const { context } = createContext();
+  const full = [{ artist: '10cc', count: 5 }, { artist: 'Jerry Goldsmith', count: 17 }, { artist: 'Rhapsody', count: 1 }];
+  context.state.view.query = 'alien: complete';
+  context.state.view.selected_artist = 'Jerry Goldsmith';
+  context.state.view.artists_sidebar = [{ artist: 'Jerry Goldsmith', count: 1 }];
+  context.state.ui.preSearchView = { artists_sidebar: full, selected_artist: '' };
+  context.buildClearedSearchView = () => ({ ...context.state.view, query: '', selected_artist: 'Jerry Goldsmith', surface: { active: 'albums' } });
+  context.withActiveGallerySources = (view) => view;
+  context.readReusableRootBrowseViewForClearedSearch = () => null;
+  context.isMountedSelectedGalleryComplete = () => false;
+  context.tryRestoreClearedSearchView = () => false;
+  const fetched = [];
+  context.fetchAndRender = (url) => fetched.push(String(url));
+  let sidebarRenders = 0;
+  context.renderSidebar = () => { sidebarRenders += 1; };
+
+  context.commitGallerySearchQuery('');
+
+  assert.equal(fetched.length, 1);
+  assert.equal(context.state.view.artists_sidebar.length, 3, 'the full tree is back');
+  assert.ok(sidebarRenders >= 1);
+});
 
 test('a new search leaves an open Loose Tracks page for the artist tree (owner: never sits on old matches)', () => {
   const { context } = createContext({ fetchAndRenderResult: Promise.resolve(true) });
@@ -6796,7 +7081,7 @@ test('request capture: a committed search requests its results once, and clearin
   });
 });
 
-test('request capture: history steps request the restored view once, Home through /home-data', async () => {
+test('request capture: history steps request the restored view once, Home through /home-data on a phone and the root gallery wider', async () => {
   const id = 'js:runtime/bootstrap-gallery-event-handlers.js#handleGalleryBootstrapPopState';
   await measureInteractionContract(id, {
     // A history step that lands on the address the freshly loaded page already shows.
@@ -6828,7 +7113,9 @@ test('request capture: history steps request the restored view once, Home throug
         for (let repeat = 0; repeat < repeatedSteps; repeat += 1) context.handleGalleryBootstrapPopState(options);
         await settleGallery();
       };
+      context.usesMobilePageLayout = () => true;
       await step('http://localhost/');
+      context.usesMobilePageLayout = () => false;
       await step('http://localhost/?q=broadcast');
       await step('http://localhost/', { parentViewUrl: 'http://localhost/?surface=albums', galleryAnchorArtist: 'Broadcast' });
       const urls = capture.urls().slice(before);
@@ -6912,6 +7199,22 @@ test('request capture: a Sources toggle writes the address and reloads its sourc
       return { requests: urls };
     },
   });
+});
+
+// Owner HISTORY-01 (2026-12-05): on a wider screen the root address is the library gallery, as when it is loaded.
+// Its Home answer carries no albums, so Back to it showed an empty gallery.
+test('Back to the root address on a wide screen loads the library gallery, not Home', async () => {
+  const { context, capture } = freshlyLoadedGallery('http://localhost/?artist=Stereolab', { selected_artist: 'Stereolab' });
+  context.usesMobilePageLayout = () => false;
+  const before = capture.requests.length;
+
+  context.window.location.href = 'http://localhost/';
+  context.handleGalleryBootstrapPopState();
+  await settleGallery();
+
+  const urls = capture.urls().slice(before).map(url => new URL(url, 'http://localhost'));
+  assert.deepEqual(urls.map(url => [url.pathname, url.searchParams.get('surface'), url.searchParams.get('artist')]),
+    [['/view-data', 'albums', null]]);
 });
 
 test('Back from a search shows the address it reaches without the search at once, before its view loads', async () => {
@@ -7059,4 +7362,26 @@ test('reselecting the artist shown keeps its gallery only when that gallery is w
   context.state.ui.pendingViewTransition = false;
   assert.equal(context.buildOptimisticSidebarArtistSelectionGroups('Owner').skipFetch, true,
     "the artist's own gallery on screen is kept (owner, 11-18: no reload of the view on screen)");
+});
+
+test('the library Artists tree request is a root sidebar request the server accepts, even from All Artists', () => {
+  const { context, calls } = createContext({ useProductionBuildApiUrl: true });
+
+  context.fetchLibraryArtistTree({
+    ...context.state.view,
+    surface_request: 'albums',
+    selected_artist: 'Owner',
+    all_artists_active: true,
+    gallery_scope: 'all',
+    visible_library_categories: ['main_library', 'hoard', 'new_arrivals'],
+  }, false);
+
+  const url = new URL(calls.fetchAndRender.at(-1).url, 'http://localhost');
+  assert.equal(url.pathname, '/view-data');
+  assert.equal(url.searchParams.get('payload_tier'), 'sidebar');
+  // The server's root sidebar contract (_is_postgres_root_sidebar_request) answers 400 for any other parameter.
+  const allowed = new Set(['surface', 'payload_tier', 'gallery_offset', 'gallery_scope', 'gallery_display',
+    'gallery_display_mode', 'gallery_scale_percent', 'category']);
+  assert.deepEqual([...url.searchParams.keys()].filter(key => !allowed.has(key)), []);
+  assert.deepEqual(url.searchParams.getAll('category'), ['main_library', 'hoard', 'new_arrivals']);
 });

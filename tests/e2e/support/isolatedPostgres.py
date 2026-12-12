@@ -52,6 +52,8 @@ _MIGRATION_OWNED_TABLES = frozenset(
         ("app", "deployment_mode_rules"),
         ("app", "e2e_problematic_file_fixture_seeds"),
         ("app", "generated_preview_storage"),
+        # 0189 seeds its singleton; the change-event readers need it.
+        ("library", "change_event_watermark"),
         ("ops", "schema_migration_attestation_retirements"),
         ("ops", "schema_migration_attestations"),
         ("ops", "schema_migrations"),
@@ -1490,6 +1492,9 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
         )
         for table in ordered
     )
+    # Emptying a test's rows is not a library change: without this the deletes record live change events whose
+    # deferred finalize trigger is still pending at the TRUNCATE below ("pending trigger events"). Transaction-local.
+    connection.execute("select set_config('album_haven.suppress_change_events', 'on', true)")
     connection.execute(
         sql.SQL(
             """

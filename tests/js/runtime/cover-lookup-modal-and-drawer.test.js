@@ -44,6 +44,7 @@ function loadHelper(overrides = {}) {
   };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'alert-components.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'album-artbox.js'), 'utf8'), context);
   vm.runInContext(helperSource, context, { filename: helperPath });
   return context;
 }
@@ -201,7 +202,7 @@ for (const [source, label] of [['apple', 'Apple Music'], ['cover_art_archive', '
     const labelMatch = markup.match(/<span class="cover-lookup-art-source">([^]*?)<\/span>/);
     assert.ok(labelMatch);
     assert.equal(labelMatch[1], label);
-    assert.match(markup, /<span class="cover-lookup-art-source-badge [^"]+" aria-hidden="true">/);
+    assert.match(markup, /<span class="cover-source-badge cover-source-badge--inline [^"]+" data-cover-source-badge="[^"]+">/);
     assert.doesNotMatch(labelMatch[1], /<|>/);
     const saved = context.buildCoverLookupCard({ id: source, source, album: 'Provider fixture' }, 'saved-remote');
     assert.equal(saved.match(/<span class="cover-lookup-art-source">([^]*?)<\/span>/)[1], label);
@@ -374,6 +375,26 @@ require('node:test')('a user-owned local cover keeps its selection, and without 
   // INT-028 (owner): opened from Album Details with no unactioned search, no cover is suggested.
   assert.equal(context.state.coverLookup.modal.suggestedRemoteId, '');
   assert.equal(context.state.coverLookup.modal.selectedRemoteId, '');
+});
+
+require('node:test')('a user-owned album whose chosen picture is absent still frames the suggested cover', () => {
+  // Owner (2026-12-07): the chosen file is gone, so the album shows no picture and stays the user's; Cover Look Up
+  // still finds and frames (green) the suggested best cover, and selects nothing for the user.
+  const { context } = createDrawerHarness();
+  const remote = { id: 'best', source: 'discogs', art_kind: 'cover', url: 'https://images.example/best.jpg', width: 1200, height: 1200 };
+  Object.assign(context.state.coverLookup.modal, {
+    album: { key: 'absent', cover_ref: '', cover_selection_origin: 'user', cover_selection_provenance: 'explicit' },
+    localCovers: [{ candidate_cover_ref: 'C:/Fixture/Absent/cover.jpg', is_active: false, width: 600, height: 600 }],
+    selectedRemoteId: '', pendingLocalRef: '', pendingPastedImageId: '',
+  });
+  context.applyCoverLookupCandidateSource({
+    generation: 'absent-search', status: 'completed', bestCandidateId: remote.id, candidates: [remote],
+  });
+  assert.equal(context.state.coverLookup.modal.suggestedRemoteId, remote.id);
+  assert.equal(context.state.coverLookup.modal.selectedRemoteId, '', 'the suggestion is never chosen for the user');
+  const card = context.buildCoverLookupCard(remote, 'remote');
+  assert.match(card, /\bis-suggested\b/);
+  assert.doesNotMatch(card, /\bis-active\b|cover-lookup-art-check/);
 });
 
 require('node:test')('completed lookup counts every selectable artwork candidate', () => {
@@ -1082,8 +1103,9 @@ require('node:test')('notification thumbnails show the best candidate when no us
     bodyElement.innerHTML,
     /src="\/utilities\/cover-lookup\/remote-image\?url=https%3A%2F%2Fimages.example%2Frevelations-best.jpg&key=revelations-best&size=480"/,
   );
-  assert.doesNotMatch(bodyElement.innerHTML, /automatic-or-stale-cover|is-placeholder/);
-  assert.doesNotMatch(bodyElement.innerHTML, /current-art/);
+  assert.doesNotMatch(bodyElement.innerHTML, /automatic-or-stale-cover|album-artbox-compact/);
+  // The current art is only the fallback for a suggestion picture that cannot load.
+  assert.doesNotMatch(bodyElement.innerHTML.replace(/data-cover-fallback-src="[^"]*"/g, ''), /current-art/);
 });
 
 require('node:test')('notification thumbnails fall back to current album art when lookup found nothing', () => {
@@ -1100,7 +1122,7 @@ require('node:test')('notification thumbnails fall back to current album art whe
   context.renderCoverLookupDrawer();
 
   assert.match(bodyElement.innerHTML, /src="\/cover\?album=kuryokhin&v=current-art"/);
-  assert.doesNotMatch(bodyElement.innerHTML, /is-placeholder/);
+  assert.doesNotMatch(bodyElement.innerHTML, /album-artbox-compact/);
 });
 
 require('node:test')('cover updates preserve unrelated pathless notification artwork', () => {
@@ -3516,15 +3538,25 @@ require('node:test')('closing cover lookup releases hidden candidate images and 
 
   // UI-2 (owner, 11-10): with the chosen picture's preview at hand, Album Details shows it at once instead of an
   // empty box until the save finishes.
-  const shown = { removeCalled: 0, remove() { this.removeCalled += 1; }, src: '/cover?path=old.jpg' };
+  const shown = {
+    removeCalled: 0, remove() { this.removeCalled += 1; }, src: '/cover?path=old.jpg',
+    attributes: { 'data-production-cover-src': '/cover?path=old.jpg' }, setAttribute(name, value) { this.attributes[name] = value; },
+  };
   image.removeCalled = 0;
   visual.querySelector = (selector) => (selector === 'img' ? shown : null);
+  const poorArtAlert = { removeCalled: 0, remove() { this.removeCalled += 1; } };
+  trackModal.querySelectorAll = (selector) => (selector === '.album-details-art-quality-alert' ? [poorArtAlert] : []);
   assert.equal(context.markTrackModalCoverTransitionPending(
     { tracks: [{ path: 'C:/music/Kaipa/01.mp3' }] },
     '/cover?path=new.jpg&size=480',
   ), true);
   assert.equal(shown.src, '/cover?path=new.jpg&size=480');
+  // FTC-COVERS-063: the image names the picture it shows, never the replaced cover.
+  assert.equal(shown.attributes['data-production-cover-src'], '/cover?path=new.jpg&size=480');
   assert.equal(shown.removeCalled, 0);
+  // FTC-COVERS-032: the poor-art alert goes with the replaced cover; the saved album's render shows it again
+  // only when the chosen picture is poor too.
+  assert.equal(poorArtAlert.removeCalled, 1);
 }
 
 {
@@ -3807,12 +3839,13 @@ require('node:test')('closing cover lookup releases hidden candidate images and 
 
   assert.equal(context.state.coverLookup.modal.activeLocalSelectionRef, activeCoverRef);
   assert.equal(context.state.coverLookup.modal.pendingLocalRef, alternateCoverRef);
-  assert.equal(context.hasPendingLocalCoverSelection(), true);
 }
 
-require('node:test')('clicking the current cover enables Save only when the app applied it automatically', () => {
+// Owner 2026-12-09 (replaces the earlier "clicking an automatic cover confirms it" rule): a cover shown ticked when
+// Cover Look Up opens unticks on its first click whatever its origin, automatic included.
+require('node:test')('clicking the current cover ticked when Cover Look Up opens unticks it, whatever its origin', () => {
   const coverRef = 'C:/music/Mastodon/Crack The Skye/cover.jpg';
-  for (const [origin, expected] of [['automatic', true], ['user', false]]) {
+  for (const origin of ['automatic', 'user']) {
     const context = loadHelper({ document: { getElementById: () => ({ hidden: true }) } });
     context.state.coverLookup.modal = {
       album: { cover_ref: coverRef, cover_selection_origin: origin },
@@ -3822,7 +3855,8 @@ require('node:test')('clicking the current cover enables Save only when the app 
       selectedRemoteId: '',
     };
     context.selectLocalCoverFromLookup(coverRef);
-    assert.equal(context.hasPendingLocalCoverSelection(), expected, origin);
+    assert.equal(context.hasPendingLocalCoverSelection(), false, origin);
+    assert.equal(context.state.coverLookup.modal.noCoverChosen, true, origin);
   }
 });
 
@@ -4325,7 +4359,6 @@ require('node:test')('failed or canceled accepted remote save restores owned art
       buildCoverUrlCalls.push({ coverRef, revision, size });
       return `/cover/${encodeURIComponent(coverRef)}?${size ? `size=${size}&` : ''}v=${revision || 'session-fallback'}`;
     },
-    buildRemoteCoverSourceBadge: () => '',
     escapeHtml: (value) => String(value || ''),
     getCoverLookupActiveLocalRef: () => '',
   });
@@ -4417,267 +4450,6 @@ require('node:test')('failed or canceled accepted remote save restores owned art
   assert.equal(badgeElement.hidden, false);
   assert.equal(badgeElement.textContent, '1');
   assert.equal(clearElement.disabled, false);
-})().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
-
-;(async () => {
-  const album = {
-    key: 'artist::album::2001',
-    album_artist: 'Remote Artist',
-    name: 'Remote Album',
-    year: 2001,
-  };
-  const markCalls = [];
-  const fetchCalls = [];
-  const lifecycleCalls = [];
-  const context = loadHelper({
-    deepCloneJson: (value) => JSON.parse(JSON.stringify(value)),
-    mergeCoverLookupTasksWithNotifications: (tasks) => tasks,
-    showToast: () => {},
-  });
-  context.state.coverLookup.modal = {
-    album,
-    taskId: 'remote-save-task',
-    selectedRemoteId: 'candidate-1',
-    possibleMatches: [{
-      id: 'candidate-1',
-      url: 'https://images.example/remote-cover.jpg',
-      display_only: false,
-    }],
-  };
-  context.state.coverLookup.tasks = [
-    { id: 'newer-task', status: 'completed' },
-    {
-      id: 'remote-save-task',
-      status: 'completed',
-      result_kind: 'cover-updated',
-      selected_candidate_id: 'candidate-1',
-      save_generation: 'old-save',
-      notification_action_taken: false,
-    },
-    { id: 'older-task', status: 'completed' },
-  ];
-  context.state.coverLookup.optimisticAlbumCovers = { album: 'previous-cover' };
-  context.applyOptimisticRemoteCoverSelection = () => {
-    context.state.coverLookup.optimisticAlbumCovers.album = 'optimistic-cover';
-    return album;
-  };
-  context.syncCoverLookupAlbumReferences = () => {};
-  context.refreshCoverLookupAlbumArtwork = () => {};
-  context.closeCoverLookupModal = () => {};
-  context.fetch = async (url, options) => {
-    fetchCalls.push({ url, options });
-    if (String(url).startsWith('/utilities/cover-lookup/tasks?')) {
-      return {
-        ok: true,
-        json: async () => ({
-          ok: true,
-          tasks: [{
-            id: 'remote-save-task',
-            status: 'completed',
-            result_kind: 'cover-updated',
-            selected_candidate_id: 'candidate-1',
-            save_generation: 'old-save',
-          }],
-          total_count: 1,
-          active_count: 0,
-          finished_count: 1,
-        }),
-      };
-    }
-    return {
-      ok: true,
-      json: async () => ({
-        ok: true,
-        queued: true,
-        task: {
-          id: 'remote-save-task',
-          status: 'running',
-          result_kind: '',
-          selected_candidate_id: 'candidate-1',
-          save_generation: 'new-save',
-          notification_action_taken: false,
-        },
-      }),
-    };
-  };
-  context.markCoverLookupTaskActionTaken = (taskId) => {
-    markCalls.push(taskId);
-    const task = context.state.coverLookup.tasks.find((item) => item.id === taskId);
-    if (task?.status === 'completed') task.notification_action_taken = true;
-  };
-  context.ensureCoverLookupPolling = () => lifecycleCalls.push('poll');
-  context.renderCoverLookupDrawer = () => lifecycleCalls.push('render');
-
-  await context.saveRemoteCoverFromLookup();
-
-  assert.equal(fetchCalls.length, 1);
-  assert.equal(fetchCalls[0].url, '/utilities/cover-lookup/save-remote');
-  assert.deepEqual(JSON.parse(fetchCalls[0].options.body), {
-    album,
-    task_id: 'remote-save-task',
-    candidate_id: 'candidate-1',
-  });
-  assert.deepEqual(markCalls, ['remote-save-task']);
-  assert.deepEqual(context.state.coverLookup.tasks.map((task) => task.id), [
-    'newer-task',
-    'remote-save-task',
-    'older-task',
-  ]);
-  assert.equal(context.state.coverLookup.tasks[1].status, 'running');
-  assert.equal(context.state.coverLookup.tasks[1].result_kind, '');
-  assert.equal(context.state.coverLookup.tasks[1].save_generation, 'new-save');
-  assert.equal(context.state.coverLookup.tasks[1].notification_action_taken, false);
-  assert.deepEqual(lifecycleCalls, ['poll', 'render']);
-
-  await context.loadCoverLookupTasks({ toast: false, activeOnly: true });
-  assert.ok(fetchCalls.length >= 2);
-  assert.ok(fetchCalls.some((call) => /active_only=true/.test(call.url)));
-  assert.equal(context.state.coverLookup.tasks[1].status, 'running');
-  assert.equal(context.state.coverLookup.tasks[1].save_generation, 'new-save');
-  context.applyCoverLookupTaskUpdates({
-    id: 'remote-save-task',
-    status: 'failed',
-    save_generation: 'new-save',
-    message: 'save failed',
-  });
-  assert.equal(context.state.coverLookup.optimisticAlbumCovers.album, 'previous-cover');
-})().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
-
-;(async () => {
-  const sourcePath = 'C:/music/Kaipa/Art/Front.jpg';
-  const selectedCoverRef = 'C:/music/Kaipa/cover.jpg';
-  const album = {
-    key: 'kaipa::kaipa::1975',
-    album_artist: 'Kaipa',
-    name: 'Kaipa',
-    year: 1975,
-    cover_ref: 'C:/music/Kaipa/Art/back.jpg',
-    cover_preview_url: '/cover/C%3A%2Fmusic%2FKaipa%2FArt%2Fback.jpg?size=480&v=old-revision',
-    tracks: [{ path: 'C:/music/Kaipa/01.mp3', cover_ref: 'C:/music/Kaipa/Art/back.jpg' }],
-  };
-  const authoritativeAlbum = {
-    ...album,
-    cover_ref: selectedCoverRef,
-    cover_preview_url: '/cover/C%3A%2Fmusic%2FKaipa%2Fcover.jpg?size=480&v=selected-front-revision',
-    cover_revision: 'selected-front-revision',
-    tracks: [{ path: 'C:/music/Kaipa/01.mp3', cover_ref: selectedCoverRef }],
-  };
-  const fetchCalls = [];
-  const refreshedAlbums = [];
-  const preloadedAlbums = [];
-  let signalPreloadStarted;
-  let finishPreload;
-  const preloadStarted = new Promise((resolve) => { signalPreloadStarted = resolve; });
-  const preloadFinished = new Promise((resolve) => { finishPreload = resolve; });
-  let closeCalls = 0;
-  const context = loadHelper({
-    deepCloneJson: (value) => JSON.parse(JSON.stringify(value)),
-    showToast: () => {},
-    buildTrackPathSignature: (value) => (value?.tracks || [])
-      .map((track) => String(track?.path || ''))
-      .filter(Boolean)
-      .sort()
-      .join('|'),
-    getAlbumPathSignature: (value) => (value?.tracks || [])
-      .map((track) => String(track?.path || ''))
-      .filter(Boolean)
-      .sort()
-      .join('|'),
-    persistCoverLookupNotificationTasks: () => {},
-  });
-  context.state.coverLookup = {
-    modal: {
-      album,
-      taskId: 'kaipa-local-cover-task',
-      pendingLocalRef: sourcePath,
-      selectedRemoteId: '',
-      localCovers: [{
-        candidate_cover_ref: sourcePath,
-        cover_revision: 'selected-source-revision',
-      }],
-    },
-    tasks: [],
-    optimisticAlbumCovers: {},
-  };
-  context.closeCoverLookupModal = () => { closeCalls += 1; };
-  context.markAlbumCoverRefsFresh = () => {};
-  context.refreshCoverLookupAlbumArtwork = (_originalAlbum, updatedAlbums, options = {}) => {
-    refreshedAlbums.push({
-      albums: updatedAlbums,
-      options,
-      optimisticAlbumCovers: JSON.parse(JSON.stringify(
-        context.state.coverLookup.optimisticAlbumCovers,
-      )),
-    });
-  };
-  context.buildCoverUrl = (coverRef, options = {}) => (
-    `/cover/${encodeURIComponent(coverRef)}?size=${options.size || ''}&v=${options.revision || ''}`
-  );
-  context.preloadCoverLookupAlbumImage = async (updatedAlbum) => {
-    preloadedAlbums.push({
-      album: updatedAlbum,
-      optimisticAlbumCovers: JSON.parse(JSON.stringify(
-        context.state.coverLookup.optimisticAlbumCovers,
-      )),
-    });
-    signalPreloadStarted();
-    await preloadFinished;
-    return true;
-  };
-  context.markCoverLookupTaskActionTaken = () => {};
-  context.renderCoverLookupDrawer = () => {};
-  context.fetch = async (url, options) => {
-    fetchCalls.push({ url, options });
-    return {
-      ok: true,
-      json: async () => ({
-        ok: true,
-        selected_cover_ref: selectedCoverRef,
-        updated_albums: [authoritativeAlbum],
-        updated_album: authoritativeAlbum,
-      }),
-    };
-  };
-
-  const savePromise = context.saveLocalCoverFromLookup(sourcePath);
-  await preloadStarted;
-  assert.equal(closeCalls, 1, 'a saved local cover must close before preview preloading finishes');
-  finishPreload();
-  await savePromise;
-
-  assert.equal(fetchCalls.length, 1);
-  assert.equal(fetchCalls[0].url, '/utilities/cover-lookup/local-select');
-  assert.equal(context.state.coverLookup.modal.album.cover_ref, selectedCoverRef);
-  assert.equal(context.state.coverLookup.modal.album.cover_revision, 'selected-front-revision');
-  assert.deepEqual(refreshedAlbums.at(-1).albums, [authoritativeAlbum]);
-  assert.equal(refreshedAlbums[0].options.updateTrackModal, false);
-  assert.deepEqual(
-    refreshedAlbums[0].optimisticAlbumCovers['C:/music/Kaipa/01.mp3'],
-    {
-      src: '/cover/C%3A%2Fmusic%2FKaipa%2FArt%2FFront.jpg?size=480&v=selected-source-revision',
-      coverRef: sourcePath,
-    },
-  );
-  assert.equal(preloadedAlbums.length, 1);
-  assert.deepEqual(preloadedAlbums[0].album, authoritativeAlbum);
-  assert.deepEqual(
-    preloadedAlbums[0].optimisticAlbumCovers['C:/music/Kaipa/01.mp3'],
-    {
-      src: '/cover/C%3A%2Fmusic%2FKaipa%2FArt%2FFront.jpg?size=480&v=selected-source-revision',
-      coverRef: sourcePath,
-    },
-  );
-  assert.deepEqual(JSON.parse(fetchCalls[0].options.body), {
-    album,
-    source_cover_ref: sourcePath,
-    task_id: 'kaipa-local-cover-task',
-  });
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;
@@ -5537,19 +5309,23 @@ for (const status of ['pending', 'running']) {
 
 {
   // UI-14 (owner, 11-09): the second artbox's Cover Look Up opened with the album cover selected. Only the second
-  // artbox's own saved art starts selected.
-  const second = { slot: 1, cover_ref: 'C:/music/Artist/Album/Covers/Back.jpg' };
-  const context = loadHelper({
-    getAlbumAdditionalArtwork: (album) => (album?.additional_artworks || []).find((artwork) => artwork.slot === 1) || null,
-    sameLocalPath: (left, right) => String(left || '').replaceAll('\\', '/').toLowerCase() === String(right || '').replaceAll('\\', '/').toLowerCase(),
-  });
+  // artbox's own saved art starts selected: its store seeds the one Cover Look Up (owner 2026-12-11).
+  const second = { slot: 1, position: 1, source_kind: 'local', cover_ref: 'C:/music/Artist/Album/Covers/Back.jpg' };
+  const context = loadHelper();
+  const artboxPath = path.join(path.dirname(helperPath), 'album-additional-artbox.js');
+  vm.runInContext(fs.readFileSync(artboxPath, 'utf8'), context, { filename: artboxPath });
+  const album = { key: 'a', cover_ref: 'C:/music/Artist/Album/cover.jpg', additional_artworks: [] };
+  context.state.modalReleases = [];
   context.state.coverLookup.modal = {
     artboxSlot: 1,
-    album: { key: 'a', cover_ref: 'C:/music/Artist/Album/cover.jpg', additional_artworks: [] },
+    album,
     localCovers: [{ candidate_cover_ref: 'C:/music/Artist/Album/cover.jpg', is_active: true }],
+    possibleMatches: [],
   };
+  context.coverLookupArtboxStore().seed(album);
   assert.equal(context.getCoverLookupActiveLocalRef(), '', 'nothing selected in a new second artbox');
-  context.state.coverLookup.modal.album.additional_artworks = [second];
+  album.additional_artworks = [second];
+  context.coverLookupArtboxStore().seed(album);
   assert.equal(context.getCoverLookupActiveLocalRef(), second.cover_ref);
   assert.equal(
     context.coverLookupLocalPathMatches(second.cover_ref, second.cover_ref)
@@ -5557,8 +5333,10 @@ for (const status of ['pending', 'running']) {
     true,
     'cards are matched by their exact reference',
   );
-  context.state.coverLookup.modal.artboxCleared = true;
-  assert.equal(context.getCoverLookupActiveLocalRef(), '');
+  // Clicking its ticked cover is the "no cover" choice, as in the album cover: Save then empties the artbox.
+  context.selectLocalCoverFromLookup(second.cover_ref);
+  assert.equal(context.isNoCoverLookupChoice(), true);
+  assert.equal(context.clearsSavedCovers(), true);
 }
 
 {
@@ -7592,15 +7370,16 @@ require('node:test')('optimistic pasted LOCAL cover gets its final server rankin
     height: 800,
   });
 
-  const covers = context.cachedCoverLookupGalleryPayload(album).local_covers;
+  const cached = context.cachedCoverLookupGalleryPayload(album);
   assert.deepEqual(
-    Array.from(covers, cover => cover.candidate_cover_ref),
+    Array.from(cached.local_covers, cover => cover.candidate_cover_ref),
     [
       'N:/Fleet Foxes/Art/Back.jpg',
       'N:/Fleet Foxes/cover.jpg',
-      'N:/Fleet Foxes/00-wide.jpg',
     ],
   );
+  // Owner 2026-12-07: a non-square picture that is not the selection is Other art, as the server lists it.
+  assert.deepEqual(Array.from(cached.other_art, cover => cover.candidate_cover_ref), ['N:/Fleet Foxes/00-wide.jpg']);
 });
 
 require('node:test')('optimistic LOCAL covers preserve server square-size-depth-path order', () => {
@@ -7734,36 +7513,29 @@ require('node:test')('an incomplete LOCAL inventory cannot replace or reorder th
   );
 });
 
-require('node:test')('cached LOCAL inventory suppresses only redundant generated backups', () => {
-  const album = { key: 'fleet-foxes', tracks: [{ path: 'N:/Fleet Foxes/01.flac' }] };
+// Owner 2026-11-16: every real file is a choice, byte-identical copies included; an app backup is never hidden.
+require('node:test')('cached LOCAL inventory lists every generated backup, byte-identical copies included', () => {
+  const album = { key: 'synthetic-artist::synthetic-album', tracks: [{ path: 'N:/Synthetic Album/01.flac' }] };
   const context = loadHelper({ getAlbumRequestKey: value => String(value?.key || '') });
   context.cacheCoverLookupGalleryPayload(album, {
-    selected_source_cover_ref: 'N:/Fleet Foxes/cover.jpg',
+    selected_source_cover_ref: 'N:/Synthetic Album/cover.jpg',
     local_covers: [
-      { candidate_cover_ref: 'N:/Fleet Foxes/cover.png', filename: 'cover.png', sha256: 'original' },
-      { candidate_cover_ref: 'N:/Fleet Foxes/cover-existing-1.jpg', filename: 'cover-existing-1.jpg', sha256: 'original' },
-      { candidate_cover_ref: 'N:/Fleet Foxes/cover.jpg', filename: 'cover.jpg', sha256: 'selected', is_active: true },
-      { candidate_cover_ref: 'N:/Fleet Foxes/cover-existing-2.jpg', filename: 'cover-existing-2.jpg', sha256: 'unique' },
+      { candidate_cover_ref: 'N:/Synthetic Album/cover.png', filename: 'cover.png', sha256: 'original' },
+      { candidate_cover_ref: 'N:/Synthetic Album/cover-existing-1.jpg', filename: 'cover-existing-1.jpg', sha256: 'original' },
+      { candidate_cover_ref: 'N:/Synthetic Album/cover.jpg', filename: 'cover.jpg', sha256: 'selected', is_active: true },
+      { candidate_cover_ref: 'N:/Synthetic Album/cover-existing-2.jpg', filename: 'cover-existing-2.jpg', sha256: 'unique' },
     ],
   });
 
   assert.deepEqual(
-    Array.from(context.cachedCoverLookupGalleryPayload(album).local_covers, cover => cover.candidate_cover_ref),
+    Array.from(context.cachedCoverLookupGalleryPayload(album).local_covers, cover => cover.candidate_cover_ref).sort(),
     [
-      'N:/Fleet Foxes/cover-existing-2.jpg',
-      'N:/Fleet Foxes/cover.jpg',
-      'N:/Fleet Foxes/cover.png',
+      'N:/Synthetic Album/cover-existing-1.jpg',
+      'N:/Synthetic Album/cover-existing-2.jpg',
+      'N:/Synthetic Album/cover.jpg',
+      'N:/Synthetic Album/cover.png',
     ],
   );
-
-  context.cacheCoverLookupGalleryPayload(album, {
-    selected_source_cover_ref: 'N:/Fleet Foxes/cover-existing-1.jpg',
-    local_covers: [
-      { candidate_cover_ref: 'N:/Fleet Foxes/cover.jpg', sha256: 'same', is_active: true },
-      { candidate_cover_ref: 'N:/Fleet Foxes/cover-existing-1.jpg', sha256: 'same' },
-    ],
-  });
-  assert.equal(context.cachedCoverLookupGalleryPayload(album).local_covers.length, 2);
 });
 
 require('node:test')('deleting the selected LOCAL cover selects the first remainder and enables Save', async () => {
@@ -8484,7 +8256,8 @@ function savedSourceRevisionContext({ albumRevision = 'saved-revision', saving =
   return context;
 }
 
-require('node:test')('compact local gallery removes only verified initial duplicates and retains desktop and draft choices', () => {
+require('node:test')('every real local file is a choice on phone and desktop, byte-identical copies included', () => {
+  // Owner 2026-11-16: "You show duplicate byte-for-byte covers if they exist as seaprate files."
   const body = { innerHTML: '' };
   let compact = true;
   const context = loadHelper({
@@ -8501,33 +8274,22 @@ require('node:test')('compact local gallery removes only verified initial duplic
   const modal = context.state.coverLookup.modal;
   modal.album = { name: 'Owned album' };
   const covers = [
+    { candidate_cover_ref: '/owned/cover.jpg', is_active: true, cover_revision: 'saved' },
+    { candidate_cover_ref: '/owned/Art/Front.jpg', cover_revision: 'saved' },
     { candidate_cover_ref: '/owned/alternate.jpg' },
-    { candidate_cover_ref: '/owned/original.jpg', duplicate_of_cover_ref: '/owned/cover.jpg' },
-    { candidate_cover_ref: '/owned/cover.jpg', is_active: true },
   ];
+  // The listing arrives in main's LOCAL order; every file of it is shown on every layout.
   const orderedPaths = Array.from(context.sortCoverLookupLocalCovers(covers), item => item.candidate_cover_ref);
   context.applyCoverLookupGalleryPayload({ active_cover_ref: '/owned/cover.jpg',
-    selected_source_cover_ref: '/owned/cover.jpg', local_covers: covers });
+    selected_source_cover_ref: '/owned/Art/Front.jpg', local_covers: covers });
   const observed = [];
   context.buildCoverLookupCard = item => { observed.push(item.candidate_cover_ref); return item.candidate_cover_ref; };
   function render() { observed.length = 0; context.renderCoverLookupModal(); return [...observed]; }
-  const initial = JSON.stringify(modal.localCovers);
-  assert.deepEqual(render(), ['/owned/alternate.jpg', '/owned/cover.jpg']);
-  assert.match(body.innerHTML, /LOCAL · 2 images/);
-  assert.equal(modal.activeLocalSelectionRef, '/owned/cover.jpg');
+  assert.deepEqual(render(), orderedPaths);
+  assert.match(body.innerHTML, /LOCAL · 3 images/);
   compact = false;
   assert.deepEqual(render(), orderedPaths);
   assert.match(body.innerHTML, /LOCAL · 3 images/);
-  modal.pendingLocalRef = '/owned/original.jpg';
-  compact = true;
-  assert.deepEqual(render(), orderedPaths, 'an existing desktop draft remains visible after narrowing');
-  assert.equal(modal.pendingLocalRef, '/owned/original.jpg');
-  modal.pendingLocalRef = '/owned/alternate.jpg';
-  assert.deepEqual(render(), ['/owned/alternate.jpg', '/owned/cover.jpg']);
-  assert.equal(modal.pendingLocalRef, '/owned/alternate.jpg');
-  assert.equal(JSON.stringify(modal.localCovers), initial, 'rendering never discards the file inventory');
-  modal.localCovers = [covers[0], covers[1]];
-  assert.deepEqual(render(), ['/owned/alternate.jpg', '/owned/original.jpg'], 'an absent canonical representative cannot hide its remaining source');
 });
 function savedSourceGallery(revision = 'saved-revision') {
   return { active_cover_ref: '/owned/cover.jpg', selected_source_cover_ref: '/owned/Art/Front.jpg',
@@ -8576,6 +8338,31 @@ require('node:test')('publishing album artwork advances the cover mutation revis
   context.refreshCoverLookupAlbumArtwork(original, [updated]);
 
   assert.equal(context.state.ui.albumCoverMutationRevision, 1);
+});
+
+require('node:test')('a cover change drops only that album\'s prefetched details, before the views are patched', () => {
+  const original = { key: 'artist::album', tracks: [{ path: '/album/01.flac' }] };
+  const updated = { ...original, cover_ref: '/album/cover.jpg' };
+  const events = [];
+  const context = loadHelper({
+    state: {
+      ui: {},
+      coverLookup: { modal: { album: original, pastedImages: [], localCovers: [], otherArt: [] } },
+    },
+    getAlbumTrackPaths: (album) => (album?.tracks || []).map((track) => track.path),
+    getUpdatedAlbumForTrackPaths: (albums) => albums[0],
+    invalidateHydratedTrackModalAlbumDetails(albums) { events.push(['invalidate', albums]); },
+    patchVisibleAlbumsByTrackPath() { events.push(['patch']); },
+    refreshRenderedAlbumCoverOnly() {},
+    updateTrackModalIfStillShowingAlbum() {},
+  });
+
+  context.refreshCoverLookupAlbumArtwork(original, [updated]);
+
+  assert.deepEqual(events.map(([name]) => name), ['invalidate', 'patch'],
+    'a prefetched Album Details copy must not reopen with the old cover');
+  assert.equal(events[0][1][0], original);
+  assert.equal(events[0][1][1], updated);
 });
 
 require('node:test')('visible service cover previews receive eager browser priority', () => {
@@ -9153,6 +8940,32 @@ require('node:test')('loading Cover Lookup shows each cached candidate once, in 
   }
   assert.doesNotMatch(bodyElement.innerHTML, />REMOTE ·/);
   assert.match(bodyElement.innerHTML, />POSSIBLE MATCHES · 3 images</);
+  assert.doesNotMatch(bodyElement.innerHTML, /data-cover-lookup-loading-section/, 'every counted candidate is already a card');
+});
+
+require('node:test')('loading Cover Lookup from a notification shows the album cover at once and one placeholder per unknown candidate', () => {
+  const bodyElement = { innerHTML: '', scrollTop: 0 };
+  const context = loadHelper({ escapeHtml: (value) => String(value ?? '') });
+  context.getCoverLookupModalElements = () => ({ overlay: {}, body: bodyElement, subtitle: { textContent: '' }, status: null, saveRemote: null });
+  context.state.coverLookup.modal = {
+    album: { album_artist: 'Muse', name: 'Drones', cover_preview_url: '/cover/ref?size=480&v=1' },
+    loading: true,
+    expectedRemoteCount: 3,
+    localCovers: [],
+    pastedImages: [],
+    otherArt: [],
+    possibleMatches: [{ id: 'known', source: 'apple', art_kind: 'cover', url: 'https://images.example/known.jpg' }],
+  };
+
+  context.renderCoverLookupModal();
+
+  const markup = bodyElement.innerHTML;
+  assert.match(markup, />LOCAL · 1 image</);
+  assert.match(markup, /data-cover-lookup-loading-section="local"[\s\S]*src="\/cover\/ref\?size=480&v=1"/, 'the album cover shows at once');
+  assert.doesNotMatch(markup, />REMOTE ·/);
+  assert.match(markup, />POSSIBLE MATCHES · 3 images</);
+  assert.equal((markup.match(/data-select-remote-cover="known"/g) || []).length, 1);
+  assert.equal((markup.match(/data-cover-lookup-loading-section="possible-matches"/g) || []).length, 2);
 });
 
 require('node:test')('loading Cover Lookup renders only known gallery card placeholders', () => {
@@ -9184,11 +8997,19 @@ require('node:test')('loading Cover Lookup renders only known gallery card place
   assert.doesNotMatch(bodyElement.innerHTML, /LOCAL ·/);
   assert.doesNotMatch(bodyElement.innerHTML, /data-cover-lookup-loading-section="local"/);
   assert.doesNotMatch(bodyElement.innerHTML, />OTHER ART</);
-  assert.match(bodyElement.innerHTML, />REMOTE · 4 images</);
+  // COVER-LOOKUP-INSTANT-01: the counted candidates wait in POSSIBLE MATCHES, where their cards land, one each;
+  // REMOTE (the saved remote cover) shows nothing for them.
+  assert.doesNotMatch(bodyElement.innerHTML, />REMOTE ·/);
+  assert.doesNotMatch(bodyElement.innerHTML, /data-cover-lookup-loading-section="remote"/);
+  assert.match(bodyElement.innerHTML, />POSSIBLE MATCHES · 4 images</);
   assert.match(bodyElement.innerHTML, />MANUAL SEARCH</);
   assert.equal(
-    (bodyElement.innerHTML.match(/data-cover-lookup-loading-section="remote"/g) || []).length,
+    (bodyElement.innerHTML.match(/data-cover-lookup-loading-section="possible-matches"/g) || []).length,
     4,
+  );
+  assert.ok(
+    bodyElement.innerHTML.indexOf('POSSIBLE MATCHES · 4 images') < bodyElement.innerHTML.indexOf('data-cover-lookup-loading-section="possible-matches"'),
+    'the placeholders sit under the POSSIBLE MATCHES heading',
   );
   assert.doesNotMatch(bodyElement.innerHTML, /No images in album folder/);
 });
@@ -9767,6 +9588,18 @@ require('node:test')('UI-14: art held by the second artbox is dimmed with the ho
   process.exitCode = 1;
 });
 
+require('node:test')('a remote card shows the 480 px preview while its lightbox keeps the original', () => {
+  const context = loadHelper({ escapeHtml: value => String(value ?? '') });
+  const card = context.buildCoverLookupCard({
+    id: 'apple-1', source: 'apple', url: 'https://images.example/3000x3000bb.jpg',
+  }, 'remote', true);
+  const preview = card.match(/<img class="cover-lookup-art-preview-image" src="([^"]+)"/)[1];
+  const full = card.match(/data-cover-src="([^"]+)"/)[1];
+
+  assert.match(preview, /size=480/);
+  assert.doesNotMatch(full, /size=/);
+});
+
 require('node:test')('bounded interaction: Cover Lookup sheet touchmove stays constant with 1,000 candidates', async () => {
   const { countedCollection, createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter.js');
   const run = async (cardinality) => {
@@ -9865,13 +9698,18 @@ require('node:test')('bounded interaction: notification drawer scroll renders on
 });
 
 // One running lookup among `cardinality` loaded notifications, the drawer open over its first
-// task window and the Cover Lookup modal open, so every 100 ms interval tick polls.
-function createCountedCoverLookupPolling(counter, cardinality) {
+// task window and the Cover Lookup modal open, so every 100 ms interval tick polls. Every request's URL
+// and method land in `requests`; the gallery answers as the server did for a release the task did not own.
+function createCountedCoverLookupPolling(counter, cardinality, { requests = [] } = {}) {
   const { countedCollection } = require('../helpers/bounded-interaction-counter.js');
   const running = { id: 'task-0', status: 'running', progress: 40, album: 'Album 0', artist: 'Artist', created_at: '2026-11-15T10:00:00Z' };
   const harness = createDrawerHarness({
-    fetch: async () => {
+    fetch: async (url, options = {}) => {
       counter.count('requests');
+      requests.push({ url: String(url), method: options.method || 'GET' });
+      if (String(url).startsWith('/utilities/cover-lookup/gallery')) {
+        return { ok: false, status: 409, json: async () => ({ ok: false, error: 'Lookup task does not belong to this album' }) };
+      }
       return { ok: true, json: async () => ({
         ok: true, tasks: [{ ...running }], next_cursor: null, total_count: cardinality,
         active_count: 1, finished_count: cardinality - 1, membership_revision: 'revision-1',
@@ -9901,28 +9739,67 @@ function createCountedCoverLookupPolling(counter, cardinality) {
   return harness;
 }
 
+// Polls `ticks` 100 ms interval ticks under the counter; returns the requests they sent and the work.
+async function measureCoverLookupPollTicks({ counter, requests, poll }, ticks) {
+  const start = requests.length;
+  const metrics = await counter.measure(async () => {
+    for (let tick = 0; tick < ticks; tick += 1) await poll();
+  });
+  return { requests: requests.slice(start), metrics };
+}
+
+function startCountedCoverLookupPolling(cardinality) {
+  const { createInteractionCounter } = require('../helpers/bounded-interaction-counter.js');
+  const counter = createInteractionCounter();
+  const requests = [];
+  const { context, intervalCalls } = createCountedCoverLookupPolling(counter, cardinality, { requests });
+  context.ensureCoverLookupPolling();
+  const poll = intervalCalls.find(({ delay }) => delay === 100).callback;
+  return { context, counter, requests, poll, cardinality };
+}
+
 require('node:test')('bounded interaction: Cover Lookup polling repeats nothing per loaded notification while one lookup runs among 1,000', async () => {
-  const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter.js');
-  const run = async (cardinality) => {
-    const counter = createInteractionCounter();
-    const { context, intervalCalls } = createCountedCoverLookupPolling(counter, cardinality);
-    context.ensureCoverLookupPolling();
-    const poll = intervalCalls.find(({ delay }) => delay === 100).callback;
-    await poll();
-    const work = await counter.measure(async () => {
-      for (let tick = 0; tick < 10; tick += 1) await poll();
-    });
-    assert.equal(context.state.coverLookup.tasks[0].status, 'running');
-    assert.equal(context.state.coverLookup.tasks.length, cardinality);
-    return work;
-  };
-  await measureScalePair({
-    id: 'js:runtime/cover-lookup-modal-and-drawer.js#ensureCoverLookupPolling',
-    small: 80,
-    large: 1000,
-    run,
-    budgets: { itemsVisited: 600, requests: 10, renderCommits: 0 },
-    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  const { measureInteractionContract } = require('../helpers/request-capture.js');
+  await measureInteractionContract('js:runtime/cover-lookup-modal-and-drawer.js#ensureCoverLookupPolling', {
+    async setup(cardinality) {
+      const polling = startCountedCoverLookupPolling(cardinality);
+      await polling.poll();
+      return polling;
+    },
+    async act(polling) {
+      const work = await measureCoverLookupPollTicks(polling, 10);
+      assert.equal(polling.context.state.coverLookup.tasks[0].status, 'running');
+      assert.equal(polling.context.state.coverLookup.tasks.length, polling.cardinality);
+      assert.equal(work.requests.length, 10, 'a running lookup with its gallery shown keeps the fast poll');
+      return work;
+    },
+  });
+});
+
+require('node:test')('bounded interaction: Cover Lookup polling backs off while the open lookup cannot load its release, among 1,000 notifications', async () => {
+  // Owner (2026-12-11): choosing a split release answered 409, and the open lookup then polled the
+  // active task list every 100 ms for 18 s while its search ran. A failed gallery read polls at the
+  // background cadence (one task read per 2.5 s) until a read succeeds or the lookup closes.
+  const { measureInteractionContract } = require('../helpers/request-capture.js');
+  await measureInteractionContract('js:runtime/cover-lookup-modal-and-drawer.js#ensureCoverLookupPolling', {
+    async setup(cardinality) {
+      const polling = startCountedCoverLookupPolling(cardinality);
+      Object.assign(polling.context.state.coverLookup.modal, {
+        taskId: 'task-0',
+        album: { album_id: 42, key: 'ддт::ремиксы2', name: 'Ремиксы2', identity_resolution: 'album_split_choice' },
+      });
+      await polling.context.refreshCoverLookupGallery(false);
+      assert.equal(polling.context.state.coverLookup.modal.galleryError, 'Lookup task does not belong to this album');
+      await measureCoverLookupPollTicks(polling, 25);
+      return polling;
+    },
+    async act(polling) {
+      const work = await measureCoverLookupPollTicks(polling, 25);
+      assert.deepEqual(work.requests.map(({ url, method }) => `${method} ${url.split('&task_ids=')[0]}`), [
+        'GET /utilities/cover-lookup/tasks?limit=50&active_only=true',
+      ]);
+      return work;
+    },
   });
 });
 
@@ -10061,6 +9938,43 @@ require('node:test')('a notification card shows the top match only when Cover Lo
     possible_matches: [{ id: 'small', art_kind: 'cover', url: 'https://images.example/s.jpg', width: 1000, height: 1000 }],
     current_cover_width: 3000, current_cover_height: 3000,
   }), currentCover);
+});
+
+require('node:test')('a notification card whose picture cannot load falls back to the album cover, then the empty artbox, never a blank square', () => {
+  const { context, bodyElement } = createDrawerHarness();
+  const currentCover = '/cover?path=current.jpg&size=480';
+  context.state.coverLookup.tasks = [{
+    id: 'broken-suggestion', status: 'completed', artist: 'Artist', album: 'Album',
+    current_cover_preview_url: currentCover, current_cover_width: 300, current_cover_height: 300,
+    best_candidate: { id: 'caa-1', preview_url: 'https://images.example/unreachable.jpg', width: 1200, height: 1200 },
+  }];
+  context.renderCoverLookupDrawer();
+  const markup = bodyElement.innerHTML;
+  assert.match(markup, /class="cover-lookup-task-cover"[^>]*data-gallery-cover-src="[^"]*key=caa-1/);
+  assert.match(markup, /data-cover-fallback-src="\/cover\?path=current\.jpg&(amp;)?size=480"/);
+  assert.match(markup, /onerror="handleCoverLookupTaskCoverError\(this\)"/);
+  // FTC-COVERS-063: a loaded thumbnail is marked ready like every album display cover; the preview loader marks it
+  // pending, and nothing else ever cleared that.
+  assert.match(markup, /class="cover-lookup-task-cover"[^>]*onload="handleAlbumDisplayCoverImageLoad\(this\)"/);
+
+  const attributes = { 'data-cover-fallback-src': currentCover, 'data-gallery-cover-src': 'remote' };
+  const loads = [];
+  let replacedWith = '';
+  let removed = false;
+  const image = {
+    getAttribute: (name) => attributes[name] ?? null,
+    setAttribute: (name, value) => { attributes[name] = value; },
+    removeAttribute: (name) => { delete attributes[name]; },
+    insertAdjacentHTML: (_where, html) => { replacedWith = html; },
+    remove: () => { removed = true; },
+  };
+  context.loadGalleryCoverPreviewImage = (target, url) => { loads.push(url); return Promise.resolve(null); };
+  context.handleCoverLookupTaskCoverError(image);
+  assert.deepEqual(loads, [currentCover], 'the album cover replaces the unreachable suggestion');
+  assert.equal(removed, false);
+  context.handleCoverLookupTaskCoverError(image);
+  assert.equal(removed, true, 'a second failure shows the empty artbox instead of a blank image');
+  assert.match(replacedWith, /album-artbox-compact cover-lookup-task-cover/, 'the empty artbox is the shared Album Artbox missing disc, as on its Gallery card');
 });
 
 require('node:test')('Cover Look Up and its notification card read one suggestion rule', () => {
@@ -10242,6 +10156,77 @@ require('node:test')('FTC-COVERS-061: an Other art picture saved as the cover re
   assert.equal(active.relative_path, 'Art\Front-Larger.jpg', 'the reopened card is never an unnamed "Cover art" card');
 });
 
+// Owner 2026-12-06: "when I select already existing local cover NOTHING should get rewritten - that cover is just
+// selected ... none of the card gets duplicated, and all of the present local arts are shown as cards." An OTHER ART
+// choice reopens as that card, selected, beside an unchanged cover.jpg; a later online save reopens at once with the
+// new cover.jpg selected and the replaced picture as its announced backup card.
+require('node:test')('an OTHER ART choice is selected in place and a later online save reopens selected at once', async () => {
+  const folder = 'C:/music/Synthetic Artist/Synthetic Album';
+  const coverJpg = `${folder}/cover.jpg`;
+  const backup = `${folder}/cover-existing-1.jpg`;
+  const chosen = `${folder}/Art/Front.jpg`;
+  const album = { key: 'synthetic-artist::synthetic-album::2009', cover_ref: coverJpg, tracks: [{ path: `${folder}/01.flac` }] };
+  const signature = (value) => (value?.tracks || []).map((track) => String(track?.path || '')).join('|');
+  const context = loadHelper({
+    deepCloneJson: (value) => JSON.parse(JSON.stringify(value)),
+    showToast: () => {},
+    buildTrackPathSignature: signature,
+    getAlbumPathSignature: signature,
+    persistCoverLookupNotificationTasks: () => {},
+    buildCoverUrl: () => '/cover?chosen',
+    fetch: () => new Promise(() => {}),
+  });
+  const coverCard = { candidate_cover_ref: coverJpg, filename: 'cover.jpg', relative_path: 'cover.jpg', sha256: 'old', is_squareish: true, is_active: true };
+  const chosenCard = { candidate_cover_ref: chosen, filename: 'Front.jpg', relative_path: 'Art/Front.jpg', sha256: 'front', is_squareish: false };
+  context.state.coverLookup = {
+    modal: { album, taskId: '', pendingLocalRef: chosen, selectedRemoteId: '', localCovers: [coverCard], otherArt: [chosenCard] },
+    tasks: [],
+    optimisticAlbumCovers: {},
+  };
+  context.closeCoverLookupModal = () => {};
+  context.markAlbumCoverRefsFresh = () => {};
+  context.syncCoverLookupAlbumReferences = () => {};
+  context.refreshCoverLookupAlbumArtwork = () => {};
+  const gallery = {
+    ok: true,
+    local_inventory_complete: true,
+    selected_source_cover_ref: coverJpg,
+    active_cover_ref: coverJpg,
+    cover_jpg_ref: coverJpg,
+    cover_backup_name: 'cover-existing-1.jpg',
+    cover_backup_ref: backup,
+    local_covers: [coverCard],
+    other_art: [chosenCard],
+  };
+  context.cacheCoverLookupGalleryPayload(album, gallery);
+  const shown = () => {
+    const reopened = context.cachedCoverLookupGalleryPayload(album);
+    return Array.from([...reopened.local_covers, ...reopened.other_art],
+      (cover) => `${cover.candidate_cover_ref.slice(folder.length + 1)}${cover.is_active ? ':ACT' : ''}`).sort();
+  };
+
+  context.saveLocalCoverFromLookup(chosen);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(shown(), ['Art/Front.jpg:ACT', 'cover.jpg'], 'nothing is renamed or duplicated; only the chosen card is selected');
+
+  // The listing after the save: every file, the chosen one selected by reference.
+  context.applyCoverLookupGalleryPayload({
+    ...gallery,
+    selected_source_cover_ref: chosen,
+    active_cover_ref: chosen,
+    local_covers: [{ ...coverCard, is_active: false }, { ...chosenCard, is_active: true }],
+    other_art: [],
+  });
+
+  const match = { id: 'manual-1', url: 'https://example.test/front.jpg', width: 3000, height: 3000 };
+  context.cacheOptimisticRemoteCoverGallery(album, match, coverJpg, 'task-1');
+  assert.deepEqual(shown(), ['Art/Front.jpg', 'cover-existing-1.jpg', 'cover.jpg:ACT'],
+    'the download is the one selection at once, and the replaced cover.jpg is its own backup card');
+  context.applyCoverLookupGalleryPayload(context.cachedCoverLookupGalleryPayload(album), { confirmLocalInventory: false });
+  const selected = context.state.coverLookup.modal.localCovers.filter((cover) => cover.is_active);
+  assert.deepEqual(Array.from(selected, (cover) => [cover.candidate_cover_ref, cover.pending_remote_save_task_id]), [[coverJpg, 'task-1']]);
+});
+
 function focusableTaskOpener(document, label) {
   const card = {};
   const attributes = { 'data-open-cover-lookup-task': 'task-7', role: 'button' };
@@ -10297,4 +10282,209 @@ require('node:test')('a drawer re-render leaves focus alone when the render did 
   context.replaceCoverLookupDrawerMarkup(body, focused.outerHTML);
 
   assert.equal(focused.focusCalls, 0);
+});
+
+// FTC-ALBUM-DETAILS-031 (CI 47661614163 trace): after a pasted save over a disc-part album's cover.jpg and a reload,
+// Cover Look Up first gets the re-indexing listing (cover.jpg still described by the replaced 1000x1000 picture),
+// then the complete one. The page ends with every file its own card: the saved 245x230 cover.jpg, selected, and the
+// old picture kept as cover-existing-4.jpg.
+require('node:test')('a reopen after a pasted save lists the saved cover.jpg selected beside its kept backup', () => {
+  const context = loadHelper();
+  context.renderCoverLookupModal = () => {};
+  context.state.coverLookup.modal = {
+    album: { key: 'disc part folder artist::disc part folder album', tracks: [{ path: 'C:/music/part/1/01.flac' }] },
+    possibleMatches: [],
+    selectedRemoteId: '',
+  };
+  const card = (filename, ref, side, sha256, extra = {}) => ({
+    filename, candidate_cover_ref: ref, width: side[0], height: side[1], sha256, is_active: false, ...extra,
+  });
+  const older = [
+    card('cover-existing-3.jpg', 'ref-3', [1300, 1300], 'sha-3'),
+    card('cover-existing-2.jpg', 'ref-2', [1200, 1200], 'sha-2'),
+    card('cover-existing-1.jpg', 'ref-1', [1100, 1100], 'sha-1'),
+  ];
+  const listing = (complete, covers) => ({
+    ok: true, local_inventory_complete: complete, local_inventory_available: true, local_inventory_pending: !complete,
+    active_cover_ref: 'ref-cover', selected_source_cover_ref: 'ref-cover', remote_cover: null,
+    local_covers: covers, other_art: [],
+  });
+  const names = () => Array.from(context.state.coverLookup.modal.localCovers, (cover) => cover.filename);
+
+  context.applyCoverLookupGalleryPayload(listing(false, [
+    ...older, card('cover.jpg', 'ref-cover', [1000, 1000], 'sha-old', { is_active: true, cover_revision: 'sha-new' }),
+  ]));
+  context.applyCoverLookupGalleryPayload(listing(true, [
+    ...older,
+    card('cover-existing-4.jpg', 'ref-backup', [1000, 1000], 'sha-old'),
+    card('cover.jpg', 'ref-cover', [245, 230], 'sha-new', { is_active: true, cover_revision: 'sha-new' }),
+  ]));
+
+  assert.deepEqual(names(), [
+    'cover-existing-3.jpg', 'cover-existing-2.jpg', 'cover-existing-1.jpg', 'cover-existing-4.jpg', 'cover.jpg',
+  ]);
+  assert.equal(context.state.coverLookup.modal.activeLocalSelectionRef, 'ref-cover');
+  assert.equal(context.state.coverLookup.modal.localInventoryLoaded, true);
+});
+
+// Owner 2026-12-06: "if user is trying to save card that already exist we can scroll to existing cover and highlight
+// it in green. If cover is bigger in size - override". A save the server matched to an album file shows that card
+// selected, with no new cover.jpg or backup card, and the next render scrolls to it and highlights it once.
+function matchedSaveContext(fetchImpl) {
+  const folder = 'C:/music/Synthetic Artist/Synthetic Album';
+  const album = { key: 'synthetic-artist::matched::2009', cover_ref: `${folder}/cover.jpg`, tracks: [{ path: `${folder}/01.flac` }] };
+  const signature = (value) => (value?.tracks || []).map((track) => String(track?.path || '')).join('|');
+  const context = loadHelper({
+    deepCloneJson: (value) => JSON.parse(JSON.stringify(value)),
+    showToast: () => {},
+    buildTrackPathSignature: signature,
+    getAlbumPathSignature: signature,
+    persistCoverLookupNotificationTasks: () => {},
+    buildCoverUrl: () => '/cover?x',
+    fetch: fetchImpl,
+  });
+  const cards = {
+    cover: { candidate_cover_ref: `${folder}/cover.jpg`, filename: 'cover.jpg', sha256: 'old', is_squareish: true, is_active: true },
+    front: { candidate_cover_ref: `${folder}/Art/Front.jpg`, filename: 'Front.jpg', sha256: 'front', is_squareish: true },
+  };
+  const gallery = {
+    ok: true, local_inventory_complete: true,
+    selected_source_cover_ref: cards.cover.candidate_cover_ref, active_cover_ref: cards.cover.candidate_cover_ref,
+    cover_jpg_ref: cards.cover.candidate_cover_ref, cover_backup_name: 'cover-existing-1.jpg',
+    cover_backup_ref: `${folder}/cover-existing-1.jpg`,
+    local_covers: [cards.cover, cards.front], other_art: [],
+  };
+  context.state.coverLookup = {
+    modal: { album, taskId: '', localCovers: [cards.cover, cards.front], otherArt: [], pastedImages: [] },
+    tasks: [], optimisticAlbumCovers: {}, appliedTaskUpdateSignatures: {},
+  };
+  context.closeCoverLookupModal = () => {};
+  context.markAlbumCoverRefsFresh = () => {};
+  context.syncCoverLookupAlbumReferences = () => {};
+  context.refreshCoverLookupAlbumArtwork = () => {};
+  context.clearOptimisticAlbumCovers = () => {};
+  context.renderCoverLookupModal = () => {};
+  context.cacheCoverLookupGalleryPayload(album, gallery);
+  const shown = () => {
+    const cached = context.cachedCoverLookupGalleryPayload(album);
+    return Array.from([...cached.local_covers, ...cached.other_art],
+      (cover) => `${cover.candidate_cover_ref.slice(folder.length + 1)}${cover.is_active ? ':ACT' : ''}`).sort();
+  };
+  return { context, album, folder, cards, gallery, shown };
+}
+
+// FTC-COVERS-028: a reopen before a slow paste lands shows the backup the save will write, and that backup file does
+// not exist yet: its card shows the replaced picture by the address the cover.jpg card already showed.
+require('node:test')('a pending paste shows the replaced cover.jpg picture on its predicted backup card', async () => {
+  const { context, album, folder } = matchedSaveContext(() => new Promise(() => {}));
+  context.buildCoverUrl = (ref, options) => `/cover/${ref}?v=${options.revision}`;
+  context.escapeHtml = (value) => String(value ?? '');
+  context.state.coverLookup.modal.pastedImages = [{ id: 'paste-1', data_url: 'data:image/jpeg;base64,AAAA', width: 547, height: 365 }];
+  context.savePastedCoverFromLookup('paste-1');
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const cached = context.cachedCoverLookupGalleryPayload(album);
+  const backup = [...cached.local_covers, ...cached.other_art]
+    .find((cover) => cover.candidate_cover_ref === `${folder}/cover-existing-1.jpg`);
+  assert.equal(backup?.preview_url, undefined, 'the backup keeps no URL of its own');
+  const markup = context.buildCoverLookupCard(backup, 'local');
+  assert.match(markup, new RegExp(`data-cover-preview-src="/cover/${folder}/cover.jpg\\?v=old"`));
+  assert.match(markup, new RegExp(`data-select-local-cover="${folder}/cover-existing-1.jpg"`));
+
+  // Once the listing names the written backup, its card shows the backup file itself.
+  const confirmed = context.reconcileCoverLookupLocalInventory(album, {
+    ...cached, local_covers: [...cached.local_covers.filter(c => c.candidate_cover_ref !== backup.candidate_cover_ref),
+      { candidate_cover_ref: backup.candidate_cover_ref, filename: 'cover-existing-1.jpg', sha256: 'old', is_squareish: true }],
+  }, true).local_covers.find((cover) => cover.candidate_cover_ref === backup.candidate_cover_ref);
+  assert.equal(confirmed.display_cover_ref, undefined);
+});
+
+require('node:test')('a pasted image the album already has selects that card, adds none and highlights it', async () => {
+  let resolveSave;
+  const { context, album, folder, shown } = matchedSaveContext(() => new Promise((resolve) => { resolveSave = resolve; }));
+  const pasted = { id: 'paste-1', data_url: 'data:image/jpeg;base64,AAAA', width: 100, height: 100 };
+  context.state.coverLookup.modal.pastedImages = [pasted];
+  context.savePastedCoverFromLookup('paste-1');
+  await new Promise((resolve) => setImmediate(resolve));
+  resolveSave({
+    ok: true,
+    json: async () => ({
+      ok: true,
+      selected_cover_ref: `${folder}/Art/Front.jpg`,
+      matched_cover_ref: `${folder}/Art/Front.jpg`,
+      replaced_cover_backup: null,
+      updated_albums: [{ ...album, cover_ref: `${folder}/Art/Front.jpg` }],
+      notification_action_taken_task_ids: [],
+    }),
+  });
+  for (let index = 0; index < 5; index += 1) await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(shown(), ['Art/Front.jpg:ACT', 'cover.jpg'], 'no new card, no backup, only the matched card selected');
+
+  const classes = new Set();
+  const card = {
+    getAttribute: () => `${folder}/Art/Front.jpg`,
+    classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name) },
+    scrolled: 0,
+    scrollIntoView() { this.scrolled += 1; },
+  };
+  context.revealMatchedCoverLookupCard({ querySelectorAll: () => [card] });
+  assert.equal(card.scrolled, 1);
+  assert.ok(classes.has('is-matched-existing'));
+  context.revealMatchedCoverLookupCard({ querySelectorAll: () => [card] });
+  assert.equal(card.scrolled, 1, 'the highlight shows once');
+});
+
+require('node:test')('an online cover the album already has reopens with that card selected and nothing added', () => {
+  const { context, album, folder, shown } = matchedSaveContext(() => new Promise(() => {}));
+  const match = { id: 'manual-1', url: 'https://example.test/front.jpg', width: 300, height: 300 };
+  const previousGallery = context.cacheOptimisticRemoteCoverGallery(album, match, `${folder}/cover.jpg`, 'task-1');
+  assert.deepEqual(shown(), ['Art/Front.jpg', 'cover-existing-1.jpg', 'cover.jpg:ACT'], 'the optimistic download');
+  context.pendingSave = { mutation: null, previousAlbum: album, previousGallery, signature: '' };
+  vm.runInContext("coverLookupPendingRemoteSaves.set('task-1', pendingSave)", context);
+
+  context.applyCoverLookupTaskCoverUpdates({
+    id: 'task-1', status: 'completed',
+    matched_cover_ref: `${folder}/Art/Front.jpg`,
+    updated_albums: [{ ...album, cover_ref: `${folder}/Art/Front.jpg` }],
+  });
+
+  assert.deepEqual(shown(), ['Art/Front.jpg:ACT', 'cover.jpg']);
+});
+
+// Owner 2026-12-07: after another cover is chosen, a previous cover that is Other art by shape reopens straight
+// under Other art, unselected; the first paint never shows it in the LOCAL main section first.
+require('node:test')('a replaced non-square cover reopens under Other art on the first paint', () => {
+  const album = { key: 'portrait-cover', tracks: [{ path: 'N:/Portrait/01.flac' }] };
+  const context = loadHelper({
+    getAlbumRequestKey: value => String(value?.key || ''),
+    getAlbumPathSignature: () => 'portrait-cover',
+    buildCoverUrl: () => '/cover/local',
+  });
+  context.state.coverLookup.optimisticAlbumCovers = {};
+  context.state.coverLookup.modal.album = album;
+  context.cacheCoverLookupGalleryPayload(album, {
+    ok: true,
+    local_inventory_complete: true,
+    selected_source_cover_ref: 'N:/Portrait/cover.jpg',
+    active_cover_ref: 'N:/Portrait/cover.jpg',
+    local_covers: [
+      { candidate_cover_ref: 'N:/Portrait/Art/CD.jpg', relative_path: 'Art/CD.jpg', is_squareish: true, area: 640000, depth: 2 },
+      { candidate_cover_ref: 'N:/Portrait/cover.jpg', relative_path: 'cover.jpg', is_squareish: false, is_active: true, area: 480000, depth: 1 },
+    ],
+    other_art: [
+      { candidate_cover_ref: 'N:/Portrait/Art/Front.jpg', relative_path: 'Art/Front.jpg', is_squareish: false, area: 900000, depth: 2 },
+    ],
+  });
+  context.applyCoverLookupGalleryPayload(context.cachedCoverLookupGalleryPayload(album), { confirmLocalInventory: false });
+
+  context.applyOptimisticLocalCoverSelection(album, 'N:/Portrait/Art/Front.jpg');
+  context.applyCoverLookupGalleryPayload(context.cachedCoverLookupGalleryPayload(album), { confirmLocalInventory: false });
+
+  const modal = context.state.coverLookup.modal;
+  assert.deepEqual(Array.from(modal.localCovers, cover => cover.candidate_cover_ref).sort(),
+    ['N:/Portrait/Art/CD.jpg', 'N:/Portrait/Art/Front.jpg']);
+  assert.deepEqual(Array.from(modal.otherArt, cover => [cover.candidate_cover_ref, Boolean(cover.is_active)]),
+    [['N:/Portrait/cover.jpg', false]]);
+  assert.equal(modal.activeLocalSelectionRef, 'N:/Portrait/Art/Front.jpg');
 });

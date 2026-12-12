@@ -397,6 +397,7 @@ test(`${CASE_ID} fake-data bottom-player loop save and Utility Loops playback st
   utilityTabBarActions,
 }) => {
   const surfaces = new InteractionSurfaces(page);
+  const loopArtworkRequests = utilityLoopsActions.utilityLoopsTab.recordLoopArtworkRequests();
   let nestedLoopDurationSeconds = 0;
   let fullTrackDurationSeconds = 0;
   let warmupLoopId = '';
@@ -709,7 +710,7 @@ test(`${CASE_ID} fake-data bottom-player loop save and Utility Loops playback st
       childLoopCount: 0,
     });
     await utilityLoopsActions.selectGroupByTitle(LOOP_TRACK_TITLE);
-    await utilityLoopsActions.verifySongArtworkAndYear(LOOP_TRACK_TITLE, LOOP_ALBUM_TARGET.year);
+    await utilityLoopsActions.verifySongArtworkAndYear(LOOP_TRACK_TITLE, LOOP_ALBUM_TARGET.year, loopArtworkRequests);
     await expectCombinedLoopWaveform(page);
     await expectStableButtonHover(page, surfaces.loopPlay);
     const detail = await utilityLoopsActions.readDetailSummary();

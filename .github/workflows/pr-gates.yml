@@ -23,7 +23,7 @@ permissions:
   contents: read
 
 env:
-  ALBUM_HAVEN_EXPECTED_FFMPEG_VERSION: 7.1-essentials_build-www.gyan.dev
+  ALBUM_HAVEN_EXPECTED_FFMPEG_VERSION: 9.0.2-essentials_build-www.gyan.dev
   # The job's own Postgres service: the one port-5432 target pytest may reach (tests/py/postgres_target_guard.py).
   ALBUM_HAVEN_CI_POSTGRES_SERVICE: 127.0.0.1:5432
 
@@ -701,6 +701,41 @@ jobs:
           "ALBUM_HAVEN_APPEARANCE_VERIFY_SETUP_DATABASE_URL=$env:DATABASE_MIGRATOR_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "ALBUM_HAVEN_APPEARANCE_VERIFY_DATABASE_URL=$env:DATABASE_APP_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # These modules own cluster-wide fixture roles (including album_haven_app),
+      # so they get a disposable loopback cluster instead of the shared one.
+      - name: Provision disposable PostgreSQL cluster for dedicated empty-database tests
+        run: |
+          $root = "${{ runner.temp }}\album-haven-dedicated-postgres"
+          $port = 55433
+          $owner = 'pytest_dedicated_owner'
+          function New-Hex([int]$bytes) { -join ([Security.Cryptography.RandomNumberGenerator]::GetBytes($bytes) | ForEach-Object { $_.ToString('x2') }) }
+          $password = New-Hex 24
+          "::add-mask::$password"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $pwfile = Join-Path $root 'pwfile'
+          [IO.File]::WriteAllText($pwfile, $password, [Text.UTF8Encoding]::new($false))
+          try {
+            & "$env:PGBIN\initdb.exe" -D "$root\data" -U $owner --pwfile=$pwfile --auth=scram-sha-256 -E UTF8 --locale=C | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "initdb failed with exit code $LASTEXITCODE." }
+          } finally {
+            Remove-Item -LiteralPath $pwfile -Force
+          }
+          & "$env:PGBIN\pg_ctl.exe" -D "$root\data" -l "$root\server.log" -o "-p $port -c listen_addresses=127.0.0.1" -w start
+          if ($LASTEXITCODE -ne 0) { throw "pg_ctl start failed with exit code $LASTEXITCODE." }
+          $env:PGPASSWORD = $password
+          $targets = [ordered]@{
+            ALBUM_HAVEN_DUPLICATE_RETIREMENT_TEST_DATABASE = "pytest_duplicate_retirement_$(New-Hex 8)"
+            ALBUM_HAVEN_ORDERED_COVER_TEST_DATABASE = "pytest_ordered_cover_$(New-Hex 8)"
+            ALBUM_HAVEN_SELECTED_COVER_TEST_DATABASE = "pytest_ordered_cover_$(New-Hex 8)"
+            ALBUM_HAVEN_RULE_STATE_TEST_DATABASE = "pytest_rule_state_$(New-Hex 8)"
+          }
+          foreach ($entry in $targets.GetEnumerator()) {
+            & "$env:PGBIN\psql.exe" -X -w -q -h 127.0.0.1 -p $port -U $owner -d postgres -v ON_ERROR_STOP=1 -c "create database $($entry.Value) owner $owner"
+            if ($LASTEXITCODE -ne 0) { throw "Creating the database for $($entry.Key) failed." }
+            $target = [ordered]@{ host = '127.0.0.1'; port = $port; dbname = $entry.Value; user = $owner; password = $password }
+            "$($entry.Key)=$($target | ConvertTo-Json -Compress)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+
       - name: Collect Python test inventory
         run: |
           python -m pytest --collect-only -q 2>&1 | Tee-Object -FilePath "${{ runner.temp }}\pytest-collection.txt"
@@ -753,6 +788,15 @@ jobs:
               -DatabaseSuffix "py_${{ github.run_id }}_${{ github.run_attempt }}" `
               -StatePath $statePath
           }
+
+      - name: Teardown disposable PostgreSQL cluster for dedicated empty-database tests
+        if: ${{ always() }}
+        run: |
+          $root = "${{ runner.temp }}\album-haven-dedicated-postgres"
+          if (Test-Path -LiteralPath "$root\data\postmaster.pid" -PathType Leaf) {
+            & "$env:PGBIN\pg_ctl.exe" -D "$root\data" -m fast -w stop
+          }
+          if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
 
       - name: Remove combined Python test credentials
         if: ${{ always() }}
@@ -1404,12 +1448,12 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
-      - name: Install Python dependencies
-        run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
-
       - name: Install artwork-diversity generator dependencies
         if: matrix.shard == 'gallery-artwork-diversity'
         run: python -m pip install -r "${{ github.workspace }}\album-haven-test-data\requirements.txt"
+
+      - name: Install Python dependencies
+        run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
 
       - name: Set up pinned performance Chrome for Testing
         id: setup_performance_chrome

@@ -77,7 +77,8 @@ body {
   padding-block: 0.2em;
   margin-block: -0.2em;
 }
-.artist-list[data-sidebar-virtualized='true'] .artist-link { height: 41px; }
+/* Rows must keep the fixed extent the virtual window counts on; a shrinking row drifts the reveal. */
+.artist-list[data-sidebar-virtualized='true'] .artist-link { height: 41px; flex-shrink: 0; }
 .artist-link:hover, .artist-link.active { background: var(--panel); border-color: var(--border); }
 .artist-count { color: var(--muted); font-size: 0.9rem; flex: 0 0 auto; white-space: nowrap; align-self: flex-start; }
 .title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

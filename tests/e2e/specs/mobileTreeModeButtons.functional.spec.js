@@ -42,7 +42,8 @@ test.describe('phone navigation tree mode buttons', () => {
     ]) {
       await stepLogger.step(`The ${mode} mode button only switches the shown tree`, async () => {
         await mobileLayout.navigationModeButton(mode).click();
-        await expect(rail).toHaveAttribute('data-library-navigation-mode', mode);
+        // The kept follow-on side panel (#159 merge, 6de0470d4) shows one tree element named by data-navigation-tree.
+        await expect(mobileLayout.artistList).toHaveAttribute('data-navigation-tree', mode === 'collections' ? 'custom-collections' : mode);
         await expect(mobileLayout.navigationModeButton(mode)).toHaveAttribute('aria-pressed', 'true');
         await expect(shownTree).toBeVisible();
         await expect(hiddenTree).toBeHidden();

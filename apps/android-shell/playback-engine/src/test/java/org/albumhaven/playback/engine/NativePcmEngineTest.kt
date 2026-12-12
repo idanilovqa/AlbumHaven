@@ -17,9 +17,41 @@ class NativePcmEngineTest {
 
     private fun started() = PcmHarness(first, second).also { it.engine.start(first.pcm) }
 
+    /** Delivers the server's metadata but none of its audio: the test sends the stream's audio itself. */
     private fun metadata(harness: PcmHarness) {
         harness.server.decoding = false
+        harness.server.outbox.removeAll { it is ByteArray }
         harness.deliver()
+    }
+
+    /**
+     * Sends interleaved [samples] on a stream as the server does: as fake-codec bytes, the stream's
+     * sequence 0 opening with the priming frames its metadata skips, in frames of at most one byte
+     * credit. Then lets the decoder decode what the engine asks for. Returns the next sequence.
+     */
+    private fun PcmHarness.receiveAudio(
+        role: PcmRole,
+        generation: Long,
+        streamId: Long,
+        sequence: Long,
+        samples: FloatArray,
+    ): Long {
+        val priming = if (sequence == 0L) {
+            FloatArray(ENCODED_SKIP_FRAMES * 2) { if (it % 2 == 0) -1f else JUNK_TAG }
+        } else {
+            FloatArray(0)
+        }
+        val bytes = fakeCodecBytes(priming + samples)
+        var next = sequence
+        var offset = 0
+        while (offset < bytes.size) {
+            val length = minOf(PcmEngineConfig.ENCODED_CREDIT_BYTES, bytes.size - offset)
+            engine.onBinary(encodedFrame(role, generation, streamId, next, bytes.copyOfRange(offset, offset + length)))
+            next += 1
+            offset += length
+        }
+        while (decoders.run()) Unit
+        return next
     }
 
     @Test
@@ -81,12 +113,17 @@ class NativePcmEngineTest {
         harness.engine.start(first.pcm, startFrame = 960)
 
         assertEquals(
-            listOf(PcmClientControl.Open(1, 1, PcmRole.CURRENT, first.pcm, 960, RATE)),
+            listOf(PcmClientControl.Open(1, 1, PcmRole.CURRENT, first.pcm, 960, RATE, listOf("mp3"), seekTable = true)),
             harness.server.controls,
         )
+        assertEquals(0, harness.engine.inFlightFrames(PcmRole.CURRENT))
         harness.deliver()
-        assertEquals(listOf(PcmClientControl.Credit(1, 1, 48_000)), harness.sent<PcmClientControl.Credit>())
+        // One second of frame credit, met by the decoder; the server is credited only bytes.
         assertEquals(48_000, harness.engine.inFlightFrames(PcmRole.CURRENT))
+        assertTrue(harness.sent<PcmClientControl.Credit>().isNotEmpty())
+        assertTrue(
+            harness.sent<PcmClientControl.Credit>().all { it == PcmClientControl.Credit(1, 1, PcmEngineConfig.ENCODED_CREDIT_BYTES) },
+        )
         assertEquals(960L, harness.engine.timelineFrame)
     }
 
@@ -95,10 +132,26 @@ class NativePcmEngineTest {
         val long = SyntheticTrack(tag = 5, frames = 30L * RATE)
         val harness = PcmHarness(long)
         harness.engine.start(long.pcm)
-        harness.deliver()
+        // The harness's delivery, watching the frame credit outstanding after every message and decode.
+        var maxInFlight = 0
+        fun watch() {
+            maxInFlight = maxOf(maxInFlight, harness.engine.inFlightFrames(PcmRole.CURRENT))
+        }
+        do {
+            while (harness.server.outbox.isNotEmpty()) {
+                when (val message = harness.server.outbox.removeFirst()) {
+                    is String -> harness.engine.onServerText(message)
+                    is ByteArray -> harness.engine.onBinary(message)
+                }
+                watch()
+            }
+            val decoded = harness.decoders.run()
+            watch()
+        } while (decoded || harness.server.outbox.isNotEmpty())
 
         assertEquals(11 * RATE, harness.engine.bufferedFrames(PcmRole.CURRENT))
-        assertEquals(RATE, harness.server.maxOutstanding)
+        assertEquals(RATE, maxInFlight)
+        assertTrue(harness.server.maxOutstanding <= PcmEngineConfig.ENCODED_MAX_OUTSTANDING_BYTES)
         assertEquals(emptyList<String>(), harness.server.violations)
     }
 
@@ -108,9 +161,9 @@ class NativePcmEngineTest {
         metadata(harness)
         val samples = FloatArray(200)
 
-        harness.engine.onBinary(pcmFrame(PcmRole.CURRENT, 1, 1, 1, samples))
-        harness.engine.onBinary(pcmFrame(PcmRole.CURRENT, 1, 1, 0, samples))
-        harness.engine.onBinary(pcmFrame(PcmRole.CURRENT, 1, 1, 0, samples))
+        harness.receiveAudio(PcmRole.CURRENT, 1, 1, 1, samples)
+        harness.receiveAudio(PcmRole.CURRENT, 1, 1, 0, samples)
+        harness.receiveAudio(PcmRole.CURRENT, 1, 1, 0, samples)
 
         assertEquals(100, harness.engine.bufferedFrames(PcmRole.CURRENT))
         assertEquals(2, harness.engine.staleMessages)
@@ -122,10 +175,13 @@ class NativePcmEngineTest {
         val harness = started()
         metadata(harness)
 
-        harness.engine.onBinary(pcmFrame(PcmRole.CURRENT, 1, 1, 0, FloatArray(2 * 48_001)))
+        // The server is credited bytes: one byte past every credit outstanding.
+        harness.engine.onBinary(
+            encodedFrame(PcmRole.CURRENT, 1, 1, 0, ByteArray(PcmEngineConfig.ENCODED_MAX_OUTSTANDING_BYTES + 1)),
+        )
 
         assertEquals(
-            PcmEngineEvent.Failed("pcm-protocol-error", "frame exceeds granted credit"),
+            PcmEngineEvent.Failed("pcm-protocol-error", "frame exceeds granted byte credit"),
             harness.failure(),
         )
         assertEquals(listOf("pause", "flush", "play", "pause", "flush"), harness.sink.operations)
@@ -134,8 +190,8 @@ class NativePcmEngineTest {
     @Test
     fun pcmBeforeMetadataAndMalformedFramesFail() {
         val early = started()
-        early.engine.onBinary(pcmFrame(PcmRole.CURRENT, 1, 1, 0, FloatArray(2)))
-        assertEquals("PCM arrived before metadata", early.failure()?.message)
+        early.engine.onBinary(encodedFrame(PcmRole.CURRENT, 1, 1, 0, fakeCodecBytes(FloatArray(2))))
+        assertEquals("audio arrived before metadata", early.failure()?.message)
 
         val malformed = started()
         malformed.engine.onBinary(ByteArray(8))
@@ -156,6 +212,8 @@ class NativePcmEngineTest {
         eos.engine.onServerText(
             """{"type":"eos","generation":1,"streamId":1,"role":"current","emittedFrames":5,"authoritativeTotalFrames":5}""",
         )
+        // An encoded stream's end is checked once its decoder has drained what arrived: nothing did.
+        while (eos.decoders.run()) Unit
         assertEquals("eos-protocol-error", eos.failure()?.code)
 
         val server = started()
@@ -173,7 +231,7 @@ class NativePcmEngineTest {
         harness.engine.start(second.pcm)
         harness.deliver()
 
-        harness.engine.onBinary(pcmFrame(PcmRole.CURRENT, 1, 1, 0, FloatArray(2)))
+        harness.receiveAudio(PcmRole.CURRENT, 1, 1, 0, FloatArray(2))
 
         assertEquals(0, harness.engine.bufferedFrames(PcmRole.CURRENT))
         assertTrue(harness.engine.staleMessages >= 1)
@@ -185,9 +243,9 @@ class NativePcmEngineTest {
         val harness = started()
         metadata(harness)
         // Interleaved stereo: RATE samples are half a second of frames; one frame short waits.
-        harness.engine.onBinary(pcmFrame(PcmRole.CURRENT, 1, 1, 0, FloatArray(RATE - 2)))
+        val next = harness.receiveAudio(PcmRole.CURRENT, 1, 1, 0, FloatArray(RATE - 2))
         assertEquals(0, harness.engine.render(1_024))
-        harness.engine.onBinary(pcmFrame(PcmRole.CURRENT, 1, 1, 1, FloatArray(2)))
+        harness.receiveAudio(PcmRole.CURRENT, 1, 1, next, FloatArray(2))
         assertEquals(RATE / 2, harness.engine.bufferedFrames(PcmRole.CURRENT))
         assertEquals(1_024, harness.engine.render(1_024))
 
@@ -203,12 +261,12 @@ class NativePcmEngineTest {
         val harness = started()
         metadata(harness)
         // A second of PCM over 0.8 s: faster than playback, but not twice as fast.
-        harness.engine.onBinary(pcmFrame(PcmRole.CURRENT, 1, 1, 0, FloatArray(2)))
+        var next = harness.receiveAudio(PcmRole.CURRENT, 1, 1, 0, FloatArray(2))
         harness.nowMs = 800
-        harness.engine.onBinary(pcmFrame(PcmRole.CURRENT, 1, 1, 1, FloatArray(2 * RATE - 2)))
+        next = harness.receiveAudio(PcmRole.CURRENT, 1, 1, next, FloatArray(2 * RATE - 2))
         assertEquals(0, harness.engine.render(1_024))
 
-        harness.engine.onBinary(pcmFrame(PcmRole.CURRENT, 1, 1, 2, FloatArray(2 * RATE)))
+        harness.receiveAudio(PcmRole.CURRENT, 1, 1, next, FloatArray(2 * RATE))
         assertEquals(2 * RATE, harness.engine.bufferedFrames(PcmRole.CURRENT))
         assertEquals(1_024, harness.engine.render(1_024))
     }
@@ -218,18 +276,21 @@ class NativePcmEngineTest {
         val long = SyntheticTrack(tag = 6, frames = 30L * RATE)
         val harness = PcmHarness(long)
         harness.engine.start(long.pcm)
-        harness.playUntil { harness.emitted<PcmEngineEvent.FirstFrame>().isNotEmpty() }
+        // Under a second of the old place arrives, so the new place is not in its bytes and the server prepares it.
         harness.server.decoding = false
+        harness.deliver()
+        harness.server.decodeAll()
+        harness.playUntil { harness.emitted<PcmEngineEvent.FirstFrame>().isNotEmpty() }
         harness.engine.seek(20L * RATE)
         harness.deliver()
         // A second of the new place over 0.8 s is not enough to play through: the old place sounds on.
-        harness.engine.onBinary(pcmFrame(PcmRole.CONTINUITY, 1, 2, 0, FloatArray(2)))
+        var next = harness.receiveAudio(PcmRole.CONTINUITY, 1, 2, 0, FloatArray(2))
         harness.nowMs = 800
-        harness.engine.onBinary(pcmFrame(PcmRole.CONTINUITY, 1, 2, 1, FloatArray(2 * RATE - 2)))
+        next = harness.receiveAudio(PcmRole.CONTINUITY, 1, 2, next, FloatArray(2 * RATE - 2))
         assertEquals(1_024, harness.engine.render(1_024))
         assertTrue(harness.engine.seekPending)
 
-        harness.engine.onBinary(pcmFrame(PcmRole.CONTINUITY, 1, 2, 2, FloatArray(2 * RATE)))
+        harness.receiveAudio(PcmRole.CONTINUITY, 1, 2, next, FloatArray(2 * RATE))
         assertEquals(1_024, harness.engine.render(1_024))
         assertFalse(harness.engine.seekPending)
         assertEquals(0, harness.emitted<PcmEngineEvent.Underrun>().size)
@@ -244,7 +305,7 @@ class NativePcmEngineTest {
         harness.step()
 
         val open = harness.sent<PcmClientControl.Open>()
-        assertEquals(PcmClientControl.Open(1, 2, PcmRole.CONTINUITY, second.pcm, 0, RATE), open.last())
+        assertEquals(PcmClientControl.Open(1, 2, PcmRole.CONTINUITY, second.pcm, 0, RATE, listOf("mp3"), seekTable = true), open.last())
         assertEquals(3 * RATE, harness.engine.bufferedFrames(PcmRole.CONTINUITY))
     }
 
@@ -255,7 +316,7 @@ class NativePcmEngineTest {
         harness.playUntil { harness.engine.continuityStreamId == 2L }
         val buffered = harness.engine.bufferedFrames(PcmRole.CONTINUITY)
 
-        harness.engine.onBinary(pcmFrame(PcmRole.CURRENT, 1, 2, 999, FloatArray(2)))
+        harness.engine.onBinary(encodedFrame(PcmRole.CURRENT, 1, 2, 999, fakeCodecBytes(FloatArray(2))))
         harness.engine.onServerEvent(PcmServerEvent.Promoted(1, 2, "current"))
 
         assertEquals(buffered, harness.engine.bufferedFrames(PcmRole.CONTINUITY))
@@ -286,8 +347,10 @@ class NativePcmEngineTest {
         val long = SyntheticTrack(tag = 5, frames = 30L * RATE)
         val harness = PcmHarness(long)
         harness.engine.start(long.pcm)
-        harness.deliver()
+        // The network stalls after under a second of the song, not after all of it.
         harness.server.decoding = false
+        harness.deliver()
+        harness.server.decodeAll()
         harness.playUntil { harness.emitted<PcmEngineEvent.Underrun>().isNotEmpty() }
         val operations = harness.sink.operations.toList()
         repeat(5) { harness.step() }
@@ -327,11 +390,12 @@ class NativePcmEngineTest {
         harness.server.decoding = false
         harness.engine.start(first.pcm, playWhenReady = false)
         harness.deliver()
-        assertEquals(emptyList<PcmClientControl.Credit>(), harness.sent<PcmClientControl.Credit>())
+        // Frame credit, met by the decoder, waits for Play; the server's byte credit does not.
+        assertEquals(0, harness.engine.inFlightFrames(PcmRole.CURRENT))
 
         harness.engine.play()
 
-        assertEquals(listOf(PcmClientControl.Credit(1, 1, 48_000)), harness.sent<PcmClientControl.Credit>())
+        assertEquals(48_000, harness.engine.inFlightFrames(PcmRole.CURRENT))
         assertEquals(listOf("pause", "flush", "play"), harness.sink.operations)
     }
 
@@ -454,7 +518,7 @@ class NativePcmEngineTest {
         val written = harness.sink.writtenFrames
 
         harness.engine.stop("stopped")
-        harness.engine.onBinary(pcmFrame(PcmRole.CURRENT, 1, 1, 999, FloatArray(2)))
+        harness.engine.onBinary(encodedFrame(PcmRole.CURRENT, 1, 1, 999, fakeCodecBytes(FloatArray(2))))
         harness.server.decoding = true
         harness.step()
 
@@ -528,7 +592,7 @@ class NativePcmEngineTest {
         harness.deliver()
 
         assertEquals(
-            PcmClientControl.Open(1, 3, PcmRole.CONTINUITY, second.pcm, RATE.toLong(), RATE),
+            PcmClientControl.Open(1, 3, PcmRole.CONTINUITY, second.pcm, RATE.toLong(), RATE, listOf("mp3"), seekTable = true),
             harness.sent<PcmClientControl.Open>().last(),
         )
         harness.playToEnd()
@@ -597,17 +661,32 @@ class NativePcmEngineTest {
         val long = SyntheticTrack(tag = 3, frames = 30L * RATE)
         val alone = PcmHarness(long)
         alone.engine.start(long.pcm)
-        alone.playUntil { alone.engine.bufferedFrames(PcmRole.CURRENT) > 2 * RATE }
-        alone.engine.seek(alone.engine.timelineFrame + RATE)
+        // The network releases a few seconds; a place past the bytes received is prepared by the server.
+        alone.server.decoding = false
+        alone.deliver()
+        while (alone.engine.bufferedFrames(PcmRole.CURRENT) <= 2 * RATE) {
+            alone.server.decodeAll()
+            alone.step()
+        }
+        alone.engine.seek(long.frames - RATE)
         assertEquals(PcmRole.CONTINUITY, alone.sent<PcmClientControl.Open>().last().role)
 
         val queued = PcmHarness(long, second)
         queued.engine.start(long.pcm)
         queued.engine.setQueuedNext(second.pcm)
-        queued.playUntil { queued.engine.bufferedFrames(PcmRole.CONTINUITY) > 0 }
-        val farTarget = queued.engine.timelineFrame + queued.engine.bufferedFrames(PcmRole.CURRENT) + 1
+        // Likewise a few seconds arrive: a place within them seeks in the received bytes, one past them on the server.
+        queued.server.decoding = false
+        queued.deliver()
+        while (queued.engine.bufferedFrames(PcmRole.CONTINUITY) == 0) {
+            queued.server.decodeAll()
+            queued.step()
+        }
+        val farTarget = long.frames - RATE
+        assertTrue(farTarget > queued.engine.timelineFrame + queued.engine.bufferedFrames(PcmRole.CURRENT))
         queued.engine.seek(farTarget)
-        assertEquals(PcmClientControl.Open(1, 3, PcmRole.CONTINUITY, long.pcm, farTarget, RATE), queued.sent<PcmClientControl.Open>().last())
+        assertEquals(PcmClientControl.Open(1, 3, PcmRole.CONTINUITY, long.pcm, farTarget, RATE, listOf("mp3"), seekTable = true), queued.sent<PcmClientControl.Open>().last())
+        queued.server.decoding = true
+        queued.server.decodeAll()
         queued.playToEnd()
         assertEquals(Run(3, farTarget, long.frames - farTarget), queued.sink.runs()[1])
     }

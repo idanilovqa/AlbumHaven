@@ -25,6 +25,7 @@ import json
 import logging
 import re
 import secrets
+from time import perf_counter
 from urllib.parse import parse_qsl, unquote, urlencode
 
 from starlette.concurrency import run_in_threadpool
@@ -33,6 +34,7 @@ from starlette.requests import Request
 from music_app.services.album_local_membership import DISC_FOLDER as _DISC_FOLDER
 from music_app.services.cover_references import CANDIDATE, COVER, REFERENCE_PATTERN, cover_library_id
 from music_app.services.current_actor_asgi import current_actor_from_request
+from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS as _TRACK_EXTENSIONS
 from music_app.services.policy_asgi import allowed_actions_for_request
 
 # Server field -> (client field, reference kind). Lookup candidates are the only `candidate`s.
@@ -48,6 +50,8 @@ OUTBOUND_FIELDS: Mapping[str, tuple[str, str]] = {
     # Cover Look Up's pending-save prediction: the album folder's cover.jpg and the backup a save makes of it.
     "cover_jpg_cover_path": ("cover_jpg_ref", CANDIDATE),
     "cover_backup_cover_path": ("cover_backup_ref", CANDIDATE),
+    # The album file a save found holding the same artwork (owner 2026-12-06).
+    "matched_cover_path": ("matched_cover_ref", CANDIDATE),
 }
 # Client field -> server field. `source_cover_ref` is the image a cover lookup action names.
 INBOUND_FIELDS: Mapping[str, str] = {
@@ -58,6 +62,7 @@ INBOUND_FIELDS: Mapping[str, str] = {
 }
 UNAVAILABLE_COVER_URL = "/cover/unavailable"
 _LOGGER = logging.getLogger(__name__)
+_TIMED_RESPONSE_CHARS = 200_000
 
 _STRING_OR_NULL = r'("(?:[^"\\]|\\.)*"|null)'
 _OUTBOUND_JSON = re.compile(r'"(%s)"(\s*:\s*)%s' % ("|".join(map(re.escape, OUTBOUND_FIELDS)), _STRING_OR_NULL))
@@ -68,8 +73,6 @@ _LEGACY_URL = re.compile(r'/cover\?path=([^"\'\s<>&\\]*)(&amp;|&|\\u0026)?')
 _MARKERS = tuple(f'"{field}"' for field in OUTBOUND_FIELDS) + ("data-cover-path=", "/cover?path=")
 _INBOUND_MARKERS = tuple(f'"{field}"' for field in INBOUND_FIELDS)
 
-# Track files are named by their extension (config `SUPPORTED_EXTENSIONS`).
-_TRACK_EXTENSIONS = (".mp3", ".flac", ".m4a", ".aac", ".ogg", ".wav")
 _EXTENSION_PATTERN = "|".join(extension[1:] for extension in _TRACK_EXTENSIONS)
 # A track extension that ends a JSON string or comes before its `::` suffix.
 _TRACK_END = re.compile(r'\.(?:%s)(?="|::)' % _EXTENSION_PATTERN, re.I)
@@ -180,6 +183,10 @@ def carries_gated_fields(text: str) -> bool:
 
 def withhold_gated_fields(text: str, allowed: Callable[[str], bool]) -> str:
     """`text` with each field of `GATED_FIELDS` the actor may not see set to null."""
+    if all(allowed(action) for name, action in GATED_FIELDS.items() if f'"{name}"' in text):
+        # Nothing to withhold: no pass over the whole body.
+        return text
+
     def field(match: re.Match) -> str:
         if allowed(GATED_FIELDS[match.group(1)]) or match.group(3) == "null":
             return match.group(0)
@@ -564,11 +571,18 @@ class CoverReferenceBoundary:
                 html = _header(headers, b"content-type").lower().startswith("text/html")
                 route = scope.get("path", "")
                 owner_surface = route.startswith(OWNER_SURFACE_ROUTES) or route in ALBUM_TRACK_ROUTES
+                naming_started_at = perf_counter()
                 try:
                     published = await run_in_threadpool(
                         _with_references, text, await library_id(), name_covers, name_tracks, allowed,
                         html=html, owner_surface=owner_surface,
                     )
+                    if len(text) >= _TIMED_RESPONSE_CHARS:
+                        # Large responses only, so the measurement never floods the log.
+                        _LOGGER.info("references published %s", json.dumps({
+                            "route": route, "chars": len(text),
+                            "elapsed_ms": round((perf_counter() - naming_started_at) * 1000, 2),
+                        }))
                 except Exception as error:
                     # A track path never leaves as itself: without its reference there is no response.
                     _LOGGER.warning("track references: naming failed (%s); the response was refused", type(error).__name__)

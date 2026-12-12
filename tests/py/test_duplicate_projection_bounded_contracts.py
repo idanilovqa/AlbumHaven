@@ -1,9 +1,9 @@
 """Bounded contract: a tag save keeps the duplicate projections (FTC-TAGS-015).
 
-The save and the next live duplicate read (album details, the Problematic Files
-evaluation) read only the edited albums and the albums sharing their old or new duplicate
-identity, never the whole library's identity index. Gallery and search cards read the
-stored results instead (library.album_duplicate_results).
+The save and the next live duplicate read (the Problematic Files evaluation) read only the
+edited albums and the albums sharing their old or new duplicate identity, never the whole
+library's identity index. Gallery and search cards and Album Details read the stored results
+instead (library.album_duplicate_results).
 """
 
 from __future__ import annotations
@@ -44,6 +44,8 @@ class _FakeLibrary:
             identities = {tuple(self.tags[album_id].values()) for album_id in requested}
             twins = {album_id for album_id, tags in self.tags.items() if tuple(tags.values()) in identities}
             return [{"album_id": album_id, "pg17_superset": False} for album_id in sorted(requested | twins)]
+        if "local_artist_family_links" in sql:  # The keyed Artist Family read of the candidates: no links.
+            return []
         if "inventory_mutation_revision" in sql:
             return [{"library_id": 1, "inventory_revision": str(self.revision), "root_versions": [],
                      "root_count": 1, "override_versions": None, "override_count": 0,

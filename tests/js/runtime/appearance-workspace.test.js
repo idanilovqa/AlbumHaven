@@ -64,6 +64,24 @@ const editableSnapshot = value => {
   return { action_button_outlines: true, device_profiles: {}, compact_player_motion: 'normal', floating_player_edge: { source: 'player', color: null }, ...draft };
 };
 
+// Owner 2026-11-22: "if my changes insettings amount to the same state don't show discard or keep changes"
+// ("Badges on local covers").
+test('settings changed back to the same state are nothing to discard', async () => {
+  const { controller } = setup();
+  assert.equal(await controller.load(), true);
+
+  controller.setLibrarySourceIndicator('local_cover_badges', false);
+  assert.equal(controller.getState().dirty, true, 'switched off is a change');
+  controller.setLibrarySourceIndicator('local_cover_badges', true);
+  assert.equal(controller.getState().dirty, false, 'on again is the saved state: absent means on');
+
+  controller.setDeviceProfile('mobile');
+  controller.setDeviceSectionMode('custom');
+  assert.equal(controller.getState().dirty, true, 'its own settings on mobile is a change');
+  controller.setDeviceSectionMode('follow');
+  assert.equal(controller.getState().dirty, false, 'following desktop again is the saved state');
+});
+
 test('a handle-only edit from native appearance preserves other components after save and reload', async () => {
   const nativeInitial = { ...initialAppearance(), palette_id: null, player_override: null, player_style_override: null, player_recent_sets: [] };
   const { controller } = setup({ initial: nativeInitial });
@@ -249,7 +267,7 @@ test('Alerts is a durable aggregate section with three curated families', async 
 
 test('Alerts and Album page expose the approved live-preview contracts', () => {
   const alerts = appearance.alertsMarkup();
-  const album = appearance.albumPageMarkup();
+  const album = appearance.albumPageMarkup({ components: { galleryCard: () => '', artbox: () => '', coverSourceBadge: () => '' } });
   const css = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/appearance-backgrounds.css'), 'utf8');
 
   for (const family of ['ember', 'signal', 'quiet']) assert.match(alerts, new RegExp(`data-alert-family="${family}"`));
@@ -275,11 +293,61 @@ test('Alerts and Album page expose the approved live-preview contracts', () => {
   assert.match(album, /Album details unavailable/);
   assert.match(album, /Total Length: 1h 17m 13s/);
   assert.match(css, /\.appearance-album-layout-card/);
-  assert.match(css, /@media\s*\(max-width:\s*760px\)[\s\S]*\.appearance-album-page__workspace/);
+  assert.match(css, /@media\s*\(max-width:\s*760px\)[\s\S]*\.appearance-album-page__panel/);
   const activeTrackRule = css.match(/\.appearance-album-preview__track\.is-playing::after\s*\{([^}]*)\}/s)?.[1] || '';
   assert.match(activeTrackRule, /mask(?:-composite)?\s*:/, 'the animated spectrum is clipped to the active row perimeter');
   assert.doesNotMatch(activeTrackRule, /transform\s*:\s*rotate/, 'the preview must not rotate a rectangle across the table');
   assert.match(css, /@keyframes\s+appearance-track-spectrum\s*\{[^}]*--appearance-track-spectrum-angle/s);
+});
+
+test('Album page groups its switches into panels that each carry their own live preview (owner option B, 2026-11-18)', () => {
+  const cards = [], badges = [];
+  const album = appearance.albumPageMarkup({ components: {
+    galleryCard: config => { cards.push(config); return `<section class="album-card" data-test-card="${config.sourceCategories.join(' ')}">${config.artboxHtml}</section>`; },
+    artbox: config => `<span class="album-artbox" data-test-artbox="${config.state}">${config.coverHtml}</span>`,
+    coverSourceBadge: source => { badges.push(source); return `<span class="cover-source-badge cover-source-badge--over is-${source}"></span>`; },
+  } });
+  const panels = album.split('class="appearance-album-page__panel"').slice(1);
+  assert.equal(panels.length, 3, 'Album Details, Library sources and Covers each get one panel');
+  for (const panel of panels) {
+    assert.match(panel, /class="appearance-album-page__controls"/);
+    assert.match(panel, /class="appearance-live-preview appearance-album-page__preview"/);
+    assert.ok(panel.indexOf('appearance-album-page__controls') < panel.indexOf('appearance-album-page__preview'), 'switches come before their preview');
+  }
+  assert.match(panels[0], /data-album-details-layout="classic_bar"/);
+  assert.match(panels[0], /data-album-playing-row-animation-switch/);
+  assert.match(panels[0], /data-album-page-live-preview/);
+  assert.match(panels[0], /class="appearance-album-page__preview-sticky"><div class="appearance-preview-heading">/, 'the Album Details heading and preview stick together');
+  assert.match(panels[0], /class="appearance-album-preview__art"[^>]*><span><\/span><span class="small-alert small-alert--warning album-details-art-quality-alert"[^>]*aria-label="Poor art quality"/, 'the preview art carries the real art-quality SmallAlert');
+  for (const field of ['card_colors', 'hover_outline_colors', 'icons']) assert.match(panels[1], new RegExp(`data-library-source-indicator="${field}"`));
+  assert.match(panels[1], /data-library-source-scope data-component-preview-hover data-album-page-sample inert/, 'the sample cards are inert, hovered and scoped to the draft switches');
+  assert.deepEqual(cards.map(card => card.sourceCategories), [['hoard'], ['new_arrivals'], ['main']], 'one real GalleryCard per library source');
+  assert.deepEqual(cards.map(card => card.hasDuplicateFiles), [true, false, false], 'a duplicate warning shows that the icons switch leaves it visible');
+  for (const card of cards) assert.match(card.artboxHtml, /data-test-artbox="ready"[^>]*><img alt="" src="data:image\/svg\+xml,/, 'every sample has artwork without depending on the library');
+  assert.match(panels[2], /data-cover-badge-preview data-component-preview-hover data-album-page-sample inert/);
+  assert.deepEqual(badges, ['deezer', 'deezer'], 'both covers carry the real CoverSourceBadge');
+  for (const kind of ['downloaded', 'local']) {
+    const sample = panels[2].slice(panels[2].indexOf(`data-cover-badge-sample="${kind}"`));
+    assert.ok(sample.indexOf('cover-source-badge--over') < sample.indexOf('</figure>'), `${kind} cover shows the badge over its art`);
+  }
+  assert.doesNotMatch(album, /appearance-album-page__workspace/, 'the single narrow switch column is gone');
+
+  const css = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/appearance-backgrounds.css'), 'utf8');
+  assert.ok(css.includes('.appearance-cover-badge-preview[data-local-cover-badges="false"] [data-cover-badge-sample="local"] .cover-source-badge { display: none; }'));
+  assert.match(css, /\.appearance-album-page__panel \{[^}]*overflow: clip;/, 'a hidden-overflow panel would trap the sticky preview');
+  assert.ok(css.includes('.appearance-album-page__preview-sticky { position: sticky; top: 0; }'));
+  assert.ok(css.includes('.appearance-album-preview[data-preview-state="missing"] .album-details-art-quality-alert { display: none; }'));
+  const albumDetailsCss = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/runtime/album-details-components.css'), 'utf8');
+  assert.ok(albumDetailsCss.includes(':is(:root[data-album-art-quality-alert="disabled"] .album-details-art-quality-alert:not([data-album-page-live-preview] *), [data-album-page-live-preview][data-album-art-quality-alert="disabled"] .album-details-art-quality-alert) { display: none; }'), 'the preview follows its draft switch, Album Details the saved choice');
+  assert.match(albumDetailsCss, /\.appearance-album-preview__art > \.album-details-art-quality-alert,/, 'the preview alert shares the Album Details art corner placement');
+  const mobileCss = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/mobile-layout.css'), 'utf8');
+  assert.doesNotMatch(mobileCss, /appearance-album-page__preview/, 'phones show each preview under its switches (owner 2026-11-18)');
+  assert.match(mobileCss, /\.is-mobile-page :is\([^)]*\.appearance-album-page__panel[^)]*\) \{ grid-template-columns: minmax\(0, 1fr\) !important;/);
+  const galleryCss = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/gallery-main.css'), 'utf8');
+  for (const field of ['card-colors', 'hover-outline-colors']) {
+    assert.ok(galleryCss.includes(`:is(:root[data-library-source-${field}="true"] .album-card:not([data-library-source-scope] *), [data-library-source-scope][data-library-source-${field}="true"] .album-card)`), `${field}: a source scope overrides the saved account choice`);
+  }
+  assert.ok(galleryCss.includes('[data-library-source-scope][data-library-source-icons="false"] .gallery-card__source-actions'));
 });
 
 test('Main elements and Player & Seekbar keep their live previews visible while settings scroll', () => {
@@ -716,6 +784,7 @@ test('unsaved Appearance theme tokens apply only to the five live preview compon
   const source = fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/appearance-backgrounds.js'), 'utf8');
   assert.doesNotMatch(source, /applyDraftEditorTheme\(state\.draft, (?:editor|footerHost)\)/);
   assert.equal((source.match(/applyDraftEditorTheme\(state\.draft, preview\)/g) || []).length, 5);
+  assert.match(source, /for \(const sample of editor\.querySelectorAll\('\[data-album-page-sample\]'\)\) applyDraftEditorTheme\(state\.draft, sample\)/);
   assert.match(source, /const preview = find\('\[data-background-preview\]'\);\s*applyDraftEditorTheme\(state\.draft, preview\)/);
   assert.match(source, /const preview = find\('\[data-player-live-preview\]'\);\s*applyDraftEditorTheme\(state\.draft, preview\)/);
   assert.match(source, /const preview = find\('\.selection-hover-preview'\);\s*applyDraftEditorTheme\(state\.draft, preview\)/);
@@ -940,6 +1009,27 @@ for (const operation of ['load', 'save']) {
     assert.equal(controller.getState().seekbarMode, 'default');
   });
 }
+
+// Owner 2026-11-22: "Why are settings not editable?"
+test('a live reload leaves Settings editable while the server has not answered', async () => {
+  let finish;
+  const { controller } = setup({ request: () => new Promise(resolve => { finish = resolve; }) });
+  const reload = controller.load({ background: true });
+  assert.equal(controller.getState().loading, false);
+  assert.equal(controller.getState().canEdit, true);
+
+  controller.setColor('main_surface_color', '#123456');
+  finish(initialAppearance());
+  assert.equal(await reload, false);
+  assert.equal(controller.getState().draft.main_surface_color, '#123456', 'an edit made meanwhile stays');
+});
+
+test('a failed live reload leaves Settings editable', async () => {
+  const { controller } = setup({ request: async () => { throw new Error('Appearance unavailable'); } });
+  assert.equal(await controller.load({ background: true }), false);
+  assert.equal(controller.getState().loadFailed, false);
+  assert.equal(controller.getState().canEdit, true);
+});
 
 test('TV seekbar mode rejects edits after an appearance load failure', async () => {
   const { controller } = setup({ request: async () => { throw new Error('Appearance unavailable'); } });

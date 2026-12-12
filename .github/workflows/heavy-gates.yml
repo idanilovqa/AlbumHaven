@@ -45,7 +45,7 @@ permissions:
   contents: read
 
 env:
-  ALBUM_HAVEN_EXPECTED_FFMPEG_VERSION: 7.1-essentials_build-www.gyan.dev
+  ALBUM_HAVEN_EXPECTED_FFMPEG_VERSION: 9.0.2-essentials_build-www.gyan.dev
   # The job's own Postgres service: the one port-5432 target pytest may reach (tests/py/postgres_target_guard.py).
   ALBUM_HAVEN_CI_POSTGRES_SERVICE: 127.0.0.1:5432
 
@@ -155,11 +155,6 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
-
       # As in PR Gates: the preloaded-derived gallery-artwork-diversity target builds its fixture
       # with the pinned artwork generator.
       - name: Check out pinned artwork-diversity generator
@@ -177,6 +172,11 @@ jobs:
         run: |
           python -m pip install -r .artwork-generator\requirements.txt
           "ALBUM_HAVEN_ARTWORK_GENERATOR_CHECKOUT=$((Resolve-Path .artwork-generator).Path)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
 
       - name: Set up pinned Chrome for Testing
         id: setup_chrome

@@ -88,6 +88,7 @@
   box-shadow: 0 0 20px color-mix(in srgb, var(--alert-edge) 34%, transparent);
   outline: none;
 }
+.small-alert.small-alert--fit-content:focus { width: max-content; max-width: calc(100vw - 32px); }
 
 /* presentation: 'badge' — an icon-only marker drawn like the Gallery's source badges (INT-040, owner): the source
    color outlines it and draws its glyph on the panel; its name stays in aria-label until a tap expands it. */
@@ -180,10 +181,22 @@ button.alert-label:disabled { cursor: default; opacity: .72; }
 .small-alert__icon svg { width: 16px; height: 16px; }
 .small-alert__text {
   padding: 0 14px 0 4px;
-  white-space: nowrap;
   font-size: 0.72rem;
   font-weight: 750;
 }
+/* The text is always laid out at its final width and lines, hidden by the collapsed pill, so an alert opens straight
+   to its final size and never unfolds onto a second line after opening on one (owner, 2026-12-09). */
+.small-alert:not(.small-alert--badge) .small-alert__text {
+  flex: none;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(var(--small-alert-text-room, 100vw), calc(min(320px, 100vw - 32px) - 30px));
+  padding-block: 6px;
+  line-height: 1.3;
+  white-space: normal;
+}
+.small-alert:has(.small-alert__dismiss) .small-alert__text { max-width: min(var(--small-alert-text-room, 100vw), calc(min(320px, 100vw - 32px) - 56px)); }
+button.small-alert[data-open-musicbrainz-artist-problem] .small-alert__text { max-width: min(var(--small-alert-text-room, 100vw), 170px); }
 /* The alert's own close X (owner, 11-17): inside the alert after its text, only while it is expanded. */
 .small-alert__dismiss { display: none; flex: 0 0 auto; align-self: center; margin-right: 4px; color: inherit; }
 /* Owner (2026-11-18): the X fits inside the 30px pill, so showing it never makes the alert (or its footer) taller,
@@ -198,6 +211,8 @@ button.alert-label:disabled { cursor: default; opacity: .72; }
 /* An interactive SmallAlert (it opens its exact problem, or a Gallery card's album) is the same compact alert. An
    artist's MusicBrainz problem opens to a fixed width; a source badge opens to its own label like Album Details. */
 button.small-alert { padding: 0; font: inherit; cursor: pointer; }
+/* The app-wide button hover fill and border never repaint an alert: it keeps its own tint as it expands (owner 2026-11-18). */
+:root button.small-alert:is(:hover, :active, :focus-visible) { background: var(--alert-tint) !important; border-color: color-mix(in srgb, var(--alert-edge) 72%, transparent) !important; }
 button.small-alert[data-open-musicbrainz-artist-problem]:is(:hover, :focus-visible) { width: 200px; }
 .small-alert svg,
 .on-page-alert svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -327,14 +342,34 @@ button.small-alert[data-open-musicbrainz-artist-problem]:is(:hover, :focus-visib
 .small-alert.small-alert--badge.is-expanded { width: auto; max-width: 240px; padding-right: 10px; z-index: 5; position: relative; cursor: pointer; }
 .small-alert--badge.is-expanded .small-alert__text { display: inline; margin-left: 2px; color: inherit; font-size: 12px; font-weight: 700; white-space: nowrap; }
 .small-alert--badge { cursor: pointer; }
-/* Expanded alerts show their full text (owner, 11-08): it wraps instead of being cut at the edge. It stays on one
-   line while the pill widens and may wrap only once it is fully open, so expanding is horizontal only (owner,
-   11-16); collapsing returns it to one line at once. */
-:is(.small-alert:hover, .small-alert:focus-visible, .album-card__artbox-trigger:focus-visible .small-alert):not(.small-alert--badge) .small-alert__text {
-  white-space: normal;
-  padding-block: 6px;
-  line-height: 1.3;
-  /* Wrap only after the 180ms widening has fully ended, so a message that fits never flashes onto two lines. */
-  transition: white-space 0s 260ms, text-wrap-mode 0s 260ms;
-  transition-behavior: allow-discrete;
+/* An alert in the page's flow never moves anything when it expands (owner, 2026-12-09): it keeps its collapsed 30px
+   box in the layout and overlays the content beside and below it at its final size, drawn out from its icon.
+   alert-components.js measures that size before it opens; an alert its host positions already overlays. Upward,
+   when the space below it would cut it off. */
+.small-alert.small-alert--overlay { position: relative; z-index: 20; transition: box-shadow 180ms ease; }
+.small-alert.small-alert--overlay:is(:hover, :focus-visible, :has(.small-alert__dismiss:focus-visible)),
+.album-card__artbox-trigger:focus-visible .small-alert.small-alert--overlay {
+  align-items: flex-start;
+  max-width: var(--small-alert-open-width);
+  height: var(--small-alert-open-height);
+  margin-block-end: calc(30px - var(--small-alert-open-height));
+  margin-inline-end: calc(30px - var(--small-alert-open-width));
+  animation: small-alert-reveal 180ms ease;
+}
+.small-alert.small-alert--overlay-up:is(:hover, :focus-visible, :has(.small-alert__dismiss:focus-visible)),
+.album-card__artbox-trigger:focus-visible .small-alert.small-alert--overlay-up {
+  align-items: flex-end;
+  margin-block: calc(30px - var(--small-alert-open-height)) 0;
+  animation-name: small-alert-reveal-up;
+}
+@keyframes small-alert-reveal {
+  from { clip-path: inset(0 calc(100% - 30px) calc(100% - 30px) 0 round 15px); }
+  to { clip-path: inset(0 round 15px); }
+}
+@keyframes small-alert-reveal-up {
+  from { clip-path: inset(calc(100% - 30px) calc(100% - 30px) 0 0 round 15px); }
+  to { clip-path: inset(0 round 15px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .small-alert.small-alert--overlay { transition: none; animation: none !important; }
 }

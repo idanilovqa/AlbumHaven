@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, TypeVar
 
-from music_app.services.album_local_membership import physical_album_folder_sql
+from music_app.services.album_local_membership import physical_album_folder_display_sql, physical_album_folder_sql
 from music_app.services.postgres_connections import leased_connection as _leased_connection
 
 
@@ -378,7 +378,9 @@ def _non_album_candidate_track_ids_sql(*, count: bool) -> str:
 
 def _bootstrap_context_sql() -> str:
     return """
-        select library.libraries.id as library_id
+        select
+          library.libraries.id as library_id,
+          app.bootstrap_owners.account_id as account_id
         from app.bootstrap_owners
         join library.libraries
           on library.libraries.owner_account_id = app.bootstrap_owners.account_id
@@ -901,6 +903,62 @@ def _non_album_candidates_sql(
                 exception_candidates.id desc
             ) as match_rank
           from exception_candidates
+        ),
+        -- The listed tracks' scrobble counts and the owner's track preference (Loose Tracks pages show both),
+        -- keyed by the candidate files' own tracks, so the read follows the candidates, never the library.
+        active_tracks as (
+          select distinct track_id from active_track_files
+        ),
+        active_track_keys as (
+          select distinct local_tracks.id as track_id, local_tracks.track_key
+          from active_tracks
+          cross join lateral (
+            select tracks.id, tracks.track_key from library.local_tracks tracks
+            where tracks.id = active_tracks.track_id
+            offset 0
+          ) local_tracks
+        ),
+        legacy_scrobble_counts as (
+          select
+            active_track_keys.track_key,
+            count(*)::int as scrobble_count
+          from active_track_keys
+          join bootstrap_context on true
+          join integration.listen_history
+            on integration.listen_history.library_id = bootstrap_context.library_id
+           and integration.listen_history.account_id = bootstrap_context.account_id
+           and integration.listen_history.track_key = active_track_keys.track_key
+          where integration.listen_history.scrobble_status = 'scrobbled'
+            and integration.listen_history.source_family in (
+              'runtime_listen_history_adapter',
+              'phase_6_json_file_backfill'
+            )
+          group by active_track_keys.track_key
+        ),
+        measured_scrobble_counts as (
+          select
+            active_track_keys.track_key,
+            count(*)::int as scrobble_count
+          from active_track_keys
+          join bootstrap_context on true
+          join integration.listen_history
+            on integration.listen_history.library_id = bootstrap_context.library_id
+           and integration.listen_history.account_id = bootstrap_context.account_id
+           and integration.listen_history.track_id = active_track_keys.track_id
+          where integration.listen_history.scrobble_status = 'scrobbled'
+            and integration.listen_history.source_family = 'rendered_local_listen_session'
+          group by active_track_keys.track_key
+        ),
+        track_scrobble_counts as (
+          select
+            source_counts.track_key,
+            sum(source_counts.scrobble_count)::int as scrobble_count
+          from (
+            select track_key, scrobble_count from legacy_scrobble_counts
+            union all
+            select track_key, scrobble_count from measured_scrobble_counts
+          ) source_counts
+          group by source_counts.track_key
         )
         select
           {tracks}.id as track_id,
@@ -909,6 +967,7 @@ def _non_album_candidates_sql(
           {tracks}.disc_number,
           {tracks}.track_number,
           {tracks}.duration_seconds,
+          {tracks}.metadata as track_metadata,
           {tracks}.metadata -> 'artist' as raw_track_artist,
           {tracks}.metadata -> 'year' as raw_track_year,
           {tracks}.metadata ->> 'album' as raw_track_album,
@@ -948,7 +1007,8 @@ def _non_album_candidates_sql(
           {files}.metadata #>> '{{scan_cache,file_entry,library_root_category}}' as raw_file_category,
           {roots}.id as root_id,
           {_membership_problem_group_identity_sql(roots + ".id", "active_track_files.private_path")} as membership_group_id,
-          {_membership_problem_folder_sql("active_track_files.private_path")} as membership_group_folder,
+          -- The group is keyed by the folded folder; its card shows the folder as the path writes it.
+          {physical_album_folder_display_sql("active_track_files.private_path")} as membership_group_folder,
           {roots}.root_path,
           {roots}.root_kind,
           coalesce(
@@ -965,11 +1025,31 @@ def _non_album_candidates_sql(
           exception_override.exception_type,
             exception_override.override_payload ->> 'custom_collection_name'
                 as custom_collection_name,
+          coalesce(track_scrobble_counts.scrobble_count, 0) as track_scrobble_count,
+          case
+            when track_preference.track_key is null then null
+            else jsonb_build_object(
+              'rating', track_preference.rating,
+              'love_tier', track_preference.love_tier
+            )
+          end as track_preference_overlay,
+          {tracks}.metadata -> 'track_popularity' as track_popularity,
           coalesce(
             exception_override.override_payload ? 'exception_type',
             false
           ) as exception_override_present
-{main_from}        left join (
+{main_from}        left join track_scrobble_counts
+          on track_scrobble_counts.track_key = {tracks}.track_key
+        left join lateral (
+          select preferences.track_key, preferences.rating, preferences.love_tier
+          from app.track_preferences preferences
+          where preferences.library_id = bootstrap_context.library_id
+            and preferences.account_id = bootstrap_context.account_id
+            and preferences.track_key = {tracks}.track_key
+          -- Fence, not redundant: offset 0 keeps each candidate one keyed preference probe.
+          offset 0
+        ) track_preference on true
+        left join (
           select
             ranked_exception_overrides.track_file_id,
             ranked_exception_overrides.id,

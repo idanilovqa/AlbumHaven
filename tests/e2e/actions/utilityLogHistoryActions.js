@@ -7,8 +7,8 @@ export class UtilityLogHistoryActions {
 
   async waitForReady(options = {}) {
     await expect(this.utilityLogHistoryTab.console).toBeVisible({ timeout: options.timeout || 60000 });
-    await expect(this.utilityLogHistoryTab.refresh).toBeEnabled({ timeout: options.timeout || 60000 });
-    await expect(this.utilityLogHistoryTab.refresh).toHaveAccessibleName('Refresh');
+    // Refresh is only on list views (a single entry never changes), so readiness is the console's own busy state.
+    await expect(this.utilityLogHistoryTab.consoleDetail).toHaveAttribute('aria-busy', 'false', { timeout: options.timeout || 60000 });
   }
 
   async readSummary() {

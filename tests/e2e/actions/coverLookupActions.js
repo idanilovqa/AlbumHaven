@@ -19,6 +19,18 @@ function normalizeResponseUrl(url, baseUrl) {
   return normalized.toString();
 }
 
+// A cover Save answers from main's single-cover save (one cover) or the ordered selection (a 2-3 cover stack).
+function isOrderedCoverSaveResponse(response) {
+  return response.request().method() === 'PUT'
+    && /^\/albums\/\d+\/selected-covers$/u.test(new URL(response.url()).pathname);
+}
+
+function isCoverSaveResponse(response, singleSavePath) {
+  return isOrderedCoverSaveResponse(response) || (
+    response.request().method() === 'POST' && new URL(response.url()).pathname === singleSavePath
+  );
+}
+
 export function isDisplayedImageEvidenceReady(state) {
   const visualStateIsReady = !state?.hasVisualState
     || String(state.visualState || '').trim() === 'ready';
@@ -568,10 +580,10 @@ export class CoverLookupActions {
 
   async saveSelectedRemoteCandidate(options = {}) {
     const timeout = options.timeout || 30000;
-    const responsePromise = this.coverLookup.page.waitForResponse((response) => (
-      response.request().method() === 'POST'
-      && new URL(response.url()).pathname === '/utilities/cover-lookup/save-remote'
-    ), { timeout });
+    // One online cover saves through main's single-cover save; a stack through the ordered selection.
+    const responsePromise = this.coverLookup.page.waitForResponse(
+      (response) => isCoverSaveResponse(response, '/utilities/cover-lookup/save-remote'), { timeout },
+    );
     await expect(this.coverLookup.saveRemoteButton).toBeEnabled({ timeout });
     const mobileCoverLookup = await this.coverLookup.mobilePage.isVisible()
       || await this.coverLookup.mobileSheet.isVisible();
@@ -587,11 +599,72 @@ export class CoverLookupActions {
       );
     }
     await this.coverLookup.waitForHidden(this.coverLookup.modal, { timeout });
+    const requestPayload = response.request().postDataJSON();
+    if (!isOrderedCoverSaveResponse(response)) {
+      // Main's single-cover save names the candidate and the lookup it came from directly.
+      return {
+        ...payload,
+        payload,
+        requestPayload,
+        savedCover: null,
+        candidateId: String(requestPayload.candidate_id || ''),
+        lookupTaskId: String(requestPayload.task_id || ''),
+        snapshotGeneration: String(requestPayload.snapshot_generation || ''),
+        // Main's save-remote accepts at once and answers with the cover it will write (FTC-COVERS-019/031 on
+        // main read these same fields); a linked-only online cover writes no file.
+        remoteSource: String(payload.optimistic_remote_source || ''),
+        lookupTask: payload.lookup_task || null,
+        savedCoverPath: payload.optimistic_cover_ref
+          ? await this.coverReferences.coverPathForReference(String(payload.optimistic_cover_ref))
+          : '',
+      };
+    }
+    const savedCover = (payload.selected_covers || []).find((cover) => cover?.kind === 'remote') || null;
+    const reference = (requestPayload.references || []).find((item) => item?.kind === 'remote') || {};
     return {
       ...payload,
       payload,
-      requestPayload: response.request().postDataJSON(),
+      requestPayload,
+      savedCover,
+      candidateId: String(reference.candidate_id || ''),
+      lookupTaskId: String(requestPayload.lookup_task_id || ''),
+      snapshotGeneration: String(reference.candidate_generation || ''),
+      remoteSource: String(savedCover?.source || ''),
+      lookupTask: payload.lookup_task || null,
+      // A downloaded online cover is an album file; a linked (Spotify) one has none.
+      savedCoverPath: await this.readSavedPrimaryCoverPath(response),
     };
+  }
+
+  // The file an album's saved cover selection now starts with, read back from the server.
+  async readSavedPrimaryCoverPath(saveResponse) {
+    const albumPath = new URL(saveResponse.url()).pathname;
+    const response = await authenticatedPageGet(this.coverLookup.page, albumPath);
+    const payload = await response.json();
+    if (!response.ok() || payload?.ok !== true) {
+      throw new Error(`Saved cover selection could not be read: HTTP ${response.status()}.`);
+    }
+    const primary = (payload.selected_covers || [])[0];
+    return primary?.kind === 'local'
+      ? this.coverReferences.coverPathForReference(String(primary.candidate_cover_ref || ''))
+      : '';
+  }
+
+  async saveSelectedRemoteCandidateExpectingRefusal(options = {}) {
+    const timeout = options.timeout || 30000;
+    const responsePromise = this.coverLookup.page.waitForResponse(
+      (response) => isCoverSaveResponse(response, '/utilities/cover-lookup/save-remote'), { timeout },
+    );
+    await expect(this.coverLookup.saveRemoteButton).toBeEnabled({ timeout });
+    await this.coverLookup.saveRemoteButton.click();
+    const response = await responsePromise;
+    const payload = await response.json();
+    if (response.ok() || payload?.ok !== false) {
+      throw new Error(`Expected the cover save to be refused, received HTTP ${response.status()}.`);
+    }
+    // A refused Save keeps Cover Look Up open on the same choice.
+    await expect(this.coverLookup.modal).toBeVisible({ timeout });
+    return { status: response.status(), payload };
   }
 
   // Every painted LOCAL frame shows exactly these names in this order, the saved one alone selected, no loading
@@ -1734,10 +1807,10 @@ export class CoverLookupActions {
       source: candidate.fullSizeSource,
       label: 'selected local cover source',
     });
-    const saveResponsePromise = this.coverLookup.page.waitForResponse((response) => (
-      response.request().method() === 'POST'
-      && new URL(response.url()).pathname === '/utilities/cover-lookup/local-select'
-    ), { timeout });
+    // One cover saves through main's single-cover save; a stack through the ordered selection.
+    const saveResponsePromise = this.coverLookup.page.waitForResponse(
+      (response) => isCoverSaveResponse(response, '/utilities/cover-lookup/local-select'), { timeout },
+    );
 
     await this.coverLookup.localCoverActionWithin(candidateCard).click();
     await expect(candidateCard).toHaveClass(/\bis-active\b/, { timeout });
@@ -1774,14 +1847,14 @@ export class CoverLookupActions {
       );
     }
     await this.coverLookup.waitForHidden(this.coverLookup.modal, { timeout });
-    const selectedCoverPath = await this.coverReferences.coverPathForReference(String(payload.selected_cover_ref || '').trim());
-    if (!selectedCoverPath) {
-      throw new Error('Local cover selection did not return an authoritative cover path.');
-    }
+    // The selection names the chosen file itself; nothing is copied over cover.jpg.
     return {
       candidate,
       candidateFullSize,
-      selectedCoverPath,
+      selectedCoverPath: isOrderedCoverSaveResponse(response)
+        ? await this.readSavedPrimaryCoverPath(response)
+        : await this.coverReferences.coverPathForReference(String(payload.selected_cover_ref || '')),
+      payload,
       updatedAlbum: payload.updated_album || null,
       replacedCoverBackup: payload.replaced_cover_backup || null,
       immediateCoverState,
@@ -1802,10 +1875,10 @@ export class CoverLookupActions {
       'selected first remote cover',
       { timeout },
     );
-    const saveResponsePromise = this.coverLookup.page.waitForResponse((response) => (
-      response.request().method() === 'POST'
-      && new URL(response.url()).pathname === '/utilities/cover-lookup/save-remote'
-    ), { timeout });
+    // One cover saves through main's single-cover save; a stack through the ordered selection.
+    const saveResponsePromise = this.coverLookup.page.waitForResponse(
+      (response) => isCoverSaveResponse(response, '/utilities/cover-lookup/save-remote'), { timeout },
+    );
 
     await this.coverLookup.localCoverActionWithin(candidateCard).click();
     await expect(candidateCard).toHaveClass(/\bis-active\b/, { timeout });
@@ -1858,6 +1931,11 @@ export class CoverLookupActions {
       candidateId,
       candidate,
       payload,
+      savedCoverPath: isOrderedCoverSaveResponse(response)
+        ? await this.readSavedPrimaryCoverPath(response)
+        // Main's save-remote answers with the cover.jpg it will write.
+        : (payload.optimistic_cover_ref
+          ? await this.coverReferences.coverPathForReference(String(payload.optimistic_cover_ref)) : ''),
       immediateCoverState,
     };
   }
@@ -1905,5 +1983,42 @@ export class CoverLookupActions {
         'first remote match',
       ),
     };
+  }
+
+  /**
+   * Long-presses a card's picture with the mouse: holds until the long press shows `mark` on that card, then
+   * releases. The release also makes a click, which must leave the long press as it is.
+   */
+  async longPressArtCard(card, mark) {
+    const { page } = this.coverLookup;
+    const box = await this.coverLookup.localCoverImageWithin(card).boundingBox();
+    expect(box, 'the pressed card shows its picture').not.toBeNull();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    try {
+      await expect(this.coverLookup.artCardCheck(card), 'the held card shows the long press while it is held')
+        .toHaveText(mark, { timeout: 5000 });
+    } finally {
+      await page.mouse.up();
+    }
+  }
+
+  async expectArtCardNumbered(card, number) {
+    await expect(card).toHaveClass(/\bis-active\b/);
+    await expect(this.coverLookup.artCardCheck(card)).toHaveText(String(number));
+    await expect(this.coverLookup.artCardActionLabelWithin(card)).toHaveText(`Selected ${number}`);
+  }
+
+  /** The single selection: a checkmark, never a number. */
+  async expectArtCardCheckmarked(card) {
+    await expect(card).toHaveClass(/\bis-active\b/);
+    await expect(this.coverLookup.artCardCheck(card)).toHaveText('✓');
+    await expect(this.coverLookup.artCardActionLabelWithin(card)).toHaveText('Selected');
+  }
+
+  async expectArtCardUnselected(card) {
+    await expect(card).not.toHaveClass(/\bis-active\b/);
+    await expect(this.coverLookup.artCardCheck(card)).toHaveCount(0);
+    await expect(this.coverLookup.artCardActionLabelWithin(card)).toHaveText('Select');
   }
 }

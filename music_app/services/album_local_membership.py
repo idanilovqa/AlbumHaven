@@ -162,6 +162,14 @@ def physical_album_folder_sql(path_expression: str) -> str:
     return f"regexp_replace({path}, '/[^/]*$', '')"
 
 
+def physical_album_folder_display_sql(path_expression: str) -> str:
+    """``physical_album_folder_sql``'s folder in the path's own letter case: shown, never compared or grouped."""
+    path = f"""case when library.local_path_style({path_expression}) = 'windows'
+      then regexp_replace(replace(btrim({path_expression}), chr(92), '/'), '/+$', '')
+      else library.local_path_key({path_expression}) end"""
+    return f"regexp_replace({path}, '/[^/]*$', '')"
+
+
 def physical_album_root_sql(path_expression: str) -> str:
     parent = physical_album_folder_sql(path_expression)
     name = f"regexp_replace({parent}, '^.*/', '')"

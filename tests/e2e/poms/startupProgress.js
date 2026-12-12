@@ -7,6 +7,13 @@ function readOverlaySnapshot() {
   const fill = root.querySelector('.progress-fill');
   const label = root.querySelector('[data-startup-percent]');
   const overlayVisible = !root.hidden && getComputedStyle(root).display !== 'none';
+  const rendered = (element) => {
+    if (!overlayVisible || !element) return false;
+    const box = element.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && getComputedStyle(element).visibility !== 'hidden';
+  };
+  const message = root.querySelector('[data-startup-error-message]');
+  const failureMessageVisible = rendered(message);
   const barBox = bar.getBoundingClientRect();
   const fillBox = fill.getBoundingClientRect();
   const colored = (element) => {
@@ -22,6 +29,8 @@ function readOverlaySnapshot() {
     trackColored: colored(bar),
     fillColored: colored(fill),
     fillPercent: barBox.width > 0 ? (fillBox.width / barBox.width) * 100 : 0,
+    failureMessage: failureMessageVisible ? message.textContent.trim() : '',
+    reloadVisible: rendered(root.querySelector('[data-startup-retry]')),
   };
 }
 
@@ -33,6 +42,27 @@ export class StartupProgress {
     this.overlay = page.locator('[data-startup-progress]');
   }
 
+  async readSample() {
+    try {
+      // parity-check: allow-read-only-measurement-evaluate -- reads the rendered overlay without driving it
+      return await this.page.evaluate(readOverlaySnapshot);
+    } catch (error) {
+      if (!NAVIGATION_RACE.test(String(error?.message || error))) throw error;
+      return { path: 'navigating', overlayPresent: false, overlayVisible: false };
+    }
+  }
+
+  // Samples the overlay back to back, across document navigations, until [outcome] settles, and
+  // returns the frames with the outcome's own result (or throws its error).
+  async sampleWhile(outcome) {
+    const samples = [];
+    let settled = false;
+    const done = outcome.finally(() => { settled = true; });
+    while (!settled) samples.push(await this.readSample());
+    await done;
+    return samples;
+  }
+
   // Samples the overlay back to back, across document navigations, until the
   // app document has shown the overlay and then released it.
   async sampleUntilAppReleasesOverlay({ timeout = 60000 } = {}) {
@@ -40,14 +70,7 @@ export class StartupProgress {
     const deadline = Date.now() + timeout;
     let appOverlaySeen = false;
     while (Date.now() < deadline) {
-      let sample;
-      try {
-        // parity-check: allow-read-only-measurement-evaluate -- reads the rendered overlay without driving it
-        sample = await this.page.evaluate(readOverlaySnapshot);
-      } catch (error) {
-        if (!NAVIGATION_RACE.test(String(error?.message || error))) throw error;
-        sample = { path: 'navigating', overlayPresent: false, overlayVisible: false };
-      }
+      const sample = await this.readSample();
       samples.push(sample);
       const onApp = sample.overlayPresent && sample.path !== '/login';
       if (onApp && sample.overlayVisible) appOverlaySeen = true;

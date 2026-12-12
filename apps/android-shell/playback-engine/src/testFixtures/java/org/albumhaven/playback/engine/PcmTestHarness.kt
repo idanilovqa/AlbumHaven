@@ -45,10 +45,19 @@ fun encodedFrame(role: PcmRole, generation: Long, streamId: Long, sequence: Long
 }
 
 /**
- * The fake codec of [FakeAhpcServer.encoded] streams: its bytes are the synthetic frames as f32le,
- * preceded by [ENCODED_SKIP_FRAMES] and followed by [ENCODED_TRAILING_FRAMES] junk frames the
- * server's sample map tells the client to drop, as a decoder's priming and padding are.
+ * The fake codec of every [FakeAhpcServer] stream: its bytes are the synthetic frames as f32le
+ * ([FAKE_CODEC_FRAME_BYTES] each), preceded by [ENCODED_SKIP_FRAMES] and followed by
+ * [ENCODED_TRAILING_FRAMES] junk frames the server's sample map tells the client to drop, as a
+ * decoder's priming and padding are.
  */
+const val FAKE_CODEC_FRAME_BYTES = 8
+
+/** Interleaved stereo [samples] in the fake codec: f32le, [FAKE_CODEC_FRAME_BYTES] a frame. */
+fun fakeCodecBytes(samples: FloatArray): ByteArray {
+    val buffer = ByteBuffer.allocate(samples.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+    samples.forEach(buffer::putFloat)
+    return buffer.array()
+}
 const val ENCODED_SKIP_FRAMES = 300
 const val ENCODED_TRAILING_FRAMES = 200
 const val SEEK_STRIDE = 64L
@@ -64,6 +73,10 @@ class FakeDecoders : EncodedDecoders {
         var closed = false
         private var finished = false
         var failNext = false
+
+        /** Every frame decoded, priming included: with [blockFrames] 1, exactly the frames the engine asked for. */
+        var framesDecoded = 0L
+            private set
 
         override fun write(bytes: ByteArray, offset: Int, length: Int) {
             check(!closed) { "write after close" }
@@ -94,16 +107,17 @@ class FakeDecoders : EncodedDecoders {
             }
             // A real decoder decodes whole codec frames, so it may hand back more than was asked.
             val asked = if (wanted > 0) (wanted + blockFrames - 1) / blockFrames * blockFrames else 0
-            val frames = minOf(asked, bytes.size / AhpcFrameCodec.BYTES_PER_FRAME)
+            val frames = minOf(asked, bytes.size / FAKE_CODEC_FRAME_BYTES)
             if (frames > 0) {
-                val buffer = ByteBuffer.wrap(bytes, 0, frames * AhpcFrameCodec.BYTES_PER_FRAME).order(ByteOrder.LITTLE_ENDIAN)
+                val buffer = ByteBuffer.wrap(bytes, 0, frames * FAKE_CODEC_FRAME_BYTES).order(ByteOrder.LITTLE_ENDIAN)
                 val samples = FloatArray(frames * 2) { buffer.float }
-                bytes = bytes.copyOfRange(frames * AhpcFrameCodec.BYTES_PER_FRAME, bytes.size)
+                bytes = bytes.copyOfRange(frames * FAKE_CODEC_FRAME_BYTES, bytes.size)
                 wanted -= frames
+                framesDecoded += frames
                 listener.decoded(DecodedAudio(samples, RATE))
                 return true
             }
-            if (ended && bytes.size < AhpcFrameCodec.BYTES_PER_FRAME) {
+            if (ended && bytes.size < FAKE_CODEC_FRAME_BYTES) {
                 finished = true
                 listener.finished()
                 return true
@@ -123,38 +137,21 @@ class FakeDecoders : EncodedDecoders {
     fun run(): Boolean = opened.toList().fold(false) { any, decoding -> decoding.run() || any }
 }
 
-fun pcmFrame(
-    role: PcmRole,
-    generation: Long,
-    streamId: Long,
-    sequence: Long,
-    samples: FloatArray,
-): ByteArray {
-    val buffer = ByteBuffer.allocate(AhpcFrameCodec.HEADER_BYTES + samples.size * 4)
-    buffer.put("AHPC".toByteArray()).put(1.toByte()).put(role.code.toByte()).putShort(0)
-    buffer.putInt(generation.toInt()).putInt(streamId.toInt()).putInt(sequence.toInt())
-    buffer.putInt(samples.size / 2)
-    buffer.order(ByteOrder.LITTLE_ENDIAN)
-    samples.forEach(buffer::putFloat)
-    return buffer.array()
-}
-
 /**
  * In-memory stand-in for `/playback/pcm` (music_app/routes/playback_stream_asgi.py). It reads
  * the controls back from their JSON encoding and records every contract violation.
  */
-class FakeAhpcServer(tracks: List<SyntheticTrack>, var chunkFrames: Int = 4_096) : PcmControlSender {
+class FakeAhpcServer(tracks: List<SyntheticTrack>) : PcmControlSender {
     private class ServerStream(val generation: Long, val id: Long, var role: PcmRole, val track: SyntheticTrack, val start: Long) {
         var position = start
         var sequence = 0L
         var outstanding = 0
-        /** The fake codec's bytes for an encoded stream, and how many of them were sent. */
-        var encodedBytes: ByteArray? = null
+        /** The fake codec's bytes of the stream, and how many of them were sent. */
+        var encodedBytes = ByteArray(0)
         var sentBytes = 0
     }
 
-    /** Streams offered `mp3` are sent encoded, in [encodedChunkBytes] pieces that split frames. */
-    var encoded = false
+    /** Every stream is sent encoded, in [encodedChunkBytes] pieces that split frames. */
     var encodedChunkBytes = 10_000
     val bytesCredited = mutableListOf<Int>()
 
@@ -167,6 +164,12 @@ class FakeAhpcServer(tracks: List<SyntheticTrack>, var chunkFrames: Int = 4_096)
     var maxOutstanding = 0
     var accepting = true
     var decoding = true
+
+    /** Whether an open asking for a seek table gets one: without it, a stream cut by a lost socket cannot play on. */
+    var sendsSeekTable = true
+
+    /** Streams real FLAC ([flacFixture]) instead of the fake codec, for a device's own decoder. */
+    var realFlac = false
 
     /** Holds promotes so frames already queued keep the continuity wire role, as on a real socket. */
     var holdingPromotes = false
@@ -252,23 +255,41 @@ class FakeAhpcServer(tracks: List<SyntheticTrack>, var chunkFrames: Int = 4_096)
             .put("role", role.wire).put("sampleRate", track.sampleRate).put("channels", 2)
             .put("provisionalTotalFrames", track.frames).put("requestedStartFrame", start)
             .put("timelineStartFrame", start)
-        if (encoded && "mp3" in offered) {
-            val kept = track.frames - start
-            val buffer = ByteBuffer.allocate(((ENCODED_SKIP_FRAMES + kept + ENCODED_TRAILING_FRAMES) * 8).toInt())
-                .order(ByteOrder.LITTLE_ENDIAN)
-            repeat(ENCODED_SKIP_FRAMES) { buffer.putFloat(-1f).putFloat(JUNK_TAG) }
-            for (frame in start until track.frames) buffer.putFloat(track.sample(frame, 0)).putFloat(track.sample(frame, 1))
-            repeat(ENCODED_TRAILING_FRAMES) { buffer.putFloat(-1f).putFloat(JUNK_TAG) }
-            stream.encodedBytes = buffer.array()
-            stream.outstanding = INITIAL_CREDIT_BYTES
-            metadata.put("codec", "mp3").put("skipFrames", ENCODED_SKIP_FRAMES).put("totalFrames", kept)
-                .put("initialCreditBytes", INITIAL_CREDIT_BYTES)
-        }
+        val kept = track.frames - start
+        if (realFlac) return openFlac(json, stream, metadata, kept)
+        // Raw audio is never sent: a client offering neither MP3 nor FLAC gets FLAC, as from the server.
+        val codec = listOf("mp3", "flac").firstOrNull(offered::contains) ?: "flac"
+        val buffer = ByteBuffer.allocate(((ENCODED_SKIP_FRAMES + kept + ENCODED_TRAILING_FRAMES) * FAKE_CODEC_FRAME_BYTES).toInt())
+            .order(ByteOrder.LITTLE_ENDIAN)
+        repeat(ENCODED_SKIP_FRAMES) { buffer.putFloat(-1f).putFloat(JUNK_TAG) }
+        for (frame in start until track.frames) buffer.putFloat(track.sample(frame, 0)).putFloat(track.sample(frame, 1))
+        repeat(ENCODED_TRAILING_FRAMES) { buffer.putFloat(-1f).putFloat(JUNK_TAG) }
+        val bytes = buffer.array()
+        stream.encodedBytes = bytes
+        stream.outstanding = INITIAL_CREDIT_BYTES
+        metadata.put("codec", codec).put("skipFrames", ENCODED_SKIP_FRAMES).put("totalFrames", kept)
+            .put("initialCreditBytes", INITIAL_CREDIT_BYTES)
         outbox += metadata.toString()
-        stream.encodedBytes?.let { bytes ->
-            if (json.optBoolean("seekTable")) outbox += fakeSeekTable(bytes.size / 8L, generation, id).toString()
+        if (sendsSeekTable && json.optBoolean("seekTable")) {
+            outbox += fakeSeekTable(bytes.size.toLong() / FAKE_CODEC_FRAME_BYTES, generation, id).toString()
         }
-        if (stream.encodedBytes != null && decoding) drain(stream)
+        if (decoding) drain(stream)
+    }
+
+    /** [stream] as real FLAC, with a table naming each frame as the server's FLAC table does. */
+    private fun openFlac(json: JSONObject, stream: ServerStream, metadata: JSONObject, kept: Long) {
+        val flac = flacFixture(stream.track, stream.start)
+        stream.encodedBytes = flac.bytes
+        stream.outstanding = INITIAL_CREDIT_BYTES
+        metadata.put("codec", "flac").put("skipFrames", 0).put("totalFrames", kept).put("initialCreditBytes", INITIAL_CREDIT_BYTES)
+        outbox += metadata.toString()
+        if (sendsSeekTable && json.optBoolean("seekTable")) {
+            outbox += JSONObject().put("type", "seek-table").put("generation", stream.generation).put("streamId", stream.id)
+                .put("prefixBytes", FLAC_HEADER_BYTES).put("prerollFrames", 0)
+                .put("offsets", JSONArray(flac.frameOffsets + flac.bytes.size.toLong()))
+                .put("samples", JSONArray(flac.frameSamples + kept)).toString()
+        }
+        if (decoding) drain(stream)
     }
 
     /**
@@ -290,16 +311,13 @@ class FakeAhpcServer(tracks: List<SyntheticTrack>, var chunkFrames: Int = 4_096)
         }
         stream.outstanding += frames
         maxOutstanding = maxOf(maxOutstanding, stream.outstanding)
-        if (stream.encodedBytes != null) {
-            bytesCredited += frames
-            if (stream.outstanding > MAX_ENCODED_CREDIT_BYTES) violations += "outstanding byte credit ${stream.outstanding}"
-        } else if (stream.outstanding > RATE) {
-            violations += "outstanding credit ${stream.outstanding} exceeds $RATE"
-        }
+        bytesCredited += frames
+        if (stream.outstanding > MAX_ENCODED_CREDIT_BYTES) violations += "outstanding byte credit ${stream.outstanding}"
         if (decoding) drain(stream)
     }
 
-    private fun drainEncoded(stream: ServerStream, bytes: ByteArray) {
+    private fun drain(stream: ServerStream) {
+        val bytes = stream.encodedBytes
         while (stream.outstanding > 0 && stream.sentBytes < bytes.size && streams[stream.id] === stream) {
             val length = minOf(stream.outstanding, encodedChunkBytes, bytes.size - stream.sentBytes)
             outbox += encodedFrame(stream.role, stream.generation, stream.id, stream.sequence,
@@ -315,28 +333,6 @@ class FakeAhpcServer(tracks: List<SyntheticTrack>, var chunkFrames: Int = 4_096)
                 .put("emittedFrames", total - stream.start).put("authoritativeTotalFrames", total).toString()
             streams.remove(stream.id)
             completed[stream.id] = stream.role
-        }
-    }
-
-    private fun drain(stream: ServerStream) {
-        stream.encodedBytes?.let { return drainEncoded(stream, it) }
-        while (stream.outstanding > 0 && streams[stream.id] === stream) {
-            val remaining = stream.track.frames - stream.position
-            if (remaining <= 0) {
-                outbox += JSONObject().put("type", "eos").put("generation", stream.generation)
-                    .put("streamId", stream.id).put("role", stream.role.wire)
-                    .put("emittedFrames", stream.position - stream.start)
-                    .put("authoritativeTotalFrames", stream.position).toString()
-                streams.remove(stream.id)
-                completed[stream.id] = stream.role
-                return
-            }
-            val frames = minOf(stream.outstanding.toLong(), chunkFrames.toLong(), remaining).toInt()
-            val samples = FloatArray(frames * 2) { index -> stream.track.sample(stream.position + index / 2, index % 2) }
-            outbox += pcmFrame(stream.role, stream.generation, stream.id, stream.sequence, samples)
-            stream.sequence += 1
-            stream.position += frames
-            stream.outstanding -= frames
         }
     }
 
@@ -571,13 +567,11 @@ const val MAX_ENCODED_CREDIT_BYTES = 1024 * 1024
 class PcmHarness(
     vararg tracks: SyntheticTrack,
     config: PcmEngineConfig = PcmEngineConfig(RATE),
-    chunkFrames: Int = 4_096,
     val sink: RecordingSink = RecordingSink(),
-    /** Streams come encoded and decode through [decoders]. */
-    encoded: Boolean = false,
     val cache: MemoryTrackCache? = null,
 ) {
-    val server = FakeAhpcServer(tracks.toList(), chunkFrames).also { it.encoded = encoded }
+    /** Every stream comes encoded and decodes through [decoders]. */
+    val server = FakeAhpcServer(tracks.toList())
     val events = mutableListOf<PcmEngineEvent>()
     /** The engine's clock; it stands still unless a test moves it, so arrival counts as instant. */
     var nowMs = 0L
@@ -587,7 +581,7 @@ class PcmHarness(
     var decoding = true
     val engine = NativePcmEngine(
         config, sink, server, clockMs = { nowMs },
-        decoders = decoders.takeIf { encoded },
+        decoders = decoders,
         codecs = { setOf(AudioCodec.MP3) },
         cache = cache,
     ) { events += it }

@@ -1,12 +1,12 @@
 @property --compact-player-width {
   syntax: "<length>";
   inherits: true;
-  initial-value: 240px;
+  initial-value: 320px;
 }
 @property --compact-rail-width {
   syntax: "<length>";
   inherits: true;
-  initial-value: 240px;
+  initial-value: 320px;
 }
 :root {
   --compact-motion-duration: 420ms;
@@ -16,6 +16,7 @@
     --compact-player-width var(--compact-motion-duration) var(--compact-motion-easing);
 }
 :root[data-compact-player-motion="slow"] { --compact-motion-duration: 1400ms; }
+:root[data-shell-motion="instant"] { --compact-motion-duration: 0s; transition: none; }
 @media (prefers-reduced-motion: reduce) {
   :root, :root[data-compact-player-motion] { --compact-motion-duration: 1ms; --player-unfold-duration: 1ms; transition: none; }
 }
@@ -28,7 +29,7 @@
   --app-muted: #97a6bb;
   --app-active: #1b3047;
   --app-bar-height: 56px;
-  --app-sidebar-width: 240px;
+  --app-sidebar-width: 320px;
   --app-surface-radius: 14px;
   --app-page-header-top: 6px;
   --app-page-inline: 24px;
@@ -43,8 +44,7 @@
   background: var(--app-chrome);
 }
 .shell-layout { height: calc(100dvh - var(--player-height)); }
-.shell-layout { --app-sidebar-width: var(--compact-rail-width, 240px); }
-.shell-layout.is-artist-tree-folded .app-bar-brand { margin-left: 0; justify-self: center; }
+.shell-layout { --app-sidebar-width: var(--compact-rail-width, 320px); }
 .settings-host.settings-shell { height: 100dvh; }
 #app-shell ~ .settings-host.settings-shell { height: calc(100dvh - var(--player-height)); }
 
@@ -167,40 +167,69 @@
   grid-column: 1;
   grid-row: 2;
   min-height: 0;
-  overflow-y: auto;
   overflow-x: hidden;
   background: var(--app-chrome);
   border: 0;
 }
-.shell-navigation-rail { height: 100%; padding: 20px 14px; }
-/* The navigation-tree header stays visible while the tree scrolls: it sticks to the rail's top edge over the
-   rail padding, on the rail's own surface. Its margins become padding, so the tree does not move. The mobile
-   drawer already keeps its header fixed above a scrolling list. The header starts at the page header's top
-   inset, so "Artists" sits on the Gallery title line instead of the rail padding's 14px lower. */
+/* No bottom inset: the tree runs straight down to the player's edge (owner 2026-11-16). */
+.shell-navigation-rail { height: 100%; padding: var(--app-page-header-top) 14px 0; overflow: hidden; }
+.shell-navigation-rail-header { min-height: 54px; }
 @media (min-width: 901px) {
-  #artist-tree-expanded > .shell-navigation-rail-header {
-    position: sticky; top: -20px; z-index: 3;
-    margin: -20px -14px 0; padding: var(--app-page-header-top) 14px 12px;
-    background: var(--app-chrome);
-  }
+  /* The gap to the tree belongs to the header, not the heading, so the Collapse button and "Artists"
+     share one centre line (owner 2026-11-16) and "Artists" keeps the Gallery title's line.
+     12px, down from 22px: the owner found the space under the header dead (2026-11-17). */
+  .shell-navigation-rail-header { height: 44px; min-height: 44px; padding-bottom: 12px; }
+  /* The header stays pinned on the rail's own opaque surface while only the tree list scrolls below it
+     (owner 11-08; the kept side panel, owner 2026-12-06). */
+  #artist-tree-expanded > .shell-navigation-rail-header { background: var(--app-chrome); }
 }
+.settings-host .settings-nav { overflow-y: auto; }
 .shell-navigation-rail.is-transitioning { overflow-y: hidden; }
 .shell-navigation-rail.is-expanding { position: relative; }
 .shell-navigation-rail.is-expanding #artist-tree-expanded {
-  width: 212px;
-  min-width: 212px;
+  width: 292px;
+  min-width: 292px;
   pointer-events: none;
   animation: artist-tree-content-reveal var(--compact-motion-duration) var(--compact-motion-easing) both;
 }
-.shell-navigation-rail.is-expanding .shell-navigation-compact {
+/* Reassembly (owner 2026-11-16): the compact view buttons travel to the view rail's places (JS) and stay
+   visible the whole way; the view rail itself appears only once they arrive. */
+/* Pinned to the compact column in both directions: centred in the still-wide panel, the buttons would aim for
+   its middle and then ride left with the edge (owner 2026-11-16: "I just want them to move up"). */
+.shell-navigation-rail.is-expanding .shell-navigation-compact,
+.shell-navigation-rail.is-collapsing .shell-navigation-compact {
   position: absolute;
   inset: 16px auto auto 10px;
   width: 44px;
   z-index: 2;
+}
+/* The view buttons ride the same animated rail width as the edge (owner 2026-11-17: "at the same time"). */
+.shell-navigation-rail:is(.is-expanding, .is-collapsing) .shell-navigation-compact > [data-library-navigation-mode] {
+  translate: calc((var(--compact-rail-width) - 64px) * var(--fold-travel-x, 0))
+    calc((var(--compact-rail-width) - 64px) * var(--fold-travel-y, 0));
+}
+.shell-navigation-rail.is-expanding .shell-navigation-compact > :not([data-library-navigation-mode]) {
   animation: artist-tree-compact-control-exit var(--compact-motion-duration) ease both;
 }
+.shell-navigation-rail.is-expanding .library-navigation-mode-rail,
+.shell-navigation-rail.is-collapsing .library-navigation-mode-rail { visibility: hidden; }
+/* Folding: the expanded content keeps its place and fades while the edge moves over it. */
+.shell-navigation-rail.is-collapsing { position: relative; }
+.shell-navigation-rail.is-collapsing #artist-tree-expanded {
+  position: absolute;
+  top: var(--app-page-header-top);
+  left: 14px;
+  width: 292px;
+  pointer-events: none;
+  animation: artist-tree-content-fade-out var(--compact-motion-duration) var(--compact-motion-easing) both;
+}
+@keyframes artist-tree-content-fade-out {
+  0% { opacity: 1; }
+  60%, 100% { opacity: 0; }
+}
+/* The content fades in while the edge and the buttons move: one movement, not two (owner 2026-11-16). */
 @keyframes artist-tree-content-reveal {
-  0%, 45% { opacity: 0; visibility: hidden; transform: none; }
+  0% { opacity: 0; visibility: visible; transform: none; }
   70%, 100% { opacity: 1; visibility: visible; transform: translateX(0); }
 }
 @keyframes artist-tree-compact-control-exit {
@@ -222,10 +251,90 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.shell-navigation-compact-action.is-selected {
-  background: var(--appearance-item-selected, var(--appearance-hover, var(--app-active))) !important;
-}
 .shell-navigation-rail h2 { margin-left: 12px; }
+#artist-tree-expanded { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; }
+/* Owner 2026-11-18: while a search runs the tree (Artists or Custom Collections) is covered by "Searching"; the */
+/* rail buttons stay usable. */
+#artist-tree-expanded.is-search-loading #sidebar-list { visibility: hidden; }
+/* It starts where the tree's column starts (after the mode rail and its gap, or at the edge while the rail is */
+/* hidden), so it stays centred over the tree whatever the panel's width (owner 2026-12-07: off-centre). */
+#artist-tree-expanded.is-search-loading .library-navigation-body::after {
+  content: 'Searching…'; position: absolute; inset: 0 0 0 var(--library-tree-column-start); display: grid; place-items: start center; padding-top: 48px;
+  color: var(--appearance-muted, var(--muted)); font-size: 13px; pointer-events: none;
+}
+.library-navigation-body { position: relative; --library-tree-column-start: 59px; }
+.library-navigation-body { display: grid; flex: 1 1 auto; grid-template-columns: 51px minmax(0, 1fr); gap: 8px; min-height: 0; overflow: hidden; transition: grid-template-columns var(--compact-motion-duration) var(--compact-motion-easing), gap var(--compact-motion-duration) var(--compact-motion-easing); }
+.library-navigation-mode-rail { display: flex; min-width: 0; flex-direction: column; align-items: center; gap: 8px; overflow: hidden; padding-right: 8px; border-right: 1px solid color-mix(in srgb, var(--app-muted) 24%, transparent); transition: opacity var(--compact-motion-duration) var(--compact-motion-easing), visibility 0s; }
+/* Owner 2026-11-18: every search-results marker uses the selection accent chosen in Settings, else the player's colour. */
+:root { --search-results-accent: var(--navigation-tree-selection-accent-color, var(--appearance-player-accent, var(--appearance-play, #4ade80))); }
+/* Owner 2026-11-17: a dot over the Custom Collections button while the search matches a loose track. */
+:root :is(.library-navigation-mode-action, .shell-navigation-compact-action)[data-search-results='true'] { position: relative; }
+:root :is(.library-navigation-mode-action, .shell-navigation-compact-action)[data-search-results='true']::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--search-results-accent);
+  box-shadow: 0 0 0 2px var(--app-chrome);
+  pointer-events: none;
+}
+:root .library-navigation-mode-action,
+:root .shell-navigation-compact-action { width: 40px; height: 40px; min-width: 40px; min-height: 40px; flex-basis: 40px; padding: 0; }
+.library-navigation-mode-action svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+:root .library-navigation-mode-action.is-active.action-button--bare,
+:root .shell-navigation-compact-action.is-active.action-button--bare { background: var(--app-active); }
+:root .library-navigation-mode-action:hover:not(:disabled):not(.is-active) { background: color-mix(in srgb, var(--app-muted) 8%, transparent) !important; box-shadow: none; }
+:root .library-navigation-mode-action:focus-visible { outline-color: var(--app-muted); box-shadow: none; }
+.library-navigation-body #sidebar-list { min-width: 0; min-height: 0; overflow-y: auto; }
+.shell-navigation-rail.is-library-mode-rail-hidden .library-navigation-body { grid-template-columns: 0 minmax(0, 1fr); gap: 0; --library-tree-column-start: 0px; }
+.shell-navigation-rail.is-library-mode-rail-hidden .library-navigation-mode-rail { visibility: hidden; opacity: 0; pointer-events: none; transition: opacity var(--compact-motion-duration) var(--compact-motion-easing), visibility 0s linear var(--compact-motion-duration); }
+:root .mobile-tree-edge-anchor {
+  display: none;
+  position: fixed;
+  z-index: 101;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  min-width: 2px;
+  height: auto;
+  aspect-ratio: auto;
+  min-height: 0;
+  padding: 0;
+  transform: none;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text, #f9fafb);
+  box-shadow: none;
+  cursor: pointer;
+  user-select: none;
+}
+:root .mobile-tree-edge-anchor:not([hidden]) { display: block; }
+:root .mobile-tree-edge-anchor::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 2px;
+  height: 56px;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 72%, transparent);
+  box-shadow: 0 0 8px color-mix(in srgb, currentColor 20%, transparent);
+}
+:root .mobile-tree-edge-anchor__chevron {
+  display: none;
+}
+:root .mobile-tree-edge-anchor:is(:hover, :active, :focus-visible) {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+:root .mobile-tree-edge-anchor:focus-visible { outline: 2px solid var(--app-muted); outline-offset: 2px; }
 .shell-navigation-rail .artist-link { border-color: transparent; }
 .shell-navigation-rail .artist-link:hover { background: #ffffff07; }
 .shell-navigation-rail .artist-link.active { background: var(--app-active); }
@@ -260,7 +369,7 @@
 .settings-host .settings-main { min-width: 0; box-sizing: border-box; margin-inline: -4px; padding: 0 4px 60px; }
 .artists-drawer-button { display: none; }
 
-.shell-navigation-rail,
+#sidebar-list,
 .shell-main-surface .albums-scroll,
 .settings-host .settings-nav {
   scrollbar-width: thin;
@@ -276,7 +385,9 @@
   .shell-navigation-rail {
     position: fixed;
     inset: var(--app-bar-height) auto var(--player-height) 0;
-    width: min(var(--app-sidebar-width), calc(100vw - 56px));
+    width: max-content;
+    min-width: min(320px, calc(100vw - 56px));
+    max-width: calc(100vw - 56px);
     height: auto;
     box-shadow: 18px 0 36px #0005;
     transform: translateX(-100%);
@@ -363,7 +474,3 @@
 :root .settings-host .settings-nav :is(.settings-nav-item, .settings-nav-item span, .settings-nav-heading) {
   color: var(--appearance-panel-ink, var(--app-ink));
 }
-/* One tree per side-panel mode: Loose Tracks never shows inside the artist tree, and Custom Collections
-   never shows artists (owner, 11-08). */
-#shell-navigation-rail[data-library-navigation-mode="collections"] #sidebar-list,
-#shell-navigation-rail:not([data-library-navigation-mode="collections"]) #sidebar-collections { display: none !important; }

@@ -13,6 +13,9 @@ import {
 } from '../helpers/postgresAlbumIdentityHelpers.js';
 import { coverPathForReference } from '../helpers/coverReferences.js';
 import { recordAlbumCardFrames } from '../helpers/libraryRootFrames.js';
+import {
+  observeCoverRequests, recordArtboxPictureFrames, recordCoverStackFrames, recordLightboxFrames,
+} from '../helpers/albumDetailsArtFrames.js';
 
 const ARTIST = 'Watcher Reconciliation Artist';
 const TARGET_ALBUM = 'Watcher Reconciliation Album';
@@ -29,6 +32,19 @@ const WATCHER_LOCAL_COVER_TARGET = Object.freeze({
   album: 'Watcher Local Cover Album',
   year: '2007',
 });
+
+// Owner 2026-12-11: "It should not disappear after save, just be empty like in default state". A second artbox saved
+// with no cover stays in Album Details as the empty + Add art box Add another artbox shows: no picture, no cover tools.
+async function expectEmptySecondArtbox(albumDetails) {
+  const shell = albumDetails.additionalCoverShell;
+  await expect(shell).toHaveCount(1);
+  await expect(shell).toBeVisible();
+  await expect(albumDetails.coverShellAddArtButton(shell)).toBeVisible();
+  await expect(albumDetails.coverShellAddArtButton(shell)).toHaveText(/^\+\s*Add art$/);
+  await expect(albumDetails.coverShellImages(shell)).toHaveCount(0);
+  await expect(albumDetails.coverShellCoverButton(shell)).toHaveCount(0);
+  await expect(albumDetails.coverShellQuickSearchButton(shell)).toHaveCount(0);
+}
 
 test('FTC-COVERS-034 watcher prefers front-named local art over a larger booklet image', {
   tag: '@area:cover-providers',
@@ -215,7 +231,7 @@ test('FTC-COVERS-045 a cover beside the CD folders saves, and the second artbox 
       await expect(albumDetails.coverShellCoverButton(secondShell)).toBeVisible();
     });
 
-    await stepLogger.step('UI-14: the second artbox lookup frames its saved art; deselect and Save empties the box', async () => {
+    await stepLogger.step('UI-14: the second artbox lookup frames its saved art; deselect and Save empties the box and keeps it', async () => {
       await openSecondLookup();
       const saved = localCard('front-scan.jpg');
       await expect(saved).toHaveClass(/\bis-active\b/);
@@ -224,11 +240,12 @@ test('FTC-COVERS-045 a cover beside the CD folders saves, and the second artbox 
       await expect(saved).not.toHaveClass(/\bis-active\b/);
       await expect(lookup.saveRemoteButton).toBeEnabled();
       await saveLookup('/utilities/cover-lookup/additional-artwork/remove');
-      await expect(secondShell).toHaveCount(0);
+      await expectEmptySecondArtbox(albumDetails);
     });
 
     await stepLogger.step('UI-14: art in the second artbox is greyed in the album cover lookup with its hover text', async () => {
-      await addSecondArtbox();
+      await albumDetails.coverShellAddArtButton(secondShell).click();
+      await coverLookupActions.waitForModalResultsReady();
       await localCard('front-scan.jpg').click();
       await saveLookup('/utilities/cover-lookup/additional-artwork');
       await openMainLookup();
@@ -265,6 +282,1573 @@ test('FTC-COVERS-045 a cover beside the CD folders saves, and the second artbox 
       await openMainLookup();
       await expect(localCard('booklet-page.jpg')).toHaveClass(/\bis-active\b/);
       await coverLookupActions.closeModal();
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+const TWO_ARTBOX_TARGET = Object.freeze({
+  artist: 'Watcher Two Artbox Artist',
+  album: 'Watcher Two Artbox Album',
+  year: 2010,
+});
+const FIRST_ARTBOX_ART = ['first-a.jpg', 'first-b.jpg', 'first-c.jpg'];
+const SECOND_ARTBOX_ART = 'second-art.jpg';
+const SPARE_ART = ['spare-a.jpg', 'front-scan.jpg', 'booklet-page.jpg'];
+
+// Owner report 2026-12-05: with a three-cover ordered selection in the first artbox and an image in the second,
+// the first artbox's Cover Look Up showed one selected cover numbered 3 and greyed everything else, and the second
+// artbox's lookup greyed every image. Each artbox lists every image it can select; the first numbers its saved
+// covers 1-3 and greys the rest only while three are selected; the second greys only the first artbox's images.
+test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the second greys only the first artbox images', {
+  tag: '@area:cover-providers',
+}, async ({
+  context,
+  coverLookupActions,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const lookup = coverLookupActions.coverLookup;
+  const albumDetails = trackModalActions.trackModal;
+  const mainShell = albumDetails.mainCoverShell;
+  const secondShell = albumDetails.additionalCoverShell;
+  const artboxMenu = galleryActions.galleryPage.albumCard.contextMenu;
+  const card = (name) => lookup.localArtCardByName(name);
+  const cardLabel = (name) => lookup.artCardActionLabelWithin(card(name));
+  const openMainLookup = async () => {
+    await albumDetails.coverShellArtbox(mainShell).hover();
+    await albumDetails.coverShellLookupButton(mainShell).click();
+    await coverLookupActions.waitForModalResultsReady();
+  };
+  const openSecondLookup = async () => {
+    await albumDetails.coverShellArtbox(secondShell).hover();
+    await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
+    await coverLookupActions.waitForModalResultsReady();
+  };
+  const listedNames = () => lookup.artCardNames.allTextContents();
+  const greyedNames = () => lookup.greyedArtCardNames.allTextContents();
+  const expectNumbered = async (name, number) => {
+    await expect(card(name)).toBeVisible();
+    await expect(card(name)).toHaveClass(/\bis-active\b/);
+    await expect(lookup.artCardCheck(card(name))).toHaveText(String(number));
+    await expect(cardLabel(name)).toHaveText(`Selected ${number}`);
+    await expect(card(name)).toHaveCSS('opacity', '1');
+  };
+  const expectGreyed = async (name, label) => {
+    await expect(card(name)).toBeVisible();
+    await expect(card(name)).toHaveAttribute('aria-disabled', 'true');
+    await expect(card(name)).toHaveCSS('opacity', '0.38');
+    await expect(lookup.artCardCheck(card(name))).toHaveCount(0);
+    await expect(cardLabel(name)).toHaveText(label);
+  };
+  const expectSelectable = async (name) => {
+    await expect(card(name)).toBeVisible();
+    await expect(card(name)).not.toHaveAttribute('aria-disabled', /.*/);
+    await expect(card(name)).toHaveCSS('opacity', '1');
+    await expect(cardLabel(name)).toHaveText('Select');
+  };
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('Add an album with seven distinct local images', async () => {
+      await coverLookupActions.setProviderFixtureMode('no-results');
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      fixture = await createWatchedAlbumFixture({
+        ...TWO_ARTBOX_TARGET,
+        trackTitles: ['Two Artbox One', 'Two Artbox Two'],
+        createLocalArt: true,
+        localArtNames: [...FIRST_ARTBOX_ART, SECOND_ARTBOX_ART, 'spare-a.jpg'],
+        removeEmbeddedArtwork: true,
+        context,
+        managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      await expect(async () => {
+        await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(TWO_ARTBOX_TARGET.album)}`);
+        await galleryActions.waitForGalleryReady();
+        await galleryActions.selectAlbumDetailsByIdentityAndReadPayload({
+          ...TWO_ARTBOX_TARGET, year: String(TWO_ARTBOX_TARGET.year),
+        }, 60000);
+      }).toPass({ timeout: 60000, intervals: [250, 500, 1000] });
+      await trackModalActions.waitForLoadedSummary();
+    });
+
+    await stepLogger.step('Save an ordered selection of three covers in the first artbox', async () => {
+      await openMainLookup();
+      await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0])).click();
+      await expect(card(FIRST_ARTBOX_ART[0])).toHaveClass(/\bis-active\b/);
+      // Holding the selected cover turns on numbered selection; the next picks join it in order.
+      const name = lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0]));
+      const box = await name.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await expect(lookup.artCardCheck(card(FIRST_ARTBOX_ART[0]))).toHaveText('1', { timeout: 5000 });
+      await page.mouse.up();
+      for (const art of FIRST_ARTBOX_ART.slice(1)) await lookup.artCardNameWithin(card(art)).click();
+      for (const [index, art] of FIRST_ARTBOX_ART.entries()) await expectNumbered(art, index + 1);
+      const saved = page.waitForResponse((response) => response.request().method() === 'PUT'
+        && /\/albums\/\d+\/selected-covers$/.test(new URL(response.url()).pathname));
+      // Owner 2026-12-07: after a save the artbox loaded the full original for a long time, then showed one cover
+      // before showing the saved stack again.
+      const savedCoverImages = [];
+      const recordSavedCoverImage = (request) => {
+        const url = new URL(request.url());
+        if (url.pathname === '/cover' && url.searchParams.has('selection_id')) savedCoverImages.push(url);
+      };
+      page.on('request', recordSavedCoverImage);
+      await lookup.saveRemoteButton.click();
+      expect((await saved).status()).toBe(200);
+      await expect(lookup.modal).toBeHidden();
+      const stack = albumDetails.coverShellCoverStack(mainShell);
+      await expect(stack).toHaveAttribute('data-album-details-cover-count', '3');
+      for (let sample = 0; sample < 12; sample += 1) {
+        await expect(stack, 'the saved stack never falls back to an older selection').toHaveAttribute(
+          'data-album-details-cover-count', '3', { timeout: 250 },
+        );
+        await page.waitForTimeout(250);
+      }
+      page.off('request', recordSavedCoverImage);
+      expect(savedCoverImages.length, 'the artbox shows the saved covers').toBeGreaterThan(0);
+      for (const url of savedCoverImages) {
+        expect(url.searchParams.get('size'), `${url.search} is a display-size preview, never the original`).toBe('480');
+      }
+    });
+
+    await stepLogger.step('First artbox: its three covers show 1-3 and the rest grey only while three are selected', async () => {
+      await openMainLookup();
+      for (const [index, art] of FIRST_ARTBOX_ART.entries()) await expectNumbered(art, index + 1);
+      const listed = await listedNames();
+      for (const art of [...FIRST_ARTBOX_ART, SECOND_ARTBOX_ART, ...SPARE_ART]) expect(listed).toContain(art);
+      for (const art of [SECOND_ARTBOX_ART, ...SPARE_ART]) await expectGreyed(art, 'Select');
+      // Two selected: nothing else is greyed.
+      await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[2])).click();
+      await expectNumbered(FIRST_ARTBOX_ART[0], 1);
+      await expectNumbered(FIRST_ARTBOX_ART[1], 2);
+      await expect.poll(greyedNames).toEqual([]);
+      for (const art of [FIRST_ARTBOX_ART[2], SECOND_ARTBOX_ART, ...SPARE_ART]) await expectSelectable(art);
+      await coverLookupActions.closeModal();
+    });
+
+    await stepLogger.step('Second artbox: only the first artbox images grey; it takes another image', async () => {
+      await mainShell.click({ button: 'right' });
+      await artboxMenu.getByRole('button', { name: 'Add another artbox', exact: true }).click();
+      await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
+      await coverLookupActions.waitForModalResultsReady();
+      for (const art of FIRST_ARTBOX_ART) await expectGreyed(art, 'In the first artbox');
+      for (const art of [SECOND_ARTBOX_ART, ...SPARE_ART]) await expectSelectable(art);
+      await lookup.artCardNameWithin(card(SECOND_ARTBOX_ART)).click();
+      await expect(card(SECOND_ARTBOX_ART)).toHaveClass(/\bis-active\b/);
+      const saved = page.waitForResponse((response) => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/utilities/cover-lookup/additional-artwork');
+      await lookup.saveRemoteButton.click();
+      expect((await saved).status()).toBe(200);
+      await expect(lookup.modal).toBeHidden();
+      await expect(albumDetails.coverShellCoverButton(secondShell)).toBeVisible();
+    });
+
+    await stepLogger.step('Second artbox reopened: its image is selected, only first artbox images are greyed', async () => {
+      await openSecondLookup();
+      await expect(card(SECOND_ARTBOX_ART)).toHaveClass(/\bis-active\b/);
+      // Its own selection (owner 2026-12-05), never a number from the first artbox; one cover is the checkmark in
+      // either artbox (owner 2026-12-11: the same Cover Look Up rules).
+      await expect(lookup.artCardCheck(card(SECOND_ARTBOX_ART))).toHaveText('✓');
+      await expect(cardLabel(SECOND_ARTBOX_ART)).toHaveText('Selected');
+      for (const art of FIRST_ARTBOX_ART) await expectGreyed(art, 'In the first artbox');
+      for (const art of SPARE_ART) await expectSelectable(art);
+      // Anything else greyed is the album cover file the first artbox shows (its cover.jpg copy), never other art.
+      const greyed = await greyedNames();
+      for (const name of greyed) expect([...FIRST_ARTBOX_ART, 'cover.jpg']).toContain(name);
+      await expect(lookup.selectionLimitedArtCards).toHaveCount(0);
+      await coverLookupActions.closeModal();
+    });
+
+    await stepLogger.step('First artbox reopened: still 1-3, the second artbox image held there, the rest at the limit', async () => {
+      await openMainLookup();
+      for (const [index, art] of FIRST_ARTBOX_ART.entries()) await expectNumbered(art, index + 1);
+      await expectGreyed(SECOND_ARTBOX_ART, 'In the second artbox');
+      for (const art of SPARE_ART) await expectGreyed(art, 'Select');
+      await coverLookupActions.closeModal();
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+// Owner report 2026-12-11 (Dragonland - Holy War, second artbox with one cover): its Cover Look Up ran on other rules.
+// A long press did not turn its cover into a single checkmark, and in numbered mode a click replaced the "1" instead
+// of adding up to three covers. Owner: "Yes, up to 3 covers"; both artboxes are the same Cover Look Up.
+const SAME_RULES_TARGET = Object.freeze({ artist: 'Watcher Same Rules Artist', album: 'Same Rules Two Artboxes', year: 2012 });
+// The scan makes the cover-named image the album cover (covers.find_cover_image), so Cover Look Up opens with it
+// ticked; step one saves another image as the first artbox's cover (owner 2026-12-11, "3b"), and the scan's cover
+// is then the spare.
+const SAME_RULES_SCANNED = 'first-cover.jpg';
+const SAME_RULES_FIRST = 'first-art.jpg';
+const SAME_RULES_SECOND = ['second-a.jpg', 'second-b.jpg', 'second-c.jpg'];
+const SAME_RULES_SPARE = SAME_RULES_SCANNED;
+
+test('FTC-COVERS-073 both artboxes take the same long press, up to three numbered covers, unticking, save and their own stack', {
+  tag: '@area:cover-providers',
+}, async ({
+  context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, page, stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const lookup = coverLookupActions.coverLookup;
+  const albumDetails = trackModalActions.trackModal;
+  const mainShell = albumDetails.mainCoverShell;
+  const secondShell = albumDetails.additionalCoverShell;
+  const artboxMenu = galleryActions.galleryPage.albumCard.contextMenu;
+  const card = (name) => lookup.localArtCardByName(name);
+  const click = (name) => lookup.artCardNameWithin(card(name)).click();
+  const openSecondLookup = async () => {
+    await albumDetails.coverShellArtbox(secondShell).hover();
+    await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
+    await coverLookupActions.waitForModalResultsReady();
+  };
+  const savedSecondArtbox = () => page.waitForResponse((response) => response.request().method() === 'POST'
+    && new URL(response.url()).pathname.startsWith('/utilities/cover-lookup/additional-artwork'));
+  // Owner 2026-12-11: stepping one artbox never changes the other. The other keeps the very picture element it showed,
+  // at its address, decoded and shown, at the click and once the shuffle settles (stepping the second artbox swapped,
+  // blanked and reloaded the album cover).
+  const watchFrontPicture = async (shell) => {
+    const image = albumDetails.coverShellFrontImage(shell);
+    return { handle: await image.elementHandle(), src: await image.getAttribute('src') };
+  };
+  const readFrontPicture = (shell, watched) => albumDetails.coverShellFrontImage(shell)
+    // parity-check: allow-read-only-measurement-evaluate -- read the other artbox's shown picture and whether it is the watched one
+    .evaluateAll((images, original) => images.map((image) => ({
+      watched: image === original,
+      src: image.getAttribute('src'),
+      decoded: image.isConnected && image.complete && image.naturalWidth > 0,
+      loading: Boolean(image.closest('.track-modal-cover-visual')?.classList.contains('is-loading')),
+    })), watched.handle);
+  const allDecoded = (pictures) => pictures
+    // parity-check: allow-read-only-measurement-evaluate -- read whether every picture has decoded
+    .evaluateAll((images) => images.length > 0 && images.every((image) => image.complete && image.naturalWidth > 0));
+  const stepKeepsOtherArtbox = async ({ stepped, other, watched, steps }) => {
+    const stack = albumDetails.coverShellCoverStack(stepped);
+    const kept = [{ watched: true, src: watched.src, decoded: true, loading: false }];
+    for (const [direction, activeIndex] of steps) {
+      await albumDetails.coverShellArtbox(stepped).hover();
+      await albumDetails.coverShellCoverStackStep(stepped, direction).click();
+      expect(await readFrontPicture(other, watched), `step ${direction} to cover ${activeIndex + 1}, at the click`).toEqual(kept);
+      await expect(stack).toHaveAttribute('data-album-details-cover-active-index', String(activeIndex));
+      await expect(stack).not.toHaveClass(/\bis-shuffling\b/, { timeout: 5000 });
+      expect(await readFrontPicture(other, watched), `step ${direction} to cover ${activeIndex + 1}, settled`).toEqual(kept);
+    }
+  };
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('Add an album with five distinct local images and save one album cover', async () => {
+      await coverLookupActions.setProviderFixtureMode('no-results');
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      fixture = await createWatchedAlbumFixture({
+        ...SAME_RULES_TARGET,
+        trackTitles: ['Same Rules One', 'Same Rules Two'],
+        localArtNames: [SAME_RULES_FIRST, ...SAME_RULES_SECOND, SAME_RULES_SPARE],
+        removeEmbeddedArtwork: true,
+        context,
+        managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      await expect(async () => {
+        await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(SAME_RULES_TARGET.album)}`);
+        await galleryActions.waitForGalleryReady();
+        await galleryActions.selectAlbumDetailsByIdentityAndReadPayload({
+          ...SAME_RULES_TARGET, year: String(SAME_RULES_TARGET.year),
+        }, 60000);
+      }).toPass({ timeout: 60000, intervals: [250, 500, 1000] });
+      await trackModalActions.waitForLoadedSummary();
+      await albumDetails.coverShellArtbox(mainShell).hover();
+      await albumDetails.coverShellLookupButton(mainShell).click();
+      await coverLookupActions.waitForModalResultsReady();
+      await coverLookupActions.expectArtCardCheckmarked(card(SAME_RULES_SCANNED));
+      await click(SAME_RULES_FIRST);
+      await coverLookupActions.expectArtCardCheckmarked(card(SAME_RULES_FIRST));
+      await coverLookupActions.expectArtCardUnselected(card(SAME_RULES_SCANNED));
+      const chosenRef = await card(SAME_RULES_FIRST).getAttribute('data-select-local-cover');
+      await lookup.saveRemoteButton.click();
+      await expect(lookup.modal).toBeHidden();
+      // The album cover shows the chosen image, decoded.
+      await expect(albumDetails.coverShellFrontImage(mainShell)).toHaveAttribute('src', new RegExp(`/cover/${chosenRef}(?:[?#]|$)`));
+      await expect.poll(() => allDecoded(albumDetails.coverShellFrontImage(mainShell))).toBe(true);
+    });
+
+    await stepLogger.step('Second artbox: one chosen cover saves and reopens as the checkmark', async () => {
+      await mainShell.click({ button: 'right' });
+      await artboxMenu.getByRole('button', { name: 'Add another artbox', exact: true }).click();
+      await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
+      await coverLookupActions.waitForModalResultsReady();
+      await click(SAME_RULES_SECOND[0]);
+      await coverLookupActions.expectArtCardCheckmarked(card(SAME_RULES_SECOND[0]));
+      const saved = savedSecondArtbox();
+      await lookup.saveRemoteButton.click();
+      expect((await saved).status()).toBe(200);
+      await expect(lookup.modal).toBeHidden();
+      await expect(albumDetails.coverShellCoverButton(secondShell)).toBeVisible();
+      await openSecondLookup();
+      await coverLookupActions.expectArtCardCheckmarked(card(SAME_RULES_SECOND[0]));
+    });
+
+    await stepLogger.step('Second artbox: a long press numbers its cover 1 and another long press makes it the checkmark again', async () => {
+      await coverLookupActions.longPressArtCard(card(SAME_RULES_SECOND[0]), '1');
+      await coverLookupActions.expectArtCardNumbered(card(SAME_RULES_SECOND[0]), 1);
+      await coverLookupActions.longPressArtCard(card(SAME_RULES_SECOND[0]), '✓');
+      await coverLookupActions.expectArtCardCheckmarked(card(SAME_RULES_SECOND[0]));
+      for (const name of [...SAME_RULES_SECOND.slice(1), SAME_RULES_SPARE]) {
+        await coverLookupActions.expectArtCardUnselected(card(name));
+      }
+    });
+
+    await stepLogger.step('Second artbox in numbered mode: clicks add 2 and 3, a fourth waits, unticking renumbers', async () => {
+      await coverLookupActions.longPressArtCard(card(SAME_RULES_SECOND[0]), '1');
+      await click(SAME_RULES_SECOND[1]);
+      await click(SAME_RULES_SECOND[2]);
+      for (const [index, name] of SAME_RULES_SECOND.entries()) {
+        await coverLookupActions.expectArtCardNumbered(card(name), index + 1);
+      }
+      await expect(card(SAME_RULES_SPARE)).toHaveClass(/\bis-selection-limited\b/);
+      await expect(card(SAME_RULES_SPARE)).toHaveAttribute('aria-disabled', 'true');
+      await click(SAME_RULES_SECOND[1]);
+      await coverLookupActions.expectArtCardUnselected(card(SAME_RULES_SECOND[1]));
+      await coverLookupActions.expectArtCardNumbered(card(SAME_RULES_SECOND[2]), 2);
+      await expect(card(SAME_RULES_SPARE)).not.toHaveClass(/\bis-selection-limited\b/);
+      await click(SAME_RULES_SECOND[1]);
+      await coverLookupActions.expectArtCardNumbered(card(SAME_RULES_SECOND[1]), 3);
+    });
+
+    const savedOrder = [SAME_RULES_SECOND[0], SAME_RULES_SECOND[2], SAME_RULES_SECOND[1]];
+    await stepLogger.step('Second artbox: Save keeps the three numbered covers in order', async () => {
+      const saved = savedSecondArtbox();
+      await lookup.saveRemoteButton.click();
+      const response = await saved;
+      expect(response.status()).toBe(200);
+      expect((await response.json()).additional_artworks.map((artwork) => artwork.position)).toEqual([1, 2, 3]);
+      await expect(lookup.modal).toBeHidden();
+      await openSecondLookup();
+      for (const [index, name] of savedOrder.entries()) await coverLookupActions.expectArtCardNumbered(card(name), index + 1);
+      await expect(lookup.artCardActionLabelWithin(card(SAME_RULES_FIRST))).toHaveText('In the first artbox');
+    });
+
+    await stepLogger.step('Second artbox: its three covers stack like the album cover\'s and browse only its own', async () => {
+      // Owner 2026-12-11: the second artbox shows its saved covers in the same stack and browses them, never the
+      // first artbox's covers.
+      await coverLookupActions.closeModal();
+      const stack = albumDetails.coverShellCoverStack(secondShell);
+      await expect(stack).toHaveAttribute('data-album-details-cover-count', '3');
+      await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '0');
+      await expect(albumDetails.coverShellCoverStackRears(secondShell)).toHaveCount(2);
+      await expect(albumDetails.coverShellCoverStack(mainShell)).toHaveCount(0);
+      const mainFront = albumDetails.coverShellCoverButton(mainShell);
+      const mainSrc = await mainFront.getAttribute('data-cover-preview-src');
+      const shownSrc = () => albumDetails.coverShellCoverButton(secondShell).getAttribute('data-cover-preview-src');
+      const shown = [await shownSrc()];
+      await albumDetails.coverShellArtbox(secondShell).hover();
+      await albumDetails.coverShellCoverStackStep(secondShell, 1).click();
+      await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '1');
+      await expect(stack).not.toHaveClass(/\bis-shuffling\b/, { timeout: 5000 });
+      shown.push(await shownSrc());
+      await albumDetails.clickCoverStackRear(
+        stack.getByRole('button', { name: `Show cover 3 of 3 for ${SAME_RULES_TARGET.album}`, exact: true }));
+      await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '2');
+      await expect(stack).not.toHaveClass(/\bis-shuffling\b/, { timeout: 5000 });
+      shown.push(await shownSrc());
+      expect(new Set(shown).size, 'the second artbox shows each of its three covers in turn').toBe(3);
+      expect(shown, 'it never shows the first artbox cover').not.toContain(mainSrc);
+      await albumDetails.coverShellCoverStackStep(secondShell, -1).click();
+      await expect(stack).not.toHaveClass(/\bis-shuffling\b/, { timeout: 5000 });
+      await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '1');
+      await expect(mainFront).toHaveAttribute('data-cover-preview-src', mainSrc);
+      await expect(albumDetails.coverShellCoverStackRearPictures(secondShell)).toHaveCount(2);
+    });
+
+    await stepLogger.step('Second artbox: stepping it forward and back never changes, blanks or reloads the one-cover album cover', async () => {
+      // Every second-artbox picture has decoded, so each of its rear cards can come forward at once.
+      await expect.poll(() => allDecoded(albumDetails.coverShellCoverStackRearPictures(secondShell))).toBe(true);
+      await expect.poll(() => allDecoded(albumDetails.coverShellFrontImage(mainShell))).toBe(true);
+      await stepKeepsOtherArtbox({
+        stepped: secondShell,
+        other: mainShell,
+        watched: await watchFrontPicture(mainShell),
+        steps: [[1, 2], [1, 0], [-1, 2], [-1, 1], [-1, 0], [1, 1]],
+      });
+      await expect(albumDetails.coverShellCoverStack(mainShell)).toHaveCount(0);
+      await openSecondLookup();
+    });
+
+    await stepLogger.step('Second artbox: with only the pressed number left, a long press checkmarks it, and unticking it empties the artbox, which stays', async () => {
+      await click(savedOrder[1]);
+      await click(savedOrder[2]);
+      await coverLookupActions.expectArtCardNumbered(card(savedOrder[0]), 1);
+      await coverLookupActions.longPressArtCard(card(savedOrder[0]), '✓');
+      await coverLookupActions.expectArtCardCheckmarked(card(savedOrder[0]));
+      await click(savedOrder[0]);
+      await coverLookupActions.expectArtCardUnselected(card(savedOrder[0]));
+      const saved = savedSecondArtbox();
+      await lookup.saveRemoteButton.click();
+      expect((await saved).status()).toBe(200);
+      await expect(lookup.modal).toBeHidden();
+      await expectEmptySecondArtbox(albumDetails);
+    });
+
+    await stepLogger.step('First artbox: the same long press and numbered clicks', async () => {
+      await albumDetails.coverShellArtbox(mainShell).hover();
+      await albumDetails.coverShellLookupButton(mainShell).click();
+      await coverLookupActions.waitForModalResultsReady();
+      await coverLookupActions.expectArtCardCheckmarked(card(SAME_RULES_FIRST));
+      await coverLookupActions.longPressArtCard(card(SAME_RULES_FIRST), '1');
+      await click(SAME_RULES_SECOND[0]);
+      await click(SAME_RULES_SECOND[1]);
+      await coverLookupActions.expectArtCardNumbered(card(SAME_RULES_FIRST), 1);
+      await coverLookupActions.expectArtCardNumbered(card(SAME_RULES_SECOND[0]), 2);
+      await coverLookupActions.expectArtCardNumbered(card(SAME_RULES_SECOND[1]), 3);
+      await expect(card(SAME_RULES_SPARE)).toHaveClass(/\bis-selection-limited\b/);
+      await lookup.saveRemoteButton.click();
+      await expect(lookup.modal).toBeHidden();
+      await expect(albumDetails.coverShellCoverStack(mainShell)).toHaveAttribute('data-album-details-cover-count', '3');
+    });
+
+    await stepLogger.step('First artbox: stepping its three covers never changes, blanks or reloads a one-cover second artbox', async () => {
+      await albumDetails.coverShellAddArtButton(secondShell).click();
+      await coverLookupActions.waitForModalResultsReady();
+      await click(SAME_RULES_SECOND[2]);
+      await coverLookupActions.expectArtCardCheckmarked(card(SAME_RULES_SECOND[2]));
+      const saved = savedSecondArtbox();
+      await lookup.saveRemoteButton.click();
+      expect((await saved).status()).toBe(200);
+      await expect(lookup.modal).toBeHidden();
+      await expect(albumDetails.coverShellCoverStack(secondShell)).toHaveCount(0);
+      await expect.poll(() => allDecoded(albumDetails.coverShellCoverStackRearPictures(mainShell))).toBe(true);
+      await expect.poll(() => allDecoded(albumDetails.coverShellFrontImage(secondShell))).toBe(true);
+      await stepKeepsOtherArtbox({
+        stepped: mainShell,
+        other: secondShell,
+        watched: await watchFrontPicture(secondShell),
+        steps: [[1, 1], [1, 2], [-1, 1], [-1, 0], [-1, 2], [1, 0]],
+      });
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+// Owner long-press rules (2026-12-09) in the first artbox's Cover Look Up. Each case owns an album of distinct local
+// images; the gallery lists the largest first, so the last name here is the first card on the page.
+const LONG_PRESS_ART = ['press-a.jpg', 'press-b.jpg', 'press-c.jpg', 'press-d.jpg'];
+
+async function withOwnedLookupAlbum(fixtures, { album }, scenario) {
+  const {
+    context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+    trackModalActions,
+  } = fixtures;
+  const target = { artist: 'Watcher Long Press Artist', album, year: 2011 };
+  const lookup = coverLookupActions.coverLookup;
+  const mainShell = trackModalActions.trackModal.mainCoverShell;
+  const openLookup = async () => {
+    await trackModalActions.trackModal.coverShellArtbox(mainShell).hover();
+    await trackModalActions.trackModal.coverShellLookupButton(mainShell).click();
+    await coverLookupActions.waitForModalResultsReady();
+  };
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step(`Add an album with ${LONG_PRESS_ART.length} distinct local images and open its Cover Look Up`, async () => {
+      await coverLookupActions.setProviderFixtureMode('no-results');
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      fixture = await createWatchedAlbumFixture({
+        ...target,
+        trackTitles: [`${album} One`, `${album} Two`],
+        localArtNames: LONG_PRESS_ART,
+        removeEmbeddedArtwork: true,
+        context,
+        managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      await expect(async () => {
+        await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(album)}`);
+        await galleryActions.waitForGalleryReady();
+        await galleryActions.selectAlbumDetailsByIdentityAndReadPayload({ ...target, year: String(target.year) }, 60000);
+      }).toPass({ timeout: 60000, intervals: [250, 500, 1000] });
+      await trackModalActions.waitForLoadedSummary();
+      await openLookup();
+    });
+    const names = (await lookup.artCardNames.allTextContents()).filter((name) => LONG_PRESS_ART.includes(name));
+    expect(names, 'every image of the album has its card').toHaveLength(LONG_PRESS_ART.length);
+    await expect(lookup.artCardNameWithin(lookup.firstSelectableArtCard)).toHaveText(names[0]);
+    await scenario({ cards: names.map((name) => lookup.localArtCardByName(name)), names, openLookup });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+}
+
+// Owner report 2026-12-09: with 1 and 2 selected and 1 not the first cover, deselecting 2 and long-pressing 1 unticked
+// 1 and put the checkmark on the first cover of the page. The pressed cover gets the checkmark, as it got its number.
+test('FTC-COVERS-064 long-pressing the only number left checkmarks that cover, never the first cover on the page', {
+  tag: '@area:cover-providers',
+}, async ({
+  context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, page, stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(180000);
+  const lookup = coverLookupActions.coverLookup;
+  await withOwnedLookupAlbum({
+    context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+    trackModalActions,
+  }, { album: 'Watcher Long Press Last Number' }, async ({ cards, names, openLookup }) => {
+    const [first, , one] = cards;
+    await stepLogger.step('Number a cover that is not first as 1 and the first cover as 2', async () => {
+      await lookup.artCardNameWithin(one).click();
+      await coverLookupActions.expectArtCardCheckmarked(one);
+      await coverLookupActions.longPressArtCard(one, '1');
+      await lookup.artCardNameWithin(first).click();
+      await coverLookupActions.expectArtCardNumbered(one, 1);
+      await coverLookupActions.expectArtCardNumbered(first, 2);
+    });
+
+    await stepLogger.step('Deselect 2, then long-press 1: only 1 is selected, with a checkmark', async () => {
+      await lookup.artCardNameWithin(first).click();
+      await coverLookupActions.expectArtCardUnselected(first);
+      await coverLookupActions.expectArtCardNumbered(one, 1);
+      await coverLookupActions.longPressArtCard(one, '✓');
+      await coverLookupActions.expectArtCardCheckmarked(one);
+      await coverLookupActions.expectArtCardUnselected(first);
+      await expect(lookup.activeArtCards).toHaveCount(1);
+    });
+
+    await stepLogger.step('Save, reopen: the long-pressed cover is the saved one', async () => {
+      const saved = page.waitForResponse((response) => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/utilities/cover-lookup/local-select');
+      await lookup.saveRemoteButton.click();
+      const response = await saved;
+      expect(response.status()).toBe(200);
+      expect((await response.json()).ok).toBe(true);
+      await expect(lookup.modal).toBeHidden();
+      await openLookup();
+      await coverLookupActions.expectArtCardCheckmarked(lookup.localArtCardByName(names[2]));
+      await coverLookupActions.expectArtCardUnselected(lookup.localArtCardByName(names[0]));
+      await expect(lookup.activeArtCards).toHaveCount(1);
+      await coverLookupActions.closeModal();
+    });
+  });
+});
+
+test('FTC-COVERS-064 a long press with no cover selected numbers the pressed cover', {
+  tag: '@area:cover-providers',
+}, async ({
+  context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(180000);
+  const lookup = coverLookupActions.coverLookup;
+  await withOwnedLookupAlbum({
+    context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+    trackModalActions,
+  }, { album: 'Watcher Long Press From None' }, async ({ cards, names }) => {
+    await stepLogger.step('One click on the cover ticked when Cover Look Up opens unticks it', async () => {
+      // Owner 2026-11-16: clicking the only ticked cover unticks it, the album's current cover included.
+      await expect(lookup.activeArtCards).toHaveCount(1);
+      const opening = cards[names.indexOf(await lookup.artCardNameWithin(lookup.activeArtCards.first()).textContent())];
+      await coverLookupActions.expectArtCardCheckmarked(opening);
+      await lookup.artCardNameWithin(opening).click();
+      await coverLookupActions.expectArtCardUnselected(opening);
+      await expect(lookup.activeArtCards).toHaveCount(0);
+    });
+    await stepLogger.step('Long-press a cover: numbered mode starts with it as 1', async () => {
+      await coverLookupActions.longPressArtCard(cards[1], '1');
+      await coverLookupActions.expectArtCardNumbered(cards[1], 1);
+      await expect(lookup.activeArtCards).toHaveCount(1);
+    });
+  });
+});
+
+test('FTC-COVERS-064 a long press on the checkmarked cover numbers it', {
+  tag: '@area:cover-providers',
+}, async ({
+  context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(180000);
+  const lookup = coverLookupActions.coverLookup;
+  await withOwnedLookupAlbum({
+    context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+    trackModalActions,
+  }, { album: 'Watcher Long Press Checkmarked' }, async ({ cards }) => {
+    await stepLogger.step('Checkmark a cover, then long-press it: it becomes 1', async () => {
+      await lookup.artCardNameWithin(cards[2]).click();
+      await coverLookupActions.expectArtCardCheckmarked(cards[2]);
+      await coverLookupActions.longPressArtCard(cards[2], '1');
+      await coverLookupActions.expectArtCardNumbered(cards[2], 1);
+      await expect(lookup.activeArtCards).toHaveCount(1);
+    });
+  });
+});
+
+test('FTC-COVERS-064 a long press on another cover numbers it and unselects the checkmarked one', {
+  tag: '@area:cover-providers',
+}, async ({
+  context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(180000);
+  const lookup = coverLookupActions.coverLookup;
+  await withOwnedLookupAlbum({
+    context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+    trackModalActions,
+  }, { album: 'Watcher Long Press Another' }, async ({ cards }) => {
+    await stepLogger.step('Checkmark a cover, then long-press another: only the pressed one is selected, as 1', async () => {
+      await lookup.artCardNameWithin(cards[1]).click();
+      await coverLookupActions.expectArtCardCheckmarked(cards[1]);
+      await coverLookupActions.longPressArtCard(cards[3], '1');
+      await coverLookupActions.expectArtCardNumbered(cards[3], 1);
+      await coverLookupActions.expectArtCardUnselected(cards[1]);
+      await expect(lookup.activeArtCards).toHaveCount(1);
+    });
+  });
+});
+
+test('FTC-COVERS-064 with every number unselected a long press ends numbered mode and checkmarks the pressed cover', {
+  tag: '@area:cover-providers',
+}, async ({
+  context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(180000);
+  const lookup = coverLookupActions.coverLookup;
+  await withOwnedLookupAlbum({
+    context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+    trackModalActions,
+  }, { album: 'Watcher Long Press None Left' }, async ({ cards }) => {
+    await stepLogger.step('Number two covers, then unselect both', async () => {
+      await lookup.artCardNameWithin(cards[1]).click();
+      await coverLookupActions.longPressArtCard(cards[1], '1');
+      await lookup.artCardNameWithin(cards[2]).click();
+      await coverLookupActions.expectArtCardNumbered(cards[2], 2);
+      await lookup.artCardNameWithin(cards[1]).click();
+      await lookup.artCardNameWithin(cards[2]).click();
+      await expect(lookup.activeArtCards).toHaveCount(0);
+    });
+    await stepLogger.step('Long-press another cover: it is the one checkmark, and clicks choose one cover again', async () => {
+      await coverLookupActions.longPressArtCard(cards[3], '✓');
+      await coverLookupActions.expectArtCardCheckmarked(cards[3]);
+      await expect(lookup.activeArtCards).toHaveCount(1);
+      await lookup.artCardNameWithin(cards[0]).click();
+      await coverLookupActions.expectArtCardCheckmarked(cards[0]);
+      await coverLookupActions.expectArtCardUnselected(cards[3]);
+      await expect(lookup.activeArtCards).toHaveCount(1);
+    });
+  });
+});
+
+// Owner 2026-12-09: "the first cover in cover look up sometimes does not respond to the long press".
+test('FTC-COVERS-064 the first cover on the page takes a long press like every other cover', {
+  tag: '@area:cover-providers',
+}, async ({
+  context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(180000);
+  const lookup = coverLookupActions.coverLookup;
+  await withOwnedLookupAlbum({
+    context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+    trackModalActions,
+  }, { album: 'Watcher Long Press First Cover' }, async ({ cards }) => {
+    const [first, other] = cards;
+    await stepLogger.step('With another cover checkmarked, long-press the first cover: it becomes 1', async () => {
+      await lookup.artCardNameWithin(other).click();
+      await coverLookupActions.expectArtCardCheckmarked(other);
+      await coverLookupActions.longPressArtCard(first, '1');
+      await coverLookupActions.expectArtCardNumbered(first, 1);
+      await coverLookupActions.expectArtCardUnselected(other);
+    });
+    await stepLogger.step('Long-press it again as the only number: it is the checkmarked cover', async () => {
+      await coverLookupActions.longPressArtCard(first, '✓');
+      await coverLookupActions.expectArtCardCheckmarked(first);
+      await expect(lookup.activeArtCards).toHaveCount(1);
+    });
+    await stepLogger.step('Untick it, then long-press it with no cover selected: it becomes 1', async () => {
+      await lookup.artCardNameWithin(first).click();
+      await expect(lookup.activeArtCards).toHaveCount(0);
+      await coverLookupActions.longPressArtCard(first, '1');
+      await coverLookupActions.expectArtCardNumbered(first, 1);
+      await expect(lookup.activeArtCards).toHaveCount(1);
+    });
+  });
+});
+
+// A watched album whose first artbox holds an ordered selection of three covers (and, when asked, a second artbox
+// with a fourth image), saved through Cover Look Up. Its folder also holds spare images no artbox shows.
+async function prepareCoverStackAlbum({
+  target, ownedDirectoryName, secondArtbox = false, context, coverLookupActions, galleryActions,
+  libraryFilesystemWatcherActions, managedAppLifecycle, page, trackModalActions,
+}) {
+  const lookup = coverLookupActions.coverLookup;
+  const albumDetails = trackModalActions.trackModal;
+  const mainShell = albumDetails.mainCoverShell;
+  const card = (name) => lookup.localArtCardByName(name);
+  await coverLookupActions.setProviderFixtureMode('no-results');
+  await galleryActions.goto('/?surface=albums');
+  await galleryActions.waitForGalleryReady();
+  const status = await libraryFilesystemWatcherActions.readStatus();
+  const fixture = await createWatchedAlbumFixture({
+    ...target,
+    trackTitles: [`${target.album} One`, `${target.album} Two`],
+    createLocalArt: true,
+    localArtNames: [...FIRST_ARTBOX_ART, SECOND_ARTBOX_ART, ...SPARE_ART],
+    removeEmbeddedArtwork: true,
+    ownedDirectoryName,
+    context,
+    managedAppLifecycle,
+  });
+  try {
+    await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+    await openWatchedAlbumDetails({ target, galleryActions, trackModalActions });
+    await albumDetails.coverShellArtbox(mainShell).hover();
+    await albumDetails.coverShellLookupButton(mainShell).click();
+    await coverLookupActions.waitForModalResultsReady();
+    await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0])).click();
+    await expect(card(FIRST_ARTBOX_ART[0])).toHaveClass(/\bis-active\b/);
+    // Holding the selected cover turns on numbered selection; the next picks join it in order.
+    const box = await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0])).boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await expect(lookup.artCardCheck(card(FIRST_ARTBOX_ART[0]))).toHaveText('1', { timeout: 5000 });
+    await page.mouse.up();
+    for (const art of FIRST_ARTBOX_ART.slice(1)) await lookup.artCardNameWithin(card(art)).click();
+    for (const [index, art] of FIRST_ARTBOX_ART.entries()) {
+      await expect(lookup.artCardCheck(card(art))).toHaveText(String(index + 1));
+    }
+    const saved = page.waitForResponse((response) => response.request().method() === 'PUT'
+      && /\/albums\/\d+\/selected-covers$/.test(new URL(response.url()).pathname));
+    await lookup.saveRemoteButton.click();
+    expect((await saved).status()).toBe(200);
+    await expect(lookup.modal).toBeHidden();
+    await expect(albumDetails.coverShellCoverStack(mainShell)).toHaveAttribute('data-album-details-cover-count', '3');
+    if (secondArtbox) {
+      const secondShell = albumDetails.additionalCoverShell;
+      await mainShell.click({ button: 'right' });
+      await galleryActions.galleryPage.albumCard.contextMenu
+        .getByRole('button', { name: 'Add another artbox', exact: true }).click();
+      await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
+      await coverLookupActions.waitForModalResultsReady();
+      await lookup.artCardNameWithin(card(SECOND_ARTBOX_ART)).click();
+      await expect(card(SECOND_ARTBOX_ART)).toHaveClass(/\bis-active\b/);
+      const savedSecond = page.waitForResponse((response) => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/utilities/cover-lookup/additional-artwork');
+      await lookup.saveRemoteButton.click();
+      expect((await savedSecond).status()).toBe(200);
+      await expect(lookup.modal).toBeHidden();
+      await expect(albumDetails.coverShellCoverButton(secondShell)).toBeVisible();
+    }
+    return fixture;
+  } catch (error) {
+    await fixture.cleanup({ context, managedAppLifecycle, originalFailure: error });
+    throw error;
+  }
+}
+
+async function openWatchedAlbumDetails({ target, galleryActions, trackModalActions }) {
+  await expect(async () => {
+    await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(target.album)}`);
+    await galleryActions.waitForGalleryReady();
+    await galleryActions.selectAlbumDetailsByIdentityAndReadPayload({ ...target, year: String(target.year) }, 60000);
+  }).toPass({ timeout: 60000, intervals: [250, 500, 1000] });
+  await trackModalActions.waitForLoadedSummary();
+}
+
+const COVER_SHUFFLE_TARGET = Object.freeze({
+  artist: 'Watcher Cover Shuffle Artist',
+  album: 'Watcher Cover Shuffle Album',
+  year: 2011,
+});
+
+// Owner 2026-12-09 (Sandbox1): "On multi-cover artbox after a movement of covers and covers settling into new places
+// I see a blink on the front cover, as it reloads." Every cover the stack shows keeps its decoded picture through the
+// shuffle and after it settles: no cover is ever blank, and no picture the stack already showed loads again.
+test('FTC-COVERS-067 a three-cover artbox shuffle settles without blanking or reloading any cover', {
+  tag: '@area:cover-providers',
+}, async ({
+  context,
+  coverLookupActions,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const albumDetails = trackModalActions.trackModal;
+  const mainShell = albumDetails.mainCoverShell;
+  const stack = albumDetails.coverShellCoverStack(mainShell);
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('Save an ordered selection of three covers in the first artbox', async () => {
+      fixture = await prepareCoverStackAlbum({
+        target: COVER_SHUFFLE_TARGET, ownedDirectoryName: 'watcher-cover-shuffle', context, coverLookupActions,
+        galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, page, trackModalActions,
+      });
+      await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '0');
+      await expect(stack).not.toHaveClass(/\bis-shuffling\b/);
+    });
+
+    for (const { direction, from, to, label } of [
+      { direction: 1, from: '0', to: '1', label: 'Next' },
+      { direction: -1, from: '1', to: '0', label: 'Previous' },
+    ]) {
+      await stepLogger.step(`${label}: every cover keeps its decoded picture through the shuffle and after it settles`, async () => {
+        await expect(stack).toHaveAttribute('data-album-details-cover-active-index', from);
+        // Every picture the stack shows has arrived before the shuffle starts.
+        await expect.poll(async () => {
+          const recorder = await recordCoverStackFrames(albumDetails);
+          const { samples } = await recorder.finish();
+          const last = samples.at(-1);
+          return last.front.decoded && last.rears.length === 2 && last.rears.every((rear) => rear.decoded);
+        }, { timeout: 15000 }).toBe(true);
+        const coverRequests = observeCoverRequests(page);
+        const recorder = await recordCoverStackFrames(albumDetails);
+        await albumDetails.coverShellCoverStackStep(mainShell, direction).click();
+        await expect(stack).toHaveAttribute('data-album-details-cover-active-index', to);
+        await expect(stack).not.toHaveClass(/\bis-shuffling\b/, { timeout: 5000 });
+        // A blink after the covers settle would come in the next few frames.
+        await page.waitForTimeout(800);
+        const { samples, loads, before, after } = await recorder.finish();
+        const requests = coverRequests.stop();
+        const frames = samples.filter((entry) => entry.source === 'frame');
+        expect(frames.length, 'the recorder saw the whole shuffle frame by frame').toBeGreaterThan(30);
+        for (const [index, entry] of samples.entries()) {
+          const at = `${Math.round(entry.at - samples[0].at)} ms`;
+          expect(entry.front.decoded && entry.front.shown, `the front cover shows its picture at ${at}: ${JSON.stringify({
+            source: entry.source, activeIndex: entry.activeIndex, front: entry.front, previous: samples[index - 1]?.front,
+          })}`).toBe(true);
+          expect(entry.partlyDrawn, `no partly drawn image at ${at}`).toEqual([]);
+          for (const rear of entry.rears.filter((candidate) => candidate.opacity > 0.01)) {
+            expect(rear.decoded, `rear cover ${rear.index} shows its picture at ${at}`).toBe(true);
+          }
+          for (const ghost of entry.ghosts.filter((candidate) => candidate.opacity > 0.01)) {
+            expect(ghost.decoded, `the leaving cover shows its picture at ${at}`).toBe(true);
+          }
+        }
+        // The stack only moves the pictures it shows: none loads again, and none is fetched again.
+        expect(loads.filter((load) => load.role !== 'ghost'), 'no stack cover loads its picture again').toEqual([]);
+        const shownSources = new Set(samples.flatMap((entry) => [entry.front.src, ...entry.rears.map((rear) => rear.src)]));
+        expect(requests.filter((request) => shownSources.has(request.url)), 'no shown picture is fetched again').toEqual([]);
+        // The cover that rose shows the picture it showed at the back; the one that left shows its picture at the back.
+        expect(after.front, 'the new front cover keeps its picture').toBe(before.rears[to]);
+        expect(after.rears[from], 'the cover that went behind keeps its picture').toBe(before.front);
+        expect(new Set([after.front, ...Object.values(after.rears)]).size, 'three different pictures').toBe(3);
+      });
+    }
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+const SAVED_COVERS_TARGET = Object.freeze({
+  artist: 'Watcher Saved Covers Artist',
+  album: 'Watcher Saved Covers Album',
+  year: 2013,
+});
+// After the save is confirmed, the first artbox shows the saved front picture, decoded, within this budget.
+const SAVED_COVER_SHOWN_BUDGET_MS = 250;
+
+// Owner 2026-12-09: after selecting two covers in Cover Look Up and clicking Save, Album Details showed the front
+// artbox as an empty dark card for a while, then the new cover drawn in from the top over a white box. The artboxes
+// show the saved pictures at once, from the pictures Cover Look Up's cards already decoded (or the selection's
+// preview), and never an empty card or a partly drawn image.
+test('FTC-COVERS-069 a saved two-cover selection shows in the artboxes at once, never blank or partly drawn', {
+  tag: '@area:cover-providers',
+}, async ({
+  context,
+  coverLookupActions,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const lookup = coverLookupActions.coverLookup;
+  const albumDetails = trackModalActions.trackModal;
+  const mainShell = albumDetails.mainCoverShell;
+  const card = (name) => lookup.localArtCardByName(name);
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('Open Cover Look Up on a watched album and number two covers', async () => {
+      await coverLookupActions.setProviderFixtureMode('no-results');
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      fixture = await createWatchedAlbumFixture({
+        ...SAVED_COVERS_TARGET,
+        trackTitles: [`${SAVED_COVERS_TARGET.album} One`, `${SAVED_COVERS_TARGET.album} Two`],
+        createLocalArt: true,
+        localArtNames: [...FIRST_ARTBOX_ART, ...SPARE_ART],
+        removeEmbeddedArtwork: true,
+        ownedDirectoryName: 'watcher-saved-covers',
+        context,
+        managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      await openWatchedAlbumDetails({ target: SAVED_COVERS_TARGET, galleryActions, trackModalActions });
+      await expect(albumDetails.coverShellCoverButton(mainShell)).toBeVisible();
+      await albumDetails.coverShellArtbox(mainShell).hover();
+      await albumDetails.coverShellLookupButton(mainShell).click();
+      await coverLookupActions.waitForModalResultsReady();
+      await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0])).click();
+      await expect(card(FIRST_ARTBOX_ART[0])).toHaveClass(/\bis-active\b/);
+      const box = await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0])).boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await expect(lookup.artCardCheck(card(FIRST_ARTBOX_ART[0]))).toHaveText('1', { timeout: 5000 });
+      await page.mouse.up();
+      await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[1])).click();
+      await expect(lookup.artCardCheck(card(FIRST_ARTBOX_ART[1]))).toHaveText('2');
+    });
+
+    await stepLogger.step('Save: the artboxes show the saved pictures at once, never blank or partly drawn', async () => {
+      const recorder = await recordCoverStackFrames(albumDetails);
+      const saved = page.waitForResponse((response) => response.request().method() === 'PUT'
+        && /\/albums\/\d+\/selected-covers$/.test(new URL(response.url()).pathname));
+      await lookup.saveRemoteButton.click();
+      expect((await saved).status()).toBe(200);
+      await expect(lookup.modal).toBeHidden();
+      const stack = albumDetails.coverShellCoverStack(mainShell);
+      await expect(stack).toHaveAttribute('data-album-details-cover-count', '2');
+      // Until every picture the artboxes show has arrived, and a little after, in case one is drawn again.
+      await expect.poll(async () => {
+        const probe = await recordCoverStackFrames(albumDetails);
+        const last = (await probe.finish()).samples.at(-1);
+        return last.front.decoded && last.rears.length === 1 && last.rears[0].decoded;
+      }, { timeout: 15000 }).toBe(true);
+      await page.waitForTimeout(800);
+      const { samples, before, after, savedAt } = await recorder.finish();
+      expect(savedAt.length, 'the recorder saw the confirmed save').toBe(1);
+      expect(after.front, 'the front artbox now shows the first saved cover').not.toBe(before.front);
+      expect(Object.values(after.rears), 'the rear card shows the second saved cover').toHaveLength(1);
+      for (const [index, entry] of samples.entries()) {
+        const at = `${Math.round(entry.at - savedAt[0])} ms after the save`;
+        expect(entry.front.decoded && entry.front.shown, `the front artbox shows a whole picture at ${at}: ${JSON.stringify({
+          source: entry.source, activeIndex: entry.activeIndex, front: entry.front, previous: samples[index - 1]?.front,
+        })}`).toBe(true);
+        expect(entry.partlyDrawn, `no partly drawn image at ${at}`).toEqual([]);
+        for (const rear of entry.rears.filter((candidate) => candidate.opacity > 0.01)) {
+          expect(rear.decoded && rear.shown, `the rear card shows a whole picture at ${at}`).toBe(true);
+        }
+      }
+      const shownSaved = samples.find((entry) => entry.at >= savedAt[0] && entry.front.tone === after.front
+        && entry.front.decoded && entry.front.shown);
+      expect(shownSaved, 'the saved front picture shows').toBeTruthy();
+      expect(shownSaved.at - savedAt[0], 'the saved front picture shows at once after the save is confirmed')
+        .toBeLessThanOrEqual(SAVED_COVER_SHOWN_BUDGET_MS);
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+const FULL_SIZE_ART_TARGET = Object.freeze({
+  artist: 'Watcher Full Size Art Artist',
+  album: 'Watcher Full Size Art Album',
+  year: 2012,
+});
+// The full-size viewer shows a preloaded picture fully decoded within this budget of the click (owner 2026-12-09:
+// "when I click into full size i don't want to see it being loading long time").
+const PRELOADED_FULL_SIZE_ART_BUDGET_MS = 150;
+
+function withoutSize(source, base) {
+  const url = new URL(source, base);
+  url.searchParams.delete('size');
+  return url.href;
+}
+
+// Owner 2026-12-09: full-size art opened from Album Details "often loads very slowly"; it must open at once. Album
+// Details preloads the full-size picture of each cover its artboxes show (at most four), and nothing else in the
+// folder. Clicked before that finishes, the viewer shows the decoded preview at once and then the full picture.
+test('FTC-COVERS-068 Album Details art opens full size at once from its preload, and early as its preview', {
+  tag: '@area:cover-providers',
+}, async ({
+  context,
+  coverLookupActions,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const albumDetails = trackModalActions.trackModal;
+  const mainShell = albumDetails.mainCoverShell;
+  const secondShell = albumDetails.additionalCoverShell;
+  let fixture;
+  let originalFailure;
+  // The viewer address of each cover the artboxes show: the front cover's, the rear covers', the second artbox's.
+  const readShownArt = async () => {
+    const triggers = page.locator(albumDetails.artboxArtSelectors.lightboxTrigger);
+    const rears = page.locator(albumDetails.artboxArtSelectors.rearImage);
+    const base = page.url();
+    // parity-check: allow-read-only-measurement-evaluate -- read each artbox's viewer address
+    const triggerSources = await triggers.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-cover-src')));
+    // parity-check: allow-read-only-measurement-evaluate -- read each rear cover's preview address
+    const rearSources = await rears.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('src')));
+    return [...triggerSources.map((source) => new URL(source, base).href), ...rearSources.map((source) => withoutSize(source, base))];
+  };
+  const isFullSize = (url) => !new URL(url).searchParams.has('size');
+  try {
+    await stepLogger.step('Save three covers in the first artbox and one in a second artbox', async () => {
+      fixture = await prepareCoverStackAlbum({
+        target: FULL_SIZE_ART_TARGET, ownedDirectoryName: 'watcher-full-size-art', secondArtbox: true, context,
+        coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, page, trackModalActions,
+      });
+    });
+
+    await stepLogger.step('Opening Album Details preloads the full-size art of its four shown covers, and nothing else', async () => {
+      await trackModalActions.close();
+      const coverRequests = observeCoverRequests(page);
+      await openWatchedAlbumDetails({ target: FULL_SIZE_ART_TARGET, galleryActions, trackModalActions });
+      await expect(albumDetails.coverShellCoverStack(mainShell)).toHaveAttribute('data-album-details-cover-count', '3');
+      await expect(albumDetails.coverShellCoverButton(secondShell)).toBeVisible();
+      const shownArt = await readShownArt();
+      expect(new Set(shownArt).size, 'four covers show: three in the first artbox, one in the second').toBe(4);
+      await expect.poll(() => coverRequests.requests.filter((request) => isFullSize(request.url)).map((request) => request.url).sort(), {
+        timeout: 15000,
+      }).toEqual([...shownArt].sort());
+      // Idle: nothing more is fetched at full size, so no spare image of the folder is preloaded.
+      await page.waitForTimeout(1500);
+      const fullSize = coverRequests.stop().filter((request) => isFullSize(request.url)).map((request) => request.url);
+      expect(fullSize.sort(), 'only the shown covers are preloaded, each once').toEqual([...shownArt].sort());
+    });
+
+    for (const { label, shell } of [{ label: 'front cover', shell: mainShell }, { label: 'second artbox', shell: secondShell }]) {
+      await stepLogger.step(`After idle, the ${label} opens full size at once with no new fetch`, async () => {
+        const fullSource = new URL(await albumDetails.coverShellCoverButton(shell).getAttribute('data-cover-src'), page.url()).href;
+        const coverRequests = observeCoverRequests(page);
+        const recorder = await recordLightboxFrames(albumDetails);
+        await albumDetails.coverShellCoverButton(shell).click();
+        await expect(albumDetails.lightboxImage).toBeVisible();
+        // parity-check: allow-read-only-measurement-evaluate -- read the viewer's shown address
+        await expect.poll(async () => albumDetails.lightboxImage.evaluate((image) => image.currentSrc)).toBe(fullSource);
+        const { clickedAt, samples } = await recorder.finish();
+        const requests = coverRequests.stop();
+        expect(clickedAt, 'the click on the art was recorded').not.toBeNull();
+        const opened = samples.filter((entry) => entry.at >= clickedAt && entry.open);
+        const shownFull = opened.find((entry) => entry.imageShown && entry.decoded && entry.src === fullSource);
+        expect(shownFull, 'the full-size picture shows decoded').toBeTruthy();
+        expect(shownFull.at - clickedAt, 'full size shows within the budget').toBeLessThanOrEqual(PRELOADED_FULL_SIZE_ART_BUDGET_MS);
+        expect(opened.filter((entry) => entry.loadingShown || !entry.imageShown), 'never a spinner or an empty viewer').toEqual([]);
+        expect(requests.filter((request) => request.url === fullSource), 'the preloaded picture is not fetched again').toEqual([]);
+        await trackModalActions.closeCoverLightbox();
+      });
+    }
+
+    await stepLogger.step('Clicked at once on opening, the viewer shows the preview, then full size, never blank', async () => {
+      await trackModalActions.close();
+      const coverRequests = observeCoverRequests(page);
+      await openWatchedAlbumDetails({ target: FULL_SIZE_ART_TARGET, galleryActions, trackModalActions });
+      const trigger = albumDetails.coverShellCoverButton(mainShell);
+      const fullSource = new URL(await trigger.getAttribute('data-cover-src'), page.url()).href;
+      const recorder = await recordLightboxFrames(albumDetails);
+      await trigger.click();
+      await expect(albumDetails.lightboxImage).toBeVisible();
+      // parity-check: allow-read-only-measurement-evaluate -- read the viewer's decoded address
+      await expect.poll(async () => albumDetails.lightboxImage.evaluate(
+        (image) => (image.complete && image.naturalWidth > 0 ? image.currentSrc : ''),
+      ), { timeout: 15000 }).toBe(fullSource);
+      await page.waitForTimeout(300);
+      const { clickedAt, samples } = await recorder.finish();
+      const requests = coverRequests.stop();
+      const opened = samples.filter((entry) => entry.at >= clickedAt && entry.open);
+      expect(opened.length).toBeGreaterThan(0);
+      for (const entry of opened) {
+        const at = `${Math.round(entry.at - clickedAt)} ms`;
+        expect(entry.loadingShown, `no spinner at ${at}`).toBe(false);
+        expect(entry.imageShown && entry.decoded, `the viewer shows a decoded picture at ${at}`).toBe(true);
+      }
+      const fullFrom = opened.findIndex((entry) => entry.src === fullSource);
+      expect(fullFrom, 'the viewer reaches full size').toBeGreaterThanOrEqual(0);
+      expect(opened.slice(fullFrom).every((entry) => entry.src === fullSource), 'full size stays once shown').toBe(true);
+      expect(requests.filter((request) => request.url === fullSource).length, 'one fetch of the full-size picture')
+        .toBeLessThanOrEqual(1);
+      await trackModalActions.closeCoverLightbox();
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+const RELEASE_SAVE_TARGET = Object.freeze({
+  artist: 'Watcher Release Save Artist',
+  album: 'Watcher Release Save Album',
+  year: 2002,
+});
+// Two more releases of the same album, so Album Details shows three release tabs.
+const RELEASE_SAVE_SIBLING_YEARS = [2003, 2014];
+
+// Every frame from `from`: Album Details stays open on the same release tab with no "album changed" toast, both
+// artboxes stay, each shows a decoded picture, and each picture is its cover before or after the save, never a
+// blank, a placeholder or another picture; once a picture turns to its cover after the save it stays.
+function expectArtboxesSteady(samples, from, { tab, before, after }) {
+  const watched = samples.filter((entry) => entry.at >= from);
+  expect(watched.length).toBeGreaterThan(0);
+  const turned = [false, false];
+  for (const entry of watched) {
+    const at = `${Math.round(entry.at - from)} ms (${entry.source})`;
+    expect(entry.open, `Album Details stays open at ${at}`).toBe(true);
+    expect(entry.tab, `the release tab stays at ${at}`).toBe(tab);
+    expect(entry.toasts.filter((text) => /album changed/i.test(text)), `no "album changed" alert at ${at}`).toEqual([]);
+    expect(entry.artboxes.map((artbox) => artbox.second), `both artboxes show at ${at}`).toEqual([false, true]);
+    entry.artboxes.forEach((artbox, index) => {
+      const label = index ? 'second artbox' : 'first artbox';
+      if (after[index] === '') {
+        // The first artbox after removing all its covers: its old picture until the empty artbox replaces it.
+        if (!artbox.shown || artbox.tone === '') turned[index] = true;
+        else expect(turned[index] ? 'old picture back' : artbox.tone, `${label} at ${at}`).toBe(before[index]);
+        return;
+      }
+      expect(artbox.shown && artbox.decoded, `${label} shows a decoded picture at ${at} (${artbox.src})`).toBe(true);
+      expect([before[index], after[index]], `${label} shows its old or new cover at ${at} (${artbox.src})`)
+        .toContain(artbox.tone);
+      if (artbox.tone === after[index]) turned[index] = true;
+      else expect(turned[index], `${label} never goes back to its old cover at ${at}`).toBe(false);
+    });
+  }
+}
+
+// The album's gallery card behind Album Details turns to its new cover once, through the optimistic update: never
+// blank, and never drawn again or fetched again when the save completes, the status poll answers or the gallery
+// refreshes (owner 2026-12-11: "it got selected in the gallery in the background - and then it reloaded extra time").
+// Pending owner approval (2026-12-11, "I still saw art blinking in the gallery after a change of cover"): from Save until
+// settled no frame shows a placeholder, a faded picture or a smaller picture than the card showed before the save.
+function expectGalleryCardChangesOnce(samples, from, requests) {
+  const watched = samples.filter((entry) => entry.at >= from);
+  const startWidth = watched[0].card.width;
+  const changes = { tone: [], src: [] };
+  // After removing all its covers the card ends with no picture: its old picture until then, never back.
+  const endsEmpty = !watched.at(-1).card.shown;
+  let emptied = false;
+  let previous = null;
+  for (const entry of watched) {
+    const at = `${Math.round(entry.at - from)} ms (${entry.source})`;
+    expect(entry.card.present, `the gallery card is there at ${at}`).toBe(true);
+    if (endsEmpty && !entry.card.shown) emptied = true;
+    else {
+      expect(emptied, `the gallery card never shows a picture again once emptied, at ${at}`).toBe(false);
+      expect(entry.card.shown && entry.card.decoded, `the gallery card shows a decoded picture at ${at} (${entry.card.src})`)
+        .toBe(true);
+      expect(entry.card.placeholder, `the gallery card shows no placeholder at ${at}`).toBe(false);
+      expect(entry.card.opacity, `the gallery card's picture is fully drawn, not fading in, at ${at} (${entry.card.src})`)
+        .toBeGreaterThanOrEqual(0.99);
+      expect(entry.card.width, `the gallery card never shows a smaller picture at ${at} (${entry.card.src})`)
+        .toBeGreaterThanOrEqual(startWidth);
+    }
+    if (previous && entry.card.tone !== previous.tone) changes.tone.push(at);
+    if (previous && entry.card.src !== previous.src) changes.src.push(`${at}: ${entry.card.src}`);
+    previous = entry.card;
+  }
+  expect(changes.tone.length, `the card's picture changes at most once: ${changes.tone.join(', ')}`).toBeLessThanOrEqual(1);
+  expect(changes.src, 'the card is drawn again only for its new cover').toHaveLength(changes.tone.length);
+  const production = watched.at(-1).card.production;
+  if (production) {
+    const fetched = requests.filter((request) => request.url.endsWith(production) || request.url.includes(production));
+    expect(fetched.length, `the card's new cover is fetched at most once (${production})`).toBeLessThanOrEqual(1);
+  }
+}
+
+// Owner 2026-12-11 (Sandbox1, Dragonland - Holy War, three releases, two artboxes): changing the first artbox's
+// cover, or removing all its covers, and saving made the second artbox disappear, closed Album Details and showed
+// "album changed". "Album details should stay on screen, second artbox should not disappear." And: "There should be
+// no blinking when selecting a cover in first or second artbox - not even for a split second".
+test('FTC-COVERS-072 a cover save on a two-artbox album with three releases keeps Album Details, its tab and both artboxes', {
+  tag: '@area:cover-providers',
+}, async ({
+  context,
+  coverLookupActions,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(300000);
+  const lookup = coverLookupActions.coverLookup;
+  const albumDetails = trackModalActions.trackModal;
+  const mainShell = albumDetails.mainCoverShell;
+  const secondShell = albumDetails.additionalCoverShell;
+  const card = (name) => lookup.localArtCardByName(name);
+  const readTones = async () => {
+    const recorder = await recordArtboxPictureFrames(albumDetails);
+    const { samples } = await recorder.finish();
+    return samples.at(-1);
+  };
+  // Selects in one artbox's Cover Look Up, saves, and checks every frame from the first click to the settled reload.
+  const saveSteadily = async ({ open, choose, firstChanges }) => {
+    const settled = await readTones();
+    const tab = settled.tab;
+    expect(tab, 'a release tab is selected').not.toBe('');
+    const before = settled.artboxes.map((artbox) => artbox.tone);
+    expect(before.every(Boolean), 'both artboxes show a picture before the save').toBe(true);
+    await open();
+    await coverLookupActions.waitForModalResultsReady();
+    const recorder = await recordArtboxPictureFrames(albumDetails, {
+      card: { name: RELEASE_SAVE_TARGET.album, year: String(RELEASE_SAVE_TARGET.year) },
+    });
+    const coverRequests = observeCoverRequests(page);
+    // parity-check: allow-read-only-measurement-evaluate -- read the samples' clock
+    const startedAt = await page.evaluate(() => performance.now());
+    await choose();
+    await lookup.saveRemoteButton.click();
+    await expect(lookup.modal).toBeHidden();
+    // The save's reload and the status refresh after it.
+    await expect.poll(async () => (await readTones()).artboxes[0].tone !== before[0], { timeout: 15000 })
+      .toBe(firstChanges);
+    await page.waitForTimeout(4000);
+    const { samples } = await recorder.finish();
+    const requests = coverRequests.stop();
+    const final = samples.at(-1);
+    const after = final.artboxes.map((artbox) => artbox.tone);
+    expect(after[1], 'the second artbox keeps its picture').toBe(before[1]);
+    expectArtboxesSteady(samples, startedAt, { tab, before, after });
+    expectGalleryCardChangesOnce(samples, startedAt, requests);
+    await expect(albumDetails.dialog).toBeVisible();
+    await expect(albumDetails.coverShellCoverButton(secondShell)).toBeVisible();
+    return { tab, after };
+  };
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('Add an album with three releases and open the first in Album Details', async () => {
+      await coverLookupActions.setProviderFixtureMode('no-results');
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      fixture = await createWatchedAlbumFixture({
+        ...RELEASE_SAVE_TARGET,
+        albumFolderName: `${RELEASE_SAVE_TARGET.album} (${RELEASE_SAVE_TARGET.year})`,
+        trackTitles: ['Release Save One', 'Release Save Two'],
+        createLocalArt: true,
+        localArtNames: [...FIRST_ARTBOX_ART, SECOND_ARTBOX_ART, ...SPARE_ART],
+        removeEmbeddedArtwork: true,
+        ownedDirectoryName: 'watcher-release-save',
+        context,
+        managedAppLifecycle,
+      });
+      for (const year of RELEASE_SAVE_SIBLING_YEARS) {
+        await fixture.createSiblingAlbum({
+          album: RELEASE_SAVE_TARGET.album, folderName: `${RELEASE_SAVE_TARGET.album} (${year})`, year,
+          // The same songs, so the server finds them versions of one album (shares_tracks).
+          trackTitles: ['Release Save One', 'Release Save Two'],
+        });
+      }
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      await openWatchedAlbumDetails({ target: RELEASE_SAVE_TARGET, galleryActions, trackModalActions });
+      await expect.poll(() => trackModalActions.readReleaseTabLabels(), { timeout: 30000 }).toHaveLength(3);
+    });
+
+    await stepLogger.step('Give the second artbox its own cover', async () => {
+      await mainShell.click({ button: 'right' });
+      await galleryActions.galleryPage.albumCard.contextMenu
+        .getByRole('button', { name: 'Add another artbox', exact: true }).click();
+      await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
+      await coverLookupActions.waitForModalResultsReady();
+      await lookup.artCardNameWithin(card(SECOND_ARTBOX_ART)).click();
+      await expect(card(SECOND_ARTBOX_ART)).toHaveClass(/\bis-active\b/);
+      await lookup.saveRemoteButton.click();
+      await expect(lookup.modal).toBeHidden();
+      await expect(albumDetails.coverShellCoverButton(secondShell)).toBeVisible();
+      await expect.poll(async () => (await readTones()).artboxes.map((artbox) => Boolean(artbox.tone)), { timeout: 15000 })
+        .toEqual([true, true]);
+    });
+
+    const openFirstLookup = async () => {
+      await albumDetails.coverShellArtbox(mainShell).hover();
+      await albumDetails.coverShellLookupButton(mainShell).click();
+    };
+    await stepLogger.step('Change the first artbox cover and save: nothing closes, blinks or disappears', async () => {
+      await saveSteadily({
+        open: openFirstLookup,
+        choose: async () => {
+          await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[1])).click();
+          await expect(card(FIRST_ARTBOX_ART[1])).toHaveClass(/\bis-active\b/);
+        },
+        firstChanges: true,
+      });
+    });
+
+    // "Remove all its covers" is the stack's explicit no-cover save: the first artbox holds two numbered covers first.
+    await stepLogger.step('Number a second cover behind the first artbox cover and save: nothing closes, blinks or disappears', async () => {
+      await saveSteadily({
+        open: openFirstLookup,
+        choose: async () => {
+          await coverLookupActions.longPressArtCard(card(FIRST_ARTBOX_ART[1]), '1');
+          await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0])).click();
+          await coverLookupActions.expectArtCardNumbered(card(FIRST_ARTBOX_ART[1]), 1);
+          await coverLookupActions.expectArtCardNumbered(card(FIRST_ARTBOX_ART[0]), 2);
+        },
+        firstChanges: false,
+      });
+    });
+
+    await stepLogger.step('Remove all the first artbox covers and save: nothing closes or disappears', async () => {
+      await saveSteadily({
+        open: openFirstLookup,
+        choose: async () => {
+          await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0])).click();
+          await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[1])).click();
+          await expect(lookup.activeArtCards).toHaveCount(0);
+        },
+        firstChanges: true,
+      });
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+const VIEWER_ARROWS_TARGET = Object.freeze({
+  artist: 'Watcher Viewer Arrows Artist',
+  album: 'Watcher Viewer Arrows Album',
+  year: 2013,
+});
+// The phone viewer has no arrows at all (aa5f8caff); there it steps by key or swipe, never past either end.
+const VIEWER_WIDTHS = [
+  { label: 'desktop', viewport: { width: 1280, height: 800 }, arrows: true },
+  { label: 'phone', viewport: { width: 390, height: 844 }, arrows: false },
+];
+
+// Owner 2026-12-11 (Sandbox1): "In full size, when user lists album art and arrives at the last one there should be
+// no > arrow, the same on the first - no < arrow". Stepping never wraps, so neither does a key.
+test('FTC-COVERS-070 the full-size viewer shows no arrow past its first or last cover, on desktop and phone', {
+  tag: '@area:cover-providers',
+}, async ({
+  context,
+  coverLookupActions,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const albumDetails = trackModalActions.trackModal;
+  const cover = (index) => `Album cover ${index} of 3 for ${VIEWER_ARROWS_TARGET.album}`;
+  const originalViewport = page.viewportSize();
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('Save three covers in the first artbox', async () => {
+      fixture = await prepareCoverStackAlbum({
+        target: VIEWER_ARROWS_TARGET, ownedDirectoryName: 'watcher-viewer-arrows', context,
+        coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, page, trackModalActions,
+      });
+      await trackModalActions.close();
+    });
+
+    for (const { label, viewport, arrows } of VIEWER_WIDTHS) {
+      const expectArrows = async (shown) => {
+        if (arrows) await trackModalActions.expectCoverLightboxArrows(shown);
+        else {
+          await expect(albumDetails.lightboxPreviousButton, 'the phone viewer shows no "<"').toBeHidden();
+          await expect(albumDetails.lightboxNextButton, 'the phone viewer shows no ">"').toBeHidden();
+        }
+      };
+      const step = async (direction) => {
+        if (arrows) await trackModalActions.stepCoverLightbox(direction);
+        else await page.keyboard.press(direction < 0 ? 'ArrowLeft' : 'ArrowRight');
+      };
+      await stepLogger.step(`At ${label} width the first cover has no "<" and the last no ">"`, async () => {
+        // The gallery search that opens Album Details runs at desktop width; the viewer opens at the width checked.
+        await page.setViewportSize(VIEWER_WIDTHS[0].viewport);
+        await openWatchedAlbumDetails({ target: VIEWER_ARROWS_TARGET, galleryActions, trackModalActions });
+        await page.setViewportSize(viewport);
+        await expect(albumDetails.coverShellCoverStack(albumDetails.mainCoverShell))
+          .toHaveAttribute('data-album-details-cover-count', '3');
+        await albumDetails.coverShellCoverButton(albumDetails.mainCoverShell).click();
+        await expect(albumDetails.lightboxImage).toHaveAttribute('alt', cover(1));
+        await expectArrows({ previous: false, next: true });
+        await page.keyboard.press('ArrowLeft');
+        await expect(albumDetails.lightboxImage, 'the left arrow key does not wrap to the last cover')
+          .toHaveAttribute('alt', cover(1));
+
+        await step(1);
+        await expect(albumDetails.lightboxImage).toHaveAttribute('alt', cover(2));
+        await expectArrows({ previous: true, next: true });
+        await step(1);
+        await expect(albumDetails.lightboxImage).toHaveAttribute('alt', cover(3));
+        await expectArrows({ previous: true, next: false });
+        await page.keyboard.press('ArrowRight');
+        await expect(albumDetails.lightboxImage, 'the right arrow key does not wrap to the first cover')
+          .toHaveAttribute('alt', cover(3));
+        await expectArrows({ previous: true, next: false });
+
+        await step(-1);
+        await expect(albumDetails.lightboxImage).toHaveAttribute('alt', cover(2));
+        await step(-1);
+        await expect(albumDetails.lightboxImage).toHaveAttribute('alt', cover(1));
+        await expectArrows({ previous: false, next: true });
+        await trackModalActions.closeCoverLightbox();
+        // The phone page closes through its own Back control: it hides the desktop close button.
+        if (arrows) await trackModalActions.close();
+        else await trackModalActions.backFromMobilePage();
+      });
+    }
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (originalViewport) await page.setViewportSize(originalViewport);
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+const VIEWER_STEPS_TARGET = Object.freeze({
+  artist: 'Watcher Viewer Steps Artist',
+  album: 'Watcher Viewer Steps Album',
+  year: 2014,
+});
+const VIEWER_STEPS_SIBLINGS = ['Watcher Viewer Steps Second', 'Watcher Viewer Steps Third',
+  'Watcher Viewer Steps Fourth', 'Watcher Viewer Steps Fifth'];
+
+// Owner 2026-12-11: "I saw spinners when I were looking at all the dragonland art via < >". An album shows at most
+// three covers, so the viewer steps through an artist's gallery: one album's three artbox covers, then four albums
+// whose covers no artbox shows. Every step shows a decoded picture (the full size preloaded as the neighbour, else a
+// preview scaled up, else the picture before until one decodes); never a spinner or an empty frame.
+test('FTC-COVERS-071 stepping through an artist gallery in the full-size viewer never shows a spinner or an empty frame', {
+  tag: '@area:cover-providers',
+}, async ({
+  context,
+  coverLookupActions,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  navigationPanelActions,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(300000);
+  const albumDetails = trackModalActions.trackModal;
+  const { artist } = VIEWER_STEPS_TARGET;
+  let fixture;
+  let originalFailure;
+  // parity-check: allow-read-only-measurement-evaluate -- read the viewer's decoded address
+  const shownPicture = () => albumDetails.lightboxImage.evaluate((image) => (
+    image.complete && image.naturalWidth > 0 ? image.currentSrc : ''));
+  const isFullSize = (url) => Boolean(url) && !url.startsWith('blob:') && !new URL(url).searchParams.has('size');
+  try {
+    await stepLogger.step('Save three covers for one album and add four more albums by the same artist', async () => {
+      fixture = await prepareCoverStackAlbum({
+        target: VIEWER_STEPS_TARGET, ownedDirectoryName: 'watcher-viewer-steps', context,
+        coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, page, trackModalActions,
+      });
+      await trackModalActions.close();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      for (const [index, album] of VIEWER_STEPS_SIBLINGS.entries()) {
+        await fixture.createSiblingAlbum({
+          album, year: VIEWER_STEPS_TARGET.year + index + 1, trackTitles: [`${album} One`],
+        });
+      }
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+    });
+
+    await stepLogger.step('Open the first album of the artist gallery in Album Details', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      await expect(async () => {
+        await navigationPanelActions.selectSidebarArtistByName(artist);
+        await navigationPanelActions.waitForSidebarSelection(artist);
+        await galleryActions.waitForMinimumAlbumCountByHeading(artist, 5, { timeout: 5000 });
+      }).toPass({ timeout: 60000, intervals: [500, 1000, 2000] });
+      const [firstAlbum] = await galleryActions.readAlbumNamesByHeading(artist);
+      await galleryActions.clickAlbumDetailsByArtistAndAlbum(artist, firstAlbum);
+      await trackModalActions.waitForLoadedSummary();
+    });
+
+    await stepLogger.step('Step with ">" to the last cover: every step shows a decoded picture at once', async () => {
+      const recorder = await recordLightboxFrames(albumDetails);
+      await albumDetails.coverShellCoverButton(albumDetails.mainCoverShell).click();
+      await expect(albumDetails.lightbox).toBeVisible();
+      await expect.poll(async () => isFullSize(await shownPicture()), { timeout: 15000 }).toBe(true);
+      const visited = [await albumDetails.lightboxImage.getAttribute('alt')];
+      await trackModalActions.expectCoverLightboxArrows({ previous: false, next: true });
+      while (await albumDetails.lightboxNextButton.isVisible()) {
+        const before = await shownPicture();
+        await trackModalActions.stepCoverLightbox(1);
+        await expect(albumDetails.lightboxImage).not.toHaveAttribute('alt', visited.at(-1));
+        visited.push(await albumDetails.lightboxImage.getAttribute('alt'));
+        await expect.poll(async () => {
+          const shown = await shownPicture();
+          return shown !== before && isFullSize(shown);
+        }, { message: `${visited.at(-1)} reaches full size`, timeout: 15000 }).toBe(true);
+      }
+      const { clickedAt, samples } = await recorder.finish();
+      expect(clickedAt, 'the click on the art was recorded').not.toBeNull();
+      const opened = samples.filter((entry) => entry.at >= clickedAt && entry.open);
+      expect(opened.length).toBeGreaterThan(0);
+      for (const entry of opened) {
+        const at = `${Math.round(entry.at - clickedAt)} ms`;
+        expect(entry.loadingShown, `no spinner at ${at}`).toBe(false);
+        expect(entry.imageShown && entry.decoded, `a decoded picture shows at ${at} (${entry.src})`).toBe(true);
+      }
+      expect(new Set(visited).size, `every cover is visited once: ${visited.join(' | ')}`).toBe(visited.length);
+      expect(visited.length, 'three artbox covers and four albums no artbox shows').toBeGreaterThanOrEqual(7);
+      await trackModalActions.expectCoverLightboxArrows({ previous: true, next: false });
+      await trackModalActions.closeCoverLightbox();
     });
   } catch (error) {
     originalFailure = error;

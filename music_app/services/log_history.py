@@ -95,6 +95,27 @@ _TEXT_FIELDS = frozenset((
 ))
 _NUMBER_FIELDS = frozenset(('count', 'file_count', 'processed', 'downloaded', 'not_touched', 'not_found', 'failed', 'skipped', 'updated', 'created', 'deleted', 'retry_count', 'elapsed_seconds', 'error_code', 'attempted', 'succeeded', 'pending_before', 'pending_after'))
 _BOOLEAN_FIELDS = frozenset(('retryable',))
+_MAX_FILE_NAMES = 50
+
+
+def _file_names(value):
+    # Owner (2026-12-07): a failed save names its files. Only the name after the last separator is kept, so a
+    # caller that passes a whole path still exposes no folder.
+    if not isinstance(value, (list, tuple)):
+        return []
+    names = (_sanitize_text(re.split(r'[\\/]', item)[-1].strip()[:255]) for item in value if isinstance(item, str))
+    return [name for name in names if name][:_MAX_FILE_NAMES]
+
+
+def _failed_files(value):
+    # EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): each track a save could not write, by file name, and why.
+    if not isinstance(value, (list, tuple)):
+        return []
+    failed = (
+        (_file_names([item.get('name')]), _sanitize_text(str(item.get('reason') or ''))[:200])
+        for item in value if isinstance(item, dict)
+    )
+    return [{'name': name[0], 'reason': reason} for name, reason in failed if name][:_MAX_FILE_NAMES]
 
 
 def _normalize_log_history_item(entry):
@@ -109,6 +130,12 @@ def _normalize_log_history_item(entry):
     for key in _BOOLEAN_FIELDS:
         if type(entry.get(key)) is bool:
             result[key] = entry[key]
+    file_names = _file_names(entry.get('file_names'))
+    if file_names:
+        result['file_names'] = file_names
+    failed_files = _failed_files(entry.get('failed_files'))
+    if failed_files:
+        result['failed_files'] = failed_files
     result['id'] = result.get('id') or uuid.uuid4().hex
     value = entry.get('timestamp')
     try:

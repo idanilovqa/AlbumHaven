@@ -241,6 +241,73 @@ def test_live_notification_summary_flags_a_card_whose_tracks_now_belong_to_two_a
     assert flag() is True, "two albums now hold the card's tracks: it may open the release chooser"
 
 
+def test_live_lookup_cards_follow_the_owners_split_and_merge_back_cases(album_identity_lineage_inventory):
+    """BUGFIX-05 / UI-5 (owner, 2026-11-24; regression 2026-12-11): a lookup card's album is split only while two
+    albums hold its tracks. Merged back into the album that kept its id (d5dbaacac), no card opens the chooser:
+    not the whole album's, not one on the split's second album, not one whose chooser picked it. Split again,
+    the whole album's card opens it again.
+    """
+    from music_app.services.album_identity_lineage_postgres import AlbumIdentityLineageRepository
+    from music_app.services.cover_lookup_tasks_postgres import CoverLookupTasksPostgresAdapter
+
+    fixture = album_identity_lineage_inventory
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": fixture.runtime_url}
+    lineage = AlbumIdentityLineageRepository(config, connect=isolatedPostgres._connect)
+    adapter = CoverLookupTasksPostgresAdapter(config, connect=isolatedPostgres._connect)
+    whole, moved = set(fixture.paths.values()), {fixture.paths[3]}
+    remixes, remixes2 = fixture.album_ids["old"], fixture.album_ids["right"]
+    cards = {
+        # Case 1, 2 and 5: the search ran on the whole album.
+        "whole": ({"album_id": remixes, "key": "lineage::old", "name": "Old Album"}, whole),
+        # Case 3: the chooser picked the split's second album for the card.
+        "chosen": ({"album_id": remixes2, "key": "lineage::right", "name": "Right Album",
+                    "identity_resolution": "album_split_choice"}, moved),
+        # Case 4: a search on the split's second album.
+        "second": ({"album_id": remixes2, "key": "lineage::right", "name": "Right Album"}, moved),
+    }
+    adapter.upsert_notifications([({
+        "id": f"owner-case-{name}", "status": "completed", "source_family": "cover_lookup",
+        "album_payload": payload, "track_paths": sorted(paths),
+    }, None) for name, (payload, paths) in cards.items()])
+
+    def move_track_3(album_id):
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            connection.execute(
+                """
+                update library.local_tracks set album_id = %s
+                where id = (select track_id from library.local_track_files where private_path = %s)
+                """,
+                (album_id, fixture.paths[3]),
+            )
+            connection.commit()
+
+    # The gallery route opens the release chooser only for a "split" answer, with its choices; any other answer
+    # opens Cover Look Up of the album the card resolves to.
+    def surfaces():
+        page = adapter.load_notification_summary_page(limit=50, cursor=None, active_only=False)
+        flags = {item["id"]: item.get("possible_split") for item in page["items"]}
+        answers = {}
+        for name, (payload, paths) in cards.items():
+            resolved = lineage.resolve(album_id=payload["album_id"], album_key=payload["key"], track_paths=paths)
+            answers[name] = (
+                flags[f"owner-case-{name}"],
+                resolved["status"] == "split",
+                sorted(choice["album_id"] for choice in resolved["choices"]),
+            )
+        return answers
+
+    merged = {name: (False, False, []) for name in cards}
+    for round_number in (1, 2):  # Case 5: split, merge, split, merge.
+        move_track_3(remixes2)
+        assert surfaces() == {
+            "whole": (True, True, sorted([remixes, remixes2])),
+            "chosen": (False, False, []),
+            "second": (False, False, []),
+        }, f"round {round_number}, case 1: the whole album's card opens the chooser; a release's card opens it"
+        move_track_3(remixes)
+        assert surfaces() == merged, f"round {round_number}, cases 2-4: one album again, so no chooser"
+
+
 def test_live_album_identity_lineage_rejects_cycles_and_cross_library_moves(
     album_identity_lineage_inventory,
 ):
@@ -656,10 +723,66 @@ _LOOSE_READ_FIXED_ROWS = 200
 # The read at 20,000 stored rows took about 2.0 s on the hosted runner (expand, sort, 5,000 track entries);
 # 3.0 s leaves 50% headroom for runner variance while still catching a read that scans the store twice.
 _LOOSE_READ_SECONDS_AT_SCALE = 3.0
+# The library-wide list's first page answer (owner, 2026-12-08: page Loose Tracks), encoded: one page of
+# tracks (about 950 bytes each) and the section totals, at any store size. The whole capped list was 4.7 MB.
+_LOOSE_FIRST_PAGE_BYTES = 256_000
 # Table rows the inline drain itself reads (sequential tuples read plus index tuples fetched, summed over
 # every user table) may differ between 20 and 20,000 stored rows by at most this many: index depth and
 # planner choices on the small tables, never a pass over the store.
 _DRAIN_ROWS_READ_SLACK = 100
+
+# The page size the drain contract's next-page shape asks for, so both store sizes have a second page.
+_NEXT_PAGE_SIZE = 20
+# Stored rows of the one custom collection the drain contract seeds at every size.
+_COLLECTION_ROWS = 5
+# The keyed request shapes of /library/loose-tracks beside the library-wide list: a collection's page, the
+# Interviews page, an artist's loose tracks and a search (owner 2026-12-07: every shape the page sends).
+_LOOSE_REQUEST_SHAPES = (
+    ("collection", {"collection": "Stored Collection"}),
+    ("interviews", {"collection": "@interviews"}),
+    ("artist", {"artist": "Owner"}),
+    ("search", {"q": "Loose Artist 1"}),
+)
+
+
+def _measure_loose_shape(fixture, params):
+    """One read of a request shape on a counted connection: the stored rows it read, its statements, the
+    loader's candidate rows and the tracks it shows."""
+    from music_app.services import library_browse_postgres as browse, loose_track_store
+    from tests.py.bounded_interactions import CountingConnection, OperationCounts
+
+    counts = OperationCounts()
+    repository = browse.PostgresLibraryBrowseRepository(
+        fixture.config, connect=lambda *args: CountingConnection(isolatedPostgres._connect(*args), counts))
+    stored = []
+    originals = {name: getattr(loose_track_store, name)
+                 for name in ("read_page", "read_scoped_candidates", "read_search_candidates")}
+    loads = []
+    load = repository._inventory_repository.load_non_album_candidates
+    repository._inventory_repository.load_non_album_candidates = lambda **kwargs: loads.append(load(**kwargs)) or loads[-1]
+
+    def counted(name):
+        def read(*args, **kwargs):
+            result = originals[name](*args, **kwargs)
+            stored.append(len(result[0] if name in ("read_search_candidates", "read_page") else result))
+            return result
+        return read
+
+    try:
+        for name in originals:
+            setattr(loose_track_store, name, counted(name))
+        payload = repository.build_library_loose_tracks_payload(
+            query_params={"category": ["main_library", "new_arrivals", "hoard"], **params})
+    finally:
+        for name, original in originals.items():
+            setattr(loose_track_store, name, original)
+    return {
+        "stored_rows": sum(stored),
+        "sql_statements": counts.sql_statements,
+        "candidate_rows": sum(len(rows) for rows in loads),
+        "shown": len(payload.get("library_non_album_tracks") or payload.get("non_album_tracks") or []),
+    }
+
 
 _DRAIN_ROWS_READ_SQL = """
     select relname, coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as rows_read
@@ -701,9 +824,43 @@ def _prepare_store(fixture):
     return repository
 
 
+def _loose_pages(repository, page_size=None):
+    """Every page of the library-wide list in order, as the client scrolls through it, and the totals the
+    first page names."""
+    tracks, after, totals = [], None, None
+    while True:
+        params = {**({"after": after} if after else {}), **({"page_size": str(page_size)} if page_size else {})}
+        payload = repository.build_library_loose_tracks_payload(query_params=params)
+        tracks += payload["library_non_album_tracks"]
+        totals = totals or payload["loose_tracks_totals"]
+        after = payload["loose_tracks_page"]["after"]
+        if not after:
+            return tracks, totals
+
+
+def _assert_tallies_recount_rows(fixture):
+    """The tallies (0361), kept by the difference each write makes, equal a recount of every stored row's."""
+    recount_sql = """
+        select root_id, library_category, exception_type, collection_name, count(*)::bigint as tracks,
+          coalesce(sum(duration_seconds), 0)::numeric(20, 3) as duration_seconds
+        from library.non_album_track_rows stored
+        cross join lateral jsonb_to_recordset(coalesce(stored.tally, '[]'::jsonb)) as entry(
+          root_id bigint, library_category text, exception_type text, collection_name text,
+          duration_seconds double precision)
+        group by 1, 2, 3, 4"""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        recounted = {tuple(row.values()) for row in connection.execute(recount_sql).fetchall()}
+        tallied = {tuple(row.values()) for row in connection.execute(
+            """select root_id, library_category, exception_type, collection_name, tracks,
+                 duration_seconds::numeric(20, 3) as duration_seconds
+               from library.non_album_track_tallies where tracks <> 0 or duration_seconds <> 0""").fetchall()}
+    assert tallied == recounted
+
+
 def _loose_payload(repository):
-    payload = repository.build_library_loose_tracks_payload(query_params={})
-    return sorted(json.dumps(track, sort_keys=True, default=str) for track in payload["library_non_album_tracks"])
+    tracks, totals = _loose_pages(repository)
+    assert totals["track_count"] == len(tracks), "the tallies count exactly the listed tracks"
+    return sorted(json.dumps(track, sort_keys=True, default=str) for track in tracks)
 
 
 @pytest.mark.parametrize("albums", [5, 60])
@@ -788,6 +945,175 @@ def test_live_selected_artist_reads_only_its_own_loose_track_rows_by_scope_key(w
     assert counts.returned_rows <= len(loose_entries) + 2, f"the read returned {counts.returned_rows} rows at {stored} stored"
     if stored > 5_000:
         assert "non_album_track_rows_scope_keys" in plan, plan
+
+
+def _collection_library(fixture, *, collection="Road Trip", members=3):
+    """Loose tracks: ``members`` in one custom collection (by override, as the tag editor saves it), one
+    interview, two plain rarities, and an album."""
+    from psycopg.types.json import Jsonb
+
+    members_entries = [fixture.entry(f"Loose/Trip/{n}.flac", album="", exception="Custom Collection") for n in range(members)]
+    interview = fixture.entry("Loose/Talk/01.flac", album="", exception="Interview")
+    rarities = [fixture.entry(f"Loose/Rare/{n}.flac", album="", exception="Non-album rarity") for n in range(2)]
+    fixture.seed(*members_entries, interview, *rarities, fixture.entry("Owner/Album/01.flac", album="Album"))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for item in members_entries:
+            connection.execute(
+                """insert into library.exception_overrides(library_id, track_key, override_payload)
+                   select library_id, %s, %s from library.local_tracks where track_key = %s""",
+                (item["path"], Jsonb({"exception_type": "Custom Collection", "custom_collection_name": collection}),
+                 item["path"]))
+    return members_entries, interview, rarities
+
+
+@pytest.mark.parametrize("stored", [20, 6_000])
+def test_live_collection_page_reads_only_its_own_loose_track_rows_by_collection_key(watcher_repair_inventory, stored):
+    """Owner 2026-12-07 (Sandbox1: opening one collection read all 815 loose tracks, 809 KB, 1.1-1.5 s): a
+    collection's page reads its own rows by their collection key (builder 5, the 0300 index), with 20 and 6,000
+    other rows stored, and lists exactly what the library-wide list shows for that collection."""
+    from music_app.services import library_browse_postgres as browse, loose_track_store
+    from tests.py.bounded_interactions import CountingConnection, OperationCounts
+
+    fixture = watcher_repair_inventory
+    synthetic_base = 9_000_000_000
+    members, interview, _rarities = _collection_library(fixture)
+    _prepare_store(fixture)
+    everything = {"category": ["main_library", "new_arrivals", "hoard"]}
+    # The library-wide list is read before the other rows are stored: at 6,000 it stops at the loader's cap
+    # (5,000), past which a collection's tracks are not listed at all.
+    plain = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    library = plain.build_library_loose_tracks_payload(query_params=everything)["library_non_album_tracks"]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("""
+            insert into library.non_album_track_rows (library_id, track_id, track, scope_keys, updated_at)
+            select seed.library_id, %(base)s + n, jsonb_build_object('files', jsonb_build_array(
+                (seed.track -> 'files' -> 0) || jsonb_build_object('track_id', %(base)s + n,
+                  'track_file_id', %(base)s + n,
+                  'private_path', (seed.track -> 'files' -> 0 ->> 'private_path') || '.stored-' || n))),
+              array['a:stored artist ' || n, 'p:stored ' || n], now()
+            from (select library_id, track from library.non_album_track_rows
+                  where track_id < %(base)s
+                    and not exists (select from unnest(scope_keys) key where key like 'c:%%')
+                  order by track_id limit 1) seed,
+              generate_series(1, %(stored)s) n
+        """, {"base": synthetic_base, "stored": stored})
+        connection.execute("analyze library.non_album_track_rows")
+
+    def page(collection):
+        counts = OperationCounts()
+        repository = browse.PostgresLibraryBrowseRepository(
+            fixture.config, connect=lambda *args: CountingConnection(isolatedPostgres._connect(*args), counts))
+        read = []
+        original = loose_track_store.read_scoped_candidates
+        loose_track_store.read_scoped_candidates = lambda *args, **kwargs: read.append(original(*args, **kwargs)) or read[-1]
+        try:
+            payload = repository.build_library_loose_tracks_payload(query_params={**everything, "collection": collection})
+        finally:
+            loose_track_store.read_scoped_candidates = original
+        return payload, sum(len(rows) for rows in read), counts
+
+    trip, trip_rows, trip_counts = page("Road Trip")
+    assert sorted(track["path"] for track in trip["library_non_album_tracks"]) == sorted(item["path"] for item in members)
+    expected = [
+        track for track in library
+        if track.get("exception_type") == "Custom Collection" and track.get("custom_collection_name") == "Road Trip"
+    ]
+    differences = [
+        (track.get("path"), {key: (track.get(key), want.get(key)) for key in set(track) | set(want)
+                             if track.get(key) != want.get(key)})
+        for track, want in zip(trip["library_non_album_tracks"], expected) if track != want
+    ]
+    assert len(trip["library_non_album_tracks"]) == len(expected) and not differences, (
+        f"the page lists exactly the library-wide list's tracks of that collection: {differences}")
+    assert trip["collection"] == "Road Trip"
+    assert trip_rows == len(members), f"read {trip_rows} stored rows at {stored} stored"
+    assert trip_counts.returned_rows <= len(members) + _LOOSE_READ_FIXED_ROWS
+    assert not any(int(track_id) >= synthetic_base for track_id in (
+        track.get("track_id") or 0 for track in trip["library_non_album_tracks"]))
+
+    talks, talk_rows, _counts = page(loose_track_store.INTERVIEWS_COLLECTION_KEY)
+    assert [track["path"] for track in talks["library_non_album_tracks"]] == [interview["path"]]
+    assert talk_rows == 1
+
+    nothing, nothing_rows, _counts = page("No Such Collection")
+    assert nothing["library_non_album_tracks"] == [] and nothing_rows == 0
+
+
+def test_live_a_loose_tracks_page_through_a_found_track_reaches_it_in_whole_pages(watcher_repair_inventory):
+    """LOOSE-SEARCH-CLEAR-01 (owner: "it stays somewhere, but not at that find"): a cleared search's found track can
+    sit pages further down the paged list (0361). One page read ``through`` its path reaches it in whole pages from
+    where the shown rows end, in one more statement; an unlisted path or one already shown reads one plain page."""
+    from music_app.services import library_browse_postgres as browse
+    from tests.py.bounded_interactions import CountingConnection, OperationCounts
+
+    fixture = watcher_repair_inventory
+    _loose_library(fixture, 2, loose=11)
+    repository = _prepare_store(fixture)
+    listed = [track["path"] for track in _loose_pages(repository, page_size=3)[0]]
+    assert len(listed) == 11
+
+    def read(**params):
+        counts = OperationCounts()
+        counted = browse.PostgresLibraryBrowseRepository(
+            fixture.config, connect=lambda *args: CountingConnection(isolatedPostgres._connect(*args), counts))
+        payload = counted.build_library_loose_tracks_payload(query_params={"page_size": "3", **params})
+        return [track["path"] for track in payload["library_non_album_tracks"]], payload["loose_tracks_page"]["after"], counts
+
+    first, after, _counts = read()
+    assert first == listed[:3]
+    _next, _after, plain_counts = read(after=after)
+    found = listed[7]
+    reached, reached_after, through_counts = read(after=after, through=found)
+    assert reached == listed[3:9], "two whole pages, the found track's the last"
+    assert reached_after, "the rest still follows a page at a time"
+    assert through_counts.sql_statements == plain_counts.sql_statements + 1
+    assert read(through=found)[0] == listed[:9], "from the start, three whole pages"
+    assert read(after=after, through=listed[1])[0] == listed[3:6], "a track already shown: one plain page"
+    assert read(after=after, through="D:/Not/Listed.flac")[0] == listed[3:6], "an unlisted path: one plain page"
+
+
+def test_live_loose_tracks_revision_moves_only_when_the_loose_list_changes(watcher_repair_inventory):
+    """Owner 2026-12-07 (Sandbox1): album-only work (background cover lookups) moved the inventory revision
+    three times in 20 s and each move read the open collection's whole Loose Tracks list again. The status poll's
+    loose_tracks_revision moves only when the stored list does; a read that drains the waiting marks answers with
+    the revision after its drain, which the next status poll names too."""
+    from music_app.services import library_browse_postgres as browse
+
+    fixture = watcher_repair_inventory
+    _entries, loose_entries = _loose_library(fixture, 3)
+    repository = _prepare_store(fixture)
+    first = repository.loose_tracks_status()
+    assert first["loose_tracks_preparation"] is None
+    assert first["loose_tracks_revision"] and not first["loose_tracks_revision"].endswith(".w")
+
+    # An album's own change (its tracks are not loose) marks nothing and leaves the revision as it is.
+    album = _entries[0]
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id="repair-main", active_file_entries={album["path"]: {**album, "title": "Retitled album track",
+                                                                    "mtime": album["mtime"] + 1}})
+    assert _marks(fixture) == 0
+    assert repository.loose_tracks_status() == first
+
+    # A drain that rewrites a row to the same content leaves it as well.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("""insert into library.non_album_track_marks (library_id, track_id, marked_xid)
+                              select library_id, track_id, pg_current_xact_id() from library.non_album_track_rows
+                              order by track_id limit 1""")
+    assert repository.loose_tracks_status()["loose_tracks_revision"] == first["loose_tracks_revision"] + ".w"
+    unchanged = repository.build_library_loose_tracks_payload(query_params={})
+    assert unchanged["loose_tracks_revision"] == first["loose_tracks_revision"]
+    assert repository.loose_tracks_status() == first
+
+    # A loose track's change: waiting, then the read drains it and answers with the new revision.
+    retitled = {**loose_entries[0], "title": "Retitled loose track", "mtime": loose_entries[0]["mtime"] + 1}
+    fixture.adapter.persist_targeted_inventory_mutation(root_id="repair-main", active_file_entries={retitled["path"]: retitled})
+    assert repository.loose_tracks_status()["loose_tracks_revision"] == first["loose_tracks_revision"] + ".w"
+    answered = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)\
+        .build_library_loose_tracks_payload(query_params={})
+    after = repository.loose_tracks_status()["loose_tracks_revision"]
+    assert after not in (first["loose_tracks_revision"], first["loose_tracks_revision"] + ".w")
+    assert answered["loose_tracks_revision"] == after
+    assert "Retitled loose track" in {track.get("title") for track in answered["library_non_album_tracks"]}
 
 
 def test_live_selected_artist_keyed_store_read_matches_the_loader_track_for_track(watcher_repair_inventory):
@@ -876,13 +1202,12 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
     import sys
     from time import monotonic
 
-    from music_app.services.library_inventory_postgres import MAX_NON_ALBUM_CANDIDATE_LIMIT
-
     fixture = watcher_repair_inventory
     waiting = loose_track_store.INLINE_DRAIN_LIMIT
     synthetic_base = 9_000_000_000
     started = monotonic()
     drains = []
+    shapes = {}
 
     def phase(name, stored):
         # Written past pytest's capture, so a run that times out still shows where its time went.
@@ -898,18 +1223,35 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
         _prepare_store(fixture)
         with isolatedPostgres._connect(fixture.setup_url) as connection:
             connection.execute("delete from library.non_album_track_rows where track_id >= %s", (synthetic_base,))
+            # The first COLLECTION_ROWS stored rows belong to one custom collection, at both sizes, so the
+            # collection's page has the same rows to read whatever else is stored.
             connection.execute("""
-                insert into library.non_album_track_rows (library_id, track_id, track, updated_at)
+                insert into library.non_album_track_rows
+                  (library_id, track_id, track, scope_keys, list_key, tally, updated_at)
                 select seed.library_id, %(base)s + n, jsonb_build_object('files', jsonb_build_array(
                     (seed.track -> 'files' -> 0) || jsonb_build_object(
                       'track_id', %(base)s + n, 'track_file_id', %(base)s + n,
                       'private_path', (seed.track -> 'files' -> 0 ->> 'private_path') || '.stored-' || n,
-                      '_order', jsonb_build_array('zz stored', 'Stored ' || lpad(n::text, 6, '0'), '', %(base)s + n)))),
+                      '_order', jsonb_build_array('zz stored', 'Stored ' || lpad(n::text, 6, '0'), '', %(base)s + n))
+                    || case when n <= %(collection_rows)s then jsonb_build_object(
+                         'exception_type', 'Custom Collection', 'custom_collection_name', 'Stored Collection',
+                         'exception_override_present', true) else '{}'::jsonb end)),
+                  case when n <= %(collection_rows)s then array['c:Stored Collection'] else array[]::text[] end,
+                  -- Listed after the real rows, in their own sections, as the store's writer keys them.
+                  case when n <= %(collection_rows)s then '2' || chr(1) || 'custom collection' || chr(1)
+                    || 'stored collection' else '0' || chr(1) || 'non-album rarity' || chr(1) end
+                    || chr(1) || 'zz stored' || chr(1) || '1' || chr(1) || 'stored ' || lpad(n::text, 6, '0'),
+                  jsonb_build_array(jsonb_build_object(
+                    'root_id', (seed.track -> 'files' -> 0 ->> 'root_id')::bigint, 'library_category', 'main_library',
+                    'exception_type', case when n <= %(collection_rows)s then 'Custom Collection'
+                      else 'Non-album rarity' end,
+                    'collection_name', case when n <= %(collection_rows)s then 'Stored Collection' else '' end,
+                    'duration_seconds', 0)),
                   now()
                 from (select library_id, track from library.non_album_track_rows
                       where track_id < %(base)s order by track_id limit 1) seed,
                   generate_series(1, %(stored)s) n
-            """, {"base": synthetic_base, "stored": stored})
+            """, {"base": synthetic_base, "stored": stored, "collection_rows": _COLLECTION_ROWS})
             # Setup only: fresh statistics for the seeded store, so the planner never judges 20,000 rows by
             # an empty table's estimates before autovacuum gets to it; at the larger size also for the library
             # tables the drain's keyed load joins, as autovacuum gives them, so no plan can scan them.
@@ -971,34 +1313,49 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
                   stored)
             return cleared
 
-        read_candidates = loose_track_store.read_candidates
+        read_page = loose_track_store.read_page
         stored_read = []
         # Patched for the measured read only, so the next size's preparation drains unmeasured.
         with monkeypatch.context() as measured:
             measured.setattr(loose_track_store, "drain", measured_drain)
-            measured.setattr(loose_track_store, "read_candidates", lambda *args, **kwargs: stored_read.append(
-                read_candidates(*args, **kwargs)) or stored_read[-1])
-            # These bracket the whole read (state, mark count, inline drain, stored list, expand and sort);
-            # the drain's own time and reads are logged by measured_drain.
+            measured.setattr(loose_track_store, "read_page", lambda *args, **kwargs: stored_read.append(
+                read_page(*args, **kwargs)) or stored_read[-1])
+            # These bracket the whole read (state, mark count, inline drain, first page, totals, expand and
+            # sort); the drain's own time and reads are logged by measured_drain.
             phase("read start", stored)
             read_started = monotonic()
-            _loose_payload(repository)  # the read request drains inline
+            first_page = repository.build_library_loose_tracks_payload(query_params={})  # drains inline
             read_seconds = monotonic() - read_started
-            phase(f"read done in {read_seconds:.3f} s", stored)
-        assert len(stored_read) == 1
-        assert len(stored_read[0]) == min(stored + waiting, MAX_NON_ALBUM_CANDIDATE_LIMIT), (
-            "the read returns the stored list up to the cap, so the cap is reached at scale"
+            page_bytes = len(json.dumps(first_page, default=str))
+            phase(f"read done in {read_seconds:.3f} s, {page_bytes} bytes", stored)
+        assert len(stored_read) == 1, "one keyed page read"
+        assert len(stored_read[0][0]) == min(stored + waiting, loose_track_store.PAGE_SIZE), (
+            "the read returns one page of the stored list, whatever the store holds"
         )
+        assert len(first_page["library_non_album_tracks"]) == min(stored + waiting, loose_track_store.PAGE_SIZE)
+        assert bool(first_page["loose_tracks_page"]["after"]) is (stored + waiting > loose_track_store.PAGE_SIZE)
+        # The counts are the whole list's, from the tallies, never from a read of every row.
+        assert first_page["loose_tracks_totals"]["track_count"] == stored + waiting
+        assert page_bytes <= _LOOSE_FIRST_PAGE_BYTES, f"the first page was {page_bytes} bytes at {stored} stored"
         assert read_seconds < _LOOSE_READ_SECONDS_AT_SCALE, f"the read took {read_seconds:.2f} s at {stored} stored"
         after = _store_rows(fixture)
         assert _marks(fixture) == 0, "the read drained every waiting mark"
         assert len(loads) == 1 and len(loads[0]) == waiting, "one candidate load, keyed by the marked tracks"
         assert sum(1 for track_id in after if before.get(track_id) != after[track_id]) == waiting
-        # The read returns the whole stored list up to the loader's cap (paging is a later item), plus a fixed
-        # number of rows for its state, marks, drain and alias maps.
-        assert counts.returned_rows <= MAX_NON_ALBUM_CANDIDATE_LIMIT + _LOOSE_READ_FIXED_ROWS, (
+        # The read returns one page of the stored list, plus a fixed number of rows for its state, marks,
+        # drain, totals and alias maps.
+        assert counts.returned_rows <= loose_track_store.PAGE_SIZE + _LOOSE_READ_FIXED_ROWS, (
             f"the read returned {counts.returned_rows} rows at {stored} stored"
         )
+        shapes[stored] = {shape: _measure_loose_shape(fixture, params) for shape, params in _LOOSE_REQUEST_SHAPES}
+        # A next page reads by key from where the one before ended: the same rows and statements at any size.
+        # Where a short first page ends, read uncounted: the measured read is the first page above.
+        short_first = browse.PostgresLibraryBrowseRepository(
+            fixture.config, connect=isolatedPostgres._connect,
+        ).build_library_loose_tracks_payload(query_params={"page_size": str(_NEXT_PAGE_SIZE)})
+        shapes[stored]["next page"] = _measure_loose_shape(
+            fixture, {"page_size": str(_NEXT_PAGE_SIZE), "after": short_first["loose_tracks_page"]["after"]})
+        phase(f"shapes {shapes[stored]}", stored)
         return counts
 
     interaction = "py:routes/api_read_asgi_routes.py#library_loose_tracks"
@@ -1026,6 +1383,17 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
         f"the drain read {small_drain['rows_read']} table rows at 20 stored and {large_drain['rows_read']} at "
         f"20,000: {small_drain['per_table']} vs {large_drain['per_table']}"
     )
+    # Every other request shape the page sends (owner 2026-12-07: opening one collection read the whole list)
+    # reads only its own keyed rows: the same stored rows, statements and shown tracks at 20 and 20,000 stored,
+    # within the entry's own candidate_rows and sql_statements budgets.
+    small_shapes, large_shapes = (shapes[size] for size in sorted(shapes))
+    assert small_shapes == large_shapes, f"a keyed shape grew with the store: {small_shapes} vs {large_shapes}"
+    for shape, measured in large_shapes.items():
+        assert measured["stored_rows"] <= entry["budgets"]["candidate_rows"], (shape, measured)
+        assert measured["sql_statements"] <= entry["budgets"]["sql_statements"], (shape, measured)
+    assert large_shapes["collection"]["shown"] == _COLLECTION_ROWS
+    assert large_shapes["artist"]["shown"] == waiting
+    assert large_shapes["next page"]["shown"] == _NEXT_PAGE_SIZE
 
 
 
@@ -1282,9 +1650,16 @@ def test_live_loose_track_store_equals_a_full_rebuild_after_each_change(watcher_
 
     def rebuilt_equals_drained(step):
         drained = _loose_payload(repository)
+        drained_totals = _loose_pages(repository)[1]
+        # One track per page: each page continues the one before it in list order.
+        assert _loose_pages(repository, page_size=1)[0] == _loose_pages(repository)[0], (
+            f"after {step}, paging one track at a time differs from one page")
         loose_track_store.build(repository._inventory_repository, repository._owned_connection_context)
         rebuilt = _loose_payload(repository)
         assert drained == rebuilt, f"after {step}, the drained store differs from a full rebuild"
+        # The tallies the drained writes kept by difference equal the rebuild's, and a recount of the rows.
+        assert drained_totals == _loose_pages(repository)[1], f"after {step}, the tallies differ from a full rebuild"
+        _assert_tallies_recount_rows(fixture)
 
     no_problem = {**loose_entries[1], "title": "No problem, new title", "mtime": loose_entries[1]["mtime"] + 1}
     fixture.adapter.persist_targeted_inventory_mutation(root_id="repair-main", active_file_entries={no_problem["path"]: no_problem})
@@ -2586,6 +2961,71 @@ def test_live_one_album_identity_collision_does_not_roll_back_its_root(watcher_r
         assert connection.execute(
             "select id from library.local_albums where album_key = 'owner (legacy)::demo album'"
         ).fetchone()["id"] == holder["id"], "the holder keeps its identity"
+
+
+def test_live_custom_collection_catalog_matches_loose_tracks_without_building_them(watcher_repair_inventory):
+    # Owner FIX-COL-03 / COL-01: the Custom Collections tree must not wait for, or depend on,
+    # the library-wide Loose Tracks payload or the Artist tree selection.
+    from psycopg.types.json import Jsonb
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    fixture = watcher_repair_inventory
+    named = [{**fixture.entry(f"Loose/Car/{n}.flac", album=""), "exception_type": "Custom Collection"} for n in range(3)]
+    tagged = {**fixture.entry("Loose/Tagged/01.flac", album="", root=1), "exception_type": "Custom Collection",
+              "custom_collection_name": "Tagged Hoard"}
+    reclassified = {**fixture.entry("Loose/Car/interview.flac", album=""), "exception_type": "Custom Collection"}
+    removed = {**fixture.entry("Loose/Car/removed.flac", album=""), "exception_type": "Custom Collection"}
+    fixture.seed(*named, tagged, reclassified, removed, fixture.entry("Owner/Album/01.flac", album="Album"))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for item in (*named, removed):
+            connection.execute(
+                """insert into library.exception_overrides(library_id, track_key, override_payload)
+                   select library_id, %s, %s from library.local_tracks where track_key = %s""",
+                (item["path"], Jsonb({"exception_type": "Custom Collection", "custom_collection_name": "Женя машина"}),
+                 item["path"]))
+        # An override that carries a type wins over the file's stored Custom Collection type.
+        connection.execute(
+            """insert into library.exception_overrides(library_id, track_key, override_payload)
+               select library_id, %s, %s from library.local_tracks where track_key = %s""",
+            (reclassified["path"], Jsonb({"exception_type": "Interview"}), reclassified["path"]))
+    Path(removed["path"]).unlink()
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id=fixture.roots[0]["id"], active_file_entries={}, deleted_paths=(removed["path"],))
+
+    repository = PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    everything = {"category": ["main_library", "new_arrivals", "hoard"]}
+    catalog = repository.build_custom_collection_catalog_payload(query_params=everything)
+    # No Loose Tracks store yet: the All Loose Tracks total is unknown, never a wrong number.
+    assert catalog["loose_tracks_count"] is None
+    # A read never builds the store; its start-up owner does (main's case 64 Loose Tracks store).
+    _prepare_store(fixture)
+    page = repository.build_library_loose_tracks_payload(query_params=everything)["library_non_album_tracks"]
+    assert page, "the store lists the seeded loose tracks"
+    # Owner 2026-11-16: the All Loose Tracks row and header show the same total as the page.
+    catalog = repository.build_custom_collection_catalog_payload(query_params=everything)
+    assert catalog["loose_tracks_count"] == len(page)
+    from_page = {}
+    for track in page:
+        if track.get("exception_type") == "Custom Collection" and track.get("custom_collection_name"):
+            from_page[track["custom_collection_name"]] = from_page.get(track["custom_collection_name"], 0) + 1
+
+    assert sorted((row["name"], row["count"]) for row in catalog["custom_collections"]) == sorted(from_page.items())
+    assert sorted((row["name"], row["count"]) for row in catalog["custom_collections"]) == [
+        ("Tagged Hoard", 1), ("Женя машина", 3)]
+    assert repository.build_custom_collection_catalog_payload(
+        query_params={**everything, "artist": "Owner"}) == catalog
+    main_only = repository.build_custom_collection_catalog_payload(query_params={"category": ["main_library"]})
+    assert [(row["name"], row["count"]) for row in main_only["custom_collections"]] == [("Женя машина", 3)]
+    assert main_only["loose_tracks_count"] == len(repository.build_library_loose_tracks_payload(
+        query_params={"category": ["main_library"]})["library_non_album_tracks"])
+
+    # Owner 2026-11-17: a search narrows the tree to collections with a matching track, counted exactly as the
+    # searched collection table filters them; the All Loose Tracks row counts every matching loose track.
+    for query, expected in (("tagged", [("Tagged Hoard", 1)]), ("женя", [("Женя машина", 3)]), ("nomatchxyz", [])):
+        searched = repository.build_custom_collection_catalog_payload(query_params={**everything, "q": query})
+        assert [(row["name"], row["count"]) for row in searched["custom_collections"]] == expected
+        assert searched["loose_tracks_count"] == len(repository.build_library_loose_tracks_payload(
+            query_params={**everything, "q": query})["library_non_album_tracks"])
 
 
 def test_live_nul_in_one_files_tags_does_not_block_its_root(watcher_repair_inventory):
@@ -9816,3 +10256,250 @@ def test_live_watcher_recovery_rows_are_one_upsert_per_volume_and_default_on(wat
         assert connection.execute(
             "select count(*) as rows from library.change_journal_checkpoints"
         ).fetchone()["rows"] == 2
+
+
+def test_live_artist_tree_revision_moves_only_when_the_tree_can_change(watcher_repair_inventory):
+    """Owner 2026-12-08 (Sandbox1): every inventory advance read the whole artist tree again (531 KB). The status
+    poll's artist_tree_revision stays for an inventory advance that changes nothing the tree lists, and moves when
+    an album's artist or title changes."""
+    from music_app.services.scan_cache_persistence import _increment_inventory_mutation_revision_sql
+
+    fixture = watcher_repair_inventory
+    entries, _loose = _loose_library(fixture, 1)
+    repository = _prepare_store(fixture)
+    first = repository.artist_tree_revision()
+    assert first
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for _move in range(5):
+            connection.execute(_increment_inventory_mutation_revision_sql())
+    assert repository.artist_tree_revision() == first, "an inventory advance alone moved the tree revision"
+
+    album = entries[0]
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id="repair-main", active_file_entries={album["path"]: {
+            **album, "album_artist": "A Tree Artist", "artist": "A Tree Artist", "mtime": album["mtime"] + 1}})
+    assert repository.artist_tree_revision() != first, "an album's new artist left the tree revision as it was"
+
+
+def test_live_a_lease_of_an_idle_connection_adds_no_round_trip_and_still_replaces_a_dropped_one(
+    watcher_repair_inventory, monkeypatch
+):
+    # 12-08: every lease of a connection idle for 30 s ran an empty query first, a third statement on the
+    # Problematic Files rules route. Only a connection the server ended may cost that round trip.
+    import psycopg
+    from music_app.services import postgres_connections
+
+    url = watcher_repair_inventory.runtime_url
+    monkeypatch.setattr(postgres_connections, "_IDLE_CHECK_SECONDS", 0.0)
+    executed = []
+    real_execute = psycopg.Connection.execute
+    monkeypatch.setattr(psycopg.Connection, "execute",
+                        lambda self, query, *args, **kwargs: executed.append(str(query)) or real_execute(self, query, *args, **kwargs))
+    try:
+        with postgres_connections.pooled_connection(url, workload="browse") as connection:
+            first_backend = connection.execute("select pg_backend_pid() as pid").fetchone()["pid"]
+        executed.clear()
+        with postgres_connections.pooled_connection(url, workload="browse") as connection:
+            assert connection.execute("select pg_backend_pid() as pid").fetchone()["pid"] == first_backend
+        assert executed == ["select pg_backend_pid() as pid"], "a healthy idle connection is lent without a probe"
+
+        with psycopg.connect(url, autocommit=True) as admin:
+            # The server ended it while it sat idle: the call returns once the backend has exited.
+            assert admin.execute("select pg_terminate_backend(%s, 5000) as ended", (first_backend,)).fetchone()[0]
+        with postgres_connections.pooled_connection(url, workload="browse") as connection:
+            replacement = connection.execute("select pg_backend_pid() as pid").fetchone()["pid"]
+        assert replacement != first_backend, "the dropped connection is replaced instead of failing the request"
+    finally:
+        postgres_connections.close_pools()
+
+
+def test_live_the_change_listener_notices_its_backend_ended_and_listens_again(watcher_repair_inventory):
+    # 12-08: on a remote database a LISTEN connection that silently stops means the app no longer hears library
+    # changes. An ended backend must surface on the listener's connection, which then listens again and hears.
+    import time
+
+    import psycopg
+    from music_app.services.library_change_broker import CHANNEL, LibraryChangeBroker
+
+    url = watcher_repair_inventory.runtime_url
+    heads_read = []
+    broker = LibraryChangeBroker.for_database(url, read_head=lambda: heads_read.append(1) or 1, prune=lambda: None)
+
+    def listener_backend(admin, other_than=None):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            row = admin.execute(
+                "select pid from pg_stat_activity where datname = current_database() and query = %s"
+                " and pid <> pg_backend_pid() and pid is distinct from %s",
+                (f"listen {CHANNEL}", other_than)).fetchone()
+            if row:
+                return row[0]
+            time.sleep(0.1)
+        raise AssertionError("no backend listens for library changes")
+
+    broker.start()
+    try:
+        with psycopg.connect(url, autocommit=True) as admin:
+            first = listener_backend(admin)
+            assert admin.execute("select pg_terminate_backend(%s, 5000)", (first,)).fetchone()[0]
+            second = listener_backend(admin, other_than=first)
+            assert second != first
+            deadline = time.monotonic() + 10
+            while len(heads_read) < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert len(heads_read) == 2, "the listener read the head again once it listened again"
+            admin.execute("select pg_notify(%s, %s)", (CHANNEL, "987654"))
+            deadline = time.monotonic() + 10
+            while broker.head != 987654 and time.monotonic() < deadline:
+                time.sleep(0.05)
+        assert broker.head == 987654, "the listener hears changes again after its backend ended"
+    finally:
+        broker.stop()
+
+
+def test_live_pooled_and_session_connections_carry_tcp_keepalives(watcher_repair_inventory):
+    # 12-08: a database on another machine can vanish without closing the socket. Keepalives end such a connection
+    # so the lease's idle check replaces it instead of a request hanging on it.
+    from music_app.services import postgres_connections
+
+    url = watcher_repair_inventory.runtime_url
+    try:
+        options = []
+        with postgres_connections.pooled_connection(url, workload="browse") as connection:
+            options.append({o.keyword.decode(): (o.val or b"").decode() for o in connection.pgconn.info})
+        with postgres_connections.session_connection(url) as connection:
+            options.append({o.keyword.decode(): (o.val or b"").decode() for o in connection.pgconn.info})
+    finally:
+        postgres_connections.close_pools()
+
+    for option in options:
+        assert {name: option.get(name) for name in (
+            "keepalives", "keepalives_idle", "keepalives_interval", "keepalives_count", "tcp_user_timeout")} == {
+            "keepalives": "1", "keepalives_idle": "30", "keepalives_interval": "10", "keepalives_count": "3",
+            "tcp_user_timeout": "30000"}
+
+
+def test_live_a_read_lease_is_served_after_its_backend_was_ended_and_a_write_is_never_sent_twice(
+    watcher_repair_inventory, monkeypatch
+):
+    # 12-08: a connection the server ended within the idle check's window failed its request. A first read is
+    # retried once on a fresh connection; a write fails as it did, because it might have been applied.
+    import psycopg
+    from music_app.services import postgres_connections
+
+    url = watcher_repair_inventory.runtime_url
+    executed = []
+    real_execute = psycopg.Connection.execute
+    monkeypatch.setattr(psycopg.Connection, "execute",
+                        lambda self, query, *args, **kwargs: executed.append(str(query)) or real_execute(self, query, *args, **kwargs))
+
+    def lend_then_end_its_backend():
+        with postgres_connections.pooled_connection(url, workload="browse") as connection:
+            backend = connection.execute("select pg_backend_pid() as pid").fetchone()["pid"]
+        with psycopg.connect(url, autocommit=True) as admin:
+            # Every connection the pool keeps, so the next lease gets an ended one whichever it lends.
+            ended = admin.execute(
+                "select pid, pg_terminate_backend(pid, 5000) as ended from pg_stat_activity"
+                " where datname = current_database() and usename = current_user and pid <> pg_backend_pid()"
+            ).fetchall()
+        assert (backend, True) in ended
+        executed.clear()
+        return backend
+
+    read = "select pg_backend_pid() as pid"
+    write = ("insert into app.request_origins (client_surface_class, origin_type, origin_key) "
+             "select surface_key, 'pool-retry-probe', 'probe' from app.client_surface_classes limit 1")
+    try:
+        ended = lend_then_end_its_backend()
+        with postgres_connections.pooled_connection(url, workload="browse") as connection:
+            served = connection.execute(read).fetchone()["pid"]
+        assert served != ended, "the read was served by a fresh connection"
+        # Choosing the replacement probes (with an empty query) only a pool connection whose socket shows it ended.
+        assert [statement for statement in executed if statement] == [read, read], (
+            "the read reached the ended connection once, then a fresh one")
+
+        lend_then_end_its_backend()
+        with pytest.raises(psycopg.OperationalError):
+            with postgres_connections.pooled_connection(url, workload="browse") as connection:
+                connection.execute(write)
+        assert executed == [write], "the write was sent once and its failure reached the caller"
+        with psycopg.connect(url) as check:
+            assert check.execute(
+                "select count(*) from app.request_origins where origin_type = 'pool-retry-probe'").fetchone()[0] == 0
+    finally:
+        postgres_connections.close_pools()
+
+
+def test_live_decoded_lengths_are_stored_per_track_file_and_dropped_when_the_file_changes(monkeypatch, tmp_path):
+    """Owner rule (2026-12-08): a file whose header gives no length is measured once and stored per file."""
+    import os as _os
+
+    from music_app.services.decoded_lengths_postgres import PostgresDecodedLengths
+
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    media = tmp_path / "private" / "decoded-length-live.tak"
+    media.parent.mkdir(parents=True)
+    media.write_bytes(b"decoded-length-fixture")
+    outside = tmp_path / "private" / "outside-the-library.tak"
+    outside.write_bytes(b"outside")
+    cleanup_complete = False
+    try:
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
+        with isolatedPostgres._connect(setup_url) as connection:
+            library_id = int(connection.execute(
+                "select id from library.libraries where name = 'Local Library'"
+            ).fetchone()["id"])
+            track_id = int(connection.execute(
+                "insert into library.local_tracks (library_id, track_key, title)"
+                " values (%s, 'decoded-length-live', 'Decoded Length Live') returning id",
+                (library_id,),
+            ).fetchone()["id"])
+            track_file_id = int(connection.execute(
+                "insert into library.local_track_files (track_id, private_path, file_size_bytes, metadata)"
+                " values (%s, %s, %s, '{}'::jsonb) returning id",
+                (track_id, str(media.resolve()), media.stat().st_size),
+            ).fetchone()["id"])
+            grants = connection.execute(
+                """
+                select has_table_privilege('album_haven_app', 'library.local_track_decoded_lengths', 'SELECT')
+                         and has_table_privilege('album_haven_app', 'library.local_track_decoded_lengths', 'INSERT')
+                         and has_table_privilege('album_haven_app', 'library.local_track_decoded_lengths', 'UPDATE')
+                         as app_writes,
+                       has_table_privilege('album_haven_app', 'library.local_track_decoded_lengths', 'DELETE')
+                         as app_deletes
+                """
+            ).fetchone()
+            assert grants == {"app_writes": True, "app_deletes": False}
+
+        lengths = PostgresDecodedLengths(
+            {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=isolatedPostgres._connect,
+        )
+        assert lengths.get(media) is None
+        lengths.put(media, 1_234_567, 44_100)
+        assert lengths.get(media) == (1_234_567, 44_100)
+
+        lengths.put(outside, 10, 44_100)
+        assert lengths.get(outside) is None, "a file outside the library stores nothing"
+
+        stat = media.stat()
+        _os.utime(media, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        assert lengths.get(media) is None, "a changed file is measured again"
+        lengths.put(media, 7_654_321, 48_000)
+        assert lengths.get(media) == (7_654_321, 48_000)
+
+        with isolatedPostgres._connect(setup_url) as connection:
+            assert connection.execute(
+                "select count(*) as rows from library.local_track_decoded_lengths where track_file_id = %s",
+                (track_file_id,),
+            ).fetchone() == {"rows": 1}
+            connection.execute("delete from library.local_track_files where id = %s", (track_file_id,))
+            assert connection.execute(
+                "select count(*) as rows from library.local_track_decoded_lengths"
+            ).fetchone() == {"rows": 0}
+
+        isolatedPostgres.reset_application_tables(setup_url)
+        cleanup_complete = True
+    finally:
+        if not cleanup_complete:
+            isolatedPostgres.reset_application_tables(setup_url)

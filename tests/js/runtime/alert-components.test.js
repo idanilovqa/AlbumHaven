@@ -56,6 +56,28 @@ test('an interactive SmallAlert is the regular compact alert as a button for its
   assert.match(html, /small-alert__text">MBID: Multiple matches</);
 });
 
+test('SmallAlert accepts a trusted shared-component icon without changing its accessible label', () => {
+  const context = loadAlertComponents();
+  const html = context.buildSmallAlertHtml({
+    severity: 'info',
+    message: 'Hoard',
+    focusable: true,
+    iconHtml: '<svg data-source-glyph="hoard" aria-hidden="true"></svg>',
+    className: 'small-alert--fit-content',
+  });
+
+  assert.match(html, /small-alert--fit-content/);
+  assert.match(html, /aria-label="Hoard"/);
+  assert.match(html, /tabindex="0"/);
+  assert.match(html, /data-source-glyph="hoard"/);
+  assert.doesNotMatch(html, /<circle cx="12" cy="12" r="9"/);
+  const css = fs.readFileSync(
+    path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'alert-components.css'),
+    'utf8',
+  );
+  assert.match(css, /small-alert--fit-content:focus\s*\{[^}]*width:\s*max-content/s);
+});
+
 test('the separator alert keeps its own column so the divider line stops at it', () => {
   const alertCss = fs.readFileSync(
     path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'alert-components.css'),
@@ -145,6 +167,7 @@ test('shared alert CSS uses the same tinted surface family and honors reduced mo
   assert.doesNotMatch(css, /\.album-card__artbox-trigger:hover \.small-alert/);
   assert.match(css, /\.album-card__artbox-trigger:focus-visible \.small-alert/);
   assert.match(css, /\.small-alert:hover[^}]*max-width:\s*min\(320px,\s*calc\(100vw - 32px\)\)/s);
+  assert.doesNotMatch(css, /\.small-alert__text\s*\{[^}]*text-overflow:\s*ellipsis/s, 'the whole text shows');
   assert.match(css, /\.small-alert__text\s*\{[^}]*padding:\s*0 14px 0 4px/s);
   assert.match(css, /\.on-page-alert__actions \.ui-button--primary\s*\{[^}]*background:\s*var\(--alert-edge\)/s);
   assert.match(css, /\.on-page-alert__actions \.ui-button--secondary\s*\{[^}]*border-color:\s*color-mix\([^;]*var\(--alert-edge\)/s);

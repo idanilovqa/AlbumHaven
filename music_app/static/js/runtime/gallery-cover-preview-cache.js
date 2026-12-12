@@ -404,6 +404,15 @@ class GalleryCoverPreviewCache {
     }
   }
 
+  // The picture this cache already holds for a cover's real address (its object URL, or the address a page image
+  // decoded), read at once with no fetch; '' when it holds none.
+  heldDisplayUrl(productionUrl) {
+    const normalizedUrl = this.normalizeProductionUrl(productionUrl);
+    if (!normalizedUrl) return '';
+    if (this.pageDecodedUrls.has(normalizedUrl)) return normalizedUrl;
+    return this.activeObjectUrls.get(normalizedUrl) || '';
+  }
+
   hasActive(productionUrl) {
     const normalizedUrl = this.normalizeProductionUrl(productionUrl);
     return Boolean(normalizedUrl && this.activeObjectUrls.has(normalizedUrl));

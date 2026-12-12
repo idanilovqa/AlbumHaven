@@ -9,6 +9,7 @@ from typing import Any
 from argon2 import extract_parameters
 from argon2.exceptions import InvalidHashError
 from argon2.low_level import ARGON2_VERSION, Type
+from music_app.services.postgres_connections import tcp_keepalives
 
 try:  # pragma: no cover - exercised when the optional runtime driver is present.
     import psycopg
@@ -303,7 +304,7 @@ class PostgresAuthBootstrapService:
 def _connect(database_url: str) -> Any:
     if psycopg is None:
         raise RuntimeError("psycopg is required for auth bootstrap.")
-    return psycopg.connect(database_url, row_factory=dict_row)
+    return psycopg.connect(database_url, row_factory=dict_row, **tcp_keepalives(database_url))
 
 
 def _transaction(connection: Any) -> Any:

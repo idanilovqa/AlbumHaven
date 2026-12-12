@@ -241,6 +241,18 @@ test('Appearance navigation exposes the Album page editor', () => {
   assert.match(utilityRendererSource, /mountAlbumPageAppearanceEditor/);
 });
 
+test('problematic track index preserves the first matching album', () => {
+  const context = loadHelpers();
+  const first = { key: 'first', track_paths: ['D:/Music/Shared.flac', 'D:/Music/First.flac'] };
+  const second = { key: 'second', problematic_track_paths: ['D:/Music/Shared.flac', 'D:/Music/Second.flac'] };
+  context.state.utility = { problematicFiles: [first, second] };
+
+  const index = context.buildProblematicAlbumTrackPathIndex();
+
+  assert.strictEqual(index.get('D:/Music/Shared.flac'), first);
+  assert.strictEqual(index.get('D:/Music/Second.flac'), second);
+});
+
 function loadPlayerAlbumResolutionHelpers() {
   const context = loadHelpers();
   context.state.modalReleases = [];
@@ -712,6 +724,50 @@ function loadProblematicTrackNavigationHelpers() {
   vm.runInContext(helperSource, context, { filename: helperPath });
   return { album, context, trackPath };
 }
+
+// Owner, 2026-12-06 (DUP-COUNT-01): ДДТ «Прекрасная Любовь» 2007 is a 15-track album folder plus 10 of its
+// tracks loose in the artist folder. A save's updated album lists all 25 track rows; the card keeps the count
+// the server's gallery card shows (the counted copy's), never a recount of the copies summed.
+test('applyUpdatedAlbumsToCurrentView keeps the server copy count of an album with copies', () => {
+  const context = loadHelpers();
+  const track = (folder, number) => ({
+    path: `N:/ДДТ/${folder}${String(number).padStart(2, '0')}.flac`, title: `Песня ${number}`, duration_seconds: 200,
+  });
+  const full = Array.from({ length: 15 }, (_, index) => track('2007 - Прекрасная любовь/', index + 1));
+  const loose = [1, 2, 5, 6, 8, 10, 11, 12, 13, 15].map((number) => track('', number));
+  const identity = { key: 'ддт::прекрасная любовь', name: 'Прекрасная Любовь', album_artist: 'ДДТ', year: 2007 };
+  const card = { ...identity, preview_only: true, track_count_preview: 15, total_duration_seconds: 3000,
+    total_duration_display: '50m 00s', has_duplicate_files: true };
+  const group = { artist: 'ДДТ', albums: [card] };
+  context.state.view = {
+    ...context.state.view, selected_artist: 'ДДТ', artist_groups: [group], primary_artist_groups: [group],
+    family_artist_groups: [],
+  };
+  const updated = { ...identity, preview_only: false, tracks: [...full, ...loose], track_count_preview: 25,
+    has_duplicate_files: true, copy_track_count: 15, copy_total_duration_seconds: 3000,
+    copy_total_duration_display: '50:00' };
+  context.getAlbumRequestKey = (album) => String(album?.key || '');
+  context.getAlbumIdentity = (album) => String(album?.key || '');
+
+  context.applyUpdatedAlbumsToCurrentView([updated], {
+    originalAlbum: { ...identity, preview_only: false, tracks: [...full, ...loose] },
+    skipRender: true,
+    tagEdits: { [full[2].path]: { title: 'Новое название' } },
+  });
+
+  const cards = context.state.view.primary_artist_groups.flatMap((item) => item.albums);
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].copy_track_count, 15, 'the card shows the counted copy, not 25 tracks');
+  assert.equal(cards[0].copy_total_duration_display, '50:00');
+
+  // A later save that breaks the copies says so (null): the card counts its own tracks again.
+  context.applyUpdatedAlbumsToCurrentView([{ ...updated, tracks: full, track_count_preview: 15,
+    has_duplicate_files: false, copy_track_count: null, copy_total_duration_seconds: null,
+    copy_total_duration_display: null }], { skipRender: true });
+  const [after] = context.state.view.primary_artist_groups.flatMap((item) => item.albums);
+  assert.equal(after.copy_track_count, null);
+  assert.equal(after.copy_total_duration_display, null, 'no stale copy duration outlives its copies');
+});
 
 test('applyUpdatedAlbumsToCurrentView removes a source album with no optimistic candidates', () => {
   const context = loadHelpers();
@@ -2097,6 +2153,44 @@ test('applyUpdatedAlbumsToCurrentView preserves a distinct same-name/year trackl
   );
 });
 
+// Owner 2026-12-11 (Sandbox1, Dragonland - Holy War: three releases, two artboxes): a first-artbox cover save made
+// the second artbox disappear and closed Album Details with "album changed". A cover save never changes the album:
+// the open release keeps its identity, its release tabs and its second artbox, and takes only the saved cover.
+test('a cover save keeps the open release, its tab and its second artbox, and shows only the saved cover', () => {
+  const context = loadHelpers();
+  const trackPath = 'D:\\Synthetic Music\\Release Artist\\Release (2002)\\01 One.mp3';
+  const releases = [
+    { key: 'release::year::2001', album_id: 70, name: 'Release', year: '2001', tracks: [{ path: 'D:\\other\\01.mp3' }] },
+    {
+      key: 'release::year::2002', album_id: 71, name: 'Release', year: '2002', tracks: [{ path: trackPath }],
+      cover_ref: 'old-front', cover_revision: 'old', additional_artworks: [{ slot: 1, cover_ref: 'second-art' }],
+    },
+    { key: 'release::year::2014', album_id: 72, name: 'Release', year: '2014', tracks: [{ path: 'D:\\later\\01.mp3' }] },
+  ];
+  const open = releases[1];
+  context.state.modalReleases = releases.slice();
+  context.state.modalReleaseIndex = 1;
+  context.document.getElementById = (id) => (id === 'track-modal' ? { hidden: false } : null);
+  context.getAlbumTrackPaths = (album) => new Set((album?.tracks || []).map((track) => track.path));
+  const rendered = [];
+  context.renderTrackModalRelease = (album) => rendered.push(album);
+  context.updateOpenTrackModalAfterTagEdit = () => { throw new Error('a cover save is not a tag edit'); };
+  // The save's answer: the album as the runtime library names it, a key the open release does not use, no artboxes.
+  const coverFields = { cover_ref: 'new-front', cover_revision: 'new', cover_preview_url: '/cover/new-front?size=480&v=new' };
+  const saved = { key: 'release', album_id: 71, name: 'Release', tracks: [{ path: trackPath }], ...coverFields };
+
+  context.updateTrackModalIfStillShowingAlbum(open, [saved], { coverFields });
+
+  assert.deepEqual(context.state.modalReleases, releases, 'the release tabs stay');
+  assert.equal(context.state.modalReleaseIndex, 1, 'the open tab stays');
+  assert.strictEqual(context.state.modalReleases[1], open);
+  assert.equal(open.key, 'release::year::2002', 'the open release keeps its identity');
+  assert.deepEqual(JSON.parse(JSON.stringify(open.additional_artworks)), [{ slot: 1, cover_ref: 'second-art' }]);
+  assert.deepEqual([open.cover_ref, open.cover_revision, open.cover_preview_url],
+    ['new-front', 'new', '/cover/new-front?size=480&v=new'], 'and shows the saved cover');
+  assert.deepEqual(rendered, [open]);
+});
+
 test('updateOpenTrackModalAfterTagEdit reconciles stale modal aliases to the remaining track', () => {
   const context = loadHelpers();
   const removedPath = 'D:\\Synthetic Music\\Rarity Artist\\Two Tracks\\01 Apply Rarity.mp3';
@@ -2204,6 +2298,35 @@ test('updateOpenTrackModalAfterTagEdit gives a merge destination the whole album
   const remainder = { ...destination, tracks: sourceTracks.slice(1), track_count_preview: 14 };
   context.updateOpenTrackModalAfterTagEdit(destination, [remainder]);
   assert.equal(cacheCalls.find(({ albumKey }) => albumKey === destination.key).album.tracks.length, 14);
+});
+
+// FTC-ALBUM-DETAILS-045 (hosted run 48825551369): a save answers with every album of the artist as refreshed cards.
+// Only the album it edited loses the copy Album Details kept once opened; the other albums keep theirs.
+test('a tag save drops the kept Album Details copy of the album it edited only, never of the other cards it refreshes', () => {
+  const context = loadHelpers();
+  const kept = new Set(['genre-album', 'title-album', 'year-album']);
+  const forget = (keys) => keys.forEach((key) => kept.delete(key));
+  context.forgetOpenedAlbumDetails = forget;
+  context.getTrackModalAlbumKeyAliases = (albumKey) => [albumKey];
+  context.getAlbumRequestKey = (album) => String(album?.key || '');
+  context.getAlbumIdentity = (album) => String(album?.key || '');
+  // As track-modal-lightbox-helpers.js: caching a card without an ETag drops its copy unless the caller kept it.
+  context.cacheHydratedTrackModalAlbum = (albumKey, album, options = {}) => {
+    if (!options.keepOpenedCopies) forget([albumKey]);
+  };
+  const card = (key, name, year) => ({
+    key, name, album_artist: 'E2E Rarity Artist', year, preview_only: true, track_count_preview: 18,
+  });
+  const edited = { ...card('genre-album', 'Sparse Genre Edit Fixture', 2003), tracks: [{ path: 'genre/01.mp3' }] };
+  context.document.getElementById = () => ({ hidden: true });
+
+  context.updateOpenTrackModalAfterTagEdit(edited, [
+    card('genre-album', 'Sparse Genre Edit Fixture', 2003),
+    card('title-album', 'Sparse Title Edit Fixture', 2002),
+    card('year-album', 'Sparse Year Edit Fixture', 2004),
+  ]);
+
+  assert.deepEqual([...kept].sort(), ['title-album', 'year-album']);
 });
 
 test('updateOpenTrackModalAfterTagEdit preserves the newly hydrated post-edit source over an empty canonical preview', () => {
@@ -3640,6 +3763,43 @@ test('watchSaveTask leaves a search started after Saved alone instead of refetch
   assert.equal(context.state.view.query, 'Ария');
 });
 
+// EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): a partly saved edit ends with the tracks it could not save,
+// linked to Log History, instead of "Tags updated".
+test('FTC-TAGS-045 watchSaveTask ends a partly saved edit with the unsaved-tracks alert', async () => {
+  const context = loadHelpers();
+  const trackPath = 'D:\\Synthetic Music\\Artist\\Album\\01.flac';
+  const originalAlbum = { key: 'artist::album', name: 'Album', album_artist: 'Artist', tracks: [{ path: trackPath }] };
+  const group = { artist: 'Artist', albums: [originalAlbum] };
+  Object.assign(context.state, {
+    busy: false,
+    ui: { viewStateRevision: 7, activeViewRequestId: 10 },
+    view: { ...context.state.view, selected_artist: 'Artist', query: '', artist_groups: [group], primary_artist_groups: [group], family_artist_groups: [] },
+  });
+  context.buildApiUrl = (view) => `/view-data?artist=${view.selected_artist || ''}`;
+  context.refreshLoadedProblematicFilesAfterSaveCompletion = async () => {};
+  context.fetchAndRender = async () => true;
+  context.updateOpenTrackModalAfterTagEdit = () => {};
+  const alerts = [];
+  context.showRepairAlert = (...args) => alerts.push(args);
+  const message = 'Saved changes to 1 of 2 tracks in “Album”. Not saved: “Cut Song”.';
+  const options = { title: 'Some tracks not saved', logHistoryEntryId: 'tag-edit-failure-77', logHistoryLink: true };
+
+  await context.watchSaveTask('partial-task', {
+    originalAlbum,
+    originatingViewStateRevision: 7,
+    tagEdits: { [trackPath]: { genre: 'Jazz' } },
+    tagEditAlert: {
+      completionMessage: 'Saved changes to 2 tracks in “Album”.',
+      unsaved: { message, options },
+    },
+    terminalPayload: {
+      ok: true, save_task_id: 'partial-task', save_task_status: 'completed', requires_view_refresh: true, updated_albums: [],
+    },
+  });
+
+  assert.deepEqual(JSON.parse(JSON.stringify(alerts)), [[message, 'warning', null, options]]);
+});
+
 test('watchSaveTask reconciles an open destination modal locally after a structural merge', async () => {
   const context = loadHelpers();
   const destinationTrackPath = 'D:\\Synthetic Music\\Merge Artist\\Destination\\01 Existing.mp3';
@@ -3805,6 +3965,71 @@ test('watchSaveTask reconciles nonempty finalized state locally without a canoni
   assert.equal(cachedAlbums.length, 1);
   assert.strictEqual(cachedAlbums[0].album, enrichedModalAlbum);
   assert.equal(refreshCount, 0);
+});
+
+// Sandbox1, 2026-12-05 (EDIT-TAGS-REMIX-01): ДДТ – Ремиксы had three 2000 albums; saves joined them all into
+// one, yet the page kept three cards. Compact cards list no tracks, so only the save's retired albums tell
+// which cards are gone.
+test('watchSaveTask drops the cards of albums the save joined into another', async () => {
+  const context = loadHelpers();
+  const path = (number) => `N:/DDT/Remixes/${String(number).padStart(2, '0')}.mp3`;
+  const tracks = (first, last) => Array.from({ length: last - first + 1 }, (_, index) => ({
+    path: path(first + index), title: `Remix ${first + index}`, duration_seconds: 200,
+  }));
+  const card = (key, albumId, trackCount) => ({
+    key, album_id: albumId, name: 'Ремиксы', album_artist: 'ДДТ', year: 2000,
+    preview_only: true, track_count_preview: trackCount,
+  });
+  const other = { key: 'ддт::мир номер ноль', name: 'Мир номер ноль', album_artist: 'ДДТ', year: 1985, preview_only: true, track_count_preview: 9 };
+  const joined = card('ддт::ремиксы', 37072, 4);
+  const edited = card('ддт::ремиксы::year::2005', 1235554, 6);
+  const alsoJoined = card('ддт::ремиксы::year::2032', 1235555, 1);
+  const group = { artist: 'ДДТ', albums: [other, joined, edited, alsoJoined] };
+  context.state.view = {
+    ...context.state.view,
+    selected_artist: 'ДДТ',
+    related_artists: [],
+    artist_groups: [group],
+    primary_artist_groups: [group],
+    family_artist_groups: [],
+  };
+  const { track_count_preview: _count, ...editedFields } = edited;
+  const originalAlbum = { ...editedFields, preview_only: false, tracks: tracks(5, 10) };
+  const tagEdits = Object.fromEntries(originalAlbum.tracks.map((track) => [track.path, { year: '2000' }]));
+  const destination = {
+    key: 'ддт::ремиксы', album_id: 37072, name: 'Ремиксы', album_artist: 'ДДТ', year: 2000,
+    preview_only: false, tracks: tracks(1, 11), track_count_preview: 11,
+  };
+  context.buildApiUrl = () => '/api/library?artist=ДДТ';
+  context.fetchAndRender = async () => {
+    throw new Error('The finalized albums reconcile without fetching.');
+  };
+  context.fetch = async () => ({
+    ok: true,
+    async json() {
+      return {
+        ok: true,
+        status: 'completed',
+        requires_view_refresh: true,
+        updated_albums: [destination],
+        retired_album_keys: [edited.key, alsoJoined.key],
+      };
+    },
+  });
+  context.getAlbumRequestKey = (album) => String(album?.key || '');
+  context.getAlbumIdentity = (album) => String(album?.key || '');
+  context.showRepairAlert = () => {};
+
+  await context.watchSaveTask('ddt-remix-join', { originalAlbum, tagEdits });
+
+  const cards = context.state.view.primary_artist_groups.flatMap((item) => item.albums);
+  assert.deepEqual(Array.from(cards, (album) => album.key), [other.key, 'ддт::ремиксы']);
+  assert.equal(cards[1].track_count_preview, 11, 'the album the others joined shows all of its tracks');
+  assert.deepEqual(
+    Array.from(context.state.view.artist_groups.flatMap((item) => item.albums), (album) => album.key),
+    [other.key, 'ддт::ремиксы'],
+  );
+  assert.equal(context.state.view.album_count, 2);
 });
 
 test('watchSaveTask adopts canonical structural membership transfers without a second refresh', async () => {
@@ -8003,7 +8228,11 @@ test('album-only detected problems retain their disabled exception action withou
 
   assert.match(html, /Undecoded characters \("\?" in Album\)/);
   assert.doesNotMatch(html, /TRACK-LEVEL PROBLEMS/);
-  assert.match(html, /Only album-level problems found\. No per-track problems\./);
+  assert.doesNotMatch(html, /No per-track problems|Detected problems/);
+  context.state.utility.duplicateCopyRemovalPending = { albumKey: 'neal morse::problem-album' };
+  assert.match(context.buildProblematicAlbumDetail(null), /A copy of this album is going to be deleted\. You can browse other entries\./);
+  context.state.utility.duplicateCopyRemovalPending = null;
+  assert.match(context.buildProblematicAlbumDetail(null), /Select an album to inspect/);
   assert.doesNotMatch(html, /problematic-track-problems|utility-detected-table/);
   assert.match(html, /data-open-exclusion-confirm="1" disabled aria-disabled="true"/);
   assert.match(html, />Create Exception</);
@@ -8917,6 +9146,32 @@ test('watchSaveTask hydrates an open merged destination from canonical visible s
   assert.deepEqual(loadedKeys, ['canonical-source']);
   assert.equal(context.state.modalReleases[0].tracks.length, 17);
   assert.equal(context.state.modalReleases[0].preview_only, false);
+});
+
+test('PF Discogs and MusicBrainz buttons open a known artist page and search only when the artist is unknown', () => {
+  const { context } = loadProblematicTrackNavigationHelpers();
+  const opened = [];
+  context.window.open = (url) => { opened.push(url); };
+  context.buildDiscogsSearchUrl = () => 'https://www.discogs.com/search/?q=fallback';
+  const unknown = { album_artist: 'Sample Artist', name: 'Sample Album', year: 1997 };
+  const known = { ...unknown, musicbrainz_artist: {
+    musicbrainz_url: 'https://musicbrainz.org/artist/0d2b2d0a-0000-4000-8000-000000000001',
+    discogs_url: 'https://www.discogs.com/artist/12345',
+  } };
+  assert.match(context.buildMusicBrainzReleaseSearchUrl(unknown), /^https:\/\/musicbrainz\.org\/search\?query=Sample/);
+  assert.equal(context.buildMusicBrainzReleaseSearchUrl(known), known.musicbrainz_artist.musicbrainz_url);
+  context.openAlbumOnDiscogs(unknown);
+  context.openAlbumOnDiscogs(known);
+  context.openAlbumOnDiscogs({ ...unknown, musicbrainz_artist: { musicbrainz_url: known.musicbrainz_artist.musicbrainz_url } });
+  assert.deepEqual(opened, ['https://www.discogs.com/search/?q=fallback', 'https://www.discogs.com/artist/12345', 'https://www.discogs.com/search/?q=fallback']);
+});
+
+test('reopening Settings keeps the Problematic Files search unless the route asks for a fresh list', () => {
+  // Main 754510f36 and FTC-UTIL-PROBLEMS-001: "Reopening Settings keeps the search and clears the selection".
+  const loaderSource = fs.readFileSync(path.join(
+    __dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'utility-loaders-and-cover-lookup.js',
+  ), 'utf8');
+  assert.match(loaderSource, /function openUtilityModal\(\{ resetSearch = false, resetSelection = true, forceLoad = true \} = \{\}\)/);
 });
 
 test('Edit Tags orders untagged multi-disc files by the disc in their folder, then by file name (Kiama)', () => {

@@ -26,7 +26,8 @@ export class PageHeaders extends BasePage {
     this.settingsPageScroller = page.locator('[data-settings-outlet] .settings-main');
     this.mobilePageTitle = page.locator('#mobile-page-title');
     this.gallerySummary = this.galleryHeader.locator('[data-gallery-context-summary]');
-    this.treeHeading = page.locator('#navigation-tree-heading');
+    // The kept side panel's heading (it names the shown tree: Artists or Custom Collections).
+    this.treeHeading = page.locator('#library-navigation-heading');
     this.treeFoldButton = page.locator('#artist-tree-fold-button');
     // The app bar's account menu: the library's is #settings-button, the account and admin pages prefix their
     // copy's ids, and the Users page's member rows reuse the same menu component.

@@ -52,8 +52,16 @@ export class TrackModal extends BasePage {
     this.releaseTabs = page.locator('#track-modal-tabs [data-track-tab-index]');
     this.duplicateSourceTabs = page.locator('#track-modal-duplicate-tabs [data-track-duplicate-source-index]');
     this.duplicateWarning = page.locator('#track-modal-duplicate-warning [data-on-page-alert]');
-    // The duplicate-files alert's numbered folder buttons; each names its folder in its tooltip.
-    this.duplicateFolderButtons = page.locator('#track-modal-duplicate-warning .track-modal-duplicate-folder');
+    // Each duplicate copy's chip: its tab, its folder icon (naming its folder in its tooltip) and its Problematic
+    // Files "!" (owner, 2026-12-07). The duplicate-files alert carries no buttons.
+    this.duplicateCopyChips = page.locator('#track-modal-duplicate-tabs .track-modal-duplicate-copy');
+    this.duplicateFolderButtons = page.locator('#track-modal-duplicate-tabs .track-modal-duplicate-folder');
+    this.duplicateProblemButtons = page.locator('#track-modal-duplicate-tabs .track-problem-link');
+    this.duplicateWarningButtons = page.locator('#track-modal-duplicate-warning button');
+    // One copy's chip parts.
+    this.duplicateCopyChipTab = chip => chip.locator('.track-modal-duplicate-tab');
+    this.duplicateCopyChipFolderButton = chip => chip.locator('.track-modal-duplicate-folder');
+    this.duplicateCopyChipProblemButton = chip => chip.locator('.track-problem-link');
     this.editTagsButton = page.getByRole('button', { name: 'Edit album tags', exact: true });
     this.editTagsIcon = this.editTagsButton.locator('.album-details-header__action-icon');
     this.coverLightboxButton = page.locator(this.coverLightboxButtonSelector);
@@ -94,8 +102,155 @@ export class TrackModal extends BasePage {
   coverShellArtbox(shell) { return shell.locator('.album-artbox'); }
   coverShellLookupButton(shell) { return shell.locator('[data-open-track-modal-cover-lookup="1"]'); }
   coverShellAdditionalArtboxButton(shell) { return shell.locator('[data-open-additional-artbox="1"]'); }
+  // The + Add art button of an empty second artbox.
+  coverShellAddArtButton(shell) { return shell.locator('.album-artbox--add .album-artbox__add'); }
+  // Every picture an artbox holds, and the second artbox's quick cover search tool.
+  coverShellImages(shell) { return shell.locator('img'); }
+  coverShellQuickSearchButton(shell) { return shell.locator('[data-additional-artbox-quick-search="1"]'); }
   coverShellCoverButton(shell) { return shell.locator('.track-modal-cover-button'); }
   coverShellImage(shell) { return shell.locator('img').first(); }
+  // The picture an artbox shows at its front (never a rear card's, nor the stand-in a shuffle lends it).
+  coverShellFrontImage(shell) {
+    return shell.locator('.track-modal-cover-button img:not(.album-details-cover-stack__stand-in)');
+  }
+  // The stack of an album's saved covers; it carries their count.
+  coverShellCoverStack(shell) { return shell.locator('.album-details-cover-stack'); }
+  // The covers stacked behind the front one, and their pictures.
+  coverShellCoverStackRears(shell) { return shell.locator('.album-details-cover-stack__rear'); }
+  coverShellCoverStackRearPictures(shell) { return shell.locator('.album-details-cover-stack__rear img'); }
+  // A rear card shows only its edge past the front cover, which takes a click on its middle. As a user does, the click
+  // lands on the card's visible bottom-right edge, a few px in: the first point of its box, from the bottom-right
+  // corner inwards, where the card itself is under the point and the 2 px around it (owner 2026-12-11,
+  // FTC-COVERS-073). The stack tilts its rear cards toward the pointer, so the point is found again once the pointer
+  // rests on it.
+  async clickCoverStackRear(rear) {
+    await rear.scrollIntoViewIfNeeded();
+    // parity-check: allow-read-only-measurement-evaluate -- find the point of the rear card's visible edge to click
+    const findEdge = () => rear.evaluate((card) => {
+      const box = card.getBoundingClientRect();
+      const onCard = (x, y) => [[0, 0], [-2, 0], [2, 0], [0, -2], [0, 2]]
+        .every(([dx, dy]) => card.contains(document.elementFromPoint(x + dx, y + dy)));
+      for (let up = 3; up < box.height / 2; up += 1) {
+        for (let left = 3; left < box.width / 2; left += 3) {
+          const x = box.right - left;
+          const y = box.bottom - up;
+          if (onCard(x, y)) return { x, y, position: { x: box.width - left, y: box.height - up } };
+        }
+      }
+      return null;
+    });
+    const resting = await findEdge();
+    if (!resting) throw new Error('The rear cover card shows no edge to click.');
+    await this.page.mouse.move(resting.x, resting.y);
+    const edge = await findEdge();
+    if (!edge) throw new Error('The rear cover card shows no edge to click under the pointer.');
+    await rear.click({ position: edge.position });
+  }
+
+  coverShellCoverStackStep(shell, direction) {
+    return shell.locator(`.album-details-cover-nav--${direction > 0 ? 'next' : 'previous'}`);
+  }
+
+  // What a frame recorder reads in the first artbox's cover stack: the front cover's own picture (never the
+  // leaving cover's copies), each rear card and its picture, and the leaving cover's copies while they swing.
+  // Each artbox's shown picture, the modal, its active release tab and the page's toasts, for the artbox recorder.
+  get artboxPictureFrameSelectors() {
+    return {
+      modal: '#track-modal',
+      shells: '#track-modal-cover .track-modal-cover-shell',
+      second: 'track-modal-additional-artbox',
+      picture: '.track-modal-cover-visual > img:not(.album-details-cover-stack__stand-in), .track-modal-cover-button > img',
+      activeTab: '#track-modal-tabs [aria-selected="true"]',
+      toasts: '#toast-layer .toast',
+      cards: '#artist-groups .album-card',
+      cardTitle: '.album-title-button',
+      cardYear: '.gallery-card__year, .album-year, .album-subtitle:not(.gallery-card__metadata)',
+      cardImage: '.cover img',
+      cardPlaceholder: '.cover .cover-placeholder',
+    };
+  }
+
+  get coverStackFrameSelectors() {
+    return {
+      root: '#track-modal-cover',
+      coverImage: '#track-modal-cover img',
+      stack: '#track-modal-cover .album-details-cover-stack',
+      // The first artbox's front picture, in a cover stack or alone; never a leaving ghost's or a stand-in.
+      frontImage: '#track-modal-cover .track-modal-cover-shell:not(.track-modal-additional-artbox) .track-modal-cover-visual > img:not(.album-details-cover-stack__stand-in):not(.album-details-cover-stack__ghost *)',
+      rear: '#track-modal-cover .album-details-cover-stack__rear',
+      rearImage: 'img',
+      ghost: '#track-modal-cover .album-details-cover-stack__ghost',
+      // The leaving cover shows the front's picture drawn on a canvas.
+      ghostImage: '.track-modal-cover-visual > img, .track-modal-cover-visual > canvas',
+    };
+  }
+
+  // The full-size art every artbox opens: the front cover's and the second artbox's viewer addresses, and the
+  // previews the rear covers show (a rear cover's viewer address is its preview's without the size).
+  get artboxArtSelectors() {
+    return {
+      lightboxTrigger: '#track-modal-cover [data-open-lightbox="1"][data-cover-src]',
+      rearImage: '#track-modal-cover .album-details-cover-stack__rear img',
+    };
+  }
+
+  // DDT-DUPES-01 (owner, 2026-12-07): Album Details of a copied album draws its tracks once, with its copy tabs.
+  // Armed before the click; every frame that shows a different track-row element than the last one shown (rows
+  // replaced, or rows coming back after none) is one draw, recorded with the copy tabs it shows.
+  async startTrackListDrawObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- record rendered Album Details track-list draws
+    return this.page.evaluateHandle((selectors) => {
+      const startedAt = performance.now();
+      const observation = { draws: [], shown: null, frame: 0 };
+      observation.sample = () => {
+        const firstRow = document.querySelector(selectors.trackRowSelector);
+        if (!firstRow || firstRow === observation.shown) {
+          observation.shown = firstRow;
+          return;
+        }
+        observation.shown = firstRow;
+        const tabs = Array.from(document.querySelectorAll(selectors.duplicateTabSelector));
+        const activeTab = tabs.findIndex((tab) => tab.classList.contains('is-active'));
+        observation.draws.push({
+          atMs: Math.round(performance.now() - startedAt),
+          rowCount: document.querySelectorAll(selectors.trackRowSelector).length,
+          tabCount: tabs.length,
+          activeTab,
+          // A copy tab's tooltip names its folder.
+          activeFolder: activeTab >= 0 ? String(tabs[activeTab].getAttribute('title') || '') : '',
+        });
+      };
+      // Sampled once per frame, as the user sees it, never inside the app's mutating task.
+      observation.observer = new MutationObserver(() => {
+        if (!observation.frame) {
+          observation.frame = requestAnimationFrame(() => { observation.frame = 0; observation.sample(); });
+        }
+      });
+      observation.observer.observe(document.querySelector(selectors.dialogSelector), { childList: true, subtree: true });
+      observation.sample();
+      return observation;
+    }, {
+      trackRowSelector: this.trackRowSelector,
+      duplicateTabSelector: '#track-modal-duplicate-tabs [data-track-duplicate-source-index]',
+      dialogSelector: this.dialogSelector,
+    });
+  }
+
+  async finishTrackListDrawObservation(handle) {
+    try {
+      // parity-check: allow-read-only-measurement-evaluate -- stop and read the armed track-list draw observer.
+      return await handle.evaluate((observation) => {
+        observation.observer.disconnect();
+        if (observation.frame) {
+          cancelAnimationFrame(observation.frame);
+          observation.sample();
+        }
+        return observation.draws;
+      });
+    } finally {
+      await handle.dispose();
+    }
+  }
 
   /** Samples the decoded image's centre-left pixel: 'loading' until decoded, else 'booklet' for solid red art. */
   async readCoverImageTone(image) {
@@ -292,7 +447,11 @@ export class TrackModal extends BasePage {
       const samples = [];
       const inspect = (phase) => {
         if (dialog.hidden || getComputedStyle(dialog).display === 'none') return;
+        const coverImage = dialog.querySelector('#track-modal-cover img');
         samples.push({
+          cover: coverImage
+            ? { src: coverImage.currentSrc || coverImage.src, decoded: coverImage.complete && coverImage.naturalWidth > 0 }
+            : { src: '', decoded: false },
           phase,
           observedAt: Date.now(),
           title: String(dialog.querySelector('#track-modal-title')?.textContent || '').trim(),
@@ -507,6 +666,16 @@ export class TrackModal extends BasePage {
       headers: normalize(await this.discHeaders.allTextContents()),
       totals: normalize(await this.albumTrackTable.summaryLines.allTextContents()),
     };
+  }
+
+  // One read of the rendered title: separate title and credit queries could straddle a table re-render and
+  // see the new title with the old credit missing (title "Track 1feat. Partner", credit "").
+  async readTrackTitleTextsAt(index) {
+    // parity-check: allow-read-only-measurement-evaluate -- atomically read one rendered track title and its credit
+    return this.trackTitleAt(index).evaluate((title) => ({
+      fullTitle: String(title.textContent || '').trim(),
+      secondaryArtist: String(title.querySelector('.album-track-table__secondary')?.textContent || '').trim(),
+    }));
   }
 
   secondaryArtistAt(index) {

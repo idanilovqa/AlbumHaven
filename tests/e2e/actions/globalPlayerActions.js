@@ -267,6 +267,37 @@ export class GlobalPlayerActions {
     expect(geometry.titleCoveredByOverlay, 'the rest of the player is dimmed under the overlay').toBe(true);
   }
 
+  /**
+   * Owner 2026-12-09: a song whose file was removed. The player's own message (the overlay label that also
+   * says "Playing in another tab") reads "Playback unavailable for this track" over the song, no waveform box
+   * or time shows, Play is disabled, and no playback toast stands in for the message.
+   */
+  async expectUnplayableTrackMessage({ title }) {
+    const player = this.globalPlayer;
+    await expect(player.elsewhereOverlay).toBeVisible();
+    await expect(player.elsewhereOverlay).toHaveText('Playback unavailable for this track');
+    await expect(player.title).toContainText(title);
+    await expect(player.timelineWrap).toBeHidden();
+    await expect(player.waveformCanvas).toBeHidden();
+    await expect(player.time).toBeHidden();
+    await expect(player.playButton).toBeVisible();
+    await expect(player.playButton).toBeDisabled();
+    await expect(player.playButton).toHaveCSS('opacity', '0.38');
+    await expect(player.playbackErrorToasts).toHaveCount(0);
+  }
+
+  /** A playable song after an unplayable one: its waveform box shows again and Play is enabled. */
+  async expectPlayableTrackRestored({ path, title }) {
+    const player = this.globalPlayer;
+    await this.waitForCurrentTrack({ path, trackTitle: title });
+    await expect(player.elsewhereOverlay).toBeHidden();
+    await expect(player.title).toContainText(title);
+    await expect(player.timelineWrap).toBeVisible();
+    await expect(player.waveformCanvas).toBeVisible({ timeout: 30000 });
+    await expect(player.playButton).toBeEnabled();
+    await expect(player.playbackErrorToasts).toHaveCount(0);
+  }
+
   async pauseAndReadListenCheckpoint() {
     const player = this.globalPlayer;
     await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');

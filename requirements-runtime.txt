@@ -5,7 +5,7 @@ uvicorn
 websockets
 mutagen
 pillow
-imageio-ffmpeg==0.6.0
+imageio-ffmpeg==0.8.2
 ytmusicapi
 psycopg[binary,pool]
 # 3.3.4 opens a connection only to reach a pool's minimum; postgres_connections relies on that.

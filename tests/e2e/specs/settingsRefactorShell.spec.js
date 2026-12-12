@@ -134,8 +134,15 @@ test('FTC-SETTINGS-S06 searches preserve independent tab queries and unsaved edi
     await expect(appearance.liveLoopCluster).toHaveAttribute('data-loop-control-style', savedStyle);
   } finally {
     await retainedEditor.dispose();
+    // SETTINGS-NETZERO-01: Cancel discards the draft through the close button's dialog and closes Settings; reopening keeps each tab's query.
     await utilityAppearanceActions.cancel();
   }
+  await settingsModalAppBarActions.openSettings();
+  await utilityTabBarActions.openTab('appearance');
+  await utilityAppearanceActions.waitForReady();
+  await utilityAppearanceActions.openSection('seekbar');
+  await expect(appearance.editorFooter.status).toHaveText('Saved to your account');
+  await expect(appearance.loopStyleButton(savedStyle)).toHaveAttribute('aria-pressed', 'true');
   await shell.search.fill('Album page');
 
   await utilityTabBarActions.openTab('rules');

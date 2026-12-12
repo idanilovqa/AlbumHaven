@@ -385,6 +385,8 @@ def test_scan_library_file_cache_reuses_unchanged_cached_entry(tmp_path: Path, m
         "disc_number_raw": None,
         "year": 2000,
         "release_date": "2000-01-01",
+        "embedded_cue": None,
+        "codec": None, "bitrate": None, "sample_rate": None, "bit_depth": None,
         "edition": "",
         "album_rating": 0,
         "duration_seconds": 180,
@@ -751,6 +753,8 @@ def test_scan_library_file_cache_reuses_existing_cover_validation_for_multiple_c
         "disc_number_raw": None,
         "year": 2000,
         "release_date": "2000-01-01",
+        "embedded_cue": None,
+        "codec": None, "bitrate": None, "sample_rate": None, "bit_depth": None,
         "edition": "",
         "album_rating": 0,
         "duration_seconds": 180,
@@ -815,6 +819,8 @@ def test_incremental_scan_reuses_unchanged_persisted_cover_validation(tmp_path: 
         "disc_number_raw": None,
         "year": 2000,
         "release_date": "2000-01-01",
+        "embedded_cue": None,
+        "codec": None, "bitrate": None, "sample_rate": None, "bit_depth": None,
         "edition": "",
         "album_rating": 0,
         "duration_seconds": 180,
@@ -901,6 +907,7 @@ def test_scan_library_file_cache_tracks_eta_and_album_folder_progress(tmp_path: 
             "disc_number_raw": None,
             "year": 2000,
             "release_date": "2000-01-01",
+            "embedded_cue": None,
             "edition": "",
             "album_rating": 0,
             "duration_seconds": 180,
@@ -1027,6 +1034,8 @@ def test_cache_aware_incremental_scan_skips_unchanged_partial_album_publication(
             "disc_number_raw": None,
             "year": 2000,
             "release_date": "2000-01-01",
+            "embedded_cue": None,
+            "codec": None, "bitrate": None, "sample_rate": None, "bit_depth": None,
             "edition": "",
             "album_rating": 0,
             "duration_seconds": 180,
@@ -1190,6 +1199,8 @@ def test_scan_library_file_cache_recovers_unchanged_v2_unknown_album_metadata(
             entry["metadata_schema_version"] = FILE_METADATA_SCHEMA_VERSION
             entry["compilation_tag"] = None
             entry["release_date"] = None
+            entry["embedded_cue"] = None
+            entry.update(codec=None, bitrate=None, sample_rate=None, bit_depth=None)
         return entry
 
     legacy_entry = cached_entry(legacy_track, rating=None, complete=True)
@@ -1858,6 +1869,8 @@ def test_cache_aware_scan_resolves_root_provenance_once_per_track_folder(
                 "disc_number": 1,
                 "year": 2026,
                 "release_date": None,
+                "embedded_cue": None,
+                "codec": None, "bitrate": None, "sample_rate": None, "bit_depth": None,
                 "mtime": 1.0,
                 "size": album_index + 1,
                 "cover_path": None,
@@ -1913,9 +1926,12 @@ def test_cache_aware_scan_resolves_root_provenance_once_per_track_folder(
         root_definitions=roots,
     )
 
+    # Once per track folder, plus once per root for CUE source discovery.
     assert root_match_calls == [
         album_folders[0] / "track-01.mp3",
         album_folders[1] / "track-01.mp3",
+        main_root.resolve(strict=False),
+        arrivals_root.resolve(strict=False),
     ]
     assert {
         entry["library_root_id"]
@@ -1950,6 +1966,149 @@ def test_scan_rejects_shared_art_for_multiple_releases_in_one_folder(tmp_path: P
     assert all(entry["cover_path"] is None for entry in updated.values())
 
 
+def test_discover_cue_sources_reads_contained_external_single_and_multi_file_programs(tmp_path):
+    from music_app.services.library_indexing import discover_cue_sources
+
+    fixture_root = Path(__file__).parent / "fixtures" / "cue_programs"
+    for name in ("single-image.cue", "multi-file.cue"):
+        (tmp_path / name).write_bytes((fixture_root / name).read_bytes())
+    media = []
+    for name in ("album.flac", "disc1.flac", "disc2.flac"):
+        path = tmp_path / name
+        path.write_bytes(b"synthetic audio")
+        media.append(path)
+
+    discovered = discover_cue_sources(
+        tmp_path,
+        [tmp_path / "single-image.cue", tmp_path / "multi-file.cue", tmp_path / "single-image.cue", *media],
+        supported_extensions={".flac"},
+    )
+
+    assert [(candidate.source_kind, candidate.source_identity) for candidate in discovered] == [
+        ("external", "multi-file.cue"),
+        ("external", "single-image.cue"),
+    ]
+    assert [[path.name for path in candidate.media_paths] for candidate in discovered] == [
+        ["disc1.flac", "disc2.flac"],
+        ["album.flac"],
+    ]
+    assert all(candidate.source_bytes and len(candidate.revision_sha256) == 64 for candidate in discovered)
+    assert all(not candidate.program.problems for candidate in discovered)
+
+
+@pytest.mark.parametrize(
+    ("file_ref", "create_name", "problem"),
+    [
+        ("../outside.flac", "outside.flac", "escapes"),
+        (r"C:\\outside.flac", None, "absolute"),
+        ("missing.flac", None, "missing"),
+        ("notes.txt", "notes.txt", "unsupported"),
+    ],
+)
+def test_discover_cue_sources_rejects_uncontained_missing_and_unsupported_media(
+    tmp_path, file_ref, create_name, problem,
+):
+    from music_app.services.library_indexing import discover_cue_sources
+
+    root = tmp_path / "root"
+    root.mkdir()
+    if create_name:
+        target = (tmp_path if file_ref.startswith("..") else root) / create_name
+        target.write_bytes(b"fixture")
+    cue = root / "bad.cue"
+    cue.write_text(
+        f'FILE "{file_ref}" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n',
+        encoding="utf-8",
+    )
+
+    [candidate] = discover_cue_sources(root, [cue], supported_extensions={".flac"})
+
+    assert candidate.media_paths == ()
+    assert any(problem in message.lower() for message in candidate.program.problems)
+    assert str(tmp_path) not in " ".join(candidate.program.problems)
+
+
+def test_discover_cue_sources_reads_embedded_text_from_existing_metadata(tmp_path):
+    from music_app.services.library_indexing import discover_cue_sources
+
+    audio = tmp_path / "image.flac"
+    audio.write_bytes(b"synthetic audio")
+    text = 'FILE "image.flac" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n'
+
+    [candidate] = discover_cue_sources(
+        tmp_path,
+        [audio],
+        metadata_by_path={str(audio): {"embedded_cue": text}},
+        supported_extensions={".flac"},
+    )
+
+    assert candidate.source_kind == "embedded"
+    assert candidate.source_identity == "image.flac#embedded-cue"
+    assert candidate.source_bytes == text.encode("utf-8")
+    assert candidate.media_paths == (audio.resolve(),)
+
+
+def test_discover_cue_sources_reports_non_audio_program_without_media_projection(tmp_path):
+    from music_app.services.library_indexing import discover_cue_sources
+
+    fixture = Path(__file__).parent / "fixtures" / "cue_programs" / "non-audio.cue"
+    cue = tmp_path / fixture.name
+    cue.write_bytes(fixture.read_bytes())
+    (tmp_path / "data.bin").write_bytes(b"data")
+
+    [candidate] = discover_cue_sources(tmp_path, [cue], supported_extensions={".flac"})
+
+    assert candidate.media_paths == ()
+    assert any("non-audio" in problem.lower() for problem in candidate.program.problems)
+
+
+def test_discover_cue_sources_rejects_oversized_external_source_before_reading_it(tmp_path):
+    from music_app.services.library_indexing import discover_cue_sources
+
+    cue = tmp_path / "oversized.cue"
+    cue.write_bytes(b"12345")
+
+    [candidate] = discover_cue_sources(tmp_path, [cue], max_bytes=4)
+
+    assert candidate.source_bytes == b""
+    assert candidate.media_paths == ()
+    assert candidate.program.problems == ("CUE source exceeds the size limit.",)
+
+
+def test_full_scan_discovers_cue_without_projecting_it_as_playable_media(tmp_path, monkeypatch):
+    album = tmp_path / "Artist" / "Album"
+    album.mkdir(parents=True)
+    audio = album / "image.flac"
+    cue = album / "album.cue"
+    audio.write_bytes(b"synthetic audio")
+    cue.write_text(
+        'FILE "image.flac" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(library_indexing, "read_metadata_for_file", lambda path: {
+        "path": str(path), "title": "Image", "album": "Album", "artist": "Artist",
+        "album_artist": "Artist", "release_date": None, "compilation_tag": None,
+        "embedded_cue": None, "mtime": path.stat().st_mtime, "size": path.stat().st_size,
+        "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION, "cover_path": None,
+        "duration_seconds": 2.0,
+    })
+
+    state = {"file_cache": {}}
+    file_cache, _ = library_indexing.scan_library_file_cache(
+        state,
+        roots=[tmp_path],
+        supported_extensions={".flac"},
+        image_extensions={".jpg"},
+        exception_overrides={},
+        root_definitions=[{"id": "main", "path": str(tmp_path), "category": "main_library_roots"}],
+    )
+
+    assert set(file_cache) == {str(audio)}
+    [candidate] = state["_cue_source_candidates"]
+    assert candidate.root_id == "main"
+    assert candidate.source_identity == "Artist/Album/album.cue"
+    assert candidate.media_paths == (audio.resolve(),)
+    assert candidate.program.tracks[0].end_frame == 150
 
 
 def test_scan_reports_files_the_folder_cover_rule_changed_without_a_disk_change(tmp_path: Path):
@@ -1969,7 +2128,8 @@ def test_scan_reports_files_the_folder_cover_rule_changed_without_a_disk_change(
             "path": str(path), "mtime": path.stat().st_mtime, "size": path.stat().st_size,
             "album": f"{name} album", "album_artist": f"{name} artist", "artist": f"{name} artist",
             "title": name, "cover_path": str(art), "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION,
-            "release_date": None, "compilation_tag": None,
+            "release_date": None, "compilation_tag": None, "embedded_cue": None,
+            "codec": None, "bitrate": None, "sample_rate": None, "bit_depth": None,
         }
     reports = []
 
@@ -2007,6 +2167,7 @@ def test_root_disk_key_lookup_uses_the_longest_matching_root(tmp_path: Path, mon
     assert lookup(tmp_path / "Other" / "a.mp3") == f"disk-of:{tmp_path.name}"
     assert lookup(Path("Z:/elsewhere/a.mp3")) == ""
 
+
 def test_scan_rereads_unchanged_files_from_a_historical_reader_version(tmp_path: Path, monkeypatch):
     from music_app.services import metadata
 
@@ -2039,6 +2200,46 @@ def test_scan_rereads_unchanged_files_from_a_historical_reader_version(tmp_path:
     assert entries["a.mp3"]["title"] == entries["b.mp3"]["title"] == "Read"
     assert entries["a.mp3"]["metadata_schema_version"] == metadata.FILE_METADATA_SCHEMA_VERSION
 
+
+def test_scan_repairs_unchanged_v6_credits_without_reading_and_reads_changed_files(tmp_path: Path, monkeypatch):
+    from music_app.services import metadata
+
+    stat = SimpleNamespace(st_mtime=1.0, st_size=2)
+    unchanged, changed = tmp_path / "a.mp3", tmp_path / "b.mp3"
+    stored = {
+        "path": str(unchanged), "mtime": 1.0, "size": 2, "title": "Stored", "album_artist": "Album Artist",
+        "artist": "??", "artists": ["??"], "metadata_schema_version": 6, "release_date": None, "compilation_tag": None,
+    }
+    reads = []
+
+    def read_metadata(read_path):
+        reads.append(read_path.name)
+        return {"path": str(read_path), "mtime": 1.0, "size": 2, "title": "Read", "artists": ["A"],
+                "release_date": None, "compilation_tag": None, "embedded_cue": None, "codec": "MP3",
+                "bitrate": 320_000, "sample_rate": 44_100, "bit_depth": None,
+                "metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION}
+
+    monkeypatch.setattr(library_indexing, "read_metadata_for_file", read_metadata)
+    entries = {
+        entry_path.name: (entry, was_read)
+        for entry_path, _stat, _existing, entry, was_read in library_indexing._ordered_scan_metadata_entries(
+            {"scan_generation": 1, "scan_in_progress": True},
+            [(unchanged, stat), (changed, stat)],
+            {str(unchanged): stored, str(changed): {**stored, "path": str(changed), "mtime": 0.5}},
+            expected_scan_generation=1,
+        )
+    }
+
+    # The CUE and audio fields never force a re-read of an unchanged file.
+    assert reads == ["b.mp3"]
+    repaired, was_read = entries["a.mp3"]
+    assert was_read is False
+    assert (repaired["title"], repaired["artist"], repaired["artists"]) == ("Stored", "Album Artist", ["Album Artist"])
+    assert metadata.file_metadata_schema_is_current(repaired) is True
+    assert "embedded_cue" not in repaired and "codec" not in repaired
+    assert entries["b.mp3"][0]["codec"] == "MP3"
+
+
 def test_scan_reports_each_album_folder_once_whole_and_each_root_once(tmp_path: Path, monkeypatch):
     main, empty = tmp_path / "Main", tmp_path / "Empty"
     tracks = [
@@ -2052,7 +2253,10 @@ def test_scan_reports_each_album_folder_once_whole_and_each_root_once(tmp_path: 
     unchanged = tracks[3]
     previous = {str(unchanged): {
         "path": str(unchanged), "mtime": unchanged.stat().st_mtime, "size": unchanged.stat().st_size,
-        "title": "02", "metadata_schema_version": 6, "release_date": None, "compilation_tag": None,
+        # Current under schema v9: no stored version upgrades to v9 without a file read.
+        "title": "02", "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION, "release_date": None,
+        "compilation_tag": None, "embedded_cue": None,
+        "codec": None, "bitrate": None, "sample_rate": None, "bit_depth": None,
     }}
     monkeypatch.setattr(library_indexing, "read_metadata_for_file", lambda path: {
         "path": str(path), "title": path.stem, "album": path.parent.name,
@@ -2084,3 +2288,97 @@ def test_scan_reports_each_album_folder_once_whole_and_each_root_once(tmp_path: 
     ]
     assert [complete for _root, _folders, complete, _changed in main_reports] == [False, True]
     assert ("empty", {}, True, []) in reports
+
+
+def test_quick_scan_publishes_an_unchanged_file_whose_stored_credits_the_upgrade_repairs(tmp_path: Path, monkeypatch):
+    """A quick scan publishes only folders it reports changed: an unchanged v6 entry whose "??" credit the
+    file-free upgrade repairs is changed (its album republishes), a version-only upgrade is not."""
+    main = tmp_path / "Main"
+    lost, clean = main / "Lost" / "01.mp3", main / "Clean" / "01.mp3"
+    for track in (lost, clean):
+        track.parent.mkdir(parents=True, exist_ok=True)
+        track.write_bytes(b"audio")
+
+    def stored(path, credit):
+        return {
+            "path": str(path), "mtime": path.stat().st_mtime, "size": path.stat().st_size, "title": "01",
+            "album": path.parent.name, "album_artist": "Album Artist", "artist": credit, "artists": [credit],
+            "metadata_schema_version": 6, "release_date": None, "compilation_tag": None,
+        }
+
+    def no_read(path):
+        raise AssertionError(f"unchanged file read: {path}")
+
+    monkeypatch.setattr(library_indexing, "read_metadata_for_file", no_read)
+    reports = []
+    updated, _last_scan = library_indexing.scan_library_file_cache(
+        {"file_cache": {str(lost): stored(lost, "??"), str(clean): stored(clean, "Album Artist")}, "albums": [object()]},
+        roots=[main],
+        supported_extensions={".mp3"},
+        image_extensions=set(),
+        exception_overrides={},
+        root_definitions=[{"id": "main", "path": str(main)}],
+        on_entries_ready=lambda root_id, folders, complete, changed: reports.append(set(changed)),
+    )
+
+    assert set().union(*reports) == {str(lost)}
+    assert updated[str(lost)]["artists"] == ["Album Artist"]
+    assert updated[str(clean)]["metadata_schema_version"] == FILE_METADATA_SCHEMA_VERSION
+
+
+def test_quick_scan_rereads_an_untagged_image_its_folders_cue_sheet_names(tmp_path: Path, monkeypatch):
+    """CUE-ARTIST-01 (owner, sandbox1): "still nothing finds album haven" for the CUE test album. Its WAV image
+    carries no tags; the artist and album live only in the .cue. The database copy had stored that WAV as an
+    untagged file (production reads no CUE sheets), and a quick scan reused the unchanged entry, so the CUE's
+    PERFORMER and TITLE never reached the album: its tracks stayed under Unknown Artist. An untagged file beside a
+    CUE sheet is read again; a tagged one, and an untagged one in a folder without a sheet, are still reused."""
+    main = tmp_path / "Main"
+    image = main / "Album Haven Synthetic Test" / "Four Tone" / "AlbumHaven-CUE-4-Tone.wav"
+    tagged = main / "Tagged" / "Album" / "Image.wav"
+    loose = main / "Loose" / "01.wav"
+    for track in (image, tagged, loose):
+        track.parent.mkdir(parents=True, exist_ok=True)
+        track.write_bytes(b"audio")
+    for wav in (image, tagged):
+        (wav.parent / "sheet.cue").write_text(
+            'PERFORMER "Album Haven Synthetic Test"\nTITLE "Four Tone CUE Boundary Fixture"\n'
+            f'FILE "{wav.name}" WAVE\n  TRACK 01 AUDIO\n    TITLE "Thin Low Sine"\n    INDEX 01 00:00:00\n',
+            encoding="utf-8",
+        )
+
+    def stored(path, album, album_artist):
+        return {
+            "path": str(path), "mtime": path.stat().st_mtime, "size": path.stat().st_size, "title": path.stem,
+            "album": album, "album_artist": album_artist, "artist": album_artist, "artists": [album_artist],
+            "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION, "release_date": None, "compilation_tag": None,
+        }
+
+    read_paths = []
+
+    def read(path):
+        read_paths.append(path)
+        return stored(path, "Four Tone CUE Boundary Fixture", "Album Haven Synthetic Test")
+
+    monkeypatch.setattr(library_indexing, "read_metadata_for_file", read)
+    reports = []
+    updated, _last_scan = library_indexing.scan_library_file_cache(
+        {
+            "file_cache": {
+                str(image): stored(image, "", "Unknown Artist"),
+                str(tagged): stored(tagged, "Album", "Tagged"),
+                str(loose): stored(loose, "", "Unknown Artist"),
+            },
+            "albums": [object()],
+        },
+        roots=[main],
+        supported_extensions={".wav"},
+        image_extensions=set(),
+        exception_overrides={},
+        root_definitions=[{"id": "main", "path": str(main)}],
+        on_entries_ready=lambda root_id, folders, complete, changed: reports.append(set(changed)),
+    )
+
+    assert read_paths == [image]
+    assert set().union(*reports) == {str(image)}
+    assert updated[str(image)]["album_artist"] == "Album Haven Synthetic Test"
+    assert updated[str(image)]["album"] == "Four Tone CUE Boundary Fixture"

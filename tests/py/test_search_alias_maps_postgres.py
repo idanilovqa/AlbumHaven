@@ -99,3 +99,69 @@ def test_live_a_search_reads_only_the_aliases_it_shows(library, monkeypatch):
     held = {name for maps in loaded for name in (*maps["alias_to_canonical"], *maps["canonical_to_aliases"])}
     assert len(held) < whole, (held, whole)
     assert len(reads) <= 8, reads
+
+
+# The owner's library (2026-12-09): 6,114 families and 6,303 alias names among 25,613 relation entries.
+_CALIBRATION_FAMILIES = 6114
+
+
+def _rows_read(plan: dict, relation: str) -> float:
+    """Rows a plan read from ``relation``: returned plus removed, over every loop of every node that reads it."""
+    node = plan.get("Plan", plan)
+    own = 0.0
+    if node.get("Relation Name") == relation:
+        returned_or_removed = sum(
+            float(node.get(key) or 0)
+            for key in ("Actual Rows", "Rows Removed by Filter", "Rows Removed by Index Recheck")
+        )
+        own = returned_or_removed * float(node.get("Actual Loops") or 1)
+    return own + sum(_rows_read(child, relation) for child in node.get("Plans") or ())
+
+
+def _nodes(plan: dict) -> list[tuple]:
+    """Each plan node as (type, relation or index, rows, removed by filter, loops), for a readable failure."""
+    node = plan.get("Plan", plan)
+    own = (node.get("Node Type"), node.get("Relation Name") or node.get("Index Name") or node.get("Subplan Name"),
+           node.get("Actual Rows"), node.get("Rows Removed by Filter"), node.get("Actual Loops"))
+    return [own, *(entry for child in node.get("Plans") or () for entry in _nodes(child))]
+
+
+def test_live_an_alias_read_looks_families_up_by_key_at_library_scale(library):
+    """Neal Morse search (owner, 2026-12-09): an alias read joined the names it matched to every family of the
+    library, a sequential read of all 6,114 families (1.2k pages) on each of up to three reads per search. Counted at
+    the owner's cardinality: one statement, and rows read that do not grow with the library's families."""
+    from music_app.services.search_alias_maps import KeyedAliasMaps, _keyed_alias_entries_sql
+
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        library_id = connection.execute(
+            "select id from library.libraries where name = 'Local Library' and library_kind = 'local'"
+        ).fetchone()["id"]
+        for section, payload in (
+            ("canonical_to_aliases", "jsonb_build_array(format('Calibration Artist %s', n), format('Calibration Artist %s.', n))"),
+            ("alias_to_canonical", "to_jsonb(format('Calibration Artist %s', n))"),
+            ("artists", "'{}'::jsonb"),
+            ("artists_sidebar", "'{}'::jsonb"),
+        ):
+            connection.execute(
+                f"""insert into library.local_relation_projection_entries
+                      (library_id, section, entry_key, payload, sort_key, artist_names, connection_keys, low_value_keys)
+                    select %(library_id)s, %(section)s, format('Calibration Artist %%s', n), {payload.replace('%', '%%')},
+                           format('calibration artist %%s', n), '{{}}', '{{}}', '{{}}'
+                    from generate_series(1, %(families)s) as n""",
+                {"library_id": library_id, "section": section, "families": _CALIBRATION_FAMILIES},
+            )
+        connection.execute("analyze library.local_relation_projection_entries")
+
+    names = ["rhapsody", "calibration artist 17"]
+    with isolatedPostgres._connect(library.runtime_url) as connection:
+        plan = connection.execute(
+            "explain (analyze, buffers, format json) " + _keyed_alias_entries_sql(by_pattern=False),
+            {"patterns": [], "folded_names": names},
+        ).fetchone()["QUERY PLAN"][0]
+        maps = KeyedAliasMaps(connection)
+        maps.include_names(["Rhapsody", "Calibration Artist 17"])
+
+    assert maps.reads == 1
+    assert maps.canonical_to_aliases["Calibration Artist 17"] == ["Calibration Artist 17", "Calibration Artist 17."]
+    rows_read = _rows_read(plan, "local_relation_projection_entries")
+    assert rows_read <= 64, f"{rows_read} rows read:\n" + "\n".join(map(str, _nodes(plan)))

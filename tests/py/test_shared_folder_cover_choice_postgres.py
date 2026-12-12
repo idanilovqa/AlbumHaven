@@ -588,24 +588,27 @@ def test_live_an_edit_outside_the_app_while_the_save_waits_fails_it_readably(sha
 
 
 @pytest.mark.parametrize(("shared", "choice"), COMMIT_WINDOW, indirect=["shared"])
-def test_live_another_albums_user_save_while_the_save_waits_fails_it_readably(shared, choice, monkeypatch):
+def test_live_another_albums_user_save_while_the_save_waits_writes_nothing_so_both_stand(shared, choice, monkeypatch):
+    # Owner 2026-12-06: "when I select already existing local cover NOTHING should get rewritten - that cover is just
+    # selected." B's user picks another file of the shared folder while A's save waits for that folder: B's pick
+    # writes nothing, so A's chosen bytes are unchanged and both saves stand.
     from music_app.services import cover_workflow
 
-    album, artbox = _album_row(shared, shared.a), _artbox_row(shared)
     root_cover, newer = shared.target.parent.parent / "cover.jpg", _jpeg("newer", 600)
     source = shared.target.parent / "newer.jpg"
     source.write_bytes(newer)
-    holds_the_folder, may_write = threading.Event(), threading.Event()
-    reserve = cover_workflow.reserve_existing_cover_variant
-
-    def before_the_write(folder, *args, **options):
-        if folder == shared.target.parent:
-            holds_the_folder.set()  # B's save holds the folder's lock and has written nothing
-            assert may_write.wait(JOIN_SECONDS)
-        return reserve(folder, *args, **options)
-
-    monkeypatch.setattr(cover_workflow, "reserve_existing_cover_variant", before_the_write)
+    holds_the_folder, may_finish = threading.Event(), threading.Event()
+    acquire = cover_workflow._acquire_local_cover_selection_lock
     others, saved = [], []
+
+    def hold_after_acquiring(folder):
+        held = acquire(folder)
+        if threading.current_thread() is other and Path(folder) == shared.target.parent:
+            holds_the_folder.set()  # B's save holds the folder's lock
+            assert may_finish.wait(JOIN_SECONDS)
+        return held
+
+    monkeypatch.setattr(cover_workflow, "_acquire_local_cover_selection_lock", hold_after_acquiring)
     other = threading.Thread(
         target=lambda: others.append(_select_main(shared, monkeypatch, who="b", source=source)), daemon=True,
     )
@@ -614,15 +617,17 @@ def test_live_another_albums_user_save_while_the_save_waits_fails_it_readably(sh
     reached = holds_the_folder.wait(JOIN_SECONDS)
     user.start()
     user.join(2)  # it has read the chosen bytes and waits for the folder
-    may_write.set()
+    may_finish.set()
     other.join(JOIN_SECONDS)
     user.join(JOIN_SECONDS)
 
     assert reached and not other.is_alive() and not user.is_alive(), "the saves never finished"
-    assert [status for status, _body in others] == [200], "the other album's save must win"
-    _assert_failed_readably_and_wrote_nothing(shared, saved, album, artbox, newer, root_cover)
+    assert [status for status, _body in others] == [200]
+    assert [status for status, _body in saved] == [200], "a pick that wrote nothing failed the waiting save"
+    assert source.read_bytes() == newer and not root_cover.exists(), "a selection wrote a file"
+    _assert_choice_kept(shared, choice)
     row = _album_row(shared, shared.b)
-    assert (row["origin"], row["revision"]) == ("user", _sha(newer))
+    assert (row["origin"], row["revision"], Path(row["cover_path"])) == ("user", _sha(newer), source)
 
 
 @pytest.mark.parametrize(("shared", "choice"), EVERY_WINDOW, indirect=["shared"])
@@ -733,7 +738,11 @@ def test_live_an_albums_main_cover_is_refused_as_its_own_second_artbox_during_an
 
 
 @pytest.mark.parametrize("shared", ["one_album_folder"], indirect=True)
-def test_live_an_albums_own_artbox_click_wins_over_its_first_automatic_cover(shared, monkeypatch):
+def test_live_an_albums_own_artbox_click_is_refused_once_its_first_automatic_cover_is_that_file(shared, monkeypatch):
+    """Owner 2026-12-08: same picture never in both artboxes, automatic first cover included.
+
+    The click waits for the job's publication; once the job's automatic cover is that file, the second artbox
+    refuses it readably and nothing of the job's write is undone."""
     assert _album_row(shared, shared.b)["cover_path"] is None, "B already has a cover, so this proves nothing"
     saved = []
     user = threading.Thread(target=lambda: saved.append(_select_artbox(shared, monkeypatch, who="b")), daemon=True)
@@ -748,12 +757,13 @@ def test_live_an_albums_own_artbox_click_wins_over_its_first_automatic_cover(sha
 
     assert not user.is_alive(), "the user's save and the job deadlocked"
     assert result["downloaded"] == 1, "no automatic cover was written, so this proves nothing"
-    assert [status for status, _body in saved] == [200], "the click lost to the automatic write"
-    kept = shared.target.read_bytes() == shared.chosen_bytes
-    assert kept, "the file holds the job's bytes"
-    assert dict(_artbox_row(shared, who="b")) == {"source_kind": "local", "cover_path": str(shared.target.resolve())}
+    assert saved == [(409, {"ok": False, "error": "This art is already in the first artbox"})]
+    assert _artbox_row(shared, who="b") is None, "the refused click saved an artbox"
+    written = shared.target.read_bytes()
+    assert written != shared.chosen_bytes, "the refused click wrote its bytes back over the job's cover"
     row = _album_row(shared, shared.b)
-    assert (row["origin"], row["revision"]) == ("automatic", _sha(shared.chosen_bytes))
+    assert Path(row["cover_path"]).resolve() == shared.target.resolve(), "the job's cover is not B's first artbox"
+    assert (row["origin"], row["revision"]) == ("automatic", _sha(written))
     for path in shared.paths_b:
         assert shared.state["file_cache"][path].get("cover_selection_origin") == "automatic"
 
@@ -948,7 +958,8 @@ def test_live_a_delayed_older_save_never_replaces_the_albums_newer_save(shared, 
     assert (status, body) == (409, {"ok": False, "error": user_cover_choice.NEWER_SAVE_MESSAGE})
     row = _album_row(shared, shared.a)
     assert (row["origin"], row["revision"]) == ("user", _sha(newest_bytes)), "the older save replaced the newer one"
-    assert Path(row["cover_path"]) == root_cover and root_cover.read_bytes() == newest_bytes
+    # Owner 2026-12-06: the newer pick is the chosen file itself; no cover.jpg copy is made.
+    assert Path(row["cover_path"]) == newest and not root_cover.exists()
     assert row["source"] == str(newest)
     assert older.read_bytes() == older_bytes and newest.read_bytes() == newest_bytes
 
@@ -965,11 +976,12 @@ def test_live_a_later_save_of_the_album_still_applies(shared, monkeypatch):
 
 
 @pytest.mark.parametrize("shared", ["same_folder"], indirect=True)
-def test_live_two_albums_in_one_folder_keep_the_newest_pick_of_their_shared_cover_file(shared, monkeypatch):
-    """A and B share one folder, so a pick of either promotes into the same cover.jpg.
+def test_live_two_albums_in_one_folder_each_keep_their_own_pick(shared, monkeypatch):
+    """A and B share one folder. A's pick waits; B's user picks another image after it and saves first.
 
-    A's pick waits; B's user picks another image after it and saves first. A's older save must not write over the
-    file B now shows: it fails readably, B keeps its pick, and nothing is recorded for A.
+    Owner 2026-12-06: "when I select already existing local cover NOTHING should get rewritten - that cover is just
+    selected." Neither pick writes the folder, so they no longer meet in one cover.jpg: each album keeps the file
+    its user picked, and every image is unchanged.
     """
     from music_app.services import user_cover_choice
 
@@ -978,7 +990,6 @@ def test_live_two_albums_in_one_folder_keep_the_newest_pick_of_their_shared_cove
     newest, newest_bytes = folder / "newest.jpg", _jpeg("newer", 500)
     older.write_bytes(older_bytes)
     newest.write_bytes(newest_bytes)
-    album = _album_row(shared, shared.a)
     read, others = user_cover_choice.read_chosen_image, []
 
     def read_then_b_picks(connect, path):
@@ -993,10 +1004,12 @@ def test_live_two_albums_in_one_folder_keep_the_newest_pick_of_their_shared_cove
     assert [saved[0] for saved in others] == [200], "B's save failed, so this proves nothing"
     other = _album_row(shared, shared.b)
     assert other["origin"] == "user" and other["revision"] == _sha(newest_bytes)
-    assert Path(other["cover_path"]).read_bytes() == newest_bytes, "A's older save wrote over B's newer pick"
-    assert (status, body) == (409, {"ok": False, "error": user_cover_choice.NEWER_SAVE_MESSAGE})
-    assert _album_row(shared, shared.a) == album, "the dropped save was recorded"
+    assert Path(other["cover_path"]) == newest, "A's save changed B's pick"
+    assert status == 200, body
+    mine = _album_row(shared, shared.a)
+    assert (mine["origin"], mine["revision"], Path(mine["cover_path"])) == ("user", _sha(older_bytes), older)
     assert older.read_bytes() == older_bytes and newest.read_bytes() == newest_bytes
+    assert shared.target.read_bytes() == shared.chosen_bytes, "a pick wrote the folder's cover.jpg"
 
 
 @pytest.mark.parametrize("shared", ["one_album_folder"], indirect=True)

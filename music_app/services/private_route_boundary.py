@@ -69,7 +69,15 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/status"): "app.status.read",
     ("POST", "/account/library-warning/dismiss"): "account.self.library_warning.dismiss",
     ("GET", "/view-data"): "library.browse.read",
+    ("GET", "/api/live/library-events"): "library.browse.read",
     ("GET", "/library/loose-tracks"): "library.browse.read",
+    ("GET", "/library/custom-collections"): "library.browse.read",
+    ("POST", "/search/highlights"): "library.browse.read",
+    ("GET", "/api/custom-collections/artwork"): "library.browse.read",
+    ("GET", "/api/custom-collections/artwork/image"): "library.browse.read",
+    ("GET", "/utilities/cue-editor"): "library.files.edit_tags",
+    ("GET", "/utilities/problematic-files/duplicate-copy-preview"): "library.inventory.manage",
+    ("POST", "/utilities/problematic-files/duplicate-copy-remove"): "library.inventory.manage",
     ("GET", "/home-data"): "library.browse.read",
     ("GET", "/home/recent-albums"): "library.browse.read",
     ("GET", "/album-details"): "library.browse.read",
@@ -169,6 +177,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/open-album-location"): "library.files.open_location",
     ("POST", "/utilities/repair-album"): "library.files.repair",
     ("POST", "/utilities/edit-tags"): "library.files.edit_tags",
+    ("POST", "/utilities/cue-corrections"): "library.files.edit_tags",
     ("POST", "/utilities/edit-tags/requests/status"): "library.files.edit_tags",
     ("POST", "/utilities/tag-editor/folder-files"): "library.files.edit_tags",
     ("POST", "/utilities/tag-editor/fold-decision"): "library.files.edit_tags",
@@ -181,6 +190,8 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/utilities/cover-lookup/gallery/mark-seen"): "library.covers.tasks.manage",
     ("POST", "/utilities/cover-lookup/start"): "library.covers.lookup",
     ("POST", "/utilities/cover-lookup/task/{task_id}/cancel"): "library.covers.lookup.cancel",
+    ("PUT", "/albums/{album_ref}/selected-covers"): "library.covers.write",
+    ("GET", "/albums/{album_ref}/selected-covers"): "library.covers.lookup",
     ("POST", "/utilities/cover-lookup/local-select"): "library.covers.write",
     ("POST", "/utilities/cover-lookup/local-delete"): "library.covers.delete",
     ("POST", "/utilities/cover-lookup/pasted-image-save"): "library.covers.upload",
@@ -192,6 +203,10 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/utilities/cover-lookup/additional-artwork"): "library.covers.write",
     ("POST", "/utilities/cover-lookup/additional-artwork/remove"): "library.covers.write",
     ("POST", "/utilities/cover-lookup/add-remote"): "library.covers.link",
+    ("POST", "/api/custom-collections/artwork"): "library.covers.upload",
+    ("POST", "/api/custom-collections/artwork/extract"): "library.covers.link",
+    ("POST", "/api/custom-collections/artwork/remote"): "library.covers.link",
+    ("DELETE", "/api/custom-collections/artwork"): "library.covers.delete",
     ("POST", "/utilities/fetch-cover"): "library.covers.fetch",
     ("POST", "/utilities/fetch-covers-unsuccessful"): "library.covers.fetch",
     ("POST", "/utilities/cancel-cover-scan"): "library.covers.fetch.cancel",
@@ -319,6 +334,11 @@ def install_private_route_boundary(app: FastAPI) -> None:
             {"Cache-Control": "no-store, max-age=0"}
             if route_path in {"/account/appearance", "/account/layout-preferences", "/api/account/appearance/selection-accent"} else {}
         )
+        if route_path == "/cover" and any(
+            key in request.query_params for key in ("library_id", "album_id", "selection_id")
+        ):
+            # Opaque saved-cover URLs remain stable across authorization changes.
+            preference_headers = {"Cache-Control": "private, no-store"}
         await current_actor_from_request(request)
         resource = _private_resource(request, route_path)
         try:

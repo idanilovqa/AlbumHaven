@@ -385,6 +385,7 @@ function getGalleryMainContextSections() {
     : [];
   const scroll = document.getElementById('albums-scroll');
   const labelBottoms = new Map();
+  const pinching = typeof virtualGrid !== 'undefined' && Boolean(virtualGrid?._pinchPreview);
   if (scroll) {
     const viewportTop = scroll.getBoundingClientRect().top;
     document.querySelectorAll('[data-scroll-artist]').forEach(section => {
@@ -398,7 +399,9 @@ function getGalleryMainContextSections() {
     albumCount: Array.isArray(section.group?.albums) ? section.group.albums.length : 0,
     artist_musicbrainz: section.group?.artist_musicbrainz || null,
     top: Number(section.top || 0),
-    labelBottom: labelBottoms.get(galleryMainGroupArtist(section.group))
+    // While pinching, transformed DOM labels and settled tops describe other layouts.
+    labelBottom: (pinching ? virtualGrid.pinchContextLabelBottom?.(section) : null)
+      ?? labelBottoms.get(galleryMainGroupArtist(section.group))
       ?? Number(section.top || 0) + Number(virtualGrid?.sectionHeaderHeight || 0),
   })).filter((section) => section.artist);
 }
@@ -806,13 +809,21 @@ function updateGalleryMainControls() {
     button.dataset.searchMatch = String(Boolean(matches));
     button.setAttribute('aria-description', matches ? 'Contains tracks matching your search' : '');
   });
-  // On a phone, Loose Tracks is a tab of the Artists panel; it carries the same search dot.
-  const mobileLooseTracks = document.querySelector('.mobile-artists-mode-button[data-navigation-mode="collections"]');
-  if (mobileLooseTracks) {
-    const matches = typeof hasNonAlbumSearchMatches === 'function' && hasNonAlbumSearchMatches({ libraryWide: true });
-    mobileLooseTracks.dataset.searchMatch = String(Boolean(matches));
-    mobileLooseTracks.setAttribute('aria-description', matches ? 'Contains tracks matching your search' : '');
-  }
+  // Loose Tracks is a row of the Custom Collections tree; that tree's mode buttons carry the same search dot.
+  const looseTracksMatches = typeof hasNonAlbumSearchMatches === 'function' && hasNonAlbumSearchMatches({ libraryWide: true });
+  document.querySelectorAll('.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]').forEach((modeButton) => {
+    modeButton.dataset.searchMatch = String(Boolean(looseTracksMatches));
+    modeButton.setAttribute('aria-description', looseTracksMatches ? 'Contains tracks matching your search' : '');
+  });
+  revealHiddenRailForLooseTrackMatches(looseTracksMatches);
+  // Owner 2026-12-11: the Artists tree buttons carry the same dot while the search's artist tree has results. It
+  // reads the search answer's own tree (artists_sidebar), already in the view: no request, no scan.
+  const artistTreeMatches = Boolean(String(state.view?.query || '').trim())
+    && Array.isArray(state.view?.artists_sidebar) && state.view.artists_sidebar.length > 0;
+  document.querySelectorAll('[data-library-navigation-mode="artists"]').forEach((modeButton) => {
+    modeButton.dataset.searchMatch = String(artistTreeMatches);
+    modeButton.setAttribute('aria-description', artistTreeMatches ? 'Contains artists matching your search' : '');
+  });
   const viewCluster = document.querySelector('[data-gallery-view-cluster]');
   if (viewCluster) {
     viewCluster.querySelectorAll('[data-gallery-view-choice]').forEach(button => {
@@ -958,12 +969,15 @@ function findGalleryMainContextSection(threshold) {
   const sections = typeof virtualGrid !== 'undefined' && Array.isArray(virtualGrid?.sections)
     ? virtualGrid.sections
     : [];
+  // A pinch lays the same sections out for another column count; settled tops then name artists far away.
+  const pinching = Boolean(sections.length && virtualGrid._pinchPreview);
+  const sectionTop = section => (pinching ? virtualGrid.pinchContextTop?.(section) : null) ?? Number(section?.top || 0);
   let low = 0;
   let high = sections.length - 1;
   let index = -1;
   while (low <= high) {
     const middle = (low + high) >> 1;
-    if (Number(sections[middle]?.top || 0) <= threshold) {
+    if (sectionTop(sections[middle]) <= threshold) {
       index = middle;
       low = middle + 1;
     } else {
@@ -984,7 +998,7 @@ function findGalleryMainContextSection(threshold) {
       rendered: Boolean(label),
       labelBottom: label
         ? label.getBoundingClientRect().bottom - viewportTop + scroll.scrollTop
-        : Number(section.top || 0) + Number(virtualGrid?.sectionHeaderHeight || 0),
+        : sectionTop(section) + Number(virtualGrid?.sectionHeaderHeight || 0),
     };
   };
   // Rendered labels that the viewport has passed although their modelled top is still below it.
@@ -1280,6 +1294,9 @@ function transitionGalleryMain(action, options = {}) {
   if (action.type === 'set-view') {
     state.view.gallery_display_mode = nextState.view;
     persistCurrentGalleryDisplayPreferences(state.view);
+    const displayHref = window.location?.href && typeof window.history?.replaceState === 'function'
+      ? galleryDisplayLocationHref(window.location.href, nextState.view) : null;
+    if (displayHref) window.history.replaceState(window.history.state, '', displayHref);
   }
   if (sourcesChanged) {
     window.AlbumHavenDevicePreferences?.write('gallerySources', nextState.sources);
@@ -1500,13 +1517,6 @@ function handleGalleryMainClick(event) {
     event.preventDefault();
     openGalleryMainSurface('album-types', typeAnchor, document.getElementById('gallery-album-types-menu'));
     hydrateDeferredNonAlbumTracksForAlbumTypes();
-    return true;
-  }
-  // A mode button only shows its tree (owner rule); a page opens when an item of that tree is chosen.
-  const navigationMode = event.target.closest?.('[data-navigation-mode]');
-  if (navigationMode) {
-    event.preventDefault();
-    showLibraryNavigationTree(navigationMode.dataset.navigationMode === 'collections' ? 'collections' : 'artists');
     return true;
   }
   const nonAlbum = event.target.closest?.('[data-open-non-album-tracks]');
@@ -1759,4 +1769,18 @@ function syncGalleryBarNameFit(bar, name) {
   }
   if (Number(window.innerWidth) > 900) return;
   if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('is-name-wrapping');
+}
+
+// Owner 2026-12-05: a search that also matches loose tracks opens the auto-hidden side bar once, so its dot shows;
+// matches only on the gallery page on screen leave it hidden. Redraws for the same search never reopen it.
+let looseTrackMatchRailRevealedFor = '';
+function revealHiddenRailForLooseTrackMatches(looseTracksMatches) {
+  const query = String(state.view?.query || '').trim();
+  if (!query || !looseTracksMatches) return;
+  if (looseTrackMatchRailRevealedFor === query) return;
+  looseTrackMatchRailRevealedFor = query;
+  const rail = document.getElementById('shell-navigation-rail');
+  if (!rail?.classList?.contains?.('is-library-mode-rail-hidden')) return;
+  if (typeof isArtistsDrawerMobileViewport === 'function' && isArtistsDrawerMobileViewport()) return;
+  if (typeof setDesktopLibraryModeRailVisibleAndRefit === 'function') setDesktopLibraryModeRailVisibleAndRefit(true);
 }

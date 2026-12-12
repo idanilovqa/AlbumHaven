@@ -9,11 +9,13 @@ from music_app.services.lastfm import LastfmError
 from music_app.services.listen_history import is_unverified_scrobble_entry
 from music_app.services.listen_history_postgres import SETTLED_SUBMISSION_STATES
 from music_app.services.measured_listen_history import (
+    CREDENTIAL_UNAVAILABLE,
     MeasuredListenError,
     load_measured,
     measured_provider_guard,
     normalize_measurement,
     playback_handoff_completion_digest,
+    seed_provider_state,
     validate_playback_completion,
 )
 from music_app.services.lastfm_listen_sync import (
@@ -70,13 +72,17 @@ def prepare_measured_playback_completion(
     for key in ("measurement_version", "device_id", "session_id", "sequence",
                 "measured_listened_seconds", "max_measured_contiguous_seconds"):
         entry[key] = payload.get(key)
+    if payload.get("continues") is not None:
+        entry["continues"] = payload["continues"]
     entry["finalized"] = payload.get("finalized", True)
     entry = normalize_measurement(entry, account_id=account_id, library_id=library_id)
     threshold = playback_scrobble_threshold_seconds(entry.get("duration_seconds"))
     entry["scrobble_eligible"] = (
         threshold > 0 and entry["measured_listened_seconds"] >= threshold
     )
-    return entry if is_meaningful_listen_session(entry) else None
+    # A part continuing a listen counts with it however short; one that joins none is judged alone
+    # when it is stored.
+    return entry if entry.get("continues") or is_meaningful_listen_session(entry) else None
 
 
 def prepare_handoff_completion(
@@ -106,26 +112,6 @@ def prepare_handoff_completion(
     return entry, playback_handoff_completion_digest(entry)
 
 
-_CREDENTIAL_UNAVAILABLE = "Account-scoped Last.fm credential is unavailable"
-
-
-def _seed_measured_playback_completion(entry: JsonDict) -> JsonDict:
-    seeded = dict(entry)
-    eligible = bool(entry["scrobble_eligible"])
-    seeded.update({
-        "scrobbled": False,
-        "scrobble_error": _CREDENTIAL_UNAVAILABLE if eligible else "",
-        "scrobble_retryable": eligible,
-        "sync_problem": {
-            "provider": "lastfm",
-            "kind": "scrobble",
-            "status": "account_credential_unavailable",
-            "message": _CREDENTIAL_UNAVAILABLE,
-        } if eligible else None,
-    })
-    return seeded
-
-
 def persist_measured_playback_completion(
     config: ConfigDict,
     entry: JsonDict,
@@ -134,11 +120,13 @@ def persist_measured_playback_completion(
     library_id: int,
     connection,
     append_listen_history_entry: ListenHistoryAppender,
-) -> JsonDict:
-    """Appends a prepared handoff entry, not yet scrobbled, inside the caller's transaction."""
+    handoff_id: str | None = None,
+) -> JsonDict | None:
+    """Appends a prepared handoff entry, not yet scrobbled, inside the caller's transaction, linked to
+    the [handoff_id] the next page continues it by. Returns the stored listen it is part of."""
     return append_listen_history_entry(
         config,
-        _seed_measured_playback_completion(entry),
+        {**seed_provider_state(entry), **({"handoff_id": handoff_id} if handoff_id else {})},
         account_id=account_id,
         library_id=library_id,
         connection=connection,
@@ -161,11 +149,13 @@ def record_playback_session_complete(
     log_lastfm_scrobble_event: LastfmScrobbleLogger,
     persisted_entry: JsonDict | None = None,
 ) -> tuple[JsonDict, int]:
-    """``persisted_entry`` is the prepared measured entry a caller already committed; its stored
-    row is reloaded under the provider guard instead of being appended again. Only a measured
-    listen is accepted; every route checks its measurement first."""
+    """``persisted_entry`` is the stored listen a caller already committed the completion to; it
+    is not appended again. The listen a write is part of (a continued listen's first part) is
+    reloaded under its provider guard, and scrobbled once, with its first part's start, when it is
+    eligible. Only a measured listen is accepted; every route checks its measurement first."""
     if payload.get("measurement_version") is None:
         raise MeasuredListenError("Listen completion must be measured")
+    ignored = {"ok": True, "entry": None, "scrobbled": False, "scrobble_error": "", "ignored": True}, 200
     entry = persisted_entry if persisted_entry is not None else prepare_measured_playback_completion(
         payload,
         user_timezone=user_timezone,
@@ -174,37 +164,24 @@ def record_playback_session_complete(
         is_meaningful_listen_session=is_meaningful_listen_session,
     )
     if entry is None:
-        return {"ok": True, "entry": None, "scrobbled": False, "scrobble_error": "", "ignored": True}, 200
-    with measured_provider_guard(config, account_id=account_id, library_id=library_id,
-                                 device_id=entry["device_id"], session_id=entry["session_id"]) as provider_connection:
+        return ignored
+
+    def _submit_stored_listen(stored):
+        """Scrobbles a stored listen, under its provider guard, unless it was or may have been."""
         provider_attempted = False
-        error = _CREDENTIAL_UNAVAILABLE if entry["scrobble_eligible"] else ""
-        if persisted_entry is not None:
-            stored = load_measured(
-                provider_connection,
-                account_id=account_id,
-                library_id=library_id,
-                device_id=entry["device_id"],
-                session_id=entry["session_id"],
-            )
-        else:
-            stored = append_listen_history_entry(
-                config,
-                _seed_measured_playback_completion(entry),
-                account_id=account_id,
-                library_id=library_id,
-            )
+        eligible = bool(stored.get("scrobble_eligible"))
+        error = CREDENTIAL_UNAVAILABLE if eligible else ""
         scrobbled = bool(stored.get("scrobbled"))
         if scrobbled:
             error = ""
         elif stored.get("scrobble_submission_state") in ("attempting", "sent", "uncertain"):
             error = str(stored.get("scrobble_error") or "Previous Last.fm submission outcome is uncertain")
-        elif entry["scrobble_eligible"] and is_too_old_for_lastfm(stored, now=datetime.now(timezone.utc)):
+        elif eligible and is_too_old_for_lastfm(stored, now=datetime.now(timezone.utc)):
             error = TOO_OLD_FOR_LASTFM_MESSAGE
             stored = update_listen_history_entry(
                 config, stored["id"], too_old_updates(), account_id=account_id, library_id=library_id,
             ) or stored
-        elif entry["scrobble_eligible"] and lastfm_session is not None:
+        elif eligible and lastfm_session is not None:
             retryable = False
             reauthentication_required = False
             submission_state = "uncertain"
@@ -213,7 +190,9 @@ def record_playback_session_complete(
                 account_id=account_id, library_id=library_id,
             ) or stored
             try:
-                normalized_payload = normalize_playback_track_payload(payload)
+                # A continued listen is scrobbled at the time its first part started.
+                normalized_payload = normalize_playback_track_payload(
+                    {**payload, "started_at_unix": stored.get("started_at_unix") or payload.get("started_at_unix")})
                 provider_attempted = True
                 submission = scrobble_track(config, normalized_payload, session=lastfm_session)
                 scrobbled = submission is None or bool(getattr(submission, "succeeded", False))
@@ -233,7 +212,7 @@ def record_playback_session_complete(
                 "Last.fm scrobble succeeded" if scrobbled else "Last.fm scrobble failed",
                 level="info" if scrobbled else "warning", payload=payload, error=error,
             )
-        if entry["scrobble_eligible"] and not scrobbled and stored.get("scrobble_submission_state") != "too_old":
+        if eligible and not scrobbled and stored.get("scrobble_submission_state") != "too_old":
             wake_lastfm_retry()
         public = {key: value for key, value in stored.items() if key not in ("path", "track_ref")}
         return {
@@ -243,6 +222,38 @@ def record_playback_session_complete(
             "scrobble_error": error,
             "scrobble_attempted": provider_attempted,
         }, 200
+
+    # A continuation's write is guarded by the listen it continues, whose row it joins.
+    continued = (entry.get("continues") or {}).get("session_id") if persisted_entry is None else None
+    guarded = (entry["device_id"], continued or entry["session_id"])
+    with measured_provider_guard(config, account_id=account_id, library_id=library_id,
+                                 device_id=guarded[0], session_id=guarded[1]) as provider_connection:
+        if persisted_entry is not None:
+            stored = load_measured(
+                provider_connection,
+                account_id=account_id,
+                library_id=library_id,
+                device_id=entry["device_id"],
+                session_id=entry["session_id"],
+            )
+        else:
+            stored = append_listen_history_entry(
+                config,
+                seed_provider_state(entry),
+                account_id=account_id,
+                library_id=library_id,
+            )
+            if stored is None:
+                return ignored
+        if persisted_entry is not None or (stored["device_id"], stored["session_id"]) == guarded:
+            return _submit_stored_listen(stored)
+    # A continuation that joined no listen is a listen of its own, guarded as one.
+    with measured_provider_guard(config, account_id=account_id, library_id=library_id,
+                                 device_id=stored["device_id"], session_id=stored["session_id"]) as provider_connection:
+        return _submit_stored_listen(load_measured(
+            provider_connection, account_id=account_id, library_id=library_id,
+            device_id=stored["device_id"], session_id=stored["session_id"],
+        ))
 
 
 # Last.fm refuses a scrobble whose timestamp is more than 14 days old.

@@ -112,12 +112,20 @@
   .gallery-bar svg, .mobile-drawer-heading svg, .settings-nav-heading svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
   /* The action button's icon box takes the header's 22px icon, so the icon sits centred in its 40px button. */
   .gallery-bar .action-button__content { width: 22px; height: 22px; }
-  .shell-layout .shell-navigation-rail { top: var(--app-bar-height); bottom: var(--player-height); width: min(320px, 75vw); max-width: 75vw; padding: 0; border-radius: 0 16px 16px 0; }
+  .shell-layout .shell-navigation-rail {
+    top: var(--app-bar-height);
+    bottom: var(--player-height);
+    width: min(320px, 75vw);
+    min-width: min(320px, 75vw);
+    max-width: min(320px, 75vw);
+    padding: 0;
+    border-radius: 0 16px 16px 0;
+  }
   #artist-tree-expanded { min-height: 0; flex: 1; display: flex; flex-direction: column; }
   #artist-tree-expanded[hidden] { display: none; }
-  .shell-navigation-rail .sidebar-top { padding: 18px 12px 14px; gap: 8px; flex: 0 0 auto; }
+  .shell-navigation-rail .sidebar-top { min-height: 40px; margin-bottom: 0; padding: 0 12px; gap: 8px; flex: 0 0 auto; }
   .shell-navigation-rail .sidebar-top h2 { margin: 0; }
-  #sidebar-list { flex: 1; min-height: 0; overflow-y: auto; }
+  :root .mobile-tree-edge-anchor { display: none !important; }
   .artist-family-panel { width: min(320px, 75vw) !important; max-width: 75vw; right: 0 !important; border-radius: 12px 0 0 12px; clip-path: inset(0 -80px -80px -80px) !important; transform: translateX(100%); transition: transform 200ms ease !important; }
   .artist-family-panel.is-open { transform: translateX(0); }
   .artist-family-panel__title-row { flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -139,7 +147,7 @@
   .album-card[data-gallery-display="list"] .chip-row { margin-top: 6px; font-size: 11px; }
   .album-card[data-gallery-display="list"] > .cover:is(:hover, :focus) { outline: none; box-shadow: none; }
   .album-card[data-gallery-display="cards"] .album-body { padding: 7px 6px; gap: 3px; }
-  .album-card:is(:hover, :focus-within) { transform: none; }
+  .album-card:is(:hover, :has(:focus-visible)) { transform: none; }
   .album-card[data-gallery-display="cards"] .album-title { font-size: 12px; line-height: 1.3; margin: 0; }
   .album-card[data-gallery-display="cards"] .album-meta-row { font-size: 10px; gap: 3px; }
   .album-card[data-gallery-display="cards"] .album-subtitle { font-size: 10px; margin: 0; }
@@ -186,7 +194,8 @@
   .is-mobile-page :is(table, .album-track-table) { width: 100%; min-width: 0 !important; font-size: 12px; }
   .is-mobile-page :is(th, td) { padding: 10px 5px; }
   .is-mobile-page .album-details-editorial-copy { display: none; }
-  .is-mobile-page > :is(.utility-modal-dialog, .cover-lookup-modal-dialog, .non-album-modal-dialog) {
+  /* Loose Tracks is absent on purpose: its AlbumTrackTable resolves the same tokens as Album Details. */
+  .is-mobile-page > :is(.utility-modal-dialog, .cover-lookup-modal-dialog) {
     --appearance-panel-background: var(--appearance-main-surface, var(--app-surface));
   }
   .is-mobile-page .utility-modal-header, .is-mobile-page .utility-tabs { display: none; }
@@ -196,10 +205,10 @@
   .is-mobile-page:is([data-active-tab="appearance"], [data-active-tab="integrations"], [data-active-tab="rules"], [data-active-tab="android"]) .utility-sidebar { display: none; }
   .is-mobile-page .utility-detail { padding: 0 0 16px; width: 100%; min-width: 0; overflow: visible; }
   .is-mobile-page .utility-modal-footer { position: sticky; bottom: 0; z-index: 3; background: var(--appearance-main-surface, var(--bg)); padding: 12px 0; }
-  .is-mobile-page :is(.background-editor-columns, .appearance-album-page__workspace, .selection-hover-workspace, .player-style-workspace) { grid-template-columns: minmax(0, 1fr) !important; min-width: 0; }
+  .is-mobile-page :is(.background-editor-columns, .appearance-album-page__panel, .selection-hover-workspace, .player-style-workspace) { grid-template-columns: minmax(0, 1fr) !important; min-width: 0; }
   .is-mobile-page :is(input, select, textarea) { max-width: 100%; font-size: 16px; box-sizing: border-box; }
   .is-mobile-page :is(.background-intro, .background-editor-heading > span, .appearance-section-heading > span) { display: none; }
-  .is-mobile-page :is(.player-compact-setting, .player-loop-style-setting, .appearance-album-page__preview) { display: none; }
+  .is-mobile-page :is(.player-compact-setting, .player-loop-style-setting) { display: none; }
   .is-mobile-page .appearance-interaction-row:has([data-interaction-color="item_hover"], [data-interaction-color="button_hover_background"]) { display: none; }
   .is-mobile-page :is(.background-player-modes, .appearance-segmented, .background-companions, .background-palette-grid) { row-gap: 12px; }
   .is-mobile-page .background-choices > section:last-of-type { border-bottom: none; padding-bottom: 0; }
@@ -285,6 +294,10 @@
 .in-page-tabs > [aria-selected="true"] { color: var(--text, currentColor); border-bottom-color: var(--appearance-selected-accent, currentColor); font-weight: 650; }
 .in-page-tabs > [role="tab"]:disabled { color: var(--muted, currentColor); opacity: .45; cursor: default; }
 .in-page-tabs > [role="tab"]:focus-visible { outline: 2px solid var(--appearance-selected-accent, currentColor); outline-offset: 3px; }
+/* Owner 2026-11-18: hover, press and selection never fill a tab; only its text brightens and its underline shows. */
+:root .in-page-tabs > [role="tab"]:is(:hover, :active, :focus-visible, [aria-selected="true"]) { background: transparent !important; box-shadow: none !important; }
+:root .in-page-tabs > [role="tab"]:not(:disabled):not([aria-selected="true"]):is(:hover, :active) { color: var(--text, currentColor); border-color: transparent transparent color-mix(in srgb, var(--text, currentColor) 45%, transparent) !important; }
+:root .in-page-tabs > [aria-selected="true"]:is(:hover, :active) { border-color: transparent transparent var(--appearance-selected-accent, currentColor) !important; }
 .mobile-album-identity, .gallery-bar__home-tabs { display: none; }
 @media (max-width: 900px) {
   .gallery-bar__home-tabs:not([hidden]) { display: block; grid-column: 1 / -1; }
@@ -384,6 +397,10 @@
   .global-player.is-empty #player-play { filter: grayscale(1); opacity: .45; cursor: default; }
   .global-player[data-player-seekbar-presentation="thin"] .player-empty-message { grid-column: 1 / 4; grid-row: 1 / -1; }
   .global-player[data-player-seekbar-presentation="thin"] .player-play-cluster { position: relative; z-index: 1; }
+  /* The idle overlay label (owner 2026-12-05) centres beside the disabled transport, as the phone message did, never under Play. */
+  .global-player.is-empty:not(.is-playing-elsewhere) .player-elsewhere-overlay { padding-inline-end: 74px; }
+  /* Its centreline is Play's row (the player's 8px padding, then the shell's 54px first row), not the whole player with the seekbar row under it. */
+  .global-player.is-empty:not(.is-playing-elsewhere):not([data-player-seekbar-presentation="thin"]) .player-elsewhere-overlay { padding-top: 8px; grid-template-rows: 54px; align-content: start; }
 }
 @media (prefers-reduced-motion: reduce) {
   .is-metadata-overflowing > [data-player-metadata-text] { animation: none !important; transform: none; }
@@ -412,9 +429,7 @@
 }
 
 /* 2026-09-27 owner feedback: mobile composition at existing component boundaries. */
-/* Owner rule: the web navigation-tree header has no buttons. The Artists / Loose Tracks mode pills belong to
-   the mobile drawer only; on web, Loose Tracks is the one side-bar button under Artist Tree. */
-.mobile-artists-mode, .mobile-artist-info-close, .mobile-artist-info-backdrop { display: none; }
+.mobile-artist-info-close, .mobile-artist-info-backdrop { display: none; }
 /* Bottom sheets (mobile Artist info, Cover Look Up) slide up from the bottom edge when they open.
    `translate` leaves `transform` free for a sheet's own drag offset. */
 @keyframes bottom-sheet-enter { from { translate: 0 100%; } }
@@ -455,23 +470,11 @@
 
   .shell-navigation-rail .sidebar-top { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; }
   .shell-navigation-rail .sidebar-top > [data-close-artists-drawer] { order: -1; }
-  .shell-navigation-rail .desktop-artists-heading { display: none; }
-  .shell-navigation-rail .mobile-artists-mode { display: flex; gap: 8px; margin: 0; }
-  .mobile-artists-mode-button span { display: inline; }
-  .mobile-artists-mode-button { width: auto; min-width: 0; height: 40px; padding: 0 12px; border: 1px solid var(--appearance-panel-line, var(--border)); border-radius: 9px; color: inherit; background: transparent; }
-  .shell-navigation-rail .mobile-artists-mode { flex: 0 1 auto; min-width: 0; }
-  .shell-navigation-rail .mobile-artists-mode-button { display: inline-flex; width: max-content; max-width: 100%; flex: none; aspect-ratio: auto; }
-  .mobile-artists-mode-button .action-button__content { display: flex; align-items: center; gap: 8px; width: auto; height: auto; }
   .shell-navigation-rail .sidebar-top .mobile-bar-action { display: inline-grid; width: 40px; height: 40px; min-width: 40px; min-height: 40px; }
   .shell-navigation-rail .sidebar-top .mobile-bar-action svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-  .mobile-artists-mode-button svg { width: 22px; height: 22px; fill: none; stroke: currentColor; }
-  .mobile-artists-mode-button span { font-size: 14px; font-weight: 600; }
-  /* Owner (11-08): only the selected mode is expanded with its label; the others are 40px icon buttons. */
-  .shell-navigation-rail .mobile-artists-mode-button:not([aria-pressed="true"]) { width: 40px; padding: 0; justify-content: center; }
-  .mobile-artists-mode-button:not([aria-pressed="true"]) .action-button__content > span { display: none; }
- #mobile-library-button[data-search-results='true'] { animation: mobile-artists-search-pulse 2.4s ease-in-out infinite; border-color: var(--navigation-tree-selection-accent-color, var(--appearance-player-accent, var(--accent))); }
- @keyframes mobile-artists-search-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--navigation-tree-selection-accent-color, var(--appearance-player-accent, var(--accent))) 0%, transparent); } 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--navigation-tree-selection-accent-color, var(--appearance-player-accent, var(--accent))) 22%, transparent); } }
- @media (prefers-reduced-motion: reduce) { #mobile-library-button[data-search-results='true'] { animation: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--navigation-tree-selection-accent-color, var(--appearance-player-accent, var(--accent))) 18%, transparent); } }
+ #mobile-library-button[data-search-results='true'] { animation: mobile-artists-search-pulse 2.4s ease-in-out infinite; border-color: var(--search-results-accent); }
+ @keyframes mobile-artists-search-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--search-results-accent) 0%, transparent); } 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--search-results-accent) 22%, transparent); } }
+ @media (prefers-reduced-motion: reduce) { #mobile-library-button[data-search-results='true'] { animation: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--search-results-accent) 18%, transparent); } }
   .artist-family-panel__body { flex: 1 1 auto; min-height: 0; touch-action: pan-y; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
   .artist-family-panel :is(.ui-filter-pill, .ui-filter-pill *) { touch-action: pan-y; -webkit-user-select: none; user-select: none; }
   .mobile-settings-drawer { transform: translateX(-102%); transition: transform 220ms ease; }
@@ -544,8 +547,6 @@
 }
 
 @media (max-width: 900px) {
-  :root .in-page-tabs > [role="tab"] { background: transparent !important; box-shadow: none !important; }
-  :root .mobile-artists-mode-button[aria-pressed="true"] { background: transparent !important; color: inherit; box-shadow: none !important; border-color: var(--navigation-tree-selection-accent-color, var(--appearance-player-accent, var(--accent))); }
   .player-live-preview[data-mobile-player-preview="true"] .player-preview-transport { filter: saturate(1.35) contrast(1.08); }
 
 }
@@ -620,7 +621,8 @@
 }
 
 /* Main-area loading and Home each occupy one complete page. */
-/* An open Loose Tracks page stays over the loader (a search found only loose tracks; an artist has only loose tracks). */
+/* An open collection or Loose Tracks page stays over the loader: it covers the area itself, and a search that
+   matches only loose tracks (or an artist with only loose tracks) leaves the gallery empty behind it. */
 .shell-main-surface.has-library-loader:not(.has-mobile-page) > :not(#library-loader):not(#library-status-gallery-bar):not(.non-album-modal--page):not([data-kept-over-library-loader]) { display: none !important; }
 @media (max-width: 900px) {
   /* Reserve the hamburger's column on both rows: counts start at the title,
@@ -649,7 +651,7 @@
   }
   [data-gallery-bar-layout="mobile-primary"] > .mobile-bar-action:not(.page-gallery-bar__back) { grid-column: menu; }
   [data-gallery-bar-layout="mobile-primary"] > .page-gallery-bar__back { grid-column: back; }
-  [data-gallery-bar-layout="mobile-primary"] > :is(.mobile-page-cover, .mobile-loop-page-cover) {
+  [data-gallery-bar-layout="mobile-primary"] > :is(.mobile-page-cover, .mobile-loop-page-cover, .custom-collection-header-art) {
     grid-column: art; grid-row: 1 / span 2; margin-inline-end: 8px;
   }
   /* Owner (MOBILE-SETTINGS-HEADER 4): the i sits right after the name; its 40px hit area overlaps the gaps. */
@@ -750,16 +752,15 @@
   #utility-modal.is-mobile-page:is([data-active-tab="log-history"], [data-active-tab="problematic-files"]) .utility-list { display: flex; flex-direction: column; overflow: visible; padding: 0; gap: 10px; }
   #utility-modal.is-mobile-page:is([data-active-tab="log-history"], [data-active-tab="problematic-files"]) .utility-list-item { width: 100%; flex: none; }
   #utility-modal.is-mobile-page:is([data-active-tab="log-history"], [data-active-tab="problematic-files"])[data-mobile-utility-view="list"] .utility-detail,
+  #utility-modal.is-mobile-page:is([data-active-tab="log-history"], [data-active-tab="problematic-files"])[data-mobile-utility-view="list"] .utility-modal-footer,
   #utility-modal.is-mobile-page:is([data-active-tab="log-history"], [data-active-tab="problematic-files"])[data-mobile-utility-view="detail"] .utility-sidebar { display: none; }
   #utility-modal.is-mobile-page .utility-sidebar-search { padding: 0 0 10px; }
   /* A mobile Settings page is the plain page background: its controls are separate elements. */
   #utility-modal.is-mobile-page .utility-modal-body { background: transparent; }
   #utility-modal.is-mobile-page[data-active-tab="rules"] .utility-detail { flex: none; }
-  #utility-modal.is-mobile-page .utility-detail-header { grid-template-columns: 84px minmax(0, 1fr); }
+  #utility-modal.is-mobile-page .utility-detail-header { grid-template-columns: 84px minmax(0, 1fr) auto; }
   #utility-modal.is-mobile-page .utility-detail-cover { width: 84px; height: 84px; flex-basis: 84px; }
-  #utility-modal.is-mobile-page .utility-detail-header > .utility-detail-cover { grid-row: 1; }
   #utility-modal.is-mobile-page .utility-detail-summary { grid-column: 2; grid-row: 1; }
-  #utility-modal.is-mobile-page .utility-detail-context-actions { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; }
   :root .is-mobile-page .utility-loop-entry .utility-loop-repeat.is-active:is(button, :hover, :active, :focus) { background: var(--appearance-primary-button) !important; color: var(--appearance-primary-button-ink) !important; border-color: var(--appearance-primary-button); }
 }
 
@@ -861,7 +862,7 @@
   .album-card .gallery-card-info .track-count { grid-column: 2; grid-row: 3; }
   .album-card .gallery-card-info .album-length { grid-column: 3; grid-row: 3; justify-self: end; }
   .album-card .gallery-card-info:not(:has(> .gallery-card__status-group > .rating-row:not([data-rating-value="0"]))):not(:has(> .gallery-card__status-group > .gallery-card__source-actions)) .track-count { grid-column: 1 / 3; }
-  :root[data-library-source-icons="false"] .album-card .gallery-card-info:not(:has(> .gallery-card__status-group > .rating-row:not([data-rating-value="0"]))) .track-count { grid-column: 1 / 3; }
+  :is(:root[data-library-source-icons="false"] .album-card:not([data-library-source-scope] *), [data-library-source-scope][data-library-source-icons="false"] .album-card) .gallery-card-info:not(:has(> .gallery-card__status-group > .rating-row:not([data-rating-value="0"]))) .track-count { grid-column: 1 / 3; }
   .album-card .rating-text { font-size: clamp(8px, 8cqi, 11px); line-height: 1.3; white-space: nowrap; padding: 2px 4px; }
   .album-card .gallery-card-info :is(.track-count, .album-length) { line-height: 1.3; }
   /* Keep rating + tracks together even in three-column phone grids. Duration
@@ -874,7 +875,7 @@
     .album-card .gallery-card-info:not(:has(> .gallery-card__status-group > .rating-row:not([data-rating-value="0"]))) .track-count { grid-column: 1 / -1; }
     .album-card .gallery-card-info .album-length { grid-column: 2 / -1; grid-row: 4; }
     .album-card .gallery-card-info:not(:has(> .gallery-card__status-group > .gallery-card__source-actions)) .album-length,
-    :root[data-library-source-icons="false"] .album-card .gallery-card-info .album-length { grid-column: 1 / -1; }
+    :is(:root[data-library-source-icons="false"] .album-card:not([data-library-source-scope] *), [data-library-source-scope][data-library-source-icons="false"] .album-card) .gallery-card-info .album-length { grid-column: 1 / -1; }
   }
 
   /* Keep gutter width stable; only its initial paint is hidden, for touch and mouse alike, until the first touch,

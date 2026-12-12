@@ -124,6 +124,17 @@ export async function setCoverLookupGalleryHeld(testInfo, held) {
   return readJsonResponse(response, `Cover Look Up gallery ${held ? 'hold' : 'release'}`);
 }
 
+// Arms the isolated app so the next library-wide Loose Tracks answer is the store's "preparing" (deferred) answer;
+// the answers after it are the real projection.
+export async function setNextLibraryLooseTracksAnswerDeferred(testInfo, deferred) {
+  const response = await fetch(coverLookupFixtureEndpoint(testInfo, '/cover-lookup-fixture/control'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: deferred ? 'defer-next-library-loose-tracks' : 'reset-library-loose-tracks-deferral' }),
+  });
+  return readJsonResponse(response, `Library Loose Tracks deferral ${deferred ? 'armed' : 'reset'}`);
+}
+
 export async function readCoverLookupProviderEvidence(testInfo) {
   const endpoint = coverLookupFixtureEndpoint(testInfo, '/cover-lookup-fixture/evidence');
   const response = await fetch(endpoint, { headers: { Accept: 'application/json' } });

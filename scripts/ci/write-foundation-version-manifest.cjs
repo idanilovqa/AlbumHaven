@@ -8,8 +8,8 @@ const EXPECTED = Object.freeze({
   componentChrome: '151.0.7922.138',
   windowsChrome: '151.0.7922.138',
   postgresMajor: 17,
-  imageioFfmpeg: '0.6.0',
-  ffmpeg: '7.1-essentials_build-www.gyan.dev',
+  imageioFfmpeg: '0.8.2',
+  ffmpeg: '9.0.2-essentials_build-www.gyan.dev',
 });
 
 function run(executable, args, options = {}) {

@@ -304,6 +304,17 @@ function getProblematicAlbumNavigationOptions(album, selected) {
       attributes: { 'data-problematic-album-key': album.key },
     };
   }
+  if (album?.entity_kind === 'cue_sheet') {
+    const sheetName = String(album.name || '').trim() || 'CUE sheet';
+    const artworkLabel = `CUE sheet ${sheetName}`;
+    return {
+      variant: 'wide', action: true, key: album.key, selected, label: sheetName,
+      subtitle: `CUE sheet · ${String(album.problem_reasons?.[0] || '')}`,
+      artworkHtml: buildAlbumArtboxHtml({ state: 'missing', label: artworkLabel }), artworkLabel,
+      count: null, countHidden: true,
+      attributes: { 'data-problematic-album-key': album.key },
+    };
+  }
   const showConverted = !album.has_encoding_repairs || !selected || state.utility.showRepairedDisplay;
   const displayName = getProblematicAlbumDisplayValue(album, 'album', showConverted) || 'Unknown Album';
   const displayArtist = getProblematicAlbumDisplayValue(album, 'album_artist', showConverted) || 'Unknown Artist';

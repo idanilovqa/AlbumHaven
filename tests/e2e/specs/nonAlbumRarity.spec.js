@@ -587,11 +587,13 @@ test('FTC-NON-ALBUM-016 keeps named Custom Collections out of Gallery and in lib
       await artistPageSettingsActions.closeNonAlbumTracks();
       await searchToolbarActions.search(RARITY_TRACK_TITLE, { submitWithEnter: true });
       await searchToolbarActions.waitForQuery(RARITY_TRACK_TITLE);
-      await artistPageSettingsActions.foldArtistTreeAndRevealLibraryWideNonAlbumTracks();
+      // All Loose Tracks is the Custom Collections tree's row and its search dot rides that tree's view-rail button
+      // (the kept view rail, owner 2026-12-06).
+      await artistPageSettingsActions.revealLibraryWideNonAlbumTracksButton();
       const button = artistPageSettingsActions.artistPageSettings.libraryWideNonAlbumTracksButton;
       await expect(button).toBeVisible();
       await expect(button).toBeEnabled();
-      await expect(button).toHaveAttribute('data-search-match', 'true');
+      await expect(artistPageSettingsActions.artistPageSettings.looseTracksSearchDotButton).toHaveAttribute('data-search-match', 'true');
       await expect.poll(() => artistPageSettingsActions.artistPageSettings.readLibraryWideSearchIndicatorWidth()).toBe('6px');
       await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
       await expect(artistPageSettingsActions.artistPageSettings.nonAlbumTrackRowByTitle(RARITY_TRACK_TITLE)).toBeVisible();
@@ -602,7 +604,8 @@ test('FTC-NON-ALBUM-016 keeps named Custom Collections out of Gallery and in lib
       await artistPageSettingsActions.closeNonAlbumTracks();
       await searchToolbarActions.clearSearch({ submitWithEnter: true });
       await searchToolbarActions.waitForQuery('');
-      await expect(button).toHaveAttribute('data-search-match', 'false');
+      // A cleared search reloads the library's Artists tree (5b675c653); the dot rides the view-rail button.
+      await expect(artistPageSettingsActions.artistPageSettings.looseTracksSearchDotButton).toHaveAttribute('data-search-match', 'false');
       await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
       await expect(artistPageSettingsActions.artistPageSettings.nonAlbumTrackRowByTitle(RARITY_TRACK_TITLE)).toBeVisible();
       await expect(artistPageSettingsActions.artistPageSettings.nonAlbumTrackRowByTitle(RARITY_TRACK_TITLE)).not.toHaveClass(/album-track-table__row--search-match/);

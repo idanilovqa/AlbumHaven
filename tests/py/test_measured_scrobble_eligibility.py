@@ -101,3 +101,28 @@ def test_short_track_heard_in_full_is_recorded_and_never_sent_to_last_fm(monkeyp
     assert result['entry']['scrobble_eligible'] is False
     assert result['scrobble_attempted'] is False
     provider.assert_not_called()
+
+
+def test_a_cue_track_listen_keeps_the_track_its_playback_reference_resolved_to(monkeypatch):
+    """Sandbox1 2026-12-07: every CUE completion answered 400. `resolve_listen_track` names a CUE (logical) track
+    by `canonical_match` and no path, and the stored entry dropped that identity, so no track was found."""
+    entry = measured({'path': '', 'track_id': 41})
+    del entry['path'], entry['track_ref']
+    stored = {}
+
+    def append(_config, value, **_scope):
+        stored.update(value, id='listen-1')
+        return dict(stored)
+
+    monkeypatch.setattr(bridge, 'measured_provider_guard', lambda *args, **kwargs: nullcontext())
+    _result, code = bridge.record_playback_session_complete(
+        {}, entry, account_id=1, library_id=1, lastfm_session=None,
+        user_timezone='UTC', normalize_playback_track_payload=lambda value: value,
+        is_meaningful_listen_session=lambda value: True,
+        append_listen_history_entry=append, update_listen_history_entry=lambda *args, **kwargs: dict(stored),
+        scrobble_track=Mock(return_value=None), log_lastfm_scrobble_event=lambda *args, **kwargs: None,
+    )
+
+    assert code == 200
+    assert stored['canonical_match']['library_track_id'] == '41'
+    assert stored['path'] == stored['track_ref'] == ''

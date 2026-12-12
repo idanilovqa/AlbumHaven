@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-146:] == [
+    assert migration_names[-166:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -576,9 +576,13 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0180_add_confirmed_copy_retirement.sql",
         "0181_add_cue_virtual_tracks.sql",
         "0182_create_custom_collection_artwork.sql",
+        "0183_add_custom_collection_name_index.sql",
+        "0184_allow_empty_ordered_cover_selection.sql",
+        "0185_add_local_cover_provenance.sql",
         "0186_keep_tag_saves_scoped.sql",
         "0187_index_physical_album_root.sql",
         "0188_create_problematic_files_index.sql",
+        "0189_create_library_change_events.sql",
         "0200_create_cover_references.sql",
         "0201_backfill_cover_references.sql",
         "0202_create_playback_last_played.sql",
@@ -618,13 +622,43 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0341_index_relation_alias_names_by_folded_identity.sql",
         "0343_create_change_journal_checkpoints.sql",
         "0344_create_gallery_membership_change_log.sql",
+        "0345_fold_accents_in_copy_retirement.sql",
         "0347_publish_artist_search_projection_diffs.sql",
         "0348_add_schema_migration_attestation_retirements.sql",
         "0349_analyze_gallery_membership_after_full_seed.sql",
+        "0350_index_lost_text_credit_candidates.sql",
+        "0351_add_local_cover_provenance_album_url.sql",
+        "0355_index_track_artist_duplicate_identity.sql",
+        "0356_copy_retirement_across_album_artists.sql",
+        "0357_mark_albums_on_artist_family_link_changes.sql",
+        "0358_add_local_track_file_identity.sql",
+        "0359_create_media_write_reservations.sql",
+        "0360_create_library_double_index_records.sql",
+        "0361_page_loose_track_rows.sql",
+        "0362_create_local_folder_file_counts.sql",
+        "0363_create_local_cover_signature_backfill.sql",
+        "0364_create_local_track_decoded_lengths.sql",
         "0365_index_artistless_album_titles.sql",
         "0366_create_library_folder_checks.sql",
         "0367_create_background_jobs.sql",
+        "0370_keep_album_with_tracks_when_unmarking_separate_release.sql",
+        "0375_store_ordered_additional_album_artworks.sql",
+        "0376_list_cue_sheets_without_album_in_problematic_files.sql",
     ]
+
+
+def test_track_artist_duplicate_identity_index_keys_the_track_artist_like_0093_keys_the_album_artist():
+    """The keyed duplicate read's cross-artist lookup (owner, 2026-12-06) by track artist, title and year."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0355_index_track_artist_duplicate_identity.sql").read_text(encoding="utf-8"))
+    album_artist_index = _normalized_sql(
+        (MIGRATIONS_DIR / "0093_add_duplicate_identity_lookup_index.sql").read_text(encoding="utf-8")
+    ).split("create index if not exists local_track_files_active_duplicate_identity_idx", 1)[1]
+
+    assert sql.strip() == (
+        "create index if not exists local_track_files_active_track_artist_duplicate_identity_idx"
+        + album_artist_index.replace("duplicate_identity_text(scan_file_album_artist)",
+                                     "duplicate_identity_text(scan_file_artist)").rstrip()
+    )
 
 
 def test_gallery_membership_statistics_migration_analyzes_only_after_a_full_seed():
@@ -698,6 +732,24 @@ def test_album_cover_path_migration_adds_only_the_cover_path_index():
     )
 
 
+def test_lost_text_candidate_migration_adds_only_the_partial_index_the_startup_repair_reads():
+    """The startup credit repair finds "??" credits through this index, never by a table sweep."""
+    from music_app.services.scan_cache_persistence import _load_file_entries_sql
+
+    sql = _normalized_sql((MIGRATIONS_DIR / "0350_index_lost_text_credit_candidates.sql").read_text(encoding="utf-8"))
+
+    assert sql.strip() == (
+        "create index if not exists local_track_files_lost_text_candidate_idx "
+        "on library.local_track_files (id) "
+        "where scan_cache_stale is false and scan_file_text_mojibake_candidate is true;"
+    )
+    # The reader's filter states the index predicate, so the planner can use it.
+    assert _normalized_sql(_load_file_entries_sql(lost_text_candidates=True)).count(
+        "library.local_track_files.scan_cache_stale is false "
+        "and library.local_track_files.scan_file_text_mojibake_candidate is true"
+    ) == 1
+
+
 def test_remote_cover_preview_age_migration_adds_only_the_updated_at_index():
     """M8: stored previews are deleted by age through this index, never by a table sweep."""
     sql = _normalized_sql((MIGRATIONS_DIR / "0313_index_remote_cover_previews_by_age.sql").read_text(encoding="utf-8"))
@@ -735,9 +787,74 @@ def test_unused_copy_retirement_migration_only_revokes_the_app_role_and_leaves_0
             "from album_haven_app;") in sql
     assert "grant " not in sql and "drop " not in sql and "create " not in sql
     assert "grant execute on function library.retire_confirmed_duplicate_copy_files" in applied
-    callers = [path for path in Path(__file__).resolve().parents[2].joinpath("music_app").rglob("*.py")
-               if "retire_confirmed_duplicate_copy_files" in path.read_text(encoding="utf-8")]
-    assert callers == [], "a caller would need the grant back through a reviewed migration"
+
+
+def test_copy_retirement_grant_returns_with_the_accent_fold_for_its_one_caller():
+    """0345: the follow-on's confirmed duplicate-copy deletion calls 0180's function, so the grant 0315 revoked
+    comes back only with release identity folded by 0118's duplicate_identity_text, never plain lower()."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0345_fold_accents_in_copy_retirement.sql").read_text(encoding="utf-8"))
+
+    assert "create or replace function library.retire_confirmed_duplicate_copy_files(" in sql
+    assert sql.count("library.duplicate_identity_text(") == 2
+    assert "lower(" not in sql
+    assert "security definer" in sql and "set search_path = pg_catalog, library" in sql
+    assert ("grant execute on function library.retire_confirmed_duplicate_copy_files(bigint, jsonb, jsonb) "
+            "to album_haven_app;") in sql
+    for forbidden in ("insert into", "update library.", "drop ", "create table", "alter table"):
+        assert forbidden not in sql
+    callers = sorted(path.name for path in Path(__file__).resolve().parents[2].joinpath("music_app").rglob("*.py")
+                     if "retire_confirmed_duplicate_copy_files" in path.read_text(encoding="utf-8"))
+    assert callers == ["duplicate_copy_retirement.py"]
+
+
+def test_copy_retirement_accepts_the_duplicate_rules_cross_artist_copies_and_nothing_else():
+    """0356 (owner, 2026-12-07): "Delete this copy" works across album artists the duplicate rule joins: one
+    folded title, and every two album artists one's single track artist or linked in the Artist Family."""
+    source = (MIGRATIONS_DIR / "0356_copy_retirement_across_album_artists.sql").read_text(encoding="utf-8")
+    sql = _normalized_sql(source)
+    previous = _normalized_sql((MIGRATIONS_DIR / "0345_fold_accents_in_copy_retirement.sql").read_text(encoding="utf-8"))
+
+    assert source.startswith("-- depends on: 0345_fold_accents_in_copy_retirement.sql")
+    assert "create or replace function library.retire_confirmed_duplicate_copy_files(" in sql
+    assert "count(distinct release_title) = 1" in sql
+    assert "count(distinct (release_artist, release_title)) = 1" in previous
+    assert "count(distinct (release_artist, release_title))" not in sql
+    for kept in ("pg_advisory_xact_lock(hashtext('album-haven:local-inventory-publication'))",
+                 "for update of files, tracks, albums, roots", "and roots.is_active",
+                 "files.scan_cache_stale is false", "where validated.ready and matched.selected"):
+        assert kept in sql and kept in previous
+    for store in ("library.local_artist_family_links_current links", "library.local_artist_family_links links"):
+        assert store in sql
+    assert sql.count("links.source_family <> 'folder_derived_runtime'") == 2
+    assert "lower(" not in sql
+    assert "security definer" in sql and "set search_path = pg_catalog, library" in sql
+    for forbidden in ("insert into", "update library.", "drop ", "create table", "alter table"):
+        assert forbidden not in sql
+
+
+def test_artist_family_link_changes_mark_both_artists_title_matches_by_key_and_skip_unchanged_or_legacy_links():
+    """0357 (owner rule 2026-11-19): a family link change marks, in the Problematic Files journal, the albums its
+    two artists share a folded title for (the family arm's candidates), never either artist's whole discography
+    (FTC-TAGS-026P: a save that relinked a 60-album artist marked all 60). One keyed statement per side;
+    metadata-only rewrites and legacy folder-derived links mark nothing."""
+    source = (MIGRATIONS_DIR / "0357_mark_albums_on_artist_family_link_changes.sql").read_text(encoding="utf-8")
+    sql = _normalized_sql(source)
+
+    assert source.startswith("-- depends on: 0294_mark_loose_groups_for_problematic_index.sql")
+    for table in ("library.local_artist_family_links", "library.local_artist_family_links_current"):
+        assert f"after insert or update or delete on {table} for each row" in sql
+    for side in ("old", "new"):
+        assert f"perform library.mark_problematic_album_dirty({side}.library_id, titled.id)" in sql
+    assert sql.count("window same_title as (partition by library.duplicate_identity_text(albums.title))") == 2
+    assert sql.count("min(albums.artist_id) over same_title <> max(albums.artist_id) over same_title as shared") == 2
+    assert sql.count("where titled.shared") == 2
+    assert sql.count("source_family <> 'folder_derived_runtime'") == 2
+    assert "albums.artist_id = any(array[old.artist_id, old.related_artist_id])" in sql
+    assert "albums.artist_id = any(array[new.artist_id, new.related_artist_id])" in sql
+    assert "is not distinct from (new.library_id, new.artist_id, new.related_artist_id, new.source_family)" in sql
+    assert "security definer" in sql and "set search_path = pg_catalog" in sql
+    for forbidden in ("insert into", "update library.", "delete from", "create table", "alter table"):
+        assert forbidden not in sql
 
 
 def test_user_cover_choice_migration_adds_three_checked_partial_indexes_and_documents_its_restore_order():
@@ -4093,3 +4210,19 @@ def test_attestation_retirements_are_append_only_and_written_by_a_later_reconcil
                       "truncate ops.", "insert into ops.schema_migrations"):
         assert statement not in sql
 
+
+def test_decoded_lengths_are_one_row_per_track_file_validated_by_its_size_and_time():
+    """Owner rule (2026-12-08): raw audio is never sent; a file without a header length is measured once."""
+    source = (MIGRATIONS_DIR / "0364_create_local_track_decoded_lengths.sql").read_text(encoding="utf-8")
+    assert source.startswith("-- depends on: 0043_create_local_track_waveform_peaks.sql\n")
+    sql = _normalized_sql(source)
+    assert (
+        "track_file_id bigint primary key references library.local_track_files(id) on delete cascade" in sql
+    )
+    for column in ("file_size_bytes bigint not null", "modified_at_ns bigint not null",
+                   "sample_rate integer not null", "frame_count bigint not null"):
+        assert column in sql
+    assert "grant select, insert, update on library.local_track_decoded_lengths to album_haven_app" in sql
+    assert "grant select on library.local_track_decoded_lengths to album_haven_readonly" in sql
+    assert "grant delete" not in sql
+    assert "update library." not in sql and "insert into" not in sql, "the migration changes no rows"

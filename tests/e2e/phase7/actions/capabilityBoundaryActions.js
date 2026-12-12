@@ -98,6 +98,8 @@ export async function assertCapabilityBoundary(page, profile, testInfo) {
     await expectControl(covers.coverLookup.addImageButton, !profile.providerOnly);
     await expectControl(covers.coverLookup.manualExtractButton, !profile.providerOnly);
     await expectControl(covers.coverLookup.activeLocalCoverCard, !profile.providerOnly);
+    // Owner 2026-11-17: covers are never edited on TV, so Cover Look Up there has no Save.
+    await expectControl(covers.coverLookup.saveRemoteButton, !profile.providerOnly);
     await expectControl(ui.coverDelete.first(), allowed.has('delete'));
     if (profile.phone) await covers.backFromMobilePage();
     else await covers.closeModal();
@@ -151,7 +153,7 @@ export async function assertCapabilityBoundary(page, profile, testInfo) {
     expect(folders.payload.allowed['library.paths.read'], `${profile.name} reads no paths`).not.toBe(true);
     expect(folders.payload.hasAlbumFolders || folders.payload.hasDuplicateFolders, `${profile.name} receives no folder`).toBe(false);
     await expect(problems.detailFolderRows).toHaveCount(0);
-    await expect(problems.detectedProblemsHeading).toBeVisible();
+    await expect(problems.detectedProblemsHeading).toHaveCount(0);
     await expect(problems.albumProblemPills.first()).toBeVisible();
     await expect(problems.excludeProblemButton).toBeVisible();
     await expectControl(problems.detailEditTagsButton, allowed.has('edit'));

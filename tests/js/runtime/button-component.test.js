@@ -134,6 +134,16 @@ test('ActionButton supports shared round and destructive specializations with a 
   );
 });
 
+test('ActionButton has a small size for an icon beside a label without changing its height', () => {
+  const button = require(componentPath);
+  const html = button.renderActionButton({ ariaLabel: 'Open Copy 1 folder', icon: 'folder', size: 'small', presentation: 'bare' });
+  assert.match(html, /class="button ui-button ui-button--icon ui-button--medium action-button action-button--small action-button--bare"/);
+  assert.doesNotMatch(button.renderActionButton({ ariaLabel: 'Default', icon: 'folder' }), /action-button--small/);
+  assert.throws(() => button.renderActionButton({ ariaLabel: 'Wrong size', size: 'huge' }), /Unknown ActionButton size/);
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
+  assert.match(css, /\.action-button--small \{[^}]*height: 18px;/);
+});
+
 test('ActionButton accepts the shared bare presentation and rejects unknown presentations', () => {
   const button = require(componentPath);
   const html = button.renderActionButton({ ariaLabel: 'Fold artists', icon: 'previous', presentation: 'bare' });

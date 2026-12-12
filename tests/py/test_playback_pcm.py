@@ -11,17 +11,17 @@ import pytest
 
 from music_app.services import mp3_stream_map
 from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
+from music_app.services.playback_encoded import _open_transcoded, open_encoded_stream
+from tests.py.encoded_playback_testing import client_samples, read_stream
 from music_app.services.playback_pcm import (
-    PcmDecoderProcess,
     PcmOpenCommand,
-    PcmStreamMetadata,
-    pack_pcm_frame,
+    SampleRateMismatch,
+    pack_encoded_frame,
     read_native_sample_rate,
 )
 
 
 SAMPLE_RATE = 48_000
-BYTES_PER_STEREO_FRAME = 8
 
 
 @pytest.fixture(autouse=True)
@@ -70,28 +70,16 @@ class FakeProcess:
         self.returncode = self._exit_code
 
 
-class FragmentingStream:
-    def __init__(self, *fragments: bytes) -> None:
-        self._fragments = list(fragments)
-        self.read_sizes: list[int] = []
+def start_capturing(monkeypatch, make_process=FakeProcess):
+    """Starts `make_process()` in place of FFmpeg, recording each start's arguments."""
+    calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
-    async def read(self, size: int) -> bytes:
-        self.read_sizes.append(size)
-        if not self._fragments:
-            return b""
-        fragment = self._fragments.pop(0)
-        if len(fragment) <= size:
-            return fragment
-        self._fragments.insert(0, fragment[size:])
-        return fragment[:size]
-
-
-def factory_for(process: FakeProcess, calls: list[tuple[tuple[object, ...], dict[str, object]]]):
-    async def factory(*args, **kwargs):
+    async def start(*args, **kwargs):
         calls.append((args, kwargs))
-        return process
+        return make_process()
 
-    return factory
+    monkeypatch.setattr("music_app.services.playback_encoded.start_child_process", start)
+    return calls
 
 
 @pytest.mark.parametrize(
@@ -110,6 +98,11 @@ def test_pcm_open_command_rejects_invalid_values(changes, message):
         open_command(**changes)
 
 
+def test_pcm_open_command_requires_segment_end_after_start():
+    with pytest.raises(ValueError, match="end_frame"):
+        open_command(start_frame=75, end_frame=75)
+
+
 def test_pcm_open_command_normalizes_path_and_is_immutable(tmp_path):
     command = open_command(tmp_path / "song.wav")
     assert isinstance(command.path, Path)
@@ -117,298 +110,92 @@ def test_pcm_open_command_normalizes_path_and_is_immutable(tmp_path):
         command.stream_id = 99
 
 
-def test_pack_pcm_frame_uses_versioned_header_and_exact_payload():
-    payload = struct.pack("<ffff", 0.25, -0.25, 0.5, -0.5)
-    message = pack_pcm_frame(
+def test_pack_encoded_frame_uses_versioned_header_and_exact_payload():
+    payload = bytes(range(13))
+    message = pack_encoded_frame(
         generation=7,
         stream_id=41,
-        role="current",
+        role="continuity",
         sequence=3,
-        frame_count=2,
-        pcm=payload,
+        payload=payload,
     )
 
-    assert len(message[:24]) == 24
     assert message[:4] == b"AHPC"
-    assert struct.unpack(">BBHIIII", message[4:24]) == (1, 0, 0, 7, 41, 3, 2)
+    assert struct.unpack(">BBHIIII", message[4:24]) == (2, 1, 0, 7, 41, 3, len(payload))
     assert message[24:] == payload
 
 
-def test_pack_pcm_frame_rejects_payload_that_is_not_stereo_frame_aligned():
-    with pytest.raises(ValueError, match="frame|align|payload"):
-        pack_pcm_frame(
-            generation=7,
-            stream_id=41,
-            role="current",
-            sequence=0,
-            frame_count=1,
-            pcm=b"\0" * (BYTES_PER_STEREO_FRAME - 1),
-        )
+# Owner decision (2026-12-08): raw audio is never sent, so a seek is encoded here as FLAC.
+def test_encoder_builds_path_independent_accurate_seek_and_flac_stereo_command(tmp_path, monkeypatch):
+    calls = start_capturing(monkeypatch)
+    source = tmp_path / "music with spaces.wav"
+    read_stream(_open_transcoded(
+        open_command(source, start_frame=72_000, end_frame=96_000), "original", "ffmpeg-test",
+    ))
+
+    args, kwargs = calls[0]
+    assert args[0] == "ffmpeg-test"
+    assert args[args.index("-i") + 1] == str(source)
+    assert args.index("-ss") < args.index("-i")
+    assert float(args[args.index("-ss") + 1]) == pytest.approx(1.5)
+    assert args[args.index("-f") + 1] == "flac"
+    assert args[args.index("-c:a") + 1] == "flac"
+    assert args[args.index("-ac") + 1] == "2"
+    assert "-ar" not in args
+    assert args[-1] == "pipe:1"
+    assert "creationflags" in kwargs
 
 
-def test_decoder_builds_path_independent_accurate_seek_and_f32le_stereo_command(tmp_path):
-    async def scenario() -> None:
-        calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
-        process = FakeProcess()
-        source = tmp_path / "music with spaces.wav"
-        decoder = await PcmDecoderProcess.start(
-            open_command(source, start_frame=72_000),
-            ffmpeg_executable="ffmpeg-test",
-            process_factory=factory_for(process, calls),
-        )
-        await decoder.finish()
+def test_encoder_uses_bounded_preroll_and_residual_seek_for_encoded_input(tmp_path, monkeypatch):
+    calls = start_capturing(monkeypatch)
+    source = tmp_path / "encoded.mp3"
+    read_stream(_open_transcoded(
+        open_command(source, start_frame=72_000, end_frame=96_000), "original", "ffmpeg-test",
+    ))
 
-        args, kwargs = calls[0]
-        assert args[0] == "ffmpeg-test"
-        assert args[args.index("-i") + 1] == str(source)
-        assert args.index("-ss") < args.index("-i")
-        assert float(args[args.index("-ss") + 1]) == pytest.approx(1.5)
-        assert args[args.index("-f") + 1] == "f32le"
-        assert args[args.index("-acodec") + 1] == "pcm_f32le"
-        assert args[args.index("-ac") + 1] == "2"
-        assert "-ar" not in args
-        assert args[-1] == "pipe:1"
-        assert kwargs["stderr"] == subprocess.PIPE
-        assert "creationflags" in kwargs
-
-    asyncio.run(scenario())
+    args, _kwargs = calls[0]
+    input_index = args.index("-i")
+    seek_indexes = [index for index, value in enumerate(args) if value == "-ss"]
+    assert len(seek_indexes) == 2
+    input_seek_index, residual_seek_index = seek_indexes
+    input_seek_seconds = float(args[input_seek_index + 1])
+    residual_seek_seconds = float(args[residual_seek_index + 1])
+    assert input_seek_index < input_index < residual_seek_index
+    assert input_seek_seconds == pytest.approx(1.5 - 0.25)
+    assert input_seek_seconds > 0
+    assert residual_seek_seconds == pytest.approx(0.25)
+    assert 0 < residual_seek_seconds <= 0.25
 
 
-def test_decoder_uses_bounded_preroll_and_residual_seek_for_encoded_input(tmp_path):
-    async def scenario() -> None:
-        calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
-        process = FakeProcess()
-        source = tmp_path / "encoded.mp3"
-        decoder = await PcmDecoderProcess.start(
-            open_command(source, start_frame=72_000),
-            ffmpeg_executable="ffmpeg-test",
-            process_factory=factory_for(process, calls),
-        )
-        await decoder.finish()
+@pytest.mark.parametrize("suffix, codec", [
+    (".wav", "pcm_s16le"), (".flac", "flac"), (".mp3", "libmp3lame"), (".m4a", "aac"),
+])
+@pytest.mark.parametrize("start, end", [(0, 88_201), (44_100, 132_300), (44_101, 97_338)])
+def test_encoder_stops_at_the_exclusive_segment_end(tmp_path, suffix, codec, start, end):
+    # Runs ffmpeg: "-frames:a" counts packets, so a CUE track played on to the end of its album image.
+    rate = 44_100
+    executable = resolve_ffmpeg_executable()
+    image = tmp_path / f"image{suffix}"
+    subprocess.run(
+        [executable, "-v", "error", "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate={rate}:duration=6",
+         "-ac", "2", "-c:a", codec, str(image)],
+        check=True, timeout=30,
+    )
 
-        args, _kwargs = calls[0]
-        input_index = args.index("-i")
-        seek_indexes = [index for index, value in enumerate(args) if value == "-ss"]
-        assert len(seek_indexes) == 2
-        input_seek_index, residual_seek_index = seek_indexes
-        input_seek_seconds = float(args[input_seek_index + 1])
-        residual_seek_seconds = float(args[residual_seek_index + 1])
-        assert input_seek_index < input_index < residual_seek_index
-        assert input_seek_seconds == pytest.approx(1.5 - 0.25)
-        assert input_seek_seconds > 0
-        assert residual_seek_seconds == pytest.approx(0.25)
-        assert 0 < residual_seek_seconds <= 0.25
+    command = open_command(image, start_frame=start, end_frame=end, sample_rate=rate)
+    _stream, samples = client_samples(_open_transcoded(command, "original", executable), executable=executable)
 
-    asyncio.run(scenario())
+    assert len(samples) // 2 == end - start
 
 
-def test_decoder_never_reads_more_than_reserved_credit():
-    async def scenario() -> None:
-        calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
-        process = FakeProcess(stdout=b"\0" * (1024 * BYTES_PER_STEREO_FRAME))
-        decoder = await PcmDecoderProcess.start(
-            open_command(),
-            ffmpeg_executable="ffmpeg-test",
-            process_factory=factory_for(process, calls),
-        )
-        decoder.grant_credit(256)
-        chunk = await decoder.read_credited_frames(max_frames=1024)
+def test_an_encoder_that_exits_nonzero_fails_its_stream(monkeypatch):
+    start_capturing(monkeypatch, lambda: FakeProcess(stderr=b"decoder exploded", returncode=23))
 
-        assert chunk.frame_count == 256
-        assert len(chunk.pcm) == 256 * BYTES_PER_STEREO_FRAME
-        assert decoder.outstanding_credit_frames == 0
-        await decoder.cancel()
-
-    asyncio.run(scenario())
+    with pytest.raises(RuntimeError, match="code 23"):
+        read_stream(_open_transcoded(open_command(end_frame=96_000), "original", "ffmpeg-test"))
 
 
-def test_short_read_returns_only_complete_stereo_frames_and_restores_unused_credit():
-    async def scenario() -> None:
-        calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
-        process = FakeProcess(stdout=b"x" * (3 * BYTES_PER_STEREO_FRAME))
-        decoder = await PcmDecoderProcess.start(
-            open_command(),
-            ffmpeg_executable="ffmpeg-test",
-            process_factory=factory_for(process, calls),
-        )
-        decoder.grant_credit(10)
-        chunk = await decoder.read_credited_frames(max_frames=10)
-
-        assert chunk.frame_count == 3
-        assert len(chunk.pcm) == 3 * BYTES_PER_STEREO_FRAME
-        assert decoder.outstanding_credit_frames == 7
-        metadata = await decoder.finish()
-        assert metadata.authoritative_total_frames == 3
-
-    asyncio.run(scenario())
-
-
-def test_continuity_read_coalesces_fragments_until_reserved_credit_is_filled():
-    async def scenario() -> None:
-        calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
-        frames = [bytes([value]) * BYTES_PER_STEREO_FRAME for value in range(1, 5)]
-        process = FakeProcess()
-        process.stdout = FragmentingStream(*frames)
-        decoder = await PcmDecoderProcess.start(
-            open_command(role="continuity"),
-            ffmpeg_executable="ffmpeg-test",
-            process_factory=factory_for(process, calls),
-        )
-        decoder.grant_credit(4)
-
-        chunk = await decoder.read_credited_frames(max_frames=4)
-
-        assert chunk.frame_count == 4
-        assert chunk.pcm == b"".join(frames)
-        assert decoder.outstanding_credit_frames == 0
-        assert process.stdout.read_sizes == [32, 24, 16, 8]
-        await decoder.cancel()
-
-    asyncio.run(scenario())
-
-
-def test_current_read_returns_first_fragment_and_preserves_remaining_credit():
-    async def scenario() -> None:
-        calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
-        frames = [bytes([value]) * BYTES_PER_STEREO_FRAME for value in range(1, 5)]
-        process = FakeProcess()
-        process.stdout = FragmentingStream(*frames)
-        decoder = await PcmDecoderProcess.start(
-            open_command(role="current"),
-            ffmpeg_executable="ffmpeg-test",
-            process_factory=factory_for(process, calls),
-        )
-        decoder.grant_credit(4)
-
-        chunk = await decoder.read_credited_frames(max_frames=4)
-
-        assert chunk.frame_count == 1
-        assert chunk.pcm == frames[0]
-        assert decoder.outstanding_credit_frames == 3
-        assert process.stdout.read_sizes == [32]
-        await decoder.cancel()
-
-    asyncio.run(scenario())
-
-
-def test_promoted_continuity_read_uses_current_delivery_role():
-    async def scenario() -> None:
-        calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
-        frames = [bytes([value]) * BYTES_PER_STEREO_FRAME for value in range(1, 5)]
-        process = FakeProcess()
-        process.stdout = FragmentingStream(*frames)
-        decoder = await PcmDecoderProcess.start(
-            open_command(role="continuity"),
-            ffmpeg_executable="ffmpeg-test",
-            process_factory=factory_for(process, calls),
-        )
-        decoder.grant_credit(4)
-
-        chunk = await decoder.read_credited_frames(
-            max_frames=4,
-            delivery_role="current",
-        )
-
-        assert chunk.frame_count == 1
-        assert chunk.pcm == frames[0]
-        assert decoder.outstanding_credit_frames == 3
-        assert process.stdout.read_sizes == [32]
-        await decoder.cancel()
-
-    asyncio.run(scenario())
-
-
-def test_decoder_drains_large_stderr_concurrently_and_caps_diagnostic_tail():
-    async def scenario() -> None:
-        calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
-        stderr = b"prefix-marker\n" + b"z" * 200_000 + b"\ntail-marker"
-        process = FakeProcess(stdout=b"\0" * BYTES_PER_STEREO_FRAME, stderr=stderr)
-        decoder = await PcmDecoderProcess.start(
-            open_command(),
-            ffmpeg_executable="ffmpeg-test",
-            process_factory=factory_for(process, calls),
-        )
-        decoder.grant_credit(1)
-        assert (await decoder.read_credited_frames(max_frames=1)).frame_count == 1
-        await decoder.finish()
-
-        assert len(decoder.stderr_tail) <= 64 * 1024
-        assert decoder.stderr_tail.endswith("tail-marker")
-        assert "prefix-marker" not in decoder.stderr_tail
-
-    asyncio.run(scenario())
-
-
-def test_clean_eos_returns_authoritative_total_from_timeline_start():
-    async def scenario() -> None:
-        calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
-        process = FakeProcess(stdout=b"\0" * (4 * BYTES_PER_STEREO_FRAME))
-        decoder = await PcmDecoderProcess.start(
-            open_command(start_frame=100),
-            ffmpeg_executable="ffmpeg-test",
-            process_factory=factory_for(process, calls),
-        )
-        decoder.grant_credit(20)
-        chunk = await decoder.read_credited_frames(max_frames=20)
-        assert chunk.frame_count == 4
-
-        metadata = await decoder.finish()
-        assert isinstance(metadata, PcmStreamMetadata)
-        assert metadata.timeline_start_frame == 100
-        assert metadata.authoritative_total_frames == 104
-        assert process.wait_calls == 1
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize(
-    ("process", "message"),
-    [
-        (FakeProcess(stderr=b"decoder exploded", returncode=23), "decoder exploded"),
-        (FakeProcess(stdout=b"partial", returncode=0), "truncated|align|partial"),
-    ],
-)
-def test_decoder_rejects_nonzero_exit_and_truncated_pcm(process, message):
-    async def scenario() -> None:
-        calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
-        decoder = await PcmDecoderProcess.start(
-            open_command(),
-            ffmpeg_executable="ffmpeg-test",
-            process_factory=factory_for(process, calls),
-        )
-        decoder.grant_credit(5)
-        with pytest.raises(RuntimeError, match=message):
-            await decoder.read_credited_frames(max_frames=2)
-        assert decoder.outstanding_credit_frames == 5
-
-    asyncio.run(scenario())
-
-
-def test_decoder_restores_reserved_credit_once_when_stdout_read_fails():
-    class FailingStream:
-        async def read(self, _size: int) -> bytes:
-            raise OSError("stdout read failed")
-
-    async def scenario() -> None:
-        calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
-        process = FakeProcess()
-        process.stdout = FailingStream()
-        decoder = await PcmDecoderProcess.start(
-            open_command(),
-            ffmpeg_executable="ffmpeg-test",
-            process_factory=factory_for(process, calls),
-        )
-        decoder.grant_credit(5)
-
-        with pytest.raises(OSError, match="stdout read failed"):
-            await decoder.read_credited_frames(max_frames=2)
-        assert decoder.outstanding_credit_frames == 5
-        await decoder.cancel()
-
-    asyncio.run(scenario())
-
-
-def test_cancel_terminates_and_waits_for_the_exact_started_process():
+def test_cancel_terminates_drains_and_waits_for_the_exact_started_process(monkeypatch):
     class DrainObservedStream(asyncio.StreamReader):
         def __init__(self, drained: asyncio.Event) -> None:
             super().__init__()
@@ -426,7 +213,7 @@ def test_cancel_terminates_and_waits_for_the_exact_started_process():
             self.stdout_drained = asyncio.Event()
             self.wait_entered = asyncio.Event()
             self.stdout = DrainObservedStream(self.stdout_drained)
-            self.stdout.feed_data(b"unread-pcm")
+            self.stdout.feed_data(b"unread-flac")
             self.stdout.feed_eof()
 
         async def wait(self) -> int:
@@ -437,58 +224,20 @@ def test_cancel_terminates_and_waits_for_the_exact_started_process():
             return self._exit_code
 
     async def scenario() -> None:
-        calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
         started = StdoutDrainRequiredProcess()
         unrelated = FakeProcess()
-        decoder = await PcmDecoderProcess.start(
-            open_command(),
-            ffmpeg_executable="ffmpeg-test",
-            process_factory=factory_for(started, calls),
-        )
+        start_capturing(monkeypatch, lambda: started)
+        stream = await _open_transcoded(open_command(end_frame=96_000), "original", "ffmpeg-test")
 
-        await decoder.cancel()
-        await decoder.cancel()
+        await stream.cancel()
 
         assert started.stdout.at_eof() is True
         assert started.wait_entered.is_set() is True
         assert started.stdout_drained.is_set() is True
         assert started.terminate_calls == 1
         assert started.wait_calls == 1
-        assert decoder._stderr_task.done() is True
-        await decoder._stderr_task
         assert unrelated.terminate_calls == 0
         assert unrelated.wait_calls == 0
-
-    asyncio.run(scenario())
-
-
-def test_cancel_retries_the_exact_failed_wait_instead_of_reporting_false_success():
-    class FailingWaitProcess(FakeProcess):
-        async def wait(self) -> int:
-            self.wait_calls += 1
-            raise RuntimeError("process wait failed")
-
-    async def scenario() -> None:
-        calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
-        process = FailingWaitProcess()
-        decoder = await PcmDecoderProcess.start(
-            open_command(),
-            ffmpeg_executable="ffmpeg-test",
-            process_factory=factory_for(process, calls),
-        )
-
-        with pytest.raises(RuntimeError, match="process wait failed"):
-            await decoder.cancel()
-        failed_wait_task = decoder._wait_task
-        assert failed_wait_task is not None
-
-        with pytest.raises(RuntimeError, match="process wait failed"):
-            await decoder.cancel()
-
-        assert decoder._wait_task is failed_wait_task
-        assert process.terminate_calls == 1
-        assert process.wait_calls == 1
-        await decoder._stderr_task
 
     asyncio.run(scenario())
 
@@ -504,23 +253,8 @@ def _write_seek_fixture(path: Path, *, frames: int = 9_600) -> None:
 
 
 def _decode_fixture(path: Path, *, start_frame: int, frames: int):
-    async def scenario():
-        decoder = await PcmDecoderProcess.start(open_command(path, start_frame=start_frame))
-        decoder.grant_credit(frames)
-        pcm = bytearray()
-        try:
-            while decoder.outstanding_credit_frames > 0:
-                chunk = await decoder.read_credited_frames(
-                    max_frames=decoder.outstanding_credit_frames
-                )
-                if chunk.frame_count == 0:
-                    break
-                pcm.extend(chunk.pcm)
-        finally:
-            await decoder.cancel()
-        return struct.unpack(f"<{len(pcm) // 4}f", pcm)
-
-    return asyncio.run(scenario())
+    command = open_command(path, start_frame=start_frame, end_frame=start_frame + frames)
+    return client_samples(_open_transcoded(command, "original", resolve_ffmpeg_executable()))[1]
 
 
 def test_lossless_seek_starts_at_the_requested_generated_sentinel(tmp_path):
@@ -599,24 +333,22 @@ def test_native_sample_rate_of_a_plain_mp3_comes_from_its_frames_without_startin
     def no_ffmpeg(*_args, **_kwargs):
         raise AssertionError("a plain MP3's rate is read from its frames, not by starting ffmpeg")
 
-    monkeypatch.setattr("music_app.services.playback_pcm._probe_sample_rate", no_ffmpeg)
+    monkeypatch.setattr("music_app.services.playback_pcm._probe_audio_stream", no_ffmpeg)
     mp3_stream_map.forget_stream_maps()
     try:
         assert read_native_sample_rate(source, ffmpeg_executable=executable) == sample_rate
     finally:
         mp3_stream_map.forget_stream_maps()
 
+def test_encoder_refuses_to_declare_a_rate_other_than_the_files_own(tmp_path, monkeypatch):
+    source = tmp_path / "48k.wav"
+    _write_seek_fixture(source)
 
-def test_decoder_refuses_to_declare_a_rate_other_than_the_files_own():
-    async def scenario() -> None:
-        async def unexpected_process(*_args, **_kwargs):
-            raise AssertionError("ffmpeg must not start for a mismatched rate")
+    async def unexpected_process(*_args, **_kwargs):
+        raise AssertionError("ffmpeg must not start for a mismatched rate")
 
-        with pytest.raises(ValueError, match="native rate"):
-            await PcmDecoderProcess.start(
-                open_command(sample_rate=44_100),
-                ffmpeg_executable="ffmpeg-test",
-                process_factory=unexpected_process,
-            )
-
-    asyncio.run(scenario())
+    monkeypatch.setattr("music_app.services.playback_encoded.start_child_process", unexpected_process)
+    with pytest.raises(SampleRateMismatch, match="native rate"):
+        asyncio.run(open_encoded_stream(
+            open_command(source, sample_rate=44_100), codecs=frozenset({"flac"}), quality="original",
+        ))

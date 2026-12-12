@@ -4,8 +4,10 @@ const { resolvePlaywrightPython } = require('./scripts/playwright-python.cjs');
 const { resolveBrowserProjectUse } = require('./scripts/playwright-runtime-flags.cjs');
 const { FAILURE_ONLY_CAPTURE, FAILURE_ONLY_TRACE } = require('./scripts/playwright-trace-options.cjs');
 const python = resolvePlaywrightPython(process.env);
-const port = 6190;
-process.env.MOBILE_LAYOUT_CONTROL_URL = 'http://127.0.0.1:6192';
+const port = Number(process.env.MOBILE_LAYOUT_PORT || 6190);
+const smtpPort = Number(process.env.MOBILE_LAYOUT_SMTP_PORT || 6191);
+const controlPort = Number(process.env.MOBILE_LAYOUT_CONTROL_PORT || 6192);
+process.env.MOBILE_LAYOUT_CONTROL_URL = `http://127.0.0.1:${controlPort}`;
 module.exports = defineConfig({
   // On a GitHub pull request the default git diff capture shallow-fetches the base commit
   // into this checkout, cutting the history later merge-base steps read.
@@ -21,7 +23,7 @@ module.exports = defineConfig({
     baseURL: `http://127.0.0.1:${port}`, trace: FAILURE_ONLY_TRACE, screenshot: 'only-on-failure',
   },
   webServer: {
-    command: `"${python}" "${path.join(__dirname, 'tests/e2e/support/phase7AuthApp.py')}" --port ${port} --smtp-port 6191 --control-port 6192 --mobile-layout-media`,
+    command: `"${python}" "${path.join(__dirname, 'tests/e2e/support/phase7AuthApp.py')}" --port ${port} --smtp-port ${smtpPort} --control-port ${controlPort} --mobile-layout-media`,
     url: `http://127.0.0.1:${port}/health`, timeout: 180000,
     reuseExistingServer: false, stdout: 'pipe', stderr: 'pipe', env: { ...process.env },
   },

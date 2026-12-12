@@ -223,7 +223,7 @@ function syncDockedCompactPresentation(els = compactPlayerElements()) {
     }
   }
   document.documentElement.style.setProperty('--compact-player-width',
-    floating ? '96px' : rail ? '64px' : '240px');
+    floating ? '96px' : rail ? '64px' : '320px');
   if (compact && !floating) scheduleDockedCompactGeometry();
   if (floating) {
     if (!compactPlayerPosition) resetCompactPlayerPosition();
@@ -377,13 +377,18 @@ function syncCompactPlayerUi(snapshot = {}) {
   const track = snapshot.displayTrack || state.player.current;
   const hasTrack = snapshot.hasTrack ?? Boolean(track && (playback.src || track.src));
   const locked = snapshot.lockedByAnotherTab ?? (typeof isPlaybackLockedByAnotherTab === 'function' && isPlaybackLockedByAnotherTab());
+  const unplayable = Boolean(snapshot.trackUnplayable);
   const trackKey = track?.path || null;
   if (trackKey !== compactPlayerTrackKey) {
     clearCompactPlayerArtClick();
     hideCompactPlayerMetadata(els);
   }
   compactPlayerTrackKey = trackKey;
-  if (els.titleText) els.titleText.textContent = track?.title || track?.name || 'Nothing playing';
+  // Idle or played elsewhere (owner 2026-12-05): the big player's centred golden label, smaller to fit.
+  const idleLabel = locked ? 'Playing in another tab'
+    : unplayable ? UNPLAYABLE_TRACK_LABEL : (hasTrack ? '' : 'Nothing is playing');
+  if (els.compact) els.compact.toggleAttribute('data-compact-player-idle', Boolean(idleLabel));
+  if (els.titleText) els.titleText.textContent = idleLabel || track?.title || track?.name || '';
   if (els.artistText) els.artistText.textContent = track?.artist || '';
   const summary = buildCompactPlayerMetadataSummary(track ? { ...track, album: '' } : null);
   const album = String(track?.album || '').trim();
@@ -408,7 +413,7 @@ function syncCompactPlayerUi(snapshot = {}) {
     const elsewhere = typeof isPlaybackPlayingElsewhere === 'function' && isPlaybackPlayingElsewhere();
     els.play.querySelector('.compact-player-play-icon path')?.setAttribute('d', playback.paused ? 'M8 5v14l12-7z' : 'M6 5h4v14H6zM14 5h4v14h-4z');
     els.play.setAttribute('aria-label', elsewhere ? 'Play here' : playback.paused ? 'Play' : 'Pause');
-    els.play.disabled = !hasTrack || (locked && !elsewhere);
+    els.play.disabled = !hasTrack || unplayable || (locked && !elsewhere);
   }
   const queue = state.player.playbackQueue;
   const controls = resolveCompactQueueControls({ queueLength: queue?.tracks?.length || 0, currentIndex: currentQueueIndex() });

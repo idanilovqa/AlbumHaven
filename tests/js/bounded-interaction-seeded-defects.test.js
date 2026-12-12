@@ -255,10 +255,10 @@ const DEFECTS = [
   {
     id: 'BI-01 toReversed copy of shared albums inside a wheel handler',
     language: 'js',
-    file: 'music_app/static/js/runtime/bootstrap-init.js',
+    file: 'music_app/static/js/runtime/bootstrap-event-handlers.js',
     anchor: "document.addEventListener('wheel', (event) => {",
     replacement: "document.addEventListener('wheel', (event) => {\n  state.albums.toReversed();",
-    expected: /^rejected BI-01 toReversed at music_app\/static\/js\/runtime\/bootstrap-init\.js:\d+ from js:music_app\/static\/js\/runtime\/bootstrap-init\.js#[^:]+:event:wheel$/,
+    expected: /^rejected BI-01 toReversed at music_app\/static\/js\/runtime\/bootstrap-event-handlers\.js:\d+ from js:music_app\/static\/js\/runtime\/bootstrap-event-handlers\.js#[^:]+:event:wheel$/,
   },
   {
     id: 'BI-01 toSpliced copy of shared albums inside a pointermove handler',
@@ -448,11 +448,13 @@ const DEFECTS = [
   {
     id: 'BI-01 grid relayout reached through a local alias of the virtualGrid singleton',
     language: 'js',
-    file: 'music_app/static/js/runtime/mobile-navigation.js',
-    anchor: "  gallery.addEventListener('touchmove', event => {\n    if (!gesture || event.touches.length !== 2) return;\n",
-    replacement: "  gallery.addEventListener('touchmove', event => {\n    if (!gesture || event.touches.length !== 2) return;\n"
+    // The pinch handler is proved by its own windowed contract now; the alias is planted in a statically
+    // proved touchmove handler so the singleton's resolution stays covered.
+    file: 'music_app/static/js/runtime/album-details-components.js',
+    anchor: "  stack.addEventListener('pointermove', (event) => {\n    // The shuffle measured the settled stack; the covers keep that pose until it ends.\n    if (stack.classList?.contains('is-shuffling')) return;\n    const bounds = stack.getBoundingClientRect();\n",
+    replacement: "  stack.addEventListener('pointermove', (event) => {\n    // The shuffle measured the settled stack; the covers keep that pose until it ends.\n    if (stack.classList?.contains('is-shuffling')) return;\n    const bounds = stack.getBoundingClientRect();\n"
       + '    const seededGrid = virtualGrid;\n    seededGrid.captureScrollAnchor();\n',
-    expected: /^js:runtime\/mobile-navigation\.js#initMobileGalleryPinch: \d+ reachable hazard\(s\) need a runtime contract \(.*at music_app\/static\/js\/runtime\/virtual-artist-grid\.js:\d+/,
+    expected: /^js:runtime\/album-details-components\.js#bindAlbumDetailsCoverStackPointer: \d+ reachable hazard\(s\) need a runtime contract \(.*at music_app\/static\/js\/runtime\/virtual-artist-grid\.js:\d+/,
   },
   {
     id: 'BI-01 thumbnail scan reached through an object literal hook from a touchmove handler',
@@ -898,6 +900,10 @@ const DEFECTS = [
       '        for path in candidate_paths\n'
         + '        if album_identity(entry := file_cache.get(path)) is not None\n'
         + '        and cover_identity(entry) in inherited_identities\n',
+    ], [
+      // The historical defect resolved each cover path on disk; the cover identity is lexical since 2026-12-08.
+      '        return local_path_key(cover_path)\n',
+      '        return os.path.normcase(str(Path(cover_path).resolve(strict=False)))\n',
     ]],
     expected: /^rejected BI-04 library-state-scan-io:file_cache \(Path\.resolve@music_app\/services\/save_tasks\.py:\d+\) at music_app\/services\/save_tasks\.py:\d+ from py:music_app\/services\/save_tasks\.py#finalize_structural_tag_edit_save_task:background:executor via .*refresh_runtime_state > _structurally_inherited_cover_entries.* \(work class affected-set cannot do per-item I\/O over the whole library state\)$/,
   },
@@ -1427,6 +1433,68 @@ test('the repeated-request rule rejects a repeat that fans out into distinct req
   await assert.rejects(
     () => measureInteractionContract(ALBUM_DETAILS_CONTRACT, seededAlbumOpens({ extraOnRepeat: '/album-details?album_key=beta' })),
     { message: `${ALBUM_DETAILS_CONTRACT}: the repeated interaction fanned out from 1 to 2 requests` },
+  );
+});
+
+// The unrelated-change rule. Owner 2026-12-07 (Sandbox1): background cover lookups moved the library's inventory
+// revision three times in 20 s while a Loose Tracks collection was open, and each move read every loose track of
+// the library again (809 KB, 1.1-1.5 s each). The registered contract repeated its opens in one state only, so
+// the guard passed. Seeded pages stand in for the real one: the defective page keys its list by the inventory
+// revision, the fixed one by the Loose Tracks list's own revision.
+const LOOSE_TRACKS_CONTRACT = 'js:runtime/modal-and-overlay-helpers.js#fetchNonAlbumPayload';
+
+function seededLooseTracksPage({ followsInventoryRevision }) {
+  const { createRequestCapture, jsonResponse } = require('./helpers/request-capture');
+  const scope = (status) => (followsInventoryRevision
+    ? `/library/loose-tracks?collection=Night&inventory_revision=${status.inventory}`
+    : `/library/loose-tracks?collection=Night&loose_revision=${status.loose}`);
+  const show = async (page) => {
+    if (page.held === scope(page.status)) return;
+    page.held = scope(page.status);
+    await page.capture.fetch(page.held);
+  };
+  return {
+    setup: () => ({ capture: createRequestCapture(() => jsonResponse({})), status: { inventory: 7, loose: '5.7' }, held: null }),
+    async act(page) {
+      const before = page.capture.requests.length;
+      await show(page);
+      return { requests: page.capture.urls().slice(before) };
+    },
+    async unrelatedChange(page) {
+      const before = page.capture.requests.length;
+      for (let move = 0; move < 100; move += 1) {
+        page.status = { ...page.status, inventory: page.status.inventory + 1 };
+        await show(page); // each status poll keeps the open page current
+      }
+      return { requests: page.capture.urls().slice(before) };
+    },
+  };
+}
+
+test('the unrelated-change rule rejects an open view read again for a revision it does not show (Loose Tracks, 2026-12-07)', async () => {
+  const { measureInteractionContract } = require('./helpers/request-capture');
+  await measureInteractionContract(LOOSE_TRACKS_CONTRACT, seededLooseTracksPage({ followsInventoryRevision: false }));
+  await assert.rejects(
+    () => measureInteractionContract(LOOSE_TRACKS_CONTRACT, seededLooseTracksPage({ followsInventoryRevision: true })),
+    (error) => {
+      assert.ok(error.message.startsWith(`${LOOSE_TRACKS_CONTRACT}: a change the view does not show sent 100 request(s): `
+        + '/library/loose-tracks?collection=Night&inventory_revision=8, '), error.message);
+      return true;
+    },
+  );
+});
+
+test('a view-holding contract cannot be proved without moving a state its view does not show', async () => {
+  const { measureInteractionContract } = require('./helpers/request-capture');
+  const { unrelatedChange, ...withoutChange } = seededLooseTracksPage({ followsInventoryRevision: false });
+  assert.equal(typeof unrelatedChange, 'function');
+  await assert.rejects(
+    () => measureInteractionContract(LOOSE_TRACKS_CONTRACT, withoutChange),
+    { message: `${LOOSE_TRACKS_CONTRACT}: a contract registered with unrelatedChange must move a state its view does not show (unrelatedChange)` },
+  );
+  await assert.rejects(
+    () => measureInteractionContract(ALBUM_DETAILS_CONTRACT, { ...seededAlbumOpens({}), unrelatedChange: async () => ({ requests: [] }) }),
+    { message: `${ALBUM_DETAILS_CONTRACT}: unrelatedChange is only for entries registered with unrelatedChange` },
   );
 });
 

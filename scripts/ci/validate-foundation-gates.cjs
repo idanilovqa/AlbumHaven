@@ -100,9 +100,9 @@ function uvInstall(requirements) {
 
 function validateDependencyContract(requirements) {
   const lines = String(requirements || '').split(/\r?\n/).map((line) => line.trim().toLowerCase());
-  return lines.includes('imageio-ffmpeg==0.6.0')
+  return lines.includes('imageio-ffmpeg==0.8.2')
     ? []
-    : ['CI requires imageio-ffmpeg 0.6.0 for the approved bundled FFmpeg contract'];
+    : ['CI requires imageio-ffmpeg 0.8.2 for the approved bundled FFmpeg contract'];
 }
 
 function skipAllowed(skip, allowedSkips) {
@@ -143,7 +143,7 @@ function validateWorkflowContract(workflow) {
   if (/^( +)with:[ \t]*\r?\n(?!\1 +\S)/m.test(workflow)) errors.push('foundation workflow has an empty with: block');
   requirePatterns(workflow, [
     [/ExpectedMajorVersion\s+17/, 'PostgreSQL 17'],
-    [/7\.1-essentials_build-www\.gyan\.dev/, 'FFmpeg 7.1-essentials_build-www.gyan.dev'],
+    [/9\.0\.2-essentials_build-www\.gyan\.dev/,'FFmpeg 9.0.2-essentials_build-www.gyan.dev'],
   ], 'foundation workflow', errors);
 
   const jobs = {

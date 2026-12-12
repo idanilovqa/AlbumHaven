@@ -1,5 +1,240 @@
 let tagEditorCleanupGeneration = 0;
 
+function cueEditorTrackIdentity(track) {
+  return typeof getTagEditorTrackIdentity === 'function'
+    ? getTagEditorTrackIdentity(track)
+    : String(track?.path || track?.cue_segment_ref || track?.cueSegmentRef || '');
+}
+
+async function loadCueEditorState(tagEditor = state.tagEditor) {
+  const cueTrack = (tagEditor?.tracks || []).find(track => (
+    track?.cue_segment_ref || track?.cueSegmentRef
+  ));
+  const identity = cueEditorTrackIdentity(cueTrack);
+  if (!identity || typeof fetch !== 'function') return null;
+  const response = await fetch(`/utilities/cue-editor?cue_segment_ref=${encodeURIComponent(identity)}`, {
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' },
+  });
+  const payload = await response.json();
+  if (!response.ok || payload?.ok !== true || !Array.isArray(payload.tracks)) {
+    throw new Error(payload?.error || 'Unable to load CUE structure.');
+  }
+  if (state.tagEditor !== tagEditor) return null;
+  const priorTracks = new Map((tagEditor.tracks || []).map(track => [cueEditorTrackIdentity(track), track]));
+  tagEditor.tracks = payload.tracks.map(track => ({
+    ...(priorTracks.get(cueEditorTrackIdentity(track)) || {}),
+    ...track,
+  }));
+  tagEditor.cueLoaded = true;
+  tagEditor.cueBaseRevision = String(payload.base_revision_sha256 || '');
+  tagEditor.canEditCueStructure = payload.can_edit_structure === true;
+  tagEditor.canRestoreCueSource = payload.can_restore_source === true;
+  tagEditor.cueWritesSource = payload.writes_source === true;
+  tagEditor.cueError = '';
+  tagEditor.cueTyping = null;
+  if (typeof renderTagEditor === 'function') renderTagEditor();
+  return payload;
+}
+
+async function submitCueCorrection(kind, correction) {
+  const response = await fetch('/utilities/cue-corrections', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ action: 'apply', kind, ...correction }),
+  });
+  const payload = await response.json();
+  if (!response.ok || payload?.ok !== true) {
+    throw new Error(payload?.error || 'Unable to apply CUE correction.');
+  }
+  return payload;
+}
+
+function submitCueStructureCorrection(correction) {
+  return submitCueCorrection('boundary', correction);
+}
+
+function submitCueMetadataCorrection(correction) {
+  return submitCueCorrection('metadata', correction);
+}
+
+async function restoreCueCorrection(kind, cueSegmentRef) {
+  const response = await fetch('/utilities/cue-corrections', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      action: 'restore',
+      kind,
+      cue_segment_ref: cueSegmentRef,
+    }),
+  });
+  const payload = await response.json();
+  if (!response.ok || payload?.ok !== true) {
+    throw new Error(payload?.error || 'Unable to restore CUE correction.');
+  }
+  return payload;
+}
+
+function setTagEditorView(view) {
+  if (!state.tagEditor) return;
+  state.tagEditor.activeView = view === 'cue' && state.tagEditor.cueLoaded ? 'cue' : 'tags';
+  renderTagEditor();
+}
+
+// Owner 2026-11-17: the timecode fields must stay editable. Every keystroke used to re-render the field from
+// the saved structure, so a half-typed value snapped back and raised "Invalid CUE timecode." at once. The typed
+// text is kept as the field's value; it is reported invalid only once committed (change: blur or Enter). A valid
+// commit shows the time normalized as mm:ss:ff. A time changed back to the saved one leaves no draft (Apply disables).
+function updateCueStructureDraft(field, value, { commit = false } = {}) {
+  const tagEditor = state.tagEditor;
+  const tracks = tagEditor?.tracks || [];
+  // A commit belongs to the track the time was typed for. Clicking another track selects it on pointerdown,
+  // before the field's blur commits, so the focused track has already moved on (owner 2026-11-18: the typed
+  // END landed on the last track as "CUE boundary is not editable." and the field snapped back).
+  const typedFor = commit && tagEditor?.cueTyping?.field === field ? tagEditor.cueTyping.identity : '';
+  const identity = typedFor || (typeof getTagEditorFocusedPath === 'function'
+    ? getTagEditorFocusedPath()
+    : cueEditorTrackIdentity(tracks[0]));
+  tagEditor.cueTyping = { identity, field, value: String(value ?? '') };
+  try {
+    tagEditor.cueDraft = buildCueBoundaryCorrection(tracks, identity, field, value);
+    tagEditor.cueError = '';
+    if (commit) tagEditor.cueTyping = null;
+  } catch (error) {
+    tagEditor.cueDraft = null;
+    if (commit) tagEditor.cueError = error.message;
+  }
+  renderTagEditor({ preserveTrackList: true });
+  return tagEditor.cueDraft;
+}
+
+async function applyCueStructureDraft() {
+  const tagEditor = state.tagEditor;
+  if (!tagEditor?.cueDraft) return false;
+  // The server moves the neighbouring starts itself, by the rule that previewed them.
+  const { moves: _moves, ...correction } = tagEditor.cueDraft;
+  await submitCueStructureCorrection(correction);
+  tagEditor.cueDraft = null;
+  tagEditor.cueTyping = null;
+  await loadCueEditorState(tagEditor);
+  applyCueDurationsToOpenAlbums(tagEditor.tracks);
+  return true;
+}
+
+// Owner 2026-11-18: a value the owner changes shows everywhere it appears at once. A moved CUE boundary changes two
+// track lengths (the edited track's and the one before it); Album Details shows them without waiting for a reload.
+function cueTrackDurationsBySegment(cueTracks) {
+  const tracks = Array.isArray(cueTracks) ? cueTracks : [];
+  const durations = new Map();
+  tracks.forEach((track, index) => {
+    const start = Number(track?.cue_structure?.start_frame);
+    const nextStart = Number(tracks[index + 1]?.cue_structure?.start_frame);
+    const end = Number.isFinite(nextStart) ? nextStart : Number(track?.cue_structure?.end_frame);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
+    durations.set(cueEditorTrackIdentity(track), Math.round(((end - start) / 75) * 1000) / 1000);
+  });
+  return durations;
+}
+
+function applyCueDurationsToOpenAlbums(cueTracks) {
+  const durations = cueTrackDurationsBySegment(cueTracks);
+  if (!durations.size) return false;
+  let changed = false;
+  (Array.isArray(state.modalReleases) ? state.modalReleases : []).forEach((album) => {
+    (Array.isArray(album?.tracks) ? album.tracks : []).forEach((track) => {
+      const seconds = durations.get(String(track?.cue_segment_ref || track?.cueSegmentRef || track?.path || ''));
+      if (seconds === undefined || Number(track.duration_seconds) === seconds) return;
+      track.duration_seconds = seconds;
+      changed = true;
+    });
+  });
+  const openAlbum = typeof getCurrentTrackModalAlbum === 'function' ? getCurrentTrackModalAlbum() : null;
+  if (changed && openAlbum && !document.getElementById('track-modal')?.hidden) renderTrackModalRelease(openAlbum);
+  return changed;
+}
+
+// The fields a CUE sheet holds once for all its tracks (cue_corrections.py `_SHEET_FIELDS`): set on one track, they
+// are the album's, which the server publishes as an Edit Tags save of the image it plays.
+const CUE_SHEET_FIELDS = ['album', 'album_artist', 'year', 'genre'];
+
+// Owner, Sandbox1 2026-12-07: "Any tag change should be immediately seen in the app, regardless of the format".
+// A CUE album's new name, artist, year or genre shows on its card, in the artist tree and in Album Details at once,
+// through the same optimistic update a file album's save makes.
+function applyCueSheetEditsToGallery(tagEditor, updates) {
+  const album = tagEditor?.album;
+  const sheet = Object.assign({}, ...Object.values(updates).map(fields => Object.fromEntries(
+    CUE_SHEET_FIELDS.filter(field => Object.prototype.hasOwnProperty.call(fields, field))
+      .map(field => [field, fields[field]]),
+  )));
+  if (!album || !Object.keys(sheet).length) return false;
+  // The save helpers know a track by its path; a CUE track is known by its CUE reference instead.
+  const referenced = new Set();
+  const source = { ...album, tracks: (album.tracks || []).map((track) => {
+    if (track?.path) return track;
+    referenced.add(cueEditorTrackIdentity(track));
+    return { ...track, path: cueEditorTrackIdentity(track) };
+  }) };
+  const albumUpdates = Object.fromEntries(source.tracks.map(track => [track.path, { ...sheet }]));
+  const tagEditMutationClaim = claimTagEditViewMutation(album, Object.keys(albumUpdates), albumUpdates);
+  const optimistic = buildOptimisticUpdatedAlbumsFromEdits(source, albumUpdates).map(updated => ({
+    ...updated,
+    tracks: (updated.tracks || []).map((track) => {
+      if (!referenced.has(track?.path)) return track;
+      const { path: _reference, ...cueTrack } = track;
+      return cueTrack;
+    }),
+  }));
+  if (!optimistic.length) return false;
+  const artistTreeKeepsAlbum = typeof artistTreeKeepsEditedAlbum === 'function'
+    && artistTreeKeepsEditedAlbum(album, albumUpdates);
+  if (typeof applyTagEditToArtistTree === 'function') applyTagEditToArtistTree(album, optimistic, artistTreeKeepsAlbum);
+  // The source album names its tracks by reference too: by its own null paths every track would look untouched
+  // by the edit, and the view would keep the whole old album beside the renamed one.
+  const reconciled = applyUpdatedAlbumsToCurrentView(optimistic, {
+    skipRender: true, originalAlbum: source, tagEdits: albumUpdates,
+  });
+  updateOpenTrackModalAfterTagEdit(source, reconciled, { tagEditMutationClaim });
+  renderView({ preserveScroll: true, preserveAbsoluteScroll: true, preserveMountedGalleryChildren: true });
+  tagEditor.album = optimistic[0];
+  return true;
+}
+
+async function applyCueMetadataDrafts() {
+  const tagEditor = state.tagEditor;
+  if (!tagEditor) return false;
+  const updates = buildChangedTagEditorUpdates(
+    tagEditor.album,
+    tagEditor.tracks || [],
+    tagEditor.values || {},
+  );
+  const corrections = Object.entries(updates).map(([identity, fields]) => {
+    const track = tagEditor.tracks.find(item => cueEditorTrackIdentity(item) === identity);
+    return {
+      cue_segment_ref: identity,
+      base_revision_sha256: track?.cue_structure?.base_revision_sha256
+        || tagEditor.cueBaseRevision,
+      fields,
+    };
+  });
+  if (!corrections.length) return false;
+  for (const [index, correction] of corrections.entries()) {
+    await submitCueMetadataCorrection({
+      ...correction,
+      write_source: index === corrections.length - 1,
+    });
+  }
+  applyCueSheetEditsToGallery(tagEditor, updates);
+  await loadCueEditorState(tagEditor);
+  tagEditor.values = Object.fromEntries(tagEditor.tracks.map(track => [
+    cueEditorTrackIdentity(track),
+    getTrackTagInitialValues(track, tagEditor.album),
+  ]));
+  renderTagEditor();
+  return true;
+}
+
 const albumTrackCollator = new Intl.Collator(undefined, {
   numeric: true,
   sensitivity: 'base',
@@ -273,14 +508,20 @@ function openTagEditor(album, options = {}) {
   const els = getTagEditorElements();
   if (!els.overlay || !album) return;
   bindOverlayPointerOrigin(els.overlay);
+  // The gallery card Edit Tags was opened from keeps its hover frame until the editor closes.
+  const markOriginCard = (cardKey) => {
+    if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('tag-editor', cardKey);
+  };
+  markOriginCard(options.originCardKey);
   const openGeneration = ++tagEditorCleanupGeneration;
   if (typeof albumRequiresHydration === 'function' && albumRequiresHydration(album)) {
     return loadTrackModalAlbumDetails(getAlbumRequestKey(album)).then((hydratedAlbum) => {
       if (openGeneration !== tagEditorCleanupGeneration) return;
-      if (!hydratedAlbum?.allowed_actions?.['library.files.edit_tags']) return;
+      if (!hydratedAlbum?.allowed_actions?.['library.files.edit_tags']) { markOriginCard(); return; }
       return openTagEditor(hydratedAlbum, options);
     }).catch(() => {
       if (openGeneration === tagEditorCleanupGeneration) {
+        markOriginCard();
         showRepairAlert('Unable to load album tracks for editing.', 'error');
       }
     });
@@ -288,22 +529,25 @@ function openTagEditor(album, options = {}) {
   const tracksMode = options.tracksMode || 'problematic';
   const tracks = orderAlbumTracks(getTagEditorTracks(album, tracksMode));
   if (!tracks.length) {
+    markOriginCard();
     showRepairAlert(tracksMode === 'all' ? 'No tracks to edit.' : 'No problematic tracks to edit.', 'error');
     return;
   }
   const values = {};
   tracks.forEach((track) => {
-    const path = String(track.path || '');
+    const path = getTagEditorTrackIdentity(track);
     values[path] = getTrackTagInitialValues(track, album);
   });
   settleTagEditorSessionMutationClaim();
   const tagEditor = {
     album,
     tracks,
-    selectedPaths: [String(tracks[0].path || '')].filter(Boolean),
-    anchorPath: String(tracks[0].path || ''),
+    selectedPaths: [getTagEditorTrackIdentity(tracks[0])].filter(Boolean),
+    anchorPath: getTagEditorTrackIdentity(tracks[0]),
     dragSelecting: false,
     dragAnchorPath: '',
+    dragBasePaths: null,
+    dragMoved: false,
     dragHoverPath: '',
     reorder: null,
     values,
@@ -315,6 +559,13 @@ function openTagEditor(album, options = {}) {
     autoNumberTrackNumberSnapshots: {},
   };
   state.tagEditor = tagEditor;
+  if (tracks.some(track => track?.cue_segment_ref || track?.cueSegmentRef)) {
+    loadCueEditorState(tagEditor).catch((error) => {
+      if (state.tagEditor !== tagEditor) return;
+      tagEditor.cueError = error.message;
+      if (typeof renderTagEditor === 'function') renderTagEditor();
+    });
+  }
   if (typeof refreshTagEditorFolderCompleteness === 'function') void refreshTagEditorFolderCompleteness(tagEditor);
   if (els.list) els.list.hidden = true;
   if (els.form) els.form.hidden = true;
@@ -410,6 +661,7 @@ function closeTagEditor() {
   const els = getTagEditorElements();
   if (!els.overlay) return;
   settleTagEditorSessionMutationClaim();
+  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('tag-editor');
   els.overlay.hidden = true;
   const cleanupGeneration = ++tagEditorCleanupGeneration;
   deferClosedTagEditorCleanup(els, cleanupGeneration);
@@ -799,6 +1051,17 @@ function buildTagEditAlertCopy(album, editedTrackCount) {
   };
 }
 
+// EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): a save that could not write some files names those tracks
+// (by title, else file name; never a path). Log History, behind View details, says why.
+const UNSAVED_TRACKS_NAMED = 5;
+function buildUnsavedTracksAlertMessage(album, editedTrackCount, unsavedTracks) {
+  const albumName = String(album?.name || '').trim() || 'this album';
+  const names = unsavedTracks.map((track) => `“${String(track?.title || '').trim() || String(track?.file_name || '').trim()}”`);
+  const more = names.length - UNSAVED_TRACKS_NAMED;
+  const named = more > 0 ? `${names.slice(0, UNSAVED_TRACKS_NAMED).join(', ')} and ${more} more` : names.join(', ');
+  return `Saved changes to ${editedTrackCount - unsavedTracks.length} of ${editedTrackCount} tracks in “${albumName}”. Not saved: ${named}.`;
+}
+
 async function confirmManualTagEdit() {
   const tagEditorDraft = state.tagEditor;
   const album = tagEditorDraft.album;
@@ -894,7 +1157,7 @@ async function confirmManualTagEdit() {
     })
     : null;
   saveFolds?.keep();
-  const coverLookupOptimisticSplit = typeof recordCoverLookupOptimisticSplit === 'function'
+  let coverLookupOptimisticSplit = typeof recordCoverLookupOptimisticSplit === 'function'
     ? recordCoverLookupOptimisticSplit(album, optimisticUpdatedAlbums)
     : null;
   if (typeof applyTagEditsToNonAlbumView === 'function') {
@@ -906,6 +1169,7 @@ async function confirmManualTagEdit() {
   let failedLogHistoryEntryId = '';
   let failedSaveTaskError = '';
   let failedSaveStage = '';
+  let failedFileCount = 0;
   let failedSaveKeptNewTags = false;
   let failedRefusalText = '';
   // No server verdict (connection lost, server restarted): the save may have landed.
@@ -947,6 +1211,7 @@ async function confirmManualTagEdit() {
       saveFolds?.fail();
       saveOutcomeUnknown = typeof data.ok !== 'boolean';
       failedSaveStage = String(data.failure_stage || '').trim();
+      failedFileCount = Number.isInteger(data.failed_file_count) ? data.failed_file_count : 0;
       if (
         data.save_task_id
         && String(data.save_task_status || '').trim().toLowerCase() === 'failed'
@@ -973,16 +1238,81 @@ async function confirmManualTagEdit() {
     const saveTaskCompleted = Boolean(data.save_task_id)
       && String(data.save_task_status || '').trim().toLowerCase() === 'completed';
     const responseIsTerminal = !data.save_task_id || saveTaskCompleted;
+    // EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): the tracks that could be saved were saved; the others
+    // keep their old values, and the save ends with an alert naming them instead of "Tags updated".
+    const unsavedTracks = Array.isArray(data.unsaved_tracks) ? data.unsaved_tracks : [];
+    const unsavedPaths = new Set(unsavedTracks.map((track) => String(track?.path || '')));
+    const savedUpdates = unsavedTracks.length
+      ? Object.fromEntries(Object.entries(updates).filter(([path]) => !unsavedPaths.has(path)))
+      : updates;
+    const unsavedLogHistoryEntryId = String(data.unsaved_log_entry?.id || '');
+    const completionAlert = unsavedTracks.length
+      ? {
+        ...tagEditAlert,
+        unsaved: {
+          message: buildUnsavedTracksAlertMessage(album, editedPaths.length, unsavedTracks),
+          options: {
+            title: 'Some tracks not saved',
+            logHistoryEntryId: unsavedLogHistoryEntryId,
+            logHistoryLink: Boolean(unsavedLogHistoryEntryId),
+          },
+        },
+      }
+      : tagEditAlert;
     // Owner (2026-11-23): the files are written, so the save has succeeded; the library is still catching up.
     // Kept so a reload or another tab still shows the new values until the library holds them.
     if (
       String(data.save_task_status || '').trim().toLowerCase() === 'finishing'
       && clientRequestId && typeof window !== 'undefined' && window.AlbumHavenPendingTagEdits
     ) {
-      window.AlbumHavenPendingTagEdits.addFinishing({ id: clientRequestId, payload: requestPayload, album });
+      window.AlbumHavenPendingTagEdits.addFinishing({
+        id: clientRequestId,
+        payload: unsavedTracks.length ? { ...requestPayload, updates: savedUpdates } : requestPayload,
+        album,
+      });
     }
     // Before anything is awaited: a page left during the refresh must not leave the save as pending.
     if (responseIsTerminal && saveFolds?.finish(data.folds)) renderView(renderOptions);
+    const savedOptimisticAlbums = unsavedTracks.length
+      ? buildOptimisticUpdatedAlbumsFromEdits(album, savedUpdates)
+      : null;
+    // BUGFIX-05 (owner, 2026-12-11): a lookup notification's split follows the tracks the save wrote. Recorded
+    // from every edited track, it lists releases the library does not have; the merge of the real release then
+    // matches none of them, so the chooser stays after the album is one again.
+    if (
+      savedOptimisticAlbums
+      && typeof recordCoverLookupOptimisticSplit === 'function'
+      && tagEditViewMutationStillOwnsResources(tagEditMutationClaim)
+    ) {
+      if (coverLookupOptimisticSplit) clearCoverLookupOptimisticSplit(coverLookupOptimisticSplit);
+      coverLookupOptimisticSplit = recordCoverLookupOptimisticSplit(album, savedOptimisticAlbums);
+    }
+    if (
+      savedOptimisticAlbums
+      && tagEditOriginStillOwnsView(originatingViewStateRevision)
+      && tagEditViewMutationStillOwnsResources(tagEditMutationClaim)
+    ) {
+      // The optimistic Gallery showed every track edited: it now shows only the saved ones edited.
+      const savedAlbums = applyUpdatedAlbumsToCurrentView(
+        savedOptimisticAlbums,
+        { skipRender: true, originalAlbum: album, tagEdits: savedUpdates, onSelectedArtistEmptied },
+      );
+      if (typeof applyTagEditsToNonAlbumView === 'function') {
+        applyTagEditsToNonAlbumView(
+          album,
+          Object.fromEntries(Object.entries(inverseUpdates).filter(([path]) => unsavedPaths.has(path))),
+        );
+      }
+      updateOpenTrackModalAfterTagEdit(album, savedAlbums, { tagEditMutationClaim });
+      renderView(renderOptions);
+    }
+    if (data.unsaved_log_entry) {
+      try {
+        await prependUtilityLogHistoryEntry(data.unsaved_log_entry);
+      } catch (historyError) {
+        console.warn('[AlbumHaven][Utilities] Could not persist the unsaved tracks in browser history.', historyError);
+      }
+    }
     const terminalResponseNeedsCanonicalRefresh = responseIsTerminal
       && Boolean(data.requires_view_refresh);
     const committedValues = data.committed_values
@@ -990,7 +1320,7 @@ async function confirmManualTagEdit() {
       && !Array.isArray(data.committed_values)
       ? data.committed_values
       : null;
-    const authoritativeTagEdits = committedValues || updates;
+    const authoritativeTagEdits = committedValues || savedUpdates;
     const responseOwnsVisibleResources = tagEditOriginStillOwnsView(originatingViewStateRevision)
       && tagEditViewMutationStillOwnsResources(tagEditMutationClaim);
     if (committedValues && responseOwnsVisibleResources) {
@@ -1032,7 +1362,7 @@ async function confirmManualTagEdit() {
       emptiedArtistDestination,
       optimisticAlbums: optimisticUpdatedAlbums,
       pendingProblematicEntry,
-      tagEditAlert,
+      tagEditAlert: completionAlert,
       coverLookupOptimisticSplit,
     };
     if (
@@ -1077,14 +1407,25 @@ async function confirmManualTagEdit() {
         .map((warning) => String(warning || '').trim())
         .filter(Boolean);
       const hasCompletionWarning = completionWarnings.length > 0;
-      showRepairAlert(
-        [tagEditAlert.completionMessage, ...completionWarnings].join(' '),
-        hasCompletionWarning ? 'warning' : 'success',
-        8000,
-        {
-          title: hasCompletionWarning ? 'Tags saved with warning' : 'Tags updated',
-        },
-      );
+      if (completionAlert.unsaved) {
+        showRepairAlert(
+          [completionAlert.unsaved.message, ...completionWarnings].join(' '),
+          'warning',
+          null,
+          completionAlert.unsaved.options,
+        );
+      } else {
+        showRepairAlert(
+          [tagEditAlert.completionMessage, ...completionWarnings].join(' '),
+          hasCompletionWarning ? 'warning' : 'success',
+          8000,
+          {
+            title: hasCompletionWarning ? 'Tags saved with warning' : 'Tags updated',
+          },
+        );
+      }
+      // The saved collections replace the tree's counts from the edit (owner 2026-11-18).
+      if (typeof syncCustomCollectionsAfterTagEdit === 'function') syncCustomCollectionsAfterTagEdit({ fresh: true });
     }
     if (responseIsTerminal) {
       pendingProblematicEntry.accept();
@@ -1118,13 +1459,26 @@ async function confirmManualTagEdit() {
       // Edit Queue until the server confirms or refuses it; it is never rolled back here.
       const pendingEdits = clientRequestId && typeof window !== 'undefined' ? window.AlbumHavenPendingTagEdits : null;
       if (pendingEdits) {
-        if (pendingEdits.add({ id: clientRequestId, payload: requestPayload, album, trackCount: editedPaths.length })) {
-          showToast('Couldn’t reach the server. Your tag edit is kept and will be sent when it answers.', 'info', 5200);
+        if (!pendingEdits.add({ id: clientRequestId, payload: requestPayload, album, trackCount: editedPaths.length })) {
+          // A device already keeping too many unsaved edits refused this one and said so (pending-tag-edits.js):
+          // the Gallery shows what the library holds.
+          if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') await refreshCurrentViewAfterBackgroundCompletion();
           return;
         }
-        // A device already keeping too many unsaved edits refused this one and said so (pending-tag-edits.js):
-        // the Gallery shows what the library holds.
-        if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') await refreshCurrentViewAfterBackgroundCompletion();
+        // Owner (2026-12-05), of this toast while the server answered slowly: "why? the server is right
+        // there working". Only a network failure that health checks confirm is "couldn't reach"; an
+        // answer without a verdict, or a lost connection to a server that still answers, is a save
+        // still in progress, which the Edit Queue confirms when the server finishes. The device
+        // without a network says so instead (owner, 2026-12-06: offline and server unavailable differ).
+        const unreachable = error?.name === 'TypeError'
+          && (typeof confirmServerUnreachable !== 'function' || await confirmServerUnreachable());
+        const deviceOffline = typeof navigator !== 'undefined' && navigator?.onLine === false;
+        showToast(!unreachable
+          ? 'Still saving. Album Haven is busy, so your tag edit is kept and will be confirmed when it finishes.'
+          : deviceOffline
+            ? 'You’re offline. Your tag edit is kept and will be sent when you reconnect.'
+            : 'Couldn’t reach the server. Your tag edit is kept and will be sent when it answers.',
+        'info', 5200);
         return;
       }
       showRepairAlert(
@@ -1160,7 +1514,16 @@ async function confirmManualTagEdit() {
       failedSaveKeptNewTags
         ? 'Tags were not saved, and some files could not be put back. Those files keep the new tags; the Gallery shows them after the next library scan.'
         // Owner (2026-11-22), their words: a file that can't be written. The path and error stay in View details.
-        : (failedSaveStage === 'media_write' ? 'Save failed: Read-only files' : '')
+        // A written file that did not keep a value (ID3 stores the year 200 as "0200") is not read-only.
+        : ({
+          media_write: 'Save failed: Read-only files',
+          media_verification: 'Save failed: the files could not keep these values',
+          // EDIT-TAGS-MISSING-FILE (owner, 2026-12-07): count the files and say they are missing. One Apply is
+          // one batch (owner design, 2026-08-13), so the other files were put back and nothing changed.
+          media_missing: failedFileCount > 0 ? (failedFileCount === 1
+            ? "Save failed: 1 file's tags couldn't be saved because the file is missing, so no tags were changed."
+            : `Save failed: ${failedFileCount} files' tags couldn't be saved because the files are missing, so no tags were changed.`) : '',
+        }[failedSaveStage] || '')
           || failedRefusalText || failedSaveTaskError || 'Failed to edit tags.',
       'error',
       null,
@@ -1796,13 +2159,16 @@ function buildTrackModalCoverVisualHtml({
   localCoverRef,
   remoteCoverUrl,
 }) {
+  const localCoverAttribute = localCoverRef
+    ? ` data-cover-ref="${escapeHtml(localCoverRef)}"` : '';
+  const remoteCoverAttribute = remoteCoverUrl
+    ? ` data-remote-cover-url="${escapeHtml(remoteCoverUrl)}"` : '';
   return `
     <span class="track-modal-cover-visual is-loading">
       <span class="cover-placeholder" aria-hidden="true"></span>
       <img
         alt="Album cover for ${escapeHtml(albumName)}"
-        data-cover-ref="${escapeHtml(localCoverRef)}"
-        data-remote-cover-url="${escapeHtml(remoteCoverUrl)}"
+        ${localCoverAttribute}${remoteCoverAttribute}
         data-cover-visual-state="pending"
         aria-hidden="true"
         onload="handleTrackModalCoverImageLoad(this)"
@@ -1832,8 +2198,12 @@ function handleTrackModalCoverImageLoad(imageElement) {
 
 const trackModalCoverRenderTokens = new WeakMap();
 
+// Album Details names its cover by the address it built, on every path (the loading state, a decoded swap and
+// this load alike), so a restored cover reads exactly as before (FTC-COVERS-040); the loader records it absolute.
 function loadTrackModalCoverImage(imageElement, coverSrc, isCurrent) {
-  void loadGalleryCoverPreviewImage(imageElement, coverSrc, { isCurrent }).catch((error) => {
+  void loadGalleryCoverPreviewImage(imageElement, coverSrc, { isCurrent }).then((result) => {
+    if (result && isCurrent()) imageElement.setAttribute('data-production-cover-src', coverSrc);
+  }).catch((error) => {
     if (!isCurrent()) return;
     console.error('[AlbumHaven][Covers] Failed to load the track-modal cover preview.', error);
     handleAlbumDisplayCoverImageError(imageElement);
@@ -1845,6 +2215,14 @@ function isCoverDecodedOnPage(coverSrc) {
   return Array.from(document.images || []).some((image) => (
     image.currentSrc === absoluteSrc && image.complete && image.naturalWidth > 0
   ));
+}
+
+// The picture of a cover already on hand, to draw at once: the address itself when a page image decoded it, else the
+// preview cache's picture of it (the gallery card's object URL). '' when neither holds one.
+function decodedCoverDisplaySrc(coverSrc) {
+  if (isCoverDecodedOnPage(coverSrc)) return coverSrc;
+  return typeof galleryCoverPreviewCache !== 'undefined' && typeof galleryCoverPreviewCache.heldDisplayUrl === 'function'
+    ? galleryCoverPreviewCache.heldDisplayUrl(coverSrc) : '';
 }
 
 // A changed cover never blanks the one on screen: it loads and decodes off the page first. One
@@ -1879,6 +2257,7 @@ async function replaceTrackModalCoverWhenDecoded(shownImage, coverSrc, visualHtm
   let decoded = false;
   try {
     if (await loadGalleryCoverPreviewImage(replacement.image, coverSrc, { isCurrent: ownsSwap })) {
+      replacement.image.setAttribute('data-production-cover-src', coverSrc);
       if (typeof replacement.image.decode === 'function') await replacement.image.decode();
       decoded = true;
     }
@@ -1902,7 +2281,10 @@ function getTrackModalDuplicateSourceIndex(album, duplicateSources) {
   if (Number.isInteger(savedIndex) && savedIndex >= 0 && savedIndex < duplicateSources.length) {
     return savedIndex;
   }
-  return 0;
+  // Opening Album Details shows the copy of the card it was opened from.
+  const ownIndex = typeof albumOwnDuplicateSourceIndex === 'function'
+    ? albumOwnDuplicateSourceIndex(album, duplicateSources) : -1;
+  return ownIndex >= 0 ? ownIndex : 0;
 }
 
 function setTrackModalDuplicateSourceIndex(albumKey, sourceIndex) {
@@ -2212,6 +2594,60 @@ async function confirmMissingAlbumRemoval(album, options = {}) {
   }
 }
 
+// The covers an artbox shows, in order: the album cover's selection (0) or the second artbox's own (1). The artbox
+// chooses only whose covers are read; browsing and the stack are the same for both (owner 2026-12-11).
+function getTrackModalArtboxCoverSlots(album, artbox = 0) {
+  if (artbox) return typeof secondArtboxCoverSlots === 'function' ? secondArtboxCoverSlots(album) : [];
+  return typeof resolveAlbumDetailsCoverSlots === 'function' ? resolveAlbumDetailsCoverSlots(album) : [];
+}
+
+function getTrackModalSelectedCoverIndex(album, artbox = 0) {
+  const slots = getTrackModalArtboxCoverSlots(album, artbox);
+  const albumKey = getTrackModalAlbumRequestKey(album);
+  const browsing = state.ui?.trackModalSelectedCoverBrowser;
+  if (!slots.length || !albumKey || browsing?.albumKey !== albumKey) return 0;
+  // The album cover's browsed cover is `index`; another artbox's is its own entry in `artboxIndexes`.
+  const index = Number(artbox ? browsing.artboxIndexes?.[artbox] : browsing.index);
+  return Number.isInteger(index) && index >= 0 && index < slots.length ? index : 0;
+}
+
+function browseTrackModalSelectedCover(value, options = {}) {
+  const album = typeof getCurrentTrackModalAlbum === 'function'
+    ? getCurrentTrackModalAlbum() : state.modalReleases[state.modalReleaseIndex];
+  const artbox = Number(options.artbox) || 0;
+  const slots = getTrackModalArtboxCoverSlots(album, artbox);
+  if (!album || slots.length < 2) return false;
+  const current = getTrackModalSelectedCoverIndex(album, artbox);
+  const requested = Number(value);
+  if (!Number.isInteger(requested)) return false;
+  const index = options.absolute === true
+    ? requested
+    : (current + requested + slots.length) % slots.length;
+  if (index < 0 || index >= slots.length) return false;
+  const albumKey = getTrackModalAlbumRequestKey(album);
+  const browsing = state.ui.trackModalSelectedCoverBrowser;
+  const kept = browsing?.albumKey === albumKey ? browsing : {};
+  state.ui.trackModalSelectedCoverBrowser = artbox
+    ? { ...kept, albumKey, artboxIndexes: { ...kept.artboxIndexes, [artbox]: index } }
+    : { ...kept, albumKey, index };
+  // An arrow shuffles in its own direction; a clicked rear cover takes the direction of its stack position.
+  renderTrackModalRelease(album, {
+    coverOnly: true,
+    coverShuffle: options.absolute === true ? 'rear' : (requested < 0 ? -1 : 1),
+    ...(artbox ? { coverArtbox: artbox } : {}),
+  });
+  return true;
+}
+
+// A selected local cover that a save downloaded keeps its provider's badge, unless the album page setting
+// "Display provider badge for local covers" is off (owner 2026-11-17).
+function buildAlbumDetailsLocalCoverSourceBadge(slot, context = {}) {
+  if (slot?.kind !== 'local' || !slot.source || typeof buildTrackModalCoverSourceBadge !== 'function') return '';
+  if (document.documentElement?.getAttribute?.('data-library-source-local-cover-badges') === 'false') return '';
+  // The saved cover's provider album page (0351), else the badge falls back to a search link.
+  return buildTrackModalCoverSourceBadge(slot.source, { ...context, albumUrl: slot.albumUrl });
+}
+
 const renderedTrackModalHeaderHtml = new WeakMap();
 
 // The Album Details header in the chosen layout. The loading state renders it too, so the dialog takes
@@ -2230,14 +2666,80 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
   });
 }
 
+function trackModalArtboxCoverStack(cover, artbox) {
+  return typeof albumDetailsArtboxCoverStack === 'function' ? albumDetailsArtboxCoverStack(cover, artbox) : null;
+}
+
+// After a step redrew one artbox's stack: its rear cards keep the pictures the stack showed, and it shuffles from its
+// captured state (previous). The other artbox is not touched.
+function settleTrackModalCoverShuffle(album, cover, artbox, previous, coverShuffle) {
+  if (!previous) return;
+  const stack = trackModalArtboxCoverStack(cover, artbox);
+  if (typeof bindAlbumDetailsCoverStackPointer === 'function') bindAlbumDetailsCoverStackPointer(stack);
+  if (typeof keepAlbumDetailsCoverStackPictures === 'function') keepAlbumDetailsCoverStackPictures(previous, stack);
+  if (typeof animateAlbumDetailsCoverShuffle !== 'function') return;
+  // A rear cover peeking from the bottom comes forward like Previous; from the top, like Next.
+  const shownIndex = getTrackModalSelectedCoverIndex(album, artbox);
+  const direction = coverShuffle === 'rear'
+    ? (previous.poses[String(shownIndex)] === 'is-bottom' ? -1 : 1)
+    : coverShuffle;
+  animateAlbumDetailsCoverShuffle(previous, stack, direction);
+}
+
 function renderTrackModalRelease(album) {
   let els = getTrackModalElements();
   if (!els.overlay || !album) return;
+  const coverOnly = arguments[1]?.coverOnly === true;
+  const coverShuffle = arguments[1]?.coverShuffle;
+  // The artbox whose stack shuffles; the other keeps its pictures as any redraw does.
+  const coverArtbox = Number(arguments[1]?.coverArtbox) || 0;
+  const previousCoverStack = coverShuffle && typeof captureAlbumDetailsCoverStack === 'function'
+    ? captureAlbumDetailsCoverStack(trackModalArtboxCoverStack(els.cover, coverArtbox))
+    : null;
+  // Each artbox owns its stack: a step in the second redraws only the second, in its place, and the album cover keeps
+  // its element and picture. Redrawing the whole column gave the album cover the second artbox's rear pictures, then
+  // took them back, so it swapped, blanked and reloaded (owner 2026-12-11, Dragonland - Holy War).
+  if (coverOnly && coverArtbox) {
+    if (typeof renderAlbumAdditionalArtbox === 'function') renderAlbumAdditionalArtbox(els.cover, album, previousCoverStack);
+    settleTrackModalCoverShuffle(album, els.cover, coverArtbox, previousCoverStack, coverShuffle);
+    if (typeof preloadAlbumDetailsFullSizeArt === 'function') preloadAlbumDetailsFullSizeArt(els.cover, album);
+    return;
+  }
+  // A step in the album cover redraws only the album cover's artbox, in its place: the second artbox, the alerts and
+  // the links keep their elements.
+  const albumCoverStepOnly = coverOnly && Boolean(previousCoverStack);
   const renderAlbumArtbox = typeof buildAlbumArtboxHtml === 'function'
     ? buildAlbumArtboxHtml
     : (config = {}) => String(config.coverHtml || '<div class="cover-placeholder">No cover art</div>');
+  const selectedCoverSlots = typeof resolveAlbumDetailsCoverSlots === 'function'
+    ? resolveAlbumDetailsCoverSlots(album) : [];
+  const selectedCoverIndex = getTrackModalSelectedCoverIndex(album);
+  const activeSelectedCover = selectedCoverSlots[selectedCoverIndex] || null;
   const resolvedAlbumKey = getTrackModalAlbumRequestKey(album) || getTrackModalAlbumIdentity(album) || String(album?.key || '');
   const albumKey = escapeHtml(resolvedAlbumKey);
+  // The same album drawn again keeps each stack's rear cards' decoded pictures (keepAlbumDetailsRearPictures); the
+  // album cover's shuffle keeps them through its own capture, and a second artbox left as it is needs neither.
+  const sameAlbumShown = els.cover?.dataset?.coverAlbumKey === resolvedAlbumKey
+    && typeof collectAlbumDetailsRearPictures === 'function';
+  const previousRearPictures = [!previousCoverStack, !albumCoverStepOnly].map((redrawn, artbox) => (
+    redrawn && sameAlbumShown ? collectAlbumDetailsRearPictures(trackModalArtboxCoverStack(els.cover, artbox)) : null
+  ));
+  const keptRearPicture = previousCoverStack && typeof albumDetailsShuffleKeptPicture === 'function'
+    ? (rear) => albumDetailsShuffleKeptPicture(previousCoverStack, rear)
+    : previousRearPictures[0] && typeof albumDetailsRedrawKeptPicture === 'function'
+      ? (rear) => albumDetailsRedrawKeptPicture(previousRearPictures[0], rear)
+      : null;
+  const writeCoverMarkup = (html) => {
+    const target = albumCoverStepOnly ? document.createElement('div') : els.cover;
+    if (typeof writeAlbumDetailsCoverMarkup === 'function') writeAlbumDetailsCoverMarkup(target, html, keptRearPicture);
+    else target.innerHTML = html;
+    if (!albumCoverStepOnly) return;
+    const shown = [...els.cover.children].filter((node) => node.matches('.track-modal-cover-source-beneath')
+      || (node.matches('.track-modal-cover-shell') && !node.matches('.track-modal-additional-artbox')));
+    if (shown.length) shown[0].before(...target.childNodes);
+    else els.cover.prepend(...target.childNodes);
+    shown.forEach((node) => node.remove());
+  };
   const albumMissing = String(album?.inventory_status || '').trim().toLowerCase() === 'missing';
   const hasVersionTabs = Array.isArray(state.modalReleases) && state.modalReleases.length > 1;
   const candidateSnapshot = album?.cover_candidate_snapshot && typeof album.cover_candidate_snapshot === 'object'
@@ -2276,10 +2778,27 @@ function renderTrackModalRelease(album) {
       },
     })}
   `;
-  const coverSourceBadge = typeof buildTrackModalCoverSourceBadge === 'function'
-    ? buildTrackModalCoverSourceBadge(album?.remote_cover_source || '')
-    : '';
-  if (els.header) {
+  // A selected cover from the stack keeps only its provider, so its badge links to the provider's search.
+  const coverSourceContext = {
+    artist: typeof albumDisplayArtist === 'function' ? albumDisplayArtist(album) : String(album?.album_artist || ''),
+    album: album?.name || '',
+  };
+  const coverSourceBadge = activeSelectedCover
+    ? buildAlbumDetailsLocalCoverSourceBadge(activeSelectedCover, coverSourceContext)
+    : typeof buildTrackModalCoverSourceBadge === 'function'
+      ? buildTrackModalCoverSourceBadge(album?.remote_cover_source || '', {
+        ...coverSourceContext,
+        albumUrl: album?.remote_cover_album_url,
+        imageUrl: album?.remote_cover_url,
+      })
+      : '';
+  // Spotify's mark never sits on the artwork: it goes centred beneath the cover (owner 2026-11-19).
+  const coverSourceBadgeBeneath = Boolean(coverSourceBadge) && coverSourceBadgeSitsBeneathArt(
+    activeSelectedCover ? activeSelectedCover.source : album?.remote_cover_source,
+  );
+  const coverSourceBeneathHtml = coverSourceBadgeBeneath
+    ? `<div class="track-modal-cover-source-beneath">${coverSourceBadge}</div>` : '';
+  if (!coverOnly && els.header) {
     const headerHtml = buildTrackModalHeaderHtml(album, { versionTabs: hasVersionTabs, missing: albumMissing });
     // The summary render and the hydrated details usually build the same header;
     // rewriting it replaced Close and the header actions under the pointer
@@ -2293,15 +2812,15 @@ function renderTrackModalRelease(album) {
       els = getTrackModalElements();
     }
   }
-  if (els.folder) {
+  if (!coverOnly && els.folder) {
     els.folder.dataset.album = '';
     els.folder.dataset.albumKey = resolvedAlbumKey;
   }
-  if (els.editTags) {
+  if (!coverOnly && els.editTags) {
     els.editTags.dataset.album = '';
     els.editTags.dataset.albumKey = resolvedAlbumKey;
   }
-  if (els.missingWarning) {
+  if (!coverOnly && els.missingWarning) {
     const rescanResult = getMissingAlbumRescanResult(resolvedAlbumKey);
     let missingWarningHtml = '';
     if (albumMissing) {
@@ -2324,19 +2843,52 @@ function renderTrackModalRelease(album) {
         ${renderAlbumArtbox({ state: 'missing', label: `${album.name || 'Album'} artwork unavailable` })}
       </div>
     `;
-  } else if (albumHasDisplayCover(album)) {
-    const coverSrc = buildAlbumDisplayCoverUrl(album);
-    const lightboxSrc = typeof buildAlbumLightboxCoverUrl === 'function'
-      ? buildAlbumLightboxCoverUrl(album)
-      : coverSrc;
-    const canInspectHtmlElements = typeof HTMLElement !== 'undefined' && typeof HTMLImageElement !== 'undefined';
-    const existingCoverImage = canInspectHtmlElements && els.cover instanceof HTMLElement
-      ? els.cover.querySelector('img')
+  } else if (activeSelectedCover ? !activeSelectedCover.unavailable : albumHasDisplayCover(album)) {
+    // Owner rule: Album Details shows the very preview the gallery already loaded. The primary cover is the
+    // album's display cover (the gallery card's image); the others use the preview the gallery preloads and
+    // the stack's rear cards show. A separate full-size URL left the cover black while it downloaded
+    // (owner 2026-11-17). The lightbox still opens the full image.
+    // A cover brought forward from the stack keeps the rear card's picture, already loaded and decoded: it is
+    // never fetched again, which left one cover black while the others showed (owner 2026-11-18).
+    const shuffledRearImage = typeof HTMLImageElement !== 'undefined'
+      && previousCoverStack?.rearImages?.[String(selectedCoverIndex)] instanceof HTMLImageElement
+      ? previousCoverStack.rearImages[String(selectedCoverIndex)]
       : null;
+    if (shuffledRearImage) {
+      shuffledRearImage.removeAttribute('loading');
+      shuffledRearImage.setAttribute('data-cover-visual-state', 'ready');
+    }
+    const canInspectHtmlElements = typeof HTMLElement !== 'undefined' && typeof HTMLImageElement !== 'undefined';
+    // The front cover's own picture: a rear card's comes first in the stack and is another cover.
+    const existingCoverImage = canInspectHtmlElements && els.cover instanceof HTMLElement
+      ? els.cover.querySelector('.track-modal-cover-visual img')
+      : null;
+    const coverImageIsDecoded = (image) => canInspectHtmlElements && image instanceof HTMLImageElement
+      && image.getAttribute('data-cover-visual-state') === 'ready'
+      && image.complete
+      && image.naturalWidth > 0;
+    const shownSelectionId = activeSelectedCover?.imageUrl && !(selectedCoverIndex === 0 && albumHasDisplayCover(album))
+      ? String(activeSelectedCover.selectionId || '') : '';
+    // The same selected cover drawn again keeps its decoded picture whatever address the album now names it by (a
+    // save's Cover Look Up picture, then the loaded details' preview): loading the new address fetched the same cover
+    // again in the middle of a shuffle (FTC-COVERS-067).
+    const sameSelectionImage = !shuffledRearImage && shownSelectionId
+      && els.cover.dataset?.coverAlbumKey === resolvedAlbumKey
+      && coverImageIsDecoded(existingCoverImage)
+      && existingCoverImage.getAttribute('data-album-details-cover-selection') === shownSelectionId
+      ? existingCoverImage : null;
+    const coverSrc = shuffledRearImage
+      ? shuffledRearImage.getAttribute('src')
+      : activeSelectedCover?.imageUrl && !(selectedCoverIndex === 0 && albumHasDisplayCover(album))
+        ? albumDetailsCoverPreviewUrl(activeSelectedCover)
+        : buildAlbumDisplayCoverUrl(album);
+    // The address its full-size art is preloaded at (albumFullSizeArtUrl), so the viewer opens it at once.
+    const lightboxSrc = (typeof albumFullSizeArtUrl === 'function' ? albumFullSizeArtUrl(album, activeSelectedCover) : '')
+      || coverSrc;
     const existingProductionSrc = canInspectHtmlElements && existingCoverImage instanceof HTMLImageElement
       ? String(existingCoverImage.getAttribute('data-production-cover-src') || '').trim()
       : '';
-    const reusableCoverImage = canInspectHtmlElements && existingCoverImage instanceof HTMLImageElement
+    const reusableCoverImage = shuffledRearImage || sameSelectionImage || (canInspectHtmlElements && existingCoverImage instanceof HTMLImageElement
       && (
         existingProductionSrc === coverSrc
         // The preview loader records the absolute URL of the cover it loaded.
@@ -2345,35 +2897,43 @@ function renderTrackModalRelease(album) {
         || existingCoverImage.currentSrc === new URL(coverSrc, window.location.href).href
       )
       ? existingCoverImage
-      : null;
-    const existingCoverIsDecoded = canInspectHtmlElements && existingCoverImage instanceof HTMLImageElement
-      && existingCoverImage.getAttribute('data-cover-visual-state') === 'ready'
-      && existingCoverImage.complete
-      && existingCoverImage.naturalWidth > 0;
+      : null);
+    const existingCoverIsDecoded = coverImageIsDecoded(existingCoverImage);
     const retainedCoverImage = !reusableCoverImage
       && existingCoverIsDecoded
       && els.cover.dataset?.coverAlbumKey === resolvedAlbumKey
       ? existingCoverImage
       : null;
     const mountedCoverImage = reusableCoverImage || retainedCoverImage;
-    const localCoverRefRaw = String(album?.cover_ref || '').trim();
-    const remoteCoverUrlRaw = String(album?.remote_cover_thumbnail_url || album?.remote_cover_url || '').trim();
+    const localCoverRefRaw = activeSelectedCover ? '' : String(album?.cover_ref || '').trim();
+    const remoteCoverUrlRaw = activeSelectedCover
+      ? '' : String(album?.remote_cover_thumbnail_url || album?.remote_cover_url || '').trim();
     const localCoverRef = escapeHtml(localCoverRefRaw);
     const remoteCoverUrl = escapeHtml(remoteCoverUrlRaw);
     const lightboxGalleryAttribute = state.ui?.trackModalCoverLightboxGallery === false
       ? ''
       : ' data-lightbox-gallery="visible"';
-    els.cover.innerHTML = `
+    const frontCoverHtml = renderAlbumArtbox({
+      state: 'ready',
+      label: `Album cover for ${album.name}`,
+      coverHtml: `<button class="track-modal-cover-button" type="button" data-open-lightbox="1" data-cover-src="${escapeHtml(lightboxSrc)}" data-cover-preview-src="${escapeHtml(coverSrc)}" data-cover-alt="${escapeHtml(`Album cover for ${album.name}`)}" data-album-key="${albumKey}" data-selected-cover-index="${selectedCoverIndex}"${lightboxGalleryAttribute}><span class="track-modal-cover-image-slot"></span></button>`,
+      overlayHtml: coverToolsHtml,
+    });
+    const coverPresentationHtml = typeof buildAlbumDetailsCoverStackHtml === 'function'
+      ? buildAlbumDetailsCoverStackHtml({
+        frontHtml: frontCoverHtml,
+        slots: selectedCoverSlots,
+        activeIndex: selectedCoverIndex,
+        albumName: album.name,
+      })
+      : frontCoverHtml;
+    writeCoverMarkup(`
       <div class="track-modal-cover-shell">
-      ${renderAlbumArtbox({
-        state: 'ready',
-        label: `Album cover for ${album.name}`,
-        coverHtml: `<button class="track-modal-cover-button" type="button" data-open-lightbox="1" data-cover-src="${escapeHtml(lightboxSrc)}" data-cover-preview-src="${escapeHtml(coverSrc)}" data-cover-alt="${escapeHtml(`Album cover for ${album.name}`)}" data-album-key="${albumKey}"${lightboxGalleryAttribute}><span class="track-modal-cover-image-slot"></span></button>`,
-        overlayHtml: coverToolsHtml,
-      })}
-      ${coverSourceBadge}
+      ${coverPresentationHtml}
+      ${coverSourceBadgeBeneath ? '' : coverSourceBadge}
       </div>
-    `;
+      ${coverSourceBeneathHtml}
+    `);
     const coverImageSlot = typeof els.cover?.querySelector === 'function'
       ? els.cover.querySelector('.track-modal-cover-image-slot')
       : null;
@@ -2387,20 +2947,27 @@ function renderTrackModalRelease(album) {
         remoteCoverUrl: remoteCoverUrlRaw,
       });
       let modalCoverImage = null;
+      let mountedPictureShown = false;
       if (mountedCoverImage instanceof HTMLImageElement) {
         const visual = document.createElement('span');
         visual.classList.add('track-modal-cover-visual');
-        if (!existingCoverIsDecoded) {
+        if (!coverImageIsDecoded(mountedCoverImage)) {
           visual.classList.add('is-loading');
           const placeholder = document.createElement('span');
           placeholder.classList.add('cover-placeholder');
           placeholder.setAttribute('aria-hidden', 'true');
           visual.appendChild(placeholder);
+          // The loading shell's card image carries no load handler; without these the cover stayed hidden behind
+          // the placeholder once its bytes arrived (owner 2026-11-18, 2026-11-21).
+          mountedCoverImage.setAttribute('onload', 'handleTrackModalCoverImageLoad(this)');
+          mountedCoverImage.setAttribute('onerror', 'handleAlbumDisplayCoverImageError(this)');
         }
         // A retained cover keeps describing itself until its replacement takes its place.
         if (mountedCoverImage === reusableCoverImage) {
-          mountedCoverImage.setAttribute('data-cover-ref', localCoverRefRaw);
-          mountedCoverImage.setAttribute('data-remote-cover-url', remoteCoverUrlRaw);
+          if (localCoverRefRaw) mountedCoverImage.setAttribute('data-cover-ref', localCoverRefRaw);
+          else mountedCoverImage.removeAttribute('data-cover-ref');
+          if (remoteCoverUrlRaw) mountedCoverImage.setAttribute('data-remote-cover-url', remoteCoverUrlRaw);
+          else mountedCoverImage.removeAttribute('data-remote-cover-url');
           mountedCoverImage.setAttribute('alt', `Album cover for ${String(album?.name || '')}`);
         }
         visual.appendChild(mountedCoverImage);
@@ -2409,9 +2976,22 @@ function renderTrackModalRelease(album) {
       } else {
         coverImageSlot.outerHTML = coverVisualHtml;
         modalCoverImage = els.cover.querySelector('.track-modal-cover-visual img');
+        // A picture already decoded on the page (the card just saved in Cover Look Up) or held by the preview cache
+        // (the gallery card's, on a reopen) shows with the artbox, never after an empty loading card (owner
+        // 2026-12-09, FTC-ALBUM-DETAILS-045). The image still names the cover's real address; the picture on hand is
+        // never loaded again, and the image's own load and error handlers finish it.
+        const decodedSrc = modalCoverImage instanceof HTMLImageElement ? decodedCoverDisplaySrc(coverSrc) : '';
+        if (decodedSrc) {
+          modalCoverImage.setAttribute('data-production-cover-src', coverSrc);
+          if (decodedSrc !== coverSrc) galleryCoverPreviewCache.retainImageObjectUrl(modalCoverImage, decodedSrc);
+          modalCoverImage.setAttribute('src', decodedSrc);
+          if (modalCoverImage.complete && modalCoverImage.naturalWidth > 0) handleTrackModalCoverImageLoad(modalCoverImage);
+          mountedPictureShown = true;
+        }
       }
       if (
         !reusableCoverImage
+        && !mountedPictureShown
         && modalCoverImage instanceof HTMLImageElement
         && typeof loadGalleryCoverPreviewImage === 'function'
       ) {
@@ -2430,23 +3010,56 @@ function renderTrackModalRelease(album) {
           loadTrackModalCoverImage(modalCoverImage, coverSrc, () => ownsModalCover(modalCoverImage));
         }
       }
+      // The selected cover the front shows, so drawing it again keeps its picture (sameSelectionImage).
+      if (modalCoverImage instanceof HTMLImageElement) {
+        if (shownSelectionId) modalCoverImage.setAttribute('data-album-details-cover-selection', shownSelectionId);
+        else modalCoverImage.removeAttribute('data-album-details-cover-selection');
+      }
+      if (typeof applyCoverSourceBadgeTone === 'function') applyCoverSourceBadgeTone(els.cover);
     }
   } else {
-    els.cover.innerHTML = `
+    const emptyCoverHtml = renderAlbumArtbox({
+      state: activeSelectedCover ? 'missing' : 'empty',
+      label: activeSelectedCover
+        ? `Selected cover ${selectedCoverIndex + 1} for ${album.name || 'Album'} is unavailable`
+        : `${album.name || 'Album'} has no cover art`,
+      overlayHtml: coverToolsHtml,
+    });
+    const coverPresentationHtml = typeof buildAlbumDetailsCoverStackHtml === 'function'
+      ? buildAlbumDetailsCoverStackHtml({
+        frontHtml: emptyCoverHtml,
+        slots: selectedCoverSlots,
+        activeIndex: selectedCoverIndex,
+        albumName: album.name,
+      })
+      : emptyCoverHtml;
+    writeCoverMarkup(`
       <div class="track-modal-cover-shell">
-      ${renderAlbumArtbox({
-        state: 'empty',
-        label: `${album.name || 'Album'} has no cover art`,
-        overlayHtml: coverToolsHtml,
-      })}
+      ${coverPresentationHtml}
       </div>
-    `;
+    `);
   }
-  if (!albumMissing && typeof renderAlbumAdditionalArtbox === 'function') renderAlbumAdditionalArtbox(els.cover, album);
+  if (!albumCoverStepOnly && !albumMissing && typeof renderAlbumAdditionalArtbox === 'function') {
+    renderAlbumAdditionalArtbox(els.cover, album);
+  }
+  // The art quality alert sits in the album cover's artbox on a desktop, so it is drawn with it.
   if (typeof renderAlbumArtQualityAlert === 'function') renderAlbumArtQualityAlert(els.cover, albumMissing ? null : album);
-  const serviceLinksHtml = albumMissing || typeof buildAlbumServiceLinksHtml !== 'function'
+  const serviceLinksHtml = albumCoverStepOnly || albumMissing || typeof buildAlbumServiceLinksHtml !== 'function'
     ? '' : buildAlbumServiceLinksHtml(album.external_links);
   if (serviceLinksHtml) els.cover.insertAdjacentHTML('beforeend', serviceLinksHtml);
+  previousRearPictures.forEach((pictures, artbox) => {
+    const stack = trackModalArtboxCoverStack(els.cover, artbox);
+    if (typeof bindAlbumDetailsCoverStackPointer === 'function') bindAlbumDetailsCoverStackPointer(stack);
+    if (pictures && typeof keepAlbumDetailsRearPictures === 'function') keepAlbumDetailsRearPictures(pictures, stack);
+  });
+  settleTrackModalCoverShuffle(album, els.cover, 0, previousCoverStack, coverShuffle);
+  // After the stacks keep their pictures: the preload waits for the previews the artboxes show.
+  if (typeof preloadAlbumDetailsFullSizeArt === 'function') {
+    preloadAlbumDetailsFullSizeArt(els.cover, albumMissing ? null : album);
+  }
+  if (coverOnly) return;
+  // Moving to another album keeps Album Details open, so the tab title is renamed here too.
+  if (typeof syncAlbumHavenDocumentTitle === 'function') syncAlbumHavenDocumentTitle();
   const duplicateSources = albumMissing ? [] : getAlbumDuplicateSources(album);
   const duplicateSourceIndex = getTrackModalDuplicateSourceIndex(album, duplicateSources);
   const activeDuplicateSource = duplicateSources[duplicateSourceIndex] || null;
@@ -2463,47 +3076,18 @@ function renderTrackModalRelease(album) {
   const bonusLength = bonusSeconds > 0 ? (formatTrackDuration(bonusSeconds) || formatAlbumDuration(bonusSeconds)) : '';
   if (els.duplicateWarning && els.duplicateTabs) {
     if (duplicateSources.length > 1) {
-      // Folders open in File Explorer only from a browser on the computer running Album Haven; elsewhere the
-      // numbered folder buttons stay visible but disabled, so every copy is still identified.
       const capabilities = typeof window === 'undefined' ? null : window.AlbumHavenCapabilities;
-      const canOpenFolders = !capabilities || capabilities.allows('library.files.open_location');
       els.duplicateWarning.hidden = false;
+      // Each copy's folder opens from its own tab (owner, 2026-12-07); the alert only names the problem.
       els.duplicateWarning.innerHTML = buildOnPageAlertHtml({
         severity: 'warning', title: 'Duplicate album files', message: 'Album seems to have duplicate files:',
-        actionsPlacement: 'inline',
-        // Copies of one folder (FLAC and MP3 side by side) share its single folder button.
-        actionsHtml: duplicateSources.map((source, index) => {
-          const folder = String(source.folder_path || source.folder_name || `Folder ${index + 1}`);
-          if (duplicateSources.findIndex((other) => String(other.folder_path || other.folder_name || '') === folder) !== index) return '';
-          return ButtonComponent.renderActionButton({
-            icon: 'folder',
-            badge: String(index + 1),
-            ariaLabel: canOpenFolders ? `Open folder ${index + 1}` : `Folder ${index + 1}`,
-            className: 'track-modal-duplicate-folder',
-            title: canOpenFolders ? folder : `${folder} (folders open only on the computer running Album Haven)`,
-            disabled: !canOpenFolders,
-            attributes: canOpenFolders ? {
-              'data-open-track-modal-duplicate-folder': '1',
-              'data-album-key': resolvedAlbumKey,
-              'data-duplicate-source-index': String(index),
-            } : { 'data-duplicate-source-index': String(index) },
-          });
-        }).join(''),
       });
       els.duplicateTabs.hidden = false;
-      els.duplicateTabs.innerHTML = duplicateSources.map((source, index) => {
-        const isActive = index === duplicateSourceIndex;
-        const sourceTitle = escapeHtml(String(source.folder_path || source.folder_name || `Location ${index + 1}`));
-        return `
-          <button
-            class="track-modal-duplicate-tab ${isActive ? 'is-active' : ''}"
-            type="button"
-            data-track-duplicate-source-index="${index}"
-            title="${sourceTitle}">
-            Files ${index + 1}${source.copy_format ? ` · ${escapeHtml(String(source.copy_format))}` : ''}
-          </button>
-        `;
-      }).join('');
+      els.duplicateTabs.innerHTML = buildDuplicateCopyTabsHtml(duplicateSources, {
+        activeIndex: duplicateSourceIndex,
+        albumKey: resolvedAlbumKey,
+        canOpenFolders: !capabilities || capabilities.allows('library.files.open_location'),
+      });
     } else {
       els.duplicateWarning.hidden = true;
       els.duplicateWarning.innerHTML = '';
@@ -2512,8 +3096,14 @@ function renderTrackModalRelease(album) {
     }
   }
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(album);
-  els.list.innerHTML = albumMissing ? '' : buildTrackListHtml(tracks, album, totalLength);
+  const duplicateReview = !albumMissing && duplicateSources.length < 2 && album.duplicate_copy_review?.length > 1
+    ? buildDuplicateCopyReviewHtml(album, 'album-duplicate-review')
+    : '';
+  els.list.innerHTML = albumMissing ? '' : buildTrackListHtml(tracks, album, totalLength) + duplicateReview;
   if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(els.list);
+  if (!albumMissing && typeof requestSearchHighlights === 'function') {
+    refreshAlbumTrackSearchHighlights(els.list, tracks, album);
+  }
   if (els.footer) {
     els.footer.textContent = '';
     els.footer.hidden = true;
@@ -2671,6 +3261,31 @@ function groupAlbumTracks(tracks) {
 }
 
 
+// Album Details tracks are not in a search response: during a search, ask the server which of their titles it
+// matched, then mark them in the table on screen. Rows are updated in place, never redrawn, so a play
+// click that lands while the answer arrives still reaches its button.
+function refreshAlbumTrackSearchHighlights(list, tracks, album) {
+  const query = activeSearchHighlightQuery();
+  const render = {};
+  list.albumTrackSearchHighlightRender = render;
+  if (!query) return;
+  const rows = Array.isArray(album?.track_rows) ? album.track_rows : [];
+  const texts = [...(tracks || []), ...rows].flatMap((track) => [track?.title, track?.secondary_artist]);
+  void requestSearchHighlights(texts).then((answered) => {
+    if (!answered || list.albumTrackSearchHighlightRender !== render || activeSearchHighlightQuery() !== query) return;
+    list.querySelectorAll('.album-track-table__row').forEach((row) => {
+      const title = row.querySelector('.album-track-table__title');
+      const titleText = title?.firstChild;
+      if (!titleText || titleText.nodeType !== Node.TEXT_NODE) return;
+      // Album Details marks the matching track, not the letters in its title (owner 2026-11-21).
+      const shownArtist = title.querySelector('.album-track-table__secondary')?.textContent;
+      if (!searchMatchesTrackRow(titleText.textContent, shownArtist)) return;
+      row.classList.add('album-track-table__row--search-match');
+      row.dataset.trackSearchMatch = 'true';
+    });
+  }).catch(() => {});
+}
+
 function buildTrackListHtml(tracks, album = null, totalLength = null) {
   const grouped = groupAlbumTracks(tracks);
   const playback = getPlayerPlaybackSnapshot();
@@ -2690,6 +3305,10 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     .map((section) => [String(section?.first_track_path || '').trim(), String(section?.title || '').trim()])
     .filter(([path, title]) => path && title));
   const albumPreference = album?.album_preference || {};
+  // The literal search's own matcher marks rows; without it, the typed query matches title or shown artist.
+  const rowMatchesSearch = typeof searchMatchesTrackRow === 'function'
+    ? searchMatchesTrackRow
+    : (title, artist) => matchesAlbumTrackSearch(query, title, artist);
   const discRatingByKey = new Map(
     (Array.isArray(albumPreference.disc_ratings) ? albumPreference.disc_ratings : [])
       .map((discRating) => [discRating?.disc_key, discRating?.rating])
@@ -2701,16 +3320,17 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     }
     discLabel = discLabel.replace(/^CD\s*(\d+)$/i, 'CD $1');
     if (group.discSubtitle) {
-      discLabel = discLabel ? `${discLabel} • ${group.discSubtitle}` : group.discSubtitle;
+      discLabel = [discLabel, group.discSubtitle].filter(Boolean).join(' • ');
     } else if (group.isBonus) {
       discLabel = discLabel && !/^CD\s*\d+$/i.test(discLabel) ? discLabel : 'Bonus CD';
     }
     // Search also matches CD names, so every track on a matching disc is a search match.
     const discMatchesSearch = matchesAlbumTrackSearch(query, group.discSubtitle, '');
     const componentTracks = group.tracks.map((track, index) => {
-      const src = `/track?path=${encodeURIComponent(track.path)}`;
+      const cueSegmentRef = String(track.cue_segment_ref || track.cueSegmentRef || '');
+      const trackPath = String(track.path || cueSegmentRef);
+      const src = playerTrackSource({ path: track.path, cueSegmentRef });
       const duration = formatTrackDuration(track.duration_seconds);
-      const trackPath = String(track.path || '');
       const isCurrentTrack = currentTrackPath && currentTrackPath === trackPath;
       const isActivelyPlaying = isCurrentTrack && !playback.paused && !playback.ended;
       const currentTimeDisplay = isCurrentTrack
@@ -2726,8 +3346,10 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         : fallbackTrackSecondaryArtist(track, album);
       return {
         path: trackPath,
+        ...(cueSegmentRef ? { cueSegmentRef } : {}),
         trackId: String(track.track_id || ''),
         fileFormat: String(track.file_format || ''),
+        sampleRate: Number(track.sample_rate) || 0,
         src,
         title: displayTitle,
         playbackTitle: String(track.title || '').trim(),
@@ -2745,7 +3367,9 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         isProblematic: Boolean(track.is_problematic),
         problemReasons: Array.isArray(track.problem_reasons) ? track.problem_reasons : [],
         problemTrackPath: String(track.problem_track_path || ''),
-        isSearchMatch: discMatchesSearch || matchesAlbumTrackSearch(query, displayTitle, secondaryArtist),
+        // A track whose title or shown artist the search matched is marked as a whole row, never its letters;
+        // so is every track of a CD whose name the search matched.
+        isSearchMatch: discMatchesSearch || rowMatchesSearch(displayTitle, secondaryArtist),
         sectionTitle: sectionTitleByFirstTrack.get(trackPath) || '',
       };
     });
@@ -2765,7 +3389,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
   });
   if (typeof buildAlbumTrackTableHtml !== 'function') {
     return componentGroups.flatMap((group) => group.tracks).map((track) => (
-      `<div data-track-row-path="${escapeHtml(track.path)}"><button class="play-track-button" data-src="/track?path=${encodeURIComponent(track.path)}" data-track-path="${escapeHtml(track.path)}" data-track-id="${escapeHtml(track.trackId)}" data-track-format="${escapeHtml(track.fileFormat)}" data-track-title="${escapeHtml(track.playbackTitle || track.title)}" data-track-artist="${escapeHtml(track.artist)}" data-track-album-artist="${escapeHtml(track.albumArtist)}" data-track-album="${escapeHtml(track.album)}" data-track-cover="${escapeHtml(track.coverRef)}" data-track-duration-seconds="${track.durationSeconds}" type="button">${ButtonComponent.renderIconSvg(track.isPlaying ? 'pause' : 'play', { className: `album-track-table__play-icon ui-icon--${track.isPlaying ? 'pause' : 'play'}` })}</button><span class="track-title">${escapeHtml(track.title)}${track.secondaryArtist ? `<span class="track-artist-name">${escapeHtml(track.secondaryArtist)}</span>` : ''}</span></div>`
+      `<div data-track-row-path="${escapeHtml(track.path)}"><button class="play-track-button" data-src="${escapeHtml(track.src)}" data-track-path="${escapeHtml(track.path)}" data-track-id="${escapeHtml(track.trackId)}" data-track-format="${escapeHtml(track.fileFormat)}" data-track-title="${escapeHtml(track.playbackTitle || track.title)}" data-track-artist="${escapeHtml(track.artist)}" data-track-album-artist="${escapeHtml(track.albumArtist)}" data-track-album="${escapeHtml(track.album)}" data-track-cover="${escapeHtml(track.coverRef)}" data-track-duration-seconds="${track.durationSeconds}" type="button">${ButtonComponent.renderIconSvg(track.isPlaying ? 'pause' : 'play', { className: `album-track-table__play-icon ui-icon--${track.isPlaying ? 'pause' : 'play'}` })}</button><span class="track-title">${escapeHtml(track.title)}${track.secondaryArtist ? `<span class="track-artist-name">${escapeHtml(track.secondaryArtist)}</span>` : ''}</span></div>`
     )).join('');
   }
   const hasMainAndBonusDiscs = componentGroups.some((group) => group.isBonus)
@@ -2792,11 +3416,15 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
 
 function buildPlayerTrackPayload(track, album = null) {
   if (!track) return null;
+  const cueSegmentRef = String(track.cue_segment_ref || track.cueSegmentRef || '');
+  const trackPath = String(track.path || cueSegmentRef);
   return {
-    src: `/track?path=${encodeURIComponent(track.path)}`,
-    path: String(track.path || ''),
+    src: playerTrackSource({ path: track.path, cueSegmentRef }),
+    path: trackPath,
+    ...(cueSegmentRef ? { cueSegmentRef } : {}),
     ...(track.track_id ? { trackId: String(track.track_id) } : {}),
     ...(track.file_format ? { fileFormat: String(track.file_format) } : {}),
+    ...(Number(track.sample_rate) > 0 ? { sampleRate: Number(track.sample_rate) } : {}),
     title: track.title || 'Track',
     artist: track.artist || track.album_artist || '',
     albumArtist: track.album_artist || album?.album_artist || '',
@@ -2832,7 +3460,9 @@ function buildQueueTracksForAlbum(album, startingTrackPath = '') {
   const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
   const grouped = groupAlbumTracks(tracks);
   const matchingGroup = grouped.groups.find((group) => (
-    Array.isArray(group.tracks) && group.tracks.some((track) => String(track.path || '') === String(startingTrackPath || ''))
+    Array.isArray(group.tracks) && group.tracks.some((track) => String(
+      track.path || track.cue_segment_ref || track.cueSegmentRef || '',
+    ) === String(startingTrackPath || ''))
   ));
   const fallbackGroup = grouped.groups.find((group) => Array.isArray(group.tracks) && group.tracks.length);
   const queueTracks = Array.isArray((matchingGroup || fallbackGroup)?.tracks)

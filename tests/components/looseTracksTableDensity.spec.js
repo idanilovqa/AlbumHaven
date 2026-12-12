@@ -27,7 +27,7 @@ async function mountTables(page, width) {
     window.formatAlbumDuration = window.formatTrackDuration;
     window.buildProblematicAlbumTrackPathIndex = () => new Map();
   });
-  for (const file of ['running-line.js', 'compact-data-table.js', 'album-track-table.js', 'modal-and-overlay-helpers.js']) {
+  for (const file of ['running-line.js', 'compact-data-table.js', 'player-track-source.js', 'album-track-table.js', 'modal-and-overlay-helpers.js']) {
     await page.addScriptTag({ path: path.join(jsRoot, file) });
   }
   await page.evaluate(() => {

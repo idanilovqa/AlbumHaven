@@ -13,7 +13,7 @@ export class UtilityLogHistoryTab extends BasePage {
     this.detailFiles = page.locator('.utility-log-history-file');
     this.visibleHistorySurfaces = page.locator('#utility-problematic-list, #utility-problematic-detail');
     this.sourceLabel = page.locator('#utility-problematic-detail .utility-log-console-detail > p').first();
-    this.exportButton = page.locator('#utility-problematic-detail [data-log-history-action="export-current"]');
+    this.exportButton = page.locator('#utility-modal-footer [data-log-history-action="export-current"]');
     this.exportAllButton = page.getByRole('button', { name: 'Export all logs', exact: true });
     this.exportDialog = page.getByRole('dialog', { name: 'Export all logs', exact: true });
     this.exportCustomButton = this.exportDialog.getByRole('button', { name: 'Custom', exact: true });
@@ -22,9 +22,10 @@ export class UtilityLogHistoryTab extends BasePage {
     this.exportCancel = this.exportDialog.getByRole('button', { name: 'Cancel', exact: true });
     this.consoleLines = page.locator('#utility-problematic-detail .console-log__line');
     this.console = page.locator('#utility-problematic-detail .console-log');
+    this.consoleDetail = page.locator('#utility-problematic-detail .utility-log-console-detail');
     this.emptySnapshot = this.console.getByText('No events in this snapshot.', { exact: true });
     this.detailTitle = page.locator('#utility-problematic-detail .utility-log-toolbar > h3');
-    this.refresh = page.locator('#utility-problematic-detail [data-log-history-action="refresh"]');
+    this.refresh = page.locator('#utility-modal-footer [data-log-history-action="refresh"]');
     this.periodButton = page.locator('#utility-problem-filter-button');
     this.periodDialog = page.getByRole('dialog', { name: 'Date range', exact: true });
     this.periodFrom = this.periodDialog.getByRole('textbox', { name: 'From date', exact: true });

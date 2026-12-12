@@ -69,6 +69,7 @@ function loadLoginRuntime({
   const requests = [];
   const navigations = [];
   const nativeSubmits = [];
+  const historyReplacements = [];
   const fetch = async (url, options) => {
     requests.push({
       url, options, body: options.body?.toString(), stagesAtRequest: [...stages],
@@ -88,7 +89,8 @@ function loadLoginRuntime({
       AlbumHavenStartupProgress: { show: (...args) => stages.push(args), reset() {} },
       addEventListener: (name, fn) => events.set(name, fn),
       fetch,
-      location: { assign: (target) => navigations.push(target) },
+      location: { href: 'https://music.test/login', assign: (target) => navigations.push(target) },
+      history: { state: null, replaceState: (...args) => historyReplacements.push(args) },
       isSecureContext: true,
       navigator: workers ? { serviceWorker: workers } : {},
       AlbumHavenBridge: bridge,
@@ -111,9 +113,18 @@ function loadLoginRuntime({
   };
   return {
     form, username, password, toggle, submit, failure, expired, csrfToken, stages, events,
-    documentEvents, doc, requests, navigations, nativeSubmits, submitForm,
+    documentEvents, doc, requests, navigations, nativeSubmits, submitForm, historyReplacements,
   };
 }
+
+// Owner, 2026-12-07: reloading the "This sign-in page expired" page kept showing it, because
+// Reload posted the page's used one-time token again. The page now makes Reload a plain load.
+test('the sign-in page replaces its history entry so Reload loads a fresh page instead of posting again', () => {
+  const ui = loadLoginRuntime();
+
+  assert.deepEqual(ui.historyReplacements, [[null, '', 'https://music.test/login']]);
+  assert.equal(ui.requests.length, 0, 'nothing is sent while the page opens');
+});
 
 test('password visibility control updates the input and accessible pressed state', () => {
   const { password, toggle } = loadLoginRuntime();
@@ -372,7 +383,8 @@ test('startup overlay background stays stable while account appearance hydrates'
 
 test('startup failure provides recovery and reset restores login interactivity', () => {
   const ui = loadStartupProgress();
-  ui.controller.fail();
+  // Only a confirmed outage shows the failure (owner 2026-12-06); see startup-progress-interactivity.test.js.
+  ui.controller.fail({ serverUnreachable: true });
   assert.equal(ui.error.hidden, false);
   assert.equal(ui.root.hidden, false);
   assert.equal(ui.meter.hidden, true);
@@ -465,7 +477,8 @@ test('the sign-in page takes what the device kept of the account, but not songs 
   assert.deepEqual(removed.local, [STORAGE_KEY,
     'albumhaven.playerState.v1', named('core-state-and-helpers.js', 'PLAYER_STATE_STORAGE_KEY'),
     'albumhaven.androidNativeQueue.v1', named('android-bridge-client.js', 'ANDROID_NATIVE_ATTACHMENT_STORAGE_KEY'),
-    named('utility-loaders-and-cover-lookup.js', 'LASTFM_TOTAL_STORAGE_KEY')]);
+    named('utility-loaders-and-cover-lookup.js', 'LASTFM_TOTAL_STORAGE_KEY'),
+    named('player-listen-session-helpers.js', 'ENDED_LISTEN_STORAGE_KEY')]);
   assert.deepEqual(removed.session, [
     named('player-state-persistence-helpers.js', 'PLAYER_TAB_STATE_STORAGE_KEY'),
     named('bootstrap-gallery-event-handlers.js', 'RECENT_SEARCH_STORAGE_KEY'),

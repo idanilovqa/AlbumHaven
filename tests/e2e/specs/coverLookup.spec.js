@@ -945,6 +945,17 @@ test('FTC-COVERS-061 a clipboard-pasted cover reopens as one saved card at once 
     const samples = await lookup.finishLocalCoverOrderObservation(frames);
     const active = local.find(card => card.isActive);
     expect(active?.image.sha256).toBe(chosen.image.sha256);
+    // Owner 2026-12-06: "when I select already existing local cover NOTHING should get rewritten - that cover is just
+    // selected". The chosen file is the one marked card in LOCAL under its own name; cover.jpg is untouched and keeps
+    // its own unmarked card, under Other art here because the pasted picture is a portrait.
+    expect(local.filter(card => card.isActive)).toHaveLength(1);
+    expect(active.sourcePath).toBe(chosen.sourcePath);
+    expect(active.name).not.toBe('cover.jpg');
+    expect(local.filter(card => card.name === 'cover.jpg')).toEqual([]);
+    const coverJpg = otherArt.filter(card => card.name === 'cover.jpg');
+    expect(coverJpg).toHaveLength(1);
+    expect(coverJpg[0].isActive).toBe(false);
+    expect(coverJpg[0].image.sha256).not.toBe(chosen.image.sha256);
     expect(otherArt.filter(card => card.image.sha256 === chosen.image.sha256 || card.sourcePath === active.sourcePath),
       'the chosen picture is not also listed under Other art').toEqual([]);
     expect(samples.length).toBeGreaterThan(0);
@@ -954,6 +965,116 @@ test('FTC-COVERS-061 a clipboard-pasted cover reopens as one saved card at once 
     }
     await coverLookupActions.closeModal();
     await trackModalActions.close();
+  });
+});
+
+// Owner-reported (sandbox1, 2026-12-05), approved: one Other art cover saved from Cover Look Up "showed for a
+// split second and then disappeared, and then completely different" art showed on reopen, and saving felt slow.
+// Exactly as on main: Save closes at once and the chosen picture shows in Album Details within the Save budget;
+// every painted frame of a reopen, before and after its follow-up gallery read, ticks only that picture. The same
+// opening from its notification card, whose thumbnail shows the album's decoded cover, ticks it "Selected" too.
+test('FTC-COVERS-063 one Other art cover saves at once and reopens selected and stable, from Album Details and its notification', { tag: '@area:cover-providers' }, async ({
+  coverLookupActions,
+  galleryActions,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.setTimeout(240_000);
+  const lookup = coverLookupActions.coverLookup;
+  const budget = performanceTimingBudget('cover-lookup.saveAcceptedMs');
+  let chosen = null;
+  let taskId = '';
+  const reopenAndExpectChosenSelected = async (label, open) => {
+    const frames = await lookup.startLocalCoverOrderObservation();
+    await open();
+    await coverLookupActions.waitForModalResultsReady();
+    // The follow-up gallery read and the saved-selection read both answer within this wait.
+    await page.waitForTimeout(3000);
+    const local = await coverLookupActions.readLocalSectionCoverCandidates();
+    const samples = await lookup.finishLocalCoverOrderObservation(frames);
+    const active = local.filter(card => card.isActive);
+    expect(active.map(card => card.image.sha256), `${label}: only the chosen picture is selected`)
+      .toEqual([chosen.image.sha256]);
+    await expect(lookup.localCoverActionWithin(lookup.activeLocalCoverCard), label).toHaveText('Selected');
+    expect(samples.length, `${label}: painted frames`).toBeGreaterThan(0);
+    const activeName = active[0].name;
+    for (const sample of samples) {
+      const detail = `${label}: ${JSON.stringify(sample)}`;
+      // Before LOCAL has loaded nothing reads Selected; afterwards only the chosen picture, never another one.
+      expect(sample.activeIndexes.every(index => sample.names[index] === activeName), detail).toBe(true);
+    }
+    expect(samples.at(-1).activeIndexes.map(index => samples.at(-1).names[index]), label).toEqual([activeName]);
+    await coverLookupActions.closeModal();
+  };
+
+  await stepLogger.step('Open Cover Look Up, finish a lookup so the album has a notification, and note Other art', async () => {
+    await galleryActions.goto(COVER_LOOKUP_FILTERED_URL);
+    await galleryActions.waitForGalleryReady();
+    expect(await galleryActions.selectAlbumDetailsByIdentity(COVER_LOOKUP_TARGET)).toEqual(COVER_LOOKUP_TARGET);
+    await trackModalActions.waitForLoadedSummary();
+    await trackModalActions.openCoverLookup();
+    await coverLookupActions.waitForModalReady();
+    await coverLookupActions.setProviderFixtureMode('normal');
+    taskId = String((await coverLookupActions.startSearch()).task?.id || '').trim();
+    expect(taskId).not.toBe('');
+    await coverLookupActions.waitForModalSearchCompleted();
+    await coverLookupActions.waitForModalResultsReady();
+    const otherArt = await coverLookupActions.readOtherArtCoverCandidates();
+    expect(otherArt.length).toBeGreaterThan(0);
+    chosen = otherArt[0];
+  });
+
+  await stepLogger.step('Save one Other art picture: the dialog closes and Album Details shows it within the Save budget', async () => {
+    const reference = await coverReferenceForPath(chosen.sourcePath);
+    const card = lookup.localCoverCardByReference(reference);
+    await lookup.localCoverActionWithin(card).click();
+    await expect(card).toHaveClass(/\bis-active\b/);
+    const saveResponse = page.waitForResponse(response => (
+      response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/utilities/cover-lookup/local-select'
+    ));
+    const saving = await measureInteractionToPaint(
+      page,
+      () => lookup.saveRemoteButton.click(),
+      async () => {
+        await expect(lookup.modal).toBeHidden({ timeout: budget.hardCeiling });
+        await expect.poll(async () => (await coverLookupActions.readDisplayedImageEvidence(
+          trackModalActions.trackModal.detailedCoverImage, 'Album Details cover', { timeout: budget.hardCeiling },
+        )).sha256, { timeout: budget.hardCeiling }).toBe(chosen.image.sha256);
+      },
+    );
+    expect(saving.durationMs, `Save to the chosen cover in Album Details took ${Math.round(saving.durationMs)} ms`)
+      .toBeLessThanOrEqual(budget.targetMaximum);
+    const saved = await (await saveResponse).json();
+    expect(saved.ok, JSON.stringify(saved)).toBe(true);
+    // No ordered selection save for one cover.
+    expect(String(saved.selected_cover_ref || '')).not.toBe('');
+  });
+
+  await stepLogger.step('Reopen from Album Details: the chosen picture is selected and stays selected', async () => {
+    await reopenAndExpectChosenSelected('reopen from Album Details', () => trackModalActions.openCoverLookup());
+    const settled = await coverLookupActions.readDisplayedImageEvidence(
+      trackModalActions.trackModal.detailedCoverImage, 'Album Details cover after reopening',
+    );
+    expect(settled.sha256).toBe(chosen.image.sha256);
+    await trackModalActions.close();
+  });
+
+  await stepLogger.step('The notification card shows the album cover, decoded, and opens with it Selected', async () => {
+    await coverLookupActions.openDrawer();
+    await coverLookupActions.waitForDrawerOpen();
+    await coverLookupActions.waitForTaskCoverDecodedById(taskId);
+    const thumbnail = await coverLookupActions.readDisplayedImageEvidence(
+      lookup.taskCoverById(taskId), 'notification card thumbnail',
+    );
+    expect(thumbnail.sha256, 'the card shows the album cover, not a blank square').toBe(chosen.image.sha256);
+    await reopenAndExpectChosenSelected('open from the notification', () => coverLookupActions.openTaskById(taskId));
+    await coverLookupActions.openDrawer();
+    const taskCard = lookup.taskCardById(taskId);
+    await taskCard.getByRole('button', { name: 'Delete notification', exact: true }).click();
+    await expect(taskCard).toHaveCount(0);
+    await coverLookupActions.closeDrawer();
   });
 });
 
@@ -1195,8 +1316,10 @@ test('FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved w
     expect(expectedCover).not.toBeNull();
     await coverLookupActions.setProviderFixtureMode('normal');
     // The later provider is held, so the lookup is still running when the drawer opens on a fast runner: the running
-    // elapsed label below is a state the test owns, not a race with the lookup's end.
+    // elapsed label below is a state the test owns, not a race with the lookup's end (CI a65f8a343: the lookup
+    // finished in 2 s, before the drawer opened, and showed "Took 2s").
     await coverLookupActions.holdLaterProviderFixture();
+    try {
     await coverLookupActions.enterManualUrls(buildFixtureManualUrls(expectedCover).slice(1));
     const toastPlacement = await coverLookupActions.startSearchAndReadToastPlacement();
     expect(toastPlacement.horizontalCenterDelta).toBeLessThanOrEqual(2);
@@ -1228,7 +1351,10 @@ test('FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved w
     await coverLookupActions.waitForTaskCoverDecoded(actionedTaskTitle);
     await coverLookupActions.waitForLaterProviderFixtureBlocked({ requireNoCoverArtArchiveRequests: false });
     await coverLookupActions.waitForRunningTaskElapsedToAdvance(actionedTaskTitle);
-    await coverLookupActions.releaseLaterProviderFixture();
+    await coverLookupActions.waitForLaterProviderFixtureBlocked({ requireNoCoverArtArchiveRequests: false });
+    } finally {
+      await coverLookupActions.releaseLaterProviderFixture();
+    }
   });
 
   await stepLogger.step('Select the notification card text without opening the modal and verify the completed elapsed pill', async () => {
@@ -1751,7 +1877,6 @@ test('FTC-COVERS-013 partial cover results survive drawer reopen, save cancellat
   let partialCandidateIds = [];
   let selectedRemoteCandidateId = '';
   let selectedRemoteCover = null;
-  let selectedCoverPath = '';
 
   await stepLogger.step('Open the exact manifest-backed album and then open the full cover lookup gallery', async () => {
     await galleryActions.goto();
@@ -1805,9 +1930,7 @@ test('FTC-COVERS-013 partial cover results survive drawer reopen, save cancellat
     });
     selectedRemoteCandidateId = selection.candidateId;
     selectedRemoteCover = selection.candidate;
-    selectedCoverPath = await coverPathForReference(selection.payload?.optimistic_cover_ref);
     expect(selectedRemoteCover.sha256).toBeTruthy();
-    expect(selectedCoverPath).toBeTruthy();
     expect(selection.immediateCoverState).not.toBeNull();
     await trackModalActions.close();
     await coverLookupActions.openDrawer();
@@ -1871,22 +1994,20 @@ test('FTC-COVERS-013 partial cover results survive drawer reopen, save cancellat
     expect(yandexChip?.href || '').toContain('yandex.com/images/search?text=');
 
     expect(modal.activeLocalCover.sha256).toBeTruthy();
-    expect(modal.activeLocalCover.coverPath).toBe(selectedCoverPath);
+    // The first online cover is downloaded as the album's cover.jpg.
+    expect(modal.activeLocalCover.coverPath).toMatch(/[\\/]cover\.jpg$/i);
     expect(persistedSelectedRemoteCover.sha256).toBe(selectedRemoteCover.sha256);
     expect(persistedCandidateSummary?.selected).toBe(false);
-    // The replaced cover.jpg had no other copy, so exactly one backup keeps it for reselection. A folder
-    // still being re-listed after the save answers with its previous listing first (owner, 2026-11-18),
-    // and the page shows the new listing once it is complete.
-    await expect.poll(async () => (await coverLookupActions.readLocalCoverNames())
-      .filter((name) => /^cover-existing-/i.test(name)), {
-      message: 'the replaced cover.jpg is listed once as its backup after the save',
-      timeout: 15000,
-    }).toHaveLength(1);
+    // Owner 2026-12-06 (commit 36e19428f): a user's save of art the album already has selects that file, and a
+    // larger download overwrites it in place: the fixture's online cover is the same artwork as cover.jpg, so
+    // cover.jpg holds the download and no cover-existing backup is written.
+    expect((await coverLookupActions.readLocalCoverNames()).filter((name) => /^cover-existing-/i.test(name)),
+      'a same-art download overwrites cover.jpg in place and keeps no backup').toEqual([]);
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
   });
 });
 
-test('FTC-COVERS-040 failed accepted save restores prior art and keeps its notification', { tag: '@area:cover-providers' }, async ({
+test('FTC-COVERS-040 an online cover that cannot download keeps prior art, says so and keeps its notification', { tag: '@area:cover-providers' }, async ({
   appBarActions,
   coverLookupActions,
   galleryActions,
@@ -1918,6 +2039,8 @@ test('FTC-COVERS-040 failed accepted save restores prior art and keeps its notif
   await coverLookupActions.selectRemoteCandidateById(appleCandidate.id);
   await coverLookupActions.setProviderFixtureMode('failed-image');
 
+  // Owner 2026-12-05: one online cover saves as on main: Save is accepted and closes at once, the download
+  // runs in the background, and a failure restores the prior art with a readable error.
   const saved = await coverLookupActions.saveSelectedRemoteCandidate({ timeout: 30000 });
   expect(String(saved.payload?.task?.id || '')).toBe(taskId);
   await expect(appBarActions.appBar.errorToasts).toHaveCount(1, { timeout: 30000 });
@@ -1930,7 +2053,6 @@ test('FTC-COVERS-040 failed accepted save restores prior art and keeps its notif
   await trackModalActions.close();
   await coverLookupActions.openDrawer();
   await coverLookupActions.waitForDrawerOpen();
-  await coverLookupActions.waitForTaskStatusById(taskId, 'Lookup failed');
   const retainedTask = coverLookupActions.coverLookup.taskCardById(taskId);
   await expect(retainedTask).toHaveCount(1);
   await expect(retainedTask).not.toContainText('Art chosen');
@@ -2003,7 +2125,7 @@ test('FTC-COVERS-035 persisted notification candidates remain visible and save a
       expect(cancelBox.x).toBeGreaterThan(findBetterBox.x + findBetterBox.width);
       expect(saveBox.x).toBeGreaterThan(cancelBox.x + cancelBox.width);
       const saved = await restarted.coverLookupActions.saveSelectedRemoteCandidate();
-    expect(saved.requestPayload.candidate_id).toBe(candidateId);
+    expect(saved.candidateId).toBe(candidateId);
     await restarted.coverLookupActions.waitForTaskStatusById(taskId, 'Art chosen', {
       timeout: 120_000,
     });
@@ -2045,8 +2167,7 @@ test('FTC-COVERS-019 Spotify stays linked while a downloadable provider reopens 
 
   await stepLogger.step('Save Spotify and retain it as the selected linked remote cover', async () => {
     const payload = await coverLookupActions.selectRemoteCandidateByIdAndSave(spotifyCandidate.id);
-    expect(payload.optimistic_cover_ref).toBe('');
-    expect(payload.optimistic_remote_source).toBe('spotify');
+    expect(payload.remoteSource).toBe('spotify');
     const reopened = await coverLookupActions.reopenOnceAndReadSavedRemoteCover(
       () => trackModalActions.openCoverLookup(),
       'SPOTIFY',
@@ -2060,8 +2181,8 @@ test('FTC-COVERS-019 Spotify stays linked while a downloadable provider reopens 
 
   await stepLogger.step('Save Apple and reopen canonical local art with no selected remote card', async () => {
     const payload = await coverLookupActions.selectRemoteCandidateByIdAndSave(appleCandidate.id);
-    expect(await coverPathForReference(payload.optimistic_cover_ref)).toMatch(/[\\/]cover\.jpg$/i);
-    expect(payload.optimistic_remote_source).toBe('apple');
+    expect(payload.savedCoverPath).toMatch(/[\\/]cover\.jpg$/i);
+    expect(payload.remoteSource).toBe('apple');
     const reopened = await coverLookupActions.reopenOnceAndReadCanonicalLocalCover(
       () => trackModalActions.openCoverLookup(),
     );
@@ -2200,11 +2321,7 @@ test('FTC-COVERS-039 stale split identity stays open and chooses an exact curren
     await expect(page.getByText('Lookup task does not belong to this album')).toHaveCount(0);
     await coverLookupActions.waitForRemoteCandidateId(candidateId);
     const saved = await coverLookupActions.selectRemoteCandidateByIdAndSave(candidateId);
-    expect(saved.requestPayload).toMatchObject({
-      album: expect.objectContaining({ name: SPLIT_FIXTURE.splitAlbum }),
-      candidate_id: candidateId,
-      task_id: taskId,
-    });
+    expect(saved).toMatchObject({ candidateId, lookupTaskId: taskId });
   } finally {
     await coverLookupActions.closeDrawer();
     await trackModalActions.closeIfOpen();
@@ -2727,10 +2844,16 @@ test('FTC-COVERS-037 local cover deletion stays foreground, works, and persists 
       await coverLookupActions.waitForModalReady();
       const selectedReopen = await coverLookupActions.readLocalSectionCoverCandidates();
       const selectedReopenPaths = selectedReopen.map((item) => item.sourcePath);
-      // Promotion may collapse an identical generated cover.jpg; surviving LOCAL art must already be final.
+      // LOCAL art is already in its final order.
       expect(selectedReopenPaths).toEqual(orderedPaths(selectedReopen));
       expect(selectedReopenPaths).toContain(ownedPath);
       expect(selectedReopen.find((item) => item.sourcePath === ownedPath)?.isActive).toBe(true);
+      // Owner 2026-12-06: the selection wrote nothing; the untouched cover.jpg keeps its own unselected card.
+      const coverJpgCards = selectedReopen.filter((item) => item.name === 'cover.jpg');
+      expect(coverJpgCards).toHaveLength(1);
+      expect(coverJpgCards[0].sourcePath).toBe(path.join(path.dirname(path.dirname(ownedPath)), 'cover.jpg'));
+      expect(coverJpgCards[0].isActive).toBe(false);
+      expect(selectedReopen.filter((item) => item.isActive)).toHaveLength(1);
 
       deletedPath = ownedPath;
       const deleteFrames = await coverLookupActions.coverLookup.startLocalCoverOrderObservation();
@@ -2809,6 +2932,21 @@ test('FTC-COVERS-037 local cover deletion stays foreground, works, and persists 
     if (ownedPath && fs.existsSync(ownedPath)) fs.unlinkSync(ownedPath);
   }
 });
+
+// Owner 2026-12-06: every local file is its own card and a selection writes nothing, so cover.jpg keeps its own
+// picture and card beside the selected file, which alone is marked selected.
+function expectSelectedSourceBesideCoverJpg(candidates, selected, originalCover) {
+  const coverJpgPath = originalCover.sourcePath;
+  const source = candidates.filter((candidate) => candidate.sourcePath === selected.sourcePath);
+  const coverJpg = candidates.filter((candidate) => candidate.sourcePath === coverJpgPath);
+  expect(source).toHaveLength(1);
+  expect(coverJpg).toHaveLength(1);
+  expect(source[0].name).toBe(selected.name);
+  expect(coverJpg[0].name).toBe('cover.jpg');
+  expect(source[0].isActive).toBe(true);
+  expect(coverJpg[0].isActive).toBe(false);
+  expect(coverJpg[0].image.sha256).toBe(originalCover.image.sha256);
+}
 
 test('FTC-COVERS-011 selected local art remains authoritative after rescan and app restart', { tag: '@area:cover-providers' }, async ({
   appBarActions,
@@ -2940,7 +3078,7 @@ test('FTC-COVERS-011 selected local art remains authoritative after rescan and a
     expect(previewsUnder(path.join(tempRoot, 'app-data', 'display-cover-cache'), testStartedAtMs)).toEqual([]);
   });
 
-  await stepLogger.step('Save nested Front.jpg over canonical cover.jpg and verify every immediate surface', async () => {
+  await stepLogger.step('Select nested Front.jpg in place as the cover and verify every immediate surface', async () => {
     const saved = await coverLookupActions.selectLocalCoverByNameAndSave(
       selectedLocalCover.name,
       { stableCoverLocator: trackModalActions.trackModal.detailedCoverImage },
@@ -2953,7 +3091,8 @@ test('FTC-COVERS-011 selected local art remains authoritative after rescan and a
     expect(saved.candidateFullSize.sha256).toMatch(/^[A-F0-9]{64}$/);
     selectedSourceFullSizeHash = saved.candidateFullSize.sha256;
     selectedCoverPath = saved.selectedCoverPath;
-    expect(selectedCoverPath).toMatch(/[\\/]cover\.jpg$/i);
+    // Owner 2026-12-06: the selected file itself is the cover; nothing is copied over cover.jpg.
+    expect(selectedCoverPath).toBe(selectedLocalCover.sourcePath);
     expect(await coverPathForReference(saved.updatedAlbum?.cover_ref)).toBe(selectedCoverPath);
     selectedPreviewRevision = String(saved.updatedAlbum?.cover_revision || '').trim();
     expect(selectedPreviewRevision).not.toBe('');
@@ -3005,8 +3144,11 @@ test('FTC-COVERS-011 selected local art remains authoritative after rescan and a
     await coverLookupActions.waitForModalReady();
     await expect(coverLookupActions.coverLookup.saveRemoteButton).toHaveText('Save');
     const reopenedCandidates = await coverLookupActions.readLocalCoverCandidates();
+    // Owner 2026-12-06: the selection wrote nothing, so cover.jpg keeps its own picture and card beside the selected
+    // file, which stays the marked selection.
     expect(reopenedCandidates.map((candidate) => candidate.sourcePath).sort())
-      .toEqual(initialUnusedCandidatePaths);
+      .toEqual([...initialUnusedCandidatePaths, originalActiveCover.sourcePath].sort());
+    expectSelectedSourceBesideCoverJpg(reopenedCandidates, selectedLocalCover, originalActiveCover);
     const reopenedActiveCover = reopenedCandidates.find((candidate) => candidate.isActive) || null;
     const reopenedExistingCopies = reopenedCandidates.filter((candidate) => (
       /[\\/]cover-existing-\d+\.jpg$/i.test(candidate.sourcePath)
@@ -3146,6 +3288,7 @@ test('FTC-COVERS-011 selected local art remains authoritative after rescan and a
     expect(activeCover.sourcePath).toBe(selectedLocalCover.sourcePath);
     expect(activeCover.image.sha256).toBe(selectedLocalCover.image.sha256);
     expect(activeCover.image.coverRevision).toBe(selectedPreviewRevision);
+    expectSelectedSourceBesideCoverJpg(candidates, selectedLocalCover, originalActiveCover);
     expect(existingCopies).toHaveLength(0);
     expect(originalSource).not.toBeNull();
   });
@@ -3232,7 +3375,9 @@ test('FTC-COVERS-017 manual lookup progressively retains provider alternatives',
     const suggestedCard = coverLookup.remoteCoverCardById(suggestedCandidateId);
     await expect(suggestedCard).not.toHaveClass(/\bis-active\b/);
     await expect(suggestedCard).toHaveCSS('border-top-color', 'rgb(52, 211, 153)');
-    await expect(coverLookup.localCoverActionWithin(suggestedCard)).toHaveText('Select');
+    // Remote cards carry their provider badge instead of a Select word (owner 2026-11-19, 17ec2e1a4): an
+    // unpicked card shows no selection mark.
+    await expect(coverLookup.artCardCheck(suggestedCard)).toHaveCount(0);
     await expect(coverLookup.saveRemoteButton).toBeDisabled();
     overrideCandidateId = partialCandidates.find(
       (candidate) => candidate.id !== suggestedCandidateId,
@@ -3240,8 +3385,7 @@ test('FTC-COVERS-017 manual lookup progressively retains provider alternatives',
     expect(overrideCandidateId).not.toBe('');
     await coverLookupActions.selectRemoteCandidateById(overrideCandidateId);
     expect(await coverLookupActions.readSelectedRemoteCandidateId()).toBe(overrideCandidateId);
-    await expect(coverLookup.localCoverActionWithin(coverLookup.remoteCoverCardById(overrideCandidateId)))
-      .toHaveText('Selected');
+    await expect(coverLookup.artCardCheck(coverLookup.remoteCoverCardById(overrideCandidateId))).toBeVisible();
     await expect(suggestedCard).not.toHaveClass(/\bis-active\b/);
 
     progressiveObservation = await coverLookupActions.coverLookup
@@ -3373,7 +3517,7 @@ test('FTC-COVERS-017 manual lookup progressively retains provider alternatives',
     const savedSecondary = await coverLookupActions.selectRemoteCandidateByIdAndSave(
       archiveSecondaryCandidateId,
     );
-    expect(savedSecondary.payload.optimistic_remote_source).toBe('cover_art_archive');
+    expect(savedSecondary.remoteSource).toBe('cover_art_archive');
   });
 });
 
@@ -3462,14 +3606,14 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
     await expect(coverLookupActions.coverLookup.saveRemoteButton).toBeEnabled();
 
     saved = await coverLookupActions.saveSelectedRemoteCandidate();
-    expect(saved.requestPayload).toMatchObject({
-      task_id: generationATaskId,
-      candidate_id: generationAChoice.id,
+    expect(saved).toMatchObject({
+      lookupTaskId: generationATaskId,
+      candidateId: generationAChoice.id,
     });
-    expect(searchIdentity(saved.requestPayload.snapshot_generation)).toBe(generationASearchId);
-    expect(searchIdentity(saved.requestPayload.snapshot_generation)).not.toBe(generationBSearchId);
-    expect(saved.requestPayload.candidate_id).not.toBe(generationBCandidate.id);
-    expect(await coverPathForReference(saved.payload.optimistic_cover_ref)).toMatch(/[\\/]cover\.jpg$/i);
+    expect(searchIdentity(saved.snapshotGeneration)).toBe(generationASearchId);
+    expect(searchIdentity(saved.snapshotGeneration)).not.toBe(generationBSearchId);
+    expect(saved.candidateId).not.toBe(generationBCandidate.id);
+    expect(saved.savedCoverPath).toMatch(/[\\/]cover\.jpg$/i);
     await trackModalActions.close();
     await coverLookupActions.openDrawer();
     await coverLookupActions.waitForDrawerOpen();
@@ -3481,7 +3625,7 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
     expect(savedTask?.selected_candidate_id).toBe(generationAChoice.id);
     await coverLookupActions.closeDrawer();
     const persistedGenerationA = await coverLookupActions.readFullSizeCoverEvidence({
-      coverPath: await coverPathForReference(saved.payload.optimistic_cover_ref),
+      coverPath: saved.savedCoverPath,
       label: 'persisted generation-A cover before generation-B completion',
     });
     savedCoverRevision = persistedGenerationA.sha256.toLowerCase();
@@ -3502,7 +3646,7 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
     const reopened = await galleryActions.selectAlbumDetailsByIdentityAndReadPayload(
       PROGRESSIVE_CANDIDATE_TARGET,
     );
-    expect(await coverPathForReference(reopened.album.cover_ref)).toBe(await coverPathForReference(saved.payload.optimistic_cover_ref));
+    expect(await coverPathForReference(reopened.album.cover_ref)).toBe(saved.savedCoverPath);
     expect(reopened.album.cover_selection_origin).toBe('user');
     expect(reopened.album.cover_revision).toBe(savedCoverRevision);
     await trackModalActions.waitForLoadedSummary();
@@ -3783,26 +3927,30 @@ test('FTC-COVERS-019 automatic improvement preserves a user-owned cover and clea
   let baselineCover = null;
   let upgradedAlbum = null;
   let upgradedCover = null;
+  // Owner 2026-12-06: the chosen picture is itself the cover (nothing is copied to cover.jpg), so it stays on disk
+  // until the test ends. Owner 2026-12-07: a same-art upgrade never overwrites it.
+  let artwork = null;
+  let chosenFileSha256 = null;
+  const readFileSha256 = async (filePath) => createHash('sha256').update(await fs.promises.readFile(filePath)).digest('hex');
   // Each rescan's cover lookup searches only the user-owned album this case follows.
   restoreRecentCoverMisses = await rememberRecentCoverMissesExcept({ albums: [USER_OWNED_IMPROVEMENT_TARGET] });
+  try {
 
-  await stepLogger.step('Explicitly confirm the seeded artwork through the real Save flow', async () => {
+  await stepLogger.step('Explicitly confirm the seeded artwork, saved under another name, through the real Save flow', async () => {
     await galleryActions.goto();
     await galleryActions.waitForGalleryReady();
     const opened = await galleryActions.selectAlbumDetailsByIdentityAndReadPayload(USER_OWNED_IMPROVEMENT_TARGET);
-    const artwork = await createSameAlbumArtwork((await coverPathForReference(opened.album.cover_ref)), randomUUID().replaceAll('-', ''));
-    try {
-      await trackModalActions.waitForLoadedSummary();
-      await trackModalActions.openCoverLookup();
-      await coverLookupActions.waitForModalReady();
-      const selected = await coverLookupActions.selectLocalCoverByNameAndSave(path.basename(artwork.artworkPath));
-      expect(selected.updatedAlbum.cover_selection_origin).toBe('user');
-      expect(selected.updatedAlbum.local_cover_width).toBe(640);
-      expect(selected.updatedAlbum.local_cover_height).toBe(640);
-      await trackModalActions.close();
-    } finally {
-      await artwork.cleanup();
-    }
+    artwork = await createSameAlbumArtwork((await coverPathForReference(opened.album.cover_ref)), randomUUID().replaceAll('-', ''));
+    chosenFileSha256 = await readFileSha256(artwork.artworkPath);
+    await trackModalActions.waitForLoadedSummary();
+    await trackModalActions.openCoverLookup();
+    await coverLookupActions.waitForModalReady();
+    const selected = await coverLookupActions.selectLocalCoverByNameAndSave(path.basename(artwork.artworkPath));
+    expect(selected.updatedAlbum.cover_selection_origin).toBe('user');
+    expect(await coverPathForReference(selected.updatedAlbum.cover_ref)).toBe(artwork.artworkPath);
+    expect(selected.updatedAlbum.local_cover_width).toBe(640);
+    expect(selected.updatedAlbum.local_cover_height).toBe(640);
+    await trackModalActions.close();
   });
 
   await stepLogger.step('Capture the smaller user-owned cover and its linked metadata', async () => {
@@ -3865,7 +4013,7 @@ test('FTC-COVERS-019 automatic improvement preserves a user-owned cover and clea
     await coverLookupActions.resetProviderFixtureEvidence();
   });
 
-  await stepLogger.step('Apply a better version of the same artwork while preserving user ownership', async () => {
+  await stepLogger.step('Write the better same artwork as cover.jpg, keep the chosen file and user ownership', async () => {
     await appBarActions.triggerIncrementalScanAndWait();
     await coverLookupActions.waitForAutomaticProviderSearch(USER_OWNED_IMPROVEMENT_TARGET);
     await galleryActions.goto();
@@ -3874,8 +4022,11 @@ test('FTC-COVERS-019 automatic improvement preserves a user-owned cover and clea
       USER_OWNED_IMPROVEMENT_TARGET,
     );
     upgradedAlbum = opened.album;
+    // Owner 2026-12-07: "overwrite cover.jpg (previous cover.jpg gets backed up) and replace". The upgrade is
+    // written as cover.jpg and selected; the user's chosen file stays on disk byte for byte.
     expect(upgradedAlbum.cover_selection_origin).toBe('user');
-    expect(await coverPathForReference(upgradedAlbum.cover_ref)).toBe(await coverPathForReference(baselineAlbum.cover_ref));
+    expect(await coverPathForReference(upgradedAlbum.cover_ref)).toBe(path.join(path.dirname(artwork.artworkPath), 'cover.jpg'));
+    expect(await readFileSha256(artwork.artworkPath)).toBe(chosenFileSha256);
     expect(upgradedAlbum.cover_revision).not.toBe(baselineAlbum.cover_revision);
     for (const field of USER_COVER_LINKED_FIELDS) {
       expect(upgradedAlbum[field]).toBeNull();
@@ -3895,14 +4046,16 @@ test('FTC-COVERS-019 automatic improvement preserves a user-owned cover and clea
     await coverLookupActions.waitForModalReady();
     const reopenedUpgrade = await coverLookupActions.inspectModalComponents();
     expect(reopenedUpgrade.activeLocalCover.coverPath).toBe(await coverPathForReference(upgradedAlbum.cover_ref));
-    // The replaced cover.jpg had no other copy, so exactly one backup keeps it for reselection. A folder
-    // still being re-listed after the save answers with its previous listing first (owner, 2026-11-18),
-    // and the page shows the new listing once it is complete.
+    // The replaced cover.jpg had no other copy (the chosen file is another encoding), so exactly one backup keeps
+    // it for reselection, and the chosen file is still its own card. A folder still being re-listed after the
+    // save answers with its previous listing first (owner, 2026-11-18), and the page shows the new listing once
+    // it is complete.
     await expect.poll(async () => (await coverLookupActions.readLocalCoverNames())
       .filter((name) => /^cover-existing-/i.test(name)), {
       message: 'the replaced cover.jpg is listed once as its backup after the same-art upgrade',
       timeout: 15000,
     }).toHaveLength(1);
+    expect(await coverLookupActions.readLocalCoverNames()).toContain(path.basename(artwork.artworkPath));
     expect((await coverLookupActions.readRemoteCandidateSummaries())
       .find((candidate) => candidate.imageSrc.includes('user-owned-same-art-improvement'))
       ?.selected).toBe(false);
@@ -3930,6 +4083,9 @@ test('FTC-COVERS-019 automatic improvement preserves a user-owned cover and clea
     await trackModalActions.close();
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
   });
+  } finally {
+    await artwork?.cleanup();
+  }
 });
 
 test('FTC-COVERS-019 later automatic improvement restores the unseen indicator', { tag: '@area:cover-providers' }, async ({
@@ -3940,23 +4096,23 @@ test('FTC-COVERS-019 later automatic improvement restores the unseen indicator',
   thirdPartyRequestEvidence,
   trackModalActions,
 }) => {
+  // Owner 2026-12-06: a chosen local picture is itself the cover (nothing is copied to cover.jpg), so it stays on
+  // disk until the test ends.
+  let artwork = null;
+  try {
   await stepLogger.step('Independently select undersized artwork through the real Save flow', async () => {
     await galleryActions.goto();
     await galleryActions.waitForGalleryReady();
     const opened = await galleryActions.selectAlbumDetailsByIdentityAndReadPayload(USER_OWNED_IMPROVEMENT_TARGET);
-    const artwork = await createUndersizedAlbumArtwork((await coverPathForReference(opened.album.cover_ref)), randomUUID().replaceAll('-', ''));
-    try {
-      await trackModalActions.waitForLoadedSummary();
-      await trackModalActions.openCoverLookup();
-      await coverLookupActions.waitForModalReady();
-      const selected = await coverLookupActions.selectLocalCoverByNameAndSave(path.basename(artwork.artworkPath));
-      expect(selected.updatedAlbum.cover_selection_origin).toBe('user');
-      expect(selected.updatedAlbum.local_cover_width).toBe(640);
-      expect(selected.updatedAlbum.local_cover_height).toBe(640);
-      await trackModalActions.close();
-    } finally {
-      await artwork.cleanup();
-    }
+    artwork = await createUndersizedAlbumArtwork((await coverPathForReference(opened.album.cover_ref)), randomUUID().replaceAll('-', ''));
+    await trackModalActions.waitForLoadedSummary();
+    await trackModalActions.openCoverLookup();
+    await coverLookupActions.waitForModalReady();
+    const selected = await coverLookupActions.selectLocalCoverByNameAndSave(path.basename(artwork.artworkPath));
+    expect(selected.updatedAlbum.cover_selection_origin).toBe('user');
+    expect(selected.updatedAlbum.local_cover_width).toBe(640);
+    expect(selected.updatedAlbum.local_cover_height).toBe(640);
+    await trackModalActions.close();
   });
   await stepLogger.step('Prepare a distinct later automatic improvement', async () => {
     await coverLookupActions.setProviderFixtureMode('alternate-improvement');
@@ -3975,7 +4131,7 @@ test('FTC-COVERS-019 later automatic improvement restores the unseen indicator',
       USER_OWNED_IMPROVEMENT_TARGET,
     );
     expect(opened.album.cover_selection_origin).toBe('user');
-    expect(await coverPathForReference(opened.album.cover_ref)).toMatch(/[\\/]cover\.jpg$/i);
+    expect(await coverPathForReference(opened.album.cover_ref)).toBe(artwork.artworkPath);
     await trackModalActions.waitForLoadedSummary();
     await trackModalActions.waitForCoverLookupImprovementIndicator(true);
     await trackModalActions.openCoverLookup();
@@ -3985,6 +4141,9 @@ test('FTC-COVERS-019 later automatic improvement restores the unseen indicator',
     await trackModalActions.close();
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
   });
+  } finally {
+    await artwork?.cleanup();
+  }
 });
 
 test('FTC-COVERS-019 manual lookup leaves the user-owned cover unchanged before Save', { tag: '@area:cover-providers' }, async ({
@@ -4227,7 +4386,8 @@ test('FTC-COVERS-062 a new search card opens fast and its suggestion stays green
     await lookup.localCoverActionWithin(suggested).click();
     await expect(suggested).toHaveClass(/\bis-active\b/);
     await expect(suggested).toHaveClass(/\bis-suggested\b/);
-    await expect(lookup.localCoverActionWithin(suggested)).toHaveText('Selected');
+    // The remote card's provider badge replaces the Selected word (owner 2026-11-19, 17ec2e1a4); its mark shows it.
+    await expect(lookup.artCardCheck(suggested)).toBeVisible();
     await expect(lookup.saveRemoteButton).toBeEnabled();
     await lookup.albumDetailsLink.hover();
     expect(await lookup.readAlbumDetailsLinkStyle()).toEqual({ background: 'rgba(0, 0, 0, 0)', decoration: 'underline' });
@@ -4364,7 +4524,7 @@ test('FTC-COVERS-048 every Cover Look Up opening shows all of its cards at once'
       }
       expect(samples.at(-1)).toMatchObject({ local: 0, emptyLocal: true });
       const blinking = samples.filter(sample => (
-        sample.localPlaceholders || sample.loadingLines || sample.remotePlaceholders
+        sample.localPlaceholders || sample.loadingLines || sample.remotePlaceholders || sample.matchPlaceholders
       ));
       expect(blinking, JSON.stringify(blinking.slice(0, 5))).toEqual([]);
       await coverLookupActions.closeModal();
@@ -4388,9 +4548,13 @@ test('FTC-COVERS-048 every Cover Look Up opening shows all of its cards at once'
       await galleryActions.waitForGalleryReady();
       await coverLookupActions.openDrawer();
       const samples = await observeOpening(() => coverLookupActions.openTaskById(taskId));
-      const first = samples.find(sample => sample.remote + sample.remotePlaceholders > 0);
-      expect(first?.remote + first?.remotePlaceholders, JSON.stringify(samples.slice(0, 6)))
-        .toBeGreaterThanOrEqual(remoteIds.length);
+      // COVER-LOOKUP-INSTANT-01: from the first frame, POSSIBLE MATCHES holds exactly one card or placeholder per
+      // candidate the search found, and REMOTE (the saved remote cover) holds none of them.
+      const first = samples.find(sample => sample.remote + sample.matchPlaceholders > 0);
+      const shown = samples.filter(sample => sample.remote + sample.matchPlaceholders > 0);
+      expect(first?.remote + first?.matchPlaceholders, JSON.stringify(samples.slice(0, 6))).toBe(remoteIds.length);
+      expect(shown.filter(sample => sample.remote + sample.matchPlaceholders !== remoteIds.length || sample.remotePlaceholders),
+        JSON.stringify(shown.slice(0, 6))).toEqual([]);
       expect(await coverLookupActions.readRemoteCandidateIds()).toEqual(remoteIds);
       await coverLookupActions.closeModal();
       await coverLookupActions.openDrawer();

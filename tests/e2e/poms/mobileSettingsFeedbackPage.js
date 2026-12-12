@@ -8,7 +8,9 @@ export class MobileSettingsFeedbackPage extends MobileLoopsPage {
     this.settingsDrawerBack = this.settingsDrawer.getByRole('button', { name: 'Back to settings', exact: true });
     this.loopCount = this.pageSummary.locator('.mobile-loop-count');
     this.detail = this.root.locator('#utility-problematic-detail');
-    this.exportLogs = this.detail.locator('[data-log-history-action="export-current"]');
+    // Page-level actions live in the Settings footer that stays on screen.
+    this.footer = this.root.locator('#utility-modal-footer');
+    this.exportLogs = this.footer.locator('[data-log-history-action="export-current"]');
     this.list = this.root.locator('#utility-problematic-list');
     this.problemTitle = this.detail.locator('.utility-detail-summary .utility-detail-title');
     this.problemCover = this.detail.locator('.utility-detail-cover');
@@ -22,8 +24,8 @@ export class MobileSettingsFeedbackPage extends MobileLoopsPage {
     this.libraryAdd = this.detail.locator('[data-add-library-root]');
     this.libraryBrowse = this.detail.locator('[data-browse-library-root]');
     this.libraryDelete = this.detail.locator('[data-remove-library-root]');
-    this.librarySave = this.detail.locator('[data-save-library-settings]');
-    this.libraryRefresh = this.detail.locator('[data-reload-library-settings]');
+    this.librarySave = this.footer.locator('[data-save-library-settings]');
+    this.libraryRefresh = this.footer.locator('[data-reload-library-settings]');
   }
 
   async expectReadable(node) {

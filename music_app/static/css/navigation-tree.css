@@ -1,10 +1,31 @@
 /* NavigationTree keeps flat link/button semantics and consumer-owned spacing. */
 .navigation-tree { min-width: 0; }
+.navigation-tree-shell {
+  --navigation-tree-separator-background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--navigation-tree-selection-accent-color, var(--appearance-player-accent, var(--accent))) 62%, transparent), transparent);
+}
+.navigation-tree-separator {
+  width: 100%; height: 1px; flex: 0 0 1px; margin: 6px 0;
+  background: var(--navigation-tree-separator-background) center / 100% 1px no-repeat;
+}
 /* A tree waiting for new content takes no space: its scroll container shows no stale scrollbar. */
 .navigation-tree[data-navigation-tree-pending] { display: none; }
 /* A dialog that asks the user to pick one album lists them as wide items in this scrolling column. */
 .navigation-tree--choice { display: grid; gap: 4px; max-height: min(60vh, 420px); margin-top: 12px; overflow-y: auto; }
 .navigation-tree-item { min-width: 0; position: relative; }
+.navigation-tree-empty { margin: 0; padding: 8px 13px; color: var(--muted); text-align: center; }
+.navigation-tree-item:disabled, .navigation-tree-item[aria-disabled="true"] { opacity: .45; cursor: default; pointer-events: none; }
+/* Loading placeholders occupy the same row height as items, then are replaced in place. */
+.navigation-tree-skeleton { display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 0 13px; }
+.navigation-tree-skeleton > span {
+  display: block; height: 11px; border-radius: 999px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--appearance-ink, var(--text)) 8%, transparent) 25%, color-mix(in srgb, var(--appearance-ink, var(--text)) 16%, transparent) 50%, color-mix(in srgb, var(--appearance-ink, var(--text)) 8%, transparent) 75%);
+  background-size: 200% 100%; animation: navigation-tree-skeleton 1.2s ease-in-out infinite;
+}
+.navigation-tree-skeleton__label { flex: 1 1 auto; max-width: 62%; }
+.navigation-tree-skeleton:nth-child(2n) .navigation-tree-skeleton__label { max-width: 46%; }
+.navigation-tree-skeleton__count { flex: 0 0 22px; margin-left: auto; }
+@keyframes navigation-tree-skeleton { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .navigation-tree-skeleton > span { animation: none; } }
 /* Pointer hover uses a neutral filled surface; outlines indicate keyboard focus. */
 :root .navigation-tree-item:hover:not(:disabled):not([aria-disabled="true"]) {
   border-color: transparent !important;
@@ -63,6 +84,17 @@ button.navigation-tree-item[data-navigation-tree-item="panel"] {
 .selection-accent-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--border); }
 .selection-accent-actions [role=status] { margin-right: auto; color: var(--muted); font-size: 12px; }
 .selection-accent-editor :focus-visible { outline: 2px solid #8bbfff; outline-offset: 2px; }
+@media (max-width: 900px) {
+  .navigation-tree-shell { display: flex; flex: 1; flex-direction: column; padding: 0 10px 12px 6px; }
+  .navigation-tree-mode-bar {
+    order: 2; width: 100%; flex: 0 0 auto; flex-direction: row; justify-content: flex-start;
+    padding: 8px 0 0; border-top: 0; border-right: 0;
+    background: var(--navigation-tree-separator-background) top / 100% 1px no-repeat;
+  }
+  .shell-navigation-rail.is-mobile-mode-rail-hidden .navigation-tree-shell { display: flex; padding: 0 10px 12px 6px; }
+  .shell-navigation-rail.is-mobile-mode-rail-hidden .navigation-tree-mode-bar { display: flex; }
+  .navigation-tree-shell > #sidebar-list { order: 1; flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+}
 @media (max-width: 760px) {
   #utility-modal[data-active-tab="appearance"] .utility-modal-body { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
   #utility-modal[data-active-tab="appearance"] .utility-sidebar { border-right: 0; border-bottom: 1px solid var(--border); }

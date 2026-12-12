@@ -12,7 +12,7 @@ export class NavigationPanelActions {
       await expect(this.navigationPanel.artistRail).toHaveAttribute('aria-hidden', 'false');
       return;
     }
-    await this.setArtistTreeFolded(false);
+    await this.showArtistsTree();
   }
 
   async setArtistTreeFolded(folded) {
@@ -31,20 +31,42 @@ export class NavigationPanelActions {
     return this.navigationPanel.readArtistTreeFoldState();
   }
 
-  // UI-LT-RAIL-ACTIVE: the folded rail's Loose Tracks button is drawn selected (not only announced) while
-  // library-wide Loose Tracks is the page, and Artist Tree is not.
+  // UI-LT-RAIL-ACTIVE on the kept view rail (owner 2026-12-06): while library-wide Loose Tracks is the page, the
+  // side bar's Custom Collections button is drawn selected (not only announced) and Artist Tree is not, and the
+  // Custom Collections tree's All Loose Tracks row is the current page.
   async expectLooseTracksRailSelected() {
     const button = this.navigationPanel.libraryWideLooseTracksSideBarButton;
     await expect(button).toHaveAttribute('aria-pressed', 'true');
-    await expect(button).toHaveAttribute('aria-current', 'page');
-    await expect(button).toHaveClass(/(?:^|\s)is-selected(?:\s|$)/u);
+    await expect(button).toHaveClass(/(?:^|\s)is-active(?:\s|$)/u);
     await expect(this.navigationPanel.artistTreeModeButton).toHaveAttribute('aria-pressed', 'false');
+    const row = this.navigationPanel.allLooseTracksTreeItem;
+    await expect(row).toHaveAttribute('aria-current', 'true');
+    await expect(row).toHaveClass(/(?:^|\s)is-selected(?:\s|$)/u);
   }
 
-  // Scrolls the Artist Tree rail to its end with the mouse wheel, as a user would.
+  // Shows the Artists tree as a user would: a folded panel unfolds onto it from its Artist Tree button; an unfolded
+  // panel switches to it on the view rail, brought back first when it has hidden itself.
+  async showArtistsTree() {
+    const panel = this.navigationPanel;
+    if ((await panel.readArtistTreeFoldState()).folded) {
+      await this.setArtistTreeFolded(false);
+    } else if ((await panel.sidebarList.getAttribute('data-navigation-tree')) !== 'artists') {
+      // Pointing at the edge can already bring the view rail back over it; the rail's button is then the target.
+      await expect(async () => {
+        if (await panel.artistsViewButton.isVisible()) return;
+        await panel.libraryViewsEdge.click({ timeout: 2000 });
+        await expect(panel.artistsViewButton).toBeVisible({ timeout: 2000 });
+      }).toPass({ timeout: 10000 });
+      await panel.artistsViewButton.click();
+    }
+    await expect(panel.sidebarList).toHaveAttribute('data-navigation-tree', 'artists');
+    await expect(panel.sidebarList).toBeVisible();
+  }
+
+  // Scrolls the Artist Tree to its end with the mouse wheel over the tree list, as a user would.
   async scrollArtistTreeToEnd() {
     const { scrollHeight } = await this.navigationPanel.readArtistRailScrollGeometry();
-    await this.navigationPanel.artistRail.hover();
+    await this.navigationPanel.sidebarList.hover();
     await this.navigationPanel.page.mouse.wheel(0, scrollHeight);
   }
 
@@ -482,7 +504,10 @@ export class NavigationPanelActions {
         sidebarRect.bottom - selectors.viewportPadding,
         playerRect.top - selectors.viewportPadding,
       );
-      return activeRect.top >= sidebarRect.top + selectors.viewportPadding
+      // The tree list itself scrolls (owner 2026-12-06): unscrolled, its first row sits on the list's own top edge,
+      // fully shown; once scrolled, a row must clear that edge by the padding.
+      const topPadding = sidebar.scrollTop > 0 ? selectors.viewportPadding : 0;
+      return activeRect.top >= sidebarRect.top + topPadding
         && activeRect.bottom <= visibleBottom;
     }, {
       timeout: options.timeout || 10000,

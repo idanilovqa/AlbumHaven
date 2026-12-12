@@ -28,6 +28,7 @@ function element() {
     },
     querySelectorAll: () => [],
     closest() { return this; },
+    remove() {},
   };
 }
 
@@ -35,9 +36,14 @@ async function mounted(method, initial = preference(), saveResponse, client = {}
   const root = element(), host = element();
   const document = {
     documentElement: root, addEventListener() {}, createElement: () => element(),
-    getElementById: id => id === 'appearance-bootstrap' ? { textContent: JSON.stringify(initial) } : null,
+    getElementById: id => id === 'appearance-bootstrap' ? { textContent: JSON.stringify(initial) }
+      : (id === 'utility-modal-footer' ? client.dialogFooter ?? null : null),
   };
   const window = {
+    // The runtime gallery owns these components; the Album page previews receive them from the window.
+    buildGalleryCardHtml: config => `<section class="album-card" data-library-sources="${config.sourceCategories.join(' ')}">${config.artboxHtml}</section>`,
+    buildAlbumArtboxHtml: config => `<span class="album-artbox">${config.coverHtml}</span>`,
+    buildTrackModalCoverSourceBadge: source => `<span class="cover-source-badge is-${source}"></span>`,
     ...client,
     location: { href: 'https://music.test/', origin: 'https://music.test' },
     addEventListener() {}, confirm: () => true,
@@ -285,20 +291,98 @@ for (const field of ['fill', 'edge']) for (const replacement of ['theme', 'histo
 }
 
 for (const method of ['mount', 'mountSeekbar', 'mountSelectionAccent', 'mountAlerts', 'mountAlbumPage']) {
-  test(`${method} disables Cancel for a clean draft and enables it for discardable changes`, async () => {
+  test(`${method} keeps Cancel enabled for clean and changed drafts (SETTINGS-NETZERO-01)`, async () => {
     const { instance, editor } = await mounted(method);
     const cancel = editor.querySelector('.background-actions').querySelector('[data-background-cancel]');
     assert.equal(instance.controller.getState().dirty, false);
-    assert.equal(cancel.disabled, true, 'No changes means there is nothing to discard');
+    assert.notEqual(cancel.disabled, true, 'Cancel closes Settings even with nothing to discard');
     instance.controller.setPalette('paper');
-    assert.equal(cancel.disabled, false, 'A dirty draft remains cancellable');
+    assert.notEqual(cancel.disabled, true);
     instance.controller.cancel();
     assert.equal(instance.controller.getState().dirty, false);
+    assert.notEqual(cancel.disabled, true);
+  });
+}
+
+test('SETTINGS-NETZERO-01: the Settings dialog Cancel takes the close button\'s path, asking only for a real change', async () => {
+  const footers = [], prompts = [];
+  let closes = 0, answer = false, owner = null;
+  // The close button's path: closeUtilityModal asks through the editor's leave guard and closes unless kept.
+  const closeUtilityModal = () => {
+    if (owner.allowLeave(message => { prompts.push(message); return answer; })) closes += 1;
+  };
+  // The account appearance as the server returns it today: the aggregate shape with a revision.
+  const saved = preference({ revision: 2, player_style_override: null, player_recent_sets: [],
+    interaction_overrides: { item_hover: null, item_selected: null, button_hover_background: null,
+      button_pressed: null, item_outline: { source: 'automatic', color: null } },
+    selection_accent: { enabled: true, color: '#34CA78' } });
+  const { instance } = await mounted('mountAlbumPage', saved, undefined, {
+    dialogFooter: element(),
+    EditorPage: { mountFooter: (_host, options) => { footers.push(options); return () => {}; } },
+    closeUtilityModal,
+  });
+  owner = instance;
+  const cancel = footers.at(-1).secondary;
+  assert.equal(cancel.label, 'Cancel');
+  cancel.action();
+  assert.deepEqual([closes, prompts.length], [1, 0], 'a clean draft closes without asking');
+
+  instance.controller.setAlbumArtQualityAlert('disabled');
+  instance.controller.setPalette('paper');
+  instance.controller.setAlbumArtQualityAlert('enabled');
+  instance.controller.setPalette('steelblue');
+  assert.equal(instance.controller.getState().dirty, false);
+  cancel.action();
+  closeUtilityModal();
+  assert.deepEqual([closes, prompts.length], [3, 0], 'edits that add up to the saved state close Cancel and X without asking');
+
+  instance.controller.setAlbumArtQualityAlert('disabled');
+  cancel.action();
+  assert.deepEqual([closes, prompts.length], [3, 1], 'a real change asks, and Keep editing keeps Settings open');
+  assert.equal(instance.controller.getState().draft.album_art_quality_alert, 'disabled', 'Keep editing keeps the draft');
+  answer = true;
+  cancel.action();
+  assert.deepEqual([closes, prompts.length], [4, 2], 'Discard changes closes Settings');
+  assert.equal(instance.controller.getState().dirty, false);
+  assert.equal(instance.controller.getState().draft.album_art_quality_alert, 'enabled', 'reopening shows the saved value');
+});
+
+for (const method of ['mount', 'mountSeekbar', 'mountSelectionAccent', 'mountAlerts', 'mountAlbumPage']) {
+  test(`${method} on the phone Settings page: Cancel discards in place and is disabled for a clean draft, as on main`, async () => {
+    let closes = 0;
+    const footers = [], dialogFooter = element();
+    const { instance } = await mounted(method, preference(), undefined, {
+      AlbumHavenDevicePreferences: { profile: () => 'mobile' },
+      dialogFooter,
+      EditorPage: { mountFooter: (_host, options) => { footers.push(options); return () => {}; } },
+      closeUtilityModal: () => { closes += 1; },
+    });
+    const cancel = dialogFooter.querySelector('[data-background-cancel]');
+    assert.equal(cancel.disabled, true, 'a clean phone draft has nothing to cancel');
+    instance.controller.setDeviceSectionMode('custom');
+    instance.controller.setPalette('paper');
+    assert.equal(cancel.disabled, false);
+    footers.at(-1).secondary.action();
+    assert.equal(instance.controller.getState().dirty, false, 'the draft is discarded');
+    assert.equal(closes, 0, 'the phone Settings page stays open');
     assert.equal(cancel.disabled, true);
   });
 }
 
-test('restoring the saved recent player set leaves a clean disabled Cancel button', async () => {
+test('Album page preview follows the draft animation and art-quality alert switches live', async () => {
+  const { instance, editor } = await mounted('mountAlbumPage');
+  const preview = editor.querySelector('[data-album-page-live-preview]');
+  assert.equal(preview.getAttribute('data-album-playing-row-animation'), 'enabled');
+  assert.equal(preview.getAttribute('data-album-art-quality-alert'), 'enabled');
+  instance.controller.setAlbumPlayingRowAnimation('disabled');
+  instance.controller.setAlbumArtQualityAlert('disabled');
+  assert.equal(preview.getAttribute('data-album-playing-row-animation'), 'disabled');
+  assert.equal(preview.getAttribute('data-album-art-quality-alert'), 'disabled');
+  instance.controller.setAlbumArtQualityAlert('enabled');
+  assert.equal(preview.getAttribute('data-album-art-quality-alert'), 'enabled');
+});
+
+test('restoring the saved recent player set leaves a clean draft with Cancel still enabled', async () => {
   const style = api.playerThemes[1].style;
   const initial = preference({ revision: 2, player_style_override: style,
     player_recent_sets: [style], waveform_recent_colors: ['#123456'],
@@ -311,7 +395,7 @@ test('restoring the saved recent player set leaves a clean disabled Cancel butto
   instance.controller.setPlayerStyle(api.playerThemes[0].style);
   instance.controller.restorePlayerSet(instance.controller.getState().playerRecentSets[0]);
   assert.equal(instance.controller.getState().dirty, false);
-  assert.equal(editor.querySelector('.background-actions').querySelector('[data-background-cancel]').disabled, true);
+  assert.notEqual(editor.querySelector('.background-actions').querySelector('[data-background-cancel]').disabled, true);
 });
 
 

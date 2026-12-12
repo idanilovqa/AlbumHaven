@@ -33,7 +33,9 @@ from music_app.services.cover_provider_candidates import (
     CoverCandidate,
     cover_candidate_to_lookup_match,
 )
+from music_app.services.cover_lookup_runtime import remember_remote_cover_card_preview
 from music_app.services.cover_provider_outcomes_postgres import persist_cover_provider_outcomes
+from music_app.services.cover_remote_image_downloads import sniff_image_mime_type
 from music_app.services.edit_state import rebuild_affected_albums_in_state
 from music_app.services.library import build_albums_from_file_cache
 from music_app.services.library_album_index import publish_library_albums
@@ -234,6 +236,30 @@ def _automatic_candidate_payload(candidate: object) -> dict[str, object]:
         "album": getattr(candidate, "matched_album", ""),
         "year": getattr(candidate, "matched_year", None),
     }
+
+
+def _remember_automatic_candidate_card_preview(
+    candidate: object,
+    payload: Mapping[str, object],
+    config: Mapping[str, object],
+    logger: logging.Logger,
+) -> None:
+    """The automatic lookup already downloaded its candidate's image to judge it. Its card preview is kept
+    before the candidate is published, so Cover Look Up shows that card without asking the provider again.
+    A failure here only leaves the card to fetch its image when it is shown; the candidate is still published."""
+    if not isinstance(candidate, CoverCandidate) or not candidate.raw_bytes:
+        return
+    card_url = str(payload.get("thumbnail_url") or "")
+    # A provider thumbnail is a different image from the downloaded original: its card fetches it itself.
+    if not card_url or card_url != payload.get("url"):
+        return
+    raw_bytes = candidate.raw_bytes
+    try:
+        remember_remote_cover_card_preview(
+            card_url, (raw_bytes, sniff_image_mime_type(raw_bytes) or None), config=config,
+        )
+    except Exception as exc:
+        logger.warning("Automatic candidate card preview failed url=%s error=%r", card_url, exc)
 
 
 def _build_automatic_cover_write_guard(
@@ -660,8 +686,10 @@ def _run_cover_jobs(
                 _album_id=album_id,
             ) -> None:
                 try:
+                    candidate_payload = _automatic_candidate_payload(candidate)
+                    _remember_automatic_candidate_card_preview(candidate, candidate_payload, config, logger)
+
                     def publish_if_current() -> None:
-                        candidate_payload = _automatic_candidate_payload(candidate)
                         accepted = _publisher.publish_candidates([candidate_payload])
                         mark_improvement = getattr(
                             _publisher, "mark_automatic_improvement", None

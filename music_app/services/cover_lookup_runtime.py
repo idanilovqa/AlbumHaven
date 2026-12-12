@@ -600,10 +600,22 @@ def remote_cover_card_preview(
             return None, None
         # The lightbox opens this original after its card, so it stays remembered too.
         remember_remote_cover_image(image_url, *original)
+    return remember_remote_cover_card_preview(image_url, original, config=config, connect=connect)
+
+
+def remember_remote_cover_card_preview(
+    image_url: str,
+    original: tuple[bytes, str | None],
+    *,
+    config: Mapping[str, object],
+    connect=None,
+) -> tuple[bytes, str | None]:
+    """Shrink an already downloaded original into its card preview and keep it in this process and its row."""
     preview = remote_cover_preview(*original)
     remember_remote_cover_image(image_url, *preview, preview=True)
+    database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
     if database_url and cover_cache_writable(config) and len(preview[0]) <= _STORED_REMOTE_PREVIEW_MAX_BYTES:
-        _store_remote_cover_preview(database_url, image_url, preview, connect)
+        _store_remote_cover_preview(database_url, image_url, preview, connect or leased_connection)
     return preview
 
 

@@ -13,7 +13,8 @@ from music_app.services.ffmpeg_runtime import hidden_subprocess_creation_flags, 
 ENCODERS = {".wv": "wavpack", ".tta": "tta", ".ogg": "libvorbis", ".opus": "libopus", ".m4a": "aac"}
 
 
-def write_tagged_track(path: Path, *, seconds: int, tags: dict[str, str], frequency: int = 440) -> Path:
+def write_tagged_track(path: Path, *, seconds: int, tags: dict[str, str], frequency: int = 440,
+                       encoder: str | None = None) -> Path:
     ffmpeg = resolve_ffmpeg_executable()
     assert ffmpeg, "the WavPack and TTA tests need ffmpeg"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -21,7 +22,7 @@ def write_tagged_track(path: Path, *, seconds: int, tags: dict[str, str], freque
     subprocess.run(
         [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
          "-i", f"sine=frequency={frequency}:duration={seconds}:sample_rate=44100", "-ac", "2",
-         "-c:a", ENCODERS[path.suffix], *metadata, str(path)],
+         "-c:a", encoder or ENCODERS[path.suffix], *metadata, str(path)],
         check=True, capture_output=True, timeout=60, creationflags=hidden_subprocess_creation_flags(),
     )
     return path
@@ -29,17 +30,19 @@ def write_tagged_track(path: Path, *, seconds: int, tags: dict[str, str], freque
 
 LOSSLESS_ALBUM = ["01 - WavPack One.wv", "02 - WavPack Two.wv", "03 - TTA Three.tta", "04 - TTA Four.tta"]
 # Owner 2026-12-08 (STREAM-LOSSY-ORIGINAL-01): OGG, Opus and AAC play in their original quality in the browser.
-LOSSY_ALBUM = ["01 - Vorbis One.ogg", "02 - Opus Two.opus", "03 - AAC Three.m4a"]
+# The library indexes no .opus file (LIBRARY_AUDIO_EXTENSIONS), so the Opus track is Opus in an Ogg file.
+LOSSY_ALBUM = ["01 - Vorbis One.ogg", "02 - Opus Two.ogg", "03 - AAC Three.m4a"]
+LOSSY_ENCODERS = {"02 - Opus Two.ogg": "libopus"}
 
 
 def write_lossless_album(folder: Path, *, artist: str, album: str, year: int, seconds: int = 2,
-                         names: list[str] = LOSSLESS_ALBUM) -> list[Path]:
+                         names: list[str] = LOSSLESS_ALBUM, encoders: dict[str, str] | None = None) -> list[Path]:
     """One album of `names` (by default tracks 1-2 WavPack and 3-4 TTA), each `seconds` long."""
     return [
         write_tagged_track(folder / name, seconds=seconds, frequency=330 + 110 * number, tags={
             "artist": artist, "album_artist": artist, "album": album, "date": str(year),
             "title": Path(name).stem.partition(" - ")[2], "track": f"{number}/{len(names)}",
-        })
+        }, encoder=(encoders or {}).get(name))
         for number, name in enumerate(names, start=1)
     ]
 

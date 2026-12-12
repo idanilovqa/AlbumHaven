@@ -472,6 +472,19 @@ export class GlobalPlayerActions {
   async waitForRenderedWaveform(options = {}) {
     const selector = this.globalPlayer.waveformCanvasSelector;
     const expectedPath = String(options.path || '');
+    try {
+      await this.waitForRenderedWaveformCondition(selector, expectedPath, options);
+    } catch (error) {
+      const shown = await this.globalPlayer.readWaveformState();
+      throw new Error(
+        `No waveform was drawn for ${JSON.stringify(expectedPath)}; the player shows ${JSON.stringify(shown)}.`,
+        { cause: error },
+      );
+    }
+    return this.globalPlayer.readRenderedWaveformCheckpoint();
+  }
+
+  async waitForRenderedWaveformCondition(selector, expectedPath, options) {
     await this.globalPlayer.waitForPageCondition(({ canvasSelector, path }) => {
       const canvas = document.querySelector(canvasSelector);
       const compactPeaks = state.player?.waveform?.compactPeaks;
@@ -494,7 +507,6 @@ export class GlobalPlayerActions {
       }
       return false;
     }, { timeout: options.timeout || 60000 }, { canvasSelector: selector, path: expectedPath });
-    return this.globalPlayer.readRenderedWaveformCheckpoint();
   }
 
   async waitForWaveformPlayheadAt(seconds, options = {}) {

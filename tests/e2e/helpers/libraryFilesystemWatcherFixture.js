@@ -209,11 +209,11 @@ import json
 import sys
 from pathlib import Path
 
-from tests.py.lossless_formats_testing import LOSSLESS_ALBUM, LOSSY_ALBUM, write_lossless_album
+from tests.py.lossless_formats_testing import LOSSLESS_ALBUM, LOSSY_ALBUM, LOSSY_ENCODERS, write_lossless_album
 
-names = {"lossless": LOSSLESS_ALBUM, "lossy": LOSSY_ALBUM}[sys.argv[6]]
+names, encoders = {"lossless": (LOSSLESS_ALBUM, None), "lossy": (LOSSY_ALBUM, LOSSY_ENCODERS)}[sys.argv[6]]
 paths = write_lossless_album(Path(sys.argv[1]), artist=sys.argv[2], album=sys.argv[3], year=int(sys.argv[4]),
-                             seconds=int(sys.argv[5]), names=names)
+                             seconds=int(sys.argv[5]), names=names, encoders=encoders)
 print(json.dumps([path.name for path in paths]))
 `;
 
@@ -407,7 +407,7 @@ export async function createWatchedCueAlbumFixture({
   }
 }
 
-// One album of WavPack and TTA tracks (`formats: 'lossy'`: an OGG Vorbis, an Opus and an AAC track), `seconds` each.
+// One album of WavPack and TTA tracks (`formats: 'lossy'`: an Ogg Vorbis, an Ogg Opus and an AAC track), `seconds` each.
 export async function createWatchedLosslessAlbumFixture({
   artist, album, year, seconds, formats = 'lossless', ownedDirectoryName = `${formats}-formats-playback`, context,
   managedAppLifecycle,

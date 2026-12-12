@@ -292,6 +292,7 @@ test.describe('Loose Tracks owner defects on the web', () => {
   });
 
   test('FTC-LOOSE-OWNER-008 the auto-hidden view rail stays hidden while the gallery changes and opens once for a search that also matches Loose Tracks', { tag: '@area:gallery-search' }, async ({
+    appBarActions,
     artistPageSettingsActions,
     galleryActions,
     navigationPanelActions,
@@ -334,6 +335,13 @@ test.describe('Loose Tracks owner defects on the web', () => {
       await expect(navigation.artistsViewButton).toHaveAttribute('data-search-match', 'true');
       await expect(artistPageSettings.looseTracksSearchDotButton).toHaveAttribute('data-search-match', 'false');
       await expectViewRailHidden('a search no loose track matches');
+    });
+
+    await stepLogger.step('SIDEBAR-RETRIGGER-01: the logo back to the whole library leaves it hidden', async () => {
+      await appBarActions.openLibraryHome();
+      await galleryActions.waitForGalleryReady();
+      await expect.poll(() => new URL(page.url()).searchParams.get('artist')).toBeNull();
+      await expectViewRailHidden('the logo back to the whole library');
     });
 
     // SEARCH-SIDEBAR-01 (owner, 2026-12-06): "after side bar hide, if search finds matches in loose tracks in addition

@@ -72,6 +72,7 @@ test('FTC-PLAYER-036 a WavPack and TTA album appears in the gallery with its tag
 // for them? / Add."): in the browser an OGG Vorbis, an Opus and an AAC track start, seek to the middle and play
 // their own audio, not a FLAC copy. Opus and Vorbis decode with the vendored decoders on every browser; AAC needs
 // the browser's WebCodecs AAC decoder, and a browser without one gets FLAC.
+// The library indexes no .opus file (music_app/services/library_audio_formats.py), so the Opus track is Ogg Opus.
 const LOSSY_ARTIST = 'Lossy Formats Playback Artist';
 const LOSSY_ALBUM = 'Lossy Formats Playback Album';
 const LOSSY_YEAR = 2020;
@@ -111,7 +112,7 @@ test('FTC-PLAYER-037 an OGG Vorbis, an Opus and an AAC track each play and seek 
         artist: LOSSY_ARTIST, album: LOSSY_ALBUM, year: LOSSY_YEAR, seconds: SECONDS_PER_TRACK, formats: 'lossy',
         context, managedAppLifecycle,
       });
-      expect(fixture.fileNames.map((name) => name.split('.').at(-1))).toEqual(['ogg', 'opus', 'm4a']);
+      expect(fixture.fileNames.map((name) => name.split('.').at(-1))).toEqual(['ogg', 'ogg', 'm4a']);
       await managedAppLifecycle.restart();
       await galleryActions.goto('/?surface=albums');
       await galleryActions.waitForGalleryReady();

@@ -100,26 +100,27 @@ test('selecting a sheet never requests an album detail', async () => {
 });
 
 // Owner, 2026-12-11: "you need to put path to the cue sheet, so user can open it. and obviously open folder, if
-// the way user operates the app allows for that. for owners only". The server sends the path and folder to path
-// readers only, and allows opening a folder only to an owner on a client that can open one.
-const SHEET_PATH = 'D:\\Music\\Owner\\Untagged Rip\\AlbumHaven-CUE-No-Album.cue';
+// the way user operates the app allows for that. for owners only"; "The path should be the path to the folder, not
+// to the file". The server sends the sheet's folder to path readers only, and allows opening it only to an owner
+// on a client that can open one.
 const ownerSheet = (openLocation) => cueSheet({
-  display_path: SHEET_PATH, open_directory_paths: ['D:\\Music\\Owner\\Untagged Rip'],
+  open_directory_paths: ['D:\\Music\\Owner\\Untagged Rip'],
   allowed_actions: { 'library.files.open_location': openLocation, 'library.paths.read': true },
 });
 
-test('an owner on a client that opens folders sees the sheet path and Open In File Explorer', () => {
+test('an owner on a client that opens folders sees the sheet folder and Open In File Explorer', () => {
   const { context } = loadContext([ownerSheet(true)]);
   const html = context.buildCueSheetProblemDetail(ownerSheet(true));
   assert.match(html, /data-problematic-detail-folders="cue"><span class="utility-detail-meta-label">Path:<\/span>/);
-  assert.match(html, /<span class="utility-detail-meta-value" data-problematic-detail-folder>D:\\Music\\Owner\\Untagged Rip\\AlbumHaven-CUE-No-Album\.cue<\/span>/);
+  assert.match(html, /<span class="utility-detail-meta-value" data-problematic-detail-folder>D:\\Music\\Owner\\Untagged Rip<\/span>/);
+  assert.doesNotMatch(html, /AlbumHaven-CUE-No-Album\.cue<\/span>/, 'the Path row names the folder, not the file');
   const [button] = html.match(/<button[^>]*data-open-problematic-album-folder="1"[^>]*>/g) || [];
   assert.ok(button, 'the detail offers Open In File Explorer');
   assert.match(button, /aria-label="Open In File Explorer"/);
   assert.doesNotMatch(button, /\sdisabled/);
 });
 
-test('a client that cannot open folders shows the owner the path but no folder action', () => {
+test('a client that cannot open folders shows the owner the folder but no folder action', () => {
   const { context } = loadContext([ownerSheet(false)]);
   const html = context.buildCueSheetProblemDetail(ownerSheet(false));
   assert.match(html, /data-problematic-detail-folder>D:\\Music/);
@@ -131,4 +132,21 @@ test('a reader the server sends no path shows neither the path nor the folder ac
   const { context } = loadContext([sheet]);
   const html = context.buildCueSheetProblemDetail(sheet);
   assert.doesNotMatch(html, /data-problematic-detail-folders|data-open-problematic-album-folder|D:\\/);
+});
+
+// Owner, 2026-12-11: "All labels should start left edge under the info block". The problem label follows the
+// entry's header as an album's does (buildDetectedProblemsHtml), where the shared row aligns it with the info block;
+// the Path row is a line of the info block, as an album's.
+test('the problem label follows the header like an album\'s and the Path row is a line of the info block', () => {
+  const { context } = loadContext([ownerSheet(true)]);
+  const html = context.buildCueSheetProblemDetail(ownerSheet(true));
+  const header = html.indexOf('<div class="utility-detail-header" data-cue-sheet-problem=');
+  const summary = html.indexOf('<div class="utility-detail-summary">');
+  const folderRow = html.indexOf('data-problematic-detail-folders="cue"');
+  const actions = html.indexOf('<div class="utility-detail-header-actions">');
+  const labels = html.indexOf('<div class="utility-album-problem-labels">');
+  assert.ok(header === 0 && header < summary && summary < folderRow && folderRow < actions, 'Path sits in the info block');
+  assert.equal(html.slice(0, labels).trimEnd().endsWith('</div>\n    </div>'), true, 'the label row starts after the header');
+  assert.equal(html.slice(summary, actions).includes('utility-album-problem-labels'), false);
+  assert.match(html.slice(labels), new RegExp(`^<div class="utility-album-problem-labels"><[^>]*data-alert-label="error">${TYPE}<`));
 });

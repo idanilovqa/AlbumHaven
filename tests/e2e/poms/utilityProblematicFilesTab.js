@@ -45,9 +45,10 @@ export class UtilityProblematicFilesTab extends BasePage {
       '#utility-problematic-detail .alert-label[data-problem-exclusion-reason], '
       + '#utility-problematic-detail .utility-album-problem-content .alert-label, '
       + '#utility-problematic-detail .musicbrainz-artist-problem .utility-album-problem-labels .alert-label, '
-      + '#utility-problematic-detail [data-cue-sheet-problem] .utility-album-problem-labels .alert-label',
+      + '#utility-problematic-detail [data-cue-sheet-problem] ~ .utility-album-problem-labels .alert-label',
     );
     this.detailCueSheetProblemMessage = page.locator('#utility-problematic-detail [data-cue-sheet-problem-message]');
+    this.detailCueSheetSummary = page.locator('#utility-problematic-detail [data-cue-sheet-problem] .utility-detail-summary');
     this.detailTrackRows = page.locator(this.problematicTrackRowSelector);
     this.detailFileTypeChips = page.locator('#utility-problematic-detail .utility-file-type-chip');
     this.detailFolderRows = page.locator('#utility-problematic-detail [data-problematic-detail-folders]');
@@ -425,6 +426,17 @@ export class UtilityProblematicFilesTab extends BasePage {
         hasDuplicateFolders: Boolean(album && 'duplicate_folders' in album), allowed: album?.allowed_actions || {} };
     });
     return { rendered, payload };
+  }
+
+  /** Where a CUE sheet entry's info block, its Path label and its problem label start, in pixels. */
+  async readCueSheetDetailLefts() {
+    const left = async (locator) => (await locator.boundingBox())?.x ?? null;
+    const folderRow = this.detailFolderRows.first();
+    return {
+      summary: await left(this.detailCueSheetSummary),
+      pathLabel: await left(folderRow.locator('.utility-detail-meta-label')),
+      problemLabel: await left(this.detailProblemReasons.first()),
+    };
   }
 
   async readDetectedTrackRows() {

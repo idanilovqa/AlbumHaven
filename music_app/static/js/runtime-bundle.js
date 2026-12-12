@@ -37835,17 +37835,17 @@ function buildCueSheetProblemDetail(item) {
     item.cue_title ? `Title: ${item.cue_title}` : '',
     trackCount ? `${trackCount} track${trackCount === 1 ? '' : 's'}` : '',
   ].filter(Boolean);
-  // Its path and folder reach path readers only (owner, 2026-12-11: "put path to the cue sheet, so user can open
-  // it ... for owners only"); the folder opens only where this client may open one.
-  const canOpenFolder = Boolean(item.allowed_actions?.['library.files.open_location'])
-    && Array.isArray(item.open_directory_paths) && item.open_directory_paths.length > 0;
+  // Its folder reaches path readers only (owner, 2026-12-11: "put path to the cue sheet, so user can open it ... for
+  // owners only"; "The path should be the path to the folder, not to the file"), and opens only where this client
+  // may open one. Its Path row and problem label sit where an album's do.
+  const folders = Array.isArray(item.open_directory_paths) ? item.open_directory_paths : [];
+  const canOpenFolder = Boolean(item.allowed_actions?.['library.files.open_location']) && folders.length > 0;
   return `<div class="utility-detail-header" data-cue-sheet-problem="${escapeHtml(item.key)}">
       <div class="utility-detail-cover">${buildAlbumArtboxHtml({ state: 'missing', label: `CUE sheet ${name}` })}</div>
       <div class="utility-detail-summary">
         <h3 class="utility-detail-title">${escapeHtml(name)}</h3>
         ${facts.map((fact) => `<div class="utility-detail-meta">${escapeHtml(fact)}</div>`).join('')}
-        ${buildProblematicFolderMeta('cue', [item.display_path], 'Path', 'Paths')}
-        <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'error', message: reason })}</div>
+        ${buildProblematicFolderMeta('cue', folders, 'Path', 'Paths')}
       </div>
       ${canOpenFolder ? `<div class="utility-detail-header-actions">
         <div class="utility-detail-context-actions">
@@ -37853,6 +37853,7 @@ function buildCueSheetProblemDetail(item) {
         </div>
       </div>` : ''}
     </div>
+    <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'error', message: reason })}</div>
     <p class="utility-detail-meta" data-cue-sheet-problem-message>${escapeHtml(item.problem_message || '')}</p>`;
 }
 

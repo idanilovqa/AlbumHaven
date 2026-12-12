@@ -685,6 +685,10 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     return ((await this.utilityProblematicFilesTab.detailCueSheetProblemMessage.textContent()) || '').trim();
   }
 
+  async readCueSheetDetailLefts() {
+    return this.utilityProblematicFilesTab.readCueSheetDetailLefts();
+  }
+
   /** The folder rows of the open entry's info block, by kind, and the folders its payload carries. */
   async readSelectedDetailFolders() {
     return this.utilityProblematicFilesTab.readDetailFolders();

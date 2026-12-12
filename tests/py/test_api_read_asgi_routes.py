@@ -7061,9 +7061,10 @@ def test_asgi_problematic_cue_sheet_path_and_folder_reach_only_path_readers(
     app, asgi_app, monkeypatch, can_read_paths, can_open_location,
 ):
     """Owner, 2026-12-11: "you need to put path to the cue sheet, so user can open it. and obviously open folder,
-    if the way user operates the app allows for that. for owners only". A CUE sheet entry of a list page or a
-    search carries its path and folder to path readers only, and the actions that say whether this client may
-    open the folder; no other reader's response holds the path or its folder."""
+    if the way user operates the app allows for that. for owners only"; "The path should be the path to the folder,
+    not to the file". A CUE sheet entry of a list page or a search carries its folder to path readers only, never
+    the sheet's own path, and the actions that say whether this client may open the folder; no other reader's
+    response holds the folder."""
     from pathlib import PurePath
     from types import SimpleNamespace
 
@@ -7104,7 +7105,8 @@ def test_asgi_problematic_cue_sheet_path_and_folder_reach_only_path_readers(
             assert "display_path" not in item and "open_directory_paths" not in item
             assert "Untagged Rip" not in body.decode("utf-8"), "no path or folder of the sheet leaves"
             continue
-        assert item["display_path"] == _CUE_SHEET_PATH
+        assert "display_path" not in item and "AlbumHaven-CUE-No-Album.cue" not in json.dumps(
+            {key: value for key, value in item.items() if key != "name"}), "the sheet's own path never leaves"
         assert item["open_directory_paths"] == [str(PurePath(_CUE_SHEET_PATH).parent)]
 
 

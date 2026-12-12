@@ -6260,8 +6260,102 @@ def test_cover_inventory_seed_republishes_only_what_changed(tmp_path, monkeypatc
     monkeypatch.setattr(cover_workflow, "resolve_album_root_from_track_paths", lambda _config, _paths: root)
     monkeypatch.setattr(local_cover_inventory, "LocalCoverInventoryRepository", Repository)
     monkeypatch.setattr(local_cover_inventory, "discover_local_cover_inventory", lambda *_args: [{"path": "cover.jpg"}])
+    monkeypatch.setattr(isolatedLibraryApp, "_pending_relation_marks", lambda _url: False)
     isolatedLibraryApp.seed_cover_lookup_local_inventory("postgresql://fixture", tmp_path)
     assert done == writes
+
+
+@pytest.mark.parametrize("pending, drains", [
+    # ready: nothing pending before, the publish marks the album -> the seed drains its own mark.
+    ([False, True, False], 1),
+    # the publish marked nothing -> no drain.
+    ([False, False], 0),
+    # missing/deploy: the fixture's own marks are pending -> kept for the app's first start.
+    ([True], 0),
+])
+def test_cover_inventory_seed_drains_only_the_relation_marks_it_made(tmp_path, monkeypatch, pending, drains):
+    import psycopg
+    from music_app.services import cover_workflow, local_cover_inventory, scoped_relation_projection
+
+    root = tmp_path / "Mastodon" / "Crack The Skye"
+    replays = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, *_args):
+            return [("track.mp3",)]
+
+    class Repository:
+        def __init__(self, _config):
+            pass
+
+        def get(self, _root):
+            return None
+
+        def root_for_tracks(self, _paths):
+            return root
+
+        def request_context(self, *_args, **_kwargs):
+            pass
+
+        publish_context = publish = request_context
+
+    answers = iter(pending)
+    monkeypatch.setattr(psycopg, "connect", lambda _url: Connection())
+    monkeypatch.setattr(cover_workflow, "resolve_album_root_from_track_paths", lambda _config, _paths: root)
+    monkeypatch.setattr(local_cover_inventory, "LocalCoverInventoryRepository", Repository)
+    monkeypatch.setattr(local_cover_inventory, "discover_local_cover_inventory", lambda *_args: [{"path": "cover.jpg"}])
+    monkeypatch.setattr(isolatedLibraryApp, "_pending_relation_marks", lambda _url: next(answers))
+    monkeypatch.setattr(scoped_relation_projection, "ensure_pending_relation_projection_ready",
+                        lambda config, **options: replays.append((config, options)))
+    isolatedLibraryApp.seed_cover_lookup_local_inventory("postgresql://fixture", tmp_path)
+    assert replays == [({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://fixture"}, {"keyed_only": True})] * drains
+    assert next(answers, "consumed") == "consumed"
+
+
+def test_cover_inventory_seed_fails_when_its_replay_leaves_marks(tmp_path, monkeypatch):
+    import psycopg
+    from music_app.services import cover_workflow, local_cover_inventory, scoped_relation_projection
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, *_args):
+            return [("track.mp3",)]
+
+    class Repository:
+        def __init__(self, _config):
+            pass
+
+        def get(self, _root):
+            return None
+
+        def root_for_tracks(self, _paths):
+            return tmp_path
+
+        def request_context(self, *_args, **_kwargs):
+            pass
+
+        publish_context = publish = request_context
+
+    answers = iter([False, True, True])
+    monkeypatch.setattr(psycopg, "connect", lambda _url: Connection())
+    monkeypatch.setattr(cover_workflow, "resolve_album_root_from_track_paths", lambda _config, _paths: tmp_path)
+    monkeypatch.setattr(local_cover_inventory, "LocalCoverInventoryRepository", Repository)
+    monkeypatch.setattr(local_cover_inventory, "discover_local_cover_inventory", lambda *_args: [])
+    monkeypatch.setattr(isolatedLibraryApp, "_pending_relation_marks", lambda _url: next(answers))
+    monkeypatch.setattr(scoped_relation_projection, "ensure_pending_relation_projection_ready", lambda config, **options: None)
+    with pytest.raises(RuntimeError, match="left pending relation marks"):
+        isolatedLibraryApp.seed_cover_lookup_local_inventory("postgresql://fixture", tmp_path)
 
 
 def test_provider_storage_policy_seed_fails_unless_it_resolves_one_album(monkeypatch):

@@ -288,12 +288,30 @@ def test_a_frozen_image_names_the_journal_rows_it_holds(capsys):
             rows = [("2",)] if "local_relation_dirty_albums" in text else []
             return type("Result", (), {"fetchall": lambda self: rows})()
 
-    image.report_pending_journal(Connection(), "started")
+    image.report_pending_journal(Connection(), "missing")
     line = capsys.readouterr().out.strip()
     assert line.startswith("[golden-image-pending-journal] ")
     assert json.loads(line.split(" ", 1)[1]) == {
-        "variant": "started", "pending": {"library.local_relation_dirty_albums": ["2"]},
+        "variant": "missing", "pending": {"library.local_relation_dirty_albums": ["2"]},
+        "reason": image.PENDING_JOURNAL_REASONS["missing"],
     }
+
+
+@pytest.mark.parametrize("variant", ["ready", "started"])
+def test_a_settled_image_may_not_freeze_with_pending_journal_rows(variant, capsys):
+    class Connection:
+        def __init__(self, pending):
+            self.pending = pending
+
+        def execute(self, statement, *_args):
+            text = statement.as_string(None)
+            rows = [("2",)] if self.pending and "problematic_index_dirty_albums" in text else []
+            return type("Result", (), {"fetchall": lambda self: rows})()
+
+    with pytest.raises(RuntimeError, match=f"the {variant} image would freeze with pending journal rows"):
+        image.report_pending_journal(Connection(True), variant)
+    image.report_pending_journal(Connection(False), variant)
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1].split(" ", 1)[1])["pending"] == {}
 
 
 @pytest.mark.parametrize("identity", [("c" * 64, "ready"), (KEY, "missing"), (KEY, "started")])

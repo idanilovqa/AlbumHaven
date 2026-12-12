@@ -325,10 +325,17 @@ def prepare_in_child(preparation: str, database_url: str) -> None:
 # Journal rows an image should not hold: work a start or a case would drain later, charged to whichever
 # case happens to trigger the drain (P9-CI-033).
 PENDING_JOURNAL_TABLES = ("library.local_relation_dirty_albums", "library.problematic_index_dirty_albums")
+# The images that may freeze with pending journal rows, and why. Any other image holding one fails.
+PENDING_JOURNAL_REASONS = {
+    "missing": "The fixture as shipped: its database carries the marks its writer left, which the app's "
+               "first start drains (the cold-start cases).",
+    "deploy": "The shipped fixture after the deploy step only; the app's first start drains its marks.",
+}
 
 
 def report_pending_journal(connection: Any, variant: str) -> None:
-    """Prints, as one diagnostic line, the pending journal rows (album ids only) the image freezes with."""
+    """Prints, as one diagnostic line, the pending journal rows (album ids only) the image freezes with, and
+    refuses the freeze when the image may hold none (PENDING_JOURNAL_REASONS)."""
     pending = {}
     for table in PENDING_JOURNAL_TABLES:
         schema, name = table.split(".")
@@ -338,7 +345,11 @@ def report_pending_journal(connection: Any, variant: str) -> None:
         ).fetchall()
         if rows:
             pending[table] = [row[0] for row in rows]
-    print("[golden-image-pending-journal] " + json.dumps({"variant": variant, "pending": pending}), flush=True)
+    print("[golden-image-pending-journal] " + json.dumps({
+        "variant": variant, "pending": pending, "reason": PENDING_JOURNAL_REASONS.get(variant) if pending else None,
+    }), flush=True)
+    if pending and variant not in PENDING_JOURNAL_REASONS:
+        raise RuntimeError(f"the {variant} image would freeze with pending journal rows: {sorted(pending)}")
 
 
 def freeze_variant(

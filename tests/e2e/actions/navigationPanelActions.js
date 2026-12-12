@@ -10,6 +10,8 @@ export class NavigationPanelActions {
     if (await mobileButton.isVisible()) {
       if (await mobileButton.getAttribute('aria-expanded') !== 'true') await mobileButton.click();
       await expect(this.navigationPanel.artistRail).toHaveAttribute('aria-hidden', 'false');
+      // The phone drawer slides in from off screen (180 ms); its tree can be scrolled only once it is all shown.
+      await expect(this.navigationPanel.artistRail).toBeInViewport({ ratio: 1 });
       return;
     }
     await this.showArtistsTree();

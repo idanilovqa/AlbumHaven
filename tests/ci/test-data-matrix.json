@@ -46524,7 +46524,7 @@
       "artist-tree-fold-preview-monotonic-card-tops",
       "artist-tree-fold-preview-ends-at-settled-layout"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",

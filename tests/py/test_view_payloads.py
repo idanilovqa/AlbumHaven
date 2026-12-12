@@ -7158,7 +7158,7 @@ def test_public_safe_album_payload_strips_private_app_rating_but_preserves_share
 def test_home_payload_contract_shapes_loose_tracks_without_probing_them_at_production_track_count(
     app, monkeypatch, interaction_id, build,
 ):
-    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+    from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair
     from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
     music_dir = Path(app.config["MUSIC_DIR"])
@@ -7195,14 +7195,17 @@ def test_home_payload_contract_shapes_loose_tracks_without_probing_them_at_produ
         assert len(payload["non_album_tracks"]) == track_count
         return counts
 
-    measure_scale_pair(
+    entry = _checked_in_entries()[interaction_id]
+    small, large = measure_scale_pair(
         interaction_id=interaction_id,
         small=20,
         large=160_000,
         run=run,
-        budgets={"filesystem_enumerations": 0, "stat_calls": 2, "open_calls": 0, "sql_statements": 2},
-        growth=("stat_calls", 0),
+        budgets=entry["budgets"],
+        growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]),
     )
+    # The registered growth is the real-Postgres contract's (scanned_rows); here the probes do not grow at all.
+    assert large.stat_calls == small.stat_calls
 
 
 def test_non_album_candidates_load_library_roots_once_per_build(tmp_path, monkeypatch):

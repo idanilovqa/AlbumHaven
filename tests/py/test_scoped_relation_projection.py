@@ -570,7 +570,7 @@ def test_support_gallery_artist_keeps_existing_canonical_alias_without_source_ex
             assert params == {'library_id': 1, 'names': ['A', 'guest alias']}
             return Cursor()
 
-    aliases = scoped._published_aliases(Connection(), 1, {'A', 'guest alias'})
+    aliases = scoped.published_aliases(Connection(), 1, {'A', 'guest alias'})
     snapshot = _prepare_root_gallery_snapshot([
         {'artist_name': 'A', 'album_id': 2, 'album_key': 'various artists::soundtrack',
          'album_title': 'Soundtrack', 'album_release_year': 2026},

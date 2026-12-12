@@ -1492,98 +1492,34 @@ def test_asgi_bootstrap_and_refresh_routes_preserve_payloads_and_redirect(app, m
     assert library_state["scan_progress_samples"] == []
 
 
-def test_asgi_view_data_reads_published_library_before_file_payload(app, monkeypatch):
-    from music_app.routes import api_read_asgi_routes
-
-    hydrate_calls = []
-    build_calls = []
-
+def _stub_view_data_shapes_none_of_postgres(monkeypatch, api_read_asgi_routes):
+    """A /view-data request that none of the Postgres reads answers, with in-memory hydration and building recorded."""
+    calls = []
     monkeypatch.setattr(api_read_asgi_routes, "_is_postgres_root_sidebar_request", lambda _request: False)
     monkeypatch.setattr(api_read_asgi_routes, "_is_postgres_selected_artist_request", lambda _request: False)
     monkeypatch.setattr(api_read_asgi_routes, "_is_postgres_album_search_request", lambda _request: False)
     monkeypatch.setattr(api_read_asgi_routes, "_is_postgres_root_album_browse_request", lambda _request: False)
     monkeypatch.setattr(api_read_asgi_routes, "_unsupported_postgres_album_search_response", lambda _request: None)
     monkeypatch.setattr(api_read_asgi_routes, "_unsupported_postgres_root_album_browse_response", lambda _request: None)
-
-    def fake_request_library_hydration(library_state, _config, _logger):
-        hydrate_calls.append("requested")
-        library_state["albums"] = [SimpleNamespace(name="Hydrated")]
-        return True
-
-    def fake_build_view_payload(*, library_state=None, **_kwargs):
-        build_calls.append(list(library_state.get("albums", [])))
-        return {
-            "query": "",
-            "selected_artist": "",
-            "album_count": 1,
-            "artist_count": 1,
-            "artist_groups": [],
-            "artists_sidebar": [],
-        }
-
-    monkeypatch.setattr(api_read_asgi_routes, "request_library_hydration_for_state", fake_request_library_hydration)
-    monkeypatch.setattr(api_read_asgi_routes, "build_view_payload", fake_build_view_payload)
-
-    asgi_app = _make_asgi_app(app)
-    status, _headers, body = _run_asgi_request(
-        asgi_app,
-        "GET",
-        "/view-data",
-        query={"surface": "albums"},
-    )
-
-    assert status == 200
-    assert _decode_json(body)["album_count"] == 1
-    assert hydrate_calls == ["requested"]
-    assert len(build_calls) == 1
-    assert len(build_calls[0]) == 1
-    assert getattr(build_calls[0][0], "name", "") == "Hydrated"
+    monkeypatch.setattr(api_read_asgi_routes, "request_library_hydration_for_state",
+                        lambda *_args, **_kwargs: calls.append("hydrate") or True)
+    return calls
 
 
-def test_asgi_view_data_omit_sidebar_skips_cached_library_hydration_for_follow_up_payloads(app, monkeypatch):
+@pytest.mark.parametrize("query", [{"surface": "albums"}, {"surface": "albums", "omit_sidebar": "1"}])
+def test_asgi_view_data_never_hydrates_or_builds_the_in_memory_library(app, monkeypatch, query):
+    """Audit 2026-12-09 L20: persistence is Postgres-only. A request shape no Postgres read answers is a 400; it never
+    hydrates the in-memory library or builds a view from it (formerly: it hydrated, then built from the file payload)."""
     from music_app.routes import api_read_asgi_routes
 
-    hydrate_calls = []
-    build_calls = []
-
-    monkeypatch.setattr(api_read_asgi_routes, "_is_postgres_root_sidebar_request", lambda _request: False)
-    monkeypatch.setattr(api_read_asgi_routes, "_is_postgres_selected_artist_request", lambda _request: False)
-    monkeypatch.setattr(api_read_asgi_routes, "_is_postgres_album_search_request", lambda _request: False)
-    monkeypatch.setattr(api_read_asgi_routes, "_is_postgres_root_album_browse_request", lambda _request: False)
-    monkeypatch.setattr(api_read_asgi_routes, "_unsupported_postgres_album_search_response", lambda _request: None)
-    monkeypatch.setattr(api_read_asgi_routes, "_unsupported_postgres_root_album_browse_response", lambda _request: None)
-
-    def fake_request_library_hydration(*_args):
-        hydrate_calls.append("requested")
-        return True
-
-    def fake_build_view_payload(*, library_state=None, **_kwargs):
-        build_calls.append(list(library_state.get("albums", [])))
-        return {
-            "query": "",
-            "selected_artist": "",
-            "album_count": 0,
-            "artist_count": 0,
-            "artist_groups": [],
-            "artists_sidebar": [],
-        }
-
-    monkeypatch.setattr(api_read_asgi_routes, "request_library_hydration_for_state", fake_request_library_hydration)
-    monkeypatch.setattr(api_read_asgi_routes, "build_view_payload", fake_build_view_payload)
-
+    calls = _stub_view_data_shapes_none_of_postgres(monkeypatch, api_read_asgi_routes)
     asgi_app = _make_asgi_app(app)
     asgi_app.state.library_state["albums"] = []
-    status, _headers, body = _run_asgi_request(
-        asgi_app,
-        "GET",
-        "/view-data",
-        query={"surface": "albums", "omit_sidebar": "1"},
-    )
+    status, _headers, body = _run_asgi_request(asgi_app, "GET", "/view-data", query=query)
 
-    assert status == 200
-    assert _decode_json(body)["album_count"] == 0
-    assert hydrate_calls == []
-    assert build_calls == [[]]
+    assert status == 400
+    assert _decode_json(body)["error_code"] == "unsupported_view_data_request"
+    assert calls == []
 
 
 def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monkeypatch):
@@ -2308,7 +2244,9 @@ def test_bootstrap_reports_the_inventory_revision_read_before_its_view(monkeypat
     assert payload["bootstrap"]["inventoryMutationRevision"] == 41
 
 
-def test_explicit_home_startup_keeps_legacy_hydration(monkeypatch):
+def test_explicit_home_startup_pages_through_the_published_gallery(monkeypatch):
+    """Audit 2026-12-09 H4: Home's startup reads one page of the published gallery (formerly unpaged, which counted
+    the whole library); the rest of its view state still reaches the repository."""
     from music_app.routes import web_asgi
     from starlette.datastructures import QueryParams
     captured = {}
@@ -2319,8 +2257,9 @@ def test_explicit_home_startup_keeps_legacy_hydration(monkeypatch):
     initial, _, _ = web_asgi._build_postgres_root_startup_view(
         config={}, query_args=QueryParams("surface=home&category=local"), library_state={},
     )
-    assert captured["query_params"].get("gallery_page_size") is None
+    assert captured["query_params"].get("gallery_page_size") == "8"
     assert captured["query_params"].get("surface") == "home"
+    assert captured["query_params"].get("category") == "local"
     assert initial["initial_view_partial"] is True
 
 
@@ -2353,7 +2292,10 @@ def test_index_logs_actual_bootstrap_counts(app, monkeypatch):
     assert event["template_elapsed_ms"] + 0.02 >= (
         event["template_worker_wait_ms"] + event["template_work_elapsed_ms"])
 
-def test_pending_gallery_bootstrap_renders_bounded_preview_and_hydrates_without_scan(app, monkeypatch):
+def test_pending_gallery_bootstrap_renders_the_pending_shell_and_hydrates_without_scan(app, monkeypatch):
+    """Audit 2026-12-09 H4/H6: before the gallery is published, / renders the pending shell (formerly a bounded
+    preview read from the whole library) and hydrates from /view-data, which answers pending until then; it never
+    starts a scan."""
     from music_app.routes import web_asgi
 
     original_builder = web_asgi._build_postgres_root_startup_view
@@ -2365,30 +2307,9 @@ def test_pending_gallery_bootstrap_renders_bounded_preview_and_hydrates_without_
         def __init__(self, _config):
             pass
 
-        def build_root_startup_preview_payload(
-            self, *, query_params, library_state, bounded_gallery_only=False,
-        ):
-            calls.append((query_params.get("gallery_page_size"), bounded_gallery_only))
-            if query_params.get("gallery_page_size") is not None:
-                raise web_asgi.GalleryProjectionPending("not ready")
-            return {
-                "artist_groups": [{
-                    "artist": "Preview Artist",
-                    "artist_display": "Preview Artist",
-                    "albums": [{"key": "preview-album", "name": "Preview Album", "tracks": []}],
-                    "sections": [],
-                }],
-                "primary_artist_groups": [],
-                "family_artist_groups": [],
-                "artists_sidebar": [{
-                    "artist": "Preview Artist",
-                    "artist_display": "Preview Artist",
-                    "count": 1,
-                }],
-                "artist_count": 1,
-                "album_count": 1,
-                "initial_view_partial": True,
-            }
+        def build_root_startup_preview_payload(self, *, query_params, library_state):
+            calls.append(query_params.get("gallery_page_size"))
+            raise web_asgi.GalleryProjectionPending("not ready")
 
     monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", PendingRepository)
     monkeypatch.setattr(web_asgi.state_service, "start_background_refresh_for_state",
@@ -2397,13 +2318,14 @@ def test_pending_gallery_bootstrap_renders_bounded_preview_and_hydrates_without_
     status, _, body = _run_asgi_request(asgi_app, "GET", "/")
     assert status == 200
     payload = _extract_bootstrap_payload_from_shell(body)
-    assert calls == [("8", False), (None, True)]
-    assert payload["bootstrap"]["startupPreview"]["mode"] == "fresh_preview"
-    assert payload["initial_view"]["artist_groups"][0]["artist"] == "Preview Artist"
+    assert calls == ["8"]
+    assert payload["initial_view"]["gallery_projection_pending"] is True
+    assert payload["initial_view"]["artist_groups"] == []
+    assert payload["initial_view"]["artists_sidebar"] == []
+    assert payload["bootstrap"]["startupPreview"]["mode"] == "empty_shell"
     hydration = payload["bootstrap"]["startupHydration"]
     assert hydration["required"] is True
-    assert "payload_tier=sidebar" in hydration["endpoint"]
-    assert "gallery_page_size=50" in hydration["followupEndpoint"]
+    assert "/view-data" in hydration["endpoint"]
     assert asgi_app.state.library_state["cold_scan_pending"] is False
     assert asgi_app.state.library_state["cold_scan_handoff_status"] == "idle"
 
@@ -2452,12 +2374,8 @@ def test_news_page_builds_over_the_postgres_home_without_the_in_memory_library(a
                 "artists_sidebar": [{"artist": "Broadcast", "artist_display": "Broadcast", "count": 1}],
             }
 
-    def forbidden_in_memory_build(**_kwargs):
-        raise AssertionError("News must not build the in-memory library view with Postgres browse")
-
     monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
     monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", FakeRepository)
-    monkeypatch.setattr(web_asgi, "build_news_payload", forbidden_in_memory_build)
 
     payload = web_asgi._build_news_page_payload(
         _news_request(app, {"albums": [], "scan_in_progress": False}, "tab=history&source=suggestion"),
@@ -2471,27 +2389,29 @@ def test_news_page_builds_over_the_postgres_home_without_the_in_memory_library(a
     assert payload["discovery_center"]["active_tab"] == "history"
 
 
-def test_news_page_reads_the_root_without_an_unpublished_projection(app, monkeypatch):
+def test_news_page_renders_the_pending_shell_without_an_unpublished_projection(app, monkeypatch):
+    """Audit 2026-12-09 H4: before the gallery is published, News renders its page over the pending root view
+    (formerly an unprojected read of the whole library); it reads the projection once."""
     from music_app.routes import web_asgi
 
-    projected_calls: list[bool] = []
+    home_calls: list[str] = []
 
     class PendingProjectionRepository:
         def __init__(self, _config):
             pass
 
-        def build_home_payload(self, *, query_params, library_state=None, projected=True):
-            projected_calls.append(projected)
-            if projected:
-                raise web_asgi.GalleryProjectionPending("Gallery is being prepared.")
-            return {"surface": {"active": "home"}, "shell_layout": {}, "artists_sidebar": []}
+        def build_home_payload(self, *, query_params, library_state=None):
+            home_calls.append("projected")
+            raise web_asgi.GalleryProjectionPending("Gallery is being prepared.")
 
     monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
     monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", PendingProjectionRepository)
 
     payload = web_asgi._build_news_page_payload(_news_request(app, {"scan_in_progress": False}))
 
-    assert projected_calls == [True, False]
+    assert home_calls == ["projected"]
+    assert payload["gallery_projection_pending"] is True
+    assert payload["artist_groups"] == []
     assert payload["shell_layout"]["slots"]["main_content"]["content_kind"] == "discovery_center_page"
 
 
@@ -2507,28 +2427,29 @@ def test_news_page_reads_the_postgres_home_while_a_scan_runs(app, monkeypatch):
             assert library_state["scan_in_progress"] is True
             return {"surface": {"active": "home"}, "shell_layout": {"slots": {"main_content": {}}}}
 
-    def forbidden_in_memory_build(**_kwargs):
-        raise AssertionError("A scan must not make News build the in-memory library view")
-
     monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
     monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", FakeRepository)
-    monkeypatch.setattr(web_asgi, "build_news_payload", forbidden_in_memory_build)
 
     payload = web_asgi._build_news_page_payload(_news_request(app, {"scan_in_progress": True}, "tab=history"))
 
     assert payload["shell_layout"]["slots"]["main_content"]["surface_ref"] == "news"
 
 
-def test_news_page_uses_the_in_memory_home_only_without_postgres(app, monkeypatch):
+def test_news_page_never_builds_the_in_memory_home(app, monkeypatch):
+    """Audit 2026-12-09 L20: persistence is Postgres-only, so News always reads Home's Postgres payload, also during a
+    scan; it never builds from the in-memory library (formerly it did without Postgres browse)."""
     from music_app.routes import web_asgi
 
-    def forbidden_repository(_config):
-        raise AssertionError("Without Postgres browse News has no repository to read")
+    class HomeRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_home_payload(self, *, query_params, library_state=None):
+            return {"surface": {"active": "home"}, "shell_layout": {}, "artists_sidebar": []}
 
     monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: False)
-    monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", forbidden_repository)
-    monkeypatch.setattr(web_asgi, "build_news_payload", lambda **kwargs: {"kind": "news", "tab": kwargs["tab"]})
+    monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", HomeRepository)
 
     payload = web_asgi._build_news_page_payload(_news_request(app, {"scan_in_progress": True}, "tab=history"))
 
-    assert payload == {"kind": "news", "tab": "history"}
+    assert payload["shell_layout"]["slots"]["main_content"]["content_kind"] == "discovery_center_page"

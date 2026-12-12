@@ -860,11 +860,15 @@ def test_live_the_automatic_write_stamp_reaches_no_client_payload(shared, monkey
             (shared.b["id"],),
         ).fetchone()["stamp"]
     assert stamp, "the job's write was not stamped, so this proves nothing"
+    from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+
+    # The gallery is its published page (the whole-library root read is deleted, audit 2026-12-09 S9).
+    ensure_gallery_projection_ready(shared.config)
     repository = PostgresLibraryBrowseRepository(shared.config)
     payloads = {
         "album details": repository.build_album_detail_payload_by_id(shared.b["id"]),
         "album cards": repository.build_album_payloads_by_track_paths(shared.paths_b),
-        "gallery": repository.build_root_album_browse_payload(query_params={}),
+        "gallery": repository.build_root_startup_preview_payload(query_params={"gallery_page_size": 50}),
         "artist": repository.build_selected_artist_payload(query_params={"artist": "Owner"}),
         "search": repository.build_search_payload(query_params={"q": "Other Album", "surface": "albums"}),
         "sidebar": repository.build_root_sidebar_payload(query_params={}),

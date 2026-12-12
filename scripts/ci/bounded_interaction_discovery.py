@@ -5,7 +5,8 @@ owners found by name, and every thread or executor target. Direct filesystem
 enumeration in an interactive entrypoint is rejected outright; filesystem/media
 work reached through helpers is reported so the registry can demand a runtime
 contract; any interactive path that reaches a registered library-scale
-operation is rejected at any depth, as is work a registry entry forbids
+operation, or walks or copies a registered library-state collection, is
+rejected at any depth, as is work a registry entry forbids
 itself (`forbiddenWork`: named operations a scoped save must not reach, or
 `library-state-scan`, any walk or copy of the whole library state); an
 `async def` route, websocket or
@@ -48,6 +49,7 @@ import logging
 import re
 import sys
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1155,6 +1157,89 @@ def _direct_hazards(definition: Definition, looped: bool, module: Module | None 
     return hazards
 
 
+# Library SQL (BI-20, audit 2026-12-09). Discovery cannot know how many rows a statement reads: a query that
+# aggregates every album into one row looks as cheap as a keyed one. So every SQL text that names a registered
+# library table (`librarySqlTables`) and that a route or middleware reaches is reported, and the validator demands
+# a contract for that route whose budgets cap `scanned_rows`, the table rows Postgres read to answer it, measured
+# on a real database at the small and production cardinalities. A whole-library read then fails its budget.
+_SQL_TABLE_REFERENCE = re.compile(
+    r'\b(?:from|join)\s+(?:only\s+)?(?:"?[a-z_]+"?\.)?"?(?P<table>[a-z_][a-z0-9_]*)"?'
+    r'|,\s*"?[a-z_]+"?\."?(?P<listed>[a-z_][a-z0-9_]*)"?\s*(?:(?:as\s+)?(?!(?:where|join|group|order|on)\b)\w+\s*)?'
+    r'(?:,|\b(?:where|join|group|order|on)\b|\)|$)',
+    re.IGNORECASE,
+)
+
+
+def _sql_text(node: ast.AST | None, module: Module, modules: Mapping[str, Module], depth: int = 0) -> str:
+    """The SQL a string expression spells: literals, f-strings (an interpolation reads as `x`), `+`
+    concatenations, and module-level constants named here or imported from another module."""
+    if node is None or depth > 4:
+        return ""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else ""
+    if isinstance(node, ast.JoinedStr):
+        return "".join(_sql_text(part, module, modules, depth) if isinstance(part, ast.Constant) else "x" for part in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _sql_text(node.left, module, modules, depth + 1) + _sql_text(node.right, module, modules, depth + 1)
+    if isinstance(node, ast.Name):
+        if node.id in module.assignments:
+            return " ".join(_sql_text(value, module, modules, depth + 1) for value in module.assignments[node.id])
+        imported = module.imports.get(node.id)
+        if imported and imported[1] and imported[0] in modules:
+            source = modules[imported[0]]
+            return " ".join(_sql_text(value, source, modules, depth + 1) for value in source.assignments.get(imported[1], ()))
+        return ""
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        imported = module.imports.get(node.value.id)
+        # `import a.b as m` or `from a import b`: the attribute's module is `a.b`.
+        source = modules.get(imported[0] if imported[1] is None else f"{imported[0]}.{imported[1]}") if imported else None
+        if source is not None:
+            return " ".join(_sql_text(value, source, modules, depth + 1) for value in source.assignments.get(node.attr, ()))
+    return ""
+
+
+def _docstring_ids(definition: Definition) -> set[int]:
+    body = getattr(definition.node, "body", None) or []
+    first = body[0] if body else None
+    return {id(first.value)} if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) else set()
+
+
+def _library_sql_hazards(
+    definition: Definition, module: Module, modules: Mapping[str, Module], tables: frozenset[str],
+) -> list[dict[str, object]]:
+    """SQL text in the function itself, or in a string constant it names, here or imported (`_READ_PAGE_SQL`)."""
+    if not tables:
+        return []
+    docstrings = _docstring_ids(definition)
+    nested = set()
+    found: dict[str, int] = {}
+    for node in _own_nodes(definition):
+        if isinstance(node, (ast.JoinedStr, ast.BinOp)):
+            nested.update(id(child) for child in ast.walk(node) if child is not node)
+    for node in _own_nodes(definition):
+        if id(node) in docstrings or id(node) in nested:
+            continue
+        if isinstance(node, (ast.Constant, ast.JoinedStr, ast.BinOp, ast.Attribute)) or (
+            isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+        ):
+            text = _sql_text(node, module, modules)
+        else:
+            continue
+        for match in _SQL_TABLE_REFERENCE.finditer(text):
+            table = (match.group("table") or match.group("listed")).casefold()
+            if table in tables:
+                found.setdefault(table, node.lineno)
+    return [{
+        "rule": "BI-20",
+        "operation": f"library-sql:{table}",
+        "path": definition.path,
+        "function": definition.qualname,
+        "line": line,
+        "enumeration": False,
+        "library_sql": True,
+    } for table, line in sorted(found.items())]
+
+
 # Library-state scans. The in-memory library state holds the whole library in
 # registered collections (`library_state["albums"]`); a loop, comprehension, or
 # copy over one of them is library-sized work. A receiver is library state by
@@ -1665,6 +1750,30 @@ def _callees(definition: Definition, index: Index) -> list[tuple[Definition, boo
                 pending.extend((call, in_loop) for call in _lambda_calls(argument))
             else:
                 found.extend((target, in_loop, node.lineno, node) for target in resolve(_callable_target(argument)))
+        found.extend((method, in_loop, node.lineno, node) for method in _dispatched_by_name(node, targets, index))
+    return found
+
+
+def _getattr_parameters(definition: Definition) -> set[str]:
+    """Parameters the function looks a method up by (`method = getattr(service, method_name, None)`)."""
+    parameters = set(_parameter_names(definition))
+    return {
+        item.args[1].id for item in _own_nodes(definition)
+        if isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id == "getattr"
+        and len(item.args) >= 2 and isinstance(item.args[1], ast.Name) and item.args[1].id in parameters
+    }
+
+
+def _dispatched_by_name(node: ast.Call, targets: list[Definition], index: Index) -> list[Definition]:
+    """A method a call names by string for a callee that looks it up with `getattr`
+    (`_call_service(request, "list_present_artist_review")`): the app method of that name runs (audit 2026-12-09:
+    without this, a route reaching SQL through a name-dispatched service was never walked)."""
+    found = []
+    for target in targets:
+        for parameter in _getattr_parameters(target):
+            argument = _argument_for(node, target, parameter)
+            if isinstance(argument, ast.Constant) and isinstance(argument.value, str) and argument.value not in PROTOCOL_METHODS:
+                found.extend(index.methods_by_name.get(argument.value, []))
     return found
 
 
@@ -2547,6 +2656,7 @@ def analyze_python_repository(
     *,
     library_scale_operations: list[str] | tuple[str, ...] = (),
     library_state_collections: list[str] | tuple[str, ...] = (),
+    library_sql_tables: list[str] | tuple[str, ...] = (),
     forbidden_work: dict[str, set[str]] | None = None,
     overrides: dict[str, str] | None = None,
 ) -> dict[str, list[dict[str, object]]]:
@@ -2568,6 +2678,7 @@ def analyze_python_repository(
     library_scale = set(library_scale_operations)
     definition_keys = {definition.key for definition in _all_definitions(modules)}
     collections = set(library_state_collections)
+    library_tables = frozenset(table.casefold() for table in library_sql_tables)
     entrypoints: list[dict[str, object]] = []
     hazards: list[dict[str, object]] = []
     hazard_cache: dict[tuple[int, bool], list[dict[str, object]]] = {}
@@ -2649,8 +2760,21 @@ def analyze_python_repository(
                 hazard_cache[cache_key] = [
                     *_direct_hazards(current, looped, index.modules[current.module]),
                     *library_state.scans(current, bound),
+                    *_library_sql_hazards(current, index.modules[current.module], index.modules, library_tables),
                 ]
             for hazard in hazard_cache[cache_key]:
+                if hazard.get("library_sql"):
+                    # Only a request waits on it: background work is bounded by its own contracts.
+                    if interactive:
+                        hazards.append({
+                            **{key: value for key, value in hazard.items() if key not in {"enumeration", "library_sql"}},
+                            "entrypoint": entry["key"],
+                            "depth": depth,
+                            "via": via,
+                            "reject": False,
+                            "librarySql": True,
+                        })
+                    continue
                 if hazard.get("whole_alias_map"):
                     if interactive:
                         hazards.append({
@@ -2690,8 +2814,11 @@ def analyze_python_repository(
                     "entrypoint": entry["key"],
                     "depth": depth,
                     "via": via,
+                    # A route or middleware never walks or copies the whole in-memory library at any depth
+                    # (audit 2026-12-09, H24/H25): it reads what it shows by key from Postgres. Elsewhere an
+                    # entry rejects the scan only where it forbids it itself.
                     "reject": (interactive and rejected) or (
-                        "library-state-scan" in forbidden
+                        (interactive or "library-state-scan" in forbidden)
                         and hazard["operation"].startswith("library-state-scan:")
                     ),
                 })
@@ -2850,6 +2977,7 @@ def main(argv: list[str] | None = None) -> int:
             args.root,
             library_scale_operations=_registry_names(args.registry, "libraryScaleOperations", "operation"),
             library_state_collections=_registry_names(args.registry, "libraryStateCollections", "collection"),
+            library_sql_tables=_registry_names(args.registry, "librarySqlTables", "table"),
             forbidden_work=_forbidden_work(args.registry),
             overrides=overrides,
         )

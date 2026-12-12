@@ -280,3 +280,28 @@ test('retained navigation metadata keeps subtitle and year structure through upd
   tree.updateItem(row, {});
   assert.equal(meta.children.length, 0);
 });
+
+test('a windowed list answers by position: held rows, unknown rows as null, the whole length', () => {
+  const tree = harness();
+  const rows = ['C', 'D', 'E'].map(artist => ({ artist }));
+  const list = tree.windowedList(rows, 2, 9);
+
+  assert.equal(list.length, 9);
+  assert.equal(list.windowed, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(list.slice(1, 6))), [null, { artist: 'C' }, { artist: 'D' }, { artist: 'E' }, null]);
+  assert.equal(list.findIndex(item => item.artist === 'D'), 3);
+  assert.equal(list.findIndex(item => item.artist === 'Z'), -1);
+  assert.equal(list.holds(2, 5), true);
+  assert.equal(list.holds(1, 5), false);
+  assert.equal(list.holds(4, 6), false);
+  assert.equal(tree.windowedList(rows).windowed, false, 'a plain list is the window of itself');
+});
+
+test('a window request centres the wanted positions inside the list', () => {
+  const tree = harness();
+
+  assert.deepEqual({ ...tree.windowRequest(500, 660, 20000, 200) }, { start: 480, size: 200 });
+  assert.deepEqual({ ...tree.windowRequest(0, 160, 20000, 200) }, { start: 0, size: 200 });
+  assert.deepEqual({ ...tree.windowRequest(19840, 20000, 20000, 200) }, { start: 19800, size: 200 });
+  assert.deepEqual({ ...tree.windowRequest(0, 50, 50, 200) }, { start: 0, size: 200 });
+});

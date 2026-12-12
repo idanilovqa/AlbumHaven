@@ -15,12 +15,11 @@ def test_scoped_missing_gallery_candidates_are_filtered_before_materialization()
 
 @pytest.mark.parametrize("build", [
     lambda: browse._root_gallery_membership_sql(candidate_albums_only=True),
-    browse._root_gallery_page_rows_sql,
     browse._exact_artist_match_sql,
     browse._selected_artist_preview_sql,
     browse._artist_preview_rows_sql,
     browse._search_preview_sql,
-], ids=["membership", "page_rows", "exact_artist", "selected_artist_preview", "artist_preview", "search_preview"])
+], ids=["membership", "exact_artist", "selected_artist_preview", "artist_preview", "search_preview"])
 def test_every_named_album_read_finds_eligible_tracks_by_key(build):
     # Measured 2026-12-01: joined, the planner paired each named album with a full read of the library's files
     # (2.3 billion comparisons for 14,671 albums). Each album's tracks, then each track's files, by index.
@@ -35,6 +34,15 @@ def test_every_named_album_read_finds_eligible_tracks_by_key(build):
             "and keyed.scan_cache_stale is false offset 0") in eligible
     body = eligible.split(") as candidate_file", 1)[1].split("eligible_album_tracks", 1)[0]
     assert "library.local_tracks" not in body and "library.local_track_files" not in body
+
+
+@pytest.mark.parametrize("named_artists", [False, True])
+def test_page_and_preview_album_rows_read_no_track_or_file(named_artists):
+    # root-gallery-v7: each album's eligible track count and duration ride in its membership payload.
+    sql = browse._root_gallery_page_rows_sql(named_artists=named_artists)
+    assert "library.local_albums.id = any(%(gallery_album_ids)s::bigint[])" in sql
+    assert "select keyed.* from library.local_album_featured_artists keyed" in sql
+    assert "local_tracks" not in sql and "local_track_files" not in sql
 
 
 def test_incremental_rows_preserve_root_oracle_sort_and_occurrence_identity():

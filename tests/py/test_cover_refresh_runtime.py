@@ -67,7 +67,7 @@ def test_manual_admission_exceptions_report_failed_not_cancelled(runtime_config,
     with pytest.raises(RuntimeError, match="admission failed"):
         cover_refresh_runtime.start_manual_cover_refresh(
             config=runtime_config, logger=logger, cache_lock=threading.Lock(),
-            get_state=lambda: state, start_background_refresh=lambda **kwargs: None,
+            get_state=lambda: state, get_file_cache_snapshot=lambda: {"track": {"album": "Album"}},
             build_cover_jobs=fail if failure_phase == "preparation" else lambda **kwargs: [{"folder": "Artist/Album"}],
             submit_cover_job=fail, refresh_manual_cover_artwork_worker=lambda *args: None,
         )
@@ -99,7 +99,7 @@ def test_start_manual_cover_refresh_queues_after_indexing(runtime_config, logger
         config=runtime_config,
         logger=logger,
         get_state=lambda: library_state,
-        start_background_refresh=lambda **kwargs: background_calls.append(kwargs),
+        get_file_cache_snapshot=lambda: {},
         build_cover_jobs=lambda **kwargs: [],
         submit_cover_job=lambda *args: None,
         refresh_manual_cover_artwork_worker=lambda force_search: None,
@@ -118,8 +118,12 @@ def test_start_manual_cover_refresh_queues_after_indexing(runtime_config, logger
     assert library_state["pending_cover_refresh_force_search"] is True
 
 
-def test_start_manual_cover_refresh_starts_background_scan_when_index_missing(runtime_config, logger):
-    background_calls = []
+def test_start_manual_cover_refresh_plans_from_the_indexed_candidates_without_an_in_memory_library(
+    runtime_config, logger,
+):
+    """Audit 2026-12-09 (L15): with no scan running, an empty in-memory library is no reason to scan; the
+    batch plans from the candidates the indexed library names."""
+    planned = []
     library_state = {}
 
     result = cover_refresh_runtime.start_manual_cover_refresh(
@@ -127,15 +131,16 @@ def test_start_manual_cover_refresh_starts_background_scan_when_index_missing(ru
         config=runtime_config,
         logger=logger,
         get_state=lambda: library_state,
-        start_background_refresh=lambda **kwargs: background_calls.append(kwargs),
-        build_cover_jobs=lambda **kwargs: [],
+        get_file_cache_snapshot=lambda: {"track-1": {"album": "Album"}},
+        build_cover_jobs=lambda file_cache, **kwargs: planned.append(dict(file_cache)) or [],
         submit_cover_job=lambda *args: None,
         refresh_manual_cover_artwork_worker=lambda force_search: None,
         force_search=False,
     )
 
-    assert result["queued_after_indexing"] is True
-    assert background_calls == [{"force": True, "scan_mode": "background"}]
+    assert result["queued_after_indexing"] is False
+    assert [set(file_cache) for file_cache in planned] == [{"track-1"}]
+    assert "file_cache" not in library_state
 
 
 def test_start_manual_cover_refresh_uses_persisted_snapshot_without_full_scan(
@@ -151,7 +156,6 @@ def test_start_manual_cover_refresh_uses_persisted_snapshot_without_full_scan(
         config=runtime_config,
         logger=logger,
         get_state=lambda: library_state,
-        start_background_refresh=lambda **kwargs: background_calls.append(kwargs),
         build_cover_jobs=lambda **kwargs: [{"folder": "Artist/Album"}],
         submit_cover_job=lambda *args: submitted.append(args),
         refresh_manual_cover_artwork_worker=lambda force_search, prepared: None,
@@ -163,8 +167,9 @@ def test_start_manual_cover_refresh_uses_persisted_snapshot_without_full_scan(
     assert result["queued_after_indexing"] is False
     assert result["queued_count"] == 1
     assert len(submitted) == 1
-    assert library_state["file_cache"] == snapshot
-    assert library_state["file_cache"] is submitted[0][2][0].file_cache
+    # The batch plans from the candidates; the in-memory library never receives them (audit 2026-12-09).
+    assert submitted[0][2][0].file_cache == snapshot
+    assert "file_cache" not in library_state
 
 
 def test_start_manual_cover_refresh_can_defer_snapshot_preparation(
@@ -179,7 +184,6 @@ def test_start_manual_cover_refresh_can_defer_snapshot_preparation(
         config=runtime_config,
         logger=logger,
         get_state=lambda: library_state,
-        start_background_refresh=lambda **kwargs: pytest.fail("unexpected scan"),
         build_cover_jobs=lambda **kwargs: [{"folder": "Artist/Album"}],
         submit_cover_job=lambda *args: submitted.append(args),
         refresh_manual_cover_artwork_worker=lambda force_search, prepared: None,
@@ -201,7 +205,7 @@ def test_start_manual_cover_refresh_can_defer_snapshot_preparation(
     prepare, *prepare_args = submitted.pop()
     prepare(*prepare_args)
 
-    assert library_state["file_cache"] == snapshot
+    assert "file_cache" not in library_state, "the candidates are never published as the library"
     assert library_state["covers_total"] == 1
     assert len(submitted) == 1
 
@@ -219,7 +223,7 @@ def test_start_manual_cover_refresh_returns_direct_status_snapshot(runtime_confi
         config=runtime_config,
         logger=logger,
         get_state=lambda: library_state,
-        start_background_refresh=lambda **kwargs: None,
+        get_file_cache_snapshot=lambda: {"track-1": {"album": "Album"}},
         build_cover_jobs=lambda **kwargs: [{"folder": "Artist/Album"}],
         submit_cover_job=lambda *args: submitted.append(args),
         refresh_manual_cover_artwork_worker=lambda force_search, prepared: invoked.append((force_search, prepared)),
@@ -264,7 +268,6 @@ def test_start_manual_cover_refresh_request_builds_jobs_from_snapshot(runtime_co
         config=runtime_config,
         logger=logger,
         get_state=lambda: library_state,
-        start_background_refresh=lambda **kwargs: background_calls.append(kwargs),
         get_file_cache_snapshot=lambda: {"track-1": {"album": "Album"}},
         submit_cover_job=lambda *args: submitted.append(args),
         refresh_unsuccessful_cover_artwork=lambda **kwargs: None,
@@ -312,7 +315,6 @@ def test_start_manual_cover_refresh_request_queues_with_explicit_dependencies_ou
         config=runtime_config,
         logger=logger,
         get_state=lambda: library_state,
-        start_background_refresh=lambda **kwargs: None,
         get_file_cache_snapshot=lambda: {"track-1": {"album": "Album"}},
         submit_cover_job=lambda *args: submitted.append(args),
         refresh_unsuccessful_cover_artwork=lambda **kwargs: None,
@@ -474,6 +476,8 @@ def test_run_background_cover_refresh_worker_runs_supplied_callback():
 
 def test_run_manual_cover_refresh_worker_preserves_completed_progress_on_failure():
     library_state = {
+        "cover_generation": 3,
+        "scan_generation": 4,
         "covers_in_progress": True,
         "covers_processed": 5,
         "covers_total": 7,
@@ -486,6 +490,11 @@ def test_run_manual_cover_refresh_worker_preserves_completed_progress_on_failure
             force_search=False,
             get_state=lambda: library_state,
             refresh_unsuccessful_cover_artwork=lambda **kwargs: (_ for _ in ()).throw(RuntimeError("boom")),
+            prepared=(cover_refresh_runtime.CoverRefreshContext(
+                library_state=library_state, file_cache={}, separate_release_keys=set(),
+                cover_cache=None, image_extensions={".jpg"}, user_agent="AlbumHavenTests/1.0",
+                scan_generation=4, cover_generation=3,
+            ), [{"folder": "Artist/Album"}]),
         )
 
     assert library_state["covers_last_error"] == "boom"
@@ -498,7 +507,7 @@ def test_run_manual_cover_refresh_worker_preserves_completed_progress_on_failure
     assert library_state["covers_current_folder"] == ""
 
 
-@pytest.fixture(params=["background", "manual", "prepared"])
+@pytest.fixture(params=["background", "prepared"])
 def cover_worker_runner(request):
     state = {
         "covers_in_progress": True, "cover_generation": 3, "scan_generation": 4,
@@ -729,6 +738,7 @@ def test_refresh_cover_artwork_for_track_paths_request_logs_no_jobs_found(runtim
         logger=logger,
         log_app_event=lambda *args, **kwargs: None,
         track_paths={"track-1"},
+        load_album_entries=lambda: {},
         force_search=True,
         select_manual_track_cover_refresh_jobs=lambda **kwargs: [],
         build_cover_jobs=lambda current_file_cache, **kwargs: [],
@@ -757,56 +767,6 @@ def test_refresh_cover_artwork_for_track_paths_request_logs_no_jobs_found(runtim
     ]
 
 
-def test_refresh_unsuccessful_cover_artwork_request_uses_bumped_cover_generation(runtime_config, logger):
-    selected = []
-    executed = []
-    logged = []
-    library_state = {
-        "file_cache": {"track-1": {"album": "Album"}},
-        "cover_generation": 7,
-    }
-
-    result = cover_refresh_runtime.refresh_unsuccessful_cover_artwork_request(
-        get_state=lambda: library_state,
-        cache_lock=threading.Lock(),
-        config=runtime_config,
-        logger=logger,
-        log_app_event=lambda *args, **kwargs: None,
-        force_search=False,
-        select_manual_bulk_cover_refresh_jobs=lambda **kwargs: selected.append(kwargs) or [{"folder": "Artist/Album"}],
-        build_cover_jobs=lambda current_file_cache, **kwargs: [
-            {"folder": "Artist/Album", "track_paths": list(current_file_cache)}
-        ],
-        run_cover_jobs=lambda **kwargs: (
-            library_state.__setitem__("covers_in_progress", False),
-            executed.append(kwargs),
-            {
-                "changed": True,
-                "processed": 1,
-                "downloaded": 1,
-                "skipped": 0,
-                "failed": 0,
-                "downloaded_paths": ["cover.jpg"],
-                "job_results": [],
-            },
-        )[2],
-        log_cover_refresh_completion=lambda **kwargs: logged.append(kwargs),
-        bulk_negative_cache_ttl_seconds=654.0,
-        job_workers=2,
-    )
-
-    assert result["changed"] is True
-    assert len(selected) == 1
-    assert len(executed) == 1
-    assert executed[0]["cover_generation"] == 8
-    assert executed[0]["config"] is runtime_config
-    assert executed[0]["logger"] is logger
-    assert executed[0]["negative_cache_ttl_seconds"] == 654.0
-    assert executed[0]["job_workers"] == 2
-    assert len(logged) == 1
-    assert logged[0]["mode"] == "manual-bulk"
-
-
 @pytest.mark.parametrize("failure_stage", ["planning", "submission"])
 @pytest.mark.parametrize("newer_request", [False, True])
 def test_manual_preparation_failure_cleans_only_owned_request(runtime_config, logger, failure_stage, newer_request):
@@ -830,7 +790,7 @@ def test_manual_preparation_failure_cleans_only_owned_request(runtime_config, lo
     with pytest.raises(RuntimeError, match="isolated preparation failure"):
         cover_refresh_runtime.start_manual_cover_refresh(
             config=runtime_config, logger=logger, get_state=lambda: state, cache_lock=lock,
-            start_background_refresh=lambda **kw: pytest.fail("Unexpected scan"),
+            get_file_cache_snapshot=lambda: {"track": {"album": "Album"}},
             build_cover_jobs=plan, submit_cover_job=submit,
             refresh_manual_cover_artwork_worker=lambda force_search, prepared: None,
         )
@@ -919,7 +879,7 @@ def test_manual_preparation_reservation_rechecks_competing_start(runtime_config,
     def start():
         return cover_refresh_runtime.start_manual_cover_refresh(
             config=runtime_config, logger=logger, get_state=lambda: state,
-            start_background_refresh=lambda **kw: pytest.fail("Unexpected scan"),
+            get_file_cache_snapshot=lambda: {"track": {"album": "Album"}},
             build_cover_jobs=lambda **kw: [{"folder": "Artist/Album"}],
             submit_cover_job=lambda *args: submitted.append(args),
             refresh_manual_cover_artwork_worker=lambda force_search, prepared: None,
@@ -970,8 +930,6 @@ def test_prepared_manual_start_preserves_change_after_validation(runtime_config,
     result = cover_refresh_runtime.refresh_unsuccessful_cover_artwork_request(
         get_state=lambda: state, cache_lock=lock, config=runtime_config, logger=logger,
         log_app_event=lambda *args, **kw: None, force_search=True,
-        select_manual_bulk_cover_refresh_jobs=lambda **kw: pytest.fail("Must reuse prepared jobs"),
-        build_cover_jobs=lambda *args, **kw: pytest.fail("Must reuse prepared jobs"),
         run_cover_jobs=lambda **kw: executions.append(kw) or {"changed": False, "processed": 1},
         log_cover_refresh_completion=lambda **kw: None,
         bulk_negative_cache_ttl_seconds=321, job_workers=2, prepared=(context, jobs),
@@ -999,14 +957,12 @@ def test_manual_submission_reuses_preparation_and_rejects_stale_work(runtime_con
         return cover_refresh_runtime.refresh_unsuccessful_cover_artwork_request(
             get_state=lambda: state, cache_lock=threading.Lock(), config=runtime_config, logger=logger,
             log_app_event=lambda *args, **kw: None,
-            select_manual_bulk_cover_refresh_jobs=lambda **kw: planned.append(kw) or jobs,
-            build_cover_jobs=lambda *args, **kw: jobs, run_cover_jobs=execute,
+            run_cover_jobs=execute,
             log_cover_refresh_completion=lambda **kw: None,
             bulk_negative_cache_ttl_seconds=321, job_workers=2, **kwargs,
         )
     result = cover_refresh_runtime.start_manual_cover_refresh_request(
         cache_lock=threading.Lock(), config=runtime_config, logger=logger, get_state=lambda: state,
-        start_background_refresh=lambda **kwargs: pytest.fail("unexpected scan"),
         get_file_cache_snapshot=lambda: snapshots.append(True) or snapshot,
         submit_cover_job=lambda *args: submitted.append(args),
         refresh_unsuccessful_cover_artwork=refresh, force_search=True,

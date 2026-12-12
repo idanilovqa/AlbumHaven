@@ -416,3 +416,63 @@ def test_a_problematic_files_contract_measured_with_the_index_off_is_rejected(mo
         measure_scale_pair(**options)
     monkeypatch.setenv("ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED", "1")
     measure_scale_pair(**options)
+
+
+def test_scanned_rows_sum_rows_each_relation_scan_read_including_filtered_rows():
+    from tests.py.bounded_interactions import scanned_table_rows
+
+    # An aggregate returning one row over a 60,000-row seq scan that filtered 59,000 away, joined per loop
+    # to an index scan: what Postgres read, not what came back.
+    plan = {
+        "Node Type": "Aggregate", "Actual Rows": 1, "Actual Loops": 1,
+        "Plans": [{
+            "Node Type": "Nested Loop", "Actual Rows": 1_000, "Actual Loops": 1,
+            "Plans": [
+                {"Node Type": "Seq Scan", "Relation Name": "local_tracks", "Actual Rows": 1_000,
+                 "Rows Removed by Filter": 59_000, "Actual Loops": 1},
+                {"Node Type": "Index Scan", "Relation Name": "local_albums", "Actual Rows": 1, "Actual Loops": 1_000},
+                {"Node Type": "CTE Scan", "Actual Rows": 5, "Actual Loops": 1},
+            ],
+        }],
+    }
+    assert scanned_table_rows(plan) == 61_000
+
+
+@pytest.mark.parametrize(("statement", "treatment"), [
+    ("select 1", "measure"),
+    ("  -- leading comment\n  with x as (select 1) select * from x", "measure"),
+    ("/* c */ SELECT id FROM local_albums FOR UPDATE", "measure"),
+    ("(select id from local_albums) union (select id from local_tracks)", "measure"),
+    # Writes run in a savepoint that is rolled back, so they are measured too.
+    ("insert into t select * from local_albums", "measure"),
+    ("with changed as (update local_albums set x = 1 returning id) select id from changed", "measure"),
+    ("select pg_advisory_xact_lock(188)", "measure"),
+    # A comment or literal never decides: neither hides a read nor fakes a write.
+    ("select id from local_albums -- delete from t", "measure"),
+    ("select 'nextval(' as x from local_albums", "measure"),
+    # A side effect a rollback keeps is not re-run; if the statement reads a relation, it is an unmeasured read.
+    ("select pg_advisory_lock(188)", "skip"),
+    ("select setval('s', 5)", "skip"),
+    ("insert into t (id) select setval('s', id) from local_albums", "unmeasured"),
+    # A sequence gap is the only trace a rolled-back nextval leaves, so it is measured.
+    ("insert into t (id) select nextval('s') from local_albums", "measure"),
+    ("lock table local_albums", "skip"),
+    (None, "unmeasured"),
+])
+def test_scanned_rows_measure_every_statement_that_can_run_again(statement, treatment):
+    from tests.py.bounded_interactions import scanned_rows_treatment
+
+    assert scanned_rows_treatment(statement) == treatment
+
+
+def test_a_scanned_rows_contract_allows_no_unmeasured_read():
+    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+
+    interaction_id = "py:routes/example.py#route"
+    entry = {"id": interaction_id, "cardinalities": {"small": 1, "production": 2},
+             "budgets": {"scanned_rows": 10}, "growth": {"metric": "scanned_rows", "largeMinusSmallMax": 0}}
+    with pytest.raises(AssertionError, match="could not be measured"):
+        measure_scale_pair(
+            interaction_id=interaction_id, small=1, large=2, run=lambda _size: OperationCounts(unmeasured_reads=1),
+            budgets={"scanned_rows": 10}, growth=("scanned_rows", 0), registry={"interactions": [entry]},
+        )

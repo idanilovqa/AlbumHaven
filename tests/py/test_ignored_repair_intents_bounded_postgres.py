@@ -15,7 +15,7 @@ import psycopg
 import pytest
 
 from tests.e2e.support import isolatedPostgres
-from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair
 from tests.py.test_isolated_postgres_live import (
     _dedicated_database_urls_or_skip,
     _finish_live_startup,
@@ -27,11 +27,15 @@ PUBLICATION_LOCK = "hashtext('album-haven:local-inventory-publication')"
 DRAIN_THREAD = "albumhaven-ignored-repair-intents"
 
 
-def _entry(music_dir, relative, album, number=1, year=2026):
+def _entry(music_dir, relative, album, number=1, year=2026, write=True):
+    """A track's scan entry; ``write`` also writes its file (an unread track of a large library need not)."""
     path = Path(music_dir) / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"media fixture")
-    return {"path": str(path), "mtime": path.stat().st_mtime, "size": path.stat().st_size, "album": album,
+    if write:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"media fixture")
+    stat = path.stat() if write else None
+    return {"path": str(path), "mtime": stat.st_mtime if stat else 1.0, "size": stat.st_size if stat else 13,
+            "album": album,
             "album_artist": "Owner", "artist": "Owner", "title": f"{album} song {number}", "track_number": number,
             "disc_number": 1, "duration_seconds": 180, "year": year, "edition": "", "album_rating": 0,
             "library_root_id": "intents-main", "library_root_category": "main_library", "exception_type": None}
@@ -80,15 +84,57 @@ def seeded_app(monkeypatch, tmp_path):
         isolatedPostgres.reset_application_tables(setup_url)
 
 
+def _analyzed(setup_url):
+    """Fresh planner statistics for the seeded rows, as a served library has them: without them Postgres
+    plans a small fixture's keyed read as a sequential scan, and scanned_rows would grow with the fixture."""
+    with psycopg.connect(setup_url, autocommit=True) as connection:
+        connection.execute("analyze")
+
+
 @contextlib.contextmanager
-def _counted(counts):
+def _scanned_rows(counts):
+    """The table rows Postgres read for every read the request's connections run (audit 2026-12-09, BI-20):
+    each read runs once more under EXPLAIN ANALYZE in a savepoint (bounded_interactions._count_scanned_rows).
+    Background threads (the index's maintenance, the intents drain) are their own interactions: left out."""
+    from tests.py.bounded_interactions import _count_scanned_rows
+
+    original = psycopg.Cursor.execute
+    measuring = threading.local()
+
+    def execute(self, query, params=None, *args, **kwargs):
+        if not getattr(measuring, "active", False) and not threading.current_thread().name.startswith("albumhaven-"):
+            measuring.active = True
+            try:
+                _count_scanned_rows(self.connection, counts, query, params)
+            finally:
+                measuring.active = False
+        return original(self, query, params, *args, **kwargs)
+
+    psycopg.Cursor.execute = execute
+    try:
+        yield counts
+    finally:
+        psycopg.Cursor.execute = original
+
+
+@contextlib.contextmanager
+def _counted(counts, *, scan_rows=False):
     """Every statement the app's connections run for the measured work, and the time each spends on the
     publication lock. The background drain a pending Ignore queues is its own interaction (measured below):
-    its statements are left out, even when one ends after the request did."""
+    its statements are left out, even when one ends after the request did. ``scan_rows`` also counts the table
+    rows the reads made Postgres read (``scanned_rows``)."""
+    if scan_rows:
+        with _scanned_rows(counts), _counted(counts):
+            yield counts
+        return
     original = psycopg.Connection.execute
 
     def execute(self, query, params=None, *args, **kwargs):
         if threading.current_thread().name.startswith(DRAIN_THREAD):
+            return original(self, query, params, *args, **kwargs)
+        if isinstance(query, str) and query.strip() == "":
+            # The pool's liveness check (ConnectionPool.check_connection) on a lease idle past
+            # postgres_connections._IDLE_CHECK_SECONDS: it follows elapsed time (a large seed's), not the route.
             return original(self, query, params, *args, **kwargs)
         started = time.perf_counter()
         cursor = None
@@ -127,7 +173,9 @@ def _album_problem(app):
     """The seeded album's first album-scope problem, as Problematic Files offers it to Ignore."""
     from tests.py.asgi_testing import decode_json, run_asgi_request
 
-    status, _headers, body = run_asgi_request(app, "GET", "/utilities/problematic-files")
+    # Found by name: the list answers one page, which a large library's other albums can fill.
+    status, _headers, body = run_asgi_request(app, "GET", "/utilities/problematic-files",
+                                              query={"q": "Ignored Album", "limit": "50"})
     assert status == 200, body
     item = next(item for item in decode_json(body)["items"] if item["name"] == "Ignored Album")
     status, _headers, body = run_asgi_request(app, "GET", "/utilities/problematic-files/detail",
@@ -158,7 +206,8 @@ def _unignore(app, problem):
 # The routes' budgets (tests/ci/bounded-interactions.json): a held publication is waited on for at most
 # PUBLICATION_WAIT_MS (500), so a request's wait stays under a second, and the statements do not grow.
 ROUTES = {
-    "py:routes/api_wave_a_asgi_routes.py#create_problem_ignores": (_ignore, {"sql_statements": 11, "lock_wait_ms": 1000}),
+    "py:routes/api_wave_a_asgi_routes.py#create_problem_ignores": (
+        _ignore, {"sql_statements": 11, "lock_wait_ms": 1000, "scanned_rows": 273}),
     "py:routes/api_wave_a_asgi_routes.py#revert_problem_ignore": (_unignore, {"sql_statements": 9, "lock_wait_ms": 1000}),
 }
 
@@ -169,19 +218,20 @@ def test_live_ignore_routes_answer_pending_within_a_second_during_a_held_publica
     seed, setup_url = seeded_app
     for interaction_id, (route, budgets) in ROUTES.items():
 
-        def run(unrelated, route=route):
+        def run(unrelated, route=route, budgets=budgets):
             app, _config = seed(unrelated)
             problem = _album_problem(app)
             if route is _unignore:
                 assert _ignore(app, problem) == "applied"
+            _analyzed(setup_url)
             counts = OperationCounts()
-            with _held_publication(setup_url), _counted(counts):
+            with _held_publication(setup_url), _counted(counts, scan_rows="scanned_rows" in budgets):
                 assert route(app, problem) == "pending"
             ignored_repair_intents.wait_for_background_work()
             return counts
 
         measure_scale_pair(interaction_id=interaction_id, small=SIZES[0], large=SIZES[1], run=run,
-                           budgets=budgets, growth=("sql_statements", 0))
+                           budgets=budgets, growth=("scanned_rows" if "scanned_rows" in budgets else "sql_statements", 0))
 
 
 def test_live_drain_applies_only_the_kept_intents(seeded_app, monkeypatch):
@@ -262,12 +312,14 @@ def test_live_rules_route_lays_pending_intents_over_its_page_without_growing(see
         assert gone not in {item["row_key"] for item in rule.get("items") or []}
         return counts
 
-    measure_scale_pair(
+    entry = _checked_in_entries()["py:routes/api_wave_a_asgi_routes.py#utility_rules"]
+    small, large = measure_scale_pair(
         interaction_id="py:routes/api_wave_a_asgi_routes.py#utility_rules",
         small=SIZES[0], large=SIZES[1], run=run,
-        budgets={"sql_statements": 2, "pending_intent_rows": 2, "track_reference_statements": 1},
-        growth=("sql_statements", 0),
+        budgets=entry["budgets"], growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]),
     )
+    # The registered growth is the scanned_rows contract's; the route's statements do not grow with the library.
+    assert large.sql_statements == small.sql_statements
 
 
 def _page(app, limit="50", *, indexed=False):
@@ -319,8 +371,9 @@ def test_live_problematic_files_page_lays_pending_intents_over_its_page_without_
         with _held_publication(setup_url):
             assert _unignore(app, kept["Missing cover art"]) == "pending"
             assert _ignore(app, pending["Missing cover art"]) == "pending"
+        _analyzed(setup_url)
         counts = OperationCounts()
-        with _counted(counts):
+        with _counted(counts, scan_rows=True):
             shown = _page(app, indexed=True)
         assert "Missing cover art" in shown["A Kept Album"]["problem_reasons"]
         assert "A Pending Album" not in shown
@@ -330,7 +383,7 @@ def test_live_problematic_files_page_lays_pending_intents_over_its_page_without_
     measure_scale_pair(
         interaction_id="py:routes/api_read_asgi_routes.py#utilities_problematic_files",
         small=SIZES[0], large=SIZES[1], run=run,
-        budgets={"sql_statements": 19, "pending_intent_rows": 5}, growth=("sql_statements", 0),
+        budgets={"sql_statements": 19, "pending_intent_rows": 5, "scanned_rows": 290}, growth=("scanned_rows", 0),
     )
 
 

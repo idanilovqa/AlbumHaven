@@ -23,6 +23,10 @@ function tree(sidebar, visible = [], indexed = []) {
     serverTree: (sidebar) => JSON.parse(JSON.stringify(
       context.withPendingArtistTreeEdits(sidebar).map(({ artist, count }) => [artist, count]))),
     settle: (id, options) => context.settleArtistTreeEdit(id, options),
+    // A root tree held a window at a time (0374): ranks [start, start + rows) of `count` artists.
+    window: (start, count) => Object.assign(context.state.view, { artists_sidebar_start: start, artist_count: count }),
+    state: () => context.state.view,
+    serverWindow: (view) => context.applyPendingArtistTreeEditsToView(view),
     read: () => JSON.parse(JSON.stringify(context.state.view.artists_sidebar.map(({ artist, count }) => [artist, count]))),
   };
 }
@@ -160,4 +164,52 @@ test('a credit the server splits into several artists is left to the server', ()
     [{ key: 'alpha::x', album_artist: 'Alpha', tracks: [{ artist: 'Alpha feat. Beta' }] }]);
 
   assert.deepEqual(view.read(), [['Alpha', 1]]);
+});
+
+test('a windowed tree changes only inside its window and keeps its count with it', () => {
+  const view = tree([entry('Gamma', 2), entry('Kappa', 1), entry('Omega', 4)]);
+  view.window(10, 50);
+
+  // Held: its count. New and sorting among the held rows: inserted, and the tree counts one more artist.
+  view.apply({ key: 'x::1', album_artist: 'Gamma', tracks: [] }, [{ key: 'x::1', album_artist: 'Lambda', tracks: [] }]);
+  assert.deepEqual(view.read(), [['Gamma', 1], ['Kappa', 1], ['Lambda', 1], ['Omega', 4]]);
+  assert.equal(view.state().artist_count, 51);
+  assert.equal(view.state().artists_sidebar_start, 10);
+
+  // Sorting before the window's first row or after its last: left to the next window read.
+  view.apply({ key: 'x::2', album_artist: 'Omega', tracks: [] }, [{ key: 'x::2', album_artist: 'Alpha', tracks: [] }]);
+  view.apply({ key: 'x::3', album_artist: 'Omega', tracks: [] }, [{ key: 'x::3', album_artist: 'Zeta', tracks: [] }]);
+  assert.deepEqual(view.read(), [['Gamma', 1], ['Kappa', 1], ['Lambda', 1], ['Omega', 2]]);
+  assert.equal(view.state().artist_count, 51);
+
+  // A held artist that loses its last album leaves the window and the count.
+  view.apply({ key: 'x::4', album_artist: 'Kappa', tracks: [] }, [{ key: 'x::4', album_artist: 'Omega', tracks: [] }]);
+  assert.deepEqual(view.read(), [['Gamma', 1], ['Lambda', 1], ['Omega', 3]]);
+  assert.equal(view.state().artist_count, 50);
+});
+
+test('a window at the start of the tree takes an artist sorting before its first row', () => {
+  const view = tree([entry('Gamma', 2), entry('Kappa', 1)]);
+  view.window(0, 900);
+
+  view.apply({ key: 'x::1', album_artist: 'Gamma', tracks: [] }, [{ key: 'x::1', album_artist: 'Alpha', tracks: [] }]);
+
+  assert.deepEqual(view.read(), [['Alpha', 1], ['Gamma', 1], ['Kappa', 1]]);
+  assert.equal(view.state().artist_count, 901);
+});
+
+test('a window the server sends shows the saves still being written', () => {
+  const view = tree([entry('Gamma', 2)]);
+  view.apply({ key: 'x::1', album_artist: 'Gamma', tracks: [] }, [{ key: 'x::1', album_artist: 'Lambda', tracks: [] }]);
+
+  const sent = view.serverWindow({
+    artists_sidebar: [entry('Gamma', 2), entry('Kappa', 1), entry('Omega', 1)],
+    artists_sidebar_start: 40,
+    artist_count: 300,
+  });
+
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.artists_sidebar.map(({ artist, count }) => [artist, count]))),
+    [['Gamma', 1], ['Kappa', 1], ['Lambda', 1], ['Omega', 1]]);
+  assert.equal(sent.artist_count, 301);
+  assert.equal(sent.artists_sidebar_start, 40);
 });

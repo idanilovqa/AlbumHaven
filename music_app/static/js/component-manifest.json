@@ -1118,6 +1118,7 @@
     },
     "js/runtime/gallery-refresh-and-status.js": {
       "requires": [
+        "js/navigation-tree.js",
         "js/runtime/browser-navigation-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
@@ -1232,6 +1233,7 @@
         "js/runtime/markup-format-helpers.js",
         "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/notification-ui-helpers.js",
+        "js/runtime/optimistic-artist-tree.js",
         "js/runtime/pending-projection-fetch.js",
         "js/runtime/playback-control-cluster.js",
         "js/runtime/player-and-waveform.js",

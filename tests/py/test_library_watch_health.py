@@ -1247,25 +1247,26 @@ def test_problematic_files_endpoint_includes_path_free_operational_health_when_a
                 }
             ]
 
+    class EmptyPostgresLibrary:
+        """The Postgres library with no problematic album: the list route's only source (audit 2026-12-09 L20)."""
+
+        def __init__(self, _config):
+            pass
+
+        def build_problematic_files_page(self, **_page):
+            return {"count": 0, "items": [], "initial_detail": None}
+
     app = create_asgi_app()
     app.state.library_watch_health_service = FakeHealthService()
     monkeypatch.setattr(
         api_read_asgi_routes,
         "select_runtime_persistence_adapter",
         lambda *_args, **_kwargs: type(
-            "Selection", (), {"effective_backend": "unavailable"}
+            "Selection", (), {"effective_backend": "postgres"}
         )(),
     )
-    monkeypatch.setattr(
-        api_read_asgi_routes,
-        "_library_hydration_pending_for_asgi",
-        lambda _request: None,
-    )
-    monkeypatch.setattr(
-        api_read_asgi_routes,
-        "build_problematic_albums_payload",
-        lambda **_kwargs: {"count": 0, "items": [], "initial_detail": None},
-    )
+    monkeypatch.setattr(api_read_asgi_routes, "PostgresLibraryBrowseRepository", EmptyPostgresLibrary)
+    monkeypatch.setattr(api_read_asgi_routes, "load_problematic_artist_items", lambda _request, **_page: [])
     monkeypatch.setattr(
         api_read_asgi_routes,
         "allowed_actions_for_request",

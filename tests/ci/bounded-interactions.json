@@ -72,6 +72,56 @@
       "reason": "One entry per indexed track file; iterating or copying it is proportional to library track count."
     }
   ],
+  "librarySqlTables": [
+    {
+      "table": "local_albums",
+      "reason": "One row per album in the library."
+    },
+    {
+      "table": "local_tracks",
+      "reason": "One row per track in the library."
+    },
+    {
+      "table": "local_track_files",
+      "reason": "One row per track file in the library."
+    },
+    {
+      "table": "local_artists",
+      "reason": "One row per artist in the library."
+    },
+    {
+      "table": "local_album_featured_artists",
+      "reason": "Featured-artist rows grow with the albums."
+    },
+    {
+      "table": "exception_overrides",
+      "reason": "Per-track rule rows grow with the tracks."
+    },
+    {
+      "table": "problematic_index_items",
+      "reason": "One Problematic Files item per problem album or loose group."
+    },
+    {
+      "table": "local_relation_projection_entries",
+      "reason": "One alias projection row per artist name."
+    },
+    {
+      "table": "gallery_membership_entries",
+      "reason": "One published gallery membership row per album, read by page or key."
+    },
+    {
+      "table": "gallery_membership_artists",
+      "reason": "One published artist-tree row per artist, read by page or key."
+    },
+    {
+      "table": "problematic_loose_groups",
+      "reason": "One Problematic Files row per folder of loose files, read by key."
+    },
+    {
+      "table": "musicbrainz_artist_attention",
+      "reason": "One MusicBrainz attention row per artist."
+    }
+  ],
   "interactions": [
     {
       "id": "js:account.js#mount",
@@ -1555,7 +1605,7 @@
     },
     {
       "id": "js:runtime/bootstrap-gallery-event-handlers.js#commitGallerySearchQuery",
-      "action": "Commit a search repeatedly and clear it; from a fresh page, commit the search already shown",
+      "action": "Commit a search repeatedly and clear it, from the root gallery and from the artist page it opened, with the library's artist tree and a loaded gallery page held by reference; from a fresh page, commit the search already shown",
       "entrypoints": [
         "js:music_app/static/js/runtime/bootstrap-gallery-event-handlers.js#commitGallerySearchQuery:request:fetchAndRender",
         "js:music_app/static/js/runtime/bootstrap-gallery-event-handlers.js#tryRestoreClearedSearchView:request:fetchAndRender"
@@ -1577,14 +1627,15 @@
         "forbidden": []
       },
       "cardinalities": {
-        "small": 1,
-        "production": 20
+        "small": 20,
+        "production": 5000
       },
       "budgets": {
-        "requests": 2
+        "requests": 2,
+        "itemsVisited": 30
       },
       "growth": {
-        "metric": "requests",
+        "metric": "itemsVisited",
         "largeMinusSmallMax": 0
       },
       "command": "node --test --test-concurrency=1 tests/js/runtime/bootstrap-gallery-event-handlers.test.js",
@@ -1598,7 +1649,7 @@
     },
     {
       "id": "js:runtime/bootstrap-gallery-event-handlers.js#handleGalleryBootstrapClick",
-      "action": "Click Home and artist gallery links and a similar-artist chip, each repeatedly; from a fresh page, go Home or reselect the artist already shown",
+      "action": "Click Home and artist gallery links and a similar-artist chip, and tap the phone Home holding the library's artist tree, each repeatedly; from a fresh page, go Home or reselect the artist already shown",
       "entrypoints": [
         "js:music_app/static/js/runtime/bootstrap-gallery-event-handlers.js#handleGalleryBootstrapClick:request:fetchAndRender",
         "js:music_app/static/js/runtime/bootstrap-gallery-event-handlers.js#tryRenderOptimisticSidebarArtistSelection:request:fetchAndRender"
@@ -1623,8 +1674,8 @@
         ]
       },
       "cardinalities": {
-        "small": 1,
-        "production": 50
+        "small": 20,
+        "production": 5000
       },
       "budgets": {
         "requests": 3
@@ -2493,18 +2544,40 @@
     },
     {
       "id": "js:runtime/core-state-and-helpers.js#renderSidebar",
-      "action": "scheduleBrowserAnimationFrame timers installed by renderSidebar",
+      "action": "A navigation whose answer brings no artist tree applies its view and renders the tree already shown (renderSidebar and the frame it schedules)",
       "entrypoints": [
         "js:music_app/static/js/runtime/core-state-and-helpers.js#renderSidebar:timer:scheduleBrowserAnimationFrame"
       ],
       "owners": [
-        "music_app/static/js/runtime/core-state-and-helpers.js"
+        "music_app/static/js/runtime/core-state-and-helpers.js",
+        "music_app/static/js/runtime/response-state-helpers.js",
+        "music_app/static/js/runtime/render-markup-helpers.js",
+        "music_app/static/js/navigation-tree.js"
       ],
       "rules": [
         "BI-03"
       ],
-      "workClass": "constant",
-      "proof": "static"
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 400,
+        "production": 14000
+      },
+      "budgets": {
+        "itemsVisited": 0,
+        "renderCommits": 1
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/sidebar-virtualization.test.js",
+      "testIdentity": "bounded interaction: a navigation without an artist tree renders the tree it shows without reading every artist",
+      "performanceTargets": [
+        "artist-tree-scroll-navigation",
+        "selected-artist"
+      ],
+      "rollback": "Revert normalizeViewPayload to copy the artist tree on every applied view; each navigation then re-reads every artist to name the copied tree, with no data or API change."
     },
     {
       "id": "js:runtime/cover-lookup-modal-and-drawer.js#<top-level>",
@@ -3350,8 +3423,29 @@
       "id": "js:runtime/gallery-main-components.js#refreshGalleryArtistMusicBrainzStatus",
       "action": "fetch requests installed by refreshGalleryArtistMusicBrainzStatus",
       "entrypoints": [
-        "js:music_app/static/js/runtime/gallery-main-components.js#refreshGalleryArtistMusicBrainzStatus:request:fetch",
         "js:music_app/static/js/runtime/gallery-main-components.js#refreshGalleryArtistMusicBrainzStatus:timer:scheduleBrowserAnimationFrame"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-main-components.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/artists/status"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/gallery-main-components.js#readGalleryArtistMusicBrainzStatusPages",
+      "action": "fetch requests installed by readGalleryArtistMusicBrainzStatusPages",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-main-components.js#readGalleryArtistMusicBrainzStatusPages:request:fetch"
       ],
       "owners": [
         "music_app/static/js/runtime/gallery-main-components.js"
@@ -4112,6 +4206,46 @@
       }
     },
     {
+      "id": "js:runtime/gallery-refresh-and-status.js#loadSidebarArtistWindow",
+      "action": "Read one window of the root artist tree by rank (or around an artist) that the scrolled sidebar shows but does not hold",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#loadSidebarArtistWindow:request:fetchRetryingPendingProjection"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-refresh-and-status.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/library/artist-tree"
+        ],
+        "forbidden": [
+          "/view-data",
+          "/home-data"
+        ]
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 100
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/gallery-refresh-and-status.test.js",
+      "testIdentity": "request capture: a sidebar window the tree does not hold is read once, however often the sidebar asks for it",
+      "performanceTargets": [],
+      "rollback": "Migration 0374: the root tree is held a window of at most 200 artists at a time; a window being read or just answered is not asked for again. Reverting returns the sidebar to the whole tree from the gallery header."
+    },
+    {
       "id": "js:runtime/gallery-refresh-and-status.js#refreshArtistTreeAfterInventoryMutation",
       "action": "fetch requests installed by refreshArtistTreeAfterInventoryMutation",
       "entrypoints": [
@@ -4125,14 +4259,30 @@
         "BI-13"
       ],
       "workClass": "constant",
-      "proof": "static",
+      "proof": "contract",
       "requestOwnership": {
         "allowed": [
           "/home-data",
+          "/library/artist-tree",
           "/view-data"
         ],
         "forbidden": []
-      }
+      },
+      "cardinalities": {
+        "small": 200,
+        "production": 20000
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/gallery-refresh-and-status.test.js",
+      "testIdentity": "request capture: a library change re-reads the held tree window once",
+      "performanceTargets": [],
+      "rollback": "Migration 0374: a library change re-reads the window of the root tree the page holds, by rank, at any tree size. Reverting returns the refresh to the sidebar tier's tree."
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#refreshCurrentViewAfterBackgroundCompletion",
@@ -5044,6 +5194,46 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "js:runtime/modal-and-overlay-helpers.js#observeLooseTracksSectionEnds",
+      "action": "A paged library-wide Loose Tracks section's end nears the viewport: its next page is read once per position (0373)",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#observeLooseTracksSectionEnds:observer:IntersectionObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/modal-and-overlay-helpers.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/library/loose-tracks"
+        ],
+        "forbidden": [
+          "/view-data",
+          "/home-data"
+        ]
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 100
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/modal-and-overlay-helpers.test.js",
+      "testIdentity": "request capture: a paged Loose Tracks section end asks for each position once, however often it shows",
+      "performanceTargets": [],
+      "rollback": "Reverting removes the paged list's section ends: the page shows only the rows of its first answer, and this entry's observer is gone."
     },
     {
       "id": "js:runtime/modal-and-overlay-helpers.js#openVersionPickerModal",
@@ -6440,7 +6630,30 @@
       "id": "js:runtime/status-ui-helpers.js#triggerMusicBrainzArtistSync",
       "action": "fetch requests installed by triggerMusicBrainzArtistSync",
       "entrypoints": [
-        "js:music_app/static/js/runtime/status-ui-helpers.js#triggerMusicBrainzArtistSync:request:fetch"
+        "js:music_app/static/js/runtime/status-ui-helpers.js#triggerMusicBrainzArtistSync:request:fetch",
+        "js:music_app/static/js/runtime/status-ui-helpers.js#triggerMusicBrainzArtistSync:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/status-ui-helpers.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/artists/sync"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/status-ui-helpers.js#readMusicBrainzArtistSyncProgress",
+      "action": "fetch requests installed by readMusicBrainzArtistSyncProgress",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/status-ui-helpers.js#readMusicBrainzArtistSyncProgress:request:fetch"
       ],
       "owners": [
         "music_app/static/js/runtime/status-ui-helpers.js"
@@ -9166,10 +9379,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 5
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/admin_asgi.py#copy_managed_account_invitation",
@@ -9230,10 +9458,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 5
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/admin_asgi.py#members_roster",
@@ -9310,10 +9553,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 5
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/admin_asgi.py#revoke_managed_account_sessions",
@@ -9390,10 +9648,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 5
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/android_artifacts_asgi.py#android_apk_exchange",
@@ -9577,7 +9850,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "selected-set",
       "proof": "contract",
@@ -9586,17 +9860,18 @@
         "production": 14000
       },
       "budgets": {
+        "scanned_rows": 720,
         "filesystem_enumerations": 0,
         "stat_calls": 4,
         "open_calls": 0,
         "media_parses": 0
       },
       "growth": {
-        "metric": "stat_calls",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 200
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_album_details_route_contract_probes_one_artist_folder_at_production_artist_count tests/py/test_move_planner.py::test_move_availability_contract_misses_a_new_artist_without_listing_artist_folders",
-      "testIdentity": "test_album_details_route_contract_probes_one_artist_folder_at_production_artist_count",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_library_route_bounded_contracts.py::test_album_details_route_contract_adds_a_fixed_number_of_file_probes_at_production_artist_count tests/py/test_move_planner.py::test_move_availability_contract_misses_a_new_artist_without_listing_artist_folders",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "rollback": "Revert fix(move) artist probe to restore the root listing, with its contract."
     },
     {
@@ -9726,7 +10001,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -9735,18 +10011,55 @@
         "production": 160000
       },
       "budgets": {
+        "scanned_rows": 450,
         "builder_calls": 0,
         "filesystem_enumerations": 0,
         "stat_calls": 0,
         "open_calls": 0
       },
       "growth": {
-        "metric": "builder_calls",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 450
       },
-      "command": "python -m pytest tests/py/test_api_read_asgi_routes.py::test_home_data_during_a_scan_reads_postgres_without_building_the_whole_library_view",
-      "testIdentity": "test_home_data_during_a_scan_reads_postgres_without_building_the_whole_library_view",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_api_read_asgi_routes.py::test_home_data_during_a_scan_reads_postgres_without_building_the_whole_library_view",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "rollback": "Reverting sends /home-data during a scan back to the in-memory builder, which groups every root artist (about 60 s per request at library scale); the contract then counts a whole-library builder call and fails."
+    },
+    {
+      "id": "py:routes/api_read_asgi_routes.py#library_artist_tree",
+      "action": "Serve GET /library/artist-tree",
+      "entrypoints": [
+        "py:music_app/routes/api_read_asgi_routes.py#library_artist_tree:route:GET /library/artist-tree"
+      ],
+      "owners": [
+        "music_app/routes/api_read_asgi_routes.py",
+        "music_app/services/library_browse_postgres.py",
+        "music_app/services/gallery_artist_tree.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "selected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 20000
+      },
+      "budgets": {
+        "scanned_rows": 451,
+        "candidate_rows": 200,
+        "affected_rows": 0,
+        "sql_statements": 6
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 417
+      },
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_gallery_artist_tree_postgres.py",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
+      "rollback": "Migration 0374: a window of at most 200 artists, read by rank over the tree's counted blocks (library.gallery_artist_tree_window, planned with sequential scans off). Its growth is capped by the tree's shape, not the library: past the window's own 200 rows it walks at most 256 upper blocks' running counts, at most 256 blocks of one upper block and at most 256 artists of one block to the rank, so it reads under about 1,000 rows at any size. Measured on this route, a 200-artist window from the middle of the tree: 34 rows at 20 artists, 451 at 20,000 (the budget and growth are those measurements; the tree's own 100-artist window reads 23 and 247, tests/py/test_gallery_artist_tree_postgres.py asserts the cap). Reverting 0374 returns the sidebar to the whole tree in the gallery header."
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#library_loose_tracks",
@@ -9761,7 +10074,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "selected-set",
       "proof": "contract",
@@ -9770,16 +10084,17 @@
         "production": 20000
       },
       "budgets": {
+        "scanned_rows": 120,
         "candidate_rows": 50,
         "affected_rows": 100,
         "sql_statements": 12
       },
       "growth": {
-        "metric": "candidate_rows",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_isolated_postgres_live.py::test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_size",
-      "testIdentity": "test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_size",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_isolated_postgres_live.py::test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_size",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "rollback": "Case 64 (6.5): the read drains at most 50 waiting marks inline, keyed by those marks: one keyed candidate load, 50 rows read (one file per track) and 50 store rows written plus 50 marks cleared, at any store size. Reverting the store returns the route to its static page entry."
     },
     {
@@ -9825,10 +10140,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
-      "proof": "static",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 10
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction.",
       "forbiddenWork": [
         "py:music_app/services/gallery_membership_catch_up.py#check_coverage",
         "py:music_app/services/gallery_membership_catch_up.py#run_catch_up_batch",
@@ -9878,10 +10208,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 50
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#utilities_problematic_file_detail",
@@ -9899,7 +10244,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "selected-set",
       "proof": "contract",
@@ -9913,15 +10259,16 @@
         "sql_statements": 5,
         "filesystem_enumerations": 0,
         "returned_rows": 23,
-        "pending_intent_rows": 2
+        "pending_intent_rows": 2,
+        "scanned_rows": 380
       },
       "growth": {
-        "metric": "candidate_rows",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_problematic_file_detail_route_contract_reads_only_the_selected_album_at_production_track_count",
-      "testIdentity": "test_problematic_file_detail_route_contract_reads_only_the_selected_album_at_production_track_count",
-      "rollback": "Revert fix(problematic) keyed detail lookup and once-per-request alias maps with this contract; that restores the album-list walk and a relation-alias read per matching album. Index on, as the server (6.5, 11-24; supersedes the index-off 2/3): problematic_index.listed_as_missing (1 row), the relation alias read, the pending-intents read scoped to the album's key and files (pending_intent_rows 2), and with mixed folders (2026-11-25) the mixed rows' folders read by key (one row per mixed file) and their files read by folder (rows bounded by those folders, 2 per folder here): 3 or 5 statements. The 2-of-52 live case is test_live_detail_reads_only_its_own_pending_intents_however_many_others_wait."
+      "command": "python -m pytest tests/py/test_problematic_files_scanned_rows_postgres.py::test_live_problematic_detail_reads_its_album_and_loose_group_by_key",
+      "testIdentity": "test_live_problematic_detail_reads_its_album_and_loose_group_by_key",
+      "rollback": "Revert fix(problematic) keyed detail lookup and once-per-request alias maps with this contract; that restores the album-list walk and a relation-alias read per matching album. Index on, as the server (6.5, 11-24; supersedes the index-off 2/3): problematic_index.listed_as_missing (1 row), the relation alias read, the pending-intents read scoped to the album's key and files (pending_intent_rows 2), and with mixed folders (2026-11-25) the mixed rows' folders read by key (one row per mixed file) and their files read by folder (rows bounded by those folders, 2 per folder here): 3 or 5 statements. The 2-of-52 live case is test_live_detail_reads_only_its_own_pending_intents_however_many_others_wait. scanned_rows (owner, 2026-12-10): measured on real Postgres by the real-database test, which checks it alone (16 statements there); the in-process budgets stay with test_problematic_file_detail_route_contract_reads_only_the_selected_album_at_production_track_count. Reverting the keyed loose-group detail (H18) makes scanned_rows grow with every loose file of the library."
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#utilities_problematic_file_detail_query",
@@ -9939,7 +10286,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "selected-set",
       "proof": "contract",
@@ -9953,15 +10301,16 @@
         "sql_statements": 5,
         "filesystem_enumerations": 0,
         "returned_rows": 23,
-        "pending_intent_rows": 2
+        "pending_intent_rows": 2,
+        "scanned_rows": 380
       },
       "growth": {
-        "metric": "candidate_rows",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_problematic_file_detail_route_contract_reads_only_the_selected_album_at_production_track_count",
-      "testIdentity": "test_problematic_file_detail_route_contract_reads_only_the_selected_album_at_production_track_count",
-      "rollback": "Revert fix(problematic) keyed detail lookup and once-per-request alias maps with this contract; that restores the album-list walk and a relation-alias read per matching album. Index on, as the server (6.5, 11-24; supersedes the index-off 2/3): problematic_index.listed_as_missing (1 row), the relation alias read, the pending-intents read scoped to the album's key and files (pending_intent_rows 2), and with mixed folders (2026-11-25) the mixed rows' folders read by key (one row per mixed file) and their files read by folder (rows bounded by those folders, 2 per folder here): 3 or 5 statements. The 2-of-52 live case is test_live_detail_reads_only_its_own_pending_intents_however_many_others_wait."
+      "command": "python -m pytest tests/py/test_problematic_files_scanned_rows_postgres.py::test_live_problematic_detail_reads_its_album_and_loose_group_by_key",
+      "testIdentity": "test_live_problematic_detail_reads_its_album_and_loose_group_by_key",
+      "rollback": "Revert fix(problematic) keyed detail lookup and once-per-request alias maps with this contract; that restores the album-list walk and a relation-alias read per matching album. Index on, as the server (6.5, 11-24; supersedes the index-off 2/3): problematic_index.listed_as_missing (1 row), the relation alias read, the pending-intents read scoped to the album's key and files (pending_intent_rows 2), and with mixed folders (2026-11-25) the mixed rows' folders read by key (one row per mixed file) and their files read by folder (rows bounded by those folders, 2 per folder here): 3 or 5 statements. The 2-of-52 live case is test_live_detail_reads_only_its_own_pending_intents_however_many_others_wait. scanned_rows (owner, 2026-12-10): measured on real Postgres by the real-database test, which checks it alone (16 statements there); the in-process budgets stay with test_problematic_file_detail_route_contract_reads_only_the_selected_album_at_production_track_count. Reverting the keyed loose-group detail (H18) makes scanned_rows grow with every loose file of the library."
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#utilities_problematic_files",
@@ -9979,7 +10328,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -9989,10 +10339,11 @@
       },
       "budgets": {
         "sql_statements": 19,
-        "pending_intent_rows": 5
+        "pending_intent_rows": 5,
+        "scanned_rows": 290
       },
       "growth": {
-        "metric": "sql_statements",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
       "command": "python -m pytest tests/py/test_ignored_repair_intents_bounded_postgres.py::test_live_problematic_files_page_lays_pending_intents_over_its_page_without_growing",
@@ -10012,7 +10363,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -10021,6 +10373,7 @@
         "production": 160000
       },
       "budgets": {
+        "scanned_rows": 500,
         "returned_rows": 107,
         "sql_statements": 11,
         "filesystem_enumerations": 0,
@@ -10029,11 +10382,11 @@
         "media_parses": 0
       },
       "growth": {
-        "metric": "sql_statements",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 500
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_root_gallery_route_contract_reads_one_published_page_at_production_track_count",
-      "testIdentity": "test_root_gallery_route_contract_reads_one_published_page_at_production_track_count",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_library_route_bounded_contracts.py::test_root_gallery_route_contract_reads_one_published_page_at_production_track_count tests/py/test_playlist_scrobble_counts_postgres.py::test_playlist_detail_reads_scrobble_counts_by_key_at_production_track_count",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "performanceTargets": [
         "all-artists",
         "selected-artist",
@@ -10100,16 +10453,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 0,
-        "stat_calls": 13,
-        "open_calls": 0
+        "scanned_rows": 1790
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_cover_worker_bounded_contracts.py::test_missing_album_removal_contract_probes_only_the_album_files_at_production_library_size",
-      "testIdentity": "test_missing_album_removal_contract_probes_only_the_album_files_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_keyed_library_reads_postgres.py::test_live_confirm_removal_removes_the_album_by_key_without_walking_the_library tests/py/test_cover_worker_bounded_contracts.py::test_missing_album_removal_contract_probes_only_the_album_files_at_production_library_size",
+      "testIdentity": "test_live_confirm_removal_removes_the_album_by_key_without_walking_the_library",
       "rollback": "Revert the contract test commit; no product code changed for this interaction.",
       "forbiddenWork": [
         "py:music_app/services/gallery_projection_postgres.py#schedule_full_gallery_projection_refresh"
@@ -10124,11 +10475,14 @@
       "owners": [
         "music_app/routes/api_wave_a_asgi_routes.py",
         "music_app/services/ignored_repairs.py",
+        "music_app/services/library_browse_postgres.py",
+        "music_app/services/problem_exclusions.py",
         "music_app/services/rule_state_postgres.py"
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "constant",
       "proof": "contract",
@@ -10138,10 +10492,11 @@
       },
       "budgets": {
         "sql_statements": 11,
-        "lock_wait_ms": 1000
+        "lock_wait_ms": 1000,
+        "scanned_rows": 273
       },
       "growth": {
-        "metric": "sql_statements",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
       "command": "python -m pytest tests/py/test_ignored_repair_intents_bounded_postgres.py::test_live_ignore_routes_answer_pending_within_a_second_during_a_held_publication",
@@ -10267,15 +10622,15 @@
         "production": 14000
       },
       "budgets": {
-        "candidate_rows": 0
+        "scanned_rows": 32
       },
       "growth": {
-        "metric": "candidate_rows",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_mark_version_route_contract_reads_two_albums_by_key_at_production_album_count",
-      "testIdentity": "test_mark_version_route_contract_reads_two_albums_by_key_at_production_album_count",
-      "rollback": "Reverting fix(versions) makes POST /versions/mark build a key map over every published album again (candidate_rows grows with the album count)."
+      "command": "python -m pytest tests/py/test_versions_mark_postgres.py::test_live_mark_version_route_reads_two_albums_by_key_at_production_album_count tests/py/test_library_route_bounded_contracts.py::test_mark_version_route_contract_reads_two_albums_by_key_at_production_album_count",
+      "testIdentity": "test_live_mark_version_route_reads_two_albums_by_key_at_production_album_count",
+      "rollback": "Reverting fix(versions) makes POST /versions/mark hydrate the whole in-memory library on its first call and look the albums up there again."
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#missing_album_rescan_result",
@@ -10312,20 +10667,18 @@
       "workClass": "affected-set",
       "proof": "contract",
       "cardinalities": {
-        "small": 10,
-        "production": 400
+        "small": 20,
+        "production": 1000
       },
       "budgets": {
-        "sql_statements": 2,
-        "stat_calls": 4,
-        "filesystem_enumerations": 0
+        "scanned_rows": 79
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_missing_album_rescan.py::test_rescan_route_contract_looks_up_a_fixed_number_of_places_at_any_library_size",
-      "testIdentity": "test_rescan_route_contract_looks_up_a_fixed_number_of_places_at_any_library_size",
+      "command": "python -m pytest tests/py/test_route_library_scans_postgres.py::test_live_rescan_missing_album_reads_only_that_album tests/py/test_missing_album_rescan.py::test_rescan_route_contract_looks_up_a_fixed_number_of_places_at_any_library_size",
+      "testIdentity": "test_live_rescan_missing_album_reads_only_that_album",
       "rollback": "Walking a root or listing a candidate folder in the request makes filesystem_enumerations exceed 0; checking more places as the library grows makes stat_calls grow (freeze guard case 59)."
     },
     {
@@ -10442,7 +10795,21 @@
         "BI-14"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 24
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_scans_postgres.py::test_live_revert_version_exception_reads_only_the_reverted_album",
+      "testIdentity": "test_live_revert_version_exception_reads_only_the_reverted_album",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#tag_editor_fold_decision",
@@ -10464,19 +10831,17 @@
       "proof": "contract",
       "cardinalities": {
         "small": 20,
-        "production": 160000
+        "production": 1000
       },
       "budgets": {
-        "sql_statements": 10,
-        "returned_rows": 12,
-        "candidate_rows": 2
+        "scanned_rows": 532
       },
       "growth": {
-        "metric": "returned_rows",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_fold_decision_route_bounded_contract.py::test_fold_decision_route_contract_reads_only_the_edited_albums_at_production_album_count",
-      "testIdentity": "test_fold_decision_route_contract_reads_only_the_edited_albums_at_production_album_count",
+      "command": "python -m pytest tests/py/test_route_library_scans_postgres.py::test_live_fold_decision_reads_only_the_edited_album tests/py/test_fold_decision_route_bounded_contract.py::test_fold_decision_route_contract_reads_only_the_edited_albums_at_production_album_count",
+      "testIdentity": "test_live_fold_decision_reads_only_the_edited_album",
       "rollback": "Revert the fold decision route, its page caller and contract; cards then fold at save completion."
     },
     {
@@ -10504,16 +10869,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 1,
-        "stat_calls": 11,
-        "media_parses": 3
+        "scanned_rows": 764
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_tag_editor_folder.py::test_folder_files_contract_reads_only_the_selected_album_at_production_album_count tests/py/test_tag_editor_folder.py::test_folder_files_stop_enumerating_at_the_audio_file_cap_before_parsing_media tests/py/test_move_planner.py::test_move_availability_contract_probes_one_artist_folder_at_production_artist_count tests/py/test_cover_workflow.py::test_album_root_resolution_contract_probes_only_the_selected_disc_folder_at_production_library_size",
-      "testIdentity": "test_folder_files_contract_reads_only_the_selected_album_at_production_album_count",
+      "command": "python -m pytest tests/py/test_route_library_scans_postgres.py::test_live_folder_files_reads_only_the_selected_album tests/py/test_tag_editor_folder.py::test_folder_files_contract_reads_only_the_selected_album_at_production_album_count tests/py/test_tag_editor_folder.py::test_folder_files_stop_enumerating_at_the_audio_file_cap_before_parsing_media tests/py/test_move_planner.py::test_move_availability_contract_probes_one_artist_folder_at_production_artist_count tests/py/test_cover_workflow.py::test_album_root_resolution_contract_probes_only_the_selected_disc_folder_at_production_library_size",
+      "testIdentity": "test_live_folder_files_reads_only_the_selected_album",
       "rollback": "Revert fix(tags) folder cap and fix(move) artist probe, with their contracts."
     },
     {
@@ -10552,25 +10915,17 @@
       "proof": "contract",
       "cardinalities": {
         "small": 20,
-        "production": 160000
+        "production": 1000
       },
       "budgets": {
-        "sql_statements": 10,
-        "returned_rows": 37,
-        "affected_rows": 5,
-        "builder_calls": 2,
-        "candidate_rows": 0,
-        "membership_rows": 0,
-        "filesystem_enumerations": 0,
-        "stat_calls": 17,
-        "open_calls": 0
+        "scanned_rows": 2181
       },
       "growth": {
-        "metric": "membership_rows",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_track_count",
-      "testIdentity": "test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_track_count",
+      "command": "python -m pytest tests/py/test_route_library_scans_postgres.py::test_live_edit_tags_saves_only_the_edited_album tests/py/test_library_route_bounded_contracts.py::test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_track_count",
+      "testIdentity": "test_live_edit_tags_saves_only_the_edited_album",
       "rollback": "Revert fix(edit-tags) selected-set handler, save-task merge and contract; that restores the whole file-cache copies on the request and in its save task."
     },
     {
@@ -10610,20 +10965,17 @@
       "proof": "contract",
       "cardinalities": {
         "small": 20,
-        "production": 160000
+        "production": 1000
       },
       "budgets": {
-        "builder_calls": 0,
-        "returned_rows": 6,
-        "sql_statements": 32,
-        "invalidations": 1
+        "scanned_rows": 4489
       },
       "growth": {
-        "metric": "returned_rows",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_move_executor.py::test_move_album_contract_publishes_only_the_moved_album_at_production_track_count tests/py/test_move_executor.py::test_move_cache_refresh_contract_reads_only_moved_tracks_at_production_library_size tests/py/test_move_planner.py::test_move_availability_contract_probes_one_artist_folder_at_production_artist_count",
-      "testIdentity": "test_move_album_contract_publishes_only_the_moved_album_at_production_track_count",
+      "command": "python -m pytest tests/py/test_route_keyed_library_reads_postgres.py::test_live_move_album_reads_the_album_by_key_without_walking_the_library tests/py/test_move_executor.py::test_move_album_contract_publishes_only_the_moved_album_at_production_track_count tests/py/test_move_executor.py::test_move_cache_refresh_contract_reads_only_moved_tracks_at_production_library_size tests/py/test_move_planner.py::test_move_availability_contract_probes_one_artist_folder_at_production_artist_count",
+      "testIdentity": "test_live_move_album_reads_the_album_by_key_without_walking_the_library",
       "rollback": "Revert the fix(move) commits, with their contracts. Reverting the targeted move publication restores the synchronous full relation rebuild, which the guard rejects.",
       "forbiddenWork": [
         "py:music_app/services/gallery_projection_postgres.py#schedule_full_gallery_projection_refresh"
@@ -10644,26 +10996,24 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "selected-set",
       "proof": "contract",
       "cardinalities": {
         "small": 20,
-        "production": 160000
+        "production": 1000
       },
       "budgets": {
-        "candidate_rows": 0,
-        "membership_rows": 0,
-        "filesystem_enumerations": 0,
-        "stat_calls": 1
+        "scanned_rows": 2583
       },
       "growth": {
-        "metric": "candidate_rows",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_repair_album_route_contract_reads_only_the_repaired_album_at_production_track_count",
-      "testIdentity": "test_repair_album_route_contract_reads_only_the_repaired_album_at_production_track_count",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_library_route_bounded_contracts.py::test_repair_album_route_contract_reads_only_the_repaired_album_at_production_track_count",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert fix(repair) selected-set album rebuild and problematic lookup with its contract; that restores the whole-cache scans and full album merge-sort on the request."
     },
     {
@@ -10695,7 +11045,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -10704,16 +11055,17 @@
         "production": 200
       },
       "budgets": {
+        "scanned_rows": 50,
         "sql_statements": 2,
         "pending_intent_rows": 2,
         "track_reference_statements": 1
       },
       "growth": {
-        "metric": "sql_statements",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 50
       },
-      "command": "python -m pytest tests/py/test_ignored_repair_intents_bounded_postgres.py::test_live_rules_route_lays_pending_intents_over_its_page_without_growing",
-      "testIdentity": "test_live_rules_route_lays_pending_intents_over_its_page_without_growing",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_ignored_repair_intents_bounded_postgres.py::test_live_rules_route_lays_pending_intents_over_its_page_without_growing",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "rollback": "Deadlock part 3's read overlay: the Rules projection lays the pending ignored-repair intents over its rows in its one statement; reading them per rule or per album makes sql_statements grow."
     },
     {
@@ -10727,14 +11079,29 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 100
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/api_wave_b_asgi_routes.py#create_saved_loop",
-      "action": "Create one saved loop from the posted source file: resolve it against the library roots and read its library entry by path (one keyed statement)",
+      "action": "Create one saved loop from the posted source file: resolve it against the library roots and read its cache entry by path",
       "entrypoints": [
         "py:music_app/routes/api_wave_b_asgi_routes.py#create_saved_loop:route:POST /loops/create"
       ],
@@ -10746,7 +11113,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -10755,19 +11123,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 0,
-        "stat_calls": 4,
-        "path_resolves": 1,
-        "open_calls": 0,
-        "media_parses": 0,
-        "sql_statements": 6
+        "scanned_rows": 628
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_media_path_bounded_contracts.py::test_loop_create_route_contract_resolves_only_the_posted_source_at_production_library_size",
-      "testIdentity": "test_loop_create_route_contract_resolves_only_the_posted_source_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_media_path_bounded_contracts.py::test_loop_create_route_contract_resolves_only_the_posted_source_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -10783,7 +11146,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "selected-set",
       "proof": "contract",
@@ -10792,16 +11156,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 0,
-        "stat_calls": 83,
-        "open_calls": 0
+        "scanned_rows": 190
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_loop_persistence_seams.py::test_scoped_loop_delete_contract_probes_its_previews_at_production_loop_count",
-      "testIdentity": "test_scoped_loop_delete_contract_probes_its_previews_at_production_loop_count",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_loop_persistence_seams.py::test_scoped_loop_delete_contract_probes_its_previews_at_production_loop_count",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert fix(loops) to restore the preview glob, with its contract."
     },
     {
@@ -11059,10 +11421,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 180
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/api_wave_b_asgi_routes.py#track_preferences_write",
@@ -11453,7 +11830,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -11462,19 +11840,14 @@
         "production": 1000
       },
       "budgets": {
-        "candidate_rows": 0,
-        "membership_rows": 0,
-        "filesystem_enumerations": 1,
-        "stat_calls": 18,
-        "open_calls": 0,
-        "media_parses": 0
+        "scanned_rows": 85
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_add_remote_route_contract_reads_only_the_selected_album_at_production_library_size",
-      "testIdentity": "test_cover_lookup_add_remote_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_add_remote_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -11494,7 +11867,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -11503,23 +11877,14 @@
         "production": 1000
       },
       "budgets": {
-        "candidate_rows": 0,
-        "membership_rows": 0,
-        "filesystem_enumerations": 0,
-        "stat_calls": 15,
-        "path_resolves": 27,
-        "open_calls": 5,
-        "media_parses": 1,
-        "sql_statements": 19,
-        "returned_rows": 9,
-        "pool_leases": 4
+        "scanned_rows": 636
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_album_at_production_library_size",
-      "testIdentity": "test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert fix(covers) newest accepted cover save wins (0322) and fix(covers) shared-folder user choice, with their contract."
     },
     {
@@ -11534,7 +11899,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -11543,16 +11909,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 1,
-        "stat_calls": 4,
-        "path_resolves": 7
+        "scanned_rows": 65
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_additional_artwork_remove_route_contract_reads_only_the_selected_album_at_production_library_size",
-      "testIdentity": "test_cover_lookup_additional_artwork_remove_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_additional_artwork_remove_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -11586,7 +11950,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "selected-set",
       "proof": "contract",
@@ -11595,17 +11960,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 3,
-        "stat_calls": 12,
-        "open_calls": 3,
-        "media_parses": 3
+        "scanned_rows": 130
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_cover_state.py::test_cover_gallery_contract_reads_only_the_selected_album_at_production_library_size",
-      "testIdentity": "test_cover_gallery_contract_reads_only_the_selected_album_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_cover_state.py::test_cover_gallery_contract_reads_only_the_selected_album_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -11621,7 +11983,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "selected-set",
       "proof": "contract",
@@ -11630,16 +11993,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 1,
-        "stat_calls": 14,
-        "open_calls": 0
+        "scanned_rows": 65
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_cover_gallery_mark_seen_route_contract_probes_only_the_selected_album_at_production_library_size",
-      "testIdentity": "test_cover_gallery_mark_seen_route_contract_probes_only_the_selected_album_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_library_route_bounded_contracts.py::test_cover_gallery_mark_seen_route_contract_probes_only_the_selected_album_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -11657,7 +12018,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -11666,17 +12028,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 1,
-        "stat_calls": 9,
-        "open_calls": 0,
-        "media_parses": 2
+        "scanned_rows": 273
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_cover_workflow.py::test_delete_local_cover_contract_reselects_within_the_album_at_production_library_size tests/py/test_cover_state.py::test_cover_gallery_contract_reads_only_the_selected_album_at_production_library_size tests/py/test_cover_workflow.py::test_album_root_resolution_contract_probes_only_the_selected_disc_folder_at_production_library_size",
-      "testIdentity": "test_delete_local_cover_contract_reselects_within_the_album_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_cover_workflow.py::test_delete_local_cover_contract_reselects_within_the_album_at_production_library_size tests/py/test_cover_state.py::test_cover_gallery_contract_reads_only_the_selected_album_at_production_library_size tests/py/test_cover_workflow.py::test_album_root_resolution_contract_probes_only_the_selected_disc_folder_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction.",
       "forbiddenWork": [
         "library-state-scan",
@@ -11701,7 +12060,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -11710,19 +12070,14 @@
         "production": 1000
       },
       "budgets": {
-        "candidate_rows": 0,
-        "membership_rows": 0,
-        "filesystem_enumerations": 0,
-        "stat_calls": 25,
-        "open_calls": 5,
-        "media_parses": 1
+        "scanned_rows": 538
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_local_select_route_contract_reads_only_the_selected_album_at_production_library_size",
-      "testIdentity": "test_cover_lookup_local_select_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_local_select_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert fix(covers) request-local inventory and fix(move) artist probe, with their contracts.",
       "forbiddenWork": [
         "library-state-scan",
@@ -11750,7 +12105,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -11759,20 +12115,14 @@
         "production": 1000
       },
       "budgets": {
-        "sql_statements": 2,
-        "returned_rows": 3,
-        "builder_calls": 0,
-        "candidate_rows": 0,
-        "membership_rows": 0,
-        "invalidations": 0,
-        "worker_wakes": 1
+        "scanned_rows": 454
       },
       "growth": {
-        "metric": "returned_rows",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_cover_save_bounded_contracts.py::test_cover_save_contract_next_cover_lookup_and_rules_grow_with_the_saved_album",
-      "testIdentity": "test_cover_save_contract_next_cover_lookup_and_rules_grow_with_the_saved_album",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_cover_save_bounded_contracts.py::test_cover_save_contract_next_cover_lookup_and_rules_grow_with_the_saved_album",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the scoped cover-save invalidation and its contract.",
       "forbiddenWork": [
         "library-state-scan",
@@ -11810,7 +12160,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -11819,19 +12170,14 @@
         "production": 1000
       },
       "budgets": {
-        "candidate_rows": 0,
-        "membership_rows": 0,
-        "filesystem_enumerations": 0,
-        "stat_calls": 12,
-        "open_calls": 0,
-        "media_parses": 0
+        "scanned_rows": 80
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_save_remote_route_contract_reads_only_the_selected_album_at_production_library_size",
-      "testIdentity": "test_cover_lookup_save_remote_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_save_remote_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -11847,7 +12193,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "selected-set",
       "proof": "contract",
@@ -11856,16 +12203,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 1,
-        "stat_calls": 14,
-        "open_calls": 0
+        "scanned_rows": 590
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_cover_workflow.py::test_album_root_resolution_contract_probes_only_the_selected_disc_folder_at_production_library_size",
-      "testIdentity": "test_album_root_resolution_contract_probes_only_the_selected_disc_folder_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_cover_workflow.py::test_album_root_resolution_contract_probes_only_the_selected_disc_folder_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -11895,10 +12240,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 18
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_task_mark_action_taken",
@@ -11927,10 +12287,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 46
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_tasks_clear_completed",
@@ -11967,20 +12342,17 @@
       "proof": "contract",
       "cardinalities": {
         "small": 20,
-        "production": 14000
+        "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 0,
-        "stat_calls": 4,
-        "open_calls": 0,
-        "media_parses": 0
+        "scanned_rows": 688
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_fetch_cover_route_contract_probes_one_artist_folder_at_production_artist_count",
-      "testIdentity": "test_fetch_cover_route_contract_probes_one_artist_folder_at_production_artist_count",
+      "command": "python -m pytest tests/py/test_route_library_scans_postgres.py::test_live_fetch_cover_reads_only_the_selected_album tests/py/test_library_route_bounded_contracts.py::test_fetch_cover_route_contract_probes_one_artist_folder_at_production_artist_count",
+      "testIdentity": "test_live_fetch_cover_reads_only_the_selected_album",
       "rollback": "Revert fix(move) artist probe to restore the root listing, with its contract."
     },
     {
@@ -12001,18 +12373,17 @@
       "proof": "contract",
       "cardinalities": {
         "small": 20,
-        "production": 160000
+        "production": 1000
       },
       "budgets": {
-        "candidate_rows": 0,
-        "builder_calls": 1
+        "scanned_rows": 153
       },
       "growth": {
-        "metric": "candidate_rows",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_cover_batch_bounded_contracts.py::test_fetch_unsuccessful_covers_route_contract_only_reserves_the_batch_at_production_track_count",
-      "testIdentity": "test_fetch_unsuccessful_covers_route_contract_only_reserves_the_batch_at_production_track_count",
+      "command": "python -m pytest tests/py/test_route_library_scans_postgres.py::test_live_fetch_unsuccessful_covers_reads_only_the_indexed_poor_art_albums tests/py/test_cover_batch_bounded_contracts.py::test_fetch_unsuccessful_covers_route_contract_only_reserves_the_batch_at_production_track_count",
+      "testIdentity": "test_live_fetch_unsuccessful_covers_reads_only_the_indexed_poor_art_albums",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -12250,10 +12621,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 85
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/download_links_asgi.py#download_by_link",
@@ -12294,14 +12680,30 @@
         "py:music_app/routes/musicbrainz_enrichment_asgi.py#assign_artist_match:route:PUT /{local_artist_id}/match"
       ],
       "owners": [
-        "music_app/routes/musicbrainz_enrichment_asgi.py"
+        "music_app/routes/musicbrainz_enrichment_asgi.py",
+        "music_app/services/musicbrainz_enrichment_api.py",
+        "music_app/services/musicbrainz_enrichment_postgres.py"
       ],
       "rules": [
         "BI-04",
         "BI-14"
       ],
-      "workClass": "affected-set",
-      "proof": "static"
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "scanned_rows": 265
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "rollback": "Live Postgres, reads of every write counted from a rolled-back rerun: PUT /{id}/match writes the remote artist, its aliases, country and tags, the match, job completion, assertion, audit and problem of one artist by key. Reverting changes no read; this contract fails if one grows with the library."
     },
     {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#get_artist_problem",
@@ -12310,14 +12712,30 @@
         "py:music_app/routes/musicbrainz_enrichment_asgi.py#get_artist_problem:route:GET /{local_artist_id}"
       ],
       "owners": [
-        "music_app/routes/musicbrainz_enrichment_asgi.py"
+        "music_app/routes/musicbrainz_enrichment_asgi.py",
+        "music_app/services/musicbrainz_enrichment_api.py",
+        "music_app/services/musicbrainz_enrichment_postgres.py"
       ],
       "rules": [
         "BI-04",
         "BI-13"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "scanned_rows": 45
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "rollback": "Live Postgres, migration 0369: GET /{id} reads one attention row by key, its match, remote artist, country, genres, problem by id, its latest job by the 0369 jobs index, and its candidates. Reverting scans every enrichment job of the library for the latest one (no index) and counts the artist's albums."
     },
     {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#list_artist_review",
@@ -12326,14 +12744,30 @@
         "py:music_app/routes/musicbrainz_enrichment_asgi.py#list_artist_review:route:GET /review"
       ],
       "owners": [
-        "music_app/routes/musicbrainz_enrichment_asgi.py"
+        "music_app/routes/musicbrainz_enrichment_asgi.py",
+        "music_app/services/musicbrainz_enrichment_api.py",
+        "music_app/services/musicbrainz_enrichment_postgres.py"
       ],
       "rules": [
         "BI-04",
         "BI-13"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "scanned_rows": 280
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 60
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "rollback": "Live Postgres, migration 0369: GET /review?limit=50 reads one keyset page of the per-artist attention rows (review partial index) with keyed reads per listed artist (match, remote artist, country, genres, problem by id, latest job by the 0369 index) and the listed names' keyed aliases. Reverting reads every present artist with an albums x tracks EXISTS, an album count and four laterals per artist, unpaged (audit H14)."
     },
     {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#list_artist_status",
@@ -12342,14 +12776,30 @@
         "py:music_app/routes/musicbrainz_enrichment_asgi.py#list_artist_status:route:GET /status"
       ],
       "owners": [
-        "music_app/routes/musicbrainz_enrichment_asgi.py"
+        "music_app/routes/musicbrainz_enrichment_asgi.py",
+        "music_app/services/musicbrainz_enrichment_api.py",
+        "music_app/services/musicbrainz_enrichment_postgres.py"
       ],
       "rules": [
         "BI-04",
         "BI-13"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "scanned_rows": 220
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 201
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "rollback": "Live Postgres, migration 0369: the first GET /status page (200 artists, attention partial index) and the unchanged poll after it (If-None-Match with A-IM artist-status-delta): the alias identity row and one keyed probe of the changed-xid index, then a bodiless 304. Reverting reads, serialises and hashes every artist with a problem or job on every poll, 304 included (audit H15)."
     },
     {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#load_problematic_artist_items",
@@ -12358,14 +12808,30 @@
         "py:music_app/routes/musicbrainz_enrichment_asgi.py#load_problematic_artist_items:background:executor"
       ],
       "owners": [
-        "music_app/routes/musicbrainz_enrichment_asgi.py"
+        "music_app/routes/musicbrainz_enrichment_asgi.py",
+        "music_app/services/musicbrainz_enrichment_api.py",
+        "music_app/services/musicbrainz_enrichment_postgres.py"
       ],
       "rules": [
         "BI-07",
         "BI-08"
       ],
-      "workClass": "background-batch",
-      "proof": "static"
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "scanned_rows": 60
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 51
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "rollback": "Live Postgres, migration 0369: the Problematic Files Artist page (51 rows) is one keyset read of the problem partial index. Reverting reads every artist with a problem or job and pages in Python (audit H15)."
     },
     {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#retry_artist",
@@ -12374,14 +12840,30 @@
         "py:music_app/routes/musicbrainz_enrichment_asgi.py#retry_artist:route:POST /{local_artist_id}/retry"
       ],
       "owners": [
-        "music_app/routes/musicbrainz_enrichment_asgi.py"
+        "music_app/routes/musicbrainz_enrichment_asgi.py",
+        "music_app/services/musicbrainz_enrichment_api.py",
+        "music_app/services/musicbrainz_enrichment_postgres.py"
       ],
       "rules": [
         "BI-04",
         "BI-14"
       ],
-      "workClass": "affected-set",
-      "proof": "static"
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "scanned_rows": 185
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "rollback": "Live Postgres, reads of every write counted from a rolled-back rerun: POST /{id}/retry inserts one job for one artist by key. Reverting changes no read; this contract fails if one grows with the library."
     },
     {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#sync_artists",
@@ -12390,14 +12872,30 @@
         "py:music_app/routes/musicbrainz_enrichment_asgi.py#sync_artists:route:POST /sync"
       ],
       "owners": [
-        "music_app/routes/musicbrainz_enrichment_asgi.py"
+        "music_app/routes/musicbrainz_enrichment_asgi.py",
+        "music_app/services/musicbrainz_enrichment_api.py",
+        "music_app/services/musicbrainz_enrichment_postgres.py"
       ],
       "rules": [
         "BI-04",
         "BI-14"
       ],
-      "workClass": "affected-set",
-      "proof": "static"
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "scanned_rows": 10
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "rollback": "Live Postgres, migration 0369: POST /sync writes one keyed library.musicbrainz_artist_syncs row and wakes the background sync. Reverting enqueues every eligible artist of the library inside the request."
     },
     {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#validate_artist",
@@ -12406,14 +12904,62 @@
         "py:music_app/routes/musicbrainz_enrichment_asgi.py#validate_artist:route:POST /{local_artist_id}/validate"
       ],
       "owners": [
-        "music_app/routes/musicbrainz_enrichment_asgi.py"
+        "music_app/routes/musicbrainz_enrichment_asgi.py",
+        "music_app/services/musicbrainz_enrichment_api.py",
+        "music_app/services/musicbrainz_enrichment_postgres.py"
       ],
       "rules": [
         "BI-04",
         "BI-14"
       ],
-      "workClass": "affected-set",
-      "proof": "static"
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "scanned_rows": 45
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "rollback": "Live Postgres: POST /{id}/validate reads the artist's attention row and review rows by key (the provider lookup is stubbed). Reverting restores the review read of every present artist's album presence."
+    },
+    {
+      "id": "py:routes/musicbrainz_enrichment_asgi.py#read_artist_sync",
+      "action": "Serve GET /sync",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_enrichment_asgi.py#read_artist_sync:route:GET /sync"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_enrichment_asgi.py",
+        "music_app/services/musicbrainz_enrichment_api.py",
+        "music_app/services/musicbrainz_enrichment_postgres.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "scanned_rows": 5
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "rollback": "Live Postgres, migration 0369: GET /sync reads one keyed sync row. Reverting removes the route; the client then has no progress to follow."
     },
     {
       "id": "py:routes/playback_control_asgi.py#acquire_playback",
@@ -12577,7 +13123,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -12586,17 +13133,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 0,
-        "stat_calls": 9,
-        "open_calls": 0,
-        "sql_statements": 1
+        "scanned_rows": 30
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_media_path_bounded_contracts.py::test_waveform_route_contract_probes_only_the_requested_file_at_production_library_size",
-      "testIdentity": "test_waveform_route_contract_probes_only_the_requested_file_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_media_path_bounded_contracts.py::test_waveform_route_contract_probes_only_the_requested_file_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -12721,7 +13265,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -12730,17 +13275,18 @@
         "production": 1000
       },
       "budgets": {
+        "scanned_rows": 681,
         "filesystem_enumerations": 0,
         "stat_calls": 6,
         "open_calls": 0,
         "media_parses": 0
       },
       "growth": {
-        "metric": "stat_calls",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 200
       },
-      "command": "python -m pytest tests/py/test_library_browse_postgres.py::test_page_alias_contract_serves_the_index_and_its_fixed_cover_probe_count",
-      "testIdentity": "test_page_alias_contract_serves_the_index_and_its_fixed_cover_probe_count",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_library_browse_postgres.py::test_page_alias_contract_serves_the_index_and_its_fixed_cover_probe_count",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "rollback": "The route is the index page; giving it its own work outside index fails the delegation assertion, and probing covers per album fails the index's stat_calls growth."
     },
     {
@@ -12788,7 +13334,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -12797,6 +13344,7 @@
         "production": 160000
       },
       "budgets": {
+        "scanned_rows": 200,
         "returned_rows": 23,
         "sql_statements": 11,
         "filesystem_enumerations": 0,
@@ -12805,11 +13353,11 @@
         "media_parses": 0
       },
       "growth": {
-        "metric": "sql_statements",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 200
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_root_gallery_route_contract_reads_one_published_page_at_production_track_count",
-      "testIdentity": "test_root_gallery_route_contract_reads_one_published_page_at_production_track_count",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_library_route_bounded_contracts.py::test_root_gallery_route_contract_reads_one_published_page_at_production_track_count",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "performanceTargets": [
         "all-artists",
         "selected-artist",
@@ -12852,7 +13400,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -12861,18 +13410,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 0,
-        "stat_calls": 14,
-        "open_calls": 2,
-        "media_parses": 0,
-        "sql_statements": 1
+        "scanned_rows": 50
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_media_path_bounded_contracts.py::test_cover_route_contract_probes_only_the_requested_cover_previews_at_production_library_size",
-      "testIdentity": "test_cover_route_contract_probes_only_the_requested_cover_previews_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_media_path_bounded_contracts.py::test_cover_route_contract_probes_only_the_requested_cover_previews_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -12942,7 +13487,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -12951,17 +13497,18 @@
         "production": 1000
       },
       "budgets": {
+        "scanned_rows": 681,
         "filesystem_enumerations": 0,
         "stat_calls": 6,
         "open_calls": 0,
         "media_parses": 0
       },
       "growth": {
-        "metric": "stat_calls",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 200
       },
-      "command": "python -m pytest tests/py/test_library_browse_postgres.py::test_display_cover_variant_queue_contract_probes_a_fixed_cover_count_at_production_page_size",
-      "testIdentity": "test_display_cover_variant_queue_contract_probes_a_fixed_cover_count_at_production_page_size",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_library_browse_postgres.py::test_display_cover_variant_queue_contract_probes_a_fixed_cover_count_at_production_page_size",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "performanceTargets": [
         "all-artists",
         "selected-artist",
@@ -12987,7 +13534,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -12996,17 +13544,18 @@
         "production": 1000
       },
       "budgets": {
+        "scanned_rows": 681,
         "filesystem_enumerations": 0,
         "stat_calls": 6,
         "open_calls": 0,
         "media_parses": 0
       },
       "growth": {
-        "metric": "stat_calls",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 200
       },
-      "command": "python -m pytest tests/py/test_library_browse_postgres.py::test_page_alias_contract_serves_the_index_and_its_fixed_cover_probe_count",
-      "testIdentity": "test_page_alias_contract_serves_the_index_and_its_fixed_cover_probe_count",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_library_browse_postgres.py::test_page_alias_contract_serves_the_index_and_its_fixed_cover_probe_count",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "rollback": "The route is the index page; giving it its own work outside index fails the delegation assertion, and probing covers per album fails the index's stat_calls growth."
     },
     {
@@ -13022,7 +13571,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -13031,17 +13581,18 @@
         "production": 160000
       },
       "budgets": {
+        "scanned_rows": 450,
         "filesystem_enumerations": 0,
         "stat_calls": 2,
         "open_calls": 0,
         "sql_statements": 2
       },
       "growth": {
-        "metric": "stat_calls",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 450
       },
-      "command": "python -m pytest tests/py/test_view_payloads.py::test_home_payload_contract_shapes_loose_tracks_without_probing_them_at_production_track_count",
-      "testIdentity": "test_home_payload_contract_shapes_loose_tracks_without_probing_them_at_production_track_count",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_view_payloads.py::test_home_payload_contract_shapes_loose_tracks_without_probing_them_at_production_track_count",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "rollback": "Reverting restores one root-settings query and two file probes per loose track on a cold News build; the contract then fails."
     },
     {
@@ -13121,10 +13672,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 50
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/web_asgi.py#saved_loop_pitch_preview",
@@ -13137,10 +13703,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 50
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/web_asgi.py#track",
@@ -13155,7 +13736,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -13164,17 +13746,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 0,
-        "stat_calls": 6,
-        "open_calls": 1,
-        "sql_statements": 1
+        "scanned_rows": 60
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_media_path_bounded_contracts.py::test_track_route_contract_probes_only_the_requested_file_at_production_library_size",
-      "testIdentity": "test_track_route_contract_probes_only_the_requested_file_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_media_path_bounded_contracts.py::test_track_route_contract_probes_only_the_requested_file_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
@@ -13914,22 +14493,6 @@
       "rollback": "Reverting to one provider-cache read per album job makes leases and statements grow with the queue (16,000 at production size); the contract then fails."
     },
     {
-      "id": "py:services/cover_refresh_jobs.py#select_manual_bulk_cover_refresh_jobs",
-      "action": "Run refresh select_manual_bulk_cover_refresh_jobs",
-      "entrypoints": [
-        "py:music_app/services/cover_refresh_jobs.py#select_manual_bulk_cover_refresh_jobs:refresh:name"
-      ],
-      "owners": [
-        "music_app/services/cover_refresh_jobs.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "background-batch",
-      "proof": "static"
-    },
-    {
       "id": "py:services/cover_refresh_jobs.py#select_manual_track_cover_refresh_jobs",
       "action": "Run refresh select_manual_track_cover_refresh_jobs",
       "entrypoints": [
@@ -14061,8 +14624,55 @@
       "proof": "static"
     },
     {
+      "id": "py:services/cover_refresh_runtime.py#_cover_refresh_context",
+      "action": "Build a cover pass context from given entries, with their saved cover selections read by album id",
+      "entrypoints": [
+        "py:music_app/services/cover_refresh_runtime.py#_cover_refresh_context:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/cover_refresh_runtime.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "builder_calls": 3,
+        "queue_claims": 2
+      },
+      "growth": {
+        "metric": "builder_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_cover_batch_bounded_contracts.py::test_background_cover_refresh_contract_coalesces_triggers_and_converges_at_production_trigger_count",
+      "testIdentity": "test_background_cover_refresh_contract_coalesces_triggers_and_converges_at_production_trigger_count",
+      "rollback": "Remove the entry and the contract parametrization with the shared builder."
+    },
+    {
+      "id": "py:services/cover_refresh_runtime.py#build_selected_album_cover_refresh_context",
+      "action": "Build the Fetch cover context from the entries of the albums holding the requested tracks, read by key",
+      "entrypoints": [
+        "py:music_app/services/cover_refresh_runtime.py#build_selected_album_cover_refresh_context:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/cover_refresh_runtime.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/cover_refresh_runtime.py#build_cover_refresh_context",
-      "action": "Build a cover pass context: the whole library for a batch, or the selected albums for Fetch cover",
+      "action": "Build a cover pass context over the state's file cache: a scan's page or a watcher's targeted albums",
       "entrypoints": [
         "py:music_app/services/cover_refresh_runtime.py#build_cover_refresh_context:refresh:name"
       ],
@@ -14910,6 +15520,44 @@
       "proof": "static"
     },
     {
+      "id": "py:services/library_folder_check.py#LibraryFolderCheck._run",
+      "action": "Check the requested roots' folders against their stored rows in small keyed batches at low priority (listing sizes and times only), re-read only the folders that differ through the targeted reconciliation, and save the checkpoint after each batch",
+      "entrypoints": [
+        "py:music_app/services/library_folder_check.py#LibraryFolderCheck._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/library_folder_check.py",
+        "music_app/services/library_folder_check_postgres.py",
+        "music_app/__init__.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 120,
+        "production": 15000
+      },
+      "budgets": {
+        "sql_statements": 3,
+        "returned_rows": 51,
+        "builder_calls": 1,
+        "filesystem_enumerations": 57,
+        "stat_calls": 51,
+        "open_calls": 0,
+        "media_parses": 0
+      },
+      "growth": {
+        "metric": "filesystem_enumerations",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_folder_check.py::test_folder_check_batch_contract_does_the_same_work_at_production_library_size",
+      "testIdentity": "test_folder_check_batch_contract_does_the_same_work_at_production_library_size",
+      "rollback": "Reverting restores the catch-up's forced full scan (163k files, 4-12 minutes, 77 times on 2026-12-08) whenever a drive's journal cannot say what changed."
+    },
+    {
       "id": "py:services/library_indexing.py#_publish_partial_scan_albums",
       "action": "Run publisher _publish_partial_scan_albums",
       "entrypoints": [
@@ -15593,7 +16241,8 @@
       ],
       "rules": [
         "BI-03",
-        "BI-08"
+        "BI-08",
+        "BI-20"
       ],
       "workClass": "constant",
       "proof": "contract",
@@ -15602,17 +16251,14 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 0,
-        "stat_calls": 3,
-        "open_calls": 1,
-        "sql_statements": 0
+        "scanned_rows": 50
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_media_path_bounded_contracts.py::test_private_boundary_contract_resolves_restricted_artwork_from_the_root_snapshot_at_production_library_size",
-      "testIdentity": "test_private_boundary_contract_resolves_restricted_artwork_from_the_root_snapshot_at_production_library_size",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_media_path_bounded_contracts.py::test_private_boundary_contract_resolves_restricted_artwork_from_the_root_snapshot_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert fix(boundary) restricted artwork root snapshot and its contract; that restores the root-settings reload on each restricted artwork request."
     },
     {
@@ -15681,55 +16327,6 @@
       "command": "python -m pytest tests/py/test_problematic_index_bounded_contracts.py::test_maintenance_holds_one_connection_of_its_own_and_its_batches_stay_flat",
       "testIdentity": "test_maintenance_holds_one_connection_of_its_own_and_its_batches_stay_flat",
       "rollback": "Dropping a reader's connection argument in a batch makes it lease the browse pool or open a connection per batch: pool_leases or the one-connection check fail."
-    },
-    {
-      "id": "py:services/problematic_index.py#run_maintenance_job",
-      "action": "Problematic Files maintenance as the worker's job (worker mode): the same pass on one connection of its own, its batches flat in library size, its backfill progress on the job row and one announcement to web per pass",
-      "entrypoints": [
-        "py:music_app/services/problematic_index.py#run_maintenance_job:worker:job:job problematic.maintenance"
-      ],
-      "owners": [
-        "music_app/services/problematic_index.py",
-        "music_app/services/library_browse_postgres.py"
-      ],
-      "rules": [
-        "BI-05",
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "background-batch",
-      "proof": "contract",
-      "cardinalities": {
-        "small": 10,
-        "production": 60
-      },
-      "budgets": {
-        "pool_leases": 0,
-        "sql_statements": 9
-      },
-      "growth": {
-        "metric": "sql_statements",
-        "largeMinusSmallMax": 0
-      },
-      "command": "python -m pytest tests/py/test_problematic_index_bounded_contracts.py::test_the_worker_job_pass_holds_one_connection_of_its_own_and_its_batches_stay_flat",
-      "testIdentity": "test_the_worker_job_pass_holds_one_connection_of_its_own_and_its_batches_stay_flat",
-      "rollback": "Dropping a reader's connection argument in a batch makes it lease the browse pool or open a connection per batch: pool_leases or the one-connection check fail."
-    },
-    {
-      "id": "py:services/problematic_index.py#_warm",
-      "action": "Web's warm-up of the first Problematic Files detail after the worker announces a ready index (worker mode): one detail build, once per process",
-      "entrypoints": [
-        "py:music_app/services/problematic_index.py#_warm:background:executor"
-      ],
-      "owners": [
-        "music_app/services/problematic_index.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "background-batch",
-      "proof": "static"
     },
     {
       "id": "py:services/problematic_index.py#refresh",
@@ -16141,10 +16738,10 @@
       ]
     },
     {
-      "id": "py:services/scoped_relation_projection.py#_published_aliases",
-      "action": "Run publisher _published_aliases",
+      "id": "py:services/scoped_relation_projection.py#published_aliases",
+      "action": "Run publisher published_aliases",
       "entrypoints": [
-        "py:music_app/services/scoped_relation_projection.py#_published_aliases:publisher:name"
+        "py:music_app/services/scoped_relation_projection.py#published_aliases:publisher:name"
       ],
       "owners": [
         "music_app/services/scoped_relation_projection.py"
@@ -16289,7 +16886,7 @@
     },
     {
       "id": "py:services/state.py#_hydrate_library_state_worker",
-      "action": "Hydrate library state from the cache on an executor",
+      "action": "Hydrate library state from the cache on an executor, started on demand by a request that finds the library unhydrated (library_hydration_pending_response in api_read_asgi_routes); POST /versions/mark no longer starts it (H7)",
       "entrypoints": [
         "py:music_app/services/state.py#_hydrate_library_state_worker:background:executor"
       ],
@@ -18613,6 +19210,104 @@
       "rollback": "Reverting counts every changed folder on the drive against the 2,000-folder limit again: on a busy system drive each catch-up then reports too_many_changes and falls back (production 2026-12-08), and the contract's 50,000 outside folders fail it."
     },
     {
+      "id": "py:services/musicbrainz_artist_attention_backfill.py#MusicBrainzArtistAttentionBackfill.run",
+      "action": "Run background MusicBrainzArtistAttentionBackfill.run",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_artist_attention_backfill.py#MusicBrainzArtistAttentionBackfill.run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_artist_attention_backfill.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/musicbrainz_artist_sync.py#MusicBrainzArtistSync.run",
+      "action": "Run background MusicBrainzArtistSync.run",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_artist_sync.py#MusicBrainzArtistSync.run:background:thread"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_enrichment_asgi.py",
+        "music_app/services/musicbrainz_artist_sync.py",
+        "music_app/services/musicbrainz_enrichment_api.py",
+        "music_app/services/musicbrainz_enrichment_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "scanned_rows": 5400
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 4600
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "rollback": "Live Postgres, migration 0369: one batch takes the oldest waiting sync row, the next 500 artist ids, and enqueues the eligible ones among them, probing album presence per artist by index; reads grow with the batch, not the library. Reverting runs the whole-library enqueue inside the sync request."
+    },
+    {
+      "id": "py:services/problematic_index.py#run_maintenance_job",
+      "action": "Problematic Files maintenance as the worker's job (worker mode): the same pass on one connection of its own, its batches flat in library size, its backfill progress on the job row and one announcement to web per pass",
+      "entrypoints": [
+        "py:music_app/services/problematic_index.py#run_maintenance_job:worker:job:job problematic.maintenance"
+      ],
+      "owners": [
+        "music_app/services/problematic_index.py",
+        "music_app/services/library_browse_postgres.py"
+      ],
+      "rules": [
+        "BI-05",
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 60
+      },
+      "budgets": {
+        "pool_leases": 0,
+        "sql_statements": 9
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_problematic_index_bounded_contracts.py::test_the_worker_job_pass_holds_one_connection_of_its_own_and_its_batches_stay_flat",
+      "testIdentity": "test_the_worker_job_pass_holds_one_connection_of_its_own_and_its_batches_stay_flat",
+      "rollback": "Dropping a reader's connection argument in a batch makes it lease the browse pool or open a connection per batch: pool_leases or the one-connection check fail."
+    },
+    {
+      "id": "py:services/problematic_index.py#_warm",
+      "action": "Web's warm-up of the first Problematic Files detail after the worker announces a ready index (worker mode): one detail build, once per process",
+      "entrypoints": [
+        "py:music_app/services/problematic_index.py#_warm:background:executor"
+      ],
+      "owners": [
+        "music_app/services/problematic_index.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:worker/listener.py#JobNotificationListener._run",
       "action": "Wake the background lanes on each job notification (LISTEN on one session lease), reconnecting with back-off",
       "entrypoints": [
@@ -18739,44 +19434,6 @@
       ],
       "workClass": "background-batch",
       "proof": "static"
-    },
-    {
-      "id": "py:services/library_folder_check.py#LibraryFolderCheck._run",
-      "action": "Check the requested roots' folders against their stored rows in small keyed batches at low priority (listing sizes and times only), re-read only the folders that differ through the targeted reconciliation, and save the checkpoint after each batch",
-      "entrypoints": [
-        "py:music_app/services/library_folder_check.py#LibraryFolderCheck._run:background:thread"
-      ],
-      "owners": [
-        "music_app/services/library_folder_check.py",
-        "music_app/services/library_folder_check_postgres.py",
-        "music_app/__init__.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "background-batch",
-      "proof": "contract",
-      "cardinalities": {
-        "small": 120,
-        "production": 15000
-      },
-      "budgets": {
-        "sql_statements": 3,
-        "returned_rows": 51,
-        "builder_calls": 1,
-        "filesystem_enumerations": 57,
-        "stat_calls": 51,
-        "open_calls": 0,
-        "media_parses": 0
-      },
-      "growth": {
-        "metric": "filesystem_enumerations",
-        "largeMinusSmallMax": 0
-      },
-      "command": "python -m pytest tests/py/test_library_folder_check.py::test_folder_check_batch_contract_does_the_same_work_at_production_library_size",
-      "testIdentity": "test_folder_check_batch_contract_does_the_same_work_at_production_library_size",
-      "rollback": "Reverting restores the catch-up's forced full scan (163k files, 4-12 minutes, 77 times on 2026-12-08) whenever a drive's journal cannot say what changed."
     }
   ]
 }

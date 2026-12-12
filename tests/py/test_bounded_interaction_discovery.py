@@ -104,9 +104,11 @@ def library_wide(request):
         forbidden_work={entry: {"library-state-scan", "py:music_app/services/covers.py#wipe"}},
     )
     rejected = {(item["entrypoint"], item["operation"]) for item in analysis["hazards"] if item["reject"]}
+    # Every route rejects an in-memory library scan (audit 2026-12-09); the forbidden wipe only the entry naming it.
     assert rejected == {
         (entry, "library-state-scan:file_cache"),
         (entry, "forbidden-work:py:music_app/services/covers.py#wipe"),
+        ("py:music_app/routes/covers.py#library_wide:route:POST /rescan", "library-state-scan:file_cache"),
     }
 
 
@@ -257,7 +259,7 @@ def request_refresh(config):
     assert library_scale == [("ensure_views:background:executor", False)]
 
 
-def test_route_scanning_a_registered_library_state_collection_needs_a_contract(tmp_path: Path):
+def test_route_scanning_a_registered_library_state_collection_is_rejected(tmp_path: Path):
     _write(tmp_path, "music_app/services/lookup.py", """
 def album_index(library_state):
     return {album.key: album for album in library_state.get("albums", [])}
@@ -290,9 +292,9 @@ def one(request, payload):
         for item in analysis["hazards"]
     )
     assert scans == [
-        ("indexed:route:GET /indexed", "library-state-scan:albums", 3, "indirect", False),
-        ("mark:route:POST /versions/mark", "library-state-scan:albums", 8, "direct", False),
-        ("mark:route:POST /versions/mark", "library-state-scan:file_cache", 9, "direct", False),
+        ("indexed:route:GET /indexed", "library-state-scan:albums", 3, "indirect", True),
+        ("mark:route:POST /versions/mark", "library-state-scan:albums", 8, "direct", True),
+        ("mark:route:POST /versions/mark", "library-state-scan:file_cache", 9, "direct", True),
     ]
 
 
@@ -1622,3 +1624,42 @@ def update_named_by_placeholder(connection, table, column):
         ("set_on_shared_lease", "set"),
     ]
     assert all(hazard["reject"] is True for hazard in hazards)
+
+
+def test_a_route_reading_library_tables_is_found_through_every_way_sql_is_spelled(tmp_path: Path):
+    """BI-20 (audit 2026-12-09): f-strings, concatenation, imported constants and comma joins all name their tables;
+    a docstring that mentions a table does not."""
+    _write(tmp_path, "music_app/services/sql_text.py", """
+TRACKS_SQL = f"select * from {SCHEMA}.local_tracks t"
+""")
+    _write(tmp_path, "music_app/services/reads.py", """
+from music_app.services import sql_text
+from music_app.services.sql_text import TRACKS_SQL
+
+_ARTISTS_SQL = "select 1 " + "from library.local_artists"
+
+def read(connection):
+    \"\"\"Never reads from local_track_files.\"\"\"
+    connection.execute(_ARTISTS_SQL)
+    connection.execute(TRACKS_SQL)
+    connection.execute(sql_text.TRACKS_SQL)
+    connection.execute("select 1 from library.gallery_membership_entries e, library.exception_overrides o where e.k = o.k")
+""")
+    _write(tmp_path, "music_app/routes/read.py", """
+from music_app.services.reads import read
+
+@router.get("/read")
+def route(request):
+    return read(request.state.connection)
+""")
+    analysis = discovery.analyze_python_repository(
+        tmp_path,
+        library_sql_tables=["local_tracks", "local_artists", "local_track_files", "gallery_membership_entries", "exception_overrides"],
+    )
+    tables = sorted(item["operation"] for item in analysis["hazards"] if item.get("librarySql"))
+    assert tables == [
+        "library-sql:exception_overrides",
+        "library-sql:gallery_membership_entries",
+        "library-sql:local_artists",
+        "library-sql:local_tracks",
+    ]

@@ -5812,14 +5812,14 @@ def test_asgi_cover_refresh_routes_preserve_manual_payloads_and_cancel_status(ap
         fake_start_background_refresh_for_state,
     )
 
-    def fake_cover_file_cache_snapshot_for_state(library_state, config):
-        cache_snapshot_calls.append({"library_state": library_state, "config": config})
+    def fake_unsuccessful_cover_candidate_entries(config):
+        cache_snapshot_calls.append({"config": config})
         return {"snap": {"path": "snap"}}
 
     monkeypatch.setattr(
         asgi_routes.state_service,
-        "cover_file_cache_snapshot_for_state",
-        fake_cover_file_cache_snapshot_for_state,
+        "unsuccessful_cover_candidate_entries",
+        fake_unsuccessful_cover_candidate_entries,
     )
 
     prepared_request = object()
@@ -5854,7 +5854,6 @@ def test_asgi_cover_refresh_routes_preserve_manual_payloads_and_cancel_status(ap
                 "defer_preparation": kwargs.get("defer_preparation"),
             }
         )
-        kwargs["start_background_refresh"](force=True, scan_mode="manual")
         kwargs["refresh_unsuccessful_cover_artwork"](force_search=True, prepared=prepared_request)
         return {
             "started": True,
@@ -5874,18 +5873,22 @@ def test_asgi_cover_refresh_routes_preserve_manual_payloads_and_cancel_status(ap
         ),
         raising=False,
     )
-    detail_calls: list[str] = []
+    detail_calls: list[set[str]] = []
 
-    def fake_build_problematic_album_detail_payload(album_key, **_kwargs):
-        detail_calls.append(album_key)
-        return {"key": album_key}
+    class AlbumsByTrackPaths:
+        """The fetched album and its Problematic Files detail, read from Postgres by the requested paths."""
 
-    monkeypatch.setattr(
-        asgi_routes,
-        "build_problematic_album_detail_payload",
-        fake_build_problematic_album_detail_payload,
-        raising=False,
-    )
+        def __init__(self, config):
+            assert config is app.config
+
+        def build_album_payloads_by_track_paths(self, track_paths):
+            return [{"key": "album-1"}] if track_paths == {str(track_path)} else []
+
+        def build_problematic_album_payload_by_track_paths(self, track_paths):
+            detail_calls.append(set(track_paths))
+            return {"key": "album-1"}
+
+    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", AlbumsByTrackPaths)
     asgi_app = _make_wave_d_app(app)
     asgi_app.state.flask_app = _FatalFlaskBridge("manual cover-refresh routes must use ASGI state")
 
@@ -5915,7 +5918,7 @@ def test_asgi_cover_refresh_routes_preserve_manual_payloads_and_cancel_status(ap
     assert single_payload["job_result"] == {"path": str(track_path), "status": "downloaded"}
     assert single_payload["updated_album"]["key"] == "album-1"
     assert single_payload["updated_problematic_album"] == {"key": "album-1"}
-    assert detail_calls == ["album-1"]
+    assert detail_calls == [{str(track_path)}]
     assert single_refresh_calls == [
         {
             "library_state": asgi_app.state.library_state,
@@ -5942,19 +5945,9 @@ def test_asgi_cover_refresh_routes_preserve_manual_payloads_and_cancel_status(ap
             "defer_preparation": True,
         }
     ]
-    assert background_refresh_calls == [
-        {
-            "library_state": asgi_app.state.library_state,
-            "config": app.config,
-            "logger": asgi_app.state.logger,
-            "force": True,
-            "scan_mode": "manual",
-        }
-    ]
-    assert cache_snapshot_calls == [{
-        "library_state": asgi_app.state.library_state,
-        "config": app.config,
-    }]
+    # The batch plans from the indexed poor-art candidates by key, and starts no scan (audit 2026-12-09, L15).
+    assert background_refresh_calls == []
+    assert cache_snapshot_calls == [{"config": app.config}]
     assert unsuccessful_refresh_calls == [
         {
             "library_state": asgi_app.state.library_state,

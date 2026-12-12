@@ -30,6 +30,8 @@ def test_root_gallery_support_state_is_loaded_only_for_the_initial_page(query_pa
 def test_root_gallery_phase_diagnostics_preserve_payload_and_exclude_private_data(
     monkeypatch, caplog, ready, followup,
 ):
+    """A published page is served with numeric-only diagnostics. Without one (formerly computed live on a browse-only
+    instance), the read answers pending and computes nothing (audit 2026-12-09 H5)."""
     rows = [_browse_album_row(artist="Private Artist", album_id=1, album_key="private-album", title="Private Album")]
     state = browse._root_sidebar_view_state({})
     snapshot = browse._prepare_root_gallery_snapshot(rows, [], {}, state)
@@ -43,7 +45,7 @@ def test_root_gallery_phase_diagnostics_preserve_payload_and_exclude_private_dat
             elif sql == browse._relation_alias_maps_sql():
                 result = [{"alias_to_canonical": {}, "canonical_to_aliases": {}}]
             else:
-                assert sql.startswith("SET TRANSACTION")
+                assert sql.startswith(("SET TRANSACTION", "SET LOCAL enable_seqscan"))
                 result = []
             return SimpleNamespace(fetchall=lambda: result)
 
@@ -62,7 +64,6 @@ def test_root_gallery_phase_diagnostics_preserve_payload_and_exclude_private_dat
     monkeypatch.setattr(projection, "load_gallery_projection_page",
                         lambda _connection, _state, params, **_kwargs:
                         browse._select_root_gallery_snapshot_page(snapshot, params) if ready else None)
-    monkeypatch.setattr(projection, "queue_gallery_projection_snapshot", lambda *_a, **_k: None)
     monkeypatch.setattr(repository, "_load_relation_alias_maps",
                         lambda **_: {"alias_to_canonical": {}, "canonical_to_aliases": {}})
     monkeypatch.setattr(repository, "_load_missing_album_rows", lambda **_: [])
@@ -75,11 +76,21 @@ def test_root_gallery_phase_diagnostics_preserve_payload_and_exclude_private_dat
 
     monkeypatch.setattr(repository._inventory_repository, "load_support_state", load_support_state)
     monkeypatch.setattr(browse, "_queue_display_cover_variants_for_groups", lambda *_: None)
+    query_params = {
+        "gallery_page_size": "8",
+        **({"gallery_anchor_artist": "Private Artist"} if followup else {}),
+    }
+    if not ready:
+        with caplog.at_level(logging.INFO, logger=browse.__name__), pytest.raises(browse.GalleryProjectionPending):
+            repository.build_root_startup_preview_payload(query_params=query_params)
+        assert calls[-2:] == ["rollback", "close"]
+        assert browse._root_gallery_membership_sql() not in calls
+        assert browse._root_gallery_page_rows_sql() not in calls
+        assert support_state_calls == []
+        assert not [record for record in caplog.records if record.msg == "Root gallery preparation completed %s"]
+        return
     with caplog.at_level(logging.INFO, logger=browse.__name__):
-        payload = repository.build_root_startup_preview_payload(query_params={
-            "gallery_page_size": "8",
-            **({"gallery_anchor_artist": "Private Artist"} if followup else {}),
-        })
+        payload = repository.build_root_startup_preview_payload(query_params=query_params)
 
     assert payload["album_count"] == 1
     assert payload["artist_groups"][0]["artist"] == "Private Artist"
@@ -88,11 +99,11 @@ def test_root_gallery_phase_diagnostics_preserve_payload_and_exclude_private_dat
     assert ("ignored_version_keys" in payload) is (not followup)
     assert ("manual_version_links" in payload) is (not followup)
     assert calls[-2:] == ["rollback", "close"]
-    assert calls.count(browse._root_gallery_membership_sql()) == (0 if ready else 1)
+    assert calls.count(browse._root_gallery_membership_sql()) == 0
     records = [record for record in caplog.records if record.msg == "Root gallery preparation completed %s"]
     assert len(records) == 1
     diagnostics = json.loads(records[0].args[0])
-    assert diagnostics["projection_hit"] is ready
+    assert diagnostics["projection_hit"] is True
     assert diagnostics["paged"] is True
     assert diagnostics["page_occurrence_count"] == 1
     assert diagnostics["album_count"] == 1
@@ -100,8 +111,8 @@ def test_root_gallery_phase_diagnostics_preserve_payload_and_exclude_private_dat
     assert diagnostics["elapsed_ms"] >= 0
     assert diagnostics["thread_cpu_ms"] >= 0
     assert {"connection", "projection_lookup", "aliases", "support", "page_hydration"} <= diagnostics["phase_ms"].keys()
-    assert ("membership_query" in diagnostics["phase_ms"]) is (not ready)
-    assert ("snapshot_prepare" in diagnostics["phase_ms"]) is (not ready)
+    assert "membership_query" not in diagnostics["phase_ms"]
+    assert "snapshot_prepare" not in diagnostics["phase_ms"]
     assert all(value >= 0 for value in diagnostics["phase_ms"].values())
     assert all(value not in records[0].getMessage() for value in
                ("Private Artist", "Private Album", "private-album", "private-credential", "C:/Private"))

@@ -7,7 +7,6 @@ from functools import partial
 import time
 
 from music_app.services.cover_provider_cache import CoverSearchCache, cover_search_cache_for
-from music_app.services.library_album_index import library_album_index
 from music_app.services.scan_cache_persistence import select_scan_cache_adapter
 
 
@@ -44,7 +43,6 @@ BuildCoverJobs = Callable[..., list[dict[str, object]]]
 FileCacheSnapshotGetter = Callable[[], dict[str, dict[str, object]]]
 RefreshRunner = Callable[[], None]
 RefreshRunnerWithForceSearch = Callable[..., dict[str, object]]
-BackgroundRefreshStarter = Callable[..., None]
 CoverRefreshJobSelector = Callable[..., list[dict[str, object]]]
 CoverRefreshExecutor = Callable[..., dict[str, object]]
 CoverRefreshLogger = Callable[..., None]
@@ -182,31 +180,36 @@ def _start_cover_refresh_progress(
     library_state["covers_current_folder"] = current_folder
 
 
-def _selected_album_file_cache(
-    library_state: dict[str, object],
-    track_paths: set[str],
-) -> dict[str, dict[str, object]]:
-    """The cache entries of the albums holding `track_paths`, read by key."""
-    paths = {str(path) for path in track_paths}
-    for album in library_album_index(library_state).albums_with_any_track(paths):
-        tracks = album.get("tracks", []) if isinstance(album, dict) else getattr(album, "tracks", [])
-        for track in tracks or []:
-            path = track.get("path") if isinstance(track, dict) else getattr(track, "path", None)
-            if str(path or "").strip():
-                paths.add(str(path))
-    file_cache = library_state.get("file_cache") or {}
-    return {path: entry for path in sorted(paths) if isinstance(entry := file_cache.get(path), dict)}
-
-
 def build_cover_refresh_context(
     *,
     get_state: StateGetter,
     config,
     bump_cover_generation: bool = False,
-    track_paths: set[str] | None = None,
 ) -> CoverRefreshContext:
-    """The pass context; `track_paths` limits it to the albums holding them."""
+    """The context of a pass over the state's whole file cache: a scan's page or a watcher's targeted albums."""
     library_state = get_state()
+    return _cover_refresh_context(
+        library_state, config, library_state.get("file_cache") or {}, bump_cover_generation=bump_cover_generation,
+    )
+
+
+def build_selected_album_cover_refresh_context(
+    *,
+    get_state: StateGetter,
+    config,
+    entries: dict[str, dict[str, object]],
+) -> CoverRefreshContext:
+    """The context of a refresh of the selected albums, from their `entries` (audit 2026-12-09)."""
+    return _cover_refresh_context(get_state(), config, entries, bump_cover_generation=True)
+
+
+def _cover_refresh_context(
+    library_state: dict[str, object],
+    config,
+    entries: dict[str, dict[str, object]],
+    *,
+    bump_cover_generation: bool,
+) -> CoverRefreshContext:
     if bump_cover_generation:
         library_state["cover_generation"] = int(library_state.get("cover_generation") or 0) + 1
     if bump_cover_generation or not library_state.get("covers_in_progress"):
@@ -215,12 +218,7 @@ def build_cover_refresh_context(
         library_state["covers_finished_monotonic"] = None
     return CoverRefreshContext(
         library_state=library_state,
-        file_cache=cover_pass_file_cache_snapshot(
-            library_state.get("file_cache") or {}
-            if track_paths is None
-            else _selected_album_file_cache(library_state, track_paths),
-            config,
-        ),
+        file_cache=cover_pass_file_cache_snapshot(entries, config),
         separate_release_keys=set(library_state.get("separate_release_keys") or set()),
         cover_cache=cover_search_cache_for(config),
         image_extensions=config["IMAGE_EXTENSIONS"],
@@ -406,24 +404,14 @@ def run_manual_cover_refresh_worker(
     force_search: bool,
     get_state: StateGetter,
     refresh_unsuccessful_cover_artwork: RefreshRunnerWithForceSearch,
-    prepared: PreparedCoverRefresh | None = None,
+    prepared: PreparedCoverRefresh,
     cache_lock=None,
 ) -> None:
-    with cache_lock if cache_lock is not None else nullcontext():
-        library_state = prepared[0].library_state if prepared is not None else get_state()
-        cover_generation = (
-            prepared[0].cover_generation if prepared is not None
-            else int(library_state.get("cover_generation") or 0)
-        )
-        scan_generation = (
-            prepared[0].scan_generation if prepared is not None
-            else int(library_state.get("scan_generation") or 0)
-        )
+    library_state = prepared[0].library_state
+    cover_generation = prepared[0].cover_generation
+    scan_generation = prepared[0].scan_generation
     try:
-        if prepared is None:
-            refresh_unsuccessful_cover_artwork(force_search=force_search)
-        else:
-            refresh_unsuccessful_cover_artwork(force_search=force_search, prepared=prepared)
+        refresh_unsuccessful_cover_artwork(force_search=force_search, prepared=prepared)
     except Exception as exc:
         with cache_lock if cache_lock is not None else nullcontext():
             current = get_state()
@@ -473,7 +461,7 @@ def build_manual_cover_refresh_runner(
     refresh_unsuccessful_cover_artwork: RefreshRunnerWithForceSearch,
     cache_lock=None,
 ) -> Callable[..., None]:
-    def _runner(force_search: bool, prepared: PreparedCoverRefresh | None = None) -> None:
+    def _runner(force_search: bool, prepared: PreparedCoverRefresh) -> None:
         run_manual_cover_refresh_worker(
             force_search=force_search,
             get_state=get_state,
@@ -577,44 +565,34 @@ def start_manual_cover_refresh(
     logger,
     cache_lock,
     get_state: StateGetter,
-    start_background_refresh: BackgroundRefreshStarter,
     build_cover_jobs: BuildCoverJobs,
     submit_cover_job: ExecutorSubmitter,
     refresh_manual_cover_artwork_worker: Callable[..., None],
-    get_file_cache_snapshot: FileCacheSnapshotGetter | None = None,
+    get_file_cache_snapshot: FileCacheSnapshotGetter,
     force_search: bool = False,
     defer_preparation: bool = False,
     _reservation: tuple[dict[str, object], int, int] | None = None,
     app=None,
 ) -> dict[str, object]:
+    """Reserves one batch over the albums `get_file_cache_snapshot` names (their entries, read by key: the
+    indexed poor-art set), then plans and queues it, on the cover executor when `defer_preparation`."""
     if _reservation is None:
         with cache_lock:
             library_state = get_state()
             if library_state.get("covers_in_progress"):
                 return {"started": False, "already_running": True, "queued_after_indexing": False}
-            needs_indexing = (
-                bool(library_state.get("scan_in_progress"))
-                or (
-                    get_file_cache_snapshot is None
-                    and (
-                        not bool(library_state.get("file_cache"))
-                        or not bool(library_state.get("albums"))
-                    )
-                )
-            )
-            if needs_indexing:
+            # A running scan runs the batch when it ends; otherwise the indexed library is ready.
+            queue_after_scan = bool(library_state.get("scan_in_progress"))
+            if queue_after_scan:
                 library_state["pending_cover_refresh_after_scan"] = True
                 library_state["pending_cover_refresh_force_search"] = bool(force_search)
-                start_indexing = not library_state.get("scan_in_progress")
             else:
                 library_state["cover_generation"] = int(library_state.get("cover_generation") or 0) + 1
                 generation = library_state["cover_generation"]
                 scan_generation = int(library_state.get("scan_generation") or 0)
                 _reset_cover_refresh_progress(library_state, in_progress=True)
                 library_state["covers_run_mode"] = "manual-bulk"
-        if needs_indexing:
-            if start_indexing:
-                start_background_refresh(force=True, scan_mode="background")
+        if queue_after_scan:
             return {
                 "started": True,
                 "already_running": False,
@@ -630,7 +608,6 @@ def start_manual_cover_refresh(
                     logger=logger,
                     cache_lock=cache_lock,
                     get_state=get_state,
-                    start_background_refresh=start_background_refresh,
                     build_cover_jobs=build_cover_jobs,
                     submit_cover_job=submit_cover_job,
                     refresh_manual_cover_artwork_worker=refresh_manual_cover_artwork_worker,
@@ -669,11 +646,7 @@ def start_manual_cover_refresh(
                     "current_folder": "",
                 }
     try:
-        file_cache = (
-            get_file_cache_snapshot() if get_file_cache_snapshot is not None
-            else {path: dict(entry) for path, entry in (library_state.get("file_cache") or {}).items()}
-        )
-        file_cache = cover_pass_file_cache_snapshot(file_cache, config)
+        file_cache = cover_pass_file_cache_snapshot(get_file_cache_snapshot(), config)
         context = CoverRefreshContext(
             library_state=library_state,
             file_cache=file_cache,
@@ -706,8 +679,6 @@ def start_manual_cover_refresh(
                 "queued_count": 0,
                 "current_folder": "",
             }
-        if not library_state.get("file_cache"):
-            library_state["file_cache"] = file_cache
         first_folder = str((jobs[0] or {}).get("folder") or "").strip() if jobs else ""
         _start_cover_refresh_progress(library_state, queued_count=len(jobs), current_folder=first_folder)
         if not jobs:
@@ -747,7 +718,6 @@ def start_manual_cover_refresh_request(
     logger,
     cache_lock,
     get_state: StateGetter,
-    start_background_refresh: BackgroundRefreshStarter,
     get_file_cache_snapshot: FileCacheSnapshotGetter,
     submit_cover_job: ExecutorSubmitter,
     refresh_unsuccessful_cover_artwork: RefreshRunnerWithForceSearch,
@@ -760,7 +730,6 @@ def start_manual_cover_refresh_request(
         logger=logger,
         cache_lock=cache_lock,
         get_state=get_state,
-        start_background_refresh=start_background_refresh,
         get_file_cache_snapshot=get_file_cache_snapshot,
         build_cover_jobs=lambda file_cache, **kwargs: build_cover_jobs_for_snapshot(
             get_file_cache_snapshot=lambda: file_cache,
@@ -864,18 +833,15 @@ def refresh_cover_artwork_for_track_paths_request(
     logger,
     log_app_event,
     track_paths: set[str],
+    load_album_entries: FileCacheSnapshotGetter,
     force_search: bool,
     select_manual_track_cover_refresh_jobs: CoverRefreshJobSelector,
     build_cover_jobs: BuildCoverJobs,
     run_cover_jobs: CoverRefreshExecutor,
     log_cover_refresh_completion: CoverRefreshLogger,
 ) -> dict[str, object]:
-    context = build_cover_refresh_context(
-        get_state=get_state,
-        config=config,
-        bump_cover_generation=True,
-        track_paths=track_paths,
-    )
+    """Fetch cover for the albums holding `track_paths`, planned from `load_album_entries()`: their entries."""
+    context = build_selected_album_cover_refresh_context(get_state=get_state, config=config, entries=load_album_entries())
     jobs = select_manual_track_cover_refresh_jobs(
         file_cache=context.file_cache,
         track_paths=track_paths,
@@ -925,32 +891,14 @@ def refresh_unsuccessful_cover_artwork_request(
     logger,
     log_app_event,
     force_search: bool,
-    select_manual_bulk_cover_refresh_jobs: CoverRefreshJobSelector,
-    build_cover_jobs: BuildCoverJobs,
     run_cover_jobs: CoverRefreshExecutor,
     log_cover_refresh_completion: CoverRefreshLogger,
     bulk_negative_cache_ttl_seconds: float,
     job_workers: int,
-    prepared: PreparedCoverRefresh | None = None,
+    prepared: PreparedCoverRefresh,
 ) -> dict[str, object]:
-    if prepared is None:
-        context = build_cover_refresh_context(
-            get_state=get_state,
-            config=config,
-            bump_cover_generation=True,
-        )
-        jobs = select_manual_bulk_cover_refresh_jobs(
-            file_cache=context.file_cache,
-            build_cover_jobs=lambda current_file_cache, **kwargs: build_cover_jobs(
-                current_file_cache,
-                logger=logger,
-                **kwargs,
-            ),
-            logger=logger,
-            force_search=force_search,
-        )
-    else:
-        context, jobs = prepared
+    """Runs the batch `start_manual_cover_refresh` planned from the indexed poor-art albums."""
+    context, jobs = prepared
     return execute_cover_refresh_request(
         context=context,
         cache_lock=cache_lock,
@@ -961,7 +909,7 @@ def refresh_unsuccessful_cover_artwork_request(
         logger=logger,
         log_app_event=log_app_event,
         mode="manual-bulk",
-        prepared_get_state=get_state if prepared is not None else None,
+        prepared_get_state=get_state,
         force_search=force_search,
         allow_apple_web_fallback=True,
         allow_apple_web_fallback_when_has_cover=False,

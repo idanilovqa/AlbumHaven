@@ -727,8 +727,11 @@ def test_live_no_save_request_or_watcher_event_starts_the_one_time_build(library
                         lambda *_a, **_k: started.append("gallery build"))
 
     _rename(library, "Saved Once")
-    PostgresLibraryBrowseRepository(library.config).build_root_startup_preview_payload(
-        query_params={}, sidebar_only=True)
+    from music_app.services.library_browse_postgres import GalleryProjectionPending
+    try:  # An ordinary read: the root's tree, from the published gallery or pending.
+        PostgresLibraryBrowseRepository(library.config).build_root_sidebar_payload(query_params={})
+    except GalleryProjectionPending:
+        pass
     _watcher_pass(library, active=[{**library.tracks[0], "title": "Watcher Title"}])
     for _ in range(3):
         _CACHE_WRITE_EXECUTOR.submit(lambda: None).result(timeout=60)

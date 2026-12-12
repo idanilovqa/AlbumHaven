@@ -54,12 +54,20 @@ def _counted_totals(repository, view_state):
     with isolatedPostgres._connect(repository._database_url) as connection:
         aliases = browse._root_browse_alias_to_canonical(
             repository._load_relation_alias_maps(connection=connection)["alias_to_canonical"])
+        # Every album the root shows, read whole by the membership's own source query: this test's own oracle, never
+        # a request's read.
         rows = browse._canonicalize_artist_rows(
-            connection.execute(browse._root_sidebar_sql(), browse._root_sidebar_params(view_state)).fetchall(),
+            connection.execute(browse._root_gallery_membership_sql(), browse._root_sidebar_params(view_state))
+            .fetchall(),
             aliases)
         missing = browse._missing_album_projection_payloads(
             repository._load_missing_album_rows(connection=connection), view_state=view_state)
-    _displays, _sorts, artist_counts, album_count = browse._root_sidebar_aggregate(rows)
+    artist_albums: dict[str, set[object]] = {}
+    for row in rows:
+        artist_albums.setdefault(browse._row_artist_identity(browse._row_mapping(row)), set()).update(
+            browse._album_identity_set([row]))
+    artist_counts = {identity: len(albums) for identity, albums in artist_albums.items()}
+    album_count = len(browse._album_identity_set(rows))
     for album in missing:
         artist_counts.setdefault(browse._row_artist_identity({"artist_name": browse._canonical_artist_name(
             album.get("album_artist") or "Unknown Artist", aliases)}), 0)

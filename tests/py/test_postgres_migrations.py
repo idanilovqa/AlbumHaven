@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-146:] == [
+    assert migration_names[-153:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -624,6 +624,13 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0365_index_artistless_album_titles.sql",
         "0366_create_library_folder_checks.sql",
         "0367_create_background_jobs.sql",
+        "0368_count_problematic_filter_reasons.sql",
+        "0369_count_musicbrainz_artist_present_albums.sql",
+        "0371_count_gallery_membership_header_artists.sql",
+        "0372_index_local_track_file_path_prefix.sql",
+        "0373_page_loose_track_list.sql",
+        "0374_page_gallery_artist_tree.sql",
+        "0377_skip_repeated_relation_album_marks.sql",
     ]
 
 
@@ -651,6 +658,47 @@ def test_gallery_membership_statistics_migration_analyzes_only_after_a_full_seed
     assert tail == analyze
     for forbidden in ("grant ", "revoke ", "alter function", "insert into library", "update library.", "drop "):
         assert forbidden not in _normalized_sql(source.split("create or replace function")[0] + " " + tail)
+
+
+def test_gallery_header_artist_count_migration_counts_artists_by_key_and_backfills_nothing():
+    """0371 (audit 2026-12-09 S4): the header keeps its scope's artist count as it keeps album_count. A full seed
+    starts it at 0; a patch counts the affected artists by key before and after it rewrites them. Headers published
+    before it are not counted here. The function is otherwise 0349's."""
+    def function(sql):
+        return _normalized_sql(sql[sql.index("create or replace function library.patch_gallery_membership("):]
+                               .split("$$;")[0])
+
+    source = (MIGRATIONS_DIR / "0371_count_gallery_membership_header_artists.sql").read_text(encoding="utf-8")
+    previous = function((MIGRATIONS_DIR / "0349_analyze_gallery_membership_after_full_seed.sql").read_text(
+        encoding="utf-8"))
+    replaced = function(source)
+    count = ("from library.gallery_membership_artists where library_id=target_library_id "
+             "and scope_key=target_scope_key and artist_id=any(affected_artists);")
+    additions = (
+        ("new_occurrences bigint; ", "new_occurrences bigint; old_artists bigint; new_artists bigint; "),
+        ("insert into library.gallery_membership_headers values (target_library_id,target_scope_key,"
+         "target_generation,projection_builder_version, content_revision,scope_state,0,0);",
+         "insert into library.gallery_membership_headers (library_id,scope_key,source_generation,builder_version,"
+         "revision,view_state,album_count,occurrence_count, artist_count) values (target_library_id,"
+         "target_scope_key,target_generation,projection_builder_version, content_revision,scope_state,0,0,0);"),
+        ("delete from library.gallery_membership_artists",
+         f"select count(*) into old_artists {count} delete from library.gallery_membership_artists"),
+        ("group by entry.artist_id,incoming.artist_sort,incoming.artist_display;",
+         f"group by entry.artist_id,incoming.artist_sort,incoming.artist_display; "
+         f"select count(*) into new_artists {count}"),
+        ("occurrence_count=occurrence_count-old_occurrences+new_occurrences ",
+         "occurrence_count=occurrence_count-old_occurrences+new_occurrences, "
+         "artist_count=artist_count-old_artists+new_artists "),
+    )
+    for old, new in additions:
+        assert previous.count(old) == 1, old
+        previous = previous.replace(old, new)
+    assert replaced == previous
+    preamble = _normalized_sql(source.split("create or replace function")[0])
+    assert ("alter table library.gallery_membership_headers add column if not exists artist_count bigint "
+            "check (artist_count >= 0);") in preamble
+    for forbidden in ("grant ", "revoke ", "insert into library", "update library.", "drop ", "analyze "):
+        assert forbidden not in preamble
 
 
 def test_change_journal_checkpoint_migration_keys_one_row_per_library_volume_and_setting():

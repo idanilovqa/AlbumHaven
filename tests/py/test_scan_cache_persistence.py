@@ -330,10 +330,47 @@ def test_targeted_missing_candidates_select_only_the_reported_files():
         in normalized_sql
     )
     assert "private_path = any(%(deleted_paths)s::text[])" in normalized_sql
-    assert "unnest(%(deleted_subtrees)s::text[])" in normalized_sql
+    assert "unnest(%(folders)s::text[], %(lower_bounds)s::text[], %(upper_bounds)s::text[])" in normalized_sql
     assert "starts_with(" in normalized_sql
     assert "private_path <> all(%(active_paths)s::text[])" in normalized_sql
     assert " like " not in normalized_sql
+
+
+@pytest.mark.parametrize("stored", ["C:/Music/Artist/Album/01.flac", "C:\\Music\\Artist\\Album\\CD2\\01.flac"])
+@pytest.mark.parametrize("deleted", ["C:/Music/Artist/Album", "C:\\Music\\Artist\\Album\\"])
+def test_a_deleted_folders_ranges_hold_its_files_in_either_separator_spelling(stored, deleted):
+    """A deleted folder named in either spelling holds its files stored in either; a sibling whose name extends
+    the folder's is outside the ranges."""
+    from music_app.services import scan_cache_persistence
+
+    ranges = scan_cache_persistence._folder_ranges([("main", deleted)])
+    bounds = list(zip(ranges["lower_bounds"], ranges["upper_bounds"]))
+
+    def held(path):
+        return sum(lower <= path < upper for lower, upper in bounds)
+
+    assert held(stored) == 1
+    assert held(stored.replace("Album", "Album (Demos)")) == 0
+
+
+def test_a_scan_of_a_root_written_with_mixed_separators_lists_its_files_with_the_platforms_own(tmp_path):
+    """Why two ranges suffice: a root configured with mixed separators (C:/Music\\Hoard) still yields file
+    paths spelled the platform's way only, because the scan stores `str(Path(entry.path))`; so no stored
+    private_path mixes separators."""
+    import os
+
+    from music_app.services.library_indexing import _discover_music_files_with_stats
+
+    track = tmp_path / "Music" / "Artist" / "Album" / "CD2" / "01.flac"
+    track.parent.mkdir(parents=True)
+    track.write_bytes(b"")
+    root = tmp_path.as_posix() + os.sep + "Music"
+    files, _folders, _bytes = _discover_music_files_with_stats(
+        {}, roots=[Path(root)], supported_extensions={".flac"}, expected_scan_generation=None)
+
+    [(path, _stat)] = files
+    other = "/" if os.sep == "\\" else "\\"
+    assert other not in str(path) and str(path) == str(track)
 
 
 def test_full_scan_stale_sql_anti_joins_current_paths_instead_of_comparing_all():

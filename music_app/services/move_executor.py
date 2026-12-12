@@ -9,6 +9,7 @@ from music_app.services.app_logging import log_app_event
 from music_app.services.cache import persist_moved_album_inventory_for_config
 from music_app.services.covers import image_dimensions
 from music_app.services.exception_overrides import apply_exception_override, load_exception_overrides
+from music_app.services.library_album_index import library_album_index
 from music_app.services.library_hydration import find_cover_for_track_folder
 from music_app.services.library_roots import (
     get_library_roots,
@@ -29,6 +30,8 @@ ProblematicAlbumMatcher = Callable[[set[str]], JsonDict | None]
 AlbumFinder = Callable[[set[str]], list[JsonDict]]
 AlbumStateRebuilder = Callable[[StateDict, dict[str, JsonDict], dict[str, JsonDict], set[str], set[str]], None]
 MoveFollowUpBuilder = Callable[..., JsonDict]
+# (state, album key, requested track paths, separate release keys) -> (album, its file entries by path).
+SourceAlbumLoader = Callable[[StateDict, str | None, set[str] | None, set[str]], tuple[object | None, dict[str, JsonDict]]]
 
 _REMOTE_COVER_KEYS = (
     "remote_cover_url",
@@ -59,9 +62,14 @@ def execute_album_move(
     find_albums_by_track_paths: AlbumFinder,
     find_problematic_album_by_track_paths: ProblematicAlbumMatcher,
     build_follow_up: MoveFollowUpBuilder = build_move_follow_up,
+    load_source_album: SourceAlbumLoader | None = None,
 ) -> JsonDict:
     st = get_state()
-    live_album = _find_state_album(st, album_key=album_key, requested_track_paths=requested_track_paths)
+    separate_release_keys = set(st.get("separate_release_keys") or load_separate_release_keys(config))
+    # One album by key (audit 2026-12-09, H24): the route reads it from Postgres; never every album or file.
+    live_album, source_entries = (load_source_album or _state_source_album)(
+        st, album_key, requested_track_paths, separate_release_keys,
+    )
     if live_album is None:
         raise AlbumMoveError("Album is no longer available for moving", status_code=404)
 
@@ -94,12 +102,7 @@ def execute_album_move(
         destination_category=str(action_payload.get("target_category") or "").strip(),
     )
 
-    previous_file_cache = dict(st.get("file_cache", {}) or {})
-    previous_album_keys = {
-        str(getattr(album, "key", "") or "")
-        for album in list(st.get("albums", []) or [])
-        if str(getattr(album, "key", "") or "")
-    }
+    previous_album_count = len(st.get("albums") or ())
 
     try:
         destination_folder.parent.mkdir(parents=True, exist_ok=True)
@@ -110,7 +113,7 @@ def execute_album_move(
     try:
         updated_file_cache, new_track_paths = _refresh_cache_after_move(
             config=config,
-            previous_file_cache=previous_file_cache,
+            previous_file_cache=source_entries,
             track_path_map=track_path_map,
         )
     except Exception as exc:
@@ -119,17 +122,16 @@ def execute_album_move(
             status_code=500,
         ) from exc
 
-    st["file_cache"] = updated_file_cache
-    separate_release_keys = set(st.get("separate_release_keys") or load_separate_release_keys(config))
     st["separate_release_keys"] = separate_release_keys
-    changed_paths = set(track_path_map.keys()) | set(new_track_paths)
-    rebuild_affected_albums_in_state(
-        st,
-        previous_file_cache,
-        updated_file_cache,
-        changed_paths,
-        separate_release_keys,
-    )
+    if _replace_mirrored_entries(st, removed_paths=set(track_path_map), entries=updated_file_cache):
+        # The in-memory mirror held the album: rebuild it there by key.
+        rebuild_affected_albums_in_state(
+            st,
+            source_entries,
+            st["file_cache"],
+            set(track_path_map) | new_track_paths,
+            separate_release_keys,
+        )
     # Publish only the moved album. Relations stay stale until the queued
     # gallery refresh rebuilds them in the background.
     try:
@@ -173,7 +175,7 @@ def execute_album_move(
         source_folder=str(source_folder),
         destination_folder=str(destination_folder),
         moved_track_count=len(new_track_paths),
-        previous_album_count=len(previous_album_keys),
+        previous_album_count=previous_album_count,
         updated_album_count=len(list(follow_up.get("updated_albums") or [])),
     )
     return build_move_response(
@@ -211,43 +213,49 @@ def _validate_move_request(
     return str(matched_source_root.get("id") or ""), str(matched_root.get("id") or "")
 
 
-def _find_state_album(
+def _state_source_album(
     st: StateDict,
-    *,
     album_key: str | None,
     requested_track_paths: set[str] | None,
-):
+    _separate_release_keys: set[str],
+) -> tuple[object | None, dict[str, JsonDict]]:
+    """The album and its entries from the published in-memory library, by key through its index."""
+    index = library_album_index(st)
     normalized_key = str(album_key or "").strip()
     if normalized_key:
-        matching_albums = [
-            album
-            for album in list(st.get("albums", []) or [])
-            if str(getattr(album, "key", "") or "") == normalized_key
-        ]
-        if len(matching_albums) == 1:
-            return matching_albums[0]
+        matching_albums = index.albums_with_keys((normalized_key,))
         if len(matching_albums) > 1:
             raise AlbumMoveError(
                 "Album no longer resolves to one concrete source folder",
                 status_code=409,
             )
-        return None
-    return _find_state_album_for_track_paths(st, requested_track_paths or set())
+        album = matching_albums[0] if matching_albums else None
+    else:
+        requested = set(requested_track_paths or ())
+        album = None
+        for candidate in index.albums_with_any_track(requested):
+            album_track_paths = _album_track_paths(candidate)
+            if album_track_paths == requested:
+                album = candidate
+                break
+            if requested and requested <= album_track_paths:
+                album = candidate
+    file_cache = st.get("file_cache") or {}
+    entries = {path: file_cache[path] for path in _album_track_paths(album) if path in file_cache} if album else {}
+    return album, entries
 
 
-def _find_state_album_for_track_paths(st: StateDict, requested_track_paths: set[str]):
-    exact_match = None
-    partial_match = None
-    for album in list(st.get("albums", []) or []):
-        album_track_paths = _album_track_paths(album)
-        if not album_track_paths:
-            continue
-        if album_track_paths == requested_track_paths:
-            exact_match = album
-            break
-        if requested_track_paths and requested_track_paths <= album_track_paths:
-            partial_match = album
-    return exact_match or partial_match
+def _replace_mirrored_entries(st: StateDict, *, removed_paths: set[str], entries: dict[str, JsonDict]) -> bool:
+    """Swap the moved album's entries in the in-memory mirror when it holds them. Readers iterate the cache
+    without a lock, so the keys change on a new mapping that is then published (as `merge_file_cache_entries`)."""
+    file_cache = st.get("file_cache")
+    if not isinstance(file_cache, dict) or not any(path in file_cache for path in removed_paths):
+        return False
+    updated = {**file_cache, **entries}
+    for path in removed_paths - entries.keys():
+        updated.pop(path, None)
+    st["file_cache"] = updated
+    return True
 
 
 def _album_track_paths(album) -> set[str]:
@@ -283,7 +291,7 @@ def _refresh_cache_after_move(
     previous_file_cache: dict[str, JsonDict],
     track_path_map: dict[str, str],
 ) -> tuple[dict[str, JsonDict], set[str]]:
-    updated_file_cache = dict(previous_file_cache)
+    updated_file_cache = dict(previous_file_cache)  # the moved album's entries only
     roots = get_library_roots(config)
     exception_overrides = load_exception_overrides(config)
     image_extensions = set(config["IMAGE_EXTENSIONS"])

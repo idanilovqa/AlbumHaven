@@ -203,14 +203,32 @@ function setMusicBrainzSyncFeedback(severity, message) {
   if (feedback) feedback.innerHTML = buildSmallAlertHtml({ severity, message });
 }
 
+const MUSICBRAINZ_SYNC_PROGRESS_MS = 1000;
+
+async function musicBrainzSyncPayload(response) {
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload?.detail || `Request failed (${response.status})`);
+  return payload;
+}
+
+// One keyed read of the running sync's progress.
+async function readMusicBrainzArtistSyncProgress() {
+  return musicBrainzSyncPayload(await fetch('/api/musicbrainz/artists/sync', { headers: { Accept: 'application/json' } }));
+}
+
 function triggerMusicBrainzArtistSync() {
   if (musicBrainzArtistSyncPromise) return musicBrainzArtistSyncPromise;
   state.status.musicbrainz_sync_in_progress = true;
   syncStatusContextMenu();
   musicBrainzArtistSyncPromise = fetch('/api/musicbrainz/artists/sync', { method: 'POST' })
-    .then(async (response) => {
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload?.detail || `Request failed (${response.status})`);
+    .then(musicBrainzSyncPayload)
+    .then(async (started) => {
+      // The server queues the artists in the background; follow its progress until it completes.
+      let payload = started;
+      while (payload?.completed !== true) {
+        await new Promise((resolve) => setTimeout(resolve, MUSICBRAINZ_SYNC_PROGRESS_MS));
+        payload = await readMusicBrainzArtistSyncProgress();
+      }
       const count = Math.max(0, Number(payload?.enqueued_count || 0));
       setMusicBrainzSyncFeedback('info', `MusicBrainz sync queued ${count} ${count === 1 ? 'artist' : 'artists'}.`);
       if (typeof refreshGalleryArtistMusicBrainzStatus === 'function') void refreshGalleryArtistMusicBrainzStatus({ force: true });

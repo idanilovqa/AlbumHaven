@@ -1,5 +1,13 @@
-from music_app.services.library_browse_postgres import _root_gallery_page_selection
+from music_app.services import library_browse_postgres as browse
 import pytest
+
+
+def _root_gallery_page_selection(rows, missing_albums, aliases, view_state, params):
+    """A page of the prepared membership, as the gallery's owners prepare and page it: the size is validated before
+    the membership is read. (The request-time wrapper of these steps is deleted, audit 2026-12-09 S9.)"""
+    browse._root_gallery_page_size(params)
+    return browse._select_root_gallery_snapshot_page(
+        browse._prepare_root_gallery_snapshot(rows, missing_albums, aliases, view_state), params)
 
 
 def row(artist, key, *, artist_id=1, year=2000):
@@ -83,6 +91,17 @@ def test_root_page_hydrates_only_selected_album_ids_in_one_snapshot(monkeypatch)
     monkeypatch.setattr(repository, "_load_non_album_entries", load_non_album)
     monkeypatch.setattr(browse, "build_non_album_track_list", lambda entries, **_options: list(entries))
     monkeypatch.setattr(browse, "configured_library_root_paths_snapshot", lambda _config, **_options: ())
+    # The scope's published membership pages the gallery; a request never computes it (audit 2026-12-09 H5).
+    from music_app.services import gallery_projection_postgres as gallery
+
+    published = browse._prepare_root_gallery_snapshot(rows, [], {}, {})
+
+    def load_published_page(_connection, _view_state, params, *, include_sidebar=True, **_options):
+        page, sidebar, count, metadata = browse._select_root_gallery_snapshot_page(published, params)
+        return page, sidebar if include_sidebar else None, count, metadata
+
+    monkeypatch.setattr(gallery, "gallery_projection_context", lambda _connection: {"library_id": 1, "generation": 1})
+    monkeypatch.setattr(gallery, "load_gallery_projection_page", load_published_page)
     payload = repository.build_root_startup_preview_payload(query_params={"gallery_page_size": "2"})
     assert "non_album_tracks" not in payload
     assert payload["non_album_tracks_deferred"] is True
@@ -259,15 +278,20 @@ def test_anchored_root_page_previous_cursor_reaches_complete_earlier_artists():
     assert first[3]["has_previous"] is False
     assert first[3]["previous_cursor"] is None
 
-def test_root_membership_checks_eligible_files_without_full_library_track_rollups():
+def test_root_membership_rolls_each_albums_eligible_tracks_up_once():
+    """root-gallery-v7: membership carries each album's eligible track count and duration, one row per track
+    (its longest file), so page cards and previews read no track or file."""
     from music_app.services.library_browse_postgres import _root_gallery_membership_sql
 
     sql = " ".join(_root_gallery_membership_sql().split()).lower()
-    assert "max(library.local_tracks.duration_seconds)" not in sql
-    assert "group by library.local_tracks.library_id, library.local_tracks.album_id, library.local_tracks.id" not in sql
+    assert "max(library.local_tracks.duration_seconds) as duration_seconds" in sql
+    assert "group by library.local_tracks.library_id, library.local_tracks.album_id, library.local_tracks.id" in sql
+    assert ("select library_id, album_id, count(*)::integer as track_count, "
+            "coalesce(sum(duration_seconds), 0)::integer as total_duration_seconds "
+            "from eligible_album_tracks group by library_id, album_id") in sql
     assert "library.local_track_files.scan_cache_stale is false" in sql
     assert "path_override.track_key = library.local_track_files.private_path" in sql
     assert "track_override.track_id = library.local_tracks.id" in sql
     assert "and path_override.id is null" in sql
     assert sql.index("when path_override.override_payload ? 'exception_type'") < sql.index("when track_override.override_payload ? 'exception_type'")
-    assert "eligible.library_id = album.library_id and eligible.album_id = album.id" in sql
+    assert "rollup.library_id = album.library_id and rollup.album_id = album.id" in sql

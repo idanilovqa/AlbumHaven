@@ -944,10 +944,15 @@ function normalizeViewPayload(payload, fallbackView = null) {
       isPlaylistSurface ? [] : (resetSelectedArtistScopedGroups ? [] : source.family_artist_groups),
       isPlaylistSurface ? [] : base.family_artist_groups,
     ),
-    artists_sidebar: cloneRuntimeArray(
-      isPlaylistSurface ? [] : source.artists_sidebar,
-      isPlaylistSurface ? [] : base.artists_sidebar,
-    ),
+    // Kept, not copied: artist trees are replaced, never edited in place, and a view that brings no tree keeps
+    // the one shown, so the tree renderer's per-list generation (sidebarArtistGeneration) reads it only once.
+    artists_sidebar: isPlaylistSurface
+      ? []
+      : [source.artists_sidebar, base.artists_sidebar].find(Array.isArray) || [],
+    // The rank of the tree's first row when it is a window of the root tree (0374), from the same view as it.
+    artists_sidebar_start: isPlaylistSurface
+      ? null
+      : ([source, base].find(view => Array.isArray(view.artists_sidebar))?.artists_sidebar_start ?? null),
     related_artists: cloneRuntimeArray(
       isPlaylistSurface ? [] : source.related_artists,
       isPlaylistSurface ? [] : base.related_artists,
@@ -1020,6 +1025,8 @@ function normalizeViewPayload(payload, fallbackView = null) {
     ...(selectedArtistFamilyDisplayMode ? { selected_artist_family_display_mode: selectedArtistFamilyDisplayMode } : {}),
     ...(playbackContext ? { playback_context: playbackContext } : {}),
   };
+  // A whole tree has no first rank: only a window of the root tree carries one.
+  if (!Number.isSafeInteger(normalizedView.artists_sidebar_start)) delete normalizedView.artists_sidebar_start;
   // A replacement search/artist payload must not inherit a root page cursor.
   if (isPlaylistSurface || normalizedView.query || normalizedView.selected_artist
     || (Array.isArray(source.artist_groups) && !Object.prototype.hasOwnProperty.call(source, 'gallery_page'))) {
@@ -1489,6 +1496,7 @@ function applyViewPayload(payload, options = {}) {
     ? {
       ...(isRuntimePlainObject(payload) ? payload : {}),
       artists_sidebar: previousView.artists_sidebar,
+      artists_sidebar_start: previousView.artists_sidebar_start,
       artist_count: previousView.artist_count,
       show_all_artists_sidebar_link: previousView.show_all_artists_sidebar_link,
     }
@@ -1556,6 +1564,8 @@ function applyViewPayload(payload, options = {}) {
   ) {
     nextView.non_album_tracks = previousView.non_album_tracks;
     nextView.library_non_album_tracks = previousView.library_non_album_tracks;
+    nextView.library_non_album_sections = previousView.library_non_album_sections;
+    nextView.library_non_album_track_total = previousView.library_non_album_track_total;
     nextView.non_album_tracks_deferred = false;
   }
   // The artist's loose-track count (carried with the view) stays answered for its scope, and nothing asks

@@ -337,14 +337,17 @@ def _finish_live_reconciliation(config):
     ensure_gallery_projection_ready(config)
 
 
-def _clone_first_album_rows(connection, albums):
-    """Albums 1 .. albums - 1 ("Artist {i % 1500:04d}/Album {i:05d}/01.flac") as copies of album 0's rows as the
-    save wrote them: every text and JSON value names the copy, and each reference points at the copy's own row."""
+def _clone_first_album_rows(connection, albums, *, artists=1500, artist_digits=4):
+    """Albums 1 .. albums - 1 ("Artist {i % artists}/Album {i:05d}/...", the artist number zero-padded to
+    `artist_digits`) as copies of album 0's rows, every track of it, as the save wrote them: every text and JSON
+    value names the copy, and each reference points at the copy's own row."""
+    first_artist = "Artist " + "0" * artist_digits
+
     def renamed(expression, data_type="text"):
         if data_type not in ("text", "jsonb"):
             return expression
         text = f"{expression}::text" if data_type == "jsonb" else expression
-        for old, new in (("Artist 0000", "copy.artist"), ("artist 0000", "lower(copy.artist)"),
+        for old, new in ((first_artist, "copy.artist"), (first_artist.lower(), "lower(copy.artist)"),
                          ("Album 00000", "copy.album"), ("album 00000", "lower(copy.album)")):
             text = f"replace({text}, '{old}', {new})"
         return f"({text})::jsonb" if data_type == "jsonb" else text
@@ -355,11 +358,12 @@ def _clone_first_album_rows(connection, albums):
                       select original.library_id, {copied_key} from library.{table} original
                       where original.id = template.{reference}))"""
 
-    first_album = "library.local_albums.album_key = 'artist 0000::album 00000'"
+    first_album = f"library.local_albums.album_key = '{first_artist.lower()}::album 00000'"
     artist, album, track = (("local_artists", "artist_key", "artist_id"), ("local_albums", "album_key", "album_id"),
                             ("local_tracks", "track_key", "track_id"))
     for table, template, references, last in (
-        ("local_artists", "select * from library.local_artists where artist_key = 'artist 0000'", (), 1499),
+        ("local_artists", f"select * from library.local_artists where artist_key = '{first_artist.lower()}'", (),
+         artists - 1),
         ("local_albums", f"select * from library.local_albums where {first_album}", (artist,), albums - 1),
         ("local_tracks", f"""select library.local_tracks.* from library.local_tracks
                              join library.local_albums on library.local_albums.id = library.local_tracks.album_id
@@ -383,17 +387,19 @@ def _clone_first_album_rows(connection, albums):
         by_reference = {reference: copy_of(table_name, key, reference) for table_name, key, reference in references}
         values = [by_reference.get(row["column_name"]) or renamed(f"template.{row['column_name']}", row["data_type"])
                   for row in columns]
+        template_rows = connection.execute(f"select count(*) as n from ({template}) template").fetchone()["n"]
         inserted = connection.execute(
             f"""insert into library.{table} ({", ".join(row["column_name"] for row in columns)})
                 select {", ".join(values)}
                 from ({template}) template
                 cross join lateral (
-                  select 'Artist ' || lpad((i %% 1500)::text, 4, '0') as artist, 'Album ' || lpad(i::text, 5, '0') as album
+                  select 'Artist ' || lpad((i %% %(artists)s)::text, %(digits)s, '0') as artist,
+                    'Album ' || lpad(i::text, greatest(5, length(i::text)), '0') as album
                   from generate_series(1, %(last)s) i
                 ) copy""",
-            {"last": last},
+            {"last": last, "artists": artists, "digits": artist_digits},
         ).rowcount
-        assert inserted == last, table
+        assert inserted == last * template_rows, table
 
 
 @pytest.fixture
@@ -876,8 +882,6 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
     import sys
     from time import monotonic
 
-    from music_app.services.library_inventory_postgres import MAX_NON_ALBUM_CANDIDATE_LIMIT
-
     fixture = watcher_repair_inventory
     waiting = loose_track_store.INLINE_DRAIN_LIMIT
     synthetic_base = 9_000_000_000
@@ -904,7 +908,9 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
                     (seed.track -> 'files' -> 0) || jsonb_build_object(
                       'track_id', %(base)s + n, 'track_file_id', %(base)s + n,
                       'private_path', (seed.track -> 'files' -> 0 ->> 'private_path') || '.stored-' || n,
-                      '_order', jsonb_build_array('zz stored', 'Stored ' || lpad(n::text, 6, '0'), '', %(base)s + n)))),
+                      '_order', jsonb_build_array('zz stored', 'Stored ' || lpad(n::text, 6, '0'), '', %(base)s + n),
+                  '_list', (seed.track -> 'files' -> 0 -> '_list')
+                    || jsonb_build_object('sort_title', 'stored ' || lpad(n::text, 6, '0'))))),
                   now()
                 from (select library_id, track from library.non_album_track_rows
                       where track_id < %(base)s order by track_id limit 1) seed,
@@ -971,13 +977,13 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
                   stored)
             return cleared
 
-        read_candidates = loose_track_store.read_candidates
+        read_list_page = loose_track_store.read_list_page
         stored_read = []
         # Patched for the measured read only, so the next size's preparation drains unmeasured.
         with monkeypatch.context() as measured:
             measured.setattr(loose_track_store, "drain", measured_drain)
-            measured.setattr(loose_track_store, "read_candidates", lambda *args, **kwargs: stored_read.append(
-                read_candidates(*args, **kwargs)) or stored_read[-1])
+            measured.setattr(loose_track_store, "read_list_page", lambda *args, **kwargs: stored_read.append(
+                read_list_page(*args, **kwargs)) or stored_read[-1])
             # These bracket the whole read (state, mark count, inline drain, stored list, expand and sort);
             # the drain's own time and reads are logged by measured_drain.
             phase("read start", stored)
@@ -986,19 +992,23 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
             read_seconds = monotonic() - read_started
             phase(f"read done in {read_seconds:.3f} s", stored)
         assert len(stored_read) == 1
-        assert len(stored_read[0]) == min(stored + waiting, MAX_NON_ALBUM_CANDIDATE_LIMIT), (
-            "the read returns the stored list up to the cap, so the cap is reached at scale"
+        assert len(stored_read[0]) == min(stored + waiting, loose_track_store.LIST_PAGE_SIZE + 1), (
+            "the read returns one page of the stored list (and whether more follow), at any store size"
         )
         assert read_seconds < _LOOSE_READ_SECONDS_AT_SCALE, f"the read took {read_seconds:.2f} s at {stored} stored"
         after = _store_rows(fixture)
         assert _marks(fixture) == 0, "the read drained every waiting mark"
         assert len(loads) == 1 and len(loads[0]) == waiting, "one candidate load, keyed by the marked tracks"
         assert sum(1 for track_id in after if before.get(track_id) != after[track_id]) == waiting
-        # The read returns the whole stored list up to the loader's cap (paging is a later item), plus a fixed
-        # number of rows for its state, marks, drain and alias maps.
-        assert counts.returned_rows <= MAX_NON_ALBUM_CANDIDATE_LIMIT + _LOOSE_READ_FIXED_ROWS, (
+        # The read returns one page of the stored list (0373), plus a fixed number of rows for its state, marks,
+        # drain, sections and alias maps.
+        assert counts.returned_rows <= loose_track_store.LIST_PAGE_SIZE + 1 + _LOOSE_READ_FIXED_ROWS, (
             f"the read returned {counts.returned_rows} rows at {stored} stored"
         )
+        # Every stored file is still counted: the first page names the whole list's total by key.
+        first_page = browse.PostgresLibraryBrowseRepository(
+            fixture.config, connect=isolatedPostgres._connect).build_library_loose_tracks_payload(query_params={})
+        assert first_page["library_non_album_track_total"] == stored + waiting
         return counts
 
     interaction = "py:routes/api_read_asgi_routes.py#library_loose_tracks"
@@ -6700,9 +6710,8 @@ def test_live_phase6_browse_queries_use_bounded_production_plans_and_search_inde
                 _problematic_album_projection_payloads,
                 _problematic_album_summary_payload,
                 _problematic_files_sql,
-                _root_album_browse_sql,
+                _root_gallery_page_rows_sql,
                 _root_sidebar_params,
-                _root_sidebar_sql,
                 _search_preview_sql,
                 _selected_artist_sql,
                 _utility_rules_params,
@@ -6774,14 +6783,16 @@ def test_live_phase6_browse_queries_use_bounded_production_plans_and_search_inde
             browse_params = _root_sidebar_params(
                 {"visible_library_categories": ["main_library", "hoard", "new_arrivals"]}
             )
+            # The root page's album rows, as the route reads them: one page of albums by key.
+            page_params = {**browse_params, "gallery_album_ids": [row["id"] for row in connection.execute(
+                "select id from library.local_albums order by id limit 50").fetchall()]}
             plan_specs = {
                 "root_browse": (
-                    _root_album_browse_sql(),
-                    browse_params,
-                    402,
-                    1500.0,
+                    _root_gallery_page_rows_sql(),
+                    page_params,
+                    len(connection.execute(_root_gallery_page_rows_sql(), page_params).fetchall()),
+                    250.0,
                 ),
-                "root_sidebar": (_root_sidebar_sql(), browse_params, 42, 750.0),
                 "selected_artist": (
                     _selected_artist_sql(),
                     {"artist_keys": ["scale artist 0"], **browse_params},

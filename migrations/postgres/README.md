@@ -408,6 +408,23 @@ looks up each listed track path through that index; with fast update, entries wr
 waited in a pending list every lookup scanned whole, so a library-wide page right after a Problematic Files
 rebuild took seconds. It changes no rows. For rollback, the setting can stay.
 
+Migration `0368_count_problematic_filter_reasons.sql` lets the first Problematic Files page name the list's
+filter reasons by key instead of reading the reasons of every indexed item. It adds
+`library.problematic_filter_reason` (the reason mapping the page filter and the counts share),
+`library.problematic_index_reason_counts` (library, root key, filter reason, item count; root key 0 for album
+items; a count that reaches 0 is deleted), kept current by three statement triggers on
+`library.problematic_index_items` that aggregate each statement's transition tables once, and the
+completion-marker table `library.problematic_index_reason_counts_state`. It counts nothing itself: the
+Problematic Files background pass counts the items indexed before it once, in batches with progress, and
+writes the marker; until then the first page names no reasons. Rollback: drop the three triggers; the tables
+are then unused.
+
+Migration `0372_index_local_track_file_path_prefix.sql` adds
+`library.local_track_files_private_path_prefix_idx`, a `text_pattern_ops` index on `private_path`. A move or
+deleted-folder publication reads the files under one folder by the folder's byte range in each separator
+spelling, which this index answers whatever the collation, instead of reading every track file. It changes no
+rows. A large database may prebuild the same index concurrently in autocommit first. Rollback: drop the index.
+
 Migration `0313_index_remote_cover_previews_by_age.sql` adds an index on
 `library.remote_cover_previews (updated_at)`. Before storing a Cover Look Up card preview, the application
 deletes at most 100 previews written more than 30 days earlier, found through this index; a deleted preview
@@ -518,6 +535,78 @@ membership tables at the end of a full seed (null affected album keys); a keyed
 patch never analyzes. The function keeps 0323's `enable_seqscan = off`, its
 SECURITY DEFINER owner and its privileges. The migration analyzes the three tables
 once and changes no rows. Rollback re-runs 0186's definition and then 0323.
+
+Migration `0369_count_musicbrainz_artist_present_albums.sql` adds
+`library.musicbrainz_artist_attention`, one row per artist: its name, album count,
+present-album count (albums with a track), current active MusicBrainz problem and
+pending first lookup. Statement triggers on albums, tracks, artist renames, problems
+and jobs recompute only the artists a statement touched, by key; `changed_xid` stamps
+the transaction that last changed what the Gallery status shows. Keyset partial
+indexes page the review, status and Problematic Files Artist lists in SQL, and an
+unchanged status poll is one keyed probe. Artists that exist when it runs are counted
+once by the application's background backfill
+(`library.backfill_musicbrainz_artist_attention`, batches with logged progress);
+`library.musicbrainz_artist_attention_backfills.completed_at` is its completion
+marker, and the lists answer nothing (the status reports progress) until it is set.
+It also indexes each artist's latest enrichment job. Rollback drops the triggers,
+the functions, both tables and `metadata_enrichment_jobs_artist_latest_idx`.
+
+Migration `0371_count_gallery_membership_header_artists.sql` adds
+`library.gallery_membership_headers.artist_count`, so Home reads a scope's artist
+count by key instead of counting its published artists. It replaces
+`library.patch_gallery_membership` with 0349's body plus the count: a full seed
+starts it at 0, and every patch counts the affected artists by key before and after
+it rewrites them, as it does for albums. Headers published before the migration are
+not counted; their count stays null until the scope's next full seed, and while it
+is null Home's counts omit it so the client keeps the one it holds. The function
+keeps its privileges, SECURITY DEFINER owner and `enable_seqscan = off`. Rollback
+re-runs 0349's definition, then drops the column.
+
+Migration `0373_page_loose_track_list.sql` pages the library-wide Loose Tracks
+list. `library.loose_track_list_rows` keeps one row per listed file of a stored
+Loose Tracks row, with the section and sort key the page shows it under, keyed
+for keyset paging by root, category, section and sort key. The store writes
+those fields into each file of its row as `_list`, and a row trigger on
+`library.non_album_track_rows` replaces a track's listed files whenever its row
+is written or deleted, so the list never differs from the store.
+`library.loose_track_list_counts` keeps each root, category and section's file
+count and length, current per file through a row trigger on the list rows, so
+the first page names every section's count by key. Nothing is backfilled in SQL:
+rows stored before carry no `_list` and list nothing; the store's builder
+version 5 rewrites every stored row once at start-up, with the Loose Tracks
+preparation progress, and until then the page lists the rows written so far as
+partial. Rollback: drop both triggers and both tables, and return the store to
+builder version 4.
+
+Migration `0374_page_gallery_artist_tree.sql` lets the artist tree be read by
+window. A scope's membership artists sit in counted blocks
+(`library.gallery_artist_tree_blocks`, 32 to 256 artists each), grouped in
+counted upper blocks (`library.gallery_artist_tree_upper_blocks`, 32 to 256
+blocks each), so an artist's rank, the artist at a rank and a window from either
+read a bounded number of rows at any size. A full seed builds the tree in one
+pass after its artists. A keyed patch upserts the affected artists in place, so
+an artist keeps its block while its sort is unchanged; only an added, removed or
+re-sorted artist changes block counts. A block that arrivals would take past
+256 is cut into parts of at most 128 before the write, so each artist is written
+once; a block left under 32 is merged afterwards. Headers carry
+`artist_tree_ready`, false until the scope's tree is built; readers answer
+pending meanwhile. Membership payloads also carry each album's eligible
+`track_count` and `total_duration_seconds`, so page cards and previews read no
+tracks or files; a keyed patch rewrites an album whose rollup changed. Nothing is
+backfilled in SQL: the gallery builder version `root-gallery-v7` re-seeds every
+scope once at start-up behind the existing preparation state. The gallery
+header's sidebar now holds only the tree's first window (100 artists); `GET /library/artist-tree` reads any other window by rank
+or around an artist. Rollback: re-run 0371's function, drop the two tree
+functions and both tables, then the two columns and the two artist indexes.
+
+Migration `0377_skip_repeated_relation_album_marks.sql` stops the relation
+journal from rewriting an album's dirty row when the row already holds every key
+a mark adds. Every track and file without an album marks the same row (album
+zero), so one transaction that wrote many of them, such as a first scan, made a
+row version per file and walked all of them on each next mark: the cost grew
+with the square of the loose files. Such a mark now takes the row lock the
+update took and returns. The migration changes no rows. Rollback: reapply
+0188's function body.
 
 Migration `0171_create_musicbrainz_artist_enrichment.sql` uses a reserved number:
 `0099` through `0170` are already taken by unmerged branches or recorded in the

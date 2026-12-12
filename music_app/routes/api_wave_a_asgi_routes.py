@@ -19,10 +19,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from config import PERSISTENCE_BACKEND_POSTGRES
-from music_app.routes.api_read_asgi_routes import (
-    _build_status_payload_from_state,
-    library_hydration_pending_response,
-)
+from music_app.routes.api_read_asgi_routes import _build_status_payload_from_state
 from music_app.routes.api_edit_helpers import (
     _apply_repairs_worker,
     _build_affected_album_dicts,
@@ -50,8 +47,8 @@ from music_app.services.exception_overrides import (
 )
 from music_app.services.ignored_repairs import load_ignored_repair_keys, save_ignored_repair_keys
 from music_app.services.ignored_versions import load_ignored_version_keys, save_ignored_version_keys
-from music_app.services.library import _album_key, album_detail_to_dict, album_to_dict
-from music_app.services.library_album_index import library_album_index, publish_library_albums
+from music_app.services.library import _album_key, album_detail_to_dict, album_sort_key, album_to_dict
+from music_app.services.library_album_index import library_album_index, replace_library_albums
 from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 from music_app.services.missing_album_removal_postgres import (
     MissingAlbumNotFound,
@@ -76,6 +73,7 @@ from music_app.services.metadata import build_text_repairs_for_entry, normalize_
 from music_app.services.stray_fold_decision import decide_committed_folds, decide_stray_folds_for_save
 from music_app.services.tag_editor_folder import load_tag_editor_folder_files
 from music_app.services.move_executor import AlbumMoveError, execute_album_move
+from music_app.services.move_source_postgres import load_move_source_album
 from music_app.services.problem_exclusions import (
     create_problem_exclusions,
     revert_problem_exclusion,
@@ -104,6 +102,7 @@ from music_app.services.state import (
 )
 from music_app.services.persistence_selection import select_runtime_persistence_adapter
 from music_app.services.postgres_connections import user_save_connections
+from music_app.services.version_link_albums_postgres import load_version_link_albums
 from music_app.services.utility_rule_mutations import (
     create_version_exception,
     clear_version_exceptions,
@@ -170,16 +169,10 @@ async def confirm_missing_album_removal(request: Request, album_key: str) -> JSO
     library_state = _library_state(request)
 
     def remove_from_runtime_albums():
-        albums = library_state.get("albums")
-        if isinstance(albums, list):
-            publish_library_albums(library_state, [
-                album
-                for album in albums
-                if str(
-                    album.get("key") if isinstance(album, Mapping) else getattr(album, "key", "")
-                ).strip()
-                != normalized_key
-            ])
+        # By key through the album index (H25): only the removed album's entries change.
+        index = library_album_index(library_state)
+        if removed := index.albums_with_keys((normalized_key,)):
+            replace_library_albums(library_state, removed, (), sort_key=album_sort_key)
 
     def update_runtime_after_removal():
         run_runtime_state_mutation_for_state(remove_from_runtime_albums)
@@ -369,34 +362,10 @@ def _authoritative_tag_editor_track_paths(
     source_path: str,
 ) -> set[str]:
     album_key = str(album.get("key") or album.get("album_key") or "").strip()
-    if _is_selected_postgres_library_browse_request(request):
-        if not album_key:
-            raise ValueError("The selected album has no authoritative identity.")
-        authoritative_album = PostgresLibraryBrowseRepository(
-            _app_config(request)
-        ).build_album_detail_payload(album_key)
-    else:
-        source_key = _normalized_track_path_key(source_path)
-        authoritative_albums = [
-            dict(candidate)
-            if isinstance(candidate, Mapping)
-            else album_detail_to_dict(candidate, config=_app_config(request))
-            for candidate in list(_library_state(request).get("albums", []) or [])
-        ]
-        candidates = []
-        for candidate in authoritative_albums:
-            candidate_key = str(
-                candidate.get("key") or candidate.get("album_key") or ""
-            ).strip()
-            candidate_paths = {
-                _normalized_track_path_key(path)
-                for path in _album_track_paths(candidate)
-            }
-            if (album_key and candidate_key == album_key) or (
-                not album_key and source_key in candidate_paths
-            ):
-                candidates.append(candidate)
-        authoritative_album = candidates[0] if len(candidates) == 1 else None
+    if not album_key:
+        raise ValueError("The selected album has no authoritative identity.")
+    # Persistence is Postgres-only: the album by key, never a walk of the in-memory library (audit L20).
+    authoritative_album = PostgresLibraryBrowseRepository(_app_config(request)).build_album_detail_payload(album_key)
     if not isinstance(authoritative_album, Mapping):
         raise ValueError("The selected album is not in the authoritative inventory.")
 
@@ -1245,7 +1214,11 @@ def _asgi_selected_postgres_structural_tag_edit_queue_finalize_save_task_builder
 def _repair_album_embedded_response_matchers(request: Request, payload: Mapping[str, object]):
     if not _is_postgres_repair_album_embedded_response_request(request, payload):
         return _asgi_problematic_album_by_track_paths_finder(request), _asgi_albums_by_track_paths_finder(request)
+    return _postgres_track_path_album_finders(request)
 
+
+def _postgres_track_path_album_finders(request: Request):
+    """The problematic album and the albums holding given track paths, read by those paths from Postgres."""
     repository: PostgresLibraryBrowseRepository | None = None
 
     def repo() -> PostgresLibraryBrowseRepository:
@@ -1701,16 +1674,12 @@ def _mark_album_version_response(request: Request, payload: JsonDict, history_sc
     if mutation_error:
         return _json_response(({"ok": False, "error": mutation_error}, 400))
 
-    if (pending := library_hydration_pending_response(library_state, config, logger)) is not None:
-        return pending
-    index = library_album_index(library_state)
-    album = index.album(album_key)
-    parent_album = index.album(parent_album_key)
+    # By key from Postgres: the two albums and their artists' aliases, never the in-memory library (H7).
+    albums, alias_to_canonical = load_version_link_albums(config, (album_key, parent_album_key))
+    album, parent_album = albums.get(album_key), albums.get(parent_album_key)
     if album is None or parent_album is None:
         return _json_response(({"ok": False, "error": "Album could not be found"}, 404))
 
-    relation_views = library_state.get("relation_views", {})
-    alias_to_canonical = relation_views.get("alias_to_canonical", {}) if isinstance(relation_views, dict) else {}
     if not albums_share_any_artist(album, parent_album, alias_to_canonical):
         return _json_response(({"ok": False, "error": "Versions must share at least one artist"}, 400))
 
@@ -1808,6 +1777,8 @@ def _utilities_move_album_response(request: Request, payload: JsonDict) -> JSONR
         if track_error is not None:
             return _json_response(track_error)
 
+    # The moved album as Postgres holds it after the publication, read by its new track paths.
+    find_problematic_album, find_albums = _postgres_track_path_album_finders(request)
     try:
         return _json_response(
             execute_album_move(
@@ -1818,8 +1789,12 @@ def _utilities_move_album_response(request: Request, payload: JsonDict) -> JSONR
                 logger=_asgi_logger(request),
                 get_state=lambda: _library_state(request),
                 rebuild_affected_albums_in_state=_rebuild_affected_albums_in_state,
-                find_albums_by_track_paths=_asgi_albums_by_track_paths_finder(request),
-                find_problematic_album_by_track_paths=_asgi_problematic_album_by_track_paths_finder(request),
+                find_albums_by_track_paths=find_albums,
+                find_problematic_album_by_track_paths=find_problematic_album,
+                load_source_album=lambda _st, key, paths, separate_release_keys: load_move_source_album(
+                    _app_config(request), album_key=key, requested_track_paths=paths,
+                    separate_release_keys=separate_release_keys,
+                ),
             )
         )
     except AlbumMoveError as exc:

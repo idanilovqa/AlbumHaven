@@ -25,7 +25,7 @@ const { syncRegistry } = require('./bounded-interaction-registry-sync.cjs');
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const REGISTRY_PATH = 'tests/ci/bounded-interactions.json';
 const WORK_CLASSES = ['constant', 'delta', 'page', 'selected-set', 'affected-set', 'background-batch'];
-const TOP_LEVEL_KEYS = new Set(['schemaVersion', 'allowedWorkClasses', 'libraryScaleOperations', 'libraryStateCollections', 'interactions']);
+const TOP_LEVEL_KEYS = new Set(['schemaVersion', 'allowedWorkClasses', 'libraryScaleOperations', 'libraryStateCollections', 'librarySqlTables', 'interactions']);
 const INTERACTION_KEYS = new Set([
   'id', 'action', 'entrypoints', 'owners', 'rules', 'workClass', 'proof', 'requestOwnership',
   'cardinalities', 'budgets', 'growth', 'command', 'testIdentity', 'measures', 'performanceTargets', 'rollback',
@@ -34,7 +34,7 @@ const INTERACTION_KEYS = new Set([
 const REQUIRED_KEYS = ['id', 'action', 'entrypoints', 'owners', 'rules', 'workClass', 'proof'];
 const CONTRACT_KEYS = ['cardinalities', 'budgets', 'growth', 'command', 'testIdentity', 'rollback'];
 const EXEMPTION_WORDS = ['allowlist', 'baseline', 'waiver', 'grandfathered', 'skip', 'disabled', 'exempt'];
-const RULE_PATTERN = /^BI-(0[1-9]|1[0-4])$/;
+const RULE_PATTERN = /^BI-(0[1-9]|1[0-4]|20)$/;
 
 function normalizePath(value) {
   return String(value || '').replaceAll('\\', '/').replace(/^\.\//, '');
@@ -142,6 +142,10 @@ function validateSchema(registry, { fileExists, readFile }) {
     else if (!fileExists(match[1])) errors.push(`libraryScaleOperations[${index}] source ${match[1]} does not exist`);
     if (!String(operation?.reason || '').trim()) errors.push(`libraryScaleOperations[${index}] must give a reason`);
   }
+  for (const [index, item] of (registry?.librarySqlTables || []).entries()) {
+    if (!/^[a-z_][a-z0-9_]*$/.test(String(item?.table || ''))) errors.push(`librarySqlTables[${index}] must name a table`);
+    if (!String(item?.reason || '').trim()) errors.push(`librarySqlTables[${index}] must give a reason`);
+  }
   for (const [index, item] of (registry?.libraryStateCollections || []).entries()) {
     if (!/^\w+$/.test(String(item?.collection || ''))) errors.push(`libraryStateCollections[${index}] must name a library_state key`);
     if (!String(item?.reason || '').trim()) errors.push(`libraryStateCollections[${index}] must give a reason`);
@@ -156,7 +160,7 @@ function validateSchema(registry, { fileExists, readFile }) {
     ids.add(entry?.id);
     if (!WORK_CLASSES.includes(entry?.workClass)) errors.push(`${label}: unsupported work class ${entry?.workClass}`);
     if (!Array.isArray(entry?.rules) || !entry.rules.length || entry.rules.some(rule => !RULE_PATTERN.test(rule))) {
-      errors.push(`${label}: rules must be a nonempty list of BI-01..BI-14`);
+      errors.push(`${label}: rules must be a nonempty list of BI-01..BI-14 or BI-20`);
     }
     if (!Array.isArray(entry?.entrypoints) || !entry.entrypoints.length) errors.push(`${label}: entrypoints must be nonempty`);
     if (!Array.isArray(entry?.owners) || !entry.owners.length) errors.push(`${label}: owners must be nonempty`);
@@ -300,6 +304,16 @@ function validateInventory(registry, discovery) {
     if (entry.proof === 'static' && hazards.length) {
       const sample = hazards.slice(0, 3).map(hazard => `${hazard.operation} at ${hazard.path}:${hazard.line}`).join('; ');
       errors.push(`${entry.id}: ${hazards.length} reachable hazard(s) need a runtime contract (${sample})`);
+    }
+    // BI-20 (audit 2026-12-09): a request that reads library tables proves on a real database how many table
+    // rows Postgres read for it, at both cardinalities; rows returned alone miss a whole-library aggregate.
+    const librarySql = hazards.filter(hazard => hazard.librarySql);
+    if (entry.proof === 'contract' && librarySql.length && !Number.isFinite(entry.budgets?.scanned_rows)) {
+      const sample = librarySql.slice(0, 3).map(hazard => `${hazard.operation} at ${hazard.path}:${hazard.line}`).join('; ');
+      errors.push(`${entry.id}: reads library tables (${sample}); its contract must budget scanned_rows`);
+    } else if (entry.proof === 'contract' && librarySql.length && entry.growth?.metric !== 'scanned_rows') {
+      // A fixed budget alone passes a read that grows with the library until it crosses the budget.
+      errors.push(`${entry.id}: reads library tables; its contract growth must be measured on scanned_rows`);
     }
     for (const key of entry.entrypoints || []) {
       const found = discovered.get(key);

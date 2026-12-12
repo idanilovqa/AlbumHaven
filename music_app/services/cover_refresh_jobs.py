@@ -125,23 +125,6 @@ def select_background_cover_refresh_jobs(
     return jobs
 
 
-def select_manual_bulk_cover_refresh_jobs(
-    *,
-    file_cache: dict[str, dict[str, object]],
-    build_cover_jobs: BuildCoverJobs,
-    logger,
-    force_search: bool,
-) -> list[CoverJob]:
-    jobs = build_cover_jobs(file_cache, require_missing_cover=True)
-    logger.verbose(
-        "Cover refresh manual bulk job selection queued=%s file_cache_entries=%s force_search=%s",
-        len(jobs),
-        len(file_cache),
-        force_search,
-    )
-    return jobs
-
-
 def select_manual_track_cover_refresh_jobs(
     *,
     file_cache: dict[str, dict[str, object]],

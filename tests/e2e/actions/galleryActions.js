@@ -663,7 +663,9 @@ export class GalleryActions {
       const activeLink = document.querySelector(selectors.activeSidebarLinkSelector);
       const activeText = (activeLink?.textContent || '').trim();
       const hasMatchingHeading = headings.includes(selectors.expectedArtist);
-      const hasArtistParam = location.search.includes(`artist=${encodeURIComponent(selectors.expectedArtist)}`);
+      // Read as the page writes it (URLSearchParams spells a space "+"), not as one encoding of it.
+      const searchParams = new URLSearchParams(location.search);
+      const hasArtistParam = searchParams.get('artist') === selectors.expectedArtist;
       const hasMatchingSidebarSelection = activeText.includes(selectors.expectedArtist);
       const hasDerivedSearchSelection = Boolean(location.search.includes(`q=${encodeURIComponent(selectors.queryValue)}`) && hasMatchingHeading);
       // A deferred artist page shows its heading before its albums; the gallery is shown once cards render.

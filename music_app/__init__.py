@@ -709,6 +709,8 @@ def create_asgi_app():
         queue_watcher_cover_refresh_for_track_paths_for_state,
         start_background_refresh_for_state,
     )
+    from music_app.services.musicbrainz_artist_attention_backfill import MusicBrainzArtistAttentionBackfill
+    from music_app.services.musicbrainz_artist_sync import MusicBrainzArtistSync
     from music_app.services.musicbrainz_enrichment import MusicBrainzEnrichmentScheduler
     from music_app.services.musicbrainz_enrichment_api import (
         build_musicbrainz_enrichment_api_service,
@@ -987,6 +989,16 @@ def create_asgi_app():
                     else None,
                 ),
                 (
+                    "MusicBrainz artist attention backfill",
+                    lambda: _app.state.musicbrainz_attention_backfill.stop()
+                    if getattr(_app.state, "musicbrainz_attention_backfill", None) is not None else None,
+                ),
+                (
+                    "MusicBrainz artist sync",
+                    lambda: _app.state.musicbrainz_artist_sync.stop()
+                    if getattr(_app.state, "musicbrainz_artist_sync", None) is not None else None,
+                ),
+                (
                     "MusicBrainz enrichment worker",
                     lambda: stop_musicbrainz_enrichment_worker(_app),
                 ),
@@ -1034,6 +1046,17 @@ def create_asgi_app():
                     # database error must not keep the application down.
                     runtime.logger.warning("MusicBrainz startup backfill could not be scheduled.")
             start_musicbrainz_enrichment_worker(_app)
+            if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+                # Counts the artists older than the attention rows once (migration 0369), then stops.
+                _app.state.musicbrainz_attention_backfill = MusicBrainzArtistAttentionBackfill(
+                    runtime.config, logger=runtime.logger,
+                )
+                _app.state.musicbrainz_attention_backfill.start()
+                # The owner's MusicBrainz sync runs here in batches, never inside its request.
+                _app.state.musicbrainz_artist_sync = MusicBrainzArtistSync(
+                    MusicBrainzEnrichmentPostgresRepository(runtime.config), logger=runtime.logger,
+                )
+                _app.state.musicbrainz_artist_sync.start()
             start_lastfm_retry_worker(runtime)
             welcome_worker = start_welcome_retry_worker(_app) if web_hosts_background else None
             from music_app.services.library_roots_postgres import is_library_roots_postgres_available

@@ -24,11 +24,14 @@ export class ArtistPageSettings extends BasePage {
     this.nonAlbumTrackTitles = page.locator(this.nonAlbumTrackTitleSelector);
     this.nonAlbumTrackSections = this.nonAlbumTracksModal.locator('.album-track-table__disc');
     this.nonAlbumTrackSectionTitles = this.nonAlbumTracksModal.locator('.album-track-table__disc-title');
+    this.nonAlbumTrackSectionCounts = this.nonAlbumTracksModal.locator('.album-track-table__disc-count');
     this.nonAlbumTrackTable = this.nonAlbumTracksModal.locator('.album-track-table');
     this.nonAlbumTrackTotal = this.nonAlbumTracksModal.locator('.album-track-table__total');
     this.nonAlbumTracksTableHost = page.locator('#non-album-modal-table');
     this.nonAlbumTracksHostTrackTable = this.nonAlbumTracksTableHost.locator('.album-track-table');
     this.looseTracksPartialNote = this.nonAlbumTracksTableHost.locator('[data-loose-tracks-partial-note]');
+    // A paged list's sections with rows still to come end in this note (0373).
+    this.looseTracksSectionEnds = this.nonAlbumTracksTableHost.locator('[data-loose-tracks-more]');
     this.looseTracksPreparationNote = this.nonAlbumTracksModal.locator('[data-loose-tracks-preparation-note]');
     this.nonAlbumCompactTables = this.nonAlbumTracksModal.getByRole('table');
     this.nonAlbumColumnHeaders = this.nonAlbumTracksModal.getByRole('columnheader');
@@ -137,6 +140,10 @@ export class ArtistPageSettings extends BasePage {
   async readLibraryWideSearchIndicatorWidth() {
     // parity-check: allow-read-only-measurement-evaluate measures the visible search-match dot.
     return this.libraryWideNonAlbumTracksButton.evaluate(node => getComputedStyle(node, '::after').width);
+  }
+
+  nonAlbumTrackSectionRows(index) {
+    return this.nonAlbumTrackSections.nth(index).locator('[data-track-row-path]');
   }
 
   nonAlbumTrackRowByTitle(trackTitle) {

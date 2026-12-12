@@ -28,6 +28,22 @@ from music_app.services.library_roots import normalize_library_root_settings
 from tests.py.test_settings_measured_listen_ledger import ledger
 
 
+@pytest.fixture(autouse=True)
+def _version_link_albums_from_published_state(request, monkeypatch):
+    """POST /versions/mark reads its two albums by key from Postgres (H7); these route tests keep their
+    albums in the test app's published state, so the stand-in answers the keyed read from there."""
+    from music_app.routes import api_wave_a_asgi_routes as asgi_routes
+
+    def load_version_link_albums(_config, album_keys):
+        library_state = request.getfixturevalue("asgi_app").state.library_state
+        albums = {
+            album.key: album for album in library_state.get("albums") or () if album.key in set(album_keys)
+        }
+        return albums, dict((library_state.get("relation_views") or {}).get("alias_to_canonical") or {})
+
+    monkeypatch.setattr(asgi_routes, "load_version_link_albums", load_version_link_albums)
+
+
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     from music_app.routes import api_wave_a_asgi_routes as asgi_routes
@@ -913,7 +929,7 @@ def test_asgi_library_settings_write_during_a_scan_saves_and_queues_without_brid
     assert queued == (["roots-after"] if roots_changed else [])
 
 
-def test_asgi_rules_routes_preserve_payloads_mutations_and_background_cold_start_hydration(app, asgi_app, monkeypatch):
+def test_asgi_rules_routes_preserve_payloads_mutations_and_answer_mark_without_cold_start_hydration(app, asgi_app, monkeypatch):
     from music_app.routes import api_wave_a_asgi_routes as asgi_routes
     from music_app.services import ignored_versions as ignored_versions_module
     from music_app.services import state as state_service
@@ -1013,15 +1029,7 @@ def test_asgi_rules_routes_preserve_payloads_mutations_and_background_cold_start
         "/versions/ignore",
         json_body={"album_key": "a-album"},
     )
-    pending_status, _pending_headers, pending_body = _run_asgi_request(
-        asgi_app,
-        "POST",
-        "/versions/mark",
-        json_body={"album_key": "child", "parent_album_key": "parent"},
-    )
-    assert hydrate_calls == []
-    (worker, *worker_args), worker_kwargs = queued_hydrations.pop()
-    worker(*worker_args, **worker_kwargs)
+    # A cold start: mark reads its albums by key from Postgres (H7), never waiting for hydration.
     mark_status, _mark_headers, mark_body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -1038,18 +1046,10 @@ def test_asgi_rules_routes_preserve_payloads_mutations_and_background_cold_start
         "ok": True,
         "ignored_version_keys": ["a-album", "z-album"],
     }
-    assert pending_status == 503
-    assert _decode_json(pending_body)["code"] == "gallery_projection_pending"
     assert queued_hydrations == []
     assert mark_status == 404
     assert _decode_json(mark_body) == {"ok": False, "error": "Album could not be found"}
-    assert hydrate_calls == [
-        {
-            "ensure_relations": False,
-            "validate_cache": False,
-            "logger_for_prewarm": asgi_app.state.logger,
-        }
-    ]
+    assert hydrate_calls == []
     assert json.loads(stale_ignored_path.read_text(encoding="utf-8")) == {
         "ignored_version_keys": ["z-album"]
     }
@@ -1296,9 +1296,11 @@ def test_asgi_mark_album_version_uses_asgi_state_aliases_and_logging_without_fla
     ]
 
 
-def test_asgi_mark_album_version_answers_pending_until_background_hydration_publishes(
+def test_asgi_mark_album_version_answers_on_a_cold_start_without_hydrating_the_library(
     app, asgi_app, monkeypatch
 ):
+    """H7 (audit 2026-12-09): before hydration, mark reads its two albums by key from Postgres (here the
+    keyed read answers from the albums the stand-in holds) and never queues or runs a hydration."""
     from music_app.routes import api_wave_a_asgi_routes as asgi_routes
     from music_app.services import state as state_service
 
@@ -1375,19 +1377,14 @@ def test_asgi_mark_album_version_answers_pending_until_background_hydration_publ
     monkeypatch.setattr(asgi_routes, "save_ignored_version_keys", lambda config, keys: saved_ignored.append(sorted(keys)))
     monkeypatch.setattr(asgi_routes, "log_app_event", lambda *args, **kwargs: None)
 
-    pending_status, _pending_headers, pending_body = _run_asgi_request(
-        asgi_app,
-        "POST",
-        "/versions/mark",
-        json_body={"album_key": "child", "parent_album_key": "parent"},
-    )
-
-    assert pending_status == 503
-    assert _decode_json(pending_body)["code"] == "gallery_projection_pending"
-    assert hydrate_calls == []
-    assert manual_links == {}
-    (worker, *worker_args), worker_kwargs = queued_hydrations.pop()
-    worker(*worker_args, **worker_kwargs)
+    # The Postgres inventory holds both albums; the in-memory library is still empty.
+    persisted = {"library_state": {}}
+    fake_hydrate_library_state_for_config(persisted["library_state"], asgi_app.state.config)
+    hydrate_calls.clear()
+    monkeypatch.setattr(asgi_routes, "load_version_link_albums", lambda _config, keys: (
+        {album.key: album for album in persisted["library_state"]["albums"] if album.key in set(keys)},
+        persisted["library_state"]["relation_views"]["alias_to_canonical"],
+    ))
 
     status, _headers, body = _run_asgi_request(
         asgi_app,
@@ -1402,18 +1399,8 @@ def test_asgi_mark_album_version_answers_pending_until_background_hydration_publ
     }
     # Owner (11-09): marking an album as a version removes its Separate release exception from Settings > Rules.
     assert saved_ignored == [["unrelated-album"]]
-    assert hydrate_calls == [
-        {
-            "library_state": asgi_library_state,
-            "config": asgi_app.state.config,
-            "kwargs": {
-                "ensure_relations": False,
-                "validate_cache": False,
-                "logger_for_prewarm": asgi_app.state.logger,
-            },
-        }
-    ]
-    assert asgi_library_state["albums"][0].key == "child"
+    assert hydrate_calls == [] and queued_hydrations == []
+    assert asgi_library_state["albums"] == []
     assert manual_links == {"child": "parent"}
 
 

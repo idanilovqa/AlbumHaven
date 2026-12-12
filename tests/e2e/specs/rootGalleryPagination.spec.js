@@ -119,11 +119,21 @@ test(CASE, { tag: '@area:gallery-search' }, async ({ page, galleryActions, testA
   await galleryActions.scrollGalleryBy(-(await galleryActions.readGalleryScrollState()).scrollTop);
   await expect(ui.summary).toHaveText(summary);
   expect(requests.every(query => new URLSearchParams(query).has('gallery_cursor'))).toBe(true);
-  // Compare the additive paged contract to the unchanged full-root API after
-  // observing the native journey. This request cannot hydrate the browser view.
-  const fullResponse = await authenticatedPageGet(page, '/view-data?surface=albums&payload_tier=full');
-  expect(fullResponse.ok()).toBe(true);
-  const full = await fullResponse.json();
+  // Compare the native journey to the root API's own pages, read after it. The root has no
+  // whole-library reply (audit 2026-12-09 H1), so the oracle walks every page by cursor. These
+  // requests cannot hydrate the browser view.
+  const pages = [];
+  for (let cursor = ''; pages.length === 0 || cursor;) {
+    const query = cursor ? `&gallery_cursor=${encodeURIComponent(cursor)}` : '';
+    const pageResponse = await authenticatedPageGet(page, `/view-data?surface=albums&gallery_page_size=50${query}`);
+    expect(pageResponse.ok()).toBe(true);
+    pages.push(await pageResponse.json());
+    const { has_more: hasMore, next_cursor: nextCursor } = pages.at(-1).gallery_page;
+    expect(pages.length, 'The oracle must finish within the fixture-derived page bound')
+      .toBeLessThanOrEqual(Math.ceil(initial.album_count / 50) + 1);
+    cursor = hasMore ? nextCursor : '';
+  }
+  const full = { ...pages[0], artist_groups: pages.flatMap(pageView => pageView.artist_groups || []) };
   expect(initial.album_count).toBe(full.album_count);
   expect(initial.artist_count).toBe(full.artist_count);
   expect(initial.artists_sidebar).toEqual(full.artists_sidebar);

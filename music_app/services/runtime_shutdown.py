@@ -64,7 +64,14 @@ def create_daemon_executor(*, max_workers: int, thread_name_prefix: str) -> Daem
 
 def drain_executor(executor: ThreadPoolExecutor, timeout: float) -> None:
     """Returns once every task queued on `executor` before the call has finished: one barrier
-    task per worker can only all start after the earlier tasks end."""
+    task per worker can only all start after the earlier tasks end. A shut-down executor takes no
+    new task, so its worker threads, which end once its queue is empty, are waited for instead."""
+    if getattr(executor, "_shutdown", False):
+        for thread in tuple(getattr(executor, "_threads", ())):
+            thread.join(timeout)
+            if thread.is_alive():
+                raise TimeoutError(f"{thread.name} was still running after {timeout:g} s.")
+        return
     workers = int(getattr(executor, "_max_workers", 1) or 1)
     barrier = threading.Barrier(workers + 1)
     futures = [executor.submit(barrier.wait, timeout) for _ in range(workers)]

@@ -137,12 +137,16 @@ test('FTC-PLAYER-031 each track of a CUE album in one WAV image is heard within 
   navigationPanelActions,
   page,
   playbackEvidence,
+  settingsModalAppBarActions,
   stepLogger,
   trackModalActions,
+  utilityAppearanceActions,
+  utilityTabBarActions,
 }) => {
   test.setTimeout(6 * 60 * 1000);
   await withCueAlbum({ appBarActions, context, galleryActions, managedAppLifecycle }, async () => {
     await openCueAlbum({ galleryActions, navigationPanelActions, page, trackModalActions });
+    let lastPlayed = null;
     try {
       for (const [index, title] of TRACKS.entries()) {
         await stepLogger.step(`Press ${title}: it is heard and its time moves`, async () => {
@@ -163,8 +167,37 @@ test('FTC-PLAYER-031 each track of a CUE album in one WAV image is heard within 
           const elapsedMs = evidence.firstFrameAtMs - pressedAtMs;
           stepLogger.note(`${title}: ${Math.round(elapsedMs)} ms press to sound`, 1);
           expectTimingBudget(expect, elapsedMs, CUE_TRACK_START_BUDGET, `${title} press to sound`);
+          lastPlayed = { path: track.path, trackTitle: title };
         });
       }
+
+      // CUE-RESTORE-01 (owner, review 2026-12-05 and 2026-12-06: "can't play cue"): play a CUE track, reload,
+      // press Play: the same track plays. CUE-PLAYBACK-01 ("after reload the played track is on pause, but the
+      // waveform is absent"): the paused, restored CUE track shows its waveform.
+      const saveSeekbarMode = async (mode) => {
+        await trackModalActions.closeIfOpen();
+        await settingsModalAppBarActions.openSettings();
+        await utilityTabBarActions.openTab('appearance');
+        await utilityAppearanceActions.waitForReady();
+        await utilityAppearanceActions.saveSeekbarMode(mode);
+        await settingsModalAppBarActions.closeSettings();
+      };
+      await stepLogger.step(`Waveform seekbar; pause ${TRACKS.at(-1)}, reload: it is restored paused with its waveform, and Play plays it`, async () => {
+        await saveSeekbarMode('waveform');
+        await globalPlayerActions.pauseIfPlaying();
+        await globalPlayerActions.reloadAndWaitForRestoredTrack(lastPlayed, { paused: true });
+        await expect(globalPlayerActions.globalPlayer.title).toContainText(lastPlayed.trackTitle);
+        await globalPlayerActions.waitForRenderedWaveform({ path: lastPlayed.path });
+        const mark = await playbackEvidence.playbackMark();
+        await globalPlayerActions.resumeIfPaused();
+        const evidence = await playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: lastPlayed.path });
+        expect(evidence.nonZeroSamples, 'the restored CUE track is heard').toBeGreaterThan(0);
+        expect(evidence.renderedFrameDelta).toBeGreaterThan(0);
+        await globalPlayerActions.waitForCurrentTrack(lastPlayed);
+        await globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 1 });
+        await expect(globalPlayerActions.globalPlayer.time).not.toHaveText(/^0:00\s*\//u);
+        await saveSeekbarMode('default');
+      });
     } finally {
       await globalPlayerActions.pauseIfPlaying();
     }

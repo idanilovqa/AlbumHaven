@@ -1299,7 +1299,17 @@ test('FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved w
   let activeTaskTitle = '';
   let failedTaskTitle = '';
   let noResultTaskTitle = '';
+  let noResultAlbumHasArt = false;
   let terminalDuration = '';
+  // NOTIF-ART-01 (owner 2026-12-05 and 2026-12-07): "black artboxes in notificatiins cards. There should be art".
+  // Every card shows its cover; a card with no cover to show has the missing-art disc its Gallery card has.
+  const expectNotificationArt = async (minimumCards) => {
+    const cards = await coverLookupActions.expectEveryTaskCardShowsArt({ minimumCards });
+    stepLogger.note(cards.map((card) => `${card.title}: ${card.kind}`).join(', '), 1);
+    // No provider answered for this album, so its card shows the album's own art state.
+    expect(cards.find((card) => card.title === noResultTaskTitle)?.kind, `${noResultTaskTitle} card art`)
+      .toBe(noResultAlbumHasArt ? 'image' : 'missing-disc');
+  };
 
   await stepLogger.step('Start a full lookup with a topmost centered alert that does not move the modal', async () => {
     await galleryActions.goto();
@@ -1431,7 +1441,7 @@ test('FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved w
   await stepLogger.step('Complete a different lookup with no provider result', async () => {
     expect(await galleryActions.selectAlbumDetailsByIdentity(SECOND_COVER_LOOKUP_TARGET, { direction: -1 }))
       .toEqual(SECOND_COVER_LOOKUP_TARGET);
-    await trackModalActions.waitForLoadedSummary();
+    noResultAlbumHasArt = (await trackModalActions.waitForLoadedSummary()).coverLoaded;
     await trackModalActions.openCoverLookup();
     await coverLookupActions.waitForModalReady();
     noResultTaskTitle = SECOND_COVER_LOOKUP_TARGET.album;
@@ -1519,6 +1529,7 @@ test('FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved w
     await coverLookupActions.waitForTaskStatus(failedTaskTitle, 'Lookup failed');
     await coverLookupActions.waitForTaskActive(activeTaskTitle);
     await coverLookupActions.waitForLaterProviderFixtureBlocked();
+    await expectNotificationArt(4);
     const clearResult = await coverLookupActions.clearFinishedTasksAndPreserveActive(
       [actionedTaskTitle],
       activeTaskTitle,
@@ -1535,6 +1546,8 @@ test('FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved w
     await coverLookupActions.expectTaskHiddenImmediately(actionedTaskTitle);
     await coverLookupActions.waitForTaskStatus(noResultTaskTitle, 'No covers found');
     await coverLookupActions.waitForTaskStatus(failedTaskTitle, 'Lookup failed');
+    // After a reload the cards load their art afresh (owner: "Notification load black screen for some covers").
+    await expectNotificationArt(3);
     await coverLookupActions.clearTaskAndExpectImmediateRemoval(noResultTaskTitle);
     await coverLookupActions.clearTaskAndExpectImmediateRemoval(failedTaskTitle);
     await coverLookupActions.cancelTask(activeTaskTitle);

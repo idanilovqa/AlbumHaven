@@ -4,7 +4,7 @@ import path from 'node:path';
 import { expect, test } from '../support/baseFixtures.js';
 import { finalizeResponseOverlapCleanup } from '../helpers/failureSafeCleanup.js';
 import { resolveWritableFixtureMediaRoot } from '../helpers/fixtureMediaRoot.js';
-import { readGeneratedMp3AlbumTags } from '../helpers/physicalTagHelpers.js';
+import { changedId3Frames, readGeneratedMp3AlbumTags, readGeneratedMp3TagSnapshots } from '../helpers/physicalTagHelpers.js';
 import { holdSaveBeforeMediaWrite } from '../helpers/structuralSavePollWindowHelpers.js';
 import {
   expectEveryAlbumDetailsFrame,
@@ -720,6 +720,133 @@ test('FTC-TAGS-065 a split that leaves a missing file unsaved opens the release 
         await coverLookupActions.closeDrawer();
       },
     ], 'FTC-TAGS-065 and its Ремиксы restore failed.');
+  }
+});
+
+// EDIT-TAGS-MISSING-FILE (owner, 2026-12-07 "None saved"; steps of 2026-12-09): Edit Tags on three tracks with new
+// titles, one file moved out of its folder outside the app, then Apply. The two present tracks save; the alert names
+// the missing one and links to Log History, which names its file and why, newest entries on top.
+test('FTC-TAGS-070 a title edit of three tracks with one file moved away saves the other two, names the missing track and opens its Log History entry, newest first', { tag: '@area:tag-edit' }, async ({
+  galleryActions,
+  page,
+  settingsModalAppBarActions,
+  stepLogger,
+  tagEditorActions,
+  trackModalActions,
+  utilityLogHistoryActions,
+}) => {
+  test.setTimeout(300_000);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const MISSING = '02. Террорист.mp3';
+  const EDITS = [
+    { filename: '01. Фонограммщик.mp3', title: 'Фонограммщик (ремикс)' },
+    { filename: MISSING, title: 'Террорист (ремикс)' },
+    { filename: '04. Храм.mp3', title: 'Храм (ремикс)' },
+  ];
+  const SAVED = EDITS.filter(({ filename }) => filename !== MISSING);
+  const identity = { artist: ARTIST, album: SOURCE_ALBUM, year: YEAR };
+  const missingPath = path.join(resolveWritableFixtureMediaRoot(process.env), ARTIST, SOURCE_ALBUM, MISSING);
+  const hiddenPath = `${missingPath}.e2e-missing`;
+  const titleAfterSave = ({ filename, title }) => SAVED.find((edit) => edit.filename === filename)?.title || title;
+  let saved = false;
+  let testFailure = null;
+
+  try {
+    const filesBefore = await readGeneratedMp3TagSnapshots({ artist: ARTIST, album: SOURCE_ALBUM });
+
+    await stepLogger.step(`Give three tracks new titles, move ${MISSING} out of its folder, then Apply`, async () => {
+      await galleryActions.goto(ARTIST_VIEW_URL);
+      await galleryActions.waitForGalleryReady();
+      await tagEditorActions.openForAlbum({ ...identity, expectedTrackCount: TRACKS.length, galleryActions, trackModalActions });
+      for (const { filename, title } of EDITS) {
+        await tagEditorActions.selectTrackByFilename(filename);
+        await tagEditorActions.setTrackName(title);
+      }
+      await tagEditorActions.expectPendingChanges(EDITS.map(({ filename }) => filename));
+      fs.renameSync(missingPath, hiddenPath);
+      const accepted = await tagEditorActions.applyAndReturnAcceptedEdit();
+      saved = true;
+      expect(accepted.payload.unsaved_tracks.map(({ file_name: fileName }) => fileName)).toEqual([MISSING]);
+    });
+
+    await stepLogger.step('The alert says two of three tracks saved and names the missing one', async () => {
+      const alert = tagEditorActions.tagEditor;
+      await expect(alert.repairAlert).toContainText('Some tracks not saved', { timeout: 90000 });
+      await expect(alert.repairAlertMessage).toHaveText(
+        `Saved changes to 2 of 3 tracks in “${SOURCE_ALBUM}”. Not saved: “Террорист”.`,
+      );
+      await expect(alert.repairAlert).toHaveClass(/has-log-history-link/u);
+    });
+
+    await stepLogger.step('Its Log History link opens the entry: the file by name and why, no folder, newest on top', async () => {
+      await tagEditorActions.openLogHistoryFromFailure();
+      await utilityLogHistoryActions.waitForReady();
+      const historyText = await utilityLogHistoryActions.readVisibleHistoryText();
+      expect(historyText).toContain(`Not saved: ${MISSING} (the file is missing)`);
+      expect(historyText).not.toContain(path.join(ARTIST, SOURCE_ALBUM));
+      expect(historyText).not.toContain(`${ARTIST}/${SOURCE_ALBUM}/`);
+      const selectedId = await utilityLogHistoryActions.readSelectedEntryId();
+      const entries = await utilityLogHistoryActions.readListedEntries();
+      const label = JSON.stringify(entries);
+      expect(entries.find((entry) => entry.id === selectedId)?.action, label).toBe('Tag edit failed');
+      // Owner (2026-12-07): the newest events are at the top; this save's entries come before every earlier one.
+      expect(entries.length, label).toBeGreaterThan(1);
+      const timestamps = entries.map((entry) => Date.parse(entry.timestamp));
+      expect(timestamps.every(Number.isFinite), label).toBe(true);
+      expect(timestamps, label).toEqual([...timestamps].sort((left, right) => right - left));
+      expect(timestamps[0], label).toBeGreaterThan(timestamps.at(-1));
+      await settingsModalAppBarActions.closeSettings();
+    });
+
+    await stepLogger.step('On disk the two present files have their new titles and the moved file is unchanged', async () => {
+      fs.renameSync(hiddenPath, missingPath);
+      const filesAfter = await readGeneratedMp3TagSnapshots({ artist: ARTIST, album: SOURCE_ALBUM });
+      const changed = changedId3Frames(filesBefore, filesAfter)
+        .filter(({ changedFrames }) => changedFrames.length)
+        .map(({ filename, changedFrames }) => ({ filename, titleChanged: changedFrames.includes('TIT2') }));
+      expect(changed).toEqual(SAVED.map(({ filename }) => ({ filename, titleChanged: true })));
+    });
+
+    await stepLogger.step('After a reload Album Details lists the two new titles and the old title of the moved track', async () => {
+      const expected = TRACKS.map((track) => titleAfterSave(track));
+      await expect.poll(async () => {
+        await trackModalActions.closeIfOpen();
+        await galleryActions.goto(ARTIST_VIEW_URL);
+        await galleryActions.waitForGalleryReady();
+        await galleryActions.selectAlbumDetailsByIdentity(identity);
+        await trackModalActions.waitForInteractiveSummary();
+        return (await trackModalActions.trackModal.readExactAlbumDetailsSnapshot()).trackTitles;
+      }, { message: 'the library holds the saved titles and the returned track', timeout: 90000, intervals: [2000] })
+        .toEqual(expected);
+      await trackModalActions.close();
+    });
+  } catch (error) {
+    testFailure = error;
+  } finally {
+    await finalizeResponseOverlapCleanup(testFailure, [
+      () => {
+        if (fs.existsSync(hiddenPath)) fs.renameSync(hiddenPath, missingPath);
+      },
+      async () => {
+        if (await settingsModalAppBarActions.settingsModalAppBar.closeButton.isVisible()) {
+          await settingsModalAppBarActions.closeSettings();
+        }
+        await tagEditorActions.closeIfOpen();
+        await trackModalActions.closeIfOpen();
+      },
+      async () => {
+        if (!saved) return;
+        await galleryActions.goto(ARTIST_VIEW_URL);
+        await galleryActions.waitForGalleryReady();
+        await tagEditorActions.openForAlbum({ ...identity, expectedTrackCount: TRACKS.length, galleryActions, trackModalActions });
+        for (const { filename } of SAVED) {
+          await tagEditorActions.selectTrackByFilename(filename);
+          await tagEditorActions.setTrackName(TRACKS.find((track) => track.filename === filename).title);
+        }
+        await tagEditorActions.applyAndWaitForSavedFiles();
+        await trackModalActions.closeIfOpen();
+      },
+    ], 'FTC-TAGS-070 and its Ремиксы restore failed.');
   }
 });
 

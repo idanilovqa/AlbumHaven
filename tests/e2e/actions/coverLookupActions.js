@@ -1034,6 +1034,17 @@ export class CoverLookupActions {
     await image.evaluate(waitForDisplayedImageDecode);
   }
 
+  // NOTIF-ART-01: every rendered card shows its cover or the missing-art disc, never a black or empty box.
+  async expectEveryTaskCardShowsArt({ minimumCards = 1, timeout = 30000 } = {}) {
+    let cards = [];
+    await expect.poll(async () => {
+      cards = await this.coverLookup.readTaskCardArtSlots();
+      return { enoughCards: cards.length >= minimumCards, blank: cards.filter((card) => card.kind === 'blank') };
+    }, { message: 'every notification card shows its cover or the missing-art disc', timeout })
+      .toEqual({ enoughCards: true, blank: [] });
+    return cards;
+  }
+
   async readTaskCardEvidenceById(taskId) {
     const card = this.coverLookup.taskCardById(taskId);
     await expect(card).toBeVisible();

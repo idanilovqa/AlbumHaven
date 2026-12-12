@@ -82452,6 +82452,37 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/ddtRemixesRenderer.spec.js",
+    "case": "FTC-TAGS-070 a title edit of three tracks with one file moved away saves the other two, names the missing track and opens its Log History entry, newest first",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "gallery:ddt-remixes-partial-title-save-missing-file"
+    ],
+    "filesystemScenarios": [
+      "media-copy:ddt-remixes",
+      "media-missing-file:ddt-remixes-02"
+    ],
+    "expectedContracts": [
+      "track-level-edit-saves-present-files",
+      "partial-save-alert-names-missing-track",
+      "partial-save-log-history-names-file-and-reason-without-folder",
+      "log-history-newest-first",
+      "missing-file-unchanged-on-disk",
+      "saved-titles-persisted-after-reload",
+      "missing-file-restored"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ddt-remixes-partial-title-save",
+      "filesystemCopy": "media/cases/ddt-remixes-partial-title-save"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/ddtRemixesRenderer.spec.js",
     "case": "FTC-TAGS-067 a lookup on the split album Ремиксы2, merged back, opens Cover Look Up of the merged Ремиксы from its notification on a fresh page",
     "profile": "functional-core",
     "setupScope": "isolated",
@@ -94697,6 +94728,33 @@
         "process": "shared"
       }
     }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+    "case": "FTC-LOOSE-OWNER-008 the auto-hidden view rail stays hidden while the gallery changes and opens once for a search that also matches Loose Tracks",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "loose-tracks:seeded-owner-defects"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "hidden-view-rail-stays-hidden-on-tree-artist-open",
+      "hidden-view-rail-stays-hidden-on-gallery-only-search",
+      "loose-tracks-search-opens-hidden-view-rail-with-dot",
+      "same-search-redraw-never-reopens-view-rail",
+      "left-edge-restores-view-rail"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-tracks-owner-008",
+      "filesystemCopy": "media/cases/loose-tracks-owner-008"
+    },
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -107147,6 +107205,35 @@
     "mutationOwnership": {
       "databaseIdentity": "case:lossless-formats-playback",
       "filesystemCopy": "media/cases/lossless-formats-playback"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackLosslessFormats.functional.spec.js",
+    "case": "FTC-PLAYER-037 an OGG Vorbis, an Opus and an AAC track each play and seek to the middle in the browser as their own audio",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "watcher:lossy-formats-playback"
+    ],
+    "filesystemScenarios": [
+      "generated:lossy-formats-playback"
+    ],
+    "expectedContracts": [
+      "vorbis-opus-aac-album-shown-in-gallery",
+      "vorbis-opus-aac-album-details-tracks",
+      "vorbis-opus-aac-heard-as-own-audio",
+      "vorbis-opus-aac-seek-to-middle-heard"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:lossy-formats-playback",
+      "filesystemCopy": "media/cases/lossy-formats-playback"
     },
     "ownerApproval": "approved"
   }

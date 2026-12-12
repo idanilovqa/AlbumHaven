@@ -368,6 +368,17 @@ async function loadNextProblematicArtistPage() {
   return request;
 }
 
+// A later page can bring in an album whose detail the search results or the Artist page already loaded. It joins
+// with that detail: the open entry went back to Loading and read its detail again, and a read in between saw no
+// problems (FTC-DUPES-005).
+function withLoadedProblematicDetails(items) {
+  const loaded = new Map([
+    ...(state.utility.problematicServerSearchItems || []),
+    ...(state.utility.problematicArtistItems || []),
+  ].filter((item) => item?.key && item.detail_loaded === true).map((item) => [String(item.key), item]));
+  return loaded.size ? items.map((item) => loaded.get(String(item?.key || '')) || item) : items;
+}
+
 async function loadNextProblematicFilesPage() {
   if (state.utility.problematicPageLoadPromise || !state.utility.problematicHasMore) return state.utility.problematicPageLoadPromise;
   const requestToken = Number(state.utility.problematicSummaryRequestToken || 0);
@@ -388,7 +399,9 @@ async function loadNextProblematicFilesPage() {
         dropped = true;
         return null;
       }
-      const summaryItems = keepSettledProblematicSaves(validateProblematicSummaryPayload(data).summaryItems);
+      const summaryItems = withLoadedProblematicDetails(
+        keepSettledProblematicSaves(validateProblematicSummaryPayload(data).summaryItems),
+      );
       const known = new Set((state.utility.problematicFiles || []).map((item) => String(item?.key || '')));
       const additions = summaryItems.filter((item) => item?.key && !known.has(String(item.key)));
       state.utility.problematicFiles = data.cursor_restarted === true

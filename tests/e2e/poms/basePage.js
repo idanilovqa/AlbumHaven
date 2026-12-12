@@ -37,6 +37,14 @@ export function parseProductionBootstrapPayloadScriptSources(scriptSources = [])
   throw new Error('Expected the production bootstrap payload script on the current document.');
 }
 
+// Resolves once every finite running animation of the element (and, with subtree, its descendants) has finished;
+// a transition replaced by a newer one settles with it.
+export function waitForFiniteTransitions(element, subtree = false) {
+  return Promise.all(element.getAnimations({ subtree })
+    .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
+    .map(animation => animation.finished.then(() => 'finished', () => 'replaced')));
+}
+
 export class BasePage {
   constructor(page, testInfo = null) {
     this.page = page;

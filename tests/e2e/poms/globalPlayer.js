@@ -1,4 +1,4 @@
-import { BasePage } from './basePage.js';
+import { BasePage, waitForFiniteTransitions } from './basePage.js';
 import { CompactPlayer } from './components/compactPlayer.js';
 import { PlaybackControlCluster } from './components/playbackControlCluster.js';
 import { SharedButton } from './components/sharedButton.js';
@@ -37,14 +37,6 @@ export async function readDecodedPlayerCoverCheckpoint(button) {
     naturalWidth: image.naturalWidth,
     naturalHeight: image.naturalHeight,
   };
-}
-
-// Resolves once every finite running animation of the element (and, with subtree, its descendants) has finished;
-// a transition replaced by a newer one settles with it.
-function waitForFiniteTransitions(element, subtree = false) {
-  return Promise.all(element.getAnimations({ subtree })
-    .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
-    .map(animation => animation.finished.then(() => 'finished', () => 'replaced')));
 }
 
 export class GlobalPlayer extends BasePage {

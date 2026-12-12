@@ -1,4 +1,4 @@
-import { BasePage } from './basePage.js';
+import { BasePage, waitForFiniteTransitions } from './basePage.js';
 
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -452,12 +452,11 @@ export class UtilityLoopEntryCard extends BasePage {
     return this.loopPodForEntry(entry).evaluate(element => parseFloat(getComputedStyle(element).width));
   }
 
-  async readLoopPodRunningTransitions(entry) {
-    // parity-check: allow-read-only-measurement-evaluate -- count the pod's running CSS transitions
-    return this.loopPodForEntry(entry).evaluate(element => element.getAnimations().length);
-  }
-
   async readLoopActionVisualSnapshot(entry) {
+    // The pod's width and the controls' colours transition: a width within a layout quantum can still be the last
+    // frame (51.984375 of 52). Measure the drawn state.
+    // parity-check: allow-read-only-measurement-evaluate -- wait for the entry's running transitions to finish
+    await entry.evaluate(waitForFiniteTransitions, true);
     const action = this.loopActionForEntry(entry);
     const [rootBounds, podBounds, entryBounds, mainBounds, timelineBounds] = await Promise.all([
       action.boundingBox(),

@@ -689,6 +689,31 @@ test('the Loose Tracks header names the whole list while its pages load, after a
   assert.match(header(), /7 tracks/);
 });
 
+// FTC-LOOSE-PERF-001P / FTC-LOOSE-PAGES-001: a reopened Loose Tracks page starts at its first row. Chrome keeps a
+// hidden scroller's offset, so a page left scrolled down reopened inside its shorter first chunk (row 90 of 100).
+test('a reopened Loose Tracks page starts at its first row; a redraw of the open page keeps its scroll', async () => {
+  const { context, flushAnimationFrame } = loadHelper();
+  const page = openPagedLooseTracksPage(context, { total: 7, interviews: 4, pageRows: 3 });
+  const wrap = new FakeElement('non-album-modal-table-wrap');
+  wrap.scrollTop = 0;
+  page.table.closest = (selector) => (selector === '.non-album-modal-table-wrap' ? wrap : null);
+  await context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+  context.openNonAlbumModal({ libraryWide: true });
+  await settleLooseTracksPage(flushAnimationFrame);
+  page.scrollToEnd();
+  await settleLooseTracksPage(flushAnimationFrame);
+  wrap.scrollTop = 4000;
+
+  context.refreshOpenLooseTracksPage();
+  await settleLooseTracksPage(flushAnimationFrame);
+  assert.equal(wrap.scrollTop, 4000, 'a redraw of the open page keeps where the user scrolled');
+
+  context.closeNonAlbumModal();
+  assert.equal(context.document.getElementById('non-album-modal').hidden, true);
+  context.openNonAlbumModal({ libraryWide: true });
+  assert.equal(wrap.scrollTop, 0, 'the reopened page shows its first row');
+});
+
 test('a Loose Tracks list the store still builds names the tallied count in its header, not the rows of its page', async () => {
   const { context, flushAnimationFrame } = loadHelper();
   const page = openPagedLooseTracksPage(context, { total: 3, interviews: 0, pageRows: 3 });

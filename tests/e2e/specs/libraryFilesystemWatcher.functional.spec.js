@@ -493,9 +493,13 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
 // A long press did not turn its cover into a single checkmark, and in numbered mode a click replaced the "1" instead
 // of adding up to three covers. Owner: "Yes, up to 3 covers"; both artboxes are the same Cover Look Up.
 const SAME_RULES_TARGET = Object.freeze({ artist: 'Watcher Same Rules Artist', album: 'Same Rules Two Artboxes', year: 2012 });
-const SAME_RULES_FIRST = 'first-cover.jpg';
+// The scan makes the cover-named image the album cover (covers.find_cover_image), so Cover Look Up opens with it
+// ticked; step one saves another image as the first artbox's cover (owner 2026-12-11, "3b"), and the scan's cover
+// is then the spare.
+const SAME_RULES_SCANNED = 'first-cover.jpg';
+const SAME_RULES_FIRST = 'first-art.jpg';
 const SAME_RULES_SECOND = ['second-a.jpg', 'second-b.jpg', 'second-c.jpg'];
-const SAME_RULES_SPARE = 'second-d.jpg';
+const SAME_RULES_SPARE = SAME_RULES_SCANNED;
 
 test('FTC-COVERS-073 both artboxes take the same long press, up to three numbered covers, unticking, save and their own stack', {
   tag: '@area:cover-providers',
@@ -577,10 +581,16 @@ test('FTC-COVERS-073 both artboxes take the same long press, up to three numbere
       await albumDetails.coverShellArtbox(mainShell).hover();
       await albumDetails.coverShellLookupButton(mainShell).click();
       await coverLookupActions.waitForModalResultsReady();
+      await coverLookupActions.expectArtCardCheckmarked(card(SAME_RULES_SCANNED));
       await click(SAME_RULES_FIRST);
       await coverLookupActions.expectArtCardCheckmarked(card(SAME_RULES_FIRST));
+      await coverLookupActions.expectArtCardUnselected(card(SAME_RULES_SCANNED));
+      const chosenRef = await card(SAME_RULES_FIRST).getAttribute('data-select-local-cover');
       await lookup.saveRemoteButton.click();
       await expect(lookup.modal).toBeHidden();
+      // The album cover shows the chosen image, decoded.
+      await expect(albumDetails.coverShellFrontImage(mainShell)).toHaveAttribute('src', new RegExp(`/cover/${chosenRef}(?:[?#]|$)`));
+      await expect.poll(() => allDecoded(albumDetails.coverShellFrontImage(mainShell))).toBe(true);
     });
 
     await stepLogger.step('Second artbox: one chosen cover saves and reopens as the checkmark', async () => {
@@ -657,13 +667,15 @@ test('FTC-COVERS-073 both artboxes take the same long press, up to three numbere
       await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '1');
       await expect(stack).not.toHaveClass(/\bis-shuffling\b/, { timeout: 5000 });
       shown.push(await shownSrc());
-      await stack.getByRole('button', { name: `Show cover 3 of 3 for ${SAME_RULES_TARGET.album}`, exact: true }).click();
+      await albumDetails.clickCoverStackRear(
+        stack.getByRole('button', { name: `Show cover 3 of 3 for ${SAME_RULES_TARGET.album}`, exact: true }));
       await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '2');
       await expect(stack).not.toHaveClass(/\bis-shuffling\b/, { timeout: 5000 });
       shown.push(await shownSrc());
       expect(new Set(shown).size, 'the second artbox shows each of its three covers in turn').toBe(3);
       expect(shown, 'it never shows the first artbox cover').not.toContain(mainSrc);
       await albumDetails.coverShellCoverStackStep(secondShell, -1).click();
+      await expect(stack).not.toHaveClass(/\bis-shuffling\b/, { timeout: 5000 });
       await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '1');
       await expect(mainFront).toHaveAttribute('data-cover-preview-src', mainSrc);
       await expect(albumDetails.coverShellCoverStackRearPictures(secondShell)).toHaveCount(2);

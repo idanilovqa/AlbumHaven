@@ -4474,6 +4474,7 @@
       "media-copy:watcher-two-artboxes-same-rules"
     ],
     "expectedContracts": [
+      "scanned-album-cover-opens-ticked-and-another-local-image-saves-as-album-cover",
       "second-artbox-long-press-numbers-and-checkmarks",
       "second-artbox-numbered-adds-up-to-three",
       "second-artbox-saves-three-ordered-covers",

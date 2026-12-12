@@ -1952,3 +1952,78 @@ validatorTest('every reviewed first-start case names a functional matrix case, s
   fs.writeFileSync(listPath, JSON.stringify({ cases: [{ case: 'FTC-X-001 a case' }] }));
   assert.throws(() => validator.loadFirstStartCases(listPath), /first-start behavior it asserts/);
 });
+
+validatorTest('only starts on the started image reuse the worker session, from the temp work root', () => {
+  const validator = loadValidator();
+  const { calls } = runImageVariantShard(validator);
+  const appCalls = calls.filter((call) => call.args[0].endsWith('run-playwright.cjs'));
+  const sessionFile = (call) => call.options.env.ALBUM_HAVEN_E2E_WORKER_SESSION_FILE;
+  const settles = appCalls.filter((call) => !isTestInvocation(call));
+  assert.ok(settles.length && settles.every((call) => /fixture-work[\\/]worker-session[\\/]started\.json$/.test(sessionFile(call))));
+  const tests = appCalls.filter(isTestInvocation);
+  const imageBefore = (call) => {
+    const at = calls.indexOf(call);
+    const restore = calls.slice(0, at).reverse().find((candidate) => candidate.args.includes('--mode=restore')
+      && candidate.args[0].endsWith('functional-golden-image.py'));
+    return restore?.args.find((arg) => arg.startsWith('--variant=')).split('=')[1];
+  };
+  for (const call of tests) {
+    if (imageBefore(call) === 'started') assert.equal(sessionFile(call), sessionFile(settles[0]));
+    else assert.equal(sessionFile(call), undefined);
+  }
+  assert.ok(tests.some((call) => sessionFile(call)) && tests.some((call) => !sessionFile(call)));
+});
+
+validatorTest('the worker session is removed when the shard ends, however it ends', () => {
+  const validator = loadValidator();
+  const workRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'session-work-'));
+  fs.mkdirSync(path.join(workRoot, 'worker-session'));
+  fs.writeFileSync(path.join(workRoot, 'worker-session', 'started.json'), '{}');
+  assert.throws(
+    () => validator.runFunctionalShard({ shards: [] }, 'functional-x', { env: { ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT: workRoot } }),
+    /Unknown functional shard/,
+  );
+  assert.equal(fs.existsSync(path.join(workRoot, 'worker-session')), false);
+  fs.rmSync(workRoot, { recursive: true, force: true });
+});
+
+validatorTest('the worker session root is outside every path the functional job uploads', () => {
+  const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+  const from = workflow.indexOf('album-haven-e2e-functional-fixtures-${{ matrix.shard }}');
+  const debug = workflow.indexOf('name: Upload functional debug', from);
+  const job = workflow.slice(from, workflow.indexOf('path:', debug) + 200);
+  const uploads = [...job.matchAll(/uses: actions\/upload-artifact@\S+\s+(?:[^\n]*\n\s+)*?path: ([^\n]+)/g)]
+    .map((match) => match[1].trim());
+  assert.equal(uploads.length, 3, 'the functional job uploads its manifest, blobs and debug output');
+  const shardPath = (value) => value.replace(/\$\{\{ runner\.temp \}\}[\\/]?/, 'TEMP/').replace(/\\/g, '/')
+    .replace(/\$\{\{ matrix\.shard \}\}/g, 'functional-1');
+  const sessionRoot = 'TEMP/album-haven-e2e-functional-fixtures-functional-1/worker-session';
+  for (const upload of uploads.map(shardPath)) {
+    if (upload.includes('steps.shard.outputs.output_dir')) continue; // the output root, which the runner checks
+    assert.ok(upload.startsWith('TEMP/') && !sessionRoot.startsWith(upload) && !upload.startsWith(sessionRoot), upload);
+  }
+  // The runner refuses a session root inside (or holding) the output or blob roots.
+  const validator = loadValidator();
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'session-upload-'));
+  try {
+    assert.throws(() => validator.runFunctionalShard({ shards: [{ name: 's', invocations: [] }] }, 's', {
+      env: {
+        RUNNER_TEMP: temp,
+        ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT: path.join(temp, 'work'),
+        ALBUM_HAVEN_FUNCTIONAL_BLOB_ROOT: path.join(temp, 'blob'),
+        ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT: path.join(temp, 'work'),
+      },
+      caseMatrix: [],
+    }), /outside every uploaded functional root/);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+validatorTest('the proving second start runs on the shard the assignment predicts finishes first', () => {
+  const { settleProvingShard } = loadValidator();
+  assert.equal(settleProvingShard({ shards: [
+    { name: 'functional-1', predictedSeconds: 2469 }, { name: 'functional-2', predictedSeconds: 2400 },
+    { name: 'functional-3', predictedSeconds: 2450 },
+  ] }), 'functional-2');
+});

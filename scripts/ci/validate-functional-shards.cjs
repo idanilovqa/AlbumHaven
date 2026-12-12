@@ -512,7 +512,31 @@ function executionWavesForShard(shard, matrixRows, isolatedCases = isolatedFunct
   return orderedWaves;
 }
 
+// Where the synthetic worker account's session on the started image lives (run-playwright.cjs
+// ALBUM_HAVEN_E2E_WORKER_SESSION_FILE): the runner's temp work root, never under an uploaded path, and
+// removed when the shard ends however it ends.
+// The shard that makes the proving second start: the one the measured assignment predicts finishes
+// first, so the proof never lengthens the longest shard.
+function settleProvingShard(contract) {
+  return [...(contract.shards || [])]
+    .sort((left, right) => Number(left.predictedSeconds ?? Infinity) - Number(right.predictedSeconds ?? Infinity))[0]?.name;
+}
+
+function workerSessionRoot(env) {
+  const workRoot = String(env.ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT || '').trim();
+  return workRoot ? path.join(path.resolve(workRoot), 'worker-session') : '';
+}
+
 function runFunctionalShard(contract, shardName, options = {}) {
+  const sessionRoot = workerSessionRoot(options.env || process.env);
+  try {
+    return runFunctionalShardSteps(contract, shardName, options, sessionRoot);
+  } finally {
+    if (sessionRoot) fs.rmSync(sessionRoot, { recursive: true, force: true });
+  }
+}
+
+function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   const repoRoot = path.resolve(options.repoRoot || path.join(__dirname, '..', '..'));
   const env = { ...(options.env || process.env) };
   const spawnSyncFn = options.spawnSyncFn || spawnSync;
@@ -525,7 +549,7 @@ function runFunctionalShard(contract, shardName, options = {}) {
   const firstStartCases = options.firstStartCases || loadFirstStartCases();
   const executionWaves = executionWavesForShard(shard, caseMatrix, isolatedFunctionalCases(knownPolluters, firstStartCases));
   // One shard proves the settled start settles; the others only build the started image.
-  const provesSettledStart = options.provesSettledStart ?? shardName === contract.shards[0].name;
+  const provesSettledStart = options.provesSettledStart ?? shardName === settleProvingShard(contract);
   const settledInvocations = executionWaves.flatMap((wave) => wave.invocations)
     .filter((invocation) => startsSettled(invocation, firstStartCases));
   const outputRoot = assertRunnerTempChild(
@@ -538,6 +562,13 @@ function runFunctionalShard(contract, shardName, options = {}) {
     env.RUNNER_TEMP,
     'functional blob root',
   );
+  const within = (child, parent) => {
+    const relative = path.relative(parent, child);
+    return !relative || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  };
+  if (sessionRoot && [outputRoot, blobRoot].some((uploaded) => within(sessionRoot, uploaded) || within(uploaded, sessionRoot))) {
+    throw new Error('the worker session root must stay outside every uploaded functional root');
+  }
   const fixtureWorkRoot = assertRunnerTempChild(
     env.ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT,
     env.RUNNER_TEMP,
@@ -706,7 +737,9 @@ function runFunctionalShard(contract, shardName, options = {}) {
     return `${readSource(normalizeTestPath(row.test))}\n${helperText}`;
   };
   // The environment every app child gets: the checkpoint env, its ports, and no owner runtime settings.
-  const appChildEnv = (extra = {}) => {
+  // Only the started image holds a session from an earlier start (the settle start's), so only its
+  // starts reuse one; a start on any other image signs in as it always did.
+  const appChildEnv = (variant, extra = {}) => {
     const childEnv = {
       ...checkpointEnv,
       ALBUM_HAVEN_FUNCTIONAL_BROWSER_WARMUP: '1',
@@ -717,6 +750,10 @@ function runFunctionalShard(contract, shardName, options = {}) {
     };
     for (const key of OWNER_RUNTIME_ENV_KEYS) childEnv[key] = '';
     delete childEnv.ALBUM_HAVEN_E2E_LASTFM_TIMEZONE_MODE;
+    delete childEnv.ALBUM_HAVEN_E2E_WORKER_SESSION_FILE;
+    if (variant === 'started' && sessionRoot) {
+      childEnv.ALBUM_HAVEN_E2E_WORKER_SESSION_FILE = path.join(sessionRoot, 'started.json');
+    }
     return childEnv;
   };
   // One settle-only start (run-playwright.cjs ALBUM_HAVEN_E2E_SETTLE_ONLY): the default functional
@@ -729,7 +766,12 @@ function runFunctionalShard(contract, shardName, options = {}) {
         runnerPath, 'test', '--config=playwright.config.js', '--project=functional', '--workers=1',
         '--browser=chrome', '--headless', `--real-app-port=${portBase}`, `--output=${path.join(outputRoot, label)}`,
       ],
-      { cwd: repoRoot, env: appChildEnv({ ALBUM_HAVEN_E2E_SETTLE_ONLY: '1' }), stdio: 'inherit', windowsHide: true },
+      {
+        cwd: repoRoot,
+        env: appChildEnv('started', { ALBUM_HAVEN_E2E_SETTLE_ONLY: '1' }),
+        stdio: 'inherit',
+        windowsHide: true,
+      },
     );
     timing('settle-start', startedAt, { label });
     return result;
@@ -896,7 +938,9 @@ function runFunctionalShard(contract, shardName, options = {}) {
       ].join('-');
       const testPaths = [...new Set(invocation.cases.map((ownedCase) => normalizeTestPath(ownedCase.test)))];
       const titlePattern = `(?:${invocation.cases.map((ownedCase) => regexEscape(ownedCase.case)).join('|')})(?:\\s+@area:[a-z-]+)*$`;
-      const childEnv = appChildEnv({ PLAYWRIGHT_BLOB_OUTPUT_FILE: path.join(blobRoot, `${invocationName}.zip`) });
+      const childEnv = appChildEnv(invocation.imageVariant, {
+        PLAYWRIGHT_BLOB_OUTPUT_FILE: path.join(blobRoot, `${invocationName}.zip`),
+      });
       if (invocation.fixtureCases.length) {
         childEnv.MUSICBRAINZ_ENRICHMENT_ENABLED = '1';
         childEnv.MUSICBRAINZ_ENRICHMENT_WORKER_ENABLED = '1';
@@ -1167,6 +1211,7 @@ module.exports = {
   unownedTableWrites,
   runFunctionalShard,
   startsSettled,
+  settleProvingShard,
   loadFirstStartCases,
   validateFunctionalShardContract,
 };

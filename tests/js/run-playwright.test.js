@@ -3534,6 +3534,59 @@ test('functional fixture HTTP authentication uses the real CSRF-protected login 
   assert.match(requests[1].options.body, /return_to=%2Fhealth/);
 });
 
+test('a functional start reuses the stored worker session while the app accepts it and says when it signs in', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-session-'));
+  const sessionFile = path.join(root, 'worker-session', 'started.json');
+  const loginPage = {
+    ok: true, statusCode: 200, body: '<input type="hidden" name="csrf_token" value="preauth-token">',
+    setCookieHeaders: ['__Host-album_haven_login_csrf=preauth-token; Path=/; HttpOnly'],
+  };
+  const loggedIn = (token) => ({
+    ok: false, statusCode: 303, body: '',
+    setCookieHeaders: [
+      `__Host-album_haven_session=${token}; Max-Age=2592000; Path=/; HttpOnly; SameSite=lax`,
+      `__Host-album_haven_csrf=csrf-${token}; Max-Age=2592000; Path=/; SameSite=lax`,
+    ],
+  });
+  const lines = [];
+  const start = async (responses) => {
+    const urls = [];
+    const headers = await _private.authenticateFunctionalFixture(4324, {
+      sessionFile,
+      diagnosticWriteFn: (line) => lines.push(line),
+      fetchHttpResponseCompleteFn: async (url, options) => {
+        urls.push(`${options.method || 'GET'} ${new URL(url).pathname}`);
+        return responses.shift();
+      },
+    });
+    return { headers, urls };
+  };
+  try {
+    const first = await start([loginPage, loggedIn('one')]);
+    assert.deepEqual(first.headers, { Cookie: '__Host-album_haven_session=one' });
+    const stored = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+    assert.deepEqual(stored.cookies.map(({ name, value, domain, path: cookiePath, httpOnly, sameSite }) => (
+      [name, value, domain, cookiePath, httpOnly, sameSite])), [
+      ['__Host-album_haven_session', 'one', '127.0.0.1', '/', true, 'Lax'],
+      ['__Host-album_haven_csrf', 'csrf-one', '127.0.0.1', '/', false, 'Lax'],
+    ]);
+    assert.ok(stored.cookies.every((cookie) => cookie.expires > Date.now() / 1000));
+
+    const reused = await start([{ ok: true, statusCode: 200, body: '{}' }]);
+    assert.deepEqual(reused, { headers: { Cookie: '__Host-album_haven_session=one' }, urls: ['GET /status'] });
+
+    const renewed = await start([{ ok: false, statusCode: 401, body: '' }, loginPage, loggedIn('two')]);
+    assert.deepEqual(renewed.urls, ['GET /status', 'GET /login', 'POST /login']);
+    assert.equal(JSON.parse(fs.readFileSync(sessionFile, 'utf8')).cookies[0].value, 'two');
+    assert.deepEqual(lines.map((line) => JSON.parse(line.slice(line.indexOf('{')))), [
+      { reused: false, reason: 'missing' }, { reused: true }, { reused: false, reason: 'rejected-401' },
+    ]);
+    assert.ok(lines.every((line) => !/one|two/.test(line)), 'no session value reaches the log');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('functional fixture startup waits for a stable idle production status before Playwright', async () => {
   const child = createFakeChildProcess(5456);
   const responses = [

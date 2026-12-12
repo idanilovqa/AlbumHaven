@@ -68,3 +68,32 @@ for (const cookies of [[sessionCookie], [csrfCookie], []]) {
     assert.equal(calls.filter((call) => call === 'close').length, 1);
   });
 }
+
+test('a worker uses the session the managed start stored and signs in itself when there is none', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-session-'));
+  try {
+    const sessionFile = path.join(root, 'started.json');
+    const login = [];
+    const browser = { async newContext() { login.push('context'); throw new Error('no login expected'); } };
+    fs.writeFileSync(sessionFile, JSON.stringify({ cookies: [sessionCookie, csrfCookie, { name: 'other', value: 'x' }] }));
+    const stored = createWorkerAuthentication({ browser, baseURL: 'http://127.0.0.1', sessionFile });
+    assert.deepEqual(await stored.getStorageState(), { cookies: [sessionCookie, csrfCookie], origins: [] });
+    assert.deepEqual(login, []);
+
+    fs.writeFileSync(sessionFile, JSON.stringify({ cookies: [sessionCookie] }));
+    const { calls } = fixture();
+    const incomplete = createWorkerAuthentication({
+      browser: { async newContext() { calls.push('context'); return { async newPage() { return {}; }, async storageState() { return { cookies: [sessionCookie, csrfCookie] }; }, async close() {} }; } },
+      baseURL: 'http://127.0.0.1',
+      sessionFile,
+      async authenticate() { calls.push('login'); },
+    });
+    await incomplete.getStorageState();
+    assert.deepEqual(calls, ['context', 'login']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

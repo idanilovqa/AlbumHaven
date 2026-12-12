@@ -1121,10 +1121,83 @@ function hiddenFormValue(body, name) {
   return match ? match[1] : '';
 }
 
+// Set by the functional shard runner only: a file in its temp work root holding the synthetic worker
+// account's session on the started golden image. A start reuses it while the app accepts it (an
+// authenticated /status), so a start on a settled image does not sign in again (P9-CI-033); the
+// Playwright workers read the same file (playwright-worker-authentication.mjs). It never goes to an
+// artifact, upload or log.
+const WORKER_SESSION_FILE_ENV = 'ALBUM_HAVEN_E2E_WORKER_SESSION_FILE';
+const WORKER_SESSION_COOKIE_NAMES = ['__Host-album_haven_session', '__Host-album_haven_csrf'];
+
+// Playwright storage-state cookies for the session cookies a login response set.
+function workerSessionCookies(setCookieHeaders, host, nowSeconds = Date.now() / 1000) {
+  return WORKER_SESSION_COOKIE_NAMES.map((name) => {
+    const header = (setCookieHeaders || []).map(String).find((candidate) => candidate.startsWith(`${name}=`));
+    if (!header) return null;
+    const [pair, ...attributes] = header.split(';').map((part) => part.trim());
+    const flag = (attribute) => attributes.some((part) => part.toLowerCase() === attribute);
+    const maxAge = Number((attributes.find((part) => /^max-age=/i.test(part)) || '').split('=')[1]);
+    const sameSite = (attributes.find((part) => /^samesite=/i.test(part)) || 'samesite=Lax').split('=')[1];
+    return {
+      name,
+      value: pair.slice(name.length + 1),
+      domain: host,
+      path: '/',
+      expires: Number.isFinite(maxAge) ? Math.floor(nowSeconds + maxAge) : -1,
+      httpOnly: flag('httponly'),
+      secure: flag('secure'),
+      sameSite: `${sameSite[0].toUpperCase()}${sameSite.slice(1).toLowerCase()}`,
+    };
+  });
+}
+
+function readWorkerSession(sessionFile) {
+  try {
+    const cookies = JSON.parse(fs.readFileSync(sessionFile, 'utf8'))?.cookies;
+    return WORKER_SESSION_COOKIE_NAMES.every((name) => cookies?.some((cookie) => cookie.name === name && cookie.value))
+      ? cookies
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeWorkerSession(sessionFile, cookies) {
+  fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+  const staged = `${sessionFile}.${process.pid}.tmp`;
+  fs.writeFileSync(staged, JSON.stringify({ cookies, origins: [] }), { mode: 0o600 });
+  fs.renameSync(staged, sessionFile);
+}
+
 async function authenticateFunctionalFixture(port, options = {}) {
   const baseUrl = `http://127.0.0.1:${port}`;
   const fetchHttpResponseCompleteFn = options.fetchHttpResponseCompleteFn
     || fetchHttpResponseComplete;
+  const sessionFile = String(options.sessionFile || '').trim();
+  // Only whether the session was reused, and why not: never a cookie value.
+  const reportSession = (outcome) => sessionFile && (options.diagnosticWriteFn || ((line) => process.stderr.write(line)))(
+    `[functional-worker-session] ${JSON.stringify(outcome)}\n`,
+  );
+  let reason = '';
+  if (sessionFile) {
+    const stored = readWorkerSession(sessionFile);
+    reason = 'missing';
+    if (stored) {
+      const sessionCookie = stored.find((cookie) => cookie.name === WORKER_SESSION_COOKIE_NAMES[0]);
+      const headers = { Cookie: `${sessionCookie.name}=${sessionCookie.value}` };
+      const probe = await fetchHttpResponseCompleteFn(`${baseUrl}/status`, {
+        method: 'GET',
+        requestTimeoutMs: MANAGED_FUNCTIONAL_FIXTURE_WARMUP_TIMEOUT_MS,
+        headers,
+      });
+      if (probe?.ok) {
+        reportSession({ reused: true });
+        return headers;
+      }
+      // Expired, revoked, or from another image: sign in again, and say so.
+      reason = `rejected-${Number(probe?.statusCode || 0)}`;
+    }
+  }
   const loginPage = await fetchHttpResponseCompleteFn(
     `${baseUrl}/login?return_to=%2Fhealth`,
     {
@@ -1164,6 +1237,12 @@ async function authenticateFunctionalFixture(port, options = {}) {
   if (Number(loginResponse?.statusCode || 0) !== 303 || !sessionCookie) {
     throw new Error('Managed functional fixture login was not accepted.');
   }
+  if (sessionFile) {
+    const cookies = workerSessionCookies(loginResponse.setCookieHeaders, '127.0.0.1');
+    if (cookies.some((cookie) => !cookie)) throw new Error('Managed functional fixture login set no session cookies.');
+    writeWorkerSession(sessionFile, cookies);
+  }
+  reportSession({ reused: false, reason });
   return { Cookie: sessionCookie };
 }
 
@@ -1506,6 +1585,7 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
         || authenticateFunctionalFixture;
       const requestHeaders = await authenticateFunctionalFixtureFn(port, {
         fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
+        sessionFile: childEnv[WORKER_SESSION_FILE_ENV],
       });
       const prewarmFunctionalFixtureFn = options.prewarmFunctionalFixtureFn
         || prewarmFunctionalFixture;
@@ -4040,6 +4120,8 @@ module.exports = {
     probeHttpResponseComplete,
     fetchHttpResponseComplete,
     authenticateFunctionalFixture,
+    workerSessionCookies,
+    WORKER_SESSION_FILE_ENV,
     collectLocalCoverPreviewUrls,
     prewarmFunctionalFixture,
     waitForFunctionalFixtureBackgroundIdle,

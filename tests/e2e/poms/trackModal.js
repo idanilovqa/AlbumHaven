@@ -115,23 +115,31 @@ export class TrackModal extends BasePage {
   coverShellCoverStackRearPictures(shell) { return shell.locator('.album-details-cover-stack__rear img'); }
   // A rear card shows only its edge past the front cover, which takes a click on its middle. As a user does, the click
   // lands on the card's visible bottom-right edge, a few px in: the first point of its box, from the bottom-right
-  // corner inwards, that the card itself is under (owner 2026-12-11, FTC-COVERS-073).
+  // corner inwards, where the card itself is under the point and the 2 px around it (owner 2026-12-11,
+  // FTC-COVERS-073). The stack tilts its rear cards toward the pointer, so the point is found again once the pointer
+  // rests on it.
   async clickCoverStackRear(rear) {
     await rear.scrollIntoViewIfNeeded();
     // parity-check: allow-read-only-measurement-evaluate -- find the point of the rear card's visible edge to click
-    const position = await rear.evaluate((card) => {
+    const findEdge = () => rear.evaluate((card) => {
       const box = card.getBoundingClientRect();
+      const onCard = (x, y) => [[0, 0], [-2, 0], [2, 0], [0, -2], [0, 2]]
+        .every(([dx, dy]) => card.contains(document.elementFromPoint(x + dx, y + dy)));
       for (let up = 3; up < box.height / 2; up += 1) {
         for (let left = 3; left < box.width / 2; left += 3) {
-          if (card.contains(document.elementFromPoint(box.right - left, box.bottom - up))) {
-            return { x: box.width - left, y: box.height - up };
-          }
+          const x = box.right - left;
+          const y = box.bottom - up;
+          if (onCard(x, y)) return { x, y, position: { x: box.width - left, y: box.height - up } };
         }
       }
       return null;
     });
-    if (!position) throw new Error('The rear cover card shows no edge to click.');
-    await rear.click({ position });
+    const resting = await findEdge();
+    if (!resting) throw new Error('The rear cover card shows no edge to click.');
+    await this.page.mouse.move(resting.x, resting.y);
+    const edge = await findEdge();
+    if (!edge) throw new Error('The rear cover card shows no edge to click under the pointer.');
+    await rear.click({ position: edge.position });
   }
 
   coverShellCoverStackStep(shell, direction) {

@@ -414,11 +414,11 @@ body[data-gallery-view-unreachable] #app-copy-offline-notice { display: none; }
 @media (prefers-reduced-motion: reduce) {
   :is(.gallery-card__source-overlay, .gallery-card__source-actions) { transition: none; }
 }
-:is([data-open-non-album-tracks], .library-navigation-mode-action[data-library-navigation-mode="custom-collections"])[data-search-match="true"] { position: relative; }
-:is([data-open-non-album-tracks], .library-navigation-mode-action[data-library-navigation-mode="custom-collections"])[data-search-match="true"]::after {
+:is([data-open-non-album-tracks], .library-navigation-mode-action[data-library-navigation-mode="custom-collections"], [data-library-navigation-mode="artists"])[data-search-match="true"] { position: relative; }
+:is([data-open-non-album-tracks], .library-navigation-mode-action[data-library-navigation-mode="custom-collections"], [data-library-navigation-mode="artists"])[data-search-match="true"]::after {
   content: ""; position: absolute; top: 3px; right: 3px;
-  /* Owner 2026-11-18, reconfirmed 12-05: search-results markers use the selection accent (green), not the blue
-     Sources-menu dot. */
-  width: 6px; height: 6px; border-radius: 50%; background: var(--search-results-accent);
+  /* Owner 2026-12-11: the search dot is the player's main colour (its play control, --appearance-play) in every
+     theme, light included; the unthemed player's play control starts at #0FA66F. Never the blue Sources-menu dot. */
+  width: 6px; height: 6px; border-radius: 50%; background: var(--appearance-play, #0fa66f);
   pointer-events: none;
 }

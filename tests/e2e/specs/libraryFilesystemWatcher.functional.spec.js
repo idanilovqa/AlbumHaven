@@ -661,6 +661,7 @@ test('FTC-COVERS-073 both artboxes take the same long press, up to three numbere
       expect(new Set(shown).size, 'the second artbox shows each of its three covers in turn').toBe(3);
       expect(shown, 'it never shows the first artbox cover').not.toContain(mainSrc);
       await albumDetails.coverShellCoverStackStep(secondShell, -1).click();
+      await expect(stack).not.toHaveClass(/\bis-shuffling\b/, { timeout: 5000 });
       await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '1');
       await expect(mainFront).toHaveAttribute('data-cover-preview-src', mainSrc);
       await expect(albumDetails.coverShellCoverStackRearPictures(secondShell)).toHaveCount(2);

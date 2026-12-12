@@ -421,8 +421,26 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
       }
       page.off('request', recordSavedCoverImage);
       expect(savedCoverImages.length, 'the artbox shows the saved covers').toBeGreaterThan(0);
+      // Owner 2026-12-12, "Approve changes" and "allowed" (95f4fd659): Album Details preloads the viewer's full size of
+      // this album's front cover and of its rear covers. Those originals, and no other, may be fetched after the save.
+      const frontSource = await albumDetails.coverShellCoverButton(mainShell).first().getAttribute('data-cover-src');
+      const frontOriginal = new URL(frontSource, page.url());
+      expect(frontOriginal.searchParams.has('size'), 'the front cover opens at full size').toBe(false);
+      const albumId = frontOriginal.searchParams.get('album_id');
+      const rearSelections = new Set();
+      for (const rear of await albumDetails.coverShellCoverStackRears(mainShell).all()) {
+        rearSelections.add(await rear.getAttribute('data-album-details-cover-selection'));
+      }
+      expect(rearSelections.size, 'the saved stack holds two rear covers').toBe(2);
       for (const url of savedCoverImages) {
-        expect(url.searchParams.get('size'), `${url.search} is a display-size preview, never the original`).toBe('480');
+        if (url.searchParams.get('size') === '480') continue;
+        const frontPreload = `${url.pathname}${url.search}` === `${frontOriginal.pathname}${frontOriginal.search}`;
+        const rearPreload = !url.searchParams.has('size') && url.searchParams.get('album_id') === albumId
+          && rearSelections.has(url.searchParams.get('selection_id'));
+        expect(
+          frontPreload || rearPreload,
+          `${url.search} is a display-size preview, or the viewer preload of this album's front or rear covers`,
+        ).toBe(true);
       }
     });
 

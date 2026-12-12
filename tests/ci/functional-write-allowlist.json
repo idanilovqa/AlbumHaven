@@ -15,9 +15,8 @@
     },
     "app.generated_preview_inventory": {
       "ops": ["update"],
-      "keys": ["1", "2"],
       "columns": ["updated_at"],
-      "reason": "App finding in the owner's ledger (P9-CI-033): each app start re-upserts the first generated previews' inventory rows and bumps updated_at although nothing changed (music_app/services/generated_preview_storage_postgres.py:484-489). Limited to the rows the settled start's proving second start bumps (keys 1 and 2) and to updated_at, so inserts, deletes, other keys and other columns stay charged. Removed in the same pull request as the app fix."
+      "reason": "App finding in the owner's ledger (P9-CI-033): the preview inventory upsert bumps updated_at although nothing changed (music_app/services/generated_preview_storage_postgres.py:484-489), at every start and whenever a case shows an album. Run 49002348471 showed updated_at as the only changed column in all 199 invocations that updated the table. Allows only updates whose single changed column is updated_at, judged per row (the guard groups updates by their changed columns); inserts, deletes and a row with any other changed column stay charged. Removed in the same pull request as the app fix."
     },
     "app.security_audit_events": {
       "ops": ["insert"],

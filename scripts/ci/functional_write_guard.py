@@ -466,7 +466,10 @@ def writes(connection: Any, guard_root: Path, variant: str, media_root: str,
         # Rows that need all their folders owned merge into one folder -> rows map per table and
         # operation: a whole-library rescan stays one group per table.
         merged = owner[0] == "folders" and owner[1] == "all"
-        group = groups.setdefault((name, op, ("folders", "all") if merged else owner),
+        # With detail, updates group by the columns each row changed, so an allowlist entry limited to
+        # columns is judged per row: a row that changed any other column lands in a group of its own.
+        row_changed = tuple(row_columns.get((name, key), ())) if detail and op == "update" else ()
+        group = groups.setdefault((name, op, ("folders", "all") if merged else owner, row_changed),
                                   {"rows": 0, "samples": [], **({"folder_rows": {}} if merged else {})})
         group["rows"] += 1
         for folder in owner[2] if merged else ():
@@ -499,7 +502,8 @@ def writes(connection: Any, guard_root: Path, variant: str, media_root: str,
              "samples": group["samples"],
              **{field: group[field] for field in ("keys", "keys_complete") if field in group},
              **({"columns": sorted(group["columns"])} if "columns" in group else {})}
-            for (name, op, owner), group in sorted(groups.items(), key=lambda item: (item[0][0], item[0][1], str(item[0][2])))
+            for (name, op, owner, _changed), group in sorted(
+                groups.items(), key=lambda item: (item[0][0], item[0][1], str(item[0][2]), item[0][3]))
         ],
         "catalog_problems": manifest.get("problems", []),
         "writes_ms": round((time.perf_counter() - started) * 1000),

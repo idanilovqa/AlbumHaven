@@ -17920,7 +17920,15 @@ function scheduleArtistTreeResizeAfterTransition(onSettled = null) {
   root?.addEventListener?.('transitionend', handleTransitionEnd);
   const styles = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(root) : null;
   const duration = parseCssTimeMs(styles?.getPropertyValue?.('--compact-motion-duration'));
-  fallbackTimer = setTimeout(finish, duration + 50);
+  // The edge's transition starts at the next frame, later on a busy one, so the timer can fire while the edge is
+  // still easing its last pixel in. The tree settles when that transition has finished (owner 2026-12-11): a
+  // gallery settled early jumps its cards the rest of the way. The timer alone settles a motion with no transition.
+  fallbackTimer = setTimeout(() => {
+    const edge = root?.getAnimations?.().find(animation => animation.transitionProperty === '--compact-rail-width'
+      && animation.playState === 'running');
+    if (edge) edge.finished.then(finish, finish);
+    else finish();
+  }, duration + 50);
   cancelPendingArtistTreeResize = cleanup;
 }
 

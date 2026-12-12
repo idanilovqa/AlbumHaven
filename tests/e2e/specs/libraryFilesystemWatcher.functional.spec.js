@@ -1885,6 +1885,9 @@ test('FTC-COVERS-046 a split notification asks during the running search and kee
   let fixture;
   let originalFailure;
   let taskStarted = false;
+  // The notification is named after its album until a release is chosen; the chosen release owns it from then on
+  // (owner "Approve changes", 2026-12-12, after 5ba88bf65).
+  let notificationAlbum = SPLIT_CHOOSER_TARGET.album;
   try {
     await stepLogger.step('Start a cover search for a watched album and hold its later provider', async () => {
       await coverLookupActions.setProviderFixtureMode('watcher-split-chooser');
@@ -1942,6 +1945,7 @@ test('FTC-COVERS-046 a split notification asks during the running search and kee
     await stepLogger.step('UI-5: the chosen release stays open through search updates, completion and a reopen', async () => {
       await lookup.splitReleaseChoiceByTitle(SPLIT_CHOOSER_TARGET.splitAlbum).click();
       await lookup.splitReleaseOpenButton.click();
+      notificationAlbum = SPLIT_CHOOSER_TARGET.splitAlbum;
       await expect(lookup.modal).toBeVisible();
       await expect(lookup.modalSubtitle).toContainText(SPLIT_CHOOSER_TARGET.splitAlbum);
       // Every rendered frame of the window shows Cover Look Up on the chosen release and never the chooser.
@@ -1961,7 +1965,8 @@ test('FTC-COVERS-046 a split notification asks during the running search and kee
       await stays(6000);
       await coverLookupActions.closeModal();
       await coverLookupActions.openDrawer();
-      await coverLookupActions.openTask(SPLIT_CHOOSER_TARGET.album);
+      // The chosen release owns the notification now: it is reopened by that release's title.
+      await coverLookupActions.openTask(SPLIT_CHOOSER_TARGET.splitAlbum);
       await expect(lookup.modal).toBeVisible();
       await expect(lookup.modalSubtitle).toContainText(SPLIT_CHOOSER_TARGET.splitAlbum);
       await expect(lookup.splitReleaseChooser).toHaveCount(0);
@@ -1974,7 +1979,7 @@ test('FTC-COVERS-046 a split notification asks during the running search and kee
       await coverLookupActions.releaseLaterProviderFixture();
       if (taskStarted) {
         await coverLookupActions.openDrawer();
-        await coverLookupActions.clearTask(SPLIT_CHOOSER_TARGET.album);
+        await coverLookupActions.clearTask(notificationAlbum);
         await coverLookupActions.closeDrawer();
       }
     } catch (cleanupError) {

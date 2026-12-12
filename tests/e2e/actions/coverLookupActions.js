@@ -780,6 +780,12 @@ export class CoverLookupActions {
   async readRemoteCardOriginalEvidence(card, label) {
     // The card shows a 480 px preview; its full-size button opens the original in the lightbox.
     await this.coverLookup.openLightboxButtonWithin(card).click();
+    // The viewer may show the card's decoded 480 px preview first, scaled up, until the original decodes
+    // (95f4fd659, 63552894e); the evidence is read once the full-size source is on screen.
+    await expect(
+      this.coverLookup.lightboxImage,
+      `Expected the viewer to replace the ${label} preview with its full-size source.`,
+    ).not.toHaveAttribute('src', /[?&]size=/u, { timeout: 30000 });
     return this.readDisplayedImageEvidence(this.coverLookup.lightboxImage, `full-size ${label}`);
   }
 

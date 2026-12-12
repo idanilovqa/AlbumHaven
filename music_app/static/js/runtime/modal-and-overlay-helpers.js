@@ -2117,6 +2117,10 @@ function openNonAlbumModal(options = {}) {
   els.table.dataset.looseTracksQuery = String(state.view?.query || '').trim();
   const enhancementRevision = String((Number(els.table.dataset.enhancementRevision) || 0) + 1);
   els.table.dataset.enhancementRevision = enhancementRevision;
+  // A page opened anew starts at its first row; Chrome keeps a hidden scroller's offset (FTC-LOOSE-PAGES-001).
+  // A redraw of the page already shown keeps where the user scrolled.
+  const scroller = samePage ? null : els.table.closest?.('.non-album-modal-table-wrap');
+  if (scroller) scroller.scrollTop = 0;
   els.overlay.hidden = false;
   if (!hydrationPending) readMissingLooseTrackProblemFlags(looseTracks);
   // Every open path (tree click, Back/Forward, direct load, a search's best match) shows its tree with this row

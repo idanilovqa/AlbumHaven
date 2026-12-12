@@ -70739,6 +70739,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/virtualGalleryCardRetention.spec.js",
+    "case": "a section update keeps its unchanged heading mounted and focused",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "section-patch-keeps-unchanged-nodes"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/virtualGallerySpacerGeometry.spec.js",
     "case": "virtual row spacers retain row positions and section extent in browser layout",
     "profile": null,

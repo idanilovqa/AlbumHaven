@@ -3378,7 +3378,18 @@ class VirtualArtistGrid {
     } else if (typeof existingNode.setAttribute === 'function') {
       existingNode.setAttribute('data-virtual-section-key', record.key);
     }
-    if (
+    if (typeof existingNode.replaceChild === 'function' && nextNode.childNodes) {
+      // Only the children whose markup changed are swapped: an unchanged heading stays the mounted element,
+      // so a render after row measurement keeps its focus and never detaches it (FTC-SEARCH-NAV-020).
+      const currentChildren = Array.from(existingNode.childNodes);
+      const nextChildren = Array.from(nextNode.childNodes);
+      nextChildren.forEach((child, index) => {
+        const current = currentChildren[index];
+        if (!current) existingNode.appendChild(child);
+        else if (!current.isEqualNode(child)) existingNode.replaceChild(child, current);
+      });
+      currentChildren.slice(nextChildren.length).forEach((child) => child.remove());
+    } else if (
       typeof existingNode.replaceChildren === 'function'
       && nextNode.childNodes
     ) {
@@ -3473,8 +3484,12 @@ class VirtualArtistGrid {
         child.remove();
       }
     });
-    nextChildren.forEach((child) => {
-      this.containerEl.appendChild(child);
+    // The leading sections already in place are not moved: moving one detaches it, and a focused control inside
+    // loses focus. From the first one out of place, the rest are appended in order.
+    let inPlace = true;
+    nextChildren.forEach((child, index) => {
+      inPlace = inPlace && this.containerEl.children[index] === child;
+      if (!inPlace) this.containerEl.appendChild(child);
     });
     this.rememberRenderedAlbumCards(this.containerEl);
     this.releaseDetachedAlbumCardAncestors();

@@ -9115,7 +9115,7 @@ def _synchronize_local_album_featured_artists_sql() -> str:
           where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
           limit 1
         ),
-        current_featured_rows as (
+        current_featured_rows as materialized (
           select
             library.local_albums.id as album_id,
             library.local_artists.id as artist_id,
@@ -9484,7 +9484,7 @@ def _synchronize_targeted_local_album_featured_artists_sql() -> str:
             on library.local_albums.library_id = bootstrap_context.library_id
            and library.local_albums.album_key = affected.album_key
         ),
-        current_featured_rows as (
+        current_featured_rows as materialized (
           select library.local_albums.id as album_id,
                  library.local_artists.id as artist_id,
                  incoming.featured_kind

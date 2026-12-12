@@ -3744,6 +3744,10 @@ test('FTC-COVERS-018 a new album the watcher finds gets an automatic lookup that
       expect(automaticCandidate).toBeTruthy();
       expect(candidates.every((candidate) => candidate.source.length > 0)).toBe(true);
       expect(await coverLookupActions.readSelectedRemoteCandidateId()).toBe('');
+      // The card's image is shown and decoded before the provider evidence is read, so a provider download
+      // made for this card is always counted instead of only when it outruns the read.
+      const automaticCardImage = await coverLookupActions.readRemoteCandidateEvidence(automaticCandidate.id);
+      expect(automaticCardImage.sha256).not.toBe('');
       const evidenceAfterOpen = await coverLookupActions.readProviderFixtureEvidence();
       expect(evidenceAfterOpen).toEqual(evidenceBeforeOpen);
       expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);

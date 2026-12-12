@@ -15748,6 +15748,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/process_state_registry.py#start_timer.<locals>.run",
+      "action": "Run a delayed callback started through start_timer, then forget its timer; each caller's callback is its own entrypoint",
+      "entrypoints": [
+        "py:music_app/services/process_state_registry.py#start_timer.<locals>.run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/process_state_registry.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:services/progressive_scan_publication.py#ProgressiveScanPublisher._run",
       "action": "Run background ProgressiveScanPublisher._run",
       "entrypoints": [

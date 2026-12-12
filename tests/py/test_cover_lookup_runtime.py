@@ -4708,6 +4708,62 @@ def test_a_finished_lookup_prepares_each_remote_card_preview_once_in_the_backgro
     assert submitted == ["https://images.example/a-250.jpg", "https://images.example/b.jpg"]
 
 
+def test_an_automatic_candidate_keeps_the_card_preview_of_the_image_it_already_downloaded(monkeypatch):
+    """FTC-COVERS-018: the first Cover Look Up open after a watcher lookup downloaded its card from the provider again."""
+    from collections import OrderedDict
+    import logging
+
+    from PIL import Image
+
+    from music_app.services import cover_lookup_runtime as runtime
+    from music_app.services import cover_refresh_execution
+    from music_app.services.cover_provider_candidates import CoverCandidate
+
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE", OrderedDict())
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE_BYTES", 0)
+    statements = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, sql, params):
+            statements.append(sql)
+            return SimpleNamespace(fetchone=lambda: None)
+
+    monkeypatch.setattr(runtime, "leased_connection", lambda _url: Connection())
+    original = io.BytesIO()
+    Image.new("RGB", (1200, 1200), (1, 2, 3)).save(original, "JPEG")
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://app@127.0.0.1:1/db", "MUSICBRAINZ_USER_AGENT": "t"}
+    url = "https://images.example/apple/1200x1200.jpg"
+
+    def remember(candidate):
+        cover_refresh_execution._remember_automatic_candidate_card_preview(
+            candidate, cover_refresh_execution._automatic_candidate_payload(candidate), config,
+            logging.getLogger(__name__),
+        )
+
+    remember(CoverCandidate(source="apple", url=url, raw_bytes=original.getvalue()))
+    # A candidate whose card shows a separate provider thumbnail keeps nothing: its bytes are another image.
+    remember(CoverCandidate(
+        source="apple", url="https://images.example/full.jpg", raw_bytes=original.getvalue(),
+        debug_payload={"thumbnail_url": "https://images.example/250.jpg"},
+    ))
+
+    def provider_fetch(*_args, **_kwargs):
+        raise AssertionError("the card preview must not be downloaded again")
+
+    preview, mime_type = runtime.remote_cover_card_preview(url, config=config, fetch=provider_fetch)
+    with Image.open(io.BytesIO(preview)) as image:
+        assert max(image.size) == runtime.REMOTE_COVER_PREVIEW_EDGE
+    assert mime_type == "image/jpeg"
+    assert statements == [runtime._DELETE_EXPIRED_REMOTE_PREVIEWS_SQL, runtime._UPSERT_REMOTE_PREVIEW_SQL]
+    assert runtime.cached_remote_cover_image("https://images.example/250.jpg", preview=True) is None
+
+
 def test_a_remote_preview_that_cannot_be_shrunk_is_served_but_never_stored(monkeypatch):
     from collections import OrderedDict
 

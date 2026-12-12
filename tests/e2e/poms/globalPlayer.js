@@ -253,6 +253,24 @@ export class GlobalPlayer extends BasePage {
     });
   }
 
+  // What the waveform box holds now, for a failure report: canvas, peaks and the track they belong to.
+  async readWaveformState() {
+    // parity-check: allow-read-only-measurement-evaluate -- production waveform state for a failure report
+    return this.page.evaluate((canvasSelector) => {
+      const canvas = document.querySelector(canvasSelector);
+      const compactPeaks = state.player?.waveform?.compactPeaks;
+      return {
+        canvas: canvas ? { hidden: canvas.hidden, width: canvas.width, height: canvas.height } : null,
+        peaksPath: String(compactPeaks?.path || ''),
+        partial: Boolean(compactPeaks?.partial),
+        bins: Array.isArray(compactPeaks?.data?.left) ? compactPeaks.data.left.length : null,
+        maxPeak: Array.isArray(compactPeaks?.data?.left) ? Math.max(0, ...compactPeaks.data.left.map(Number)) : null,
+        currentPath: String(state.player?.current?.path || ''),
+        waveformClasses: String(canvas?.closest?.('[class*="waveform"]')?.className || ''),
+      };
+    }, this.waveformCanvasSelector);
+  }
+
   async readRenderedWaveformCheckpoint() {
     // parity-check: allow-read-only-measurement-evaluate -- visible production waveform pixels and compact payload
     return this.waveformCanvas.evaluate((canvas) => {

@@ -110,7 +110,7 @@ def fetch_remote_image(
                     "candidate_download_failed",
                     final_url,
                 )
-            sniffed_mime = _sniff_image_mime_type(payload)
+            sniffed_mime = sniff_image_mime_type(payload)
             if not _payload_allowed(header_mime, final_url, sniffed_mime):
                 _LOGGER.debug(
                     "Remote image payload rejected service=%s context=%s url=%s content_type=%s",
@@ -202,7 +202,7 @@ def _extension_mime_type(url: str) -> str:
     return str(mime_type or "").strip().casefold()
 
 
-def _sniff_image_mime_type(payload: bytes) -> str:
+def sniff_image_mime_type(payload: bytes) -> str:
     if payload.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
     if payload.startswith(b"\x89PNG\r\n\x1a\n"):

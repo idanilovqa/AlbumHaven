@@ -102,6 +102,8 @@ export class TrackModal extends BasePage {
   coverShellArtbox(shell) { return shell.locator('.album-artbox'); }
   coverShellLookupButton(shell) { return shell.locator('[data-open-track-modal-cover-lookup="1"]'); }
   coverShellAdditionalArtboxButton(shell) { return shell.locator('[data-open-additional-artbox="1"]'); }
+  // The + Add art button of an empty second artbox.
+  coverShellAddArtButton(shell) { return shell.locator('.album-artbox--add .album-artbox__add'); }
   coverShellCoverButton(shell) { return shell.locator('.track-modal-cover-button'); }
   coverShellImage(shell) { return shell.locator('img').first(); }
   // The picture an artbox shows at its front (never a rear card's, nor the stand-in a shuffle lends it).

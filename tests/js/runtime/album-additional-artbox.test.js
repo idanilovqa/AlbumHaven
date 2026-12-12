@@ -346,15 +346,41 @@ test('UI-14: the second artbox lookup selects its saved remote art as its linked
   assert.equal(modal.savedCoverStackSize, 1);
 });
 
-test('UI-14: saving the second artbox with nothing selected empties it', async () => {
+// Owner 2026-12-11: "It should not disappear after save, just be empty like in default state". An emptied second
+// artbox stays as the empty + Add art box a new one shows, until Album Details closes.
+const expectEmptySecondArtbox = (context, album, message) => {
+  const html = context.buildAlbumAdditionalArtboxHtml(album);
+  assert.match(html, /data-artbox-slot="1"/, message);
+  assert.match(html, /album-artbox--add/, message);
+  assert.match(html, /class="album-artbox__add" data-open-additional-artbox="1">/, message);
+  assert.equal(html, (() => {
+    const fresh = load().context;
+    fresh.state.modalReleases = [testimony()];
+    fresh.beginAlbumAdditionalArtbox();
+    return fresh.buildAlbumAdditionalArtboxHtml(testimony());
+  })(), 'exactly the box Add another artbox shows');
+};
+
+test('UI-14: saving the second artbox with nothing selected empties it and leaves the empty box', async () => {
   const album = { ...testimony(), additional_artworks: [{ slot: 1, position: 1, source_kind: 'local', cover_ref: 'D:/Music/Testimony/back.jpg' }] };
-  const { context, calls } = load({ savedArtworks: [], withLookup: true });
+  let answer;
+  const answered = new Promise((resolve) => { answer = resolve; });
+  const { context, calls } = load({ withLookup: true, context: { fetch: async (url, options) => {
+    calls.fetches.push({ url, body: JSON.parse(options.body) });
+    return answered;
+  } } });
   openSecondArtboxLookup(context, album);
   // Clicking its ticked cover is the "no cover" choice, as in the album cover.
   context.selectLocalCoverFromLookup('D:/Music/Testimony/back.jpg');
   await context.coverLookupArtboxStore().save();
   assert.deepEqual(calls.fetches.map((call) => call.url), ['/utilities/cover-lookup/additional-artwork/remove']);
   assert.equal(calls.closed, 1);
+  expectEmptySecondArtbox(context, album, 'at once, before the server answers');
+  answer({ ok: true, json: async () => ({ ok: true, additional_artworks: [] }) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expectEmptySecondArtbox(context, album, 'once the server has emptied it');
+  context.clearPendingAlbumAdditionalArtbox();
+  assert.equal(context.buildAlbumAdditionalArtboxHtml(album), '', 'reopened, it is an album without a second artbox');
 });
 
 // Owner 2026-12-11: "second artbox cannot deselect all covers and save, like first can". Unticking every numbered
@@ -373,7 +399,9 @@ test('saving the second artbox with every numbered cover unticked empties it, as
   await context.coverLookupArtboxStore().save();
   assert.deepEqual(calls.fetches.map((call) => call.url), ['/utilities/cover-lookup/additional-artwork/remove']);
   assert.equal(calls.closed, 1);
-  assert.equal(context.getAlbumAdditionalArtwork(album), null, 'Album Details shows no second artbox');
+  assert.equal(context.getAlbumAdditionalArtwork(album), null, 'the artbox holds no cover');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expectEmptySecondArtbox(context, album, 'Album Details still shows the emptied second artbox');
 });
 
 test('request capture: saving then removing the second artbox posts once each, whatever the possible matches', async () => {
@@ -422,6 +450,7 @@ test('Remove artbox empties the second artbox at once and puts it back if the se
 
   await context.removeAlbumAdditionalArtbox();
   assert.equal(context.state.modalReleases[0].additional_artworks.length, 0, 'gone before the server answers');
+  assert.equal(context.buildAlbumAdditionalArtboxHtml(context.state.modalReleases[0]), '', 'Remove artbox takes the box away');
   assert.ok(calls.renders > renders);
 
   answer({ ok: false, json: async () => ({ ok: false, error: 'Locked by another save.' }) });

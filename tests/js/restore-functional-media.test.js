@@ -113,3 +113,30 @@ test('media verification reports byte drift without repairing it', () => {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('media capture copies the settled writable media to a new source that later restores return to', () => {
+  const restore = loadRestoreModule();
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-media-capture-'));
+  const writableRoot = path.join(tempRoot, 'fixture-work', 'shared', 'media');
+  const startedRoot = path.join(tempRoot, 'fixture-work', 'started-media', 'media');
+  try {
+    write(writableRoot, 'Artist/Album/01.mp3', 'baseline');
+    write(writableRoot, 'Artist/Album/.album-haven/cover_variants/a.jpg', 'variant');
+    assert.deepEqual(restore.captureMediaTree({ writableMediaRoot: writableRoot, targetMediaRoot: startedRoot }), { files: 2 });
+    assert.throws(
+      () => restore.captureMediaTree({ writableMediaRoot: writableRoot, targetMediaRoot: startedRoot }),
+      /already exists/,
+    );
+    assert.throws(
+      () => restore.captureMediaTree({ writableMediaRoot: writableRoot, targetMediaRoot: path.join(writableRoot, 'x', 'media') }),
+      /inside the writable media/,
+    );
+    write(writableRoot, 'Artist/Album/01.mp3', 'mutated');
+    fs.rmSync(path.join(writableRoot, 'Artist', 'Album', '.album-haven'), { recursive: true });
+    const result = restore.restoreMediaTree({ sourceMediaRoot: startedRoot, writableMediaRoot: writableRoot });
+    assert.equal(result.restored, 2);
+    assert.equal(fs.readFileSync(path.join(writableRoot, 'Artist', 'Album', '.album-haven', 'cover_variants', 'a.jpg'), 'utf8'), 'variant');
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

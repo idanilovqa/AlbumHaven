@@ -95,6 +95,12 @@ test('FTC-DUPES-005 one release copied under a band and under a member\'s solo n
     await expect(tab.errorToasts).toHaveCount(0);
     await expect.poll(() => fs.access(ownedFixture.band_folder).then(() => true, () => false)).toBe(false);
     await expect(fs.access(ownedFixture.solo_folder)).resolves.toBeUndefined();
+    // DELETE-COPY-ACROSS-01 (owner, 2026-12-07, "Both"): "The copy is deleted, the other copy stays, and the
+    // duplicate leaves the list" -- in the open list, without leaving Problematic Files.
+    await expect(tab.listItemByTitle(BAND_ALBUM), 'the deleted band copy leaves the list').toHaveCount(0, { timeout: 30000 });
+    await expect.poll(async () => (await utilityProblematicFilesActions.readVisibleListItems())
+      .filter(item => item.title.startsWith(SOLO_ALBUM) && /Duplicate files/u.test(item.issues))
+      .map(item => item.title), { message: 'the surviving copy is no longer listed as a duplicate', timeout: 30000 }).toEqual([]);
   });
 
   await stepLogger.step('The surviving solo album loses the Duplicate files marker', async () => {

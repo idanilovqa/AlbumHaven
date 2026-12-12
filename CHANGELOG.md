@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.14 - 2026-12-12
+
+- Multi-root follow-on fixes from the Sandbox1 acceptance:
+  - Search: reloading the page during a search keeps its results on screen and never opens Loose Tracks. While a search lists artists, the Artists tree buttons carry the search dot, drawn in the player's main colour in every theme.
+  - Gallery: folding or unfolding the side panel keeps a scrolled gallery still. Cards keep their row height, covers stay sharp, labels keep their indent, and nothing jumps when the fold ends.
+  - Album Details: the second artbox stores, stacks and browses up to three ordered covers of its own, through the same Cover Look Up as the first. Stepping one artbox never changes the other, and both show their front art at one size. A second artbox saved with no cover stays, empty, and the cover stack never blanks or reloads after a shuffle or a save.
+  - Problematic Files: a CUE sheet whose audio has no album is listed, with its path; owners can open its folder.
+  - Saves: each track file's system identity is stored when it is indexed, and media writes hold Postgres reservations that check that identity before writing. A whole-root reservation holds a bounded number of locks.
+
 ## 0.12.12 - 2026-12-11
 
 - Tests only, no change to the app: two browser tests that failed now and then are stable. The Problematic Files exclusion test (FTC-UTIL-PROBLEMS-001) no longer waits forever for a "saving" state that can end before the test looks. The cover lookup test (FTC-COVERS-007) waits for a cancel to be accepted before it lets the held provider answer.

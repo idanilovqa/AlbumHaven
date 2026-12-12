@@ -766,6 +766,16 @@ function parseCssTimeMs(value) {
   return text.endsWith('ms') ? amount : text.endsWith('s') ? amount * 1000 : 0;
 }
 
+// The gallery's hook for the end of a fold (VirtualArtistGrid.finishArtistTreeFoldMotion, given at its
+// construction): called with the announcement when the panel edge settles, it returns whether it will call it once
+// the gallery has drawn its final layout. It always does, by its last frame or when its preview ends otherwise.
+let artistTreeFoldMotionFinisher = null;
+// Counts the toggles that wait for the edge, so a late announcement of a replaced one is dropped.
+let artistTreeSettleGeneration = 0;
+function setArtistTreeFoldMotionFinisher(finisher) {
+  artistTreeFoldMotionFinisher = typeof finisher === 'function' ? finisher : null;
+}
+
 function announceArtistTreeSettled() {
   window.dispatchEvent(new CustomEvent(ARTIST_TREE_SETTLED_EVENT, {
     detail: { folded: Boolean(state.ui.artistTreeFolded) },
@@ -778,34 +788,51 @@ function scheduleArtistTreeResizeAfterTransition(onSettled = null) {
   const root = document.documentElement;
   let fallbackTimer = null;
   let settled = false;
+  let edgeMoving = false;
   const cleanup = () => {
+    root?.removeEventListener?.('transitionrun', handleTransitionRun);
     root?.removeEventListener?.('transitionend', handleTransitionEnd);
+    root?.removeEventListener?.('transitioncancel', handleTransitionEnd);
     if (fallbackTimer !== null) clearTimeout(fallbackTimer);
     fallbackTimer = null;
     if (cancelPendingArtistTreeResize === cleanup) cancelPendingArtistTreeResize = null;
+  };
+  const generation = ++artistTreeSettleGeneration;
+  // Announces once, unless a later toggle has started since.
+  let announced = false;
+  const announce = () => {
+    if (announced || generation !== artistTreeSettleGeneration) return;
+    announced = true;
+    announceArtistTreeSettled();
   };
   const finish = () => {
     if (settled) return;
     settled = true;
     cleanup();
     onSettled?.();
-    announceArtistTreeSettled();
+    // The gallery may still be drawing the end of its fold when the edge settles (owner 2026-12-11): it then draws
+    // its final layout and calls back, and the settled reflow takes over from there. With nothing to draw, or no
+    // gallery, the tree is announced at once.
+    if (!artistTreeFoldMotionFinisher?.(announce)) announce();
+  };
+  const isEdge = event => event.target === root && event.propertyName === '--compact-rail-width';
+  const handleTransitionRun = (event) => {
+    if (isEdge(event)) edgeMoving = true;
   };
   const handleTransitionEnd = (event) => {
-    if (event.target === root && event.propertyName === '--compact-rail-width') finish();
+    if (isEdge(event)) finish();
   };
 
+  root?.addEventListener?.('transitionrun', handleTransitionRun);
   root?.addEventListener?.('transitionend', handleTransitionEnd);
+  root?.addEventListener?.('transitioncancel', handleTransitionEnd);
   const styles = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(root) : null;
   const duration = parseCssTimeMs(styles?.getPropertyValue?.('--compact-motion-duration'));
   // The edge's transition starts at the next frame, later on a busy one, so the timer can fire while the edge is
-  // still easing its last pixel in. The tree settles when that transition has finished (owner 2026-12-11): a
-  // gallery settled early jumps its cards the rest of the way. The timer alone settles a motion with no transition.
+  // still easing its last pixel in. The tree settles when that transition ends or is cancelled (owner 2026-12-11):
+  // a gallery settled early jumps its cards the rest of the way. The timer alone settles a motion with no transition.
   fallbackTimer = setTimeout(() => {
-    const edge = root?.getAnimations?.().find(animation => animation.transitionProperty === '--compact-rail-width'
-      && animation.playState === 'running');
-    if (edge) edge.finished.then(finish, finish);
-    else finish();
+    if (!edgeMoving) finish();
   }, duration + 50);
   cancelPendingArtistTreeResize = cleanup;
 }

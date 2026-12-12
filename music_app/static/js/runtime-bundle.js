@@ -17892,6 +17892,16 @@ function parseCssTimeMs(value) {
   return text.endsWith('ms') ? amount : text.endsWith('s') ? amount * 1000 : 0;
 }
 
+// The gallery's hook for the end of a fold (VirtualArtistGrid.finishArtistTreeFoldMotion, given at its
+// construction): called with the announcement when the panel edge settles, it returns whether it will call it once
+// the gallery has drawn its final layout. It always does, by its last frame or when its preview ends otherwise.
+let artistTreeFoldMotionFinisher = null;
+// Counts the toggles that wait for the edge, so a late announcement of a replaced one is dropped.
+let artistTreeSettleGeneration = 0;
+function setArtistTreeFoldMotionFinisher(finisher) {
+  artistTreeFoldMotionFinisher = typeof finisher === 'function' ? finisher : null;
+}
+
 function announceArtistTreeSettled() {
   window.dispatchEvent(new CustomEvent(ARTIST_TREE_SETTLED_EVENT, {
     detail: { folded: Boolean(state.ui.artistTreeFolded) },
@@ -17904,34 +17914,51 @@ function scheduleArtistTreeResizeAfterTransition(onSettled = null) {
   const root = document.documentElement;
   let fallbackTimer = null;
   let settled = false;
+  let edgeMoving = false;
   const cleanup = () => {
+    root?.removeEventListener?.('transitionrun', handleTransitionRun);
     root?.removeEventListener?.('transitionend', handleTransitionEnd);
+    root?.removeEventListener?.('transitioncancel', handleTransitionEnd);
     if (fallbackTimer !== null) clearTimeout(fallbackTimer);
     fallbackTimer = null;
     if (cancelPendingArtistTreeResize === cleanup) cancelPendingArtistTreeResize = null;
+  };
+  const generation = ++artistTreeSettleGeneration;
+  // Announces once, unless a later toggle has started since.
+  let announced = false;
+  const announce = () => {
+    if (announced || generation !== artistTreeSettleGeneration) return;
+    announced = true;
+    announceArtistTreeSettled();
   };
   const finish = () => {
     if (settled) return;
     settled = true;
     cleanup();
     onSettled?.();
-    announceArtistTreeSettled();
+    // The gallery may still be drawing the end of its fold when the edge settles (owner 2026-12-11): it then draws
+    // its final layout and calls back, and the settled reflow takes over from there. With nothing to draw, or no
+    // gallery, the tree is announced at once.
+    if (!artistTreeFoldMotionFinisher?.(announce)) announce();
+  };
+  const isEdge = event => event.target === root && event.propertyName === '--compact-rail-width';
+  const handleTransitionRun = (event) => {
+    if (isEdge(event)) edgeMoving = true;
   };
   const handleTransitionEnd = (event) => {
-    if (event.target === root && event.propertyName === '--compact-rail-width') finish();
+    if (isEdge(event)) finish();
   };
 
+  root?.addEventListener?.('transitionrun', handleTransitionRun);
   root?.addEventListener?.('transitionend', handleTransitionEnd);
+  root?.addEventListener?.('transitioncancel', handleTransitionEnd);
   const styles = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(root) : null;
   const duration = parseCssTimeMs(styles?.getPropertyValue?.('--compact-motion-duration'));
   // The edge's transition starts at the next frame, later on a busy one, so the timer can fire while the edge is
-  // still easing its last pixel in. The tree settles when that transition has finished (owner 2026-12-11): a
-  // gallery settled early jumps its cards the rest of the way. The timer alone settles a motion with no transition.
+  // still easing its last pixel in. The tree settles when that transition ends or is cancelled (owner 2026-12-11):
+  // a gallery settled early jumps its cards the rest of the way. The timer alone settles a motion with no transition.
   fallbackTimer = setTimeout(() => {
-    const edge = root?.getAnimations?.().find(animation => animation.transitionProperty === '--compact-rail-width'
-      && animation.playState === 'running');
-    if (edge) edge.finished.then(finish, finish);
-    else finish();
+    if (!edgeMoving) finish();
   }, duration + 50);
   cancelPendingArtistTreeResize = cleanup;
 }
@@ -62802,6 +62829,10 @@ class VirtualArtistGrid {
     }
     window.addEventListener('album-haven:artist-tree-toggle-starting', this.onArtistTreeToggleStarting);
     window.addEventListener('album-haven:artist-tree-settled', this.onArtistTreeSettled);
+    // The drawer asks before it announces artist-tree-settled (shell-navigation-drawer.js).
+    if (typeof setArtistTreeFoldMotionFinisher === 'function') {
+      setArtistTreeFoldMotionFinisher(drawn => this.finishArtistTreeFoldMotion(drawn));
+    }
   }
 
   recordDiagnosticEvent(type, details = {}) {
@@ -63456,7 +63487,9 @@ class VirtualArtistGrid {
     const target = preview.anchor.scrollTop <= 1 ? 0
       : Math.max(0, Number(preview.contentOffset || 0) + anchorY(a, b) - preview.anchor.offsetTop);
     const scrollTop = Math.round(target);
-    const shift = scrollTop - target;
+    // A fold's last frames hand the remainder back to the whole-pixel offset the settled gallery takes.
+    const shift = (scrollTop - target) * (preview.fold?.shiftScale ?? 1);
+    preview.shift = shift;
     preview.contextLayout = { a, b, progress };
     preview.cards.forEach((card, key) => {
       const first = a.point(key), second = b.point(key);
@@ -63530,6 +63563,12 @@ class VirtualArtistGrid {
     this._deferredPointerGestureRender = null;
     this.lastKey = '';
     this.scheduleSettledMeasurement();
+    // A fold that ends before its last frame still lets the drawer announce the settle it waits for.
+    const drawn = preview.fold?.tail?.drawn;
+    if (drawn) {
+      preview.fold.tail.drawn = null;
+      drawn();
+    }
     return cancelled ? null : preview.anchor;
   }
 
@@ -64828,10 +64867,27 @@ class VirtualArtistGrid {
     if (resizeOptions) this.onResize(resizeOptions);
     this.onResize({ artistTreeSettlement: true });
     this.stabilizeReflowAnchor(anchor);
+    this.dropScrollAnchorVisualPhase();
+  }
+
+  // The fold settles on a whole-pixel scroll offset with no sub-pixel phase left on the gallery (owner 2026-12-11):
+  // the anchor's restore adds to the phase already there, so a phase kept after one motion grew with the next. The
+  // anchor lands within half a pixel of its place, where the fold preview's last frame put it. Half a pixel keeps the
+  // offset the browser already shows, the one that last frame drew.
+  dropScrollAnchorVisualPhase() {
+    const phase = Number(this._scrollAnchorVisualPhase || 0);
+    if (!phase) return;
+    this.applyScrollAnchorVisualPhase(0);
+    const wholePixels = Math.sign(phase) * Math.ceil(Math.abs(phase) - 0.5);
+    if (wholePixels) this.scrollEl.scrollTop = Number(this.scrollEl.scrollTop || 0) - wholePixels;
+    const pending = this._pendingStabilizationScroll;
+    if (pending?.generation === this._stabilizeGeneration) pending.scrollTop = Number(this.scrollEl.scrollTop || 0);
   }
 
   onArtistTreeToggleStarting(event) {
-    // A toggle during the motion starts over from the restored settled DOM.
+    // A toggle during the motion starts over from the restored settled DOM. The settle the drawer was waiting for
+    // belongs to the toggle this one replaces, which the drawer cancels.
+    if (this._pinchPreview?.fold?.tail) this._pinchPreview.fold.tail.drawn = null;
     if (this._pinchPreview?.fold) this.finishPinchPreview(this.columns, { cancelled: true });
     this._artistTreeReflowAnchor = this.captureScrollAnchor({ requireVisibleTrigger: true });
     this.beginArtistTreeFoldPreview(this._artistTreeReflowAnchor, event?.detail?.railWidth);
@@ -64886,10 +64942,23 @@ class VirtualArtistGrid {
     preview.frame = scheduleBrowserAnimationFrame(() => {
       preview.frame = 0;
       if (this._pinchPreview !== preview) return;
-      const { from, to } = preview.fold;
-      const rail = Number.parseFloat(window.getComputedStyle?.(document.documentElement)
-        ?.getPropertyValue?.('--compact-rail-width'));
-      if (Number.isFinite(rail)) preview.progress = Math.max(0, Math.min(1, (rail - from) / (to - from)));
+      const { from, to, tail } = preview.fold;
+      if (tail) {
+        // The motion's last frames, after the edge has settled (finishArtistTreeFoldMotion).
+        if (!tail.remaining.length) {
+          const { drawn } = tail;
+          tail.drawn = null;
+          drawn?.();
+          return;
+        }
+        const left = tail.remaining.shift();
+        preview.progress = 1 - tail.gap * left;
+        preview.fold.shiftScale = left;
+      } else {
+        const rail = Number.parseFloat(window.getComputedStyle?.(document.documentElement)
+          ?.getPropertyValue?.('--compact-rail-width'));
+        if (Number.isFinite(rail)) preview.progress = Math.max(0, Math.min(1, (rail - from) / (to - from)));
+      }
       this.drawPinchPreview(preview);
       this.scheduleArtistTreeFoldFrame(preview);
     });
@@ -64910,15 +64979,33 @@ class VirtualArtistGrid {
     this.applyArtistTreeSettlement(null, preservedAnchor);
   }
 
+  // The panel's edge finishes its transition between two frames, so the fold's last drawn frame can fall short of
+  // the final layout. A card that changes rows travels a row's height while the anchored one is held still by the
+  // scroll offset, so that shortfall moved every other card a pixel or two at the settled reflow (owner 2026-12-11).
+  // The drawer asks this before it announces artist-tree-settled (shell-navigation-drawer.js,
+  // setArtistTreeFoldMotionFinisher): the preview then finishes the rest itself, easing out over three more frames to
+  // the final layout and handing its sub-pixel remainder back to the whole-pixel scroll offset the settled
+  // gallery takes, and calls `drawn` on the frame after, where the drawer announces and the reflow runs. A preview
+  // that ends otherwise calls it as it ends (finishPinchPreview). Returns whether `drawn` will be called; a hidden
+  // page draws no frames, so it is not, and the drawer announces at once.
+  finishArtistTreeFoldMotion(drawn) {
+    const preview = this._pinchPreview;
+    if (!preview?.fold || preview.fold.tail || document.visibilityState === 'hidden'
+      || (preview.progress >= 1 && !preview.shift)) return false;
+    preview.fold.tail = { gap: 1 - preview.progress, remaining: [0.5, 0.2, 0], drawn };
+    if (!preview.frame) this.scheduleArtistTreeFoldFrame(preview);
+    return true;
+  }
+
   // Size notifications share one frame, which lays the gallery out again only when its width changed since the
   // last layout. The artist-tree fold resizes the gallery on every frame of its motion and draws it through its own
   // preview and settlement, so its notifications add neither a frame nor a width read (a forced layout) to that
   // motion. A hidden gallery waits.
   onScrollSurfaceResize() {
-    if (this._scrollSurfaceResizeFrame || isArtistTreeTransitioning()) return;
+    if (this._scrollSurfaceResizeFrame || isArtistTreeTransitioning() || this._pinchPreview?.fold) return;
     this._scrollSurfaceResizeFrame = scheduleBrowserAnimationFrame(() => {
       this._scrollSurfaceResizeFrame = 0;
-      if (isArtistTreeTransitioning()) return;
+      if (isArtistTreeTransitioning() || this._pinchPreview?.fold) return;
       const width = Number(this.scrollEl.clientWidth) || 0;
       if (width <= 0 || Math.max(1, width - 4) === this._layoutWidth) return;
       this.onResize();

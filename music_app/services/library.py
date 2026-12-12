@@ -1959,14 +1959,6 @@ def _cooperative_album_build_yield(processed: int, *, enabled: bool) -> None:
         foreground_requests.pause_every(processed, _COOPERATIVE_ALBUM_BUILD_YIELD_INTERVAL)
 
 
-def build_albums_from_group_entries(
-    entries: dict[str, dict[str, object]], separate_release_keys: set[str] | None = None,
-) -> list[Album]:
-    """The albums of the few entries one edited group holds. A request that lays out a save's proposed albums
-    passes this, never the library's file cache, so its bound is evident (audit 2026-12-09)."""
-    return build_albums_from_file_cache(entries, separate_release_keys)
-
-
 def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separate_release_keys: set[str] | None = None) -> list[Album]:
     from music_app.services.album_local_membership import rejected_local_album_paths
 

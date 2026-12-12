@@ -14,7 +14,7 @@ from psycopg.types.json import Jsonb
 from music_app.services.gallery_artist_tree import ARTIST_TREE_FIRST_WINDOW
 from music_app.services.library_roots import library_category_slugs
 
-# v6 (0374): a full seed builds the scope's counted artist tree; every scope re-seeds once.
+# v7 (0374): a full seed builds the counted artist tree and the track rollups; every scope re-seeds once.
 BUILDER_VERSION = "root-gallery-v7"
 _LOGGER = logging.getLogger(__name__)
 _PENDING = {}
@@ -273,7 +273,7 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
                                             if key.startswith("change_log_")}}).fetchall()
         if change_log is not None:
             change_log["written"] = True
-        accepted ={row["scope_key"] for row in published if row.get("published") is True}
+        accepted = {row["scope_key"] for row in published if row.get("published") is True}
         return [header["scope_key"] for header, _expected, _state in targets if header["scope_key"] not in accepted]
 
     return publish_all

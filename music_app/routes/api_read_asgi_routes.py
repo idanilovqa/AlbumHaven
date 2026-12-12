@@ -16,10 +16,6 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from music_app.routes.api_edit_helpers import (
-    build_problematic_album_detail_payload,  # noqa: F401 - no route builds a detail from the in-memory library; tests assert it
-    build_problematic_albums_payload,  # noqa: F401 - no route builds from the in-memory library; tests assert it
-)
 from music_app.services.app_logging import log_app_event
 from music_app.services.log_history import (
     load_log_history_revision,

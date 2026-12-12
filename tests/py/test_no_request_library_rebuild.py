@@ -43,7 +43,8 @@ def repository(monkeypatch):
     monkeypatch.setattr(browse, "_non_album_entries_from_inventory_candidates", lambda rows, **_: list(rows))
     monkeypatch.setattr(repository, "queue_utility_projection_prewarm", lambda kind: None)
     monkeypatch.setattr(loose_track_store, "marked_track_ids", lambda _connection, **_: [])
-    monkeypatch.setattr(loose_track_store, "read_candidates", lambda _connection, **_: list(STORED))
+    monkeypatch.setattr(loose_track_store, "read_list_page", lambda _connection, _categories, **_: [
+        {"candidate": dict(row), "key": ()} for row in STORED])
     monkeypatch.setattr(loose_track_store, "read_scoped_candidates", lambda _connection, _keys, **_: list(STORED))
     repository.test_connection = connection
     return repository
@@ -57,7 +58,8 @@ def _store(monkeypatch, *, ready: bool):
 @pytest.mark.parametrize("connection_given", [True, False])
 @pytest.mark.parametrize("include_library_wide", [False, True])
 def test_library_wide_loose_tracks_read_the_store(repository, monkeypatch, connection_given, include_library_wide):
-    """The root gallery's first page, the album browse payload and a library-wide search read the store."""
+    """The root gallery's first page, the album browse payload and a library-wide search read the store: the
+    library-wide list as its first keyset page (0373), an artist's rows by their scope keys."""
     _store(monkeypatch, ready=True)
 
     entries = repository._load_non_album_entries(
@@ -67,7 +69,7 @@ def test_library_wide_loose_tracks_read_the_store(repository, monkeypatch, conne
         connection=repository.test_connection if connection_given else None,
     )
 
-    assert entries == STORED
+    assert entries == ((STORED, STORED) if include_library_wide else STORED)
 
 
 @pytest.mark.parametrize("visible_artist_names", [(), ("Artist",)])
@@ -79,26 +81,6 @@ def test_loose_tracks_while_the_store_prepares_are_empty_never_computed(reposito
         view_state={}, alias_to_canonical={}, canonical_to_aliases={},
         visible_artist_names=visible_artist_names, connection=repository.test_connection,
     ) == []
-
-
-def test_loose_group_album_details_read_the_store(repository, monkeypatch):
-    _store(monkeypatch, ready=True)
-    monkeypatch.setattr(browse, "build_non_album_album_groups", lambda entries: [
-        {"albums": [{"key": "non-album::Loose", "tracks": entries}]},
-    ])
-    import music_app.services.album_details as album_details
-
-    monkeypatch.setattr(album_details, "_attach_album_detail_track_rows", lambda album, **_: album)
-
-    detail = repository.build_non_album_detail_payload("non-album::Loose")
-
-    assert detail["tracks"] == STORED
-
-
-def test_loose_group_album_details_while_the_store_prepares_are_absent(repository, monkeypatch):
-    _store(monkeypatch, ready=False)
-
-    assert repository.build_non_album_detail_payload("non-album::Loose") is None
 
 
 @pytest.mark.parametrize("state", [

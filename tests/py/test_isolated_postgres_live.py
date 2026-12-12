@@ -6710,7 +6710,7 @@ def test_live_phase6_browse_queries_use_bounded_production_plans_and_search_inde
                 _problematic_album_projection_payloads,
                 _problematic_album_summary_payload,
                 _problematic_files_sql,
-                _root_album_browse_sql,
+                _root_gallery_page_rows_sql,
                 _root_sidebar_params,
                 _search_preview_sql,
                 _selected_artist_sql,
@@ -6783,12 +6783,15 @@ def test_live_phase6_browse_queries_use_bounded_production_plans_and_search_inde
             browse_params = _root_sidebar_params(
                 {"visible_library_categories": ["main_library", "hoard", "new_arrivals"]}
             )
+            # The root page's album rows, as the route reads them: one page of albums by key.
+            page_params = {**browse_params, "gallery_album_ids": [row["id"] for row in connection.execute(
+                "select id from library.local_albums order by id limit 50").fetchall()]}
             plan_specs = {
                 "root_browse": (
-                    _root_album_browse_sql(),
-                    browse_params,
-                    402,
-                    1500.0,
+                    _root_gallery_page_rows_sql(),
+                    page_params,
+                    len(connection.execute(_root_gallery_page_rows_sql(), page_params).fetchall()),
+                    250.0,
                 ),
                 "selected_artist": (
                     _selected_artist_sql(),

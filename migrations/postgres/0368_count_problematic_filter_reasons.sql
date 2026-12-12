@@ -118,16 +118,17 @@ begin
   return null;
 end $$;
 
-drop trigger if exists problematic_index_items_reason_counts on library.problematic_index_items;
-drop trigger if exists problematic_index_items_reason_counts_updated on library.problematic_index_items;
+drop trigger if exists problematic_index_items_reason_counts_inserted on library.problematic_index_items;
 create trigger problematic_index_items_reason_counts_inserted
   after insert on library.problematic_index_items
   referencing new table as new_items
   for each statement execute function library.count_problematic_index_reasons();
+drop trigger if exists problematic_index_items_reason_counts_updated on library.problematic_index_items;
 create trigger problematic_index_items_reason_counts_updated
   after update on library.problematic_index_items
   referencing old table as old_items new table as new_items
   for each statement execute function library.count_problematic_index_reasons();
+drop trigger if exists problematic_index_items_reason_counts_deleted on library.problematic_index_items;
 create trigger problematic_index_items_reason_counts_deleted
   after delete on library.problematic_index_items
   referencing old table as old_items

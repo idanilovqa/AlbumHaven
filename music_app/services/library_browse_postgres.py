@@ -84,7 +84,6 @@ from music_app.services.album_local_membership import (
     physical_album_folder_sql,
 )
 from music_app.services.non_album_view_payloads import (
-    build_non_album_album_groups,
     build_non_album_track_list,
     has_meaningful_album_name,
     is_loose_track_album_value,
@@ -1147,13 +1146,12 @@ class PostgresLibraryBrowseRepository:
     def _stored_loose_candidates_in_scope(
         self,
         connection: Any | None,
-        visible_artist_names: Iterable[object] | None,
+        visible_artist_names: Iterable[object],
         alias_to_canonical: Mapping[str, object],
         canonical_to_aliases: Mapping[str, object],
     ) -> list[dict[str, object]] | None:
-        """The Loose Tracks store rows (case 64): the artist's own rows read by their scope keys (0300), or
-        with ``visible_artist_names`` None every stored row. None while the store is not ready at its current
-        builder version: a request never computes loose tracks itself, the store's start-up owner prepares
+        """The Loose Tracks store rows (case 64) of the artists ``visible_artist_names``, read by their scope keys
+        (0300). None while the store is not ready at its current builder version: a request never computes loose tracks itself, the store's start-up owner prepares
         them.
 
         The query keys are the matcher's keys of the family, expanded through the aliases, so a track whose
@@ -1179,7 +1177,7 @@ class PostgresLibraryBrowseRepository:
     def _read_stored_loose_candidates(
         self,
         connection: Any,
-        visible_artist_names: Iterable[object] | None,
+        visible_artist_names: Iterable[object],
         alias_to_canonical: Mapping[str, object],
         canonical_to_aliases: Mapping[str, object],
         *,
@@ -1195,18 +1193,15 @@ class PostgresLibraryBrowseRepository:
         )
         if marked and not self._config.get("SHARED_LIBRARY_BROWSE_ONLY"):
             self.queue_utility_projection_prewarm("loose-tracks")  # the background drain, never a build
-        if visible_artist_names is None:
-            stored = loose_track_store.read_candidates(connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
-        else:
-            names = list(visible_artist_names)
-            artist_keys, path_parts = _non_album_artist_scope(names, alias_to_canonical, canonical_to_aliases)
-            artist_keys |= {
-                local_inventory_identity_key(name)
-                for name in _expanded_artist_name_list(names, alias_to_canonical or {}, canonical_to_aliases or {})
-            }
-            stored = loose_track_store.read_scoped_candidates(
-                connection, _non_album_scope_query_keys(artist_keys, path_parts), limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
-            )
+        names = list(visible_artist_names)
+        artist_keys, path_parts = _non_album_artist_scope(names, alias_to_canonical, canonical_to_aliases)
+        artist_keys |= {
+            local_inventory_identity_key(name)
+            for name in _expanded_artist_name_list(names, alias_to_canonical or {}, canonical_to_aliases or {})
+        }
+        stored = loose_track_store.read_scoped_candidates(
+            connection, _non_album_scope_query_keys(artist_keys, path_parts), limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
+        )
         if not marked or len(marked) > loose_track_store.INLINE_DRAIN_LIMIT:
             return stored
         fresh = self._inventory_repository.load_non_album_candidates(
@@ -1228,26 +1223,68 @@ class PostgresLibraryBrowseRepository:
         include_alias_names: Callable[[Iterable[object]], None] | None = None,
     ) -> list[dict[str, object]] | tuple[list[dict[str, object]], list[dict[str, object]]]:
         """Loose-track entries from the Loose Tracks store only: the loader's whole-library scan never runs on
-        a request. An artist reads its own rows by their scope keys; the library-wide list reads every row."""
+        a request. An artist reads its own rows by their scope keys; the library-wide list (no artist, or
+        ``include_library_wide``) is a search's indexed candidates, or else the 0373 first keyset page: never the
+        whole store (review 2026-12-11)."""
         scoped_artist_names = [
             str(value).strip()
             for value in visible_artist_names
             if str(value or "").strip()
         ]
-        scope = scoped_artist_names if scoped_artist_names and not include_library_wide else None
-        rows = self._stored_loose_candidates_in_scope(connection, scope, alias_to_canonical, canonical_to_aliases)
-        _include_loose_candidate_artists(include_alias_names, rows or [])
-        return _non_album_entries_from_inventory_candidates(
-            rows or [],
-            visible_library_categories=list(
-                view_state.get("visible_library_categories") or []
-            ),
+        options = dict(
+            visible_library_categories=list(view_state.get("visible_library_categories") or []),
             alias_to_canonical=alias_to_canonical,
             canonical_to_aliases=canonical_to_aliases,
-            visible_artist_names=scoped_artist_names,
             query=query,
-            include_library_wide=include_library_wide,
         )
+        artist_entries = library_entries = None
+        if scoped_artist_names:
+            rows = self._stored_loose_candidates_in_scope(
+                connection, scoped_artist_names, alias_to_canonical, canonical_to_aliases) or []
+            _include_loose_candidate_artists(include_alias_names, rows)
+            artist_entries = _non_album_entries_from_inventory_candidates(
+                rows, visible_artist_names=scoped_artist_names, **options)
+        if include_library_wide or not scoped_artist_names:
+            rows = self._library_wide_loose_candidates(
+                connection, view_state, str(query or ""), alias_to_canonical, canonical_to_aliases)
+            _include_loose_candidate_artists(include_alias_names, rows)
+            library_entries = _non_album_entries_from_inventory_candidates(rows, **options)
+        if not include_library_wide:
+            return artist_entries if artist_entries is not None else library_entries
+        # Separate dicts: callers enrich each list independently.
+        own = artist_entries if artist_entries is not None else [dict(entry) for entry in library_entries]
+        return own, library_entries
+
+    def _library_wide_loose_candidates(
+        self,
+        connection: Any | None,
+        view_state: Mapping[str, object],
+        query: str,
+        alias_to_canonical: Mapping[str, object],
+        canonical_to_aliases: Mapping[str, object],
+    ) -> list[dict[str, object]]:
+        """The library-wide stored loose candidates a page shows, as /library/loose-tracks reads them: a search's
+        candidates by the store's search indexes, or else the first page of the 0373 keyset list of the visible
+        categories. Nothing while the store is not ready; its start-up owner prepares it."""
+        if connection is None:
+            with self._browse_connection_context() as leased:
+                return self._library_wide_loose_candidates(
+                    leased, view_state, query, alias_to_canonical, canonical_to_aliases)
+        from music_app.services import loose_track_store
+        from music_app.services.view_search import fold_search_accents
+
+        if not loose_track_store.is_ready(loose_track_store.load_state(connection)):
+            return []
+        if fold_search_accents(query.strip()):
+            candidates, _more = self._loose_search_candidates(
+                connection, query,
+                {"alias_to_canonical": alias_to_canonical, "canonical_to_aliases": canonical_to_aliases},
+                limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
+            )
+            return candidates
+        categories = list(view_state.get("visible_library_categories") or []) or library_category_slugs()
+        return [row["candidate"] for row in loose_track_store.read_list_page(
+            connection, categories, limit=loose_track_store.LIST_PAGE_SIZE)]
 
     def build_root_counts_payload(
         self,
@@ -2546,37 +2583,6 @@ class PostgresLibraryBrowseRepository:
             config=None,
             viewer_opinion_preferences={},
         )
-
-    def build_non_album_detail_payload(
-        self,
-        album_key: object,
-        *,
-        client_surface_class: object = None,
-    ) -> dict[str, object] | None:
-        normalized_album_key = str(album_key or "").strip()
-        if not normalized_album_key.startswith("non-album::"):
-            return None
-        with self._browse_connection_context() as connection:
-            relation_alias_maps = self._load_keyed_alias_maps(connection=connection)
-            entries = self._load_non_album_entries(
-                view_state={},
-                include_alias_names=relation_alias_maps.get("include_names"),
-                alias_to_canonical=relation_alias_maps["alias_to_canonical"],
-                canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
-            )
-        from music_app.services.album_details import _attach_album_detail_track_rows
-
-        for group in build_non_album_album_groups(entries):
-            for album in list(group.get("albums") or []):
-                if str(album.get("key") or "").strip() != normalized_album_key:
-                    continue
-                return _attach_album_detail_track_rows(
-                    dict(album),
-                    client_surface_class=client_surface_class,
-                    config=self._config,
-                    viewer_opinion_preferences={},
-                )
-        return None
 
     def build_search_payload(
         self,
@@ -11722,106 +11728,6 @@ def _album_detail_sql() -> str:
             artist_id="library.local_artists.id",
         ),
     )
-
-
-def _root_album_browse_sql() -> str:
-    return f"""
-        with bootstrap_context as (
-          select library.libraries.id as library_id
-          from app.bootstrap_owners
-          join library.libraries
-            on library.libraries.owner_account_id = app.bootstrap_owners.account_id
-           and library.libraries.name = 'Local Library'
-           and library.libraries.library_kind = 'local'
-          where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
-          limit 1
-        ),
-        {_eligible_album_tracks_cte_sql()},
-        album_rows as (
-          select distinct
-            library.local_artists.id as artist_id,
-            library.local_artists.name as artist_name,
-            library.local_artists.sort_name as artist_sort_name,
-            library.local_album_featured_artists.featured_kind,
-            library.local_albums.library_id,
-            library.local_albums.id as album_id,
-            library.local_albums.album_key,
-            library.local_albums.title as album_title,
-            library.local_albums.release_year as album_release_year,
-            library.local_albums.cover_path as album_cover_path,
-            library.local_albums.metadata as album_metadata
-          from library.local_artists
-          join bootstrap_context
-            on bootstrap_context.library_id = library.local_artists.library_id
-          join library.local_album_featured_artists
-            on library.local_album_featured_artists.library_id = library.local_artists.library_id
-           and library.local_album_featured_artists.artist_id = library.local_artists.id
-          join library.local_albums
-            on library.local_albums.id = library.local_album_featured_artists.album_id
-           and ({_visible_album_clause("library.local_albums")})
-          -- An album with an eligible track, joined once per album rather than once per track.
-          where exists (
-            select 1 from eligible_album_tracks
-            where eligible_album_tracks.library_id = library.local_albums.library_id
-              and eligible_album_tracks.album_id = library.local_albums.id
-          )
-        ),
-          track_rollups as (
-            select
-              eligible_album_tracks.album_id,
-              count(distinct eligible_album_tracks.track_id)::integer as track_count,
-            coalesce(sum(eligible_album_tracks.duration_seconds), 0)::integer as total_duration_seconds
-          from eligible_album_tracks
-          join (
-            select distinct library_id, album_id from album_rows
-          ) as matched_albums
-            on matched_albums.library_id = eligible_album_tracks.library_id
-           and matched_albums.album_id = eligible_album_tracks.album_id
-          group by eligible_album_tracks.album_id
-        )
-        select
-          album_rows.artist_id,
-          album_rows.artist_name,
-          album_rows.artist_sort_name,
-          album_rows.featured_kind,
-          album_rows.album_id,
-          album_rows.album_key,
-          album_rows.album_title,
-          album_rows.album_release_year,
-          album_rows.album_cover_path,
-          album_rows.album_metadata,
-          {_artist_musicbrainz_projection_columns_sql()}
-          case
-            when cover_candidate_snapshots.album_id is null then null
-            else jsonb_build_object(
-              'search_kind', cover_candidate_snapshots.search_kind,
-              'automatic_improvement_revision',
-                cover_candidate_snapshots.automatic_improvement_revision,
-              'seen_automatic_improvement_revision',
-                cover_candidate_snapshots.seen_automatic_improvement_revision
-            )
-          end as cover_candidate_snapshot,
-          coalesce(track_rollups.track_count, 0) as track_count,
-          coalesce(track_rollups.total_duration_seconds, 0) as total_duration_seconds
-        from album_rows
-        left join track_rollups
-          on track_rollups.album_id = album_rows.album_id
-        left join library.local_album_cover_candidate_snapshots cover_candidate_snapshots
-          on cover_candidate_snapshots.album_id = album_rows.album_id
-        {_artist_musicbrainz_projection_joins_sql(
-            library_id="album_rows.library_id",
-            artist_id="album_rows.artist_id",
-        )}
-        order by
-          coalesce(
-            nullif(album_rows.artist_sort_name, ''),
-            album_rows.artist_name
-          ),
-          album_rows.artist_name,
-          album_rows.album_release_year nulls last,
-          album_rows.album_title,
-          album_rows.album_key;
-    """
 
 
 def _artist_search_projection_authority_sql() -> str:

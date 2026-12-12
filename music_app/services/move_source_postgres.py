@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from music_app.services.library import build_albums_from_group_entries
+from music_app.services.library import build_albums_from_file_cache
 from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 from music_app.services.move_executor import AlbumMoveError
 
@@ -47,7 +47,7 @@ def load_move_source_album(
             for path in _detail_track_paths(repository.build_album_detail_payload_by_id(album_id))
         }
     entries = repository.build_track_file_entries_by_paths(paths) if paths else {}
-    albums = build_albums_from_group_entries(entries, separate_release_keys)
+    albums = build_albums_from_file_cache(entries, separate_release_keys)
     if normalized_key:
         album = _single_album_with_key(albums, normalized_key)
     else:

@@ -71,8 +71,14 @@ test('FTC-ARTIST-TREE-001 folding reflows the virtual gallery without losing bro
   // The gallery moves continuously while the panel moves (owner, 2026-12-07); once settled, the album you were
   // looking at stays on screen, but its exact final position is not part of the contract.
   let expandedColumns;
+  // The album the fold and the expand after it keep still: folds in a row keep one anchor, so expanding returns the
+  // gallery to where it was before the fold (owner 2026-12-12, Sandbox1: "When I collapse/expand in a sequence on a
+  // scrolled down gallery I end up at the top of the gallery with time. This shoud not happen. I should stay where I
+  // am"). The first album on screen while folded may sit in another row once expanded.
+  let sequenceAnchor;
   await stepLogger.step('Gain one column at 1400px and keep the search, artist and player', async () => {
     const before = await galleryActions.galleryPage.readArtistTreeReflowCheckpoint();
+    sequenceAnchor = before;
     expandedColumns = before.columns;
     expect(before.scrollTop).toBeGreaterThan(0);
     expect(before.anchorKey).not.toBe('');
@@ -99,7 +105,8 @@ test('FTC-ARTIST-TREE-001 folding reflows the virtual gallery without losing bro
 
   await stepLogger.step('Gain one column at 1060px: 2 columns open, 3 folded', async () => {
     // Expanding at 1400px gives the column back: it leaves during the motion, not in a redraw after it.
-    const folded = await galleryActions.galleryPage.readArtistTreeReflowCheckpoint();
+    const folded = await galleryActions.galleryPage.readArtistTreeReflowCheckpoint(sequenceAnchor);
+    expect(folded.anchorVisible, 'the album the fold kept still is on screen').toBe(true);
     const expansion = await galleryActions.galleryPage.startArtistTreeReflowObservation(folded);
     await navigationPanelActions.setArtistTreeFolded(false);
     await expect.poll(async () => (await galleryActions.galleryPage.readArtistTreeReflowCheckpoint()).columns)
@@ -110,6 +117,10 @@ test('FTC-ARTIST-TREE-001 folding reflows the virtual gallery without losing bro
       contentType: 'application/json',
     });
     expectContinuousArtistTreeReflow(expansionMotion);
+    const expanded = await galleryActions.galleryPage.readArtistTreeReflowCheckpoint(sequenceAnchor);
+    expect(Math.abs(expanded.anchorOffset - sequenceAnchor.anchorOffset),
+      `the expand returns the album to its place before the fold (${sequenceAnchor.anchorOffset}, now ${expanded.anchorOffset})`)
+      .toBeLessThanOrEqual(0.5);
     await page.setViewportSize({ width: 1060, height: 760 });
     await expect.poll(async () => (await galleryActions.galleryPage.readArtistTreeReflowCheckpoint()).columns)
       .toBe(2);

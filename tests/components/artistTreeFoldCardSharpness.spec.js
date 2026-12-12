@@ -14,7 +14,8 @@ const FRAME = [255, 0, 255];
 
 // Artists [name, own albums, featured albums]: given primary and family artists, the gallery shows the primary
 // artists, then the Family label and the family artists; otherwise every artist without a label. An optional
-// cardMinWidth sets the card size (230px by default), and titles names albums by key ("Artist-2").
+// cardMinWidth sets the card size (230px by default), titles names albums by key ("Artist-2"), and mode is the
+// gallery view ('cards' by default, or 'covers').
 const FALLBACK_ARTISTS = { fallback: [['Alpha Fixture Band', 12, 0], ['Beta Fixture Band', 12, 0]] };
 
 async function mountShellGallery(page, artists = FALLBACK_ARTISTS) {
@@ -83,7 +84,8 @@ async function mountShellGallery(page, artists = FALLBACK_ARTISTS) {
   }
   await page.addScriptTag({ content: `${gridSource.slice(0, gridSource.indexOf('const virtualGrid ='))}
     var virtualGrid = new VirtualArtistGrid();` });
-  await page.evaluate(({ cardMinWidth = 230, titles = {}, ...artistsByKind }) => {
+  await page.evaluate(({ cardMinWidth = 230, titles = {}, mode = 'cards', ...artistsByKind }) => {
+    window.state.gallery.mainState.view = mode;
     for (const method of ['activateGalleryCoverImages', 'scheduleSelectedFamilyCoverPrefetch', 'primeVisibleCoverImages', 'prewarmVisibleAlbumDetails']) {
       virtualGrid[method] = () => {};
     }
@@ -99,11 +101,11 @@ async function mountShellGallery(page, artists = FALLBACK_ARTISTS) {
       albums: Array.from({ length: own + featured }, (_, index) => ({ key: `${artist}-${index}`, name: titles[`${artist}-${index}`] ?? `${artist} ${index}`,
         ...(index >= own ? { artist_relationship: 'featured' } : {}) })) }));
     virtualGrid.setGroups(groups('primary'), groups('family'), groups('fallback'), { showArtistSectionHeaders: true }, {
-      mode: 'cards', cardMinWidth,
+      mode, cardMinWidth,
       renderAlbumHtml: album => `<article class="album-card" data-gallery-card-key="${album.key}">
         <button type="button" class="cover album-card__artbox-trigger" data-open-tracklist="1" data-album-key="${album.key}"
           aria-label="Open ${album.name} tracklist"><img src="${cover}" alt=""></button>
-        <div class="album-body">${album.name}</div></article>`,
+        ${mode === 'covers' ? '' : `<div class="album-body">${album.name}</div>`}</article>`,
     });
   }, artists);
   await expect(page.locator('.album-card').first()).toBeVisible();
@@ -505,4 +507,75 @@ test('collapse and expand move every card top one way toward its settled place, 
       await rest();
     }
   }
+});
+
+// Owner 2026-12-11 (Sandbox1): "1px vertical shift is there when collapsing/expanding side panel". Found on the real
+// app in a scrolled No info (covers) gallery at 125% display scale: the collapse moves the anchored cover, the top
+// one on screen, up into the row above, and the panel's edge stopped before the gallery had drawn its final layout,
+// so the settled gallery moved every other cover by up to 2px at once; and each motion left a growing sub-pixel
+// offset on the gallery. Through two folds and unfolds: on the last frame of each motion every row's covers share
+// one top, as they do after it, every cover is where the settled gallery puts it (0.5px), and the gallery carries no
+// sub-pixel offset once it settles. A busy page drops frames: each motion here loses its frames from 90% of the
+// panel's way to past its end, so the edge settles well before the gallery has drawn its final layout.
+test.describe('at 125% display scale', () => {
+  test.use({ deviceScaleFactor: 1.25 });
+
+  test('a scrolled covers gallery whose anchored cover moves up a row ends each fold and unfold on its settled rows, with no sub-pixel offset left', async ({ page }) => {
+    await page.setViewportSize({ width: 1645, height: 845 });
+    await mountShellGallery(page, { mode: 'covers', cardMinWidth: 240, fallback: [['Neal Morse', 40, 0]] });
+    await page.evaluate(() => { document.documentElement.dataset.compactPlayerMotion = 'slow'; });
+    const rest = () => page.evaluate(() => new Promise(resolve => setTimeout(() => {
+      let frames = 10;
+      const tick = () => (--frames ? requestAnimationFrame(tick) : resolve());
+      requestAnimationFrame(tick);
+    }, 300)));
+    // The second row's first cover 3px above the top of the gallery: the cover the motion keeps still.
+    await page.locator('#albums-scroll').evaluate((scroll) => {
+      const tops = [...new Set([...scroll.querySelectorAll('.album-card')].map(card => card.offsetTop))].sort((a, b) => a - b);
+      scroll.scrollTop = tops[1] + 3;
+    });
+    await rest();
+    const geometry = () => page.evaluate(() => ({
+      scrollTop: document.getElementById('albums-scroll').scrollTop,
+      translate: getComputedStyle(document.getElementById('artist-groups')).translate,
+    }));
+    for (const round of [1, 2]) {
+      for (const direction of ['collapse', 'expand']) {
+        const label = `${direction} ${round}`;
+        const before = await geometry();
+        await page.evaluate(() => {
+          const width = () => Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--compact-rail-width'));
+          const from = width();
+          const watch = () => {
+            if (Math.abs(width() - from) < 0.9 * 256) return requestAnimationFrame(watch);
+            for (const end = performance.now() + 700; performance.now() < end;);
+          };
+          requestAnimationFrame(watch);
+        });
+        const recorded = await recordMotion(page, `covers-${direction}-${round}-rows-mid-motion.png`);
+        await rest();
+        const settled = await page.evaluate(readIndentAndSpacing);
+        const after = await geometry();
+        // The case: the anchored cover changed rows, which the scroll offset made up for.
+        if (label === 'collapse 1') expect(Math.abs(after.scrollTop - before.scrollTop), `${label}: the anchored cover moves rows`).toBeGreaterThan(100);
+        const last = recorded.filter(frame => frame.preview).at(-1);
+        const rows = new Map();
+        for (const [key, top] of Object.entries(settled.tops)) {
+          const row = Math.round(top);
+          rows.set(row, [...(rows.get(row) || []), key]);
+        }
+        for (const [row, keys] of rows) {
+          const lastTops = keys.map(key => last.tops[key]).filter(top => top !== undefined);
+          const settledTops = keys.map(key => settled.tops[key]);
+          expect(Math.max(...lastTops) - Math.min(...lastTops), `${label}: the covers of the row at ${row} on the last frame of the motion (${lastTops.join(', ')})`).toBeLessThanOrEqual(0.5);
+          expect(Math.max(...settledTops) - Math.min(...settledTops), `${label}: the covers of the row at ${row} settled (${settledTops.join(', ')})`).toBeLessThanOrEqual(0.5);
+          for (const key of keys) {
+            if (last.tops[key] === undefined) continue;
+            expect(Math.abs(last.tops[key] - settled.tops[key]), `${label}: cover ${key} on the last frame of the motion at ${last.tops[key]}, settled at ${settled.tops[key]}`).toBeLessThanOrEqual(0.5);
+          }
+        }
+        expect(after.translate, `${label}: the gallery's offset once it settles`).toBe('none');
+      }
+    }
+  });
 });

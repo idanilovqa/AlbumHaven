@@ -46530,6 +46530,22 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/artistTreeFoldCardSharpness.spec.js",
+    "case": "at 125% display scale › a scrolled covers gallery whose anchored cover moves up a row ends each fold and unfold on its settled rows, with no sub-pixel offset left",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-fold-ends-on-settled-rows",
+      "artist-tree-fold-leaves-no-sub-pixel-offset"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/artistTreeReflow.spec.js",
     "case": "folding Artist Tree reclaims layout width and preserves the persistent player node",
     "profile": null,

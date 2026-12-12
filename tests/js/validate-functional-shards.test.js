@@ -641,12 +641,13 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
   const invocationCount = 47;
   assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 49);
-    // The build, the started image's playback caches and freeze, a restore before every invocation and the final
-    // one, and the verify.
-    assert.equal(checkpointCalls.length, invocationCount + 5);
+    // The build, the started image's playback caches and freeze, a restore before every invocation, the started
+    // image's restore and its cache check, the final restore, and the verify.
+    assert.equal(checkpointCalls.length, invocationCount + 7);
     assert.deepEqual(
       checkpointCalls.map((call) => call.args.find((arg) => arg.startsWith('--mode='))),
-      ['--mode=build', '--mode=prepare', '--mode=freeze', ...Array(invocationCount + 1).fill('--mode=restore'), '--mode=verify'],
+      ['--mode=build', '--mode=prepare', '--mode=freeze', ...Array(invocationCount + 1).fill('--mode=restore'),
+        '--mode=playback-caches', '--mode=restore', '--mode=verify'],
     );
     assert.ok(checkpointCalls.every((call) => (
       call.args[0].endsWith(path.join('scripts', 'ci', 'functional-golden-image.py'))

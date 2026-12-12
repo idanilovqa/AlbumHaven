@@ -873,11 +873,13 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   // The variant whose media the writable tree holds ('missing' and 'deploy' use the fixture's).
   let mediaVariant = 'ready';
   const mediaOf = (variant) => (variant === 'started' ? 'started' : 'ready');
+  let startedImageBuilt = false;
   if (settledInvocations.length) {
     const settled = settleStartedImage();
     if (settled.signal) return { exitCode: 1, signal: settled.signal };
     pristineVariant = null;
     if (settled.ok) {
+      startedImageBuilt = true;
       mediaVariant = 'started';
       for (const invocation of settledInvocations) invocation.imageVariant = 'started';
     } else {
@@ -1037,9 +1039,16 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   const mediaRestoreResult = runMediaCheckpoint('restore', previousInvocation, mediaVariant);
   if (mediaRestoreResult.signal) return { exitCode: 1, signal: mediaRestoreResult.signal };
   if (mediaRestoreResult.unowned || mediaRestoreResult.error || mediaRestoreResult.status !== 0) failed = true;
-  if (mediaVariant === 'started') {
-    // After every restore of the shard: the started image's playback cache rows still match their files'
-    // size and modified time, so no case rebuilds them (functional-golden-image.py stale_playback_caches).
+  if (startedImageBuilt) {
+    // After every restore of the shard, whichever image its last invocation used: the started image's
+    // playback cache rows still match their files' size and modified time, so no case rebuilds them
+    // (functional-golden-image.py stale_playback_caches).
+    if (mediaVariant !== 'started') {
+      const mediaStartedResult = runMediaCheckpoint('restore', null, 'started');
+      if (mediaStartedResult.signal) return { exitCode: 1, signal: mediaStartedResult.signal };
+      if (mediaStartedResult.error || mediaStartedResult.status !== 0) failed = true;
+      mediaVariant = 'started';
+    }
     const startedResult = runImage('restore', 'started');
     if (startedResult.signal) return { exitCode: 1, signal: startedResult.signal };
     const cachesResult = startedResult.error || startedResult.status !== 0 ? startedResult : runImage('playback-caches');

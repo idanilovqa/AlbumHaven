@@ -766,6 +766,16 @@ function parseCssTimeMs(value) {
   return text.endsWith('ms') ? amount : text.endsWith('s') ? amount * 1000 : 0;
 }
 
+// The gallery's hook for the end of a fold (VirtualArtistGrid.finishArtistTreeFoldMotion, given at its
+// construction): called with the announcement when the panel edge settles, it returns whether it will call it once
+// the gallery has drawn its final layout. It always does, by its last frame or when its preview ends otherwise.
+let artistTreeFoldMotionFinisher = null;
+// Counts the toggles that wait for the edge, so a late announcement of a replaced one is dropped.
+let artistTreeSettleGeneration = 0;
+function setArtistTreeFoldMotionFinisher(finisher) {
+  artistTreeFoldMotionFinisher = typeof finisher === 'function' ? finisher : null;
+}
+
 function announceArtistTreeSettled() {
   window.dispatchEvent(new CustomEvent(ARTIST_TREE_SETTLED_EVENT, {
     detail: { folded: Boolean(state.ui.artistTreeFolded) },
@@ -787,12 +797,23 @@ function scheduleArtistTreeResizeAfterTransition(onSettled = null) {
     fallbackTimer = null;
     if (cancelPendingArtistTreeResize === cleanup) cancelPendingArtistTreeResize = null;
   };
+  const generation = ++artistTreeSettleGeneration;
+  // Announces once, unless a later toggle has started since.
+  let announced = false;
+  const announce = () => {
+    if (announced || generation !== artistTreeSettleGeneration) return;
+    announced = true;
+    announceArtistTreeSettled();
+  };
   const finish = () => {
     if (settled) return;
     settled = true;
     cleanup();
     onSettled?.();
-    announceArtistTreeSettled();
+    // The gallery may still be drawing the end of its fold when the edge settles (owner 2026-12-11): it then draws
+    // its final layout and calls back, and the settled reflow takes over from there. With nothing to draw, or no
+    // gallery, the tree is announced at once.
+    if (!artistTreeFoldMotionFinisher?.(announce)) announce();
   };
   const isEdge = event => event.target === root && event.propertyName === '--compact-rail-width';
   const handleTransitionRun = (event) => {

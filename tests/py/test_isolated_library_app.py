@@ -602,7 +602,7 @@ def test_provider_storage_policy_seed_gates_the_owned_performance_album(
         def execute(self, sql, params):
             recorded["sql"] = " ".join(str(sql).split())
             recorded["params"] = params
-            return SimpleNamespace(rowcount=1)
+            return SimpleNamespace(fetchone=lambda: (1,))
 
     monkeypatch.setitem(
         sys.modules,
@@ -617,13 +617,16 @@ def test_provider_storage_policy_seed_gates_the_owned_performance_album(
         fixture_profile=fixture_profile,
     )
 
-    candidates = json.loads(recorded["params"][0])
+    params = recorded["params"]
+    candidates = json.loads(params["candidates"])
     assert {
         (candidate["artist"], candidate["album"], candidate["year"])
         for candidate in candidates
     } == {expected_target}
-    assert recorded["params"][1] == candidates[0]["id"]
-    assert recorded["params"][2:] == expected_target
+    assert params["best"] == candidates[0]["id"]
+    assert (params["artist"], params["album"], params["year"]) == expected_target
+    # An unchanged snapshot is not rewritten (P9-CI-033).
+    assert "is distinct from ( excluded.candidates, excluded.best_candidate_id" in recorded["sql"]
 
 
 def test_provider_storage_policy_seed_targets_only_the_synthetic_fixture_album(monkeypatch):
@@ -639,7 +642,7 @@ def test_provider_storage_policy_seed_targets_only_the_synthetic_fixture_album(m
         def execute(self, sql, params):
             recorded["sql"] = " ".join(str(sql).split())
             recorded["params"] = params
-            return SimpleNamespace(rowcount=1)
+            return SimpleNamespace(fetchone=lambda: (1,))
 
     monkeypatch.setitem(
         sys.modules,
@@ -654,12 +657,13 @@ def test_provider_storage_policy_seed_targets_only_the_synthetic_fixture_album(m
         fixture_profile="synthetic-large-library",
     )
 
-    assert recorded["params"][2:] == (
+    params = recorded["params"]
+    assert (params["artist"], params["album"], params["year"]) == (
         isolatedLibraryApp.DDT_STUDIO_RECORDS_FIXTURE_ARTIST,
         isolatedLibraryApp.DDT_REMIXES_FIXTURE_ALBUM,
         isolatedLibraryApp.DDT_REMIXES_FIXTURE_YEAR,
     )
-    candidates = json.loads(recorded["params"][0])
+    candidates = json.loads(params["candidates"])
     assert {
         (candidate["artist"], candidate["album"], candidate["year"])
         for candidate in candidates
@@ -2195,7 +2199,7 @@ def test_provider_storage_policy_candidates_ignore_source_spec_identity(monkeypa
 
         def execute(self, sql, params):
             recorded_calls.append((str(sql), params))
-            return SimpleNamespace(rowcount=1)
+            return SimpleNamespace(fetchone=lambda: (1,))
 
     monkeypatch.setitem(
         sys.modules,
@@ -2217,10 +2221,10 @@ def test_provider_storage_policy_candidates_ignore_source_spec_identity(monkeypa
 
     _sql, params = recorded_calls[0]
     expected_identity = ("Mastodon", "Crack The Skye", 2009)
-    assert params[-3:] == expected_identity
+    assert (params["artist"], params["album"], params["year"]) == expected_identity
     assert {
         (candidate["artist"], candidate["album"], candidate["year"])
-        for candidate in json.loads(params[0])
+        for candidate in json.loads(params["candidates"])
     } == {expected_identity}
 
 
@@ -6258,3 +6262,21 @@ def test_cover_inventory_seed_republishes_only_what_changed(tmp_path, monkeypatc
     monkeypatch.setattr(local_cover_inventory, "discover_local_cover_inventory", lambda *_args: [{"path": "cover.jpg"}])
     isolatedLibraryApp.seed_cover_lookup_local_inventory("postgresql://fixture", tmp_path)
     assert done == writes
+
+
+def test_provider_storage_policy_seed_fails_unless_it_resolves_one_album(monkeypatch):
+    class FakeConnection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, _sql, _params):
+            return SimpleNamespace(fetchone=lambda: (0,))
+
+    monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=lambda _url: FakeConnection()))
+    with pytest.raises(RuntimeError, match="resolved 0"):
+        isolatedLibraryApp.persist_provider_storage_policy_candidates(
+            "postgresql://fixture", 4175, {"cover_id": "c"}, fixture_profile="functional-core",
+        )

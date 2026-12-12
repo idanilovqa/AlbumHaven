@@ -3341,57 +3341,75 @@ def persist_provider_storage_policy_candidates(
     candidates = build_candidates(target_artist, target_album, target_year)
 
     with psycopg.connect(setup_database_url) as connection:
-        result = connection.execute(
+        # Rewrites the snapshot only when it differs, so a start on an image an earlier start already
+        # seeded changes nothing (P9-CI-033); the album count is read apart from the upsert.
+        resolved = connection.execute(
             """
-            insert into library.local_album_cover_candidate_snapshots (
-                album_id,
-                search_generation,
-                search_kind,
-                status,
-                revision,
-                candidates,
-                best_candidate_id,
-                started_at,
-                updated_at,
-                finished_at
-            )
-            select
-                library.local_albums.id,
-                '00000000-0000-0000-0000-000000000010'::uuid,
-                'manual',
-                'completed',
-                1,
-                %s::jsonb,
-                %s,
-                now(),
-                now(),
-                now()
-            from library.local_albums
-            join library.local_artists
-              on library.local_artists.id = library.local_albums.artist_id
-            where library.local_artists.name = %s
-              and library.local_albums.title = %s
-              and library.local_albums.release_year = %s
-            on conflict (album_id) do update
-            set candidates = excluded.candidates,
-                best_candidate_id = excluded.best_candidate_id,
-                revision = excluded.revision,
-                status = excluded.status,
-                updated_at = excluded.updated_at,
-                finished_at = excluded.finished_at;
-            """,
-            (
-                json.dumps(candidates),
-                candidates[0]["id"],
-                target_artist,
-                target_album,
-                target_year,
+            with album as (
+                select library.local_albums.id
+                from library.local_albums
+                join library.local_artists
+                  on library.local_artists.id = library.local_albums.artist_id
+                where library.local_artists.name = %(artist)s
+                  and library.local_albums.title = %(album)s
+                  and library.local_albums.release_year = %(year)s
             ),
-        )
-    if result.rowcount != 1:
+            upserted as (
+                insert into library.local_album_cover_candidate_snapshots (
+                    album_id,
+                    search_generation,
+                    search_kind,
+                    status,
+                    revision,
+                    candidates,
+                    best_candidate_id,
+                    started_at,
+                    updated_at,
+                    finished_at
+                )
+                select
+                    album.id,
+                    '00000000-0000-0000-0000-000000000010'::uuid,
+                    'manual',
+                    'completed',
+                    1,
+                    %(candidates)s::jsonb,
+                    %(best)s,
+                    now(),
+                    now(),
+                    now()
+                from album
+                on conflict (album_id) do update
+                set candidates = excluded.candidates,
+                    best_candidate_id = excluded.best_candidate_id,
+                    revision = excluded.revision,
+                    status = excluded.status,
+                    updated_at = excluded.updated_at,
+                    finished_at = excluded.finished_at
+                where (
+                    library.local_album_cover_candidate_snapshots.candidates,
+                    library.local_album_cover_candidate_snapshots.best_candidate_id,
+                    library.local_album_cover_candidate_snapshots.revision,
+                    library.local_album_cover_candidate_snapshots.status
+                ) is distinct from (
+                    excluded.candidates, excluded.best_candidate_id, excluded.revision, excluded.status
+                )
+                returning 1
+            )
+            select count(*) from album
+            """,
+            {
+                "candidates": json.dumps(candidates),
+                "best": candidates[0]["id"],
+                "artist": target_artist,
+                "album": target_album,
+                "year": target_year,
+            },
+        ).fetchone()[0]
+    if resolved != 1:
         raise RuntimeError(
             "The provider storage-policy fixture must resolve "
-            f"1 owned local album; resolved {result.rowcount}."
+            f"1 owned local album; resolved {resolved}."
         )
 
 

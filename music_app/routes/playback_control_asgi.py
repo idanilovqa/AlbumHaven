@@ -272,7 +272,9 @@ async def _claimed_track(request, payload):
     _prepare_streams(media)
     reference = issued["tracks"][0]["playbackRef"]
     named = {key: value for key, value in track.items() if key != "path"}
-    return {**named, "playbackRef": reference}, {"playbackRef": reference, "referenceExpiresAt": issued["expiresAt"]}
+    # The resume token lets the page save its song at once, not after the queue's token batch (FTC-PLAYER-015).
+    return {**named, "playbackRef": reference}, {"playbackRef": reference, "referenceExpiresAt": issued["expiresAt"],
+                                                  "resumeToken": issued["tracks"][0]["resumeToken"]}
 
 
 @asynccontextmanager

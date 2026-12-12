@@ -14,6 +14,7 @@ test('player spacing measures the timeline surface independently of its full-wid
   const owner = {
     // The snapshot first waits for the controls' running transitions; none run here.
     expandedPlaybackControls: { root: { ...locator(bounds(136)), evaluate: async () => [] } },
+    documentRoot: { evaluate: async () => [] },
     loopAction: { ...pod, evaluate: async () => ({ state: 'idle' }) },
     loopPod: pod, player: locator(bounds(0, 1280)), mainArea: locator(parentBounds),
     waveformCanvas: locator(bounds(200, 1060)), coverButton: locator(bounds(70, 50)),

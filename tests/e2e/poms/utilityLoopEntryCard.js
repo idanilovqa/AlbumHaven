@@ -452,6 +452,11 @@ export class UtilityLoopEntryCard extends BasePage {
     return this.loopPodForEntry(entry).evaluate(element => parseFloat(getComputedStyle(element).width));
   }
 
+  async readLoopPodRunningTransitions(entry) {
+    // parity-check: allow-read-only-measurement-evaluate -- count the pod's running CSS transitions
+    return this.loopPodForEntry(entry).evaluate(element => element.getAnimations().length);
+  }
+
   async readLoopActionVisualSnapshot(entry) {
     const action = this.loopActionForEntry(entry);
     const [rootBounds, podBounds, entryBounds, mainBounds, timelineBounds] = await Promise.all([

@@ -5813,6 +5813,12 @@ test('loop hover evidence moves the real mouse to target geometry without locato
     /toHaveAttribute\('data-loop-action-engaged', 'true'\)[\s\S]*expectedWidth = style === 'companion' \? \(editing \? 88 : 58\) : \(editing \? 65 : 34\)[\s\S]*readLoopPodWidth\(entry\)[\s\S]*toBeLessThanOrEqual\(1 \/ \(64 \* 0\.8\)\)[\s\S]*readLoopActionVisualSnapshot/,
     'saved-loop hover must settle the approved style and edit-state pod width before measuring geometry',
   );
+  // LOOPS-021: a width within the tolerance can still be the transition's last frame (51.984375 of 52).
+  assert.match(
+    savedHelper,
+    /toBeLessThanOrEqual\(1 \/ \(64 \* 0\.8\)\)[\s\S]*readLoopPodRunningTransitions\(entry\)\)\)?\s*\.toBe\(0\)[\s\S]*readLoopActionVisualSnapshot/,
+    'saved-loop hover must wait for the pod width transition to finish before measuring geometry',
+  );
   assert.doesNotMatch(savedHelper, /waitForTimeout|timeout\s*:/);
 });
 
@@ -6246,6 +6252,11 @@ test('loop range E2E coverage measures rendered geometry and preserves in-drag s
     'centerline evidence must measure the exact native 36px idle/playing timeline surface',
   );
   assert.doesNotMatch(actionVisualHelper, /this\.loopRangeOwner\.boundingBox\(\)/);
+  assert.match(
+    actionVisualHelper,
+    /this\.documentRoot\.evaluate\(waitForFiniteTransitions\)[\s\S]*this\.player\.boundingBox\(\)/,
+    'the player height (--player-height) transitions on the document root: measure it once that transition ends',
+  );
   assert.match(savedPom, /pitchVisible:\s*Boolean\(pitchBox\)/);
   assert.match(savedPom, /timestampVisible:\s*visibility\.timeSlot/);
 

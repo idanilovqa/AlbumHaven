@@ -232,7 +232,7 @@ function validateFunctionalShardContract(contract, discoveredCases, matrixRows =
   for (const key of ownedKeys) {
     if (!discoveredKeys.has(key)) errors.push(`orphan or unknown owned functional case: ${key.replaceAll('\u0000', ' | ')}`);
   }
-  if (owned.length !== 415) errors.push(`functional contract owns ${owned.length} cases; expected 415`);
+  if (owned.length !== 416) errors.push(`functional contract owns ${owned.length} cases; expected 416`);
   return errors;
 }
 
@@ -340,7 +340,7 @@ function loadFunctionalCaseMatrix(repoRoot) {
 // (P9-CI-034). Gates and focused labels select by suite, and each suite keeps its approved
 // execution-wave budget wherever the packer places its cases.
 const FUNCTIONAL_SUITES = Object.freeze({
-  'gallery-search-visual': { cases: 160, maximumWave: 4 },
+  'gallery-search-visual': { cases: 161, maximumWave: 4 },
   'cover-providers': { cases: 72, maximumWave: 4 },
   'metadata-mutations': { cases: 63, maximumWave: 3 },
   'playback-utilities': { cases: 120, maximumWave: 6 },

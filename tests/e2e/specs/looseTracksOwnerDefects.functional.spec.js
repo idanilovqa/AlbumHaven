@@ -485,4 +485,57 @@ test.describe('Loose Tracks owner defects on the web', () => {
       await expect(artistPageSettings.nonAlbumLoadingRows).toHaveCount(0);
     });
   });
+
+  // Owner (2026-12-11, Sandbox1): "When I search for Hans Zimmer, and then just reload the page app loads Loose
+  // Tracks page." A reload of a search's URL restores that search; it never opens Loose Tracks or any other page.
+  test('FTC-LOOSE-OWNER-007 reloading a search that matches albums and loose tracks restores that search and never opens Loose Tracks', { tag: '@area:gallery-search' }, async ({
+    artistPageSettingsActions,
+    galleryActions,
+    navigationPanelActions,
+    page,
+    searchToolbarActions,
+    stepLogger,
+  }) => {
+    const { artistPageSettings } = artistPageSettingsActions;
+    const navigation = navigationPanelActions.navigationPanel;
+    // Matches the rarity artist's albums and the loose rarity and Interviews.
+    const QUERY = 'Rarity';
+    const isLooseTracksRead = (url) => new URL(url).pathname === '/library/loose-tracks';
+    const expectSearchShown = async (albumNames) => {
+      await searchToolbarActions.waitForQuery(QUERY);
+      await galleryActions.waitForSelectedArtistGallery(RARITY_ARTIST, { queryValue: QUERY });
+      expect(await galleryActions.readAlbumNamesByHeading(RARITY_ARTIST)).toEqual(albumNames);
+      await expect(artistPageSettings.nonAlbumTracksModal).toBeHidden();
+      await expect(navigation.sidebarList).toHaveAttribute('data-navigation-tree', 'artists');
+      await expect(navigation.libraryWideLooseTracksSideBarButton).not.toHaveAttribute('aria-pressed', 'true');
+      await expect(page).toHaveTitle(`Search: ${QUERY} — Album Haven`);
+      // The search's loose matches show as the dot on the Custom Collections button, not as an opened page.
+      await expect(artistPageSettings.looseTracksSearchDotButton).toHaveAttribute('data-search-match', 'true');
+    };
+    let searchUrl = '';
+    let albumNames = [];
+    await stepLogger.step('Search for a query whose matches are albums and loose tracks', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      await searchToolbarActions.search(QUERY, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(QUERY);
+      await galleryActions.waitForSelectedArtistGallery(RARITY_ARTIST, { queryValue: QUERY });
+      albumNames = await galleryActions.readAlbumNamesByHeading(RARITY_ARTIST);
+      expect(albumNames).toContain(RARITY_ALBUM);
+      await expectSearchShown(albumNames);
+      searchUrl = page.url();
+      expect(new URL(searchUrl).pathname).toBe('/albums');
+      expect(new URL(searchUrl).searchParams.get('q')).toBe(QUERY);
+    });
+
+    await stepLogger.step('Reload: the same search shows, at the same address, and Loose Tracks never opens', async () => {
+      // The reload's Loose Tracks read for the search's dot is the answer that opened the page.
+      const looseTracksRead = page.waitForResponse((response) => isLooseTracksRead(response.url()));
+      await page.reload();
+      await galleryActions.waitForGalleryReady();
+      await looseTracksRead;
+      await expectSearchShown(albumNames);
+      expect(page.url()).toBe(searchUrl);
+    });
+  });
 });

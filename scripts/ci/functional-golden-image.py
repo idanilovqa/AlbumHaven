@@ -322,6 +322,25 @@ def prepare_in_child(preparation: str, database_url: str) -> None:
         raise RuntimeError(f"golden image preparation {preparation} failed with exit code {result.returncode}")
 
 
+# Journal rows an image should not hold: work a start or a case would drain later, charged to whichever
+# case happens to trigger the drain (P9-CI-033).
+PENDING_JOURNAL_TABLES = ("library.local_relation_dirty_albums", "library.problematic_index_dirty_albums")
+
+
+def report_pending_journal(connection: Any, variant: str) -> None:
+    """Prints, as one diagnostic line, the pending journal rows (album ids only) the image freezes with."""
+    pending = {}
+    for table in PENDING_JOURNAL_TABLES:
+        schema, name = table.split(".")
+        rows = connection.execute(
+            sql.SQL("select album_id::text from {}.{} order by album_id limit 20").format(
+                sql.Identifier(schema), sql.Identifier(name)),
+        ).fetchall()
+        if rows:
+            pending[table] = [row[0] for row in rows]
+    print("[golden-image-pending-journal] " + json.dumps({"variant": variant, "pending": pending}), flush=True)
+
+
 def freeze_variant(
     *, database_url: str, cloner_url: str, key: str, variant: str, guard_root: Path | None,
     connect: Callable[..., Any] = psycopg.connect,
@@ -332,6 +351,7 @@ def freeze_variant(
     fingerprint = None
     with connect(database_url, autocommit=True) as connection:
         record_identity(connection, key=key, variant=variant)
+        report_pending_journal(connection, variant)
         if guard_root is not None:
             # The settled start's probe explains, column by column, what a start changes in these two.
             fingerprint = write_guard.fingerprint(

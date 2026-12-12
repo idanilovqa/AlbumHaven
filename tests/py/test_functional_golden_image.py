@@ -281,6 +281,21 @@ def test_freeze_takes_the_settled_ready_clone_as_the_started_image():
     assert 'alter database "album_haven_ci_f_1_img_started" with allow_connections false' in texts
 
 
+def test_a_frozen_image_names_the_journal_rows_it_holds(capsys):
+    class Connection:
+        def execute(self, statement, *_args):
+            text = statement.as_string(None) if hasattr(statement, "as_string") else str(statement)
+            rows = [("2",)] if "local_relation_dirty_albums" in text else []
+            return type("Result", (), {"fetchall": lambda self: rows})()
+
+    image.report_pending_journal(Connection(), "started")
+    line = capsys.readouterr().out.strip()
+    assert line.startswith("[golden-image-pending-journal] ")
+    assert json.loads(line.split(" ", 1)[1]) == {
+        "variant": "started", "pending": {"library.local_relation_dirty_albums": ["2"]},
+    }
+
+
 @pytest.mark.parametrize("identity", [("c" * 64, "ready"), (KEY, "missing"), (KEY, "started")])
 def test_freeze_refuses_anything_but_a_ready_clone_of_the_expected_image(identity):
     server = _FakeServer(identity=identity)

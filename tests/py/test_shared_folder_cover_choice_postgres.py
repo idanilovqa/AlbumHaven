@@ -162,7 +162,8 @@ def _select_artbox(shared, monkeypatch, *, who="a"):
     context = CoverAlbumContext(album_root=root, track_paths=set(paths))
 
     async def payload(_request):
-        return {"slot": 1, "source_kind": "local", "source_path": str(shared.target)}
+        # The second artbox takes an ordered list of up to three covers (12969837a); this is a one-cover choice.
+        return {"slot": 1, "covers": [{"source_kind": "local", "source_path": str(shared.target)}]}
 
     async def album_context(_request, _payload):
         return {"key": album["album_key"]}, context, album["id"], None
@@ -272,6 +273,9 @@ def _run_job(shared, monkeypatch, *, art="different", at_guard=None, under_lock=
 
 
 CHOICES = {"main": _select_main, "second_artbox": _select_artbox}
+# The read of what the user clicked: the main cover reads its one image, the second artbox its ordered covers in one
+# call (12969837a). A test that acts right after that read wraps the one its choice makes.
+CHOSEN_READERS = {"main": "read_chosen_image", "second_artbox": "read_chosen_images"}
 EVERY_WINDOW = [(layout, choice) for choice in CHOICES for layout in REFUSED_BY]
 # A folder of two albums refuses before the commit, so only a one-album folder has a lock-to-commit window.
 COMMIT_WINDOW = [("one_album_folder", choice) for choice in CHOICES]
@@ -776,7 +780,8 @@ def test_live_an_outside_edit_recorded_as_automatic_still_fails_the_save_readabl
 
     album, artbox = _album_row(shared, shared.a), _artbox_row(shared)
     root_cover, edited = shared.target.parent.parent / "cover.jpg", _jpeg("newer", 600)
-    read, recorded = user_cover_choice.read_chosen_image, []
+    reader = CHOSEN_READERS[choice]
+    read, recorded = getattr(user_cover_choice, reader), []
 
     def read_then_edited_outside(connect, path):
         chosen = read(connect, path)
@@ -793,7 +798,7 @@ def test_live_an_outside_edit_recorded_as_automatic_still_fails_the_save_readabl
             ))
         return chosen
 
-    monkeypatch.setattr(user_cover_choice, "read_chosen_image", read_then_edited_outside)
+    monkeypatch.setattr(user_cover_choice, reader, read_then_edited_outside)
     saved = [CHOICES[choice](shared, monkeypatch)]
 
     assert recorded == [(True, False)], "the edit was not recorded, so this proves nothing"
@@ -829,11 +834,12 @@ def test_live_a_stamp_that_is_not_this_albums_last_write_still_fails_the_save_re
 
     album, artbox = _album_row(shared, shared.a), _artbox_row(shared)
     root_cover, newer = shared.target.parent.parent / "cover.jpg", _jpeg("newer", 600)
-    read, others = user_cover_choice.read_chosen_image, []
+    reader = CHOSEN_READERS[choice]
+    read, others = getattr(user_cover_choice, reader), []
 
     def read_then_the_other_write(connect, path):
         chosen = read(connect, path)
-        monkeypatch.setattr(user_cover_choice, "read_chosen_image", read)  # only the waiting save's own read
+        monkeypatch.setattr(user_cover_choice, reader, read)  # only the waiting save's own read
         shared.target.write_bytes(newer)
         if window == "copied_by_a_merge":
             # As library.reconcile_removed_separate_release (0035) leaves the survivor: another album's stamp.
@@ -843,7 +849,7 @@ def test_live_a_stamp_that_is_not_this_albums_last_write_still_fails_the_save_re
             others.append(_select_main(shared, monkeypatch, who="b")[0])  # B's user picks those bytes
         return chosen
 
-    monkeypatch.setattr(user_cover_choice, "read_chosen_image", read_then_the_other_write)
+    monkeypatch.setattr(user_cover_choice, reader, read_then_the_other_write)
     saved = [CHOICES[choice](shared, monkeypatch)]
 
     assert others == ([] if window == "copied_by_a_merge" else [200]), "the other save failed, so this proves nothing"

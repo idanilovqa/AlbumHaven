@@ -94538,6 +94538,91 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+    "case": "FTC-LOOSE-OWNER-007 reloading a search that matches albums and loose tracks restores that search and never opens Loose Tracks",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "loose-tracks:seeded-owner-defects"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "search-reload-restores-same-query-and-results",
+      "search-reload-never-opens-loose-tracks",
+      "search-reload-keeps-url-and-search-chrome"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-tracks-owner-007",
+      "filesystemCopy": "media/cases/loose-tracks-owner-007"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-SEARCH-RELOAD-007",
+      "auditedOn": "2026-12-11",
+      "job": "gallery-search-visual-2",
+      "currentBoundary": "own invocation (owned-mutation): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [],
+        "filesystem": [],
+        "settings": [
+          "none by the case: it never folds the Artist Tree; a submitted search unfolds a folded tree (revealArtistTreeForSearch, music_app/static/js/runtime/bootstrap-gallery-event-handlers.js:1807-1822), which the case starts unfolded from the restored fixture"
+        ],
+        "sessions": [
+          "worker storageState session reused (tests/e2e/support/baseFixtures.js:381-398); no login/logout by the case; authenticated requests may bump the worker session row app.account_sessions last_seen_at/idle_expires_at (music_app/services/auth_sessions_postgres.py:313-324), worker-scoped, not case data",
+          "no playback started; playbackClaimRelease auto fixture (tests/e2e/support/baseFixtures.js:550-553 -> tests/e2e/actions/globalPlayerActions.js:398-407) returns early because the fixture page shows no Pause button",
+          "the submitted search is kept in sessionStorage as a recent search (bootstrap-gallery-event-handlers.js:1475-1487), browser-context scoped"
+        ],
+        "providers": [],
+        "background": []
+      },
+      "ownedResources": [],
+      "cleanup": {
+        "owner": "harness whole restore only",
+        "mechanism": "nothing to undo: GET reads and a browser-context sessionStorage entry only",
+        "provesConsistency": false,
+        "evidence": "The case submits one search, reloads, and reads; it writes no app row the next case reads."
+      },
+      "integrity": "Test asserts, before and after a reload of the search URL, the same query and albums, Loose Tracks hidden and its rail button not pressed, the Artists tree, the tab title \"Search: Rarity\" and the Loose Tracks search dot; after the reload the URL is unchanged.",
+      "processGroup": "own-app: needs the looseTracks fixture scenario seeded before app start (scripts/ci/validate-functional-shards.cjs:544-552)",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "Needs the looseTracks scenario seeded before app start, as the other cases of this spec."
+      },
+      "evidence": [
+        "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js:489-540",
+        "music_app/static/js/runtime/modal-and-overlay-helpers.js:854-878",
+        "music_app/static/js/runtime/bootstrap-gallery-event-handlers.js:1936-1939"
+      ],
+      "classification": "verified",
+      "unverifiedReason": null,
+      "matchesCurrentMatrix": true,
+      "proposedChange": null,
+      "owns": {
+        "tables": [],
+        "reads": {
+          "tables": [
+            {
+              "table": "library.exception_overrides",
+              "key": null,
+              "keyNote": "looseTracks scenario rows (19 trackRefs: rarity-two-track-track-01 + rarity-outtakes-track-01..18) inserted by scripts/ci/load-fixture-profile.py:1696 --scenario=looseTracks before app start (scripts/ci/validate-functional-shards.cjs:544-552); other cases can edit exception overrides",
+              "shared": true
+            }
+          ]
+        },
+        "files": [],
+        "users": [],
+        "settings": [],
+        "providers": [],
+        "process": "shared"
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
     "case": "FTC-PLAYBACK-SEEK-001 under full CPU load ten rapid seeks forward and back each show their place, never reset to the start, never stop or disable Play, and the last one plays",
     "profile": "functional-core",

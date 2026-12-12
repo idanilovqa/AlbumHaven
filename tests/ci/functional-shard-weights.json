@@ -209,6 +209,7 @@
     "playwright.config.js | functional | looseTracksOwnerDefects.functional.spec.js | FTC-LOOSE-OWNER-004 only a loose track with a real problem shows the problem mark whose hover names the reason and which opens that entry": 5.1,
     "playwright.config.js | functional | looseTracksOwnerDefects.functional.spec.js | FTC-LOOSE-OWNER-005 Loose Tracks redraws as a page through phone and desktop widths while a loose track plays": 8.8,
     "playwright.config.js | functional | looseTracksOwnerDefects.functional.spec.js | FTC-LOOSE-OWNER-006 a loose track deleted on disk leaves the open Loose Tracks page and its count without a reload": 5.2,
+    "playwright.config.js | functional | looseTracksOwnerDefects.functional.spec.js | FTC-LOOSE-OWNER-007 reloading a search that matches albums and loose tracks restores that search and never opens Loose Tracks": 4.8,
     "playwright.config.js | functional | looseTracksScanNote.functional.spec.js | FTC-LOOSE-SCAN-NOTE-001 Loose Tracks notes that a running scan may add tracks and drops the note when it ends": 64.5,
     "playwright.config.js | functional | mobileHomeReset.functional.spec.js | FTC-MOBILE-HOME-001 mobile Home clears an active search and resets the Artists tree": 3.1,
     "playwright.config.js | functional | mobileHomeReset.functional.spec.js | FTC-MOBILE-HOME-002 mobile Home closes Loose Tracks and renders Home": 2,

@@ -373,6 +373,68 @@ class IsolatedDatabaseOwnershipLock:
             self._acquired = False
 
 
+# The isolated app names its connections with this prefix and its process id (PGAPPNAME).
+ISOLATED_APP_SESSION_PREFIX = "album-haven-e2e:isolated-app:"
+_EXITED_APP_SESSION_WAIT_SECONDS = 15.0
+
+
+def client_process_state(process_id: int) -> str:
+    """'present', 'absent' or 'unknown' for a local process id."""
+    return _process_identity(process_id).state.value
+
+
+def end_sessions_of_exited_isolated_apps(
+    database_urls: tuple[str, ...],
+    *,
+    wait_seconds: float = _EXITED_APP_SESSION_WAIT_SECONDS,
+    connect: Any = None,
+    process_state: Any = client_process_state,
+    sleep: Any = time.sleep,
+    monotonic: Any = time.monotonic,
+) -> list[int]:
+    """Ends the sessions an isolated app left behind when it was stopped, and waits until they are gone.
+
+    A force-stopped app's backend keeps running its last query until that query finishes, seconds
+    after the process has exited, and meanwhile holds the database the next target restores. Only
+    sessions of this role whose application name carries an isolated app's process id, and whose
+    process is certainly gone, are ended. Returns the ended backend pids.
+    """
+    connect = connect or _connect
+    ended: list[int] = []
+    for database_url in database_urls:
+        with connect(database_url) as connection:
+            connection.autocommit = True
+            rows = connection.execute(
+                "select pid, application_name from pg_catalog.pg_stat_activity "
+                "where datname = current_database() and usename = current_user "
+                "and pid <> pg_backend_pid() and application_name like %s",
+                (f"{ISOLATED_APP_SESSION_PREFIX}%",),
+            ).fetchall()
+            orphaned = []
+            for row in rows:
+                client = str(row["application_name"]).removeprefix(ISOLATED_APP_SESSION_PREFIX)
+                if client.isdigit() and process_state(int(client)) == "absent":
+                    orphaned.append(int(row["pid"]))
+            for backend_pid in orphaned:
+                connection.execute("select pg_catalog.pg_terminate_backend(%s)", (backend_pid,))
+            deadline = monotonic() + wait_seconds
+            while orphaned:
+                row = connection.execute(
+                    "select count(*) as remaining from pg_catalog.pg_stat_activity where pid = any(%s)",
+                    (orphaned,),
+                ).fetchone()
+                if not int(row["remaining"]):
+                    break
+                if monotonic() >= deadline:
+                    raise RuntimeError(
+                        f"{int(row['remaining'])} session(s) of a stopped isolated app did not end "
+                        f"within {wait_seconds:g} s."
+                    )
+                sleep(0.05)
+            ended.extend(orphaned)
+    return ended
+
+
 def _database_ownership_lock_identity(database_url: str) -> tuple[Path, str]:
     # Callers retain their own setup/runtime role validation. This shared lock
     # boundary accepts only their existing loopback, fixture-owned databases.

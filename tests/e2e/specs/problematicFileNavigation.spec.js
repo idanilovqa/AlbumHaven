@@ -274,22 +274,19 @@ test('FTC-UTIL-PROBLEMS-001 scopes exclusions with optimistic persistence and re
       await utilityProblematicFilesActions.waitForNoSearchResults(LEGACY_IGNORED_ALBUM);
       expect(await utilityProblematicFilesActions.readRepairProgressOverlayVisible()).toBe(false);
 
+      // A held publication bounds the write's lock wait (PUBLICATION_WAIT_MS): the server keeps the
+      // exclusion as an intent and answers "pending" while the gate is still held, so the Rules row is
+      // busy for only that bound, too short to reach from another tab. The busy, disabled row while the
+      // request is in flight is covered by problemExclusionRuleOrder.spec.js; here the kept intent must
+      // show in Rules as the user's rule, with Revert usable, before the publication ends.
+      expect(await createMutation.waitForAcknowledgement()).toBe('pending');
       await utilityTabBarActions.openTab('rules');
       await utilityRulesActions.waitForReady();
       await utilityRulesActions.openProblemExclusions();
-      expect(await utilityRulesActions.waitForPendingAlbumExclusion(LEGACY_IGNORED_RULE_TARGET))
-        .toEqual({
-          ariaBusy: 'true',
-          revertDisabled: true,
-          text: expect.stringContaining(
-            `${LEGACY_IGNORED_RULE_TARGET}${LEGACY_IGNORED_REASON}`,
-          ),
-        });
+      await utilityRulesActions.waitForExclusionAcknowledged(LEGACY_IGNORED_RULE_TARGET);
 
       await createGate.release();
       createGate = null;
-      await createMutation.waitForAcknowledgement();
-      await utilityRulesActions.waitForExclusionAcknowledged(LEGACY_IGNORED_RULE_TARGET);
 
       // Reopening Settings keeps the search and clears the selection; an active search never
       // auto-selects, so the excluded album's absence is checked under that search.

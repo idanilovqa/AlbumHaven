@@ -313,6 +313,10 @@ class _ClaimedTrack:
             self.reference = {"playbackRef": reference, "referenceExpiresAt": issued["expiresAt"]}
             if "sampleRate" in issued_track:
                 self.reference["sampleRate"] = issued_track["sampleRate"]
+            # The resume token lets the page save its song at once, not after the queue's token batch
+            # (FTC-PLAYER-015). A CUE segment has none.
+            if "resumeToken" in issued_track:
+                self.reference["resumeToken"] = issued_track["resumeToken"]
         return claims.acquire(actor, client_id=payload.get("clientId"),
             client_surface=payload.get("clientSurface"), track=self.track,
             claim_token=payload.get("claimToken"), handoff=payload.get("handoff"),

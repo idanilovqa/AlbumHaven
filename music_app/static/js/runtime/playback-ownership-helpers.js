@@ -648,6 +648,8 @@ function acceptPlaybackClaim(result, prepared) {
     if (typeof rememberStreamingReferenceRate === 'function') {
       rememberStreamingReferenceRate(prepared.path, result.sampleRate);
     }
+    // The saved player names this song by its resume token from now on (player-saved-tokens.js).
+    if (typeof rememberPlaybackResumeToken === 'function') rememberPlaybackResumeToken(prepared.path, result.resumeToken);
   }
   const claim = { ...claimed, claimToken: result.claimToken, leaseDeadline, scrobblingAvailable,
     soundDeadline: result.sentAt + PLAYBACK_SOUND_WITHOUT_SERVER_MS,

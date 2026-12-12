@@ -329,7 +329,8 @@ def claim_app(handover_app, monkeypatch):
             seen.lanes.append(("issue", postgres_connections._playback.get()))
             on_media("media")
             return {"protocol": 1, "expiresAt": "2099-01-01T00:00:00+00:00",
-                    "tracks": [{"clientKey": tracks[0]["clientKey"], "playbackRef": "issued", "sampleRate": 44_100}]}
+                    "tracks": [{"clientKey": tracks[0]["clientKey"], "playbackRef": "issued", "sampleRate": 44_100,
+                                "resumeToken": "resume"}]}
 
     async def scrobbling(_request):
         seen.looked_up.append(True)
@@ -368,6 +369,7 @@ def test_a_start_claims_in_one_request_and_is_answered_before_lastfm_is_looked_u
     assert claimed["track"] == {**SOUNDING, "playbackRef": "issued"}, "no path is stored"
     assert claimed["silences_itself"] is True
     assert (answer["playbackRef"], answer["referenceExpiresAt"]) == ("issued", "2099-01-01T00:00:00+00:00")
+    assert answer["resumeToken"] == "resume", "the saved player names the song by it from the start (FTC-PLAYER-015)"
     assert claim_app.prepared == ["media"], "its stream is prepared as by the reference request"
     assert claim_app.looked_up == []
     assert "scrobbling" not in answer, "not said, so writes use their own answer until the renewal says"

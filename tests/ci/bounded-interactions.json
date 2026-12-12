@@ -13167,7 +13167,7 @@
     },
     {
       "id": "py:routes/api_wave_b_asgi_routes.py#create_saved_loop",
-      "action": "Create one saved loop from the posted source file: resolve it against the library roots and read its cache entry by path",
+      "action": "Create one saved loop from the posted source file: resolve it against the library roots and read its library entry by path (one keyed statement)",
       "entrypoints": [
         "py:music_app/routes/api_wave_b_asgi_routes.py#create_saved_loop:route:POST /loops/create"
       ],
@@ -13193,7 +13193,7 @@
         "path_resolves": 1,
         "open_calls": 0,
         "media_parses": 0,
-        "sql_statements": 5
+        "sql_statements": 6
       },
       "growth": {
         "metric": "stat_calls",
@@ -17516,6 +17516,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/gallery_membership_catch_up.py#run_catch_up_job",
+      "action": "Catch the gallery membership headers up after a restore in the worker: bounded batches from the cursor row, each announced to web",
+      "entrypoints": [
+        "py:music_app/services/gallery_membership_catch_up.py#run_catch_up_job:worker:job:job gallery.membership_catch_up"
+      ],
+      "owners": [
+        "music_app/services/gallery_membership_catch_up.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/gallery_membership_catch_up.py#schedule_status_check",
       "action": "From /status, schedule at most one gallery coverage check every 10 s per database; never awaited, no database work on the request",
       "entrypoints": [
@@ -17704,19 +17720,36 @@
     },
     {
       "id": "py:services/gallery_projection_postgres.py#schedule_full_gallery_projection_refresh",
-      "action": "Run scheduler schedule_full_gallery_projection_refresh",
+      "action": "After a snapshot save (a full scan's publication, a hydration repair) or a targeted inventory mutation, build each common gallery scope that has no header and catch every lagging header up by key from the change log, or queue the batched background catch-up; never rebuild a scope that has a header",
       "entrypoints": [
         "py:music_app/services/gallery_projection_postgres.py#schedule_full_gallery_projection_refresh:scheduler:name"
       ],
       "owners": [
-        "music_app/services/gallery_projection_postgres.py"
+        "music_app/services/gallery_projection_postgres.py",
+        "music_app/services/gallery_membership_catch_up.py"
       ],
       "rules": [
         "BI-07",
         "BI-08"
       ],
       "workClass": "background-batch",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "sql_statements": 42,
+        "returned_rows": 38,
+        "inventory_rows_read": 254
+      },
+      "growth": {
+        "metric": "inventory_rows_read",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_gallery_membership_catch_up_postgres.py::test_live_the_refresh_a_snapshot_save_queues_reads_no_more_at_production_size",
+      "testIdentity": "test_live_the_refresh_a_snapshot_save_queues_reads_no_more_at_production_size",
+      "rollback": "Revert the keyed catch-up in _ensure_gallery_projection_ready; lagging headers are then rebuilt from whole-scope snapshots again."
     },
     {
       "id": "py:services/generated_preview_relocation.py#GeneratedPreviewRelocationWorker._run",
@@ -19072,6 +19105,22 @@
       "rollback": "Dropping a reader's connection argument in a batch makes it lease the browse pool or open a connection per batch: pool_leases or the one-connection check fail."
     },
     {
+      "id": "py:services/problematic_index.py#_warm",
+      "action": "Web's warm-up of the first Problematic Files detail after the worker announces a ready index (worker mode): one detail build, once per process",
+      "entrypoints": [
+        "py:music_app/services/problematic_index.py#_warm:background:executor"
+      ],
+      "owners": [
+        "music_app/services/problematic_index.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/problematic_index.py#refresh",
       "action": "Run refresh refresh",
       "entrypoints": [
@@ -19085,6 +19134,55 @@
         "BI-08"
       ],
       "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/problematic_index.py#run_maintenance_job",
+      "action": "Problematic Files maintenance as the worker's job (worker mode): the same pass on one connection of its own, its batches flat in library size, its backfill progress on the job row and one announcement to web per pass",
+      "entrypoints": [
+        "py:music_app/services/problematic_index.py#run_maintenance_job:worker:job:job problematic.maintenance"
+      ],
+      "owners": [
+        "music_app/services/problematic_index.py",
+        "music_app/services/library_browse_postgres.py"
+      ],
+      "rules": [
+        "BI-05",
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 60
+      },
+      "budgets": {
+        "pool_leases": 0,
+        "sql_statements": 9
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_problematic_index_bounded_contracts.py::test_the_worker_job_pass_holds_one_connection_of_its_own_and_its_batches_stay_flat",
+      "testIdentity": "test_the_worker_job_pass_holds_one_connection_of_its_own_and_its_batches_stay_flat",
+      "rollback": "Dropping a reader's connection argument in a batch makes it lease the browse pool or open a connection per batch: pool_leases or the one-connection check fail."
+    },
+    {
+      "id": "py:services/process_state_registry.py#start_timer.<locals>.run",
+      "action": "Run a delayed callback started through start_timer, then forget its timer; each caller's callback is its own entrypoint",
+      "entrypoints": [
+        "py:music_app/services/process_state_registry.py#start_timer.<locals>.run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/process_state_registry.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
       "proof": "static"
     },
     {
@@ -20478,6 +20576,118 @@
       ],
       "owners": [
         "music_app/services/waveform_peaks.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:worker/listener.py#JobNotificationListener._run",
+      "action": "Wake the background lanes on each job notification (LISTEN on one session lease), reconnecting with back-off",
+      "entrypoints": [
+        "py:music_app/worker/listener.py#JobNotificationListener._run:worker:lane:thread"
+      ],
+      "owners": [
+        "music_app/worker/listener.py"
+      ],
+      "rules": [
+        "BI-05",
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 2,
+        "production": 2000
+      },
+      "budgets": {
+        "pool_leases": 1,
+        "sql_statements": 2
+      },
+      "growth": {
+        "metric": "pool_leases",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_background_worker_bounded_contracts.py::test_the_job_listener_holds_one_session_lease_however_many_notifications_arrive",
+      "testIdentity": "test_the_job_listener_holds_one_session_lease_however_many_notifications_arrive",
+      "rollback": "The loop reconnects only after a lost connection; leasing per notification would make pool_leases grow with the notifications and fail this contract. Reverting the worker package removes the entry."
+    },
+    {
+      "id": "py:worker/runner.py#BackgroundRunner._maintain",
+      "action": "Heartbeat the background runner every 15 s; once a minute return expired leases, prune finished jobs and stale instances in bounded batches",
+      "entrypoints": [
+        "py:music_app/worker/runner.py#BackgroundRunner._maintain:worker:lane:thread"
+      ],
+      "owners": [
+        "music_app/worker/runner.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:worker/runner.py#BackgroundRunner._run_loop",
+      "action": "Run the worker process's asyncio loop, which hosts the asyncio services of its lanes (welcome mail)",
+      "entrypoints": [
+        "py:music_app/worker/runner.py#BackgroundRunner._run_loop:worker:lane:thread"
+      ],
+      "owners": [
+        "music_app/worker/runner.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:worker/runner.py#Lane._heartbeat",
+      "action": "Extend the running job's lease every 15 s and record its progress",
+      "entrypoints": [
+        "py:music_app/worker/runner.py#Lane._heartbeat:worker:lane:thread"
+      ],
+      "owners": [
+        "music_app/worker/runner.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:worker/runner.py#Lane._run",
+      "action": "Claim the next due job of the lane's kinds (one keyed statement) and run it, else wait for a wake-up or the 5 s poll",
+      "entrypoints": [
+        "py:music_app/worker/runner.py#Lane._run:worker:lane:thread"
+      ],
+      "owners": [
+        "music_app/worker/runner.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:worker/supervisor.py#WorkerSupervisor._supervise",
+      "action": "Keep the background worker process running beside web: start it, wait for its exit, restart it after 1, 5, 30 then 60 s",
+      "entrypoints": [
+        "py:music_app/worker/supervisor.py#WorkerSupervisor._supervise:worker:lane:thread"
+      ],
+      "owners": [
+        "music_app/worker/supervisor.py"
       ],
       "rules": [
         "BI-07",

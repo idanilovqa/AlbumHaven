@@ -20,7 +20,7 @@ def test_concurrent_gallery_preparations_share_one_source_read(monkeypatch):
         def __init__(self, *_args, **_kwargs):
             pass
 
-        def _load_relation_alias_maps(self):
+        def _load_keyed_alias_maps(self, query="", *, connection):
             reads.append(True)
             entered.set()
             assert release.wait(3)
@@ -87,6 +87,9 @@ def test_gallery_publishes_default_before_preparing_second_scope(monkeypatch, pu
             pass
 
         def _load_relation_alias_maps(self, **_kwargs):
+            return {"alias_to_canonical": {}, "canonical_to_aliases": {}}
+
+        def _load_keyed_alias_maps(self, query="", *, connection):
             return {"alias_to_canonical": {}, "canonical_to_aliases": {}}
 
         def _load_missing_album_rows(self, **_kwargs):
@@ -210,15 +213,14 @@ def test_gallery_preparation_does_not_block_another_database(monkeypatch):
         assert owner.result(timeout=2) == {"built": 1}
 
 
-@pytest.mark.parametrize("startup", [True, False])
-def test_startup_catches_lagging_scopes_up_by_key_and_builds_only_scopes_without_a_header(monkeypatch, startup):
-    """A save that changed the library before start-up's check leaves its scopes' headers a generation behind:
-    start-up catches them up with the albums the change log names, never rebuilding a whole scope beside the
-    next save (FTC-TAGS-032P, owner 12-07). Only a scope without a header is built whole. A scan's publication
-    (a Full Rescan) still rebuilds every scope not ready, whose gap the change log does not cover."""
+def test_every_preparation_catches_lagging_scopes_up_by_key_and_builds_only_scopes_without_a_header(monkeypatch):
+    """A header left a generation behind (a save before start-up's check, FTC-TAGS-032P, owner 12-07; a scan's
+    snapshot save, owner 12-09) catches up with the albums the change log names, or in the background catch-up,
+    whichever preparation finds it: start-up's or the refresh a snapshot save queues. Only a scope without a
+    header is built whole, and only it reads the whole alias map."""
     states = [browse._root_sidebar_view_state(params) for params in gallery.common_gallery_scope_params()]
     never_built = gallery.gallery_projection_scope_key(states[-1])
-    prepared, caught_up = [], []
+    prepared, caught_up, whole_alias_reads = [], [], []
 
     class Connection:
         def execute(self, *_args):
@@ -229,6 +231,10 @@ def test_startup_catches_lagging_scopes_up_by_key_and_builds_only_scopes_without
             pass
 
         def _load_relation_alias_maps(self, **_kwargs):
+            whole_alias_reads.append(True)
+            return {"alias_to_canonical": {}, "canonical_to_aliases": {}}
+
+        def _load_keyed_alias_maps(self, query="", *, connection):
             return {"alias_to_canonical": {}, "canonical_to_aliases": {}}
 
         def _load_missing_album_rows(self, **_kwargs):
@@ -258,9 +264,6 @@ def test_startup_catches_lagging_scopes_up_by_key_and_builds_only_scopes_without
     monkeypatch.setattr(gallery, "_membership_header", stale_header)
     monkeypatch.setattr(gallery, "_catch_up_headers_by_key", catch_up)
     monkeypatch.setattr(gallery, "publish_gallery_projection", lambda *_a, **_k: True)
-    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "owned-keyed-start-up"}
-    assert gallery.ensure_gallery_projection_ready(config, catch_up_lagging=startup) == {"built": len(states)}
-    if startup:
-        assert prepared == [never_built] and caught_up == [True]
-    else:
-        assert len(prepared) == len(states) and caught_up == []
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "owned-keyed-preparation"}
+    assert gallery.ensure_gallery_projection_ready(config) == {"built": len(states)}
+    assert prepared == [never_built] and caught_up == [True] and whole_alias_reads == [True]

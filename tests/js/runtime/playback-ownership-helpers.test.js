@@ -2680,6 +2680,20 @@ test('a start is one request: it names its song and is issued the reference', as
   assert.equal('path' in claim.track, false);
 });
 
+// FTC-PLAYER-015: a page left just after a start still saves its song, as the claim answer names it by its
+// resume token; the queue's other tokens come in their own batch (player-saved-tokens.js).
+test('a start keeps the resume token its claim answer brings, so the saved player can name the song at once', async () => {
+  const remembered = [];
+  const tab = claimingTab(() => jsonResponse({ protocol: 1, claimToken: 'granted', leaseMs: 30_000,
+    expiresAt: '2099-01-01T00:00:00Z', playbackRef: 'issued', referenceExpiresAt: '2099-01-01T00:00:00Z',
+    resumeToken: 'claim-resume' }), { rememberPlaybackResumeToken: (path, token) => remembered.push([path, token]) });
+
+  assert.equal(await tab.context.claimPlaybackOwnership(localTrack), true);
+
+  assert.deepEqual(remembered, [[localTrack.path, 'claim-resume']]);
+  assert.equal(tab.requests.length, 1, 'no second request for it');
+});
+
 test('a resume after Pause claims with the reference it had', async () => {
   const tab = claimingTab(() => null);
   await tab.context.claimPlaybackOwnership(localTrack);

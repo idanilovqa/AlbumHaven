@@ -3654,6 +3654,10 @@ function tagEditorCueTrack(tracks) {
   return tagEditorCueTracks.get(tracks);
 }
 
+function tagEditorSubtitleText(album, fileCount, selectedCount) {
+  return `${album.tag_editor_title || album.name || 'Album'} - ${fileCount} file${fileCount === 1 ? '' : 's'} in editor - ${selectedCount} selected`;
+}
+
 function renderTagEditor(options = {}) {
   const els = getTagEditorElements();
   if (!els.overlay || !els.list || !els.form) return;
@@ -3776,7 +3780,7 @@ function renderTagEditor(options = {}) {
   }
 
   if (els.subtitle) {
-    els.subtitle.textContent = `${album.tag_editor_title || album.name || 'Album'} - ${tracks.length} file${tracks.length === 1 ? '' : 's'} in editor - ${selectedPaths.length} selected`;
+    els.subtitle.textContent = tagEditorSubtitleText(album, tracks.length, selectedPaths.length);
   }
   renderTagEditorArtwork(selectedPaths);
   if (els.autoNumberButton) {

@@ -6093,7 +6093,8 @@ test('Settings measurement prepares the real button action and observes the moda
   const { SettingsModalAppBarActions } = await import(moduleUrl);
   const originalDocument = global.document;
   try {
-    const visibleElement = { offsetWidth: 1, offsetHeight: 0, getClientRects: () => [] };
+    let tabPending = true;
+    const visibleElement = { offsetWidth: 1, offsetHeight: 0, getClientRects: () => [], hasAttribute: name => tabPending && name === 'data-utility-tab-pending' };
     global.document = {
       querySelector(selector) {
         return ['#utility-modal', '#utility-modal [role="dialog"][aria-label="Settings"]', '#utility-modal [role="tablist"][aria-label="Settings sections"]', '.utility-modal-body'].includes(selector)
@@ -6113,6 +6114,8 @@ test('Settings measurement prepares the real button action and observes the moda
       async waitForPageCondition(callback, options, argument) {
         conditionCalls += 1;
         assert.equal(options.timeout, 4321);
+        assert.equal(callback(argument), false, 'a visible body still hidden for its tab render is not open');
+        tabPending = false;
         assert.equal(callback(argument), true);
       },
     });

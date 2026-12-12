@@ -10488,3 +10488,45 @@ require('node:test')('a replaced non-square cover reopens under Other art on the
     [['N:/Portrait/cover.jpg', false]]);
   assert.equal(modal.activeLocalSelectionRef, 'N:/Portrait/Art/Front.jpg');
 });
+
+// FTC-COVERS-032: a cover save hands the open Album Details only its cover fields; the poor-art flag the server
+// computed for the saved art is one of them, or the replaced cover's alert comes back over the new cover.
+require('node:test')('a saved cover hands the open album the saved art quality with its cover fields', () => {
+  const context = loadHelper();
+  const fields = context.savedAlbumCoverFields({
+    cover_ref: 'new', cover_revision: 'r2', local_cover_width: 1200, local_cover_height: 1200,
+    poor_art_quality: false, title: 'Kept', tracks: [],
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(fields)), {
+    cover_ref: 'new', cover_revision: 'r2', local_cover_width: 1200, local_cover_height: 1200, poor_art_quality: false,
+  });
+  assert.equal(JSON.parse(JSON.stringify(context.savedAlbumCoverFields({ cover_ref: 'x', poor_art_quality: true })))
+    .poor_art_quality, true);
+  assert.equal('poor_art_quality' in context.savedAlbumCoverFields({ cover_ref: 'x' }), false);
+});
+
+// FTC-COVERS-067: after an ordered save the gallery card shows the picture the chosen card already decoded. The
+// gallery's cover cache shows that address as it is, like a single-cover save's, instead of fetching it again.
+require('node:test')('an ordered save hands the gallery cache the decoded front picture it shows', () => {
+  const shown = [];
+  const context = loadHelper({
+    galleryCoverPreviewCache: { showDecodedAddress: (url) => shown.push(url) },
+    getAlbumPathSignature: () => '/Shuffle/01.flac',
+    resolveAlbumDetailsCoverSlots: (album) => album.selected_covers.map((slot) => ({
+      imageUrl: slot.image_url, ...(slot.preview_url ? { previewUrl: slot.preview_url } : {}),
+    })),
+    albumDetailsCoverPreviewUrl: (slot) => slot.previewUrl || `${slot.imageUrl}&size=480`,
+  });
+  context.state.coverLookup.optimisticAlbumCovers = {};
+  const album = { key: 'shuffle' };
+  const decoded = '/cover/card-a?size=480&v=hash-a';
+  context.rememberSavedOrderedFrontCover(album, [
+    { selection_id: 'a', image_url: '/cover?selection_id=a', preview_url: decoded },
+    { selection_id: 'b', image_url: '/cover?selection_id=b', preview_url: '/cover/card-b?size=480&v=hash-b' },
+  ]);
+  assert.equal(context.state.coverLookup.optimisticAlbumCovers['/Shuffle/01.flac'].src, decoded);
+  assert.deepEqual(shown, [decoded]);
+  // A saved cover no card decoded is not on the page: the cache loads it as usual.
+  context.rememberSavedOrderedFrontCover(album, [{ selection_id: 'c', image_url: '/cover?selection_id=c' }]);
+  assert.deepEqual(shown, [decoded]);
+});

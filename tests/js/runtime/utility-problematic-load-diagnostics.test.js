@@ -1105,6 +1105,35 @@ test('a bounded continuation preserves selected MusicBrainz detail and manual va
   assert.equal(context.state.utility.problematicFiles[0].musicbrainz_ui.validated.canonical_name, artist.name);
 });
 
+// FTC-DUPES-005: a search result's detail is open when the list's next page brings in the same album. The page's
+// copy joins with the loaded detail: the open entry never returns to Loading or reads its detail again.
+test('a later page joins an album whose detail the search results already loaded', async () => {
+  const response = (payload) => ({ ok: true, status: 200, async json() { return payload; } });
+  const searched = { key: 'solo::quiet light', name: 'Quiet Light', detail_loaded: false };
+  const { context } = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: true } }; },
+    async fetch(url) {
+      if (String(url).endsWith('?limit=50')) {
+        return response({ complete: false, has_more: true, next_cursor: 'page-2', items: [{ key: 'first', detail_loaded: false }] });
+      }
+      return response({ complete: true, has_more: false, next_cursor: '', items: [{ ...searched }] });
+    },
+  });
+
+  await context.loadProblematicFiles(true);
+  const loaded = {
+    ...searched, detail_loaded: true, problem_reasons: ['Duplicate files'], album_problem_rows: [{ reason: 'Duplicate files' }],
+  };
+  context.state.utility.problematicServerSearchItems = [loaded];
+  context.state.utility.selectedProblematicKey = searched.key;
+
+  await context.loadNextProblematicFilesPage();
+
+  const listed = context.state.utility.problematicFiles.find((item) => item.key === searched.key);
+  assert.equal(listed.detail_loaded, true);
+  assert.deepEqual([...listed.problem_reasons], ['Duplicate files']);
+});
+
 test('bounded page schedules a separate nonblocking owner Artist page', async () => {
   const timers = [];
   const requested = [];

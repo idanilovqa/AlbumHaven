@@ -43334,6 +43334,17 @@ async function loadNextProblematicArtistPage() {
   return request;
 }
 
+// A later page can bring in an album whose detail the search results or the Artist page already loaded. It joins
+// with that detail: the open entry went back to Loading and read its detail again, and a read in between saw no
+// problems (FTC-DUPES-005).
+function withLoadedProblematicDetails(items) {
+  const loaded = new Map([
+    ...(state.utility.problematicServerSearchItems || []),
+    ...(state.utility.problematicArtistItems || []),
+  ].filter((item) => item?.key && item.detail_loaded === true).map((item) => [String(item.key), item]));
+  return loaded.size ? items.map((item) => loaded.get(String(item?.key || '')) || item) : items;
+}
+
 async function loadNextProblematicFilesPage() {
   if (state.utility.problematicPageLoadPromise || !state.utility.problematicHasMore) return state.utility.problematicPageLoadPromise;
   const requestToken = Number(state.utility.problematicSummaryRequestToken || 0);
@@ -43354,7 +43365,9 @@ async function loadNextProblematicFilesPage() {
         dropped = true;
         return null;
       }
-      const summaryItems = keepSettledProblematicSaves(validateProblematicSummaryPayload(data).summaryItems);
+      const summaryItems = withLoadedProblematicDetails(
+        keepSettledProblematicSaves(validateProblematicSummaryPayload(data).summaryItems),
+      );
       const known = new Set((state.utility.problematicFiles || []).map((item) => String(item?.key || '')));
       const additions = summaryItems.filter((item) => item?.key && !known.has(String(item.key)));
       state.utility.problematicFiles = data.cursor_restarted === true
@@ -48687,9 +48700,11 @@ function orderedCoverAlbumId(album) {
 }
 
 // The fields a cover save changes on an album: its cover and its cover selection, never its identity or tracks.
+// The saved album's cover fields, with the art quality the server measured on the saved art: the replaced
+// cover's flag would bring its poor-art alert back over the new cover (FTC-COVERS-032).
 function savedAlbumCoverFields(savedAlbum) {
-  return Object.fromEntries(Object.entries(savedAlbum || {}).filter(([field]) => (
-    ['cover_', 'remote_cover_', 'local_cover_', 'selected_cover'].some((prefix) => field.startsWith(prefix)))));
+  return Object.fromEntries(Object.entries(savedAlbum || {}).filter(([field]) => field === 'poor_art_quality'
+    || ['cover_', 'remote_cover_', 'local_cover_', 'selected_cover'].some((prefix) => field.startsWith(prefix))));
 }
 
 function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true, savedCover = null) {
@@ -48942,6 +48957,11 @@ function rememberSavedOrderedFrontCover(album, saved) {
     selected_covers_loaded: true, selected_covers: saved.slice(0, 1),
   })[0]) : '';
   if (primarySrc) state.coverLookup.optimisticAlbumCovers[savedOrderedCoverSignature(album)] = { src: primarySrc, coverRef: '' };
+  // The gallery card shows the card's decoded picture by its address, as after a single-cover save: fetching it
+  // again through the cover cache drew a shown picture anew (FTC-COVERS-067).
+  if (saved[0]?.preview_url && typeof galleryCoverPreviewCache !== 'undefined') {
+    galleryCoverPreviewCache.showDecodedAddress(primarySrc);
+  }
 }
 
 // After a confirmed save, the gallery card, Album Details and every other view of the album show

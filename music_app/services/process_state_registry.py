@@ -1,8 +1,9 @@
 """Process-wide state an in-place E2E reset clears.
 
-Each owner of state that lives in this process and mirrors the database (a cache, a memo, a
-queue of pending work) registers how to empty it, beside the state it defines. The E2E reset
-(`music_app/routes/e2e_reset_asgi.py`) empties all of them after the database has been put back
+Each owner of module-level state that lives in this process and mirrors the database (a cache, a
+memo, a queue of pending work) registers how to empty it, beside the state it defines. State held
+by objects `create_asgi_app()` builds is rebuilt with the app and is not registered. The E2E reset
+host of the harness (`tests/e2e/support/e2eResetHost.py`) empties all of them after the database has been put back
 to its fixture state, so the next app answers as one in a freshly started process would. State
 keyed by a file's content or identity (its size and modification time) is not registered: a
 restored file still matches it.
@@ -29,6 +30,16 @@ _TIMERS: set[threading.Timer] = set()
 def e2e_reset_token() -> str:
     """The token of the E2E reset host this process serves, or "" in every production process."""
     return str(os.environ.get(E2E_RESET_TOKEN_ENV) or "").strip()
+
+
+def refuse_e2e_reset_token(*, allow_e2e_reset: bool) -> None:
+    """Refuses a start while the token is set, unless the E2E reset host builds the app. Every
+    production launcher calls `create_asgi_app()` without `allow_e2e_reset`, so it refuses."""
+    if e2e_reset_token() and not allow_e2e_reset:
+        raise RuntimeError(
+            f"{E2E_RESET_TOKEN_ENV} is set: Album Haven refuses to start, because the E2E reset "
+            "host is for the test harness only. Unset the variable."
+        )
 
 
 def register_process_state(name: str, reset: Callable[[], None]) -> None:

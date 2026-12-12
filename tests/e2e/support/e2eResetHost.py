@@ -1,19 +1,24 @@
 """The E2E reset host: one server process serves fresh apps across functional invocations (P9-CI-031).
 
-The harness serves `E2EResetHost` instead of the app. Between two invocations it quiesces the host,
+Harness code only. The harness serves `E2EResetHost` instead of the app. Between two invocations it quiesces the host,
 puts the database and media back to their fixture state, and resumes it:
 
 - quiesce holds new requests (503), waits for those in flight, runs the app's own lifespan shutdown
   (the code a production stop runs), cancels the delayed work still waiting, joins every executor's
-  workers, and fails if any thread or task the app started is still alive;
+  workers, and fails if any thread or asyncio task is alive that was not running before the first
+  app started (a worker the app handed to a module-level owner counts too);
 - resume reopens the runtime the shutdown closed, empties every registered process state
   (`process_state_registry`), and builds a new app with `create_asgi_app` and its own lifespan
   startup, the code a production start runs.
 
-The host exists only where the harness builds it, with ALBUM_HAVEN_E2E_RESET_TOKEN set, and every
-reset request must carry that token in a header. Every production launcher creates the app
-without `allow_e2e_reset`, so it refuses to start while the variable is set
-(`refuse_e2e_reset_token`).
+The harness calls quiesce only after an invocation's Playwright run has exited and resume before
+the next one starts, so no browser is attached while the host has no app. Any request that still
+arrives then is held with a 503 and counted, and resume reports the count (`held`), which the
+harness fails the invocation on: a test can never meet the hold unnoticed.
+
+The host needs ALBUM_HAVEN_E2E_RESET_TOKEN, and every reset request must carry that token in a
+header. Every production launcher creates the app without `allow_e2e_reset`, so it refuses to start
+while the variable is set (`music_app.services.process_state_registry.refuse_e2e_reset_token`).
 """
 
 from __future__ import annotations
@@ -22,7 +27,6 @@ import asyncio
 import hmac
 import threading
 from collections.abc import Callable
-from pathlib import Path
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
@@ -41,22 +45,10 @@ E2E_QUIESCE_PATH = "/__e2e/reset/quiesce"
 E2E_RESUME_PATH = "/__e2e/reset/resume"
 E2E_RESET_PATHS = frozenset({E2E_QUIESCE_PATH, E2E_RESUME_PATH})
 _SETTLE_TIMEOUT_SECONDS = 60.0
-_APP_PACKAGE = str(Path(__file__).resolve().parents[1])
-_HOST_SOURCE = str(Path(__file__).resolve())
 # Pools the server itself keeps across apps: AnyIO's threadpool and asyncio's default executor.
 _SERVER_THREAD_PREFIXES = ("AnyIO worker thread", "asyncio_")
 
 e2e_reset_router = APIRouter()
-
-
-def refuse_e2e_reset_token(*, allow_e2e_reset: bool) -> None:
-    """Refuses a start while the token is set, unless the E2E reset host builds the app. Every
-    production launcher calls `create_asgi_app()` without `allow_e2e_reset`, so it refuses."""
-    if e2e_reset_token() and not allow_e2e_reset:
-        raise RuntimeError(
-            f"{E2E_RESET_TOKEN_ENV} is set: Album Haven refuses to start, because the E2E reset "
-            "host is for the test harness only. Unset the variable."
-        )
 
 
 def _create_harness_app():
@@ -76,9 +68,11 @@ class E2EResetHost:
         self._app = None
         self._lifespan = None
         self._in_flight = 0
+        self._held = 0
         self._settled: asyncio.Condition | None = None
         self._reset_lock: asyncio.Lock | None = None
         self._server_threads = set(threading.enumerate())
+        self._server_tasks: set[asyncio.Task] = set()
         self._control = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
         self._control.state.e2e_reset_host = self
         self._control.include_router(e2e_reset_router)
@@ -89,8 +83,10 @@ class E2EResetHost:
         elif scope["type"] == "http" and scope["path"] in E2E_RESET_PATHS:
             await self._control(scope, receive, send)
         elif self._app is None and scope["type"] == "websocket":
+            self._held += 1
             await send({"type": "websocket.close", "code": 1013})
         elif self._app is None:
+            self._held += 1
             await PlainTextResponse("Resetting for the next E2E invocation.", status_code=503,
                                     headers={"Retry-After": "1"})(scope, receive, send)
         else:
@@ -108,6 +104,7 @@ class E2EResetHost:
             message = await receive()
             if message["type"] == "lifespan.startup":
                 self._settled, self._reset_lock = asyncio.Condition(), asyncio.Lock()
+                self._server_tasks = set(asyncio.all_tasks())
                 try:
                     await self._start_app()
                 except BaseException as error:
@@ -148,7 +145,7 @@ class E2EResetHost:
             await self._stop_app()
             del app
             timers, executors, threads = await run_in_threadpool(self._settle)
-            tasks = _app_tasks()
+            tasks = self._left_tasks()
             if threads or tasks:
                 raise HTTPException(status_code=500, detail={
                     "error": "The stopped app left work running.", "threads": threads, "tasks": tasks})
@@ -160,7 +157,17 @@ class E2EResetHost:
                 raise HTTPException(status_code=409, detail="The host is not quiesced.")
             reopened, reset = await run_in_threadpool(_reset_runtime)
             await self._start_app()
-            return {"status": "resumed", "executors": reopened, "reset": list(reset)}
+            held, self._held = self._held, 0
+            return {"status": "resumed", "executors": reopened, "reset": list(reset), "held": held}
+
+    def _left_tasks(self) -> list[str]:
+        """The asyncio tasks alive now that were not running before the first app started, other
+        than the reset request's own."""
+        current = asyncio.current_task()
+        return sorted(
+            f"{_coroutine_name(task)} ({task.get_name()})" for task in asyncio.all_tasks()
+            if task is not current and task not in self._server_tasks and not _is_server_task(task)
+        )
 
     def _settle(self) -> tuple[int, int, list[str]]:
         timers = cancel_timers(timeout=_SETTLE_TIMEOUT_SECONDS)
@@ -171,6 +178,16 @@ class E2EResetHost:
         for thread in left:
             thread.join(_SETTLE_TIMEOUT_SECONDS / max(len(left), 1))
         return timers, executors, sorted(thread.name for thread in left if thread.is_alive())
+
+
+def _coroutine_name(task: asyncio.Task) -> str:
+    code = getattr(task.get_coro(), "cr_code", None)
+    return getattr(code, "co_qualname", None) or getattr(code, "co_name", "?")
+
+
+def _is_server_task(_task: asyncio.Task) -> bool:
+    """A task the server runs for itself; uvicorn runs no other while no request is in flight."""
+    return False
 
 
 def _reset_runtime() -> tuple[int, tuple[str, ...]]:
@@ -185,20 +202,6 @@ async def _wait_for(condition: asyncio.Condition, predicate: Callable[[], bool])
     return True
 
 
-def _app_tasks() -> list[str]:
-    """The asyncio tasks still running code of this package, other than the host's own."""
-    current = asyncio.current_task()
-    left = []
-    for task in asyncio.all_tasks():
-        code = getattr(task.get_coro(), "cr_code", None)
-        if (
-            task is not current and code is not None and code.co_filename.startswith(_APP_PACKAGE)
-            and code.co_filename != _HOST_SOURCE
-        ):
-            left.append(f"{code.co_qualname if hasattr(code, 'co_qualname') else code.co_name} ({task.get_name()})")
-    return sorted(left)
-
-
 def _host(request: Request) -> E2EResetHost:
     host = request.app.state.e2e_reset_host
     host.authorize(request)
@@ -207,7 +210,7 @@ def _host(request: Request) -> E2EResetHost:
 
 @e2e_reset_router.post("/__e2e/reset/quiesce")
 async def quiesce_for_e2e_reset(request: Request):
-    """Stops the current app with its own shutdown and proves nothing it started still runs."""
+    """Stops the current app with its own shutdown and proves nothing it left still runs."""
     return await _host(request).quiesce()
 
 

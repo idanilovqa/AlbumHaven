@@ -1,4 +1,4 @@
-"""The E2E reset host serves fresh apps in one process, and only where the harness builds it (P9-CI-031)."""
+"""The harness's E2E reset host serves fresh apps in one process; production cannot reach it (P9-CI-031)."""
 
 from __future__ import annotations
 
@@ -10,17 +10,17 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 
-from music_app.routes import e2e_reset_asgi
-from music_app.routes.e2e_reset_asgi import (
+from music_app.services import process_state_registry, runtime_shutdown
+from music_app.services.process_state_registry import E2E_RESET_TOKEN_ENV
+from tests.e2e.support import e2eResetHost
+from tests.e2e.support.e2eResetHost import (
     E2E_QUIESCE_PATH,
     E2E_RESET_PATHS,
     E2E_RESET_TOKEN_HEADER,
     E2E_RESUME_PATH,
     E2EResetHost,
 )
-from music_app.services import process_state_registry, runtime_shutdown
-from music_app.services.process_state_registry import E2E_RESET_TOKEN_ENV
-from tests.py.asgi_testing import collect_route_methods, decode_json, run_asgi_request, run_asgi_request_async
+from tests.py.asgi_testing import EventLoopWatchdog, collect_route_methods, decode_json, run_asgi_request, run_asgi_request_async
 
 TOKEN = "e2e-reset-test-token"
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,12 +31,20 @@ HEADERS = {E2E_RESET_TOKEN_HEADER: TOKEN}
 def token(monkeypatch):
     monkeypatch.setenv(E2E_RESET_TOKEN_ENV, TOKEN)
     monkeypatch.setattr(process_state_registry, "_RESETS", {})
-    # The ASGI test client's watchdog is this test server's own thread, as AnyIO's workers are a server's.
-    monkeypatch.setattr(e2e_reset_asgi, "_SERVER_THREAD_PREFIXES",
-                        (*e2e_reset_asgi._SERVER_THREAD_PREFIXES, "asgi-event-loop-watchdog"))
+    # The ASGI test client's watchdog thread and heartbeat task are this test server's own, as
+    # AnyIO's workers are a server's.
+    monkeypatch.setattr(e2eResetHost, "_SERVER_THREAD_PREFIXES",
+                        (*e2eResetHost._SERVER_THREAD_PREFIXES, "asgi-event-loop-watchdog"))
+    monkeypatch.setattr(e2eResetHost, "_is_server_task",
+                        lambda task: getattr(task.get_coro(), "cr_code", None) is EventLoopWatchdog._beat.__code__)
     yield TOKEN
     # A failed round trip must not leave this process's executors shut down for later tests.
     runtime_shutdown.reopen_runtime_after_e2e_reset()
+
+
+# A module-level owner the stand-in apps hand their leaked work to, as an app could hand a worker to
+# a module's own state: it outlives the app, so the leak check must still count it.
+_MODULE_OWNED: list[object] = []
 
 
 async def _idle() -> None:
@@ -64,6 +72,8 @@ class StubApps:
                                       name=f"stub-worker-{generation}", daemon=True)
             worker.start()
             task = asyncio.get_running_loop().create_task(_idle(), name=f"stub-task-{generation}")
+            if stubs.leak_thread or stubs.leak_task:
+                _MODULE_OWNED.extend((worker, task))
             app.state.executor = runtime_shutdown.create_daemon_executor(
                 max_workers=1, thread_name_prefix=f"stub-executor-{generation}")
             yield
@@ -147,13 +157,16 @@ def test_the_host_refuses_to_exist_without_the_token(monkeypatch):
         runtime_shutdown.reopen_runtime_after_e2e_reset()
 
 
-def test_only_the_harness_builds_the_host_or_allows_the_reset():
-    sources = [ROOT / "app.py", ROOT / "start_https.py", *sorted((ROOT / "music_app").rglob("*.py"))]
-    owner = ROOT / "music_app" / "routes" / "e2e_reset_asgi.py"
-    for source in sources:
-        if source != owner:
-            text = source.read_text(encoding="utf-8")
-            assert "E2EResetHost" not in text and "allow_e2e_reset=True" not in text, source
+def test_no_production_source_builds_the_host_or_reaches_the_resettable_shutdown():
+    """Production ships only the refusal and the resettable shutdown, and nothing it runs calls the
+    latter: only the harness's host does, and it raises without the token a production start refuses."""
+    definitions = ROOT / "music_app" / "services" / "runtime_shutdown.py"
+    for source in [ROOT / "app.py", ROOT / "start_https.py", *sorted((ROOT / "music_app").rglob("*.py"))]:
+        text = source.read_text(encoding="utf-8")
+        assert "tests.e2e" not in text and "E2EResetHost(" not in text, source
+        assert "allow_e2e_reset=True" not in text, source
+        if source != definitions:
+            assert "reopen_runtime_after_e2e_reset(" not in text and "drain_registered_executors(" not in text, source
 
 
 @pytest.mark.parametrize("supplied", [None, "", "wrong-token", TOKEN + "x"])
@@ -200,6 +213,8 @@ def test_quiesce_stops_the_app_and_resume_serves_a_new_one(token):
 
             status, body = await _post(host, E2E_RESUME_PATH)
             assert status == 200 and body["status"] == "resumed" and body["reset"] == ["test.owned"]
+            # Both requests that met the hold, the GET and the websocket, are reported.
+            assert body["held"] == 2
             assert owned == []
             assert not runtime_shutdown.runtime_shutdown_requested()
             # The new app's executor runs work; the stopped app's executor is forgotten, not reopened.
@@ -215,8 +230,7 @@ def test_quiesce_stops_the_app_and_resume_serves_a_new_one(token):
 def test_quiesce_fails_while_the_stopped_app_left_work_running(token, monkeypatch, leak):
     stubs = StubApps()
     setattr(stubs, f"leak_{leak}", True)
-    monkeypatch.setattr(e2e_reset_asgi, "_APP_PACKAGE", str(Path(__file__).resolve()))
-    monkeypatch.setattr(e2e_reset_asgi, "_SETTLE_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(e2eResetHost, "_SETTLE_TIMEOUT_SECONDS", 0.5)
 
     async def scenario():
         host = E2EResetHost(stubs)
@@ -230,6 +244,7 @@ def test_quiesce_fails_while_the_stopped_app_left_work_running(token, monkeypatc
         else:
             assert detail["threads"] == [] and detail["tasks"][0].endswith("(stub-task-1)")
         stubs.release.set()
+        _MODULE_OWNED.clear()
         for task in asyncio.all_tasks():
             if task.get_name() == "stub-task-1":
                 task.cancel()
@@ -238,19 +253,19 @@ def test_quiesce_fails_while_the_stopped_app_left_work_running(token, monkeypatc
     asyncio.run(scenario())
 
 
-def test_quiesce_and_resume_contract_does_no_library_database_or_filesystem_work(token, monkeypatch):
-    """Around the app's own shutdown and start (the production code, measured by its own entries),
-    the host does a fixed amount of work whatever the library holds: it reads no file and no row."""
+def test_around_the_apps_own_shutdown_and_start_the_host_reads_no_file_and_no_row(token, monkeypatch):
+    """The app's shutdown and start are production code with their own bounded-interaction entries;
+    the host adds a fixed amount of work whatever the library holds."""
     import psycopg
 
     from music_app.services import postgres_connections
-    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+    from tests.py.bounded_interactions import OperationCounts
     from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
     stubs = StubApps()
     process_state_registry.register_process_state("test.owned", lambda: None)
 
-    def run(albums: int) -> OperationCounts:
+    def run(albums: int) -> dict[str, int]:
         counts = OperationCounts()
 
         def counted(original, metric):
@@ -275,18 +290,8 @@ def test_quiesce_and_resume_contract_does_no_library_database_or_filesystem_work
         asyncio.run(scenario())
         # The host's final shutdown is a process exit; the next run starts as a new process would.
         runtime_shutdown.reopen_runtime_after_e2e_reset()
-        return counts
+        return {metric: getattr(counts, metric) for metric in (
+            "filesystem_enumerations", "stat_calls", "open_calls", "sql_statements", "pool_leases")}
 
-    for interaction_id in (
-        "py:routes/e2e_reset_asgi.py#quiesce_for_e2e_reset",
-        "py:routes/e2e_reset_asgi.py#resume_after_e2e_reset",
-    ):
-        measure_scale_pair(
-            interaction_id=interaction_id,
-            small=1,
-            large=40_000,
-            run=run,
-            budgets={"filesystem_enumerations": 0, "stat_calls": 0, "open_calls": 0,
-                     "sql_statements": 0, "pool_leases": 0},
-            growth=("stat_calls", 0),
-        )
+    assert run(1) == run(40_000) == dict.fromkeys(
+        ("filesystem_enumerations", "stat_calls", "open_calls", "sql_statements", "pool_leases"), 0)

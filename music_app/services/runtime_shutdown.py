@@ -54,7 +54,7 @@ class DaemonThreadPoolExecutor(ThreadPoolExecutor):
         self._threads.add(worker_thread)
 
     def reopen(self) -> None:
-        """E2E reset host only: takes tasks again after a shutdown whose workers have all ended."""
+        """The harness's E2E reset host only: takes tasks again after a shutdown whose workers have all ended."""
         with self._shutdown_lock:
             if not self._shutdown:
                 return
@@ -162,8 +162,8 @@ def request_runtime_shutdown(app=None) -> bool:
 
 
 def reopen_runtime_after_e2e_reset() -> int:
-    """E2E reset host only (`music_app/routes/e2e_reset_asgi.py`), after the stopped app's workers
-    ended: undoes `request_runtime_shutdown`, which a production process runs once, at exit.
+    """The harness's E2E reset host only (`tests/e2e/support/e2eResetHost.py`), after the stopped
+    app's workers ended: undoes `request_runtime_shutdown`, which a production process runs once, at exit.
 
     Reopens the shut-down executors something still holds (a module's own executor) and forgets
     those only the stopped app held, so the next app's start registers its own. Returns how many

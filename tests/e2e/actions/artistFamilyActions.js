@@ -335,6 +335,8 @@ export class ArtistFamilyActions {
     this.familyRecorder = recorder;
     try {
       await this.expectInterviewAlbumExcludedFromFamilyNow(options);
+      const records = await recorder.evaluate(({ records }) => records);
+      console.log(`[a021-diagnostic] Family selection writes (passed): ${JSON.stringify(records)}`);
     } catch (error) {
       const records = await recorder.evaluate(({ records }) => records).catch(() => []);
       error.message = `${error.message}\nFamily selection writes: ${JSON.stringify(records)}`;

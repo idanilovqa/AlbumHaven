@@ -1321,6 +1321,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
 function runImageVariantShard(validator, {
   buildResult = goldenImageBuilt(), mediaChanged = () => [], writeAllowlist, touchedTables = {}, rowAudit,
   firstStartCases, settleResult = { status: 0, signal: null }, startWrites = () => [], provesSettledStart,
+  writeDetail = true,
 } = {}) {
   const { shard, matrix } = invocationIsolationFixture();
   const rebuild = matrix.find((row) => row.case === 'explicit isolated A');
@@ -1360,6 +1361,7 @@ function runImageVariantShard(validator, {
         DATABASE_MIGRATOR_URL: 'postgresql://album_haven_migrator_f_789@localhost/album_haven_ci_f_789',
         DATABASE_IMAGE_CLONER_URL: 'postgresql://album_haven_cloner_f_789@localhost/postgres',
         PLAYWRIGHT_PYTHON: 'fixture-python',
+        ...(writeDetail ? { ALBUM_HAVEN_FUNCTIONAL_WRITE_DETAIL: '1' } : {}),
       },
       spawnSyncFn(executable, args, options) {
         if (args.includes('--mode=writes')) {
@@ -2037,14 +2039,36 @@ validatorTest('the proving second start runs on the shard the assignment predict
   ] }), 'functional-2');
 });
 
-validatorTest('invocation write reports carry column detail on the images that keep their rows', () => {
+validatorTest('every case on the committed known-polluter list runs in an invocation of its own', () => {
+  // The real list, matrix and assignment: the grouping tests that pass an empty list rely on this one.
+  const validator = loadValidator();
+  const contract = readJson(shardContractPath);
+  const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
+  const listed = require('../../scripts/ci/functional-write-guard.cjs').knownPolluterCases();
+  assert.ok(listed.size > 0, 'the committed list names cases');
+  const scheduled = new Set();
+  for (const shard of contract.shards) {
+    for (const invocation of validator.executionWavesForShard(shard, matrix).flatMap((wave) => wave.invocations)) {
+      const names = invocation.cases.map((ownedCase) => ownedCase.case);
+      for (const name of names.filter((caseName) => listed.has(caseName))) {
+        assert.deepEqual(names, [name], `${shard.name}: a listed case shares an invocation`);
+        scheduled.add(name);
+      }
+    }
+  }
+  assert.deepEqual([...listed].filter((name) => !scheduled.has(name)), [], 'every listed case is scheduled');
+});
+
+validatorTest('write reports carry column detail only when asked, on the images that keep their rows', () => {
   const validator = loadValidator();
   const { writesCalls } = runImageVariantShard(validator);
   const variantOf = (args) => args.find((arg) => arg.startsWith('--variant=')).split('=')[1];
-  const reports = writesCalls;
-  assert.ok(reports.some((args) => variantOf(args) === 'started'));
-  for (const args of reports) {
+  assert.ok(writesCalls.some((args) => variantOf(args) === 'started'));
+  for (const args of writesCalls) {
     assert.equal(args.includes('--detail'), ['ready', 'started'].includes(variantOf(args)), args.join(' '));
   }
-  assert.ok(reports.some((args) => !['ready', 'started'].includes(variantOf(args))), 'a missing-image report has no detail');
+  assert.ok(writesCalls.some((args) => !['ready', 'started'].includes(variantOf(args))), 'a missing-image report has no detail');
+  const plain = runImageVariantShard(validator, { writeDetail: false }).writesCalls;
+  assert.ok(plain.length === writesCalls.length && plain.every((args) => !args.includes('--detail')),
+    'without ALBUM_HAVEN_FUNCTIONAL_WRITE_DETAIL no report carries detail');
 });

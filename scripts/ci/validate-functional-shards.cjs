@@ -363,6 +363,7 @@ const FUNCTIONAL_SUITES = Object.freeze({
 // Application environment a case's invocation runs with; a key here must be harmless to every
 // other case, because cases with different environments never share an invocation.
 const APP_ENVIRONMENT_KEYS = Object.freeze(['ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE']);
+const WRITE_DETAIL_ENV = 'ALBUM_HAVEN_FUNCTIONAL_WRITE_DETAIL';
 const MAXIMUM_FUNCTIONAL_SHARDS = 20;
 
 function appEnvironmentKey(ownedCase) {
@@ -554,6 +555,11 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   const executionWaves = executionWavesForShard(shard, caseMatrix, isolatedFunctionalCases(knownPolluters, firstStartCases));
   // One shard proves the settled start settles; the others only build the started image.
   const provesSettledStart = options.provesSettledStart ?? shardName === settleProvingShard(contract);
+  // Column detail in write reports, opt-in (P9-CI-033): the evidence for resolver kinds and for
+  // allowlist entries limited to keys and columns, at 0.4-0.8% of a shard. Only on the images that
+  // keep their rows (ready, started).
+  const writeDetail = env[WRITE_DETAIL_ENV] === '1';
+  const detailArgs = (variant) => (writeDetail && ['ready', 'started'].includes(variant) ? ['--detail'] : []);
   const settledInvocations = executionWaves.flatMap((wave) => wave.invocations)
     .filter((invocation) => startsSettled(invocation, firstStartCases));
   const outputRoot = assertRunnerTempChild(
@@ -782,7 +788,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   };
   // Report only (P9-CI-033): what one start wrote since the clone of `variant`, column by column.
   const reportStartWrites = (start, variant) => {
-    const writesResult = runImage('writes', variant, ['--detail']);
+    const writesResult = runImage('writes', variant, detailArgs(variant));
     if (writesResult.signal) return { signal: writesResult.signal };
     const report = lastJsonLine(writesResult.stdout, (line) => line?.golden_image === 'writes');
     if (writesResult.error || writesResult.status !== 0 || !report) return { ok: false };
@@ -832,10 +838,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   // Report only (P9-CI-033): the rows the invocation changed that none of its cases owns. Returns the
   // signal that stopped the report, if any.
   const reportInvocationWrites = (invocation, invocationName) => {
-    // Column detail where the image keeps its rows (ready, started): the evidence for resolver kinds and
-    // for allowlist entries limited to keys and columns.
-    const detail = ['ready', 'started'].includes(invocation.imageVariant);
-    const writesResult = runImage('writes', invocation.imageVariant, detail ? ['--detail'] : []);
+    const writesResult = runImage('writes', invocation.imageVariant, detailArgs(invocation.imageVariant));
     if (writesResult.signal) return writesResult.signal;
     const report = lastJsonLine(writesResult.stdout, (line) => line?.golden_image === 'writes');
     if (writesResult.error || writesResult.status !== 0 || !report) {

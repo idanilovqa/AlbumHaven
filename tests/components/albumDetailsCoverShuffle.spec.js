@@ -414,3 +414,25 @@ test('a shuffle fetches none of the pictures the stack shows again', async ({ pa
   await page.waitForTimeout(200);
   expect(coverRequests, 'no shown picture is fetched again').toEqual([]);
 });
+
+// Owner 2026-11-16: "When clicking through the triple cover arrows I noticed that track number # in the playtable
+// header gets brushed-highlighted"; retest: "If I click on arrows quickly they still highlight #". Quick clicks on the
+// arrows (double and triple clicks) select no text anywhere, and leave no focused arrow behind to ring.
+test('quick clicks on the cover arrows select no text and leave no focus ring', async ({ page }) => {
+  await mountStack(page);
+  await page.locator('.album-track-table').evaluate((table) => {
+    table.insertAdjacentHTML('afterbegin', '<div class="compact-data-table-header" role="row" style="height:32px"><div role="columnheader" data-cdt-column="number">#</div><div role="columnheader" data-cdt-column="title">Track</div></div>');
+  });
+  const arrows = page.locator('[data-album-details-cover-step]');
+  await expect(arrows).toHaveCount(2);
+  for (const arrow of [arrows.last(), arrows.first()]) {
+    await arrow.dblclick();
+    await arrow.click({ clickCount: 3 });
+    const state = await page.evaluate(() => ({
+      selection: String(window.getSelection()),
+      focusedArrow: Boolean(document.activeElement?.closest?.('[data-album-details-cover-step]')),
+      focusVisible: Boolean(document.querySelector('[data-album-details-cover-step]:focus-visible')),
+    }));
+    expect(state, 'quick arrow clicks select nothing and focus no arrow').toEqual({ selection: '', focusedArrow: false, focusVisible: false });
+  }
+});

@@ -105896,6 +105896,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumDetailsCoverShuffle.spec.js",
+    "case": "quick clicks on the cover arrows select no text and leave no focus ring",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "quick-clicks-on-the-cover-arrows-select-no-text-and-leave-no-focus-ring"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/coverSourceBadge.spec.js",
     "case": "an over-art badge is the bare mark on the cover corner and shows its legal line and link on hover",
     "profile": null,
@@ -106237,6 +106252,126 @@
       "collection-rail-and-empty-art-reuse-the-approved-responsive-geometry-at-390px"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "the search dot on the Loose Tracks and Artists buttons is the player's colour (the unthemed default)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-search-dot-on-the-loose-tracks-and-artists-buttons-is-the-player-s-colour-the-unthemed-default"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "the search dot on the Loose Tracks and Artists buttons is the player's colour (Black (dark))",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-search-dot-on-the-loose-tracks-and-artists-buttons-is-the-player-s-colour-black-dark"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "the search dot on the Loose Tracks and Artists buttons is the player's colour (Steel blue (dark))",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-search-dot-on-the-loose-tracks-and-artists-buttons-is-the-player-s-colour-steel-blue-dark"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "the search dot on the Loose Tracks and Artists buttons is the player's colour (Paper (light))",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-search-dot-on-the-loose-tracks-and-artists-buttons-is-the-player-s-colour-paper-light"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "the search dot on the Loose Tracks and Artists buttons is the player's colour (Parchment pine (light))",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-search-dot-on-the-loose-tracks-and-artists-buttons-is-the-player-s-colour-parchment-pine-light"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "the desktop side bar fits \"3 Inches of Blood\" without truncation, with the view rail shown or hidden",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-desktop-side-bar-fits-3-inches-of-blood-without-truncation-with-the-view-rail-shown-or-hidden"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "\"Searching…\" stays centred over the tree with the view rail shown or hidden (320px side bar)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "searching-stays-centred-over-the-tree-with-the-view-rail-shown-or-hidden-320px-side-bar"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "\"Searching…\" stays centred over the tree with the view rail shown or hidden (480px side bar)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "searching-stays-centred-over-the-tree-with-the-view-rail-shown-or-hidden-480px-side-bar"
+    ],
+    "ownerApproval": "pending"
   },
   {
     "config": "playwright.config.js",

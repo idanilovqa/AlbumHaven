@@ -222,15 +222,11 @@ export class NavigationPanelActions {
   }
 
   async readHydratedSidebarArtistNames() {
-    // parity-check: allow-read-only-measurement-evaluate -- whether the sidebar holds a window of the root tree (0374)
-    const windowed = await this.navigationPanel.page.evaluate(
-      selector => Boolean(document.querySelector(selector)?.albumHavenSidebarArtistList?.windowed),
-      this.navigationPanel.sidebarListSelector,
-    );
-    if (windowed) return this.navigationPanel.readRuntimeSidebarArtistNames({ field: 'artist' });
     // parity-check: allow-read-only-measurement-evaluate -- read the production virtual list source; mounted rows remain independently observable
-    return this.navigationPanel.sidebarArtists.evaluateAll((elements, sidebarListSelector) => {
+    const names = await this.navigationPanel.sidebarArtists.evaluateAll((elements, sidebarListSelector) => {
       const sidebarList = document.querySelector(sidebarListSelector);
+      // A window of the root tree (0374) holds only some of its rows: the whole tree is read by window below.
+      if (sidebarList?.albumHavenSidebarArtistList?.windowed) return null;
       if (sidebarList?.getAttribute('data-sidebar-virtualized') === 'true') {
         const source = sidebarList.albumHavenSidebarArtistsSource;
         return Array.isArray(source)
@@ -239,6 +235,7 @@ export class NavigationPanelActions {
       }
       return elements.map(element => String(element.getAttribute('data-sidebar-artist') || '').trim()).filter(Boolean);
     }, this.navigationPanel.sidebarListSelector);
+    return names ?? this.navigationPanel.readRuntimeSidebarArtistNames({ field: 'artist' });
   }
 
   async readRuntimeSidebarArtistNames(options = {}) {

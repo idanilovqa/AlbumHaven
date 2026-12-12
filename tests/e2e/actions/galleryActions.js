@@ -1464,9 +1464,12 @@ export class GalleryActions {
 
     }
     if (lastViewportState?.attached && !lastViewportState.intersects) {
+      // The card's and the gallery's geometry where the traversal stopped, so a hosted failure names its cause.
+      const finalScrollState = await this.readGalleryScrollState();
       throw new Error(
         `Expected album "${albumName}" under heading "${artistName}" to intersect the gallery `
-        + `after ${scrollActions} scroll actions.`,
+        + `after ${scrollActions} scroll actions (target ${JSON.stringify(lastViewportState)}; `
+        + `gallery ${JSON.stringify(finalScrollState)}).`,
       );
     }
     throw new Error(

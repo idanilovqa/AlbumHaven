@@ -845,6 +845,34 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   // The answered search found nothing: the list and the detail both say "Nothing found." ("Searching..." or
   // "Loading more results…" is a search still running, never its answer; BUGFIX-13).
   async waitForNoSearchResults(searchTerm, options = {}) {
+    try {
+      await this.waitForNoSearchResultsCondition(searchTerm, options);
+    } catch (error) {
+      if (error?.name !== 'TimeoutError') throw error;
+      // What the tab showed instead, so a hosted failure names its cause.
+      // parity-check: allow-read-only-measurement-evaluate -- read the tab's search state after a timeout
+      const shown = await this.utilityProblematicFilesTab.page.evaluate((selectors) => ({
+        searchQuery: typeof state === 'undefined' ? null : state.utility?.searchQuery ?? null,
+        pendingQuery: typeof state === 'undefined' ? null : state.utility?.problematicServerSearchPendingQuery ?? null,
+        settledQuery: typeof state === 'undefined' ? null : state.utility?.problematicServerSearchSettledQuery ?? null,
+        rows: Array.from(document.querySelectorAll(selectors.listItemSelector))
+          .map((row) => String(row.textContent || '').replace(/\s+/g, ' ').trim()).slice(0, 10),
+        listTexts: Array.from(document.querySelectorAll(selectors.listEmptyStateSelector))
+          .map((element) => String(element.textContent || '').trim()),
+        detailTexts: Array.from(document.querySelectorAll(selectors.detailEmptyStateSelector))
+          .map((element) => String(element.textContent || '').trim()),
+      }), {
+        listItemSelector: this.utilityProblematicFilesTab.listItemSelector,
+        listEmptyStateSelector: this.utilityProblematicFilesTab.listEmptyStateSelector,
+        detailEmptyStateSelector: this.utilityProblematicFilesTab.detailEmptyStateSelector,
+      }).catch((readError) => ({ unreadable: String(readError?.message || readError) }));
+      error.message = `${error.message}\nSearch "${searchTerm}" never answered "Nothing found."; the tab showed ${JSON.stringify(shown)}`;
+      throw error;
+    }
+    await expect(this.utilityProblematicFilesTab.listEmptyState).toHaveText(this.utilityProblematicFilesTab.nothingFoundText);
+  }
+
+  async waitForNoSearchResultsCondition(searchTerm, options) {
     await this.utilityProblematicFilesTab.waitForPageCondition((expected) => {
       if (typeof state === 'undefined') return false;
       if ((state.utility?.searchQuery || '') !== expected.term) return false;
@@ -865,7 +893,6 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       listEmptyStateSelector: this.utilityProblematicFilesTab.listEmptyStateSelector,
       detailEmptyStateSelector: this.utilityProblematicFilesTab.detailEmptyStateSelector,
     });
-    await expect(this.utilityProblematicFilesTab.listEmptyState).toHaveText(this.utilityProblematicFilesTab.nothingFoundText);
   }
 
   async waitForTargetAlbumBelowSidebarViewport(albumTitle, options = {}) {

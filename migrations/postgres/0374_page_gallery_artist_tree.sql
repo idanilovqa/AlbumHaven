@@ -37,9 +37,11 @@ alter table library.gallery_membership_headers
   add column if not exists artist_tree_ready boolean not null default false;
 create index if not exists gallery_membership_artist_block_idx on library.gallery_membership_artists
   (library_id, scope_key, tree_block, artist_sort, artist_id collate "C");
--- A jump names its artist: find it by key, not by reading the scope's artists.
+-- A jump names its artist: find it by key, not by reading the scope's artists. The name leads: as
+-- (library_id, scope_key, artist_name) the index also matched a scope-only prefix, and the patch's keyed
+-- reads of a few affected artists then read every artist of the scope through it instead of the primary key.
 create index if not exists gallery_membership_artist_name_idx on library.gallery_membership_artists
-  (library_id, scope_key, artist_name);
+  (artist_name, library_id, scope_key);
 
 create table if not exists library.gallery_artist_tree_upper_blocks (
   library_id bigint not null,
@@ -455,11 +457,14 @@ begin
       from fresh left join current on current.artist_id=fresh.artist_id
       where current.artist_id is null or current.artist_sort is distinct from fresh.artist_sort
     ), crowded as materialized (
-      select block.block_id, block.upper_block from library.gallery_artist_tree_blocks block
-      join (select block_id, count(*) as arrivals from arriving group by block_id) arrived
-        on arrived.block_id=block.block_id
-      where block.library_id=target_library_id and block.scope_key=target_scope_key
-        and block.artist_count+arrived.arrivals > 256
+      -- Each arrival's block by key, from the arrivals: as a join a small scope read its blocks with none arriving.
+      select block.block_id, block.upper_block
+      from (select block_id, count(*) as arrivals from arriving group by block_id) arrived
+      cross join lateral (select keyed.block_id, keyed.upper_block, keyed.artist_count
+        from library.gallery_artist_tree_blocks keyed
+        where keyed.library_id=target_library_id and keyed.scope_key=target_scope_key
+          and keyed.block_id=arrived.block_id offset 0) block
+      where block.artist_count+arrived.arrivals > 256
     ), members as materialized (
       select artist.tree_block as block_id, artist.artist_id, artist.artist_sort,
         exists (select 1 from current where current.artist_id=artist.artist_id) as touched
@@ -549,10 +554,11 @@ begin
       end as tree_block
     from fresh left join current on current.artist_id=fresh.artist_id
   ), removed as (
+    -- By key: as `in (select ...)` a small scope plans a semi join over all of the scope's artists.
     delete from library.gallery_membership_artists artist
       where artist.library_id=target_library_id and artist.scope_key=target_scope_key
-        and artist.artist_id in (select artist_id from current
-          where not exists (select 1 from fresh where fresh.artist_id=current.artist_id))
+        and artist.artist_id = any(array(select artist_id from current
+          where not exists (select 1 from fresh where fresh.artist_id=current.artist_id)))
       returning artist.tree_block
   ), written as (
     insert into library.gallery_membership_artists

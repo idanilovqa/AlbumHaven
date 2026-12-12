@@ -232,7 +232,7 @@ export class ArtistFamilyActions {
 
   // Diagnostic (ALBUM-DETAILS-021): every write to the Gallery's family selection and every change of the
   // panel's pressed chips, in order, so a failure says which path brought back an earlier selection.
-  async startFamilySelectionRecorder() {
+  async startFamilySelectionRecorder(excludedAlbum = '') {
     return this.artistFamily.page.evaluateHandle((selectors) => {
       const records = [];
       const stack = () => String(new Error().stack || '').split('\n').slice(3, 9).map(line => line.trim()).join(' < ');
@@ -252,23 +252,61 @@ export class ArtistFamilyActions {
       Object.defineProperty(gallery, 'mainState', { configurable: true, enumerable: true, get: () => current,
         set: (value) => { current = watch(value); push('mainState', value); } });
       push('start', current);
+      const summarizeGroups = groups => (Array.isArray(groups) ? groups.map((group) => {
+        const albums = Array.isArray(group?.albums) ? group.albums : [];
+        return `${String(group?.artist || group?.display_artist || group?.name || '?')}:${albums.length}`
+          + (selectors.excludedAlbum && JSON.stringify(albums).includes(selectors.excludedAlbum) ? '+excluded' : '');
+      }) : null);
+      let view = state.view;
+      Object.defineProperty(state, 'view', { configurable: true, enumerable: true, get: () => view,
+        set: (value) => {
+          view = value;
+          records.push({ at: Date.now(), kind: 'view', artist: String(value?.selected_artist || ''),
+            query: String(value?.query || ''), primary: summarizeGroups(value?.primary_artist_groups),
+            family: summarizeGroups(value?.family_artist_groups), all: summarizeGroups(value?.artist_groups),
+            relatedFilter: value?.related_filter_artists || null, stack: stack() });
+        } });
+      const originalFetch = window.fetch;
+      window.fetch = function recordedFetch(input, ...rest) {
+        const url = String(input?.url || input || '');
+        const started = Date.now();
+        const result = originalFetch.call(this, input, ...rest);
+        result.then(
+          response => records.push({ at: Date.now(), kind: 'fetch', url, started, status: response.status }),
+          error => records.push({ at: Date.now(), kind: 'fetch', url, started, error: String(error?.name || error) }),
+        );
+        return result;
+      };
+      const restore = () => {
+        window.fetch = originalFetch;
+        Object.defineProperty(state, 'view', { configurable: true, enumerable: true, writable: true, value: view });
+        Object.defineProperty(gallery, 'mainState', { configurable: true, enumerable: true, writable: true, value: current });
+      };
+      const header = () => String(document.querySelector('[aria-label="Gallery controls"]')?.textContent || '')
+        .replace(/\s+/g, ' ').trim();
+      let lastHeader = '';
       const pressed = () => Array.from(document.querySelectorAll(selectors.chipSelector))
         .filter(chip => chip.classList.contains('is-active'))
         .map(chip => (chip.querySelector(selectors.chipLabelSelector)?.textContent || '').trim());
       let lastPressed = '';
       const observer = new MutationObserver(() => {
+        const headerText = header();
+        if (headerText !== lastHeader) {
+          lastHeader = headerText;
+          records.push({ at: Date.now(), kind: 'header', text: headerText });
+        }
         const now = JSON.stringify(pressed());
         if (now === lastPressed) return;
         lastPressed = now;
         records.push({ at: Date.now(), kind: 'chips', pressed: JSON.parse(now), galleryReplaced: state.gallery !== gallery });
       });
-      observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
-      return { records, observer };
-    }, { chipSelector: this.artistFamily.chipSelector, chipLabelSelector: this.artistFamily.chipLabelSelector });
+      observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class'] });
+      return { records, observer, restore };
+    }, { chipSelector: this.artistFamily.chipSelector, chipLabelSelector: this.artistFamily.chipLabelSelector, excludedAlbum });
   }
 
   async expectInterviewAlbumExcludedFromFamily(options) {
-    const recorder = await this.startFamilySelectionRecorder();
+    const recorder = await this.startFamilySelectionRecorder(options.excludedAlbum);
     try {
       await this.expectInterviewAlbumExcludedFromFamilyNow(options);
     } catch (error) {
@@ -276,7 +314,7 @@ export class ArtistFamilyActions {
       error.message = `${error.message}\nFamily selection writes: ${JSON.stringify(records)}`;
       throw error;
     } finally {
-      await recorder.evaluate(({ observer }) => observer.disconnect()).catch(() => {});
+      await recorder.evaluate(({ observer, restore }) => { observer.disconnect(); restore(); }).catch(() => {});
       await recorder.dispose().catch(() => {});
     }
   }

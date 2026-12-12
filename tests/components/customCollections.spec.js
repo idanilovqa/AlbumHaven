@@ -2,6 +2,8 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { test, expect } = require('@playwright/test');
 const { renderActionButton } = require('../../music_app/static/js/button-component.js');
+const { renderPlaybackControlCluster } = require('../../music_app/static/js/runtime/playback-control-cluster.js');
+const { applyFixtureAppearance } = require('./appearanceFixture.js');
 
 const repositoryRoot = path.join(__dirname, '..', '..');
 const componentUrl = 'http://custom-collections-component.test/detail';
@@ -460,6 +462,132 @@ for (const viewport of [{ width: 1200, height: 800 }, { width: 390, height: 760 
       expect(await page.locator('.custom-collection-detail__tracks').evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
     } else {
       await expect(page.locator('[data-cdt-column="path"][role="cell"]')).toBeVisible();
+    }
+  });
+}
+
+// Owner 2026-12-11: "Since we find results in artist tree, let's add green dot in artist tree button too, when it has
+// results (just like we have green dot in loose tracks button)", and "In white mode please still keep the dot green.
+// Actually, it should be the color of the player." The dot is drawn on the view rail's Artists and Custom Collections
+// (Loose Tracks) buttons and on the folded panel's Artist Tree button, in the same place, in the colour of the
+// player's play control, in every theme.
+const playerPlayColour = () => {
+  const play = document.querySelector('.global-player .player-play');
+  const style = getComputedStyle(play);
+  // An unthemed player paints its play control with a gradient; its colour is the gradient's first stop.
+  const gradientStart = style.backgroundImage.match(/rgba?\([^)]*\)/);
+  return style.backgroundImage !== 'none' && gradientStart ? gradientStart[0] : style.backgroundColor;
+};
+// Themed accounts also carry the tree's selection accent from Settings (a palette's own accent, or the default
+// green); the dot follows the player, not that accent.
+for (const theme of [
+  { name: 'the unthemed default', preferences: null },
+  { name: 'Black (dark)', preferences: { palette_id: 'black', panel_index: 0 }, selectionAccent: '#34CA78' },
+  { name: 'Steel blue (dark)', preferences: { palette_id: 'steelblue', panel_index: 0 }, selectionAccent: '#8BAED1' },
+  { name: 'Paper (light)', preferences: { palette_id: 'paper', panel_index: 0 }, selectionAccent: '#596775' },
+  { name: 'Parchment pine (light)', preferences: { palette_id: 'parchment-pine', panel_index: 0 }, selectionAccent: '#34CA78' },
+]) {
+  test(`the search dot on the Loose Tracks and Artists buttons is the player's colour (${theme.name})`, async ({ page }) => {
+    await mount(page, { width: 1200, height: 800 });
+    if (theme.preferences) await applyFixtureAppearance(page, theme.preferences);
+    // As applyTheme writes a saved selection accent (appearance-backgrounds.js).
+    if (theme.selectionAccent) {
+      await page.evaluate(colour => document.documentElement.style.setProperty('--navigation-tree-selection-accent-color', colour), theme.selectionAccent);
+    }
+    await page.locator('#app-shell').evaluate((shell, playerHtml) => {
+      shell.querySelector('#shell-navigation-rail').insertAdjacentHTML('beforeend', '<nav id="shell-navigation-compact"><button type="button" class="shell-navigation-compact-action" id="artist-tree-navigation-button" data-library-navigation-mode="artists" aria-label="Artist Tree">Tree</button></nav>');
+      document.body.insertAdjacentHTML('beforeend', `<div class="global-player shell-bottom-player"><div class="player-shell">${playerHtml}</div></div>`);
+    }, renderPlaybackControlCluster({ variant: 'expanded-player', ownerId: 'global-player', loopControlStyle: 'capsule' }));
+    const dotButtons = page.locator([
+      '.library-navigation-mode-action[data-library-navigation-mode="artists"]',
+      '.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]',
+      '#artist-tree-navigation-button',
+    ].join(', '));
+    await expect(dotButtons).toHaveCount(3);
+    const readDots = () => dotButtons.evaluateAll(nodes => nodes.map((node) => {
+      const dot = getComputedStyle(node, '::after');
+      return {
+        button: node.id || node.dataset.libraryNavigationMode,
+        drawn: dot.content !== 'none' && dot.display !== 'none',
+        colour: dot.backgroundColor,
+        width: dot.width,
+        height: dot.height,
+        top: dot.top,
+        right: dot.right,
+        radius: dot.borderRadius,
+      };
+    }));
+
+    // No search: no dot anywhere.
+    for (const dot of await readDots()) expect(dot.drawn, `${dot.button} has no dot without a search`).toBe(false);
+
+    await dotButtons.evaluateAll(nodes => nodes.forEach(node => node.setAttribute('data-search-match', 'true')));
+    const player = await page.evaluate(playerPlayColour);
+    expect(player, 'the player paints its play control').not.toBe('rgba(0, 0, 0, 0)');
+    const dots = await readDots();
+    for (const dot of dots) {
+      expect(dot.drawn, `${dot.button} shows the search dot`).toBe(true);
+      expect(dot.colour, `${dot.button} dot is the player's colour`).toBe(player);
+      expect({ width: dot.width, height: dot.height, radius: dot.radius }, `${dot.button} dot shape`).toEqual({ width: '6px', height: '6px', radius: '50%' });
+    }
+    // The Artists buttons carry the very dot Loose Tracks carries, in the same place.
+    const loose = dots.find(dot => dot.button === 'custom-collections');
+    for (const dot of dots) expect({ top: dot.top, right: dot.right }, `${dot.button} dot place`).toEqual({ top: loose.top, right: loose.right });
+
+    // The search ends: every dot goes in the same frame.
+    await dotButtons.evaluateAll(nodes => nodes.forEach(node => node.setAttribute('data-search-match', 'false')));
+    for (const dot of await readDots()) expect(dot.drawn, `${dot.button} drops its dot when the search ends`).toBe(false);
+  });
+}
+
+// Owner 2026-12-06: "why are band names truncated so much? ... 3 Inches of Blood should fit, maybe even more".
+test('the desktop side bar fits "3 Inches of Blood" without truncation, with the view rail shown or hidden', async ({ page }) => {
+  await mount(page, { width: 1440, height: 900 });
+  await page.addStyleTag({ content: '*, *::before, *::after { transition: none !important; }' });
+  await page.locator('#sidebar-list').evaluate((list) => {
+    list.insertAdjacentHTML('afterbegin', '<button class="artist-link navigation-tree-item" data-owner-band><span class="artist-name-label">3 Inches of Blood</span><span class="artist-count">12</span></button>');
+  });
+  const readName = () => page.locator('[data-owner-band] .artist-name-label').evaluate((label) => ({
+    railWidth: label.closest('#shell-navigation-rail').getBoundingClientRect().width,
+    scrollWidth: label.scrollWidth,
+    clientWidth: label.clientWidth,
+  }));
+  const shown = await readName();
+  expect(shown.railWidth, 'the desktop side bar keeps its 320px width').toBe(320);
+  expect(shown.scrollWidth, `the name fits beside the view rail: ${JSON.stringify(shown)}`).toBeLessThanOrEqual(shown.clientWidth);
+  await page.locator('#shell-navigation-rail').evaluate(rail => rail.classList.add('is-library-mode-rail-hidden'));
+  const hidden = await readName();
+  expect(hidden.scrollWidth, `the name fits with the view rail hidden: ${JSON.stringify(hidden)}`).toBeLessThanOrEqual(hidden.clientWidth);
+});
+
+// Owner 2026-12-07: "After increasing the width of the side panel 'Searching....' there is not centered".
+for (const sideBarWidth of [320, 480]) {
+  test(`"Searching…" stays centred over the tree with the view rail shown or hidden (${sideBarWidth}px side bar)`, async ({ page }) => {
+    await mount(page, { width: 1440, height: 900 });
+    await page.addStyleTag({ content: '*, *::before, *::after { transition: none !important; }' });
+    await page.locator('#app-shell').evaluate((shell, width) => {
+      shell.style.setProperty('--app-sidebar-width', `${width}px`);
+      shell.querySelector('#shell-navigation-rail').style.width = `${width}px`;
+      shell.querySelector('#artist-tree-expanded').classList.add('is-search-loading');
+    }, sideBarWidth);
+    const readCentres = () => page.locator('.library-navigation-body').evaluate((body) => {
+      const box = body.getBoundingClientRect();
+      const label = getComputedStyle(body, '::after');
+      const left = parseFloat(label.left);
+      const right = parseFloat(label.right);
+      const tree = body.querySelector('#sidebar-list').getBoundingClientRect();
+      return {
+        content: label.content,
+        labelCentre: box.left + left + (box.width - left - right) / 2,
+        treeCentre: tree.left + tree.width / 2,
+        treeWidth: tree.width,
+      };
+    });
+    for (const railHidden of [false, true]) {
+      await page.locator('#shell-navigation-rail').evaluate((rail, hide) => rail.classList.toggle('is-library-mode-rail-hidden', hide), railHidden);
+      const centres = await readCentres();
+      expect(centres.content).toContain('Searching');
+      expect(Math.abs(centres.labelCentre - centres.treeCentre), `"Searching…" centred over the tree (view rail ${railHidden ? 'hidden' : 'shown'}): ${JSON.stringify(centres)}`).toBeLessThanOrEqual(1);
     }
   });
 }

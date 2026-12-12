@@ -507,6 +507,22 @@ def writes(connection: Any, guard_root: Path, variant: str, media_root: str,
 
 
 DETAIL_VALUE_CHARS = 80
+# Changed key paths reported per JSON column, and how deep: enough to tell which part of a library-wide
+# metadata or settings document a case changed, since the values themselves are cut short.
+JSON_PATH_DEPTH = 2
+JSON_PATHS = 32
+
+
+def _json_paths(before: Any, after: Any, prefix: str = "", depth: int = JSON_PATH_DEPTH) -> set[str]:
+    """The key paths (to ``depth``) at which two JSON objects differ."""
+    if not (isinstance(before, dict) and isinstance(after, dict)) or depth == 0:
+        return {prefix} if prefix and before != after else set()
+    paths: set[str] = set()
+    for key in set(before) | set(after):
+        if before.get(key) != after.get(key):
+            path = f"{prefix}.{key}" if prefix else str(key)
+            paths |= _json_paths(before.get(key), after.get(key), path, depth - 1) or {path}
+    return paths
 
 
 def _short(value: Any) -> Any:
@@ -549,6 +565,11 @@ def _details(connection: Any, base: Path, shapes: dict[str, dict[str, Any]],
             changed = sorted(column for column in set(before) | set(after) if before.get(column) != after.get(column))
             entry["columns"] = sorted(set(entry["columns"]) | set(changed))
             row_columns[(name, key)] = changed
+            for column in changed:
+                found = _json_paths(before.get(column), after.get(column))
+                if found:
+                    known = entry.setdefault("json_paths", {}).setdefault(column, [])
+                    known[:] = sorted(set(known) | found)[:JSON_PATHS]
             sample = {column: [_short(before.get(column)), _short(after.get(column))] for column in changed}
         else:
             sample = {column: _short(value) for column, value in (after or before).items()}

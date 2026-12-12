@@ -190,6 +190,16 @@ def test_detail_values_are_cut_short():
     assert guard._short(None) is None
 
 
+def test_detail_names_the_changed_key_paths_of_a_json_column():
+    before = {"profile": "functional-core", "scan_cache": {"last_scan": 1.0, "root": "r"}, "removed": 1}
+    after = {"profile": "functional-core", "scan_cache": {"last_scan": 2.0, "root": "r"}, "revision": 2}
+    assert guard._json_paths(before, after) == {"scan_cache.last_scan", "removed", "revision"}
+    # Paths stop at the configured depth; equal documents and non-objects have none.
+    assert guard._json_paths({"a": {"b": {"c": 1}}}, {"a": {"b": {"c": 2}}}) == {"a.b"}
+    assert guard._json_paths(before, dict(before)) == set()
+    assert guard._json_paths("old", "new") == set()
+
+
 def test_a_reference_the_live_rows_no_longer_name_resolves_through_the_image():
     live = guard._LiveResolver(None, "C:/runner/fixture/media", _resolver(), set(), set())
     live.live[("track", "10")] = {"Owned/Moved"}

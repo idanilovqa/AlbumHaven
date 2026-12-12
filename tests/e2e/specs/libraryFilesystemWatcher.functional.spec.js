@@ -1650,7 +1650,9 @@ test('FTC-COVERS-070 the full-size viewer shows no arrow past its first or last 
         await expect(albumDetails.lightboxImage).toHaveAttribute('alt', cover(1));
         await expectArrows({ previous: false, next: true });
         await trackModalActions.closeCoverLightbox();
-        await trackModalActions.close();
+        // The phone page closes through its own Back control: it hides the desktop close button.
+        if (arrows) await trackModalActions.close();
+        else await trackModalActions.backFromMobilePage();
       });
     }
   } catch (error) {

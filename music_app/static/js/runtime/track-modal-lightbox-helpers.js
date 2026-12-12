@@ -333,9 +333,12 @@ function cacheHydratedTrackModalAlbum(albumKey, album, options = {}) {
       .some((cachedAlbum) => cachedAlbum === replacedAlbum);
     if (!remainsCached) trackModalHydratedAlbumDetailsLru.delete(replacedAlbum);
   });
-  // The ETag of a server answer, so the page can keep it once opened (album-details-cache.js).
+  // The ETag of a server answer, so the page can keep it once opened (album-details-cache.js). `keepOpenedCopies`: the
+  // caller (a tag save) has already dropped the copies of the albums it changed; the rest stay.
   const etag = options.etag || (typeof albumDetailsAnswerEtag === 'function' ? albumDetailsAnswerEtag(album) : '');
-  if (typeof updateOpenedAlbumDetails === 'function') updateOpenedAlbumDetails(aliases, resolvedAlbum, etag);
+  if (typeof updateOpenedAlbumDetails === 'function' && !options.keepOpenedCopies) {
+    updateOpenedAlbumDetails(aliases, resolvedAlbum, etag);
+  }
   trackModalHydratedAlbumDetailsLru.delete(resolvedAlbum);
   trackModalHydratedAlbumDetailsLru.set(
     resolvedAlbum,
@@ -367,6 +370,27 @@ function cacheHydratedTrackModalAlbum(albumKey, album, options = {}) {
       });
     }
   }
+}
+
+// The loaded server answer for the release [album] shows, with its ETag, found by its keys and album id: the album
+// shown is often another object than the answer (its full gallery card, whose rows the answer adds afterwards).
+function loadedTrackModalAlbumDetails(album) {
+  const albumId = Number(album?.album_id || album?.id || 0);
+  for (const alias of getTrackModalAlbumKeyAliases(getAlbumRequestKey(album), album)) {
+    const loaded = trackModalHydratedAlbumDetails.get(alias);
+    const etag = loaded && trackModalHydratedAlbumDetailsLru.get(loaded)?.etag;
+    if (etag && Number(loaded.album_id || loaded.id || 0) === albumId) return { album: loaded, etag };
+  }
+  return null;
+}
+
+// Details the server sent are kept once Album Details shows them (album-details-cache.js); an edit not yet saved is
+// never kept.
+function rememberShownTrackModalAlbumDetails(album) {
+  if (typeof rememberOpenedAlbumDetails !== 'function'
+    || (typeof hasPendingTagEditViewMutations === 'function' && hasPendingTagEditViewMutations())) return;
+  const loaded = loadedTrackModalAlbumDetails(album);
+  rememberOpenedAlbumDetails(loaded?.album || album, loaded?.etag);
 }
 
 // A save drops the albums' copies kept once opened too; a library change keeps them, to show at once and check.
@@ -614,10 +638,11 @@ function albumDetailsAnswerIsComplete(album) {
 
 // The details an album opens with at once: those loaded, else the copy kept when it was last opened, checked once in
 // the background (album-details-cache.js), unless its card already names other tracks or another release (a split
-// or a merge). None: it loads them.
-function trackModalAlbumDetailsAtOnce(albumKey, albumId) {
+// or a merge). None: it loads them. A card rendered before a library change (`stale`) skips the loaded details: only
+// the copy, which asks the server for exactly its album id, may stand in until the server answers.
+function trackModalAlbumDetailsAtOnce(albumKey, albumId, { stale = false } = {}) {
   const normalizedAlbumKey = String(albumKey || '').trim();
-  const loaded = getCachedHydratedTrackModalAlbum(normalizedAlbumKey);
+  const loaded = stale ? null : getCachedHydratedTrackModalAlbum(normalizedAlbumKey);
   if (loaded || typeof findOpenedAlbumDetails !== 'function') return loaded;
   const copy = findOpenedAlbumDetails(normalizedAlbumKey, albumId);
   const card = copy ? getIndexedAlbum(normalizedAlbumKey) : null;
@@ -1186,8 +1211,12 @@ function openTrackModal(album, options = {}) {
   }
   // Details already in memory render at once, never behind a loading frame.
   let detailsAlbum = album;
-  const detailsAtOnce = albumRequiresHydration(albumWithPlaybackContext) && albumWithPlaybackContext.refresh_identity !== true
-    ? trackModalAlbumDetailsAtOnce(getAlbumRequestKey(albumWithPlaybackContext), albumWithPlaybackContext.album_id || albumWithPlaybackContext.id)
+  const detailsAtOnce = albumRequiresHydration(albumWithPlaybackContext)
+    ? trackModalAlbumDetailsAtOnce(
+      getAlbumRequestKey(albumWithPlaybackContext),
+      albumWithPlaybackContext.album_id || albumWithPlaybackContext.id,
+      { stale: albumWithPlaybackContext.refresh_identity === true },
+    )
     : null;
   if (detailsAtOnce) {
     detailsAlbum = overlayPendingTagEditMembership(detailsAtOnce, albumWithPlaybackContext);
@@ -1267,11 +1296,7 @@ function openTrackModal(album, options = {}) {
   hideVersionContextMenu();
   renderTrackModalRelease(state.modalReleases[state.modalReleaseIndex]);
   markAlbumOpenPhase('rendered');
-  // Details the server sent are kept once shown (album-details-cache.js); an edit not yet saved is never kept.
-  if (typeof rememberOpenedAlbumDetails === 'function'
-    && !(typeof hasPendingTagEditViewMutations === 'function' && hasPendingTagEditViewMutations())) {
-    rememberOpenedAlbumDetails(detailsAlbum, trackModalHydratedAlbumDetailsLru.get(detailsAlbum)?.etag);
-  }
+  rememberShownTrackModalAlbumDetails(detailsAlbum);
   els.overlay.hidden = false;
   document.body.classList.add('modal-open');
   if (typeof presentMobileAlbumPage === 'function') presentMobileAlbumPage(albumWithPlaybackContext);
@@ -1307,6 +1332,7 @@ function completeTrackModalTrackRows(album) {
     state.modalReleases[state.modalReleaseIndex] = updated;
     if (coverArrived) renderTrackModalRelease(updated);
     if (typeof applyAlbumTrackRows === 'function') applyAlbumTrackRows(getTrackModalElements().list, details.track_rows);
+    rememberShownTrackModalAlbumDetails(updated);
   }).catch((error) => {
     console.error('[AlbumHaven][AlbumDetails] Failed to load track credits.', error);
   });

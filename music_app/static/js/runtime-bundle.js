@@ -24546,11 +24546,19 @@ function setLightboxLoadingPresentation(imageElement, loadingElement, isLoading,
   imageElement.hidden = false;
 }
 
+// The viewer names the real cover address of the picture it shows: a decoded page picture's src is a blob:.
+function setLightboxImageSource(imageElement, src, productionSrc = src) {
+  imageElement.src = src;
+  const production = String(productionSrc || '').trim();
+  if (production) imageElement.setAttribute?.('data-production-cover-src', production);
+  else imageElement.removeAttribute?.('data-production-cover-src');
+}
+
 // Shows a source whose picture has decoded: the swap paints it at once, never an empty frame.
 function showDecodedLightboxSource(imageElement, source, sourceIndex) {
   clearActiveLightboxSourceTimeout();
   state.lightbox.activeSourceShown = true;
-  imageElement.src = source;
+  setLightboxImageSource(imageElement, source);
   const { loading } = getLightboxElements();
   setLightboxLoadingPresentation(imageElement, loading, false, state.lightbox.activeAlt || 'Full-size album cover');
   if (imageElement.classList?.remove) imageElement.classList.remove('is-unavailable');
@@ -24706,7 +24714,7 @@ function startLightboxPreviewLoad(imageElement, loadToken, previewSrc) {
     if (state.lightbox.activePreviewLoader !== previewLoader) return;
     state.lightbox.activePreviewLoader = null;
     if (Number(loadToken) !== Number(state.lightbox.loadToken || 0) || state.lightbox.activeSourceShown) return;
-    imageElement.src = source;
+    setLightboxImageSource(imageElement, source);
     setLightboxLoadingPresentation(imageElement, getLightboxElements().loading, false, state.lightbox.activeAlt);
   }, () => {});
   previewLoader.src = source;
@@ -24741,7 +24749,8 @@ function applyLightboxImageItem(item) {
     ? openingPreview.preview : decodedLightboxPreviewOnPage(item);
   const showingPicture = !els.image.hidden && Boolean(String(els.image.src || '').trim());
   if (decodedPreview) {
-    els.image.src = decodedPreview;
+    // The page picture is this item's decoded preview, so the viewer names that preview's real address.
+    setLightboxImageSource(els.image, decodedPreview, item.previewSrc);
     setLightboxLoadingPresentation(els.image, els.loading, false, state.lightbox.activeAlt);
   } else {
     // A step to a cover no page picture has decoded: the picture already on screen stays while the cover's smallest
@@ -24752,7 +24761,10 @@ function applyLightboxImageItem(item) {
       startLightboxPreviewLoad(els.image, loadToken, item.previewSrc);
     } else {
       setLightboxLoadingPresentation(els.image, els.loading, true);
-      if (typeof els.image.removeAttribute === 'function') els.image.removeAttribute('src');
+      if (typeof els.image.removeAttribute === 'function') {
+        els.image.removeAttribute('src');
+        els.image.removeAttribute('data-production-cover-src');
+      }
     }
   }
   startLightboxSourcePreload(els.image, loadToken, preloadedFullSize);
@@ -25426,9 +25438,12 @@ function cacheHydratedTrackModalAlbum(albumKey, album, options = {}) {
       .some((cachedAlbum) => cachedAlbum === replacedAlbum);
     if (!remainsCached) trackModalHydratedAlbumDetailsLru.delete(replacedAlbum);
   });
-  // The ETag of a server answer, so the page can keep it once opened (album-details-cache.js).
+  // The ETag of a server answer, so the page can keep it once opened (album-details-cache.js). `keepOpenedCopies`: the
+  // caller (a tag save) has already dropped the copies of the albums it changed; the rest stay.
   const etag = options.etag || (typeof albumDetailsAnswerEtag === 'function' ? albumDetailsAnswerEtag(album) : '');
-  if (typeof updateOpenedAlbumDetails === 'function') updateOpenedAlbumDetails(aliases, resolvedAlbum, etag);
+  if (typeof updateOpenedAlbumDetails === 'function' && !options.keepOpenedCopies) {
+    updateOpenedAlbumDetails(aliases, resolvedAlbum, etag);
+  }
   trackModalHydratedAlbumDetailsLru.delete(resolvedAlbum);
   trackModalHydratedAlbumDetailsLru.set(
     resolvedAlbum,
@@ -25460,6 +25475,27 @@ function cacheHydratedTrackModalAlbum(albumKey, album, options = {}) {
       });
     }
   }
+}
+
+// The loaded server answer for the release [album] shows, with its ETag, found by its keys and album id: the album
+// shown is often another object than the answer (its full gallery card, whose rows the answer adds afterwards).
+function loadedTrackModalAlbumDetails(album) {
+  const albumId = Number(album?.album_id || album?.id || 0);
+  for (const alias of getTrackModalAlbumKeyAliases(getAlbumRequestKey(album), album)) {
+    const loaded = trackModalHydratedAlbumDetails.get(alias);
+    const etag = loaded && trackModalHydratedAlbumDetailsLru.get(loaded)?.etag;
+    if (etag && Number(loaded.album_id || loaded.id || 0) === albumId) return { album: loaded, etag };
+  }
+  return null;
+}
+
+// Details the server sent are kept once Album Details shows them (album-details-cache.js); an edit not yet saved is
+// never kept.
+function rememberShownTrackModalAlbumDetails(album) {
+  if (typeof rememberOpenedAlbumDetails !== 'function'
+    || (typeof hasPendingTagEditViewMutations === 'function' && hasPendingTagEditViewMutations())) return;
+  const loaded = loadedTrackModalAlbumDetails(album);
+  rememberOpenedAlbumDetails(loaded?.album || album, loaded?.etag);
 }
 
 // A save drops the albums' copies kept once opened too; a library change keeps them, to show at once and check.
@@ -25707,10 +25743,11 @@ function albumDetailsAnswerIsComplete(album) {
 
 // The details an album opens with at once: those loaded, else the copy kept when it was last opened, checked once in
 // the background (album-details-cache.js), unless its card already names other tracks or another release (a split
-// or a merge). None: it loads them.
-function trackModalAlbumDetailsAtOnce(albumKey, albumId) {
+// or a merge). None: it loads them. A card rendered before a library change (`stale`) skips the loaded details: only
+// the copy, which asks the server for exactly its album id, may stand in until the server answers.
+function trackModalAlbumDetailsAtOnce(albumKey, albumId, { stale = false } = {}) {
   const normalizedAlbumKey = String(albumKey || '').trim();
-  const loaded = getCachedHydratedTrackModalAlbum(normalizedAlbumKey);
+  const loaded = stale ? null : getCachedHydratedTrackModalAlbum(normalizedAlbumKey);
   if (loaded || typeof findOpenedAlbumDetails !== 'function') return loaded;
   const copy = findOpenedAlbumDetails(normalizedAlbumKey, albumId);
   const card = copy ? getIndexedAlbum(normalizedAlbumKey) : null;
@@ -26279,8 +26316,12 @@ function openTrackModal(album, options = {}) {
   }
   // Details already in memory render at once, never behind a loading frame.
   let detailsAlbum = album;
-  const detailsAtOnce = albumRequiresHydration(albumWithPlaybackContext) && albumWithPlaybackContext.refresh_identity !== true
-    ? trackModalAlbumDetailsAtOnce(getAlbumRequestKey(albumWithPlaybackContext), albumWithPlaybackContext.album_id || albumWithPlaybackContext.id)
+  const detailsAtOnce = albumRequiresHydration(albumWithPlaybackContext)
+    ? trackModalAlbumDetailsAtOnce(
+      getAlbumRequestKey(albumWithPlaybackContext),
+      albumWithPlaybackContext.album_id || albumWithPlaybackContext.id,
+      { stale: albumWithPlaybackContext.refresh_identity === true },
+    )
     : null;
   if (detailsAtOnce) {
     detailsAlbum = overlayPendingTagEditMembership(detailsAtOnce, albumWithPlaybackContext);
@@ -26360,11 +26401,7 @@ function openTrackModal(album, options = {}) {
   hideVersionContextMenu();
   renderTrackModalRelease(state.modalReleases[state.modalReleaseIndex]);
   markAlbumOpenPhase('rendered');
-  // Details the server sent are kept once shown (album-details-cache.js); an edit not yet saved is never kept.
-  if (typeof rememberOpenedAlbumDetails === 'function'
-    && !(typeof hasPendingTagEditViewMutations === 'function' && hasPendingTagEditViewMutations())) {
-    rememberOpenedAlbumDetails(detailsAlbum, trackModalHydratedAlbumDetailsLru.get(detailsAlbum)?.etag);
-  }
+  rememberShownTrackModalAlbumDetails(detailsAlbum);
   els.overlay.hidden = false;
   document.body.classList.add('modal-open');
   if (typeof presentMobileAlbumPage === 'function') presentMobileAlbumPage(albumWithPlaybackContext);
@@ -26400,6 +26437,7 @@ function completeTrackModalTrackRows(album) {
     state.modalReleases[state.modalReleaseIndex] = updated;
     if (coverArrived) renderTrackModalRelease(updated);
     if (typeof applyAlbumTrackRows === 'function') applyAlbumTrackRows(getTrackModalElements().list, details.track_rows);
+    rememberShownTrackModalAlbumDetails(updated);
   }).catch((error) => {
     console.error('[AlbumHaven][AlbumDetails] Failed to load track credits.', error);
   });
@@ -36850,19 +36888,33 @@ async function watchSaveTask(taskId, context = {}) {
   settleTagEditViewMutation(tagEditMutationClaim);
 }
 
+// The copies of Album Details kept once opened are not touched here: forgetTagEditedAlbumDetails drops only those of
+// the albums the save changed, and every other card the save's answer refreshes leaves its copy alone.
 function cacheTagEditCandidateAlbums(candidates, sourceAliasOwner, sourceAliases, options = {}) {
   if (typeof cacheHydratedTrackModalAlbum !== 'function') return;
+  const cacheOptions = { ...options, keepOpenedCopies: true };
   candidates.filter((candidate) => candidate !== sourceAliasOwner).forEach((candidate) => {
     const candidateRequestKey = String(getAlbumRequestKey(candidate) || '').trim();
-    cacheHydratedTrackModalAlbum(candidateRequestKey, candidate, options);
+    cacheHydratedTrackModalAlbum(candidateRequestKey, candidate, cacheOptions);
   });
   if (!sourceAliasOwner) return;
   const sourceRequestKey = String(getAlbumRequestKey(sourceAliasOwner) || '').trim();
   cacheHydratedTrackModalAlbum(
     sourceRequestKey,
     sourceAliasOwner,
-    { ...options, aliases: sourceAliases },
+    { ...cacheOptions, aliases: sourceAliases },
   );
+}
+
+// A tag save drops the kept copies (album-details-cache.js) of the album it edited and of any album its tracks moved
+// to, so an old copy never shows over the user's change. The other albums its answer names keep theirs.
+function forgetTagEditedAlbumDetails(originalAlbum, candidates) {
+  if (typeof forgetOpenedAlbumDetails !== 'function' || typeof getTrackModalAlbumKeyAliases !== 'function') return;
+  const originalPaths = getAlbumTrackPaths(originalAlbum);
+  const edited = [originalAlbum, ...candidates.filter((candidate) => (
+    albumsShareLogicalReleaseIdentity(candidate, originalAlbum) || albumsShareTrackPath(candidate, originalPaths)
+  ))];
+  forgetOpenedAlbumDetails(edited.flatMap((album) => getTrackModalAlbumKeyAliases(getAlbumRequestKey(album), album)));
 }
 
 function preserveHydratedModalAfterFailedSave(candidate, originalAlbum, enabled = false) {
@@ -36958,6 +37010,7 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
         : completeTagEditMergeDestination(candidate)
     ));
   if (!candidates.length) return;
+  forgetTagEditedAlbumDetails(originalAlbum, candidates);
   if (!modalOpen) {
     if (typeof cacheHydratedTrackModalAlbum !== 'function') return;
     const aliases = new Set([
@@ -57205,6 +57258,14 @@ function isCoverDecodedOnPage(coverSrc) {
   ));
 }
 
+// The picture of a cover already on hand, to draw at once: the address itself when a page image decoded it, else the
+// preview cache's picture of it (the gallery card's object URL). '' when neither holds one.
+function decodedCoverDisplaySrc(coverSrc) {
+  if (isCoverDecodedOnPage(coverSrc)) return coverSrc;
+  return typeof galleryCoverPreviewCache !== 'undefined' && typeof galleryCoverPreviewCache.heldDisplayUrl === 'function'
+    ? galleryCoverPreviewCache.heldDisplayUrl(coverSrc) : '';
+}
+
 // A changed cover never blanks the one on screen: it loads and decodes off the page first. One
 // already decoded on the page, such as the cover just picked in Cover Look Up, needs no second
 // load, but its new element still decodes before the swap, since its src completes only in a
@@ -57923,15 +57984,17 @@ function renderTrackModalRelease(album) {
       } else {
         coverImageSlot.outerHTML = coverVisualHtml;
         modalCoverImage = els.cover.querySelector('.track-modal-cover-visual img');
-        // A picture already decoded on the page (the card just saved in Cover Look Up) shows with the artbox, never
-        // after an empty loading card (owner 2026-12-09).
-        if (modalCoverImage instanceof HTMLImageElement && isCoverDecodedOnPage(coverSrc)) {
+        // A picture already decoded on the page (the card just saved in Cover Look Up) or held by the preview cache
+        // (the gallery card's, on a reopen) shows with the artbox, never after an empty loading card (owner
+        // 2026-12-09, FTC-ALBUM-DETAILS-045). The image still names the cover's real address; the picture on hand is
+        // never loaded again, and the image's own load and error handlers finish it.
+        const decodedSrc = modalCoverImage instanceof HTMLImageElement ? decodedCoverDisplaySrc(coverSrc) : '';
+        if (decodedSrc) {
           modalCoverImage.setAttribute('data-production-cover-src', coverSrc);
-          modalCoverImage.setAttribute('src', coverSrc);
-          if (modalCoverImage.complete && modalCoverImage.naturalWidth > 0) {
-            handleTrackModalCoverImageLoad(modalCoverImage);
-            mountedPictureShown = true;
-          }
+          if (decodedSrc !== coverSrc) galleryCoverPreviewCache.retainImageObjectUrl(modalCoverImage, decodedSrc);
+          modalCoverImage.setAttribute('src', decodedSrc);
+          if (modalCoverImage.complete && modalCoverImage.naturalWidth > 0) handleTrackModalCoverImageLoad(modalCoverImage);
+          mountedPictureShown = true;
         }
       }
       if (
@@ -60807,6 +60870,15 @@ class GalleryCoverPreviewCache {
     if (this.pageDecodedUrls.size > MAX_PAGE_DECODED_COVER_URLS) {
       this.pageDecodedUrls.delete(this.pageDecodedUrls.values().next().value);
     }
+  }
+
+  // The picture this cache already holds for a cover's real address (its object URL, or the address a page image
+  // decoded), read at once with no fetch; '' when it holds none.
+  heldDisplayUrl(productionUrl) {
+    const normalizedUrl = this.normalizeProductionUrl(productionUrl);
+    if (!normalizedUrl) return '';
+    if (this.pageDecodedUrls.has(normalizedUrl)) return normalizedUrl;
+    return this.activeObjectUrls.get(normalizedUrl) || '';
   }
 
   hasActive(productionUrl) {

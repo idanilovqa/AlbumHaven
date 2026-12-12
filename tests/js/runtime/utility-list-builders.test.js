@@ -2300,6 +2300,35 @@ test('updateOpenTrackModalAfterTagEdit gives a merge destination the whole album
   assert.equal(cacheCalls.find(({ albumKey }) => albumKey === destination.key).album.tracks.length, 14);
 });
 
+// FTC-ALBUM-DETAILS-045 (hosted run 48825551369): a save answers with every album of the artist as refreshed cards.
+// Only the album it edited loses the copy Album Details kept once opened; the other albums keep theirs.
+test('a tag save drops the kept Album Details copy of the album it edited only, never of the other cards it refreshes', () => {
+  const context = loadHelpers();
+  const kept = new Set(['genre-album', 'title-album', 'year-album']);
+  const forget = (keys) => keys.forEach((key) => kept.delete(key));
+  context.forgetOpenedAlbumDetails = forget;
+  context.getTrackModalAlbumKeyAliases = (albumKey) => [albumKey];
+  context.getAlbumRequestKey = (album) => String(album?.key || '');
+  context.getAlbumIdentity = (album) => String(album?.key || '');
+  // As track-modal-lightbox-helpers.js: caching a card without an ETag drops its copy unless the caller kept it.
+  context.cacheHydratedTrackModalAlbum = (albumKey, album, options = {}) => {
+    if (!options.keepOpenedCopies) forget([albumKey]);
+  };
+  const card = (key, name, year) => ({
+    key, name, album_artist: 'E2E Rarity Artist', year, preview_only: true, track_count_preview: 18,
+  });
+  const edited = { ...card('genre-album', 'Sparse Genre Edit Fixture', 2003), tracks: [{ path: 'genre/01.mp3' }] };
+  context.document.getElementById = () => ({ hidden: true });
+
+  context.updateOpenTrackModalAfterTagEdit(edited, [
+    card('genre-album', 'Sparse Genre Edit Fixture', 2003),
+    card('title-album', 'Sparse Title Edit Fixture', 2002),
+    card('year-album', 'Sparse Year Edit Fixture', 2004),
+  ]);
+
+  assert.deepEqual([...kept].sort(), ['title-album', 'year-album']);
+});
+
 test('updateOpenTrackModalAfterTagEdit preserves the newly hydrated post-edit source over an empty canonical preview', () => {
   const context = loadHelpers();
   const originalTracks = Array.from({ length: 13 }, (_value, index) => ({

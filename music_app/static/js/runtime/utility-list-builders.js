@@ -3217,19 +3217,33 @@ async function watchSaveTask(taskId, context = {}) {
   settleTagEditViewMutation(tagEditMutationClaim);
 }
 
+// The copies of Album Details kept once opened are not touched here: forgetTagEditedAlbumDetails drops only those of
+// the albums the save changed, and every other card the save's answer refreshes leaves its copy alone.
 function cacheTagEditCandidateAlbums(candidates, sourceAliasOwner, sourceAliases, options = {}) {
   if (typeof cacheHydratedTrackModalAlbum !== 'function') return;
+  const cacheOptions = { ...options, keepOpenedCopies: true };
   candidates.filter((candidate) => candidate !== sourceAliasOwner).forEach((candidate) => {
     const candidateRequestKey = String(getAlbumRequestKey(candidate) || '').trim();
-    cacheHydratedTrackModalAlbum(candidateRequestKey, candidate, options);
+    cacheHydratedTrackModalAlbum(candidateRequestKey, candidate, cacheOptions);
   });
   if (!sourceAliasOwner) return;
   const sourceRequestKey = String(getAlbumRequestKey(sourceAliasOwner) || '').trim();
   cacheHydratedTrackModalAlbum(
     sourceRequestKey,
     sourceAliasOwner,
-    { ...options, aliases: sourceAliases },
+    { ...cacheOptions, aliases: sourceAliases },
   );
+}
+
+// A tag save drops the kept copies (album-details-cache.js) of the album it edited and of any album its tracks moved
+// to, so an old copy never shows over the user's change. The other albums its answer names keep theirs.
+function forgetTagEditedAlbumDetails(originalAlbum, candidates) {
+  if (typeof forgetOpenedAlbumDetails !== 'function' || typeof getTrackModalAlbumKeyAliases !== 'function') return;
+  const originalPaths = getAlbumTrackPaths(originalAlbum);
+  const edited = [originalAlbum, ...candidates.filter((candidate) => (
+    albumsShareLogicalReleaseIdentity(candidate, originalAlbum) || albumsShareTrackPath(candidate, originalPaths)
+  ))];
+  forgetOpenedAlbumDetails(edited.flatMap((album) => getTrackModalAlbumKeyAliases(getAlbumRequestKey(album), album)));
 }
 
 function preserveHydratedModalAfterFailedSave(candidate, originalAlbum, enabled = false) {
@@ -3325,6 +3339,7 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
         : completeTagEditMergeDestination(candidate)
     ));
   if (!candidates.length) return;
+  forgetTagEditedAlbumDetails(originalAlbum, candidates);
   if (!modalOpen) {
     if (typeof cacheHydratedTrackModalAlbum !== 'function') return;
     const aliases = new Set([

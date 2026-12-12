@@ -1207,12 +1207,15 @@ class VirtualArtistGrid {
     });
     // Each changed row contributes a prefix delta to later content. Build this
     // small index from the mounted union, never scan the inventory on a frame.
-    const changes = Array.from(rows, row => ({
-      end: row.top + row.height,
-      delta: Math.max(...row.keys.map((key, index) => (
+    // A row is as tall as its tallest card, as in the settled grid: its body is the tallest body in it.
+    const rowBodies = new Map();
+    const changes = Array.from(rows, (row) => {
+      const body = Math.max(...row.keys.map((key, index) => (
         preview.mode === 'covers' ? 0 : preview.bodyHeights.get(key) ?? row.bodyHeights[index]
-      ))) - Math.max(...row.bodyHeights),
-    })).sort((a, b) => a.end - b.end);
+      )));
+      rowBodies.set(row, body);
+      return { end: row.top + row.height, delta: body - Math.max(...row.bodyHeights) };
+    }).sort((a, b) => a.end - b.end);
     let totalDelta = 0;
     changes.forEach(change => { totalDelta += change.delta; change.prefix = totalDelta; });
     const shift = y => {
@@ -1230,7 +1233,7 @@ class VirtualArtistGrid {
       bottom,
       point(key) {
         const point = layout.cards.get(key);
-        return point ? { ...point, y: point.y + shift(point.y) } : null;
+        return point ? { ...point, y: point.y + shift(point.y), rowBody: rowBodies.get(point.row) } : null;
       },
       section: (key) => {
         const section = layout.sections.get(key);
@@ -1268,7 +1271,8 @@ class VirtualArtistGrid {
     const currentWidth = mix(endpoints[low].cardWidth, endpoints[high].cardWidth);
     // Batch width writes before reading natural heights: wrapped titles, rating
     // and metadata rows can change height as a card crosses a container query.
-    preview.cards.forEach(card => { card.style.width = `${currentWidth}px`; });
+    // A card's natural height is read with its row height released.
+    preview.cards.forEach((card) => { card.style.width = `${currentWidth}px`; card.style.height = 'auto'; });
     preview.cards.forEach((card, key) => {
       preview.bodyHeights.set(key, Math.max(0, card.getBoundingClientRect().height - currentWidth));
     });
@@ -1298,6 +1302,9 @@ class VirtualArtistGrid {
       if (!first || !second) return;
       card.style.left = `${mix(first.x, second.x)}px`;
       card.style.top = `${mix(first.y, second.y) + shift}px`;
+      // Every card takes its row's height (owner 2026-12-11), as the settled grid stretches it: a card does not
+      // shrink to its own content beside a taller neighbour. Between two layouts it moves between their rows.
+      if (preview.mode !== 'covers') card.style.height = `${currentWidth + mix(first.rowBody, second.rowBody)}px`;
     });
     preview.sections.forEach((node, key) => {
       const first = a.section(key), second = b.section(key);

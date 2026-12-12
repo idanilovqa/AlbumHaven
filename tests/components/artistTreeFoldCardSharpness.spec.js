@@ -14,7 +14,7 @@ const FRAME = [255, 0, 255];
 
 // Artists [name, own albums, featured albums]: given primary and family artists, the gallery shows the primary
 // artists, then the Family label and the family artists; otherwise every artist without a label. An optional
-// cardMinWidth sets the card size (230px by default).
+// cardMinWidth sets the card size (230px by default), and titles names albums by key ("Artist-2").
 const FALLBACK_ARTISTS = { fallback: [['Alpha Fixture Band', 12, 0], ['Beta Fixture Band', 12, 0]] };
 
 async function mountShellGallery(page, artists = FALLBACK_ARTISTS) {
@@ -83,7 +83,7 @@ async function mountShellGallery(page, artists = FALLBACK_ARTISTS) {
   }
   await page.addScriptTag({ content: `${gridSource.slice(0, gridSource.indexOf('const virtualGrid ='))}
     var virtualGrid = new VirtualArtistGrid();` });
-  await page.evaluate(({ cardMinWidth = 230, ...artistsByKind }) => {
+  await page.evaluate(({ cardMinWidth = 230, titles = {}, ...artistsByKind }) => {
     for (const method of ['activateGalleryCoverImages', 'scheduleSelectedFamilyCoverPrefetch', 'primeVisibleCoverImages', 'prewarmVisibleAlbumDetails']) {
       virtualGrid[method] = () => {};
     }
@@ -96,7 +96,7 @@ async function mountShellGallery(page, artists = FALLBACK_ARTISTS) {
     for (let x = 0; x < 256; x += 2) context.fillRect(x, 0, 1, 256);
     const cover = canvas.toDataURL();
     const groups = kind => (artistsByKind[kind] || []).map(([artist, own, featured]) => ({ artist,
-      albums: Array.from({ length: own + featured }, (_, index) => ({ key: `${artist}-${index}`, name: `${artist} ${index}`,
+      albums: Array.from({ length: own + featured }, (_, index) => ({ key: `${artist}-${index}`, name: titles[`${artist}-${index}`] ?? `${artist} ${index}`,
         ...(index >= own ? { artist_relationship: 'featured' } : {}) })) }));
     virtualGrid.setGroups(groups('primary'), groups('family'), groups('fallback'), { showArtistSectionHeaders: true }, {
       mode: 'cards', cardMinWidth,
@@ -279,11 +279,20 @@ function readIndentAndSpacing() {
       familyLabel: divider ? [left(divider)] : [],
       firstCard: cards.length ? [Math.min(...cards.map(left))] : [],
     },
+    // The visible card rows, top to bottom: each card's body (its height beyond its square cover), and whether the
+    // row holds the two-line title.
+    rows: Object.values(cards.reduce((rows, element) => {
+      const top = Math.round(box(element).top * 2) / 2;
+      (rows[top] ||= { top, bodies: [], twoLines: false }).bodies.push(Math.round((box(element).height - box(element).width) * 100) / 100);
+      if (element.dataset.galleryCardKey === 'Hans Zimmer-1') rows[top].twoLines = true;
+      return rows;
+    }, {})).sort((first, second) => first.top - second.top),
     // Where the Family label sits in the gallery's viewport.
     familyLabelTop: divider ? Math.round((box(divider).top - scroll.top) * 100) / 100 : null,
     gap: {
       familyLabelToHeader: gap(divider, header("Spock's Beard")),
-      headerToCards: gap(header('10cc'), card('10cc-0')) ?? gap(header("Spock's Beard"), card("Spock's Beard-0")),
+      headerToCards: gap(header('10cc'), card('10cc-0')) ?? gap(header("Spock's Beard"), card("Spock's Beard-0"))
+        ?? gap(header('Hans Zimmer'), card('Hans Zimmer-0')),
       featuredLabelToCards: gap(featured, card('10cc-4')),
     },
   };
@@ -412,4 +421,46 @@ test('a family view that starts with the Family label, and a Family label off sc
   // The distance a settled Family label keeps to the artist under it, from the first part.
   const seen = expectSettledFrames(recorded, { ...offScreen, gap: { ...offScreen.gap, familyLabelToHeader: settled.gap.familyLabelToHeader } });
   expect(seen.has('familyLabelToHeader'), 'the Family label never came on screen during the motion').toBe(true);
+});
+
+// Owner 2026-12-11: the settled gallery gives every card in a row the height of the row's tallest card, here the
+// card whose title takes two lines. While the side panel folds and unfolds, every card in a row keeps that settled
+// row height, and the artist header keeps its settled distance to the first row; nothing shrinks and then jumps back.
+test('collapse and expand keep every card in a row at the settled row height and the artist header at its settled distance from the first row on every frame', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mountShellGallery(page, {
+    fallback: [['Hans Zimmer', 14, 0], ['Lisa Gerrard', 6, 0]],
+    titles: { 'Hans Zimmer-1': 'The Lion King (Expanded Score) Original Motion Picture Soundtrack' },
+  });
+  await page.evaluate(() => { document.documentElement.dataset.compactPlayerMotion = 'slow'; });
+  await page.evaluate(() => new Promise(resolve => setTimeout(() => requestAnimationFrame(resolve), 300)));
+  const settled = await page.evaluate(readIndentAndSpacing);
+  expect(settled.gap.headerToCards, 'the artist header and its first row are on screen').not.toBeNull();
+  // The settled rows: every card in a row as tall as the row, the two-line row taller than the others. A card is as
+  // wide as its cover is tall, so its body (height beyond the cover) is what a row's tallest title sets.
+  const spread = row => Math.max(...row.bodies) - Math.min(...row.bodies);
+  for (const row of settled.rows) expect(spread(row), `settled row at ${row.top}`).toBeLessThanOrEqual(0.5);
+  const twoLineBody = settled.rows.find(row => row.twoLines).bodies[0];
+  const oneLineBody = settled.rows.find(row => !row.twoLines).bodies[0];
+  expect(twoLineBody - oneLineBody, 'the two-line title makes its row taller').toBeGreaterThan(5);
+  for (const direction of ['collapse', 'expand']) {
+    const recorded = await recordMotion(page, `${direction}-row-height-mid-motion.png`);
+    const seen = expectSettledFrames(recorded, settled);
+    expect(seen.has('headerToCards'), 'the artist header and its first row stayed on screen').toBe(true);
+    for (const [index, frame] of recorded.entries()) {
+      for (const row of frame.rows) {
+        const where = `${direction} frame ${index}: row at ${row.top} has bodies ${row.bodies.join(', ')}`;
+        // Cards side by side are equally tall, and none is shorter than a one-line row or taller than the two-line
+        // row. The two-line title's row is the two-line height; any other row of cards that share it is one-line.
+        // A lone card moving between a one-line and the two-line row may be between the two.
+        expect(spread(row), where).toBeLessThanOrEqual(0.5);
+        for (const body of row.bodies) {
+          expect(body, where).toBeGreaterThanOrEqual(oneLineBody - 0.5);
+          expect(body, where).toBeLessThanOrEqual(twoLineBody + 0.5);
+        }
+        if (row.twoLines) expect(Math.abs(row.bodies[0] - twoLineBody), where).toBeLessThanOrEqual(0.5);
+        else if (row.bodies.length > 1) expect(Math.abs(row.bodies[0] - oneLineBody), where).toBeLessThanOrEqual(0.5);
+      }
+    }
+  }
 });

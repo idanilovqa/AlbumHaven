@@ -798,8 +798,8 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     })}\n`);
     return { ok: true, report };
   };
-  // Freezes ready after one settled start as the started image, its rows and the media it wrote
-  // together. On the proving shard only, a second start then shows it writes nothing new (reported; a
+  // Freezes ready after one settled start, with the shared albums' playback caches, as the started image,
+  // its rows and the media it wrote together. On the proving shard only, a second start then shows it writes nothing new (reported; a
   // write there is startup work that never settles). Leaves the job database dirty and the media
   // equal to the started image's.
   const settleStartedImage = () => {
@@ -808,11 +808,16 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     if (first.error || first.status !== 0) return { ok: false };
     const firstWrites = reportStartWrites(1, 'ready');
     if (firstWrites.signal) return firstWrites;
+    // The shared albums' playback caches, built by the app's own playback writers after the report so it
+    // shows the start's writes alone (functional-golden-image.py PLAYBACK_CACHE_FOLDERS).
+    const caches = runImage('prepare', '', ['--preparation=playback']);
+    if (caches.signal) return { signal: caches.signal };
     const captured = runMediaCheckpoint('capture');
     if (captured.signal) return { signal: captured.signal };
     const frozen = runImage('freeze');
     if (frozen.signal) return { signal: frozen.signal };
-    if (!firstWrites.ok || captured.error || captured.status !== 0 || frozen.error || frozen.status !== 0) {
+    if (!firstWrites.ok || caches.error || caches.status !== 0 || captured.error || captured.status !== 0
+      || frozen.error || frozen.status !== 0) {
       return { ok: false };
     }
     if (!provesSettledStart) return { ok: true };
@@ -1032,6 +1037,15 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   const mediaRestoreResult = runMediaCheckpoint('restore', previousInvocation, mediaVariant);
   if (mediaRestoreResult.signal) return { exitCode: 1, signal: mediaRestoreResult.signal };
   if (mediaRestoreResult.unowned || mediaRestoreResult.error || mediaRestoreResult.status !== 0) failed = true;
+  if (mediaVariant === 'started') {
+    // After every restore of the shard: the started image's playback cache rows still match their files'
+    // size and modified time, so no case rebuilds them (functional-golden-image.py stale_playback_caches).
+    const startedResult = runImage('restore', 'started');
+    if (startedResult.signal) return { exitCode: 1, signal: startedResult.signal };
+    const cachesResult = startedResult.error || startedResult.status !== 0 ? startedResult : runImage('playback-caches');
+    if (cachesResult.signal) return { exitCode: 1, signal: cachesResult.signal };
+    if (cachesResult.error || cachesResult.status !== 0) failed = true;
+  }
   if (mediaVariant !== 'ready') {
     const mediaReadyResult = runMediaCheckpoint('restore');
     if (mediaReadyResult.signal) return { exitCode: 1, signal: mediaReadyResult.signal };

@@ -1,4 +1,5 @@
 import { BasePage } from './basePage.js';
+import { waitForSettledMotion } from '../helpers/settledMotion.js';
 
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -453,6 +454,9 @@ export class UtilityLoopEntryCard extends BasePage {
   }
 
   async readLoopActionVisualSnapshot(entry) {
+    // A hover widens the pod over 150 ms; its eased tail sits within a layout quantum of the end, so measure the
+    // resting layout, not a frame of the transition.
+    await waitForSettledMotion(entry);
     const action = this.loopActionForEntry(entry);
     const [rootBounds, podBounds, entryBounds, mainBounds, timelineBounds] = await Promise.all([
       action.boundingBox(),

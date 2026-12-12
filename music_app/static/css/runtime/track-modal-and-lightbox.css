@@ -171,6 +171,19 @@
   user-select: none;
   animation: album-details-cover-settle 180ms ease-out;
 }
+/* The cover column's scroll range ends a fixed distance below each stack, past every card a shuffle moves (a rear
+   card's tilt, the pointer's 2px and the rising cover peek at most about 12px below the stack). The cards set that end
+   before: as a shuffle moved them it lost a pixel or more, and a column scrolled to its end jumped with it (owner
+   2026-12-11: "the first slightly moves vertically"). */
+.album-details-cover-stack::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  bottom: -13px;
+  height: 1px;
+  visibility: hidden;
+  pointer-events: none;
+}
 @keyframes album-details-cover-settle {
   from { opacity: 0.86; transform: translateY(2px); }
   to { opacity: 1; transform: translateY(0); }

@@ -164,3 +164,64 @@ test('stepping a three-cover main artbox leaves the second artbox exactly as it 
   await watchArtbox(page, SECOND);
   await expectStepsLeaveOtherArtbox(page, { stepped: MAIN, other: SECOND, activeIndexes: STEPS, src: '/art/a' });
 });
+
+// Owner report 2026-12-11: with both artboxes multi-cover and Album Details scrolled a little, a shuffle in the second
+// artbox moved the first slightly up and down ("this feeling of jitter"). A shuffle moves only the pictures inside the
+// stepped artbox: on every frame both artbox shells and every scroll position (the cover column, the Album Details
+// body, dialog and overlay, and the page) stay where they were.
+async function recordStepFrames(page, steppedSelector, step) {
+  return page.evaluate(({ steppedSelector, step, shellSelectors }) => new Promise((resolve) => {
+    const box = (selector) => {
+      const bounds = document.querySelector(selector).getBoundingClientRect();
+      return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+    };
+    const scrolls = () => ['#track-modal-cover', '.track-modal-body', '.track-modal-dialog', '#track-modal']
+      .map((selector) => document.querySelector(selector))
+      .concat(document.scrollingElement)
+      .map((element) => [element.scrollTop, element.scrollLeft]);
+    const read = () => ({ shells: shellSelectors.map(box), scrolls: scrolls() });
+    const frames = [read()];
+    document.querySelector(`${steppedSelector} [data-album-details-cover-step="${step}"]`).click();
+    frames.push(read());
+    let settledFrames = 0;
+    const tick = () => {
+      frames.push(read());
+      const shuffling = document.querySelector(`${steppedSelector} .album-details-cover-stack`)
+        ?.classList.contains('is-shuffling');
+      settledFrames = shuffling ? 0 : settledFrames + 1;
+      if (settledFrames >= 3 || frames.length > 400) resolve(frames);
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }), { steppedSelector, step, shellSelectors: [MAIN, SECOND] });
+}
+
+for (const [label, stepped] of [['the second', SECOND], ['the main', MAIN]]) {
+  test(`while Album Details is scrolled, stepping ${label} of two multi-cover artboxes moves nothing outside its pictures`, async ({ page }) => {
+    await mountAlbumDetails(page, { mainCovers: ['main', 'main-1', 'main-2'], secondCovers: ['a', 'b', 'c'] });
+    await expect.poll(() => page.locator('#track-modal-cover img').evaluateAll((images) => images
+      .every((image) => image.complete && image.naturalWidth > 0))).toBe(true);
+    const column = page.locator('#track-modal-cover');
+    const scrollable = await column.evaluate((node) => node.scrollHeight - node.clientHeight);
+    expect(scrollable, 'the cover column scrolls to the second artbox').toBeGreaterThan(40);
+    // Scrolled a little, as the owner had it, and to the end, where the second artbox shows whole.
+    for (const scrollTop of [37, scrollable]) {
+      await column.evaluate((node, top) => { node.scrollTop = top; }, scrollTop);
+      await expect.poll(() => column.evaluate((node) => node.scrollTop)).toBe(scrollTop);
+      await expectStepsMoveNothingElse(page, stepped);
+    }
+  });
+}
+
+async function expectStepsMoveNothingElse(page, stepped) {
+    for (const [step, activeIndex] of STEPS) {
+      const frames = await recordStepFrames(page, stepped, step);
+      await expect(page.locator(`${stepped} .album-details-cover-stack`))
+        .toHaveAttribute('data-album-details-cover-active-index', String(activeIndex));
+      const [before] = frames;
+      frames.forEach((frame, index) => {
+        expect(frame, `step ${step} to cover ${activeIndex + 1}, frame ${index} of ${frames.length}`).toEqual(before);
+      });
+    }
+}
+

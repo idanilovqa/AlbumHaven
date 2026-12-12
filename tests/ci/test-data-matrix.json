@@ -78708,6 +78708,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumDetailsArtboxIndependentStep.spec.js",
+    "case": "while Album Details is scrolled, stepping the second of two multi-cover artboxes moves nothing outside its pictures",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "scrolled-second-artbox-step-moves-nothing-outside-its-pictures"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsArtboxIndependentStep.spec.js",
+    "case": "while Album Details is scrolled, stepping the main of two multi-cover artboxes moves nothing outside its pictures",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "scrolled-main-artbox-step-moves-nothing-outside-its-pictures"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/galleryHeaderMobileActions.spec.js",
     "case": "desktop aligns artist, info, and country without a separator dot",
     "profile": null,

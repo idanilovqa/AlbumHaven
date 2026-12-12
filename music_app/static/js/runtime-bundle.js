@@ -63295,13 +63295,12 @@ class VirtualArtistGrid {
     this.setPinchStyle(this.topSpacerEl, { height: '0px' });
     this.setPinchStyle(this.bottomSpacerEl, { height: '0px' });
     this.setPinchStyle(this.scrollEl, { overflowX: 'hidden' });
-    // Where a pinch's moving cards are laid out from, read off the anchored card itself while it sits at top 0
-    // (mountPinchWindow). A fold takes it from where its first frame must put the anchor (drawPinchPreview).
-    if (!preview.fold) {
-      const origin = preview.cards.get(preview.anchorKey) || this.containerEl;
-      preview.contentOffset = origin.getBoundingClientRect().top
-        + this.scrollEl.scrollTop - this.scrollEl.getBoundingClientRect().top;
-    }
+    // Where the moving cards are laid out from, read off the anchored card itself while it sits at top 0
+    // (mountPinchWindow), not the gallery's own box (owner 2026-12-12, Sandbox1): any offset between the two moved
+    // every card 2px when the preview took over from the settled gallery, and back when it handed over.
+    const origin = preview.cards.get(preview.anchorKey) || this.containerEl;
+    preview.contentOffset = origin.getBoundingClientRect().top
+      + this.scrollEl.scrollTop - this.scrollEl.getBoundingClientRect().top;
     this.containerEl.setAttribute('data-mobile-pinch-preview', 'true');
     preview.prepared = true;
   }
@@ -63491,12 +63490,6 @@ class VirtualArtistGrid {
     // The scroll offset that holds the anchored artwork point under the finger. The browser keeps a whole-pixel
     // scroll offset, so the preview sets the rounded one and moves its whole stack by the remainder: the anchor
     // lands on its point, not up to half a pixel off, and every card keeps its place relative to the others.
-    // A fold's first frame is the settled gallery: its offset puts the anchor where the click found it, at the scroll
-    // offset it had, whatever stands between the cards and the scroll content (owner 2026-12-12, Sandbox1: a
-    // measured 2px moved every card up at the click and back down at the settle).
-    if (preview.fold && !Number.isFinite(preview.contentOffset)) {
-      preview.contentOffset = preview.anchor.scrollTop + preview.anchor.offsetTop - anchorY(a, b);
-    }
     const target = preview.anchor.scrollTop <= 1 ? 0
       : Math.max(0, Number(preview.contentOffset || 0) + anchorY(a, b) - preview.anchor.offsetTop);
     const scrollTop = Math.round(target);
@@ -63529,6 +63522,22 @@ class VirtualArtistGrid {
     this.containerEl.style.height = `${mix(a.height, b.height) + shift}px`;
     this.scrollEl.scrollTop = scrollTop;
     this.scrollEl.scrollLeft = 0;
+    // A fold's first draw, before the browser paints it, checks where the anchored card landed (owner 2026-12-12,
+    // Sandbox1: its origin measured 2px from where it was drawn, which moved every card up at the click and back at
+    // the settle). Any error is taken out of the origin and the frame is drawn again in the same task.
+    if (preview.fold && !preview.originChecked) {
+      preview.originChecked = true;
+      const anchorCard = preview.cards.get(preview.anchorKey);
+      // A scroll offset the browser clamped is not an origin error.
+      const error = anchorCard && preview.anchor.scrollTop > 1 && this.scrollEl.scrollTop === scrollTop
+        ?anchorCard.getBoundingClientRect().top - this.scrollEl.getBoundingClientRect().top - preview.anchor.offsetTop
+        : 0;
+      if (Math.abs(error) > 0.01) {
+        preview.contentOffset = Number(preview.contentOffset || 0) + error;
+        this.drawPinchPreview(preview);
+        return;
+      }
+    }
     this.primeVisibleCoverImages();
   }
 

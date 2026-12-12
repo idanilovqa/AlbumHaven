@@ -27,6 +27,9 @@ for (const selected of ['artists', 'custom-collections']) {
     for (const file of ['base.css', 'runtime/base-layout.css', 'app-chrome.css', 'button-component.css', 'navigation-tree.css', 'mobile-layout.css']) {
       await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
     }
+    // Each added sheet restyles the buttons, and .action-button eases its background over 150 ms: read the colours
+    // the drawer settles on, not one caught mid-transition.
+    await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)));
     const buttons = await page.locator('[data-library-navigation-mode]').evaluateAll((nodes) => nodes.map((node) => {
       const svg = node.querySelector('svg');
       const box = node.getBoundingClientRect();

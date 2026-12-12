@@ -262,14 +262,21 @@ export class NavigationPanelActions {
     const expected = Array.isArray(expectedNames)
       ? expectedNames.map((name) => String(name || '').trim()).filter(Boolean)
       : [];
+    // The names readRuntimeSidebarArtistNames reads: a search's whole list, or the root tree (0374), of which
+    // the page holds one window at its rank and the route the rest, so the held window and the tree's total
+    // are what the page itself can be waiting on.
     await this.navigationPanel.waitForPageCondition((expectedArtists) => {
-      const names = Array.isArray(state?.view?.artists_sidebar)
-        ? state.view.artists_sidebar
-          .map((item) => String(item?.artist_display || item?.artist || '').trim())
-          .filter(Boolean)
-        : [];
-      return names.length === expectedArtists.length
-        && names.every((name, index) => name === expectedArtists[index]);
+      const rows = Array.isArray(state?.view?.artists_sidebar) ? state.view.artists_sidebar : [];
+      const names = rows.map((item) => String(item?.artist_display || item?.artist || '').trim()).filter(Boolean);
+      const start = state?.view?.artists_sidebar_start;
+      if (!Number.isSafeInteger(start)) {
+        return names.length === expectedArtists.length
+          && names.every((name, index) => name === expectedArtists[index]);
+      }
+      return Number(state.view.artist_count || 0) === expectedArtists.length
+        && names.length === rows.length
+        && start + names.length <= expectedArtists.length
+        && names.every((name, index) => name === expectedArtists[start + index]);
     }, {
       timeout: options.timeout || 60000,
     }, expected);

@@ -5650,8 +5650,10 @@ test('native exact-artist 10/10 clear restores the cached root around the comple
   assert.deepEqual(calls.renderLibraryLoader, []);
 });
 
-for (const { start, pinned } of [{ start: 0, pinned: true }, { start: 400, pinned: false }]) {
-  test(`clearing a search over a root window at rank ${start} ${pinned ? 'pins' : 'does not pin'} a selection the window does not hold`, () => {
+// A window of the root tree keeps its rows at their ranks: a selection it does not hold is revealed by reading the
+// window around it, never pinned on top (FTC-SEARCH-NAV-026 reads the tree by rank).
+for (const start of [0, 400]) {
+  test(`clearing a search over a root window at rank ${start} restores the window without pinning a selection it does not hold`, () => {
     const rootWindow = [
       { artist: 'Earlier Artist', count: 4 },
       { artist: 'Zebra Artist', count: 2 },
@@ -5707,7 +5709,7 @@ for (const { start, pinned } of [{ start: 0, pinned: true }, { start: 400, pinne
     const restored = calls.applyViewPayload[0].payload;
     assert.deepEqual(
       JSON.parse(JSON.stringify(restored.artists_sidebar)),
-      pinned ? [selectedRow, ...rootWindow] : rootWindow,
+      rootWindow,
     );
     assert.equal(restored.artists_sidebar_start, start);
     assert.equal(restored.artist_count, 900);

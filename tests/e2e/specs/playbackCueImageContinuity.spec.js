@@ -175,6 +175,7 @@ test('FTC-PLAYER-031 each track of a CUE album in one WAV image is heard within 
       // press Play: the same track plays. CUE-PLAYBACK-01 ("after reload the played track is on pause, but the
       // waveform is absent"): the paused, restored CUE track shows its waveform.
       const saveSeekbarMode = async (mode) => {
+        await trackModalActions.closeIfOpen();
         await settingsModalAppBarActions.openSettings();
         await utilityTabBarActions.openTab('appearance');
         await utilityAppearanceActions.waitForReady();

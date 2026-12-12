@@ -39,6 +39,14 @@ export async function readDecodedPlayerCoverCheckpoint(button) {
   };
 }
 
+// Resolves once every finite running animation of the element (and, with subtree, its descendants) has finished;
+// a transition replaced by a newer one settles with it.
+function waitForFiniteTransitions(element, subtree = false) {
+  return Promise.all(element.getAnimations({ subtree })
+    .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
+    .map(animation => animation.finished.then(() => 'finished', () => 'replaced')));
+}
+
 export class GlobalPlayer extends BasePage {
   constructor(page, testInfo = null) {
     super(page, testInfo);
@@ -427,10 +435,11 @@ export class GlobalPlayer extends BasePage {
     // Opening the editor widens the loop pod over 320 ms, and a hover changes colours with transitions: measure the
     // drawn state, not a frame of the transition.
     // parity-check: allow-read-only-measurement-evaluate -- wait for the playback controls' running transitions to finish
-    await this.expandedPlaybackControls.root.evaluate((root) => Promise.all(root.getAnimations({ subtree: true })
-      .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
-      // A transition replaced by a newer one settles with it.
-      .map(animation => animation.finished.then(() => 'finished', () => 'replaced'))));
+    await this.expandedPlaybackControls.root.evaluate(waitForFiniteTransitions, true);
+    // The player's height is --player-height, which the document root transitions over 320 ms (76 to 100 px when
+    // the waveform seekbar turns on).
+    // parity-check: allow-read-only-measurement-evaluate -- wait for the document root's own running transitions
+    await this.documentRoot.evaluate(waitForFiniteTransitions);
     const [
       clusterBounds,
       rootBounds,

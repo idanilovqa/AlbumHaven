@@ -6252,6 +6252,11 @@ test('loop range E2E coverage measures rendered geometry and preserves in-drag s
     'centerline evidence must measure the exact native 36px idle/playing timeline surface',
   );
   assert.doesNotMatch(actionVisualHelper, /this\.loopRangeOwner\.boundingBox\(\)/);
+  assert.match(
+    actionVisualHelper,
+    /this\.documentRoot\.evaluate\(waitForFiniteTransitions\)[\s\S]*this\.player\.boundingBox\(\)/,
+    'the player height (--player-height) transitions on the document root: measure it once that transition ends',
+  );
   assert.match(savedPom, /pitchVisible:\s*Boolean\(pitchBox\)/);
   assert.match(savedPom, /timestampVisible:\s*visibility\.timeSlot/);
 

@@ -1406,6 +1406,37 @@ test('the Custom Collections mode buttons (where Loose Tracks lives) show the se
   assert.equal(tab.dataset.searchMatch, 'false');
 });
 
+// Owner 2026-12-11: the Artists tree buttons carry the same search dot while the search's artist tree has results.
+test('the Artists tree buttons show the search dot only while the search answer lists artists', () => {
+  const buttons = [
+    { dataset: {}, setAttribute(name, value) { this[name] = value; } },
+    { dataset: {}, setAttribute(name, value) { this[name] = value; } },
+  ];
+  const view = { query: 'Rarity', selected_artist: 'E2E Rarity Artist', artists_sidebar: [{ name: 'E2E Rarity Artist' }] };
+  const context = loadRuntime({
+    state: { view, ui: {} },
+    window: {},
+    document: {
+      querySelectorAll: selector => (selector === '[data-library-navigation-mode="artists"]' ? buttons : []),
+      querySelector: () => null,
+      getElementById: () => null,
+    },
+    getVisibleNonAlbumTracks: () => [],
+  });
+  context.ensureGalleryMainState = () => ({ sources: {} });
+  context.hasNonAlbumSearchMatches = () => false;
+  const shown = () => buttons.map(button => [button.dataset.searchMatch, button['aria-description']]);
+
+  context.updateGalleryMainControls();
+  assert.deepEqual(shown(), Array(2).fill(['true', 'Contains artists matching your search']));
+  view.artists_sidebar = [];
+  context.updateGalleryMainControls();
+  assert.deepEqual(shown(), Array(2).fill(['false', '']), 'a search with no artist results shows no dot');
+  Object.assign(view, { query: '', artists_sidebar: [{ name: 'E2E Rarity Artist' }] });
+  context.updateGalleryMainControls();
+  assert.deepEqual(shown(), Array(2).fill(['false', '']), 'the full tree without a search shows no dot');
+});
+
 test('a search matching loose tracks opens the auto-hidden desktop side bar once; gallery-only matches leave it hidden', () => {
   const rail = { classList: { contains: name => name === 'is-library-mode-rail-hidden' } };
   const reveals = [];

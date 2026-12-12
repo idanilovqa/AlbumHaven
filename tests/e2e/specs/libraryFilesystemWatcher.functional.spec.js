@@ -33,6 +33,19 @@ const WATCHER_LOCAL_COVER_TARGET = Object.freeze({
   year: '2007',
 });
 
+// Owner 2026-12-11: "It should not disappear after save, just be empty like in default state". A second artbox saved
+// with no cover stays in Album Details as the empty + Add art box Add another artbox shows: no picture, no cover tools.
+async function expectEmptySecondArtbox(albumDetails) {
+  const shell = albumDetails.additionalCoverShell;
+  await expect(shell).toHaveCount(1);
+  await expect(shell).toBeVisible();
+  await expect(albumDetails.coverShellAddArtButton(shell)).toBeVisible();
+  await expect(albumDetails.coverShellAddArtButton(shell)).toHaveText(/^\+\s*Add art$/);
+  await expect(shell.locator('img')).toHaveCount(0);
+  await expect(albumDetails.coverShellCoverButton(shell)).toHaveCount(0);
+  await expect(shell.locator('[data-additional-artbox-quick-search="1"]')).toHaveCount(0);
+}
+
 test('FTC-COVERS-034 watcher prefers front-named local art over a larger booklet image', {
   tag: '@area:cover-providers',
 }, async ({
@@ -218,7 +231,7 @@ test('FTC-COVERS-045 a cover beside the CD folders saves, and the second artbox 
       await expect(albumDetails.coverShellCoverButton(secondShell)).toBeVisible();
     });
 
-    await stepLogger.step('UI-14: the second artbox lookup frames its saved art; deselect and Save empties the box', async () => {
+    await stepLogger.step('UI-14: the second artbox lookup frames its saved art; deselect and Save empties the box and keeps it', async () => {
       await openSecondLookup();
       const saved = localCard('front-scan.jpg');
       await expect(saved).toHaveClass(/\bis-active\b/);
@@ -227,11 +240,12 @@ test('FTC-COVERS-045 a cover beside the CD folders saves, and the second artbox 
       await expect(saved).not.toHaveClass(/\bis-active\b/);
       await expect(lookup.saveRemoteButton).toBeEnabled();
       await saveLookup('/utilities/cover-lookup/additional-artwork/remove');
-      await expect(secondShell).toHaveCount(0);
+      await expectEmptySecondArtbox(albumDetails);
     });
 
     await stepLogger.step('UI-14: art in the second artbox is greyed in the album cover lookup with its hover text', async () => {
-      await addSecondArtbox();
+      await albumDetails.coverShellAddArtButton(secondShell).click();
+      await coverLookupActions.waitForModalResultsReady();
       await localCard('front-scan.jpg').click();
       await saveLookup('/utilities/cover-lookup/additional-artwork');
       await openMainLookup();
@@ -669,7 +683,7 @@ test('FTC-COVERS-073 both artboxes take the same long press, up to three numbere
       await openSecondLookup();
     });
 
-    await stepLogger.step('Second artbox: with only the pressed number left, a long press checkmarks it, and unticking it empties the artbox', async () => {
+    await stepLogger.step('Second artbox: with only the pressed number left, a long press checkmarks it, and unticking it empties the artbox, which stays', async () => {
       await click(savedOrder[1]);
       await click(savedOrder[2]);
       await coverLookupActions.expectArtCardNumbered(card(savedOrder[0]), 1);
@@ -681,7 +695,7 @@ test('FTC-COVERS-073 both artboxes take the same long press, up to three numbere
       await lookup.saveRemoteButton.click();
       expect((await saved).status()).toBe(200);
       await expect(lookup.modal).toBeHidden();
-      await expect(secondShell).toHaveCount(0);
+      await expectEmptySecondArtbox(albumDetails);
     });
 
     await stepLogger.step('First artbox: the same long press and numbered clicks', async () => {
@@ -702,9 +716,7 @@ test('FTC-COVERS-073 both artboxes take the same long press, up to three numbere
     });
 
     await stepLogger.step('First artbox: stepping its three covers never changes, blanks or reloads a one-cover second artbox', async () => {
-      await mainShell.click({ button: 'right' });
-      await artboxMenu.getByRole('button', { name: 'Add another artbox', exact: true }).click();
-      await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
+      await albumDetails.coverShellAddArtButton(secondShell).click();
       await coverLookupActions.waitForModalResultsReady();
       await click(SAME_RULES_SECOND[2]);
       await coverLookupActions.expectArtCardCheckmarked(card(SAME_RULES_SECOND[2]));

@@ -755,6 +755,8 @@ test('FTC-TAGS-070 a title edit of three tracks with one file moved away saves t
     const filesBefore = await readGeneratedMp3TagSnapshots({ artist: ARTIST, album: SOURCE_ALBUM });
 
     await stepLogger.step(`Give three tracks new titles, move ${MISSING} out of its folder, then Apply`, async () => {
+      await galleryActions.goto(ARTIST_VIEW_URL);
+      await galleryActions.waitForGalleryReady();
       await tagEditorActions.openForAlbum({ ...identity, expectedTrackCount: TRACKS.length, galleryActions, trackModalActions });
       for (const { filename, title } of EDITS) {
         await tagEditorActions.selectTrackByFilename(filename);

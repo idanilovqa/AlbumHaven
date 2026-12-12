@@ -211,6 +211,42 @@ def _sessions_on(cloner: Any, database_name: str) -> int:
         time.sleep(0.05)
 
 
+# The isolated app names its connections "album-haven-e2e:isolated-app:<client pid>" (PGAPPNAME).
+_E2E_APPLICATION_NAME = re.compile(r"^album-haven-e2e:isolated-app:(\d+)$")
+
+
+def _client_alive(pid: int) -> bool | None:
+    # Imported only when a session names its client: most restores find none.
+    from tests.e2e.support.isolatedPostgres import client_process_state
+
+    return {"present": True, "absent": False}.get(client_process_state(pid))
+
+
+def _describe_sessions(cloner: Any, database_name: str) -> list[dict[str, Any]]:
+    """The sessions that keep the database busy, as far as the cloner may see them: another role's
+    session shows its role and application name, but not its state or times."""
+    rows = cloner.execute(
+        "select pid, usename, application_name, backend_type, backend_start, state, "
+        "wait_event_type, wait_event, query_start, state_change "
+        "from pg_catalog.pg_stat_activity "
+        "where datname = %s and pid <> pg_backend_pid() and usesysid is not null order by pid",
+        (database_name,),
+    ).fetchall()
+    sessions = []
+    for row in rows:
+        session = dict(zip(
+            ("pid", "role", "application_name", "backend_type", "backend_start", "state",
+             "wait_event_type", "wait_event", "query_start", "state_change"),
+            (value.isoformat() if hasattr(value, "isoformat") else value for value in row),
+        ))
+        client = _E2E_APPLICATION_NAME.match(str(session["application_name"] or ""))
+        if client:
+            session["client_pid"] = int(client.group(1))
+            session["client_alive"] = _client_alive(session["client_pid"])
+        sessions.append(session)
+    return sessions
+
+
 def _database_grants_and_settings(cloner: Any, database_name: str) -> tuple[list[sql.Composed], list[sql.Composed]]:
     """The job database's database-level grants and settings, which a template clone does not carry."""
     grant_rows = cloner.execute(
@@ -344,8 +380,27 @@ def restore(
     owner = f"album_haven_migrator_{suffix}"
     source = image_database(database_name, variant)
     with connect(cloner_url, autocommit=True) as cloner:
-        sessions = _sessions_on(cloner, database_name)
+        found = _describe_sessions(cloner, database_name)
+        drain_started = time.perf_counter()
+        sessions = _sessions_on(cloner, database_name) if found else 0
+        if found:
+            # Sessions a finished target left behind, and how long they took to leave.
+            print(
+                "[golden-image-drained-sessions] "
+                + json.dumps({
+                    "database": database_name, "sessions": found, "remaining": sessions,
+                    "drain_ms": round((time.perf_counter() - drain_started) * 1000),
+                }),
+                file=sys.stderr,
+                flush=True,
+            )
         if sessions:
+            print(
+                "[golden-image-live-sessions] "
+                + json.dumps({"database": database_name, "sessions": _describe_sessions(cloner, database_name)}),
+                file=sys.stderr,
+                flush=True,
+            )
             raise RuntimeError(
                 f"{sessions} session(s) still use the job database; refusing to restore behind a live app"
             )

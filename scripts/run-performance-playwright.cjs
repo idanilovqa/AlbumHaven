@@ -215,10 +215,12 @@ const PERFORMANCE_TARGETS = {
     fixtureMode: GENERATED_ISOLATED_FIXTURE_MODE,
     coverageClass: 'real-app-isolated-postgres-playback',
     coverageDescription: 'Production album-detail playback-start and repeated-use coverage backed by isolated Postgres and generated MP3 media.',
-    specPath: 'tests/e2e/performance/playbackStart.spec.js',
+    specPath: 'tests/e2e/performance/albumPlaybackStart.spec.js',
     aliasNames: ['playback-start', 'player-start', 'album-playback-start'],
     reportId: 'playbackStart',
     casePattern: 'FTC-PLAYER-013',
+    // Not gapless-playback's 'FTC-PLAYER-013 immediate Album Details replacement', with which it shares an app.
+    casePatterns: ['FTC-PLAYER-013 album-detail playback starts'],
   },
   'gapless-playback': {
     kind: 'isolated',
@@ -2712,7 +2714,7 @@ function runSharedAppBatch(targets, options) {
     applyTargetEnvOverrides({
       ...process.env,
       PLAYWRIGHT_HEADLESS: options.headless ? 'true' : 'false',
-      PLAYWRIGHT_PROVIDER_PORT: String(targetPorts.realAppPort + 2),
+      ...(firstTarget.kind === 'synthetic' ? { PLAYWRIGHT_PROVIDER_PORT: String(targetPorts.realAppPort + 2) } : {}),
     }, firstTarget.env || {}),
     buildSyntheticFixtureIsolationEnv(firstTarget),
   ));

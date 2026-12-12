@@ -746,7 +746,7 @@ test('playback-start preserves its generated-media isolated Postgres contract', 
   assert.equal(target.coverageClass, 'real-app-isolated-postgres-playback');
   assert.equal(target.reportId, 'playbackStart');
   assert.equal(target.casePattern, 'FTC-PLAYER-013');
-  assert.equal(target.specPath, 'tests/e2e/performance/playbackStart.spec.js');
+  assert.equal(target.specPath, 'tests/e2e/performance/albumPlaybackStart.spec.js');
 });
 
 test('gapless-playback preserves its generated-media isolated Postgres contract', () => {
@@ -825,7 +825,7 @@ test('buildRunnerArgs maps playback-start to the isolated Playwright performance
 
   assert.deepEqual(args, [
     'test',
-    'tests/e2e/performance/playbackStart.spec.js',
+    'tests/e2e/performance/albumPlaybackStart.spec.js',
     '-c',
     'playwright.performance.config.cjs',
     '--project=idle-memory',

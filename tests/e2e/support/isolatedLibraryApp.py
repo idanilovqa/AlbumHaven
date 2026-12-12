@@ -22,6 +22,15 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+# Each harness step of a cold start is timed from here, before the app package loads (P9-CI-037).
+_PROCESS_STARTED = time.perf_counter()
+
+
+def _prepare_timing(step: str) -> None:
+    """Report on stderr how long this process took to reach a harness step."""
+    elapsed_ms = round((time.perf_counter() - _PROCESS_STARTED) * 1000)
+    print(f"[isolated-app-prepare] {json.dumps({'step': step, 'ms': elapsed_ms})}", file=sys.stderr, flush=True)
+
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE_PATH = ROOT / "tests" / "e2e" / "fixtures" / "idleMemoryBudget.json"
 APPROVED_COVER_METADATA_PATH = ROOT / "tests" / "e2e" / "fixtures" / "approvedCoverFixtures.json"
@@ -183,6 +192,8 @@ PRELOADED_FIXTURE_PROFILES = frozenset(
     {"functional-core", "synthetic-large-library", "utility-problematic-files"}
 )
 GENERATED_FIXTURE_PROFILES = frozenset({"playback-media", "scan-library"})
+# Provider artwork renderings shared by every attempt on a machine, keyed by content.
+_ARTWORK_CACHE_DIRECTORY = "album-haven-e2e-artwork-cache"
 MUSICBRAINZ_ARTIST_FIXTURES = {
     "0e2e0001-0000-4000-8000-000000000003": ("Compilation Signal Lead", "GB"),
     "0e2e0001-0000-4000-8000-000000000004": ("Compilation Signal Lead", "SE"),
@@ -557,8 +568,10 @@ if str(ROOT) not in sys.path:
 
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION  # noqa: E402
 from tests.e2e.support.isolatedPostgres import (  # noqa: E402
+    ISOLATED_APP_SESSION_PREFIX,
     IsolatedDatabaseOwnershipLock,
     configure_performance_auth_environment,
+    end_sessions_of_exited_isolated_apps,
     prepare_isolated_database,
     provision_performance_auth_owner,
     reset_application_tables,
@@ -3971,24 +3984,78 @@ def _fixture_jpeg_derivative(
     if derivative_path.is_file():
         return derivative_path, source_sha256
 
+    rendered_path = _render_cached_jpeg_derivative(
+        source_path,
+        source_sha256=source_sha256,
+        width=width,
+        height=height,
+    )
+    if rendered_path is None:
+        return source_path, source_sha256
+    try:
+        os.link(rendered_path, derivative_path)
+    except OSError:
+        shutil.copyfile(rendered_path, derivative_path)
+    return derivative_path, source_sha256
+
+
+def _fixture_artwork_cache_root() -> Path:
+    """A folder that outlives each run: the wrapper gives every run a TEMP of its own (for Chrome's
+    crash reporters), so the cache sits in the job's RUNNER_TEMP, or the user's own temp folder."""
+    job_root = os.environ.get("RUNNER_TEMP") or (
+        str(Path(os.environ["LOCALAPPDATA"]) / "Temp") if os.environ.get("LOCALAPPDATA") else ""
+    )
+    return Path(job_root or tempfile.gettempdir()) / _ARTWORK_CACHE_DIRECTORY
+
+
+def _render_cached_jpeg_derivative(
+    source_path: Path,
+    *,
+    source_sha256: str,
+    width: int,
+    height: int,
+) -> Path | None:
+    """Render a resized JPEG once per machine; None when the source already has that size.
+
+    The cache is keyed by the source's content hash and the size, and a rendering is
+    published with an atomic rename, so concurrent attempts share it safely. Each
+    attempt still links or copies it into the derivative root it owns.
+    """
+    cache_root = _fixture_artwork_cache_root()
+    cache_root.mkdir(parents=True, exist_ok=True)
+    cached_path = cache_root / f"{source_sha256}-{width}x{height}.jpg"
+    if cached_path.is_file():
+        return cached_path
+
     from PIL import Image
 
+    pending_path = cache_root / f"{cached_path.stem}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
         with Image.open(source_path) as source_image:
             if source_image.size == (width, height):
-                return source_path, source_sha256
+                return None
             derivative_image = source_image.convert("RGB").resize(
                 (width, height),
                 Image.Resampling.LANCZOS,
             )
     except OSError:
-        shutil.copyfile(source_path, derivative_path)
-        return derivative_path, source_sha256
+        shutil.copyfile(source_path, pending_path)
+    else:
+        try:
+            derivative_image.save(pending_path, format="JPEG", quality=95)
+        except BaseException:
+            pending_path.unlink(missing_ok=True)
+            raise
+        finally:
+            derivative_image.close()
     try:
-        derivative_image.save(derivative_path, format="JPEG", quality=95)
-    finally:
-        derivative_image.close()
-    return derivative_path, source_sha256
+        os.replace(pending_path, cached_path)
+    except OSError:
+        # Another attempt published the same rendering first and a reader holds it open.
+        pending_path.unlink(missing_ok=True)
+        if not cached_path.is_file():
+            raise
+    return cached_path
 
 
 def _prepare_provider_artwork_spec(
@@ -5883,11 +5950,14 @@ def resolve_provider_port(cli_port: int | None, environment: dict[str, str] | No
 
 
 def cleanup_isolated_database(*, lock_only: bool = False) -> None:
-    setup_database_url, _runtime_database_url = resolve_isolated_database_urls()
+    setup_database_url, runtime_database_url = resolve_isolated_database_urls()
     database_lock = IsolatedDatabaseOwnershipLock(database_url=setup_database_url,
         **({"wait_seconds": 0} if lock_only else {}))
     database_lock.acquire()
     try:
+        # The app was force-stopped: its backends may still be finishing their last queries, and the
+        # next target cannot restore the database until they have left.
+        end_sessions_of_exited_isolated_apps((setup_database_url, runtime_database_url))
         if not lock_only:
             reset_application_tables(setup_database_url)
     finally:
@@ -5903,6 +5973,9 @@ def main() -> None:
     parser.add_argument("--prepare-only", action="store_true")
     parser.add_argument("--seed-all-functional-cover-misses", action="store_true")
     args = parser.parse_args()
+    # Every connection this process opens names it, so a session that outlives a target can be traced
+    # to its process (scripts/ci/functional-golden-image.py reports the sessions a restore waits on).
+    os.environ["PGAPPNAME"] = f"{ISOLATED_APP_SESSION_PREFIX}{os.getpid()}"
 
     if args.cleanup_lock_only:
         cleanup_isolated_database(lock_only=True)
@@ -5912,6 +5985,7 @@ def main() -> None:
         return
 
     provider_port = resolve_provider_port(args.provider_port)
+    _prepare_timing("modules-loaded")
 
     setup_database_url, runtime_database_url = resolve_isolated_database_urls()
     configured_temp_root = str(os.environ.get("ALBUM_HAVEN_E2E_TEMP_ROOT") or "").strip()
@@ -5945,6 +6019,7 @@ def main() -> None:
             provider_port,
             use_seeded_cover_misses=args.seed_all_functional_cover_misses,
         )
+        _prepare_timing("environment")
         fixture_config = load_fixture_config()
         if is_preloaded_fixture:
             library_root = configure_preloaded_fixture()
@@ -5981,6 +6056,7 @@ def main() -> None:
             materialize_fixture_track_files(file_cache, loop_source)
             track_count = len(file_cache)
         database_lock.acquire()
+        _prepare_timing("fixture-staged-and-locked")
         if is_preloaded_fixture:
             persist_preloaded_fixture_library_root(setup_database_url, library_root)
         if fixture_profile == "functional-core":
@@ -5988,15 +6064,18 @@ def main() -> None:
                 setup_database_url,
                 preserve_provider_scenarios=not args.seed_all_functional_cover_misses,
             )
+            _prepare_timing("cover-search-cache")
         if not is_preloaded_fixture and not reuse_state:
             database_preparation_started = True
             prepare_isolated_database(setup_database_url, runtime_database_url)
             persist_fixture_inventory(setup_database_url, library_root, file_cache)
             materialize_rating_scan_discovery_track(library_root, loop_source)
             seed_fixture_lastfm_timezone()
+            _prepare_timing("database-prepared")
 
         if not reuse_state:
             seed_cover_lookup_local_inventory(setup_database_url, library_root)
+            _prepare_timing("cover-lookup-inventory")
 
         if fixture_profile_requires_provider_storage_policy_fixture(fixture_profile):
             provider_storage_policy_spec = ensure_provider_storage_policy_cover_spec(cover_specs)
@@ -6009,6 +6088,7 @@ def main() -> None:
 
         configure_performance_auth_environment(args.port)
         provision_performance_auth_owner(runtime_database_url, seed_expanded_artist_tree=True)
+        _prepare_timing("auth-owner")
 
         if args.prepare_only:
             print(
@@ -6025,6 +6105,7 @@ def main() -> None:
             derivative_root=temp_root / "provider-artwork",
         )
         provider_service.start()
+        _prepare_timing("provider-started")
 
         from music_app import create_asgi_app
 
@@ -6033,6 +6114,7 @@ def main() -> None:
             _runtime_config(), temp_root, fixture_media_root=fixture_media_root
         )
         app = create_asgi_app()
+        _prepare_timing("app-created")
         assert_production_runtime_configuration(
             app.state.config, temp_root, fixture_media_root=fixture_media_root
         )
@@ -6042,6 +6124,7 @@ def main() -> None:
         from tests.e2e.support.isolatedPostgres import prepare_app_to_serve
 
         prepare_app_to_serve(app, os.environ.get("ALBUM_HAVEN_E2E_DEPLOY_STEP") or "complete")
+        _prepare_timing("deploy-step")
         provider_service.gate_problematic_complete_list()
         provider_service.gate_cover_lookup_gallery()
         print(

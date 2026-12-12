@@ -82,6 +82,8 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   async waitForReadyCondition(options, timeout) {
     await this.utilityProblematicFilesTab.waitForPageCondition((expected) => {
       if (typeof state !== 'undefined' && state.utility?.loading) return false;
+      // A reopened Settings keeps the last session's rows, hidden (visibility only), until its render clears this.
+      if (document.querySelector(expected.modalSelector)?.hasAttribute('data-utility-tab-pending')) return false;
       const isVisible = (element) => Boolean(element && (
         element.offsetWidth
         || element.offsetHeight
@@ -100,6 +102,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       return populatedReady || isVisible(document.querySelector(expected.listEmptyStateSelector));
     }, { timeout }, {
       requirePopulated: Boolean(options.requirePopulated),
+      modalSelector: this.utilityProblematicFilesTab.modalSelector,
       listItemSelector: this.utilityProblematicFilesTab.listItemSelector,
       activeListItemSelector: this.utilityProblematicFilesTab.activeListItemSelector,
       detailTitleSelector: this.utilityProblematicFilesTab.detailTitleSelector,
@@ -1296,11 +1299,14 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     this.verifyExclusionRequest(await requestStarted);
     return {
       isAcknowledgementSettled: () => acknowledgementSettled,
+      // Resolves to the server's write status: "applied", or "pending" when a held publication made it
+      // keep the exclusion as an intent (it waits at most PUBLICATION_WAIT_MS for the lock).
       waitForAcknowledgement: async () => {
         const response = await acknowledgement;
         if (!response.ok()) {
           throw new Error(`Problem Exclusion creation returned HTTP ${response.status()}.`);
         }
+        return String((await response.json())?.status || '');
       },
     };
   }
@@ -1435,6 +1441,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
         const selectedKey = String(state.utility?.selectedProblematicKey || '');
         const list = document.querySelector(selectors.sidebarListSelector);
         records.push({
+          at: Date.now(),
           activeKey: String(active?.getAttribute('data-problematic-album-key') || ''),
           selectedKey,
           selectedRowMounted: Array.from(list?.querySelectorAll(selectors.listItemSelector) || [])

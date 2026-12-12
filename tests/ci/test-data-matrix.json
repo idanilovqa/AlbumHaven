@@ -41227,7 +41227,7 @@
   {
     "config": "playwright.performance.config.cjs",
     "project": "idle-memory",
-    "test": "tests/e2e/performance/playbackStart.spec.js",
+    "test": "tests/e2e/performance/albumPlaybackStart.spec.js",
     "case": "FTC-PLAYER-013 album-detail playback starts promptly regardless of song length or prior use",
     "profile": "playback-media",
     "setupScope": "isolated",
@@ -41259,7 +41259,7 @@
         "database": [
           "app.playback_claims upsert/renew via PUT /playback/state and delete via DELETE /playback/state from playbackClaimRelease (music_app/routes/playback_control_asgi.py:182,445; music_app/services/playback_claims_postgres.py:296-300,519-522; tests/e2e/support/baseFixtures.js:550-554)",
           "app.playback_last_played delete on every start (music_app/services/playback_claims_postgres.py:111-114) and upsert when a gone claim is read (:214-233)",
-          "integration.listen_history insert/update via POST /playback/session/complete: Short Cold Signal (15 s) is heard to its end in the handoff step (> 10 s), measured attempts are normally < 10 s (playbackStart.spec.js:99-122; music_app/services/listen_history.py:17,84-100; music_app/services/measured_listen_history.py:193-199; tests/e2e/support/isolatedLibraryApp.py:427-446)",
+          "integration.listen_history insert/update via POST /playback/session/complete: Short Cold Signal (15 s) is heard to its end in the handoff step (> 10 s), measured attempts are normally < 10 s (albumPlaybackStart.spec.js:99-122; music_app/services/listen_history.py:17,84-100; music_app/services/measured_listen_history.py:193-199; tests/e2e/support/isolatedLibraryApp.py:427-446)",
           "derived: library.mp3_stream_maps upsert from the background prepare after POST /playback/refs (music_app/routes/playback_control_asgi.py:111-139; music_app/services/mp3_stream_map.py:209-213)",
           "no waveform request expected (default seekbar; playback-start runs before gapless-playback)"
         ],
@@ -41288,14 +41288,14 @@
         "provesConsistency": false,
         "evidence": "listen history, last-played and stream maps written here stay in the database the next target (gapless-playback) starts on; playback-media profile: isolatedLibraryApp --prepare-only once, then each target starts with ALBUM_HAVEN_E2E_REUSE_STATE=1 which skips any database reset (tests/e2e/support/isolatedLibraryApp.py:5918,5988-5999; scripts/ci/run-performance-shard.ps1:231-243); neither playback target is in $databaseMutatingTargets and Restore-PerformanceDatabase has no fixture root in generated mode (scripts/ci/run-performance-shard.ps1:85-99,256-266,309-312)"
       },
-      "integrity": "case asserts each start path/title/PCM evidence, maximum start and degradation budgets and queue handoff (playbackStart.spec.js:23-134)",
+      "integrity": "case asserts each start path/title/PCM evidence, maximum start and degradation budgets and queue handoff (albumPlaybackStart.spec.js:23-134)",
       "processGroup": "config:playwright.performance.config.cjs own playback-start target app (isolatedLibraryApp reuse state)",
       "boundary": {
         "kind": "owned-harness-restore",
         "reason": "writes shared performance owner playback rows (claim, last-played, listen history) and stream-map caches with no scoped cleanup; the playback-media profile has no restore between targets"
       },
       "evidence": [
-        "tests/e2e/performance/playbackStart.spec.js:23-134",
+        "tests/e2e/performance/albumPlaybackStart.spec.js:23-134",
         "scripts/run-performance-playwright.cjs:206-216",
         "scripts/ci/resolve-ci-shard.cjs:73-80",
         "scripts/ci/run-performance-shard.ps1:85-99,231-243,328-331",

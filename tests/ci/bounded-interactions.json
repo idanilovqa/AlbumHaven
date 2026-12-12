@@ -15210,19 +15210,36 @@
     },
     {
       "id": "py:services/gallery_projection_postgres.py#schedule_full_gallery_projection_refresh",
-      "action": "Run scheduler schedule_full_gallery_projection_refresh",
+      "action": "After a snapshot save (a full scan's publication, a hydration repair) or a targeted inventory mutation, build each common gallery scope that has no header and catch every lagging header up by key from the change log, or queue the batched background catch-up; never rebuild a scope that has a header",
       "entrypoints": [
         "py:music_app/services/gallery_projection_postgres.py#schedule_full_gallery_projection_refresh:scheduler:name"
       ],
       "owners": [
-        "music_app/services/gallery_projection_postgres.py"
+        "music_app/services/gallery_projection_postgres.py",
+        "music_app/services/gallery_membership_catch_up.py"
       ],
       "rules": [
         "BI-07",
         "BI-08"
       ],
       "workClass": "background-batch",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "sql_statements": 42,
+        "returned_rows": 38,
+        "inventory_rows_read": 254
+      },
+      "growth": {
+        "metric": "inventory_rows_read",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_gallery_membership_catch_up_postgres.py::test_live_the_refresh_a_snapshot_save_queues_reads_no_more_at_production_size",
+      "testIdentity": "test_live_the_refresh_a_snapshot_save_queues_reads_no_more_at_production_size",
+      "rollback": "Revert the keyed catch-up in _ensure_gallery_projection_ready; lagging headers are then rebuilt from whole-scope snapshots again."
     },
     {
       "id": "py:services/gallery_projection_postgres.py#_schedule_gallery_projection_refresh",

@@ -503,6 +503,7 @@ def test_native_scan_invalidation_recovers_root_snapshot_publication(gallery_inv
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert gallery.load_gallery_projection_page(connection, fixture.view_state, {}) is None
 
+    from music_app.services import gallery_membership_catch_up
     from music_app.services import relation_projection_postgres as relations
     from time import monotonic, sleep
 
@@ -541,8 +542,10 @@ def test_native_scan_invalidation_recovers_root_snapshot_publication(gallery_inv
     if fail_first:
         with pytest.raises(RuntimeError, match="temporary relation repair failure"):
             refreshes[0].result(timeout=10)
-        # Keep last families: the scopes published before the failed relation
-        # rebuild, so the watcher-found artist already shows, ungrouped.
+        # Keep last families: the scan's whole snapshot save closed the change log's coverage, so the lagging
+        # scopes went to the background catch-up before the failed relation rebuild, and the watcher-found
+        # artist shows, ungrouped.
+        gallery_membership_catch_up.wait_for_background_work()
         with isolatedPostgres._connect(fixture.runtime_url) as connection:
             page = gallery.load_gallery_projection_page(connection, fixture.view_state, {})
         assert page is not None
@@ -563,23 +566,13 @@ def test_native_scan_invalidation_recovers_root_snapshot_publication(gallery_inv
         assert len(refreshes) == 1, "requests after a failed refresh schedule nothing"
         scan_publication_owner()
         assert len(refreshes) == 2
-    # Keep last families (431e0375b): while a relation rebuild is pending, the refresh publishes both root
-    # scopes with the last families, rebuilds relations, then republishes both once the relation publication
-    # moves the source generation, so 2 scopes x 2 publications. (Before 431e0375b relations were rebuilt
-    # first and the refresh reused the replayed membership: built 0.) After a failed relation rebuild
-    # (fail_first) the failed refresh already published both scopes at this generation, and under option 1
-    # no request changes anything in between, so the recovering refresh skips them (ready headers) and
-    # publishes only after its relation rebuild: 2. That 2 depends on the pre-pass reusing the headers the failed
-    # attempt already published at the current generation; a later change that rebuilds ready headers shows
-    # up here as 4.
-    # Edits always save (R3/R4): the relation replay now patches each header from its own generation by the
-    # journal's albums instead of asking for a full republication. After the relation rebuild the scopes are
-    # already current, so the second full publication of every scope is gone: one per scope (the pre-pass)
-    # without a failure, and 0 after one, since the failed attempt's pre-pass already published them. Startup
-    # and this refresh own every Sources scope (6e6b25199), not only the two above.
+    # A scan's publication never rebuilds a scope that has a header (owner, 12-07 and 12-09): every common scope
+    # lags it, so the refresh catches each up by key, or in the background catch-up when the change log does
+    # not cover the gap, and builds none whole. Startup and this refresh own every Sources scope (6e6b25199).
     scopes = len(gallery.common_gallery_scope_params())
     assert scopes == 8
-    assert refreshes[-1].result(timeout=10) == {"built": 0 if fail_first else scopes}
+    assert refreshes[-1].result(timeout=10) == {"built": 0}
+    gallery_membership_catch_up.wait_for_background_work()
     assert len(attempts) == (2 if fail_first else 1)
     assert not repository._load_relation_alias_maps().get("projection_stale_reason")
     with isolatedPostgres._connect(fixture.runtime_url) as connection:

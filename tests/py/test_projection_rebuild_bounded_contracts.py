@@ -197,16 +197,21 @@ def test_gallery_projection_refresh_contract_coalesces_triggers_and_converges_at
 
     def run(trigger_count: int) -> OperationCounts:
         store = _GalleryProjectionStore()
-        alias_loads = [0]
+        alias_loads, status_reads = [0], [0]
 
         def load_alias_maps(**_kwargs):
             alias_loads[0] += 1
+            return {"alias_to_canonical": {}, "canonical_to_aliases": {}}
+
+        def read_status(_query="", *, connection):
+            status_reads[0] += 1
             return {"alias_to_canonical": {}, "canonical_to_aliases": {}}
 
         # The browse repository reads ready relations and no missing albums.
         repository = SimpleNamespace(
             _connect_to_database=store.connect,
             _load_relation_alias_maps=load_alias_maps,
+            _load_keyed_alias_maps=read_status,
             _load_missing_album_rows=lambda **_kwargs: [],
         )
         monkeypatch.setattr(browse, "PostgresLibraryBrowseRepository", lambda *_args, **_kwargs: repository)
@@ -229,16 +234,16 @@ def test_gallery_projection_refresh_contract_coalesces_triggers_and_converges_at
         projection._schedule_gallery_projection_refresh(config)
         executor.run_all()
         assert store.publications == 2 * scopes
-        # Two rebuilds load the library's alias maps, once before and once for
-        # each scope; the passes that find every scope published load none.
-        loads = alias_loads[0]
-        assert loads == 2 * (1 + scopes)
-        # Published scopes don't hide a relation rebuild that is still due.
+        # Two rebuilds read the relation projection's status once each (by key, BI-18) and load the library's
+        # alias maps once for each scope they build; the passes that find every scope published read neither.
+        reads = (alias_loads[0], status_reads[0])
+        assert reads == (2 * scopes, 2)
+        # Published scopes don't hide a relation rebuild that is still due: one more status read, no whole maps.
         store.relations_stale = True
         projection.ensure_gallery_projection_ready(config)
-        assert alias_loads[0] == loads + 1
+        assert (alias_loads[0], status_reads[0]) == (reads[0], reads[1] + 1)
         return OperationCounts(
-            builder_calls=passes[0] - 1, generation_changes=store.publications, unrelated_reads=loads,
+            builder_calls=passes[0] - 1, generation_changes=store.publications, unrelated_reads=sum(reads),
         )
 
     measure_scale_pair(run=run, **registered)

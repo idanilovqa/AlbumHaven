@@ -672,6 +672,43 @@ test('version tabs print edition names in release title case without changing th
   assert.equal(remaster.edition, '2005 remaster');
 });
 
+test('openTagEditor titles its busy shell for the album it opens, never the one it showed last', () => {
+  const tracks = [
+    { path: 'C:\\Music\\ДДТ\\Студийные записи\\04. Студийная запись 4.mp3', disc_number: 1, track_number: 4 },
+  ];
+  const album = { key: 'ddt-studio-5', name: 'Студийные записи5', tracks };
+  const subtitle = { textContent: 'Студийные записи - 13 files in editor - 1 selected' };
+  const overlay = { hidden: true, setAttribute() {}, removeAttribute() {} };
+  const scheduledFrames = [];
+  const context = loadHelper([album], {
+    bindOverlayPointerOrigin() {},
+    document: { body: { classList: { add() {} } } },
+    getTagEditorElements() {
+      return { overlay, subtitle, applyButton: {} };
+    },
+    getTagEditorTracks() {
+      return tracks;
+    },
+    renderTagEditor() {},
+    scheduleBrowserAnimationFrame(callback) {
+      scheduledFrames.push(callback);
+    },
+    showRepairAlert(message) {
+      throw new Error(message);
+    },
+    tagEditorSubtitleText(subtitleAlbum, fileCount, selectedCount) {
+      return `${subtitleAlbum.name} - ${fileCount} file(s) in editor - ${selectedCount} selected`;
+    },
+  });
+
+  context.openTagEditor(album, { tracksMode: 'all' });
+
+  // Owner (2026-12-11, "Approve"): the shell painted before the render already names this album.
+  assert.equal(overlay.hidden, false);
+  assert.equal(scheduledFrames.length, 1);
+  assert.equal(subtitle.textContent, 'Студийные записи5 - 1 file(s) in editor - 1 selected');
+});
+
 test('openTagEditor orders a copied track list by disc, track number, and natural filename', () => {
   const originalTracks = [
     { key: 'disc-two', path: 'C:\\Music\\Artist\\Album\\01 - Disc Two.mp3', file_name: '01 - Disc Two.mp3', disc_number: 2, track_number: 1 },

@@ -48,6 +48,10 @@ function mediaReport(changed = []) {
   return { status: 0, signal: null, stdout: `${JSON.stringify({ restored: 0, removed: changed.length, unchanged: 1, changed })}\n` };
 }
 
+function writesReport(writes = []) {
+  return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'writes', writes, catalog_problems: [] })}\n` };
+}
+
 function touchedReport(tables = {}) {
   return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'touched', tables })}\n` };
 }
@@ -55,6 +59,11 @@ function touchedReport(tables = {}) {
 function goldenImageBuilt() {
   return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'built', key: GOLDEN_IMAGE_KEY })}
 ` };
+}
+
+// A shard's Playwright call that runs cases (a settle-only start selects none).
+function isTestInvocation(call) {
+  return call.args[0].endsWith('run-playwright.cjs') && call.args.includes('--grep');
 }
 
 function loadValidator() {
@@ -427,6 +436,7 @@ validatorTest(name, () => {
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
+        if (args.includes('--mode=writes')) return writesReport();
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport();
@@ -605,6 +615,7 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
+        if (args.includes('--mode=writes')) return writesReport();
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport();
@@ -614,7 +625,7 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
           return mediaReport();
         }
         if (args.includes('--mode=build')) return goldenImageBuilt();
-        if (args[0].endsWith('run-playwright.cjs') && !failedOnePlaywright) {
+        if (args[0].endsWith('run-playwright.cjs') && args.includes('--grep') && !failedOnePlaywright) {
           failedOnePlaywright = true;
           return { status: 1, signal: null };
         }
@@ -624,28 +635,37 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
 
     assert.deepEqual(result, { exitCode: 1, signal: null });
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
-    const playwrightCalls = calls.filter((call) => call.args[0].endsWith('run-playwright.cjs'));
+    const playwrightCalls = calls.filter(isTestInvocation);
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
   const invocationCount = 47;
   assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 49);
-    assert.equal(checkpointCalls.length, invocationCount + 2);
+    // The build, the started image's freeze, a restore before every invocation and the final one, and the verify.
+    assert.equal(checkpointCalls.length, invocationCount + 4);
     assert.deepEqual(
       checkpointCalls.map((call) => call.args.find((arg) => arg.startsWith('--mode='))),
-      ['--mode=build', ...Array(invocationCount).fill('--mode=restore'), '--mode=verify'],
+      ['--mode=build', '--mode=freeze', ...Array(invocationCount + 1).fill('--mode=restore'), '--mode=verify'],
     );
     assert.ok(checkpointCalls.every((call) => (
       call.args[0].endsWith(path.join('scripts', 'ci', 'functional-golden-image.py'))
       && call.args.some((arg) => arg.includes('album_haven_ci_f_123'))
     )));
     assert.equal(playwrightCalls.length, invocationCount, 'a failed invocation must not hide later cases');
-    assert.deepEqual(
-      mediaCalls.map((call) => call.args[1]),
-      [...Array(invocationCount).fill('--mode=restore'), '--mode=verify'],
-    );
+    const modes = mediaCalls.map((call) => call.args[1]);
+    // The settled start's media captured, put back after the proving start, a restore after every
+    // invocation (and one more wherever the next invocation's image keeps other media), then the verify.
+    assert.deepEqual(modes.slice(0, 2), ['--mode=capture', '--mode=restore']);
+    assert.equal(modes.at(-1), '--mode=verify');
+    assert.ok(modes.slice(2, -1).every((mode) => mode === '--mode=restore'));
+    assert.ok(modes.length >= invocationCount + 3);
+    const startedMedia = path.join(runnerTemp, 'fixture-work', 'started-media', 'media');
+    const sourceOf = (call) => call.args.find((arg) => arg.startsWith('--source-media-root=')).split('=').slice(1).join('=');
     assert.ok(mediaCalls.every((call) => (
-      call.args.includes(`--source-media-root=${path.join(sourceFixtureRoot, 'media')}`)
+      [path.join(sourceFixtureRoot, 'media'), startedMedia].includes(sourceOf(call))
       && call.args.includes(`--writable-media-root=${path.join(fixtureRoot, 'media')}`)
     )));
+    // The job ends on the fixture's own media.
+    assert.equal(sourceOf(mediaCalls.at(-2)), path.join(sourceFixtureRoot, 'media'));
+    assert.equal(sourceOf(mediaCalls.at(-1)), path.join(sourceFixtureRoot, 'media'));
   const scenarios = calls.filter((call) => call.args[0].endsWith('load-fixture-profile.py'));
   assert.equal(scenarios.length, 1);
   assert.ok(scenarios[0].args.includes('--scenario=notificationIdentity'));
@@ -1246,6 +1266,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
+        if (args.includes('--mode=writes')) return writesReport();
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport();
@@ -1291,6 +1312,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
 
 function runImageVariantShard(validator, {
   buildResult = goldenImageBuilt(), mediaChanged = () => [], writeAllowlist, touchedTables = {}, rowAudit,
+  firstStartCases, settleResult = { status: 0, signal: null }, startWrites = () => [], provesSettledStart,
 } = {}) {
   const { shard, matrix } = invocationIsolationFixture();
   const rebuild = matrix.find((row) => row.case === 'explicit isolated A');
@@ -1307,11 +1329,17 @@ function runImageVariantShard(validator, {
   fs.mkdirSync(path.join(sourceFixtureRoot, 'media'), { recursive: true });
   const calls = [];
   const touchedCalls = [];
+  const writesCalls = [];
+  const output = [];
+  const write = process.stdout.write;
+  process.stdout.write = (chunk) => { output.push(String(chunk)); return true; };
   try {
     const result = validator.runFunctionalShard({ shards: [shard] }, shard.name, {
       repoRoot,
       caseMatrix: matrix,
       ...(writeAllowlist ? { writeAllowlist } : {}),
+      ...(firstStartCases ? { firstStartCases } : {}),
+      ...(provesSettledStart === undefined ? {} : { provesSettledStart }),
       env: {
         RUNNER_TEMP: runnerTemp,
         ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT: path.join(runnerTemp, 'output'),
@@ -1326,25 +1354,130 @@ function runImageVariantShard(validator, {
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
+        if (args.includes('--mode=writes')) {
+          writesCalls.push(args);
+          return args.includes('--detail') ? writesReport(startWrites(args)) : writesReport();
+        }
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport(touchedTables);
         }
         calls.push({ executable, args, options });
         if (args.includes('--mode=build')) return buildResult;
+        if (args[0].endsWith('run-playwright.cjs') && !args.includes('--grep')) return settleResult;
         if (args[0].endsWith('restore-functional-media.cjs')) {
           return args.includes('--mode=restore') ? mediaReport(mediaChanged(args)) : { status: 0, signal: null };
         }
         return { status: 0, signal: null };
       },
     });
-    return { result, calls, shard, matrix, touchedCalls };
+    return { result, calls, shard, matrix, touchedCalls, writesCalls, output: output.join('') };
   } finally {
+    process.stdout.write = write;
     fs.rmSync(runnerTemp, { recursive: true, force: true });
   }
 }
 
-validatorTest('start-up rebuild cases start on the missing-projection image and the rest on the ready one', () => {
+function imageSequence(calls) {
+  return calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'))
+    .map((call) => call.args.filter((arg) => /^--(mode|variant)=/.test(arg)).join(':'));
+}
+
+validatorTest('a settle-only start runs the default functional start with no cases and reports what each start wrote', () => {
+  const validator = loadValidator();
+  const { result, calls, writesCalls, output } = runImageVariantShard(validator, {
+    startWrites: (args) => (args.includes('--variant=started') ? [] : [{
+      table: 'app.accounts', op: 'update', rows: 1, owner: { account: 'worker' }, samples: ['1'],
+    }]),
+  });
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+  const settles = calls.filter((call) => call.args[0].endsWith('run-playwright.cjs') && !isTestInvocation(call));
+  assert.equal(settles.length, 2);
+  for (const settle of settles) {
+    assert.equal(settle.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY, '1');
+    assert.ok(settle.args.includes('--config=playwright.config.js') && settle.args.includes('--project=functional'));
+    assert.ok(!settle.args.some((arg) => arg.startsWith('tests/')), 'a settle-only start selects no spec');
+    assert.equal(settle.options.env.DATABASE_IMAGE_CLONER_URL, undefined);
+  }
+  assert.ok(calls.filter(isTestInvocation).every((call) => call.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY === undefined));
+  const detailed = writesCalls.filter((args) => args.includes('--detail'));
+  assert.deepEqual(detailed.map((args) => args.find((arg) => arg.startsWith('--variant='))),
+    ['--variant=ready', '--variant=started']);
+  const reports = output.split('\n').filter((line) => line.startsWith('[functional-shard-start-writes] '))
+    .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
+  assert.deepEqual(reports.map(({ start, variant, writes }) => [start, variant, writes.length]),
+    [[1, 'ready', 1], [2, 'started', 0]]);
+  assert.match(output, /\[functional-shard-settled-start\] \{"shard":"invocation-isolation","settledInvocations":2,"secondStartWrites":0\}/);
+});
+
+validatorTest('a shard that does not prove the settled start makes one settle-only start and keeps its media', () => {
+  const validator = loadValidator();
+  const { result, calls, output } = runImageVariantShard(validator, { provesSettledStart: false });
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+  assert.equal(calls.filter((call) => call.args[0].endsWith('run-playwright.cjs') && !isTestInvocation(call)).length, 1);
+  assert.doesNotMatch(output, /functional-shard-settled-start/);
+  const media = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs')).map((call) => call.args[1]);
+  assert.equal(media[0], '--mode=capture');
+  const invocations = calls.filter(isTestInvocation);
+  assert.ok(invocations.length > 0);
+});
+
+validatorTest('a case that asserts the first start keeps the unsettled ready image', () => {
+  const validator = loadValidator();
+  const { result, calls } = runImageVariantShard(validator, { firstStartCases: new Set(['reads baseline B']) });
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+  assert.deepEqual(imageSequence(calls), [
+    '--mode=build', '--mode=freeze',
+    '--mode=restore:--variant=missing', '--mode=restore:--variant=ready', '--mode=restore:--variant=started',
+    '--mode=restore:--variant=ready', '--mode=verify',
+  ]);
+});
+
+validatorTest('no settle-only start runs when no invocation can start settled', () => {
+  const validator = loadValidator();
+  const { result, calls } = runImageVariantShard(validator, {
+    firstStartCases: new Set(['reads baseline B', 'mutates baseline A']),
+  });
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+  assert.ok(!calls.some((call) => call.args[0].endsWith('run-playwright.cjs') && !isTestInvocation(call)));
+  assert.ok(!imageSequence(calls).includes('--mode=freeze'));
+});
+
+validatorTest('a failed settle-only start fails the shard and every case still runs on the ready image', () => {
+  const validator = loadValidator();
+  const { result, calls } = runImageVariantShard(validator, { settleResult: { status: 1, signal: null } });
+  assert.deepEqual(result, { exitCode: 1, signal: null });
+  assert.equal(calls.filter(isTestInvocation).length, 3);
+  assert.ok(!imageSequence(calls).some((step) => step.includes('started') || step.includes('freeze')));
+  // The failed start's files go back before the first case.
+  const settleAt = calls.findIndex((call) => call.args[0].endsWith('run-playwright.cjs') && !isTestInvocation(call));
+  const firstCaseAt = calls.findIndex(isTestInvocation);
+  assert.ok(calls.slice(settleAt, firstCaseAt).some((call) => (
+    call.args[0].endsWith('restore-functional-media.cjs') && call.args.includes('--mode=restore')
+    && !call.args.some((arg) => arg.includes('started-media'))
+  )));
+});
+
+validatorTest('only a default functional start without app environment, scenario or cover-miss seeding starts settled', () => {
+  const { startsSettled } = loadValidator();
+  const invocation = (overrides = {}) => ({
+    imageVariant: 'ready', config: 'playwright.config.js', project: 'functional', fixtureCases: [],
+    cases: [{ case: 'a case', test: 'tests/e2e/specs/a.spec.js' }], ...overrides,
+  });
+  const none = new Set();
+  assert.equal(startsSettled(invocation(), none), true);
+  assert.equal(startsSettled(invocation(), new Set(['a case'])), false);
+  assert.equal(startsSettled(invocation({ imageVariant: 'missing' }), none), false);
+  assert.equal(startsSettled(invocation({ config: 'playwright.cover-rescan.config.js' }), none), false);
+  assert.equal(startsSettled(invocation({ appEnvironment: { ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE: '1' } }), none), false);
+  assert.equal(startsSettled(invocation({ fixtureScenario: 'notificationIdentity' }), none), false);
+  assert.equal(startsSettled(invocation({ fixtureCases: ['FTC-MBID-001 x'] }), none), false);
+  assert.equal(startsSettled(invocation({
+    cases: [{ case: 'b', test: 'tests/e2e/specs/sparseTagEditReconciliation.spec.js' }],
+  }), none), false);
+});
+
+validatorTest('start-up rebuild cases start on the missing-projection image and the rest on the settled started one', () => {
   const validator = loadValidator();
   const { result, calls, shard, touchedCalls } = runImageVariantShard(validator);
   assert.deepEqual(result, { exitCode: 0, signal: null });
@@ -1354,24 +1487,39 @@ validatorTest('start-up rebuild cases start on the missing-projection image and 
     && !args.some((arg) => arg.startsWith('--cloner-url=') || arg.startsWith('--expected-key='))));
   const sequence = calls.map((call) => {
     if (call.args[0].endsWith('run-playwright.cjs')) {
+      if (!isTestInvocation(call)) return `settle:${call.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY}`;
       const pattern = new RegExp(call.args[call.args.indexOf('--grep') + 1]);
       return shard.invocations[0].cases.filter((ownedCase) => pattern.test(ownedCase.case))
         .map((ownedCase) => ownedCase.case).join(', ');
     }
-    if (call.args[0].endsWith('restore-functional-media.cjs')) return `media:${call.args[1]}`;
+    if (call.args[0].endsWith('restore-functional-media.cjs')) {
+      const started = call.args.some((arg) => arg.startsWith('--source-media-root=') && arg.includes('started-media'));
+      return `media:${call.args[1]}${started ? ':started' : ''}`;
+    }
     return ['image', ...call.args.filter((arg) => /^--(mode|variant)=/.test(arg))].join(':');
   });
   assert.deepEqual(sequence, [
     'image:--mode=build',
-    // The isolated before-shared rebuild case runs first, on the image taken before preparation.
+    // One settled start on ready, frozen as started with the media it wrote; this proving shard then
+    // makes a second start that must write nothing, and puts the started media back.
+    'settle:1',
+    'media:--mode=capture',
+    'image:--mode=freeze',
+    'settle:1',
+    'media:--mode=restore:started',
+    // The isolated before-shared rebuild case runs first, on the image taken before preparation and
+    // the fixture's own media.
+    'media:--mode=restore',
     'image:--mode=restore:--variant=missing',
     'explicit isolated A',
     'media:--mode=restore',
-    'image:--mode=restore:--variant=ready',
+    'media:--mode=restore:started',
+    'image:--mode=restore:--variant=started',
     'reads baseline B',
-    'media:--mode=restore',
-    'image:--mode=restore:--variant=ready',
+    'media:--mode=restore:started',
+    'image:--mode=restore:--variant=started',
     'mutates baseline A',
+    'media:--mode=restore:started',
     'media:--mode=restore',
     'image:--mode=restore:--variant=ready',
     'media:--mode=verify',
@@ -1730,7 +1878,7 @@ validatorTest('an enforced row guard fails the shard naming the cases and keeps 
     touchedTables: { 'app.saved_loops': { inserted: 1, updated: 0, deleted: 0 } },
   });
   assert.deepEqual(result, { exitCode: 1, signal: null });
-  assert.equal(calls.filter((call) => call.args[0].endsWith('run-playwright.cjs')).length, 3);
+  assert.equal(calls.filter(isTestInvocation).length, 3);
 });
 
 validatorTest('a row guard that is not enforced only reports', () => {
@@ -1777,11 +1925,30 @@ validatorTest('an enforced media guard fails the shard naming the cases and late
     mediaChanged: () => ['Shared Artist/Shared Album/01.mp3'],
   });
   assert.deepEqual(failing.result, { exitCode: 1, signal: null });
-  assert.equal(failing.calls.filter((call) => call.args[0].endsWith('run-playwright.cjs')).length, 3);
+  assert.equal(failing.calls.filter(isTestInvocation).length, 3);
   const reporting = runImageVariantShard(validator, {
     writeAllowlist: { enforced: false, media: [], tables: {} },
     rowAudit: verified,
     mediaChanged: () => ['Shared Artist/Shared Album/01.mp3'],
   });
   assert.deepEqual(reporting.result, { exitCode: 0, signal: null });
+});
+
+validatorTest('every reviewed first-start case names a functional matrix case, says why, and runs alone', () => {
+  const validator = loadValidator();
+  const matrix = JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'), 'utf8'));
+  const firstStart = validator.loadFirstStartCases();
+  assert.ok(firstStart.size > 0);
+  for (const name of firstStart) assert.ok(matrix.some((row) => row.case === name), `${name} is not a matrix case`);
+  const contract = JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests', 'ci', 'functional-shards.json'), 'utf8'));
+  for (const shard of contract.shards) {
+    for (const wave of validator.executionWavesForShard(shard, matrix)) {
+      for (const invocation of wave.invocations) {
+        if (invocation.cases.some((ownedCase) => firstStart.has(ownedCase.case))) assert.equal(invocation.cases.length, 1);
+      }
+    }
+  }
+  const listPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'first-start-')), 'list.json');
+  fs.writeFileSync(listPath, JSON.stringify({ cases: [{ case: 'FTC-X-001 a case' }] }));
+  assert.throws(() => validator.loadFirstStartCases(listPath), /first-start behavior it asserts/);
 });

@@ -1,0 +1,749 @@
+{
+  "_comment": [
+    "Every application table and how the functional write guard (scripts/ci/functional_write_guard.py, P9-CI-033) names the owner of a changed row.",
+    "owner: ordered [column, reference] pairs; the first non-null one resolves the row to media folders (album, album_key, track, track_file, artist, path: a file, resolved to its folder; folder: a folder). An artist or album_key reference resolves to the folders of all its albums, and the row is owned when any of them is.",
+    "account: the column naming the account when no owner reference resolves; the shared worker account (the bootstrap owner) is never owned by a case.",
+    "kind, for rows with neither: aggregate (library-wide projection or bookkeeping: allowed only beside an owned folder write), append (new rows allowed, image rows must not change), ephemeral (queues and leases: never charged), global (library- or server-wide state: always charged unless allowlisted)."
+  ],
+  "tables": {
+    "app.account_credentials": {
+      "account": "account_id"
+    },
+    "app.account_invitation_tokens": {
+      "account": "account_id"
+    },
+    "app.account_invitation_transactions": {
+      "kind": "global"
+    },
+    "app.account_sessions": {
+      "account": "account_id"
+    },
+    "app.accounts": {
+      "account": "id"
+    },
+    "app.album_disc_ratings": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ],
+      "account": "account_id"
+    },
+    "app.album_ratings": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ],
+      "account": "account_id"
+    },
+    "app.android_artifact_challenges": {
+      "account": "account_id"
+    },
+    "app.android_attestation_revocation_sources": {
+      "kind": "global"
+    },
+    "app.android_attestation_revocations": {
+      "kind": "global"
+    },
+    "app.android_device_keys": {
+      "account": "account_id"
+    },
+    "app.auth_preflight_tokens": {
+      "kind": "ephemeral"
+    },
+    "app.auth_throttles": {
+      "kind": "ephemeral"
+    },
+    "app.bootstrap_owners": {
+      "kind": "global"
+    },
+    "app.capabilities": {
+      "account": "account_id"
+    },
+    "app.client_surface_classes": {
+      "kind": "global"
+    },
+    "app.deployment_mode_rules": {
+      "kind": "global"
+    },
+    "app.discovery_lookup_snapshots": {
+      "account": "account_id"
+    },
+    "app.e2e_problematic_file_fixture_seeds": {
+      "kind": "global"
+    },
+    "app.generated_preview_inventory": {
+      "kind": "append"
+    },
+    "app.generated_preview_relocation_items": {
+      "kind": "global"
+    },
+    "app.generated_preview_storage": {
+      "kind": "global"
+    },
+    "app.library_watch_recovery_settings": {
+      "kind": "global"
+    },
+    "app.mail_outbox": {
+      "account": "account_id"
+    },
+    "app.password_reset_tokens": {
+      "account": "account_id"
+    },
+    "app.password_reset_transactions": {
+      "kind": "global"
+    },
+    "app.playback_claims": {
+      "account": "account_id"
+    },
+    "app.playback_last_played": {
+      "account": "account_id"
+    },
+    "app.request_origins": {
+      "account": "account_id"
+    },
+    "app.saved_loop_orders": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ]
+      ],
+      "account": "account_id"
+    },
+    "app.saved_loop_waveform_peaks": {
+      "kind": "append"
+    },
+    "app.saved_loops": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ]
+      ],
+      "account": "account_id"
+    },
+    "app.security_audit_events": {
+      "account": "actor_account_id"
+    },
+    "app.track_preferences": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ]
+      ],
+      "account": "account_id"
+    },
+    "app.user_appearance_preferences": {
+      "account": "account_id"
+    },
+    "app.user_client_layout_preferences": {
+      "account": "account_id"
+    },
+    "app.user_discovery_preferences": {
+      "account": "account_id"
+    },
+    "app.virtual_artist_recent_lookups": {
+      "account": "account_id"
+    },
+    "app.virtual_artist_snapshots": {
+      "account": "account_id"
+    },
+    "integration.lastfm_loved_tracks": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ]
+      ],
+      "account": "account_id"
+    },
+    "integration.lastfm_sessions": {
+      "account": "account_id"
+    },
+    "integration.lastfm_settings": {
+      "account": "account_id"
+    },
+    "integration.listen_history": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ]
+      ],
+      "account": "account_id"
+    },
+    "integration.musicbrainz_artist_aliases": {
+      "kind": "global"
+    },
+    "integration.musicbrainz_artist_countries": {
+      "kind": "global"
+    },
+    "integration.musicbrainz_artist_tags": {
+      "kind": "global"
+    },
+    "integration.musicbrainz_artists": {
+      "kind": "global"
+    },
+    "integration.pending_scrobbles": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ]
+      ],
+      "account": "account_id"
+    },
+    "integration.scrobble_retry_state": {
+      "kind": "ephemeral"
+    },
+    "library.album_cover_save_orders": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
+    "library.album_duplicate_results": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ],
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
+    "library.album_duplicate_results_state": {
+      "kind": "aggregate"
+    },
+    "library.change_journal_checkpoints": {
+      "kind": "aggregate"
+    },
+    "library.cover_file_save_claims": {
+      "owner": [
+        [
+          "path_key",
+          "path"
+        ]
+      ]
+    },
+    "library.cover_lookup_pasted_images": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ],
+      "account": "account_id"
+    },
+    "library.cover_mutation_revisions": {
+      "kind": "aggregate"
+    },
+    "library.cover_provider_cache_entries": {
+      "kind": "append"
+    },
+    "library.cover_provider_cache_imports": {
+      "kind": "append"
+    },
+    "library.cover_references": {
+      "owner": [
+        [
+          "private_path",
+          "path"
+        ]
+      ]
+    },
+    "library.cue_corrections": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ]
+      ],
+      "account": "account_id"
+    },
+    "library.cue_media_sources": {
+      "owner": [
+        [
+          "private_path",
+          "path"
+        ]
+      ]
+    },
+    "library.cue_programs": {
+      "kind": "global"
+    },
+    "library.cue_track_segments": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ]
+      ]
+    },
+    "library.custom_collection_artwork": {
+      "kind": "global"
+    },
+    "library.exception_override_intents": {
+      "kind": "ephemeral"
+    },
+    "library.exception_overrides": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ]
+      ]
+    },
+    "library.gallery_membership_artists": {
+      "owner": [
+        [
+          "artist_id",
+          "artist"
+        ]
+      ]
+    },
+    "library.gallery_membership_catch_up": {
+      "kind": "aggregate"
+    },
+    "library.gallery_membership_change_log": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
+    "library.gallery_membership_change_log_state": {
+      "kind": "aggregate"
+    },
+    "library.gallery_membership_entries": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ],
+        [
+          "artist_id",
+          "artist"
+        ]
+      ]
+    },
+    "library.gallery_membership_headers": {
+      "kind": "aggregate"
+    },
+    "library.gallery_projection_occurrences": {
+      "kind": "aggregate"
+    },
+    "library.gallery_projection_snapshots": {
+      "kind": "aggregate"
+    },
+    "library.gallery_projection_state": {
+      "kind": "aggregate"
+    },
+    "library.ignored_repair_intents": {
+      "kind": "ephemeral"
+    },
+    "library.ignored_repairs": {
+      "kind": "global"
+    },
+    "library.ignored_versions": {
+      "owner": [
+        [
+          "version_key",
+          "album_key"
+        ]
+      ]
+    },
+    "library.libraries": {
+      "kind": "global"
+    },
+    "library.library_folder_checks": {
+      "kind": "global"
+    },
+    "library.library_memberships": {
+      "account": "account_id"
+    },
+    "library.library_root_provenance": {
+      "kind": "global"
+    },
+    "library.library_root_settings": {
+      "kind": "global"
+    },
+    "library.library_roots": {
+      "kind": "global"
+    },
+    "library.local_album_additional_artworks": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
+    "library.local_album_artist_identities": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
+    "library.local_album_cover_candidate_snapshots": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
+    "library.local_album_featured_artists": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ],
+        [
+          "artist_id",
+          "artist"
+        ]
+      ]
+    },
+    "library.local_album_identity_transitions": {
+      "owner": [
+        [
+          "predecessor_album_id",
+          "album"
+        ],
+        [
+          "successor_album_id",
+          "album"
+        ]
+      ]
+    },
+    "library.local_albums": {
+      "owner": [
+        [
+          "id",
+          "album"
+        ]
+      ]
+    },
+    "library.local_artist_family_links": {
+      "owner": [
+        [
+          "artist_id",
+          "artist"
+        ]
+      ]
+    },
+    "library.local_artist_family_links_current": {
+      "kind": "aggregate"
+    },
+    "library.local_artist_mbid_assertions": {
+      "owner": [
+        [
+          "artist_id",
+          "artist"
+        ]
+      ]
+    },
+    "library.local_artist_musicbrainz_candidates": {
+      "owner": [
+        [
+          "local_artist_id",
+          "artist"
+        ]
+      ]
+    },
+    "library.local_artist_musicbrainz_matches": {
+      "owner": [
+        [
+          "local_artist_id",
+          "artist"
+        ]
+      ],
+      "account": "decided_by_account_id"
+    },
+    "library.local_artist_search_projection": {
+      "kind": "aggregate"
+    },
+    "library.local_artist_search_projection_current_entries": {
+      "kind": "aggregate"
+    },
+    "library.local_artists": {
+      "owner": [
+        [
+          "id",
+          "artist"
+        ]
+      ]
+    },
+    "library.local_cover_inventories": {
+      "owner": [
+        [
+          "root_path",
+          "folder"
+        ]
+      ]
+    },
+    "library.local_cover_inventory_contexts": {
+      "owner": [
+        [
+          "root_path",
+          "folder"
+        ]
+      ]
+    },
+    "library.local_mbid_assertions": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ],
+        [
+          "album_id",
+          "album"
+        ],
+        [
+          "artist_id",
+          "artist"
+        ]
+      ]
+    },
+    "library.local_relation_album_facts": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ],
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
+    "library.local_relation_compatibility_entries": {
+      "kind": "aggregate"
+    },
+    "library.local_relation_compatibility_state": {
+      "kind": "aggregate"
+    },
+    "library.local_relation_dirty_albums": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
+    "library.local_relation_projection_entries": {
+      "kind": "aggregate"
+    },
+    "library.local_relation_projection_state": {
+      "kind": "aggregate"
+    },
+    "library.local_track_file_text_correction_writes": {
+      "owner": [
+        [
+          "track_file_id",
+          "track_file"
+        ]
+      ]
+    },
+    "library.local_track_file_text_corrections": {
+      "owner": [
+        [
+          "track_file_id",
+          "track_file"
+        ]
+      ]
+    },
+    "library.local_track_files": {
+      "owner": [
+        [
+          "private_path",
+          "path"
+        ],
+        [
+          "id",
+          "track_file"
+        ]
+      ]
+    },
+    "library.local_track_waveform_peaks": {
+      "owner": [
+        [
+          "track_file_id",
+          "track_file"
+        ]
+      ]
+    },
+    "library.local_tracks": {
+      "owner": [
+        [
+          "id",
+          "track"
+        ]
+      ]
+    },
+    "library.manual_versions": {
+      "owner": [
+        [
+          "child_key",
+          "album_key"
+        ],
+        [
+          "parent_key",
+          "album_key"
+        ]
+      ]
+    },
+    "library.metadata_enrichment_problems": {
+      "owner": [
+        [
+          "local_artist_id",
+          "artist"
+        ]
+      ]
+    },
+    "library.move_policy_settings": {
+      "kind": "global"
+    },
+    "library.mp3_stream_maps": {
+      "owner": [
+        [
+          "media_path",
+          "path"
+        ]
+      ]
+    },
+    "library.non_album_track_marks": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ]
+      ]
+    },
+    "library.non_album_track_rows": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ]
+      ]
+    },
+    "library.non_album_track_snapshots": {
+      "kind": "aggregate"
+    },
+    "library.non_album_track_store_state": {
+      "kind": "aggregate"
+    },
+    "library.problematic_files_snapshots": {
+      "kind": "aggregate"
+    },
+    "library.problematic_index_dirty_albums": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
+    "library.problematic_index_items": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
+    "library.problematic_index_state": {
+      "kind": "aggregate"
+    },
+    "library.problematic_loose_groups": {
+      "owner": [
+        [
+          "folder",
+          "folder"
+        ]
+      ]
+    },
+    "library.remote_cover_previews": {
+      "kind": "append"
+    },
+    "library.separate_releases": {
+      "owner": [
+        [
+          "release_key",
+          "album_key"
+        ]
+      ]
+    },
+    "library.tag_edit_intents": {
+      "kind": "ephemeral"
+    },
+    "library.track_references": {
+      "owner": [
+        [
+          "private_path",
+          "path"
+        ]
+      ]
+    },
+    "ops.background_jobs": {
+      "kind": "ephemeral"
+    },
+    "ops.cover_lookup_tasks": {
+      "owner": [
+        [
+          "selected_cover_private_path",
+          "path"
+        ],
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
+    "ops.log_history_events": {
+      "kind": "append"
+    },
+    "ops.log_history_heads": {
+      "kind": "aggregate"
+    },
+    "ops.metadata_enrichment_jobs": {
+      "kind": "ephemeral"
+    },
+    "ops.migration_runs": {
+      "kind": "global"
+    },
+    "ops.migration_source_summaries": {
+      "kind": "global"
+    },
+    "ops.schema_migration_attestation_retirements": {
+      "kind": "global"
+    },
+    "ops.schema_migration_attestations": {
+      "kind": "global"
+    },
+    "ops.schema_migrations": {
+      "kind": "global"
+    },
+    "ops.virtual_release_snapshots": {
+      "kind": "append"
+    },
+    "ops.worker_instances": {
+      "kind": "ephemeral"
+    }
+  }
+}

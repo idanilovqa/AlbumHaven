@@ -66,7 +66,7 @@ function Get-Names {
         cloner = "album_haven_cloner_$DatabaseSuffix"
     }
     # Template databases the golden-image builder creates from the loaded fixture; teardown drops them.
-    $imageDatabases = @('ready', 'deploy', 'missing') | ForEach-Object { "${database}_img_$_" }
+    $imageDatabases = @('started', 'ready', 'deploy', 'missing') | ForEach-Object { "${database}_img_$_" }
     if ($database -ceq 'album_haven_core' -or $database -cnotmatch '^album_haven_ci_[a-z0-9]+(?:_[a-z0-9]+)*$') {
         throw 'Generated database name is forbidden.'
     }

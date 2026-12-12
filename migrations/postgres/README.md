@@ -599,6 +599,15 @@ header's sidebar now holds only the tree's first window (100 artists); `GET /lib
 or around an artist. Rollback: re-run 0371's function, drop the two tree
 functions and both tables, then the two columns and the two artist indexes.
 
+Migration `0377_skip_repeated_relation_album_marks.sql` stops the relation
+journal from rewriting an album's dirty row when the row already holds every key
+a mark adds. Every track and file without an album marks the same row (album
+zero), so one transaction that wrote many of them, such as a first scan, made a
+row version per file and walked all of them on each next mark: the cost grew
+with the square of the loose files. Such a mark now takes the row lock the
+update took and returns. The migration changes no rows. Rollback: reapply
+0188's function body.
+
 Migration `0171_create_musicbrainz_artist_enrichment.sql` uses a reserved number:
 `0099` through `0170` are already taken by unmerged branches or recorded in the
 production ledger, so it skips them instead of colliding. It adds the bounded

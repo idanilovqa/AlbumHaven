@@ -138,7 +138,8 @@ This rule outranks convenience and applies to every agent, chat, and change.
   page with "a header", "five buttons", "an input" or any other element, each
   named element is a lookup, not something to build.
 - Current owners: `partials/button.html` and `static/js/button-component.js`
-  (Button, ActionButton, icons); `partials/form-controls.html` and
+  (Button, ActionButton, icons, and the indicator dot or badge in
+  `css/button-component.css`); `partials/form-controls.html` and
   `static/js/path-input.js` (RadioOption, PathInput with folder browse);
   `partials/gallery-bar.html` / `page-gallery-bar.html` (every page header);
   `components/on-page-alert.html` and `runtime/alert-components.js`
@@ -153,6 +154,10 @@ This rule outranks convenience and applies to every agent, chat, and change.
   page stylesheet, and never add a parallel "page" version. A component owns
   its own shape and states; it must render correctly on every page that loads
   its stylesheet.
+- Check: `npm run check:component-css-ownership` reports CSS that styles a
+  component outside its owning file (`tests/ci/component-css-owners.json`).
+- Hook: `.claude/settings.json` blocks such an edit before it is written
+  (`scripts/hooks/component-css-ownership-hook.cjs`).
 - Wire components the same way on every host: a Settings page must work when
   loaded directly and when opened inside the library document.
 - Prefer deleting a page-local copy over keeping it. Keep files small and

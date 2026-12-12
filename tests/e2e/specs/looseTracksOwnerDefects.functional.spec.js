@@ -215,6 +215,15 @@ test.describe('Loose Tracks owner defects on the web', () => {
   }) => {
     test.setTimeout(420000);
     const { artistPageSettings } = artistPageSettingsActions;
+    // Owner 2026-12-11: the Artists tree buttons (the view rail's and the folded panel's) carry the search dot while
+    // the search's artist tree has results.
+    const { artistsViewButton, artistTreeModeButton } = navigationPanelActions.navigationPanel;
+    const expectArtistTreeSearchDot = async (shown) => {
+      for (const button of [artistsViewButton, artistTreeModeButton]) {
+        if (shown) await expect(button).toHaveAttribute('data-search-match', 'true');
+        else await expect(button).not.toHaveAttribute('data-search-match', 'true');
+      }
+    };
     await galleryActions.goto('/?surface=albums');
     await galleryActions.waitForGalleryReady();
     await navigationPanelActions.setArtistTreeFolded(true);
@@ -239,6 +248,8 @@ test.describe('Loose Tracks owner defects on the web', () => {
       await expect(row).toHaveClass(/album-track-table__row--search-match/u);
       // UI-LT-RAIL-ACTIVE: opened by a search, the side-bar button is selected too.
       await navigationPanelActions.expectLooseTracksRailSelected();
+      // ARTIST-TREE-SEARCH-DOT: a search no artist matches leaves the Artists tree buttons without the dot.
+      await expectArtistTreeSearchDot(false);
       await otherAppBar.waitForIncrementalScanComplete({ timeout: 300000 });
     });
 
@@ -254,6 +265,8 @@ test.describe('Loose Tracks owner defects on the web', () => {
       const left = frames.findIndex((frame) => !frame.looseTracksOpen);
       expect(left, 'the new search left Loose Tracks').toBeGreaterThanOrEqual(0);
       expect(frames.slice(left).filter((frame) => frame.looseTracksOpen || frame.nothingFound)).toEqual([]);
+      // ARTIST-TREE-SEARCH-DOT: the album's artist is in the search's tree, so the Artists tree buttons show the dot.
+      await expectArtistTreeSearchDot(true);
     });
 
     await stepLogger.step('INT-009 / P2-SEARCH-7: leaving an emptied field clears both search dots', async () => {
@@ -264,12 +277,15 @@ test.describe('Loose Tracks owner defects on the web', () => {
       // The library-wide dot rides the Custom Collections view button, whose tree holds Loose Tracks (kept view rail).
       await artistPageSettingsActions.revealLibraryWideNonAlbumTracksButton();
       await expect(artistPageSettings.looseTracksSearchDotButton).toHaveAttribute('data-search-match', 'true');
+      // Shown on the Custom Collections tree, the Artists tree buttons keep the dot for the search's artists.
+      await expectArtistTreeSearchDot(true);
       await artistPageSettingsActions.open();
       await artistPageSettings.waitForArtistNonAlbumAvailabilityHydrated();
       // NON-ALBUM-DDT-STATE: an artist-scoped option never carries the dot.
       await expect(artistPageSettings.nonAlbumTracksButton).toHaveAttribute('data-search-match', 'false');
       await searchToolbarActions.clearSearchByBlur();
       await expect(artistPageSettings.looseTracksSearchDotButton).toHaveAttribute('data-search-match', 'false');
+      await expectArtistTreeSearchDot(false);
       await artistPageSettingsActions.open();
       await expect(artistPageSettings.nonAlbumTracksButton).toHaveAttribute('data-search-match', 'false');
     });

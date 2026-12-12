@@ -2025,12 +2025,17 @@ test('mobile Home removes the Custom Collections (Loose Tracks) search-match dot
     attributes: { 'aria-description': 'Contains tracks matching your search' },
     setAttribute(name, value) { this.attributes[name] = value; },
   };
+  const artists = {
+    dataset: { searchMatch: 'true' },
+    attributes: { 'aria-description': 'Contains artists matching your search' },
+    setAttribute(name, value) { this.attributes[name] = value; },
+  };
   const querySelectorAll = context.document.querySelectorAll?.bind(context.document);
-  context.document.querySelectorAll = selector => (
-    selector === '.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]'
-      ? [looseTracks]
-      : (querySelectorAll?.(selector) || [])
-  );
+  context.document.querySelectorAll = selector => {
+    if (selector === '.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]') return [looseTracks];
+    if (selector === '[data-library-navigation-mode="artists"]') return [artists];
+    return querySelectorAll?.(selector) || [];
+  };
   context.usesMobilePageLayout = () => true;
   context.state.view.query = 'Rarity';
   context.state.view.library_non_album_search_match = true;
@@ -2040,6 +2045,9 @@ test('mobile Home removes the Custom Collections (Loose Tracks) search-match dot
 
   assert.equal(looseTracks.dataset.searchMatch, 'false');
   assert.equal(looseTracks.attributes['aria-description'], '');
+  // Owner 2026-12-11: the Artists tree buttons' search dot goes in the same click.
+  assert.equal(artists.dataset.searchMatch, 'false');
+  assert.equal(artists.attributes['aria-description'], '');
   assert.equal(context.state.view.library_non_album_search_match, false);
   assert.equal(context.state.view.library_non_album_tracks_search_matched, false);
 });

@@ -1714,16 +1714,23 @@ export class GalleryPage extends BasePage {
     while (true) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw new Error('Gallery scroll movement exceeded its original deadline.');
-      await this.waitForPageCondition(hasSettledVirtualGalleryRender, {
-        timeout: remaining,
-      }, {
-        expectedDirection: Number(direction || 1),
-        galleryScrollSelector: this.galleryScrollSelector,
-        priorPosition: Number(previousScrollTop || 0),
-        targetScrollTop: options.targetScrollTop,
-        previousMaxScrollTop,
-        allowExtentExpansion,
-      });
+      try {
+        await this.waitForPageCondition(hasSettledVirtualGalleryRender, {
+          timeout: remaining,
+        }, {
+          expectedDirection: Number(direction || 1),
+          galleryScrollSelector: this.galleryScrollSelector,
+          priorPosition: Number(previousScrollTop || 0),
+          targetScrollTop: options.targetScrollTop,
+          previousMaxScrollTop,
+          allowExtentExpansion,
+        });
+      } catch (error) {
+        if (error?.name !== 'TimeoutError') throw error;
+        // FTC-GALLERY-NAV-036 diagnosis: name what moved the gallery, or what kept it from settling.
+        error.message += ` Gallery from scrollTop ${previousScrollTop}: ${JSON.stringify(await this.readGalleryScrollMovementDiagnostics())}`;
+        throw error;
+      }
       if (!allowExtentExpansion) return;
       // parity-check: allow-read-only-measurement-evaluate -- inspect committed extent; native input is the only scroll mutation.
       const geometry = await this.galleryScroll.evaluate(element => ({
@@ -1738,6 +1745,33 @@ export class GalleryPage extends BasePage {
       if (Date.now() >= deadline) throw new Error('Gallery scroll movement exceeded its original deadline.');
       await options.onExtentExpanded();
     }
+  }
+
+  // The gallery's geometry, its root page state and the virtual grid's latest diagnostic events.
+  async readGalleryScrollMovementDiagnostics() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the gallery geometry and the grid's own diagnostic log
+    return this.page.evaluate((selector) => {
+      const gallery = document.querySelector(selector);
+      const grid = globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__;
+      const event = (entry) => entry && {
+        type: entry.type,
+        sequence: entry.sequence,
+        epoch: Math.round(Number(entry.epoch || 0)),
+        renderGeneration: entry.renderGeneration,
+        scrollTop: entry.scrollTop,
+        viewportTop: entry.viewportTop,
+      };
+      return {
+        scrollTop: gallery?.scrollTop,
+        scrollHeight: gallery?.scrollHeight,
+        clientHeight: gallery?.clientHeight,
+        now: Math.round(performance.timeOrigin + performance.now()),
+        galleryPage: typeof state === 'undefined' ? null : state.view?.gallery_page ?? null,
+        latestScroll: event(grid?.latestScroll),
+        latestRender: event(grid?.latestRender),
+        events: (grid?.events || []).slice(-40).map(event),
+      };
+    }, this.galleryScrollSelector);
   }
 
   async waitForVirtualGalleryMeasurementSettled(options = {}) {

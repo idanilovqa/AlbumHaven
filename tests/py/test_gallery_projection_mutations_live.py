@@ -526,7 +526,9 @@ def test_native_scan_invalidation_recovers_root_snapshot_publication(gallery_inv
 
     monkeypatch.setattr(gallery, "_schedule_gallery_projection_refresh", record_refresh)
     # 6.5 (option 1): browsing the stale gallery schedules nothing; the scan's own publication owns recovery.
-    repository.build_root_startup_preview_payload()
+    # The root is read by page (audit 2026-12-09 H4, H6).
+    page_params = {"gallery_page_size": "50"}
+    repository.build_root_startup_preview_payload(query_params=page_params)
     assert refreshes == [], "a browse request never schedules the gallery refresh"
 
     def scan_publication_owner():
@@ -557,7 +559,7 @@ def test_native_scan_invalidation_recovers_root_snapshot_publication(gallery_inv
         assert not pending, "Failed refresh did not release its single-flight slot"
         # Requests after the failure still schedule nothing; the next source change recovers it once.
         for _request in range(3):
-            repository.build_root_startup_preview_payload()
+            repository.build_root_startup_preview_payload(query_params=page_params)
         assert len(refreshes) == 1, "requests after a failed refresh schedule nothing"
         scan_publication_owner()
         assert len(refreshes) == 2

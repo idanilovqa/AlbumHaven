@@ -46571,7 +46571,7 @@
     "expectedContracts": [
       "artist-tree-fold-keeps-near-end-top-card-still"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -46586,7 +46586,7 @@
     "expectedContracts": [
       "artist-tree-fold-corrects-measured-origin-before-first-paint"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",

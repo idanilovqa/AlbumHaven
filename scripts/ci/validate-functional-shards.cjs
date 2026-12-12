@@ -11,6 +11,7 @@ const {
   mediaPattern,
   regexEscape,
 } = require('./functional-write-guard.cjs');
+const { detectRestartCases } = require('./functional-restart-cases.cjs');
 
 // Every functional shard loads and runs against this one fixture profile.
 const FUNCTIONAL_FIXTURE_PROFILE = 'functional-core';
@@ -24,6 +25,9 @@ const EXPECTED_CONFIGS = Object.freeze([
 // Setup groups whose cases assert the app's own start-up relation rebuild; they start on the
 // golden image taken before the projections were prepared (scripts/ci/functional-golden-image.py).
 const MISSING_PROJECTION_SETUP_GROUPS = Object.freeze(new Set(['startup-projection-rebuild']));
+// The specs whose path makes the managed app seed every functional cover as a miss at start
+// (run-playwright.cjs shouldSeedAllFunctionalCoverMisses): their start differs from the settled one.
+const SEED_ALL_COVER_MISSES_SPEC = /(?:^|[\\/])sparseTagEditReconciliation\.spec\.js$/i;
 const OWNER_RUNTIME_ENV_KEYS = Object.freeze([
   'MUSIC_DIR',
   'MUSIC_APP_DATA_DIR',
@@ -502,6 +506,16 @@ function runFunctionalShard(contract, shardName, options = {}) {
   const writeAllowlist = options.writeAllowlist || loadFunctionalWriteAllowlist(repoRoot);
   const knownPolluters = options.knownPolluters || loadKnownPolluters();
   const executionWaves = executionWavesForShard(shard, caseMatrix, knownPolluterCases(knownPolluters));
+  const firstStartCases = options.firstStartCases || detectRestartCases(
+    repoRoot,
+    caseMatrix,
+    // A spec that is not there fails its own invocation; it restarts nothing.
+    new Set(executionWaves.flatMap((wave) => wave.invocations.flatMap((invocation) => (
+      invocation.cases.map((ownedCase) => normalizeTestPath(ownedCase.test))
+    ))).filter((spec) => fs.existsSync(path.join(repoRoot, spec)))),
+  ).restartCases;
+  const settledInvocations = executionWaves.flatMap((wave) => wave.invocations)
+    .filter((invocation) => startsSettled(invocation, firstStartCases));
   const outputRoot = assertRunnerTempChild(
     env.ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT,
     env.RUNNER_TEMP,
@@ -572,7 +586,7 @@ function runFunctionalShard(contract, shardName, options = {}) {
     })}\n`);
   };
   let imageKey = '';
-  const runImage = (mode, variant = '') => {
+  const runImage = (mode, variant = '', extraArgs = []) => {
     const startedAt = performance.now();
     const result = spawnSyncFn(
       pythonExecutable,
@@ -580,11 +594,12 @@ function runFunctionalShard(contract, shardName, options = {}) {
         imagePath,
         `--mode=${mode}`,
         `--database-url=${databaseUrl}`,
-        ...(['restore', 'build'].includes(mode) ? [`--cloner-url=${clonerUrl}`] : []),
+        ...(['restore', 'build', 'freeze'].includes(mode) ? [`--cloner-url=${clonerUrl}`] : []),
         ...(mode === 'build' ? [`--fixture-root=${sourceFixtureRoot}`] : []),
-        ...(['build', 'writes'].includes(mode) ? [`--guard-root=${guardRoot}`] : []),
+        ...(['build', 'writes', 'freeze'].includes(mode) ? [`--guard-root=${guardRoot}`] : []),
         ...(variant ? [`--variant=${variant}`] : []),
-        ...(['restore', 'verify'].includes(mode) ? [`--expected-key=${imageKey}`] : []),
+        ...(['restore', 'verify', 'freeze'].includes(mode) ? [`--expected-key=${imageKey}`] : []),
+        ...extraArgs,
       ],
       {
         cwd: repoRoot,
@@ -673,6 +688,83 @@ function runFunctionalShard(contract, shardName, options = {}) {
     }
     return `${readSource(normalizeTestPath(row.test))}\n${helperText}`;
   };
+  // The environment every app child gets: the checkpoint env, its ports, and no owner runtime settings.
+  const appChildEnv = (extra = {}) => {
+    const childEnv = {
+      ...checkpointEnv,
+      ALBUM_HAVEN_FUNCTIONAL_BROWSER_WARMUP: '1',
+      PLAYWRIGHT_REAL_APP_PORT: String(portBase),
+      PLAYWRIGHT_PORT: String(portBase),
+      PLAYWRIGHT_PROVIDER_PORT: String(portBase + 2),
+      ...extra,
+    };
+    for (const key of OWNER_RUNTIME_ENV_KEYS) childEnv[key] = '';
+    delete childEnv.ALBUM_HAVEN_E2E_LASTFM_TIMEZONE_MODE;
+    return childEnv;
+  };
+  // One settle-only start (run-playwright.cjs ALBUM_HAVEN_E2E_SETTLE_ONLY): the default functional
+  // start of a test invocation, with no tests.
+  const settleStart = (label) => {
+    const startedAt = performance.now();
+    const result = spawnSyncFn(
+      process.execPath,
+      [
+        runnerPath, 'test', '--config=playwright.config.js', '--project=functional', '--workers=1',
+        '--browser=chrome', '--headless', `--real-app-port=${portBase}`, `--output=${path.join(outputRoot, label)}`,
+      ],
+      { cwd: repoRoot, env: appChildEnv({ ALBUM_HAVEN_E2E_SETTLE_ONLY: '1' }), stdio: 'inherit', windowsHide: true },
+    );
+    timing('settle-start', startedAt, { label });
+    return result;
+  };
+  // Report only (P9-CI-033): what one start wrote since the clone of `variant`, column by column.
+  const reportStartWrites = (start, variant) => {
+    const writesResult = runImage('writes', variant, ['--detail']);
+    if (writesResult.signal) return { signal: writesResult.signal };
+    const report = lastJsonLine(writesResult.stdout, (line) => line?.golden_image === 'writes');
+    if (writesResult.error || writesResult.status !== 0 || !report) return { ok: false };
+    process.stdout.write(`[functional-shard-start-writes] ${JSON.stringify({
+      shard: shardName,
+      start,
+      variant,
+      changedTables: report.changed_tables,
+      writesMs: report.writes_ms,
+      writes: report.writes.map(({ table, op, rows, owner }) => ({ table, op, rows, owner })),
+      details: report.details,
+    })}\n`);
+    return { ok: true, report };
+  };
+  // Freezes ready after one settled start as the started image, then proves a second start on it
+  // writes nothing new (reported; a write there is startup work that never settles). Leaves the job
+  // database dirty.
+  const settleStartedImage = () => {
+    const first = settleStart('settle-start-1');
+    if (first.signal) return { signal: first.signal };
+    if (first.error || first.status !== 0) return { ok: false };
+    const firstWrites = reportStartWrites(1, 'ready');
+    if (firstWrites.signal) return firstWrites;
+    // The files the first start wrote: the started image keeps its rows, the media goes back.
+    const firstMedia = runMediaCheckpoint('restore');
+    if (firstMedia.signal) return { signal: firstMedia.signal };
+    const frozen = runImage('freeze');
+    if (frozen.signal) return { signal: frozen.signal };
+    if (!firstWrites.ok || firstMedia.error || firstMedia.status !== 0 || frozen.error || frozen.status !== 0) {
+      return { ok: false };
+    }
+    const second = settleStart('settle-start-2');
+    if (second.signal) return { signal: second.signal };
+    if (second.error || second.status !== 0) return { ok: false };
+    const secondWrites = reportStartWrites(2, 'started');
+    if (secondWrites.signal) return secondWrites;
+    const secondMedia = runMediaCheckpoint('restore');
+    if (secondMedia.signal) return { signal: secondMedia.signal };
+    process.stdout.write(`[functional-shard-settled-start] ${JSON.stringify({
+      shard: shardName,
+      settledInvocations: settledInvocations.length,
+      secondStartWrites: secondWrites.ok ? secondWrites.report.writes.length : null,
+    })}\n`);
+    return { ok: Boolean(secondWrites.ok) && !secondMedia.error && secondMedia.status === 0 };
+  };
   // Report only (P9-CI-033): the rows the invocation changed that none of its cases owns. Returns the
   // signal that stopped the report, if any.
   const reportInvocationWrites = (invocation, invocationName) => {
@@ -707,6 +799,17 @@ function runFunctionalShard(contract, shardName, options = {}) {
   // The build leaves the job database equal to the ready image; any invocation, fixture or scenario
   // load afterwards may change it.
   let pristineVariant = 'ready';
+  if (settledInvocations.length) {
+    const settled = settleStartedImage();
+    if (settled.signal) return { exitCode: 1, signal: settled.signal };
+    pristineVariant = null;
+    if (settled.ok) {
+      for (const invocation of settledInvocations) invocation.imageVariant = 'started';
+    } else {
+      // Without a started image every invocation starts on ready, as before.
+      failed = true;
+    }
+  }
 
   let invocationIndex = 0;
   let previousInvocation = null;
@@ -759,14 +862,7 @@ function runFunctionalShard(contract, shardName, options = {}) {
       ].join('-');
       const testPaths = [...new Set(invocation.cases.map((ownedCase) => normalizeTestPath(ownedCase.test)))];
       const titlePattern = `(?:${invocation.cases.map((ownedCase) => regexEscape(ownedCase.case)).join('|')})(?:\\s+@area:[a-z-]+)*$`;
-      const childEnv = {
-        ...checkpointEnv,
-        ALBUM_HAVEN_FUNCTIONAL_BROWSER_WARMUP: '1',
-        PLAYWRIGHT_REAL_APP_PORT: String(portBase),
-        PLAYWRIGHT_PORT: String(portBase),
-        PLAYWRIGHT_PROVIDER_PORT: String(portBase + 2),
-        PLAYWRIGHT_BLOB_OUTPUT_FILE: path.join(blobRoot, `${invocationName}.zip`),
-      };
+      const childEnv = appChildEnv({ PLAYWRIGHT_BLOB_OUTPUT_FILE: path.join(blobRoot, `${invocationName}.zip`) });
       if (invocation.fixtureCases.length) {
         childEnv.MUSICBRAINZ_ENRICHMENT_ENABLED = '1';
         childEnv.MUSICBRAINZ_ENRICHMENT_WORKER_ENABLED = '1';
@@ -776,7 +872,6 @@ function runFunctionalShard(contract, shardName, options = {}) {
       }
       Object.assign(childEnv, invocation.appEnvironment || {});
       for (const key of OWNER_RUNTIME_ENV_KEYS) childEnv[key] = '';
-      delete childEnv.ALBUM_HAVEN_E2E_LASTFM_TIMEZONE_MODE;
       if (invocation.config === 'playwright.lastfm-auto-timezone.config.js') {
         childEnv.ALBUM_HAVEN_E2E_LASTFM_TIMEZONE_MODE = 'blank';
       }
@@ -863,6 +958,22 @@ function runFunctionalShard(contract, shardName, options = {}) {
   if (verifyResult.signal) return { exitCode: 1, signal: verifyResult.signal };
   if (verifyResult.error || verifyResult.status !== 0) failed = true;
   return { exitCode: failed ? 1 : 0, signal: null };
+}
+
+// An invocation starts on the settled image ('started') only when its app starts exactly as the
+// runner's settle-only start did (default config and project, no app environment, fixture scenario,
+// MusicBrainz fixture or cover-miss seeding) and none of its cases tests a start: a case that restarts
+// the app (firstStartCases) keeps the unsettled 'ready' image, and 'missing' stays as it is.
+function startsSettled(invocation, firstStartCases) {
+  return invocation.imageVariant === 'ready'
+    && invocation.config === 'playwright.config.js'
+    && invocation.project === 'functional'
+    && !invocation.appEnvironment
+    && !invocation.fixtureScenario
+    && !(invocation.fixtureCases || []).length
+    && !invocation.cases.some((ownedCase) => (
+      firstStartCases.has(ownedCase.case) || SEED_ALL_COVER_MISSES_SPEC.test(String(ownedCase.test || ''))
+    ));
 }
 
 function filterFunctionalShardCases(shard, focusedCases = []) {
@@ -1014,6 +1125,7 @@ module.exports = {
   unownedMediaChanges,
   unownedTableWrites,
   runFunctionalShard,
+  startsSettled,
   validateFunctionalShardContract,
 };
 

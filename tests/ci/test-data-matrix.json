@@ -46508,7 +46508,7 @@
       "artist-tree-fold-preview-settled-row-height",
       "artist-tree-fold-preview-settled-spacing"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -78734,7 +78734,7 @@
     "expectedContracts": [
       "scrolled-second-artbox-step-moves-nothing-outside-its-pictures"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -78749,7 +78749,7 @@
     "expectedContracts": [
       "scrolled-main-artbox-step-moves-nothing-outside-its-pictures"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -78764,7 +78764,7 @@
     "expectedContracts": [
       "multi-cover-album-cover-front-is-the-one-cover-square-desktop"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -78779,7 +78779,7 @@
     "expectedContracts": [
       "multi-cover-second-artbox-front-is-the-one-cover-square-desktop"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -78794,7 +78794,7 @@
     "expectedContracts": [
       "multi-cover-album-cover-front-is-the-one-cover-square-phone"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -78809,7 +78809,7 @@
     "expectedContracts": [
       "multi-cover-second-artbox-front-is-the-one-cover-square-phone"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -106165,7 +106165,7 @@
       "databaseIdentity": "case:cue-sheet-without-album",
       "filesystemCopy": "media/cases/cue-sheet-without-album"
     },
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",

@@ -235,6 +235,7 @@ function checkStylesheet({ filePath, source, index }) {
         file,
         line: rule.line,
         selector: rule.selector.replace(/\s+/g, ' ').trim(),
+        declarations: [...declarationMap(rule.declarations)].map(([name, value]) => `${name}: ${value}`),
         component: component.id,
         componentName: component.name,
         owner: component.css,

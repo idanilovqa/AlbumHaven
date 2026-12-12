@@ -1,5 +1,5 @@
 {
-  "description": "Component -> owning stylesheet map for the Mandatory component reuse rule (AGENTS.md). A class listed here, with its BEM parts (__x, --x) and its ::before/::after, may be styled only in that component's css files. scripts/ci/validate-component-css-ownership.cjs enforces it in CI and scripts/hooks/component-css-ownership-hook.cjs at edit time. hostSources are the markup files read to find page classes placed on a component's element (for the indicator-dot rule).",
+  "description": "Component -> owning stylesheet map for the Mandatory component reuse rule (AGENTS.md). A class listed here, with its BEM parts (__x, --x) and its ::before/::after, may be styled only in that component's css files. scripts/ci/validate-component-css-ownership.cjs checks the repository and scripts/hooks/component-css-ownership-hook.cjs checks each edit. hostSources are the markup files read to find page classes placed on a component's element (for the indicator-dot rule); hostClasses and hostAttributes record them (--sync-hosts).",
   "scan": [
     "music_app/static/css"
   ],

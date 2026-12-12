@@ -33,6 +33,7 @@ const WATCHER_FIXTURE_DIRECTORIES = [
   'watcher-release-save',
   'cue-sheet-without-album',
   'lossless-formats-playback',
+  'lossy-formats-playback',
 ];
 
 export function resolveWatcherFixtureMediaRoot(environment = process.env) {
@@ -208,10 +209,11 @@ import json
 import sys
 from pathlib import Path
 
-from tests.py.lossless_formats_testing import write_lossless_album
+from tests.py.lossless_formats_testing import LOSSLESS_ALBUM, LOSSY_ALBUM, write_lossless_album
 
+names = {"lossless": LOSSLESS_ALBUM, "lossy": LOSSY_ALBUM}[sys.argv[6]]
 paths = write_lossless_album(Path(sys.argv[1]), artist=sys.argv[2], album=sys.argv[3], year=int(sys.argv[4]),
-                             seconds=int(sys.argv[5]))
+                             seconds=int(sys.argv[5]), names=names)
 print(json.dumps([path.name for path in paths]))
 `;
 
@@ -405,9 +407,10 @@ export async function createWatchedCueAlbumFixture({
   }
 }
 
-// One album of WavPack and TTA tracks, `seconds` each.
+// One album of WavPack and TTA tracks (`formats: 'lossy'`: an OGG Vorbis, an Opus and an AAC track), `seconds` each.
 export async function createWatchedLosslessAlbumFixture({
-  artist, album, year, seconds, ownedDirectoryName = 'lossless-formats-playback', context, managedAppLifecycle,
+  artist, album, year, seconds, formats = 'lossless', ownedDirectoryName = `${formats}-formats-playback`, context,
+  managedAppLifecycle,
 }) {
   const mediaRoot = resolveWatcherFixtureMediaRoot();
   const owned = normalizeOwnedDirectoryName(ownedDirectoryName);
@@ -422,7 +425,7 @@ export async function createWatchedLosslessAlbumFixture({
       destination: albumDirectory,
       async buildAlbum(stagedAlbum) {
         const { stdout } = await execFileAsync(resolvePlaywrightPython(process.env), [
-          '-c', CREATE_LOSSLESS_ALBUM_SCRIPT, stagedAlbum, artist, album, String(year), String(seconds),
+          '-c', CREATE_LOSSLESS_ALBUM_SCRIPT, stagedAlbum, artist, album, String(year), String(seconds), formats,
         ], { encoding: 'utf8', windowsHide: true });
         fileNames = JSON.parse(stdout);
       },

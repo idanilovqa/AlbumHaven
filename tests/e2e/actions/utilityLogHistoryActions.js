@@ -72,6 +72,18 @@ export class UtilityLogHistoryActions {
     return this.utilityLogHistoryTab.readPersistedEntry(String(entryId));
   }
 
+  // The listed entries top to bottom, each with its stored action and timestamp.
+  async readListedEntries() {
+    const entries = [];
+    const count = await this.utilityLogHistoryTab.listItems.count();
+    for (let index = 0; index < count; index += 1) {
+      const id = String(await this.utilityLogHistoryTab.listItems.nth(index).getAttribute('data-utility-log-history-id') || '');
+      const { entry } = await this.readPersistedEntry(id);
+      entries.push({ id, action: String(entry?.action || ''), timestamp: String(entry?.timestamp || '') });
+    }
+    return entries;
+  }
+
   async reloadBrowserPage() {
     await this.utilityLogHistoryTab.page.reload({ waitUntil: 'domcontentloaded' });
   }

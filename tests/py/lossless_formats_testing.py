@@ -1,6 +1,7 @@
-"""Tiny WavPack (.wv) and TTA (.tta) tracks made at test time with FFmpeg: synthetic tones, no private media.
+"""Tiny WavPack (.wv), TTA (.tta), OGG Vorbis, Opus and AAC (.m4a) tracks made at test time with FFmpeg:
+synthetic tones, no private media.
 
-FFmpeg tags both formats with APEv2, as the owner's test album was tagged (owner decision 2026-12-11)."""
+FFmpeg tags WavPack and TTA with APEv2, as the owner's test album was tagged (owner decision 2026-12-11)."""
 
 from __future__ import annotations
 
@@ -9,7 +10,7 @@ from pathlib import Path
 
 from music_app.services.ffmpeg_runtime import hidden_subprocess_creation_flags, resolve_ffmpeg_executable
 
-ENCODERS = {".wv": "wavpack", ".tta": "tta"}
+ENCODERS = {".wv": "wavpack", ".tta": "tta", ".ogg": "libvorbis", ".opus": "libopus", ".m4a": "aac"}
 
 
 def write_tagged_track(path: Path, *, seconds: int, tags: dict[str, str], frequency: int = 440) -> Path:
@@ -26,9 +27,14 @@ def write_tagged_track(path: Path, *, seconds: int, tags: dict[str, str], freque
     return path
 
 
-def write_lossless_album(folder: Path, *, artist: str, album: str, year: int, seconds: int = 2) -> list[Path]:
-    """Tracks 1-2 WavPack and 3-4 TTA, one album, each `seconds` long."""
-    names = ["01 - WavPack One.wv", "02 - WavPack Two.wv", "03 - TTA Three.tta", "04 - TTA Four.tta"]
+LOSSLESS_ALBUM = ["01 - WavPack One.wv", "02 - WavPack Two.wv", "03 - TTA Three.tta", "04 - TTA Four.tta"]
+# Owner 2026-12-08 (STREAM-LOSSY-ORIGINAL-01): OGG, Opus and AAC play in their original quality in the browser.
+LOSSY_ALBUM = ["01 - Vorbis One.ogg", "02 - Opus Two.opus", "03 - AAC Three.m4a"]
+
+
+def write_lossless_album(folder: Path, *, artist: str, album: str, year: int, seconds: int = 2,
+                         names: list[str] = LOSSLESS_ALBUM) -> list[Path]:
+    """One album of `names` (by default tracks 1-2 WavPack and 3-4 TTA), each `seconds` long."""
     return [
         write_tagged_track(folder / name, seconds=seconds, frequency=330 + 110 * number, tags={
             "artist": artist, "album_artist": artist, "album": album, "date": str(year),

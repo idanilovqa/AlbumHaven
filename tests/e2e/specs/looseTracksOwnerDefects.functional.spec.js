@@ -291,6 +291,78 @@ test.describe('Loose Tracks owner defects on the web', () => {
     });
   });
 
+  test('FTC-LOOSE-OWNER-008 the auto-hidden view rail stays hidden while the gallery changes and opens once for a search that also matches Loose Tracks', { tag: '@area:gallery-search' }, async ({
+    artistPageSettingsActions,
+    galleryActions,
+    navigationPanelActions,
+    page,
+    searchToolbarActions,
+    stepLogger,
+  }) => {
+    const { artistPageSettings } = artistPageSettingsActions;
+    const navigation = navigationPanelActions.navigationPanel;
+    const viewBar = navigation.libraryViewsBar;
+    const expectViewRailHidden = async (label) => {
+      await expect(viewBar, label).toBeHidden();
+      await expect(navigation.artistRail, label).toHaveClass(/is-library-mode-rail-hidden/u);
+    };
+    // The view rail hides after 30 s without use (FTC-GALLERY-NAV-032); the page clock skips the wait.
+    const letViewRailHide = async () => {
+      await page.mouse.move(700, 300);
+      await page.clock.fastForward(30_001);
+      await expectViewRailHidden('the view rail hid after 30 s without use');
+    };
+    await page.clock.install({ time: Date.now() });
+
+    await stepLogger.step('Let the expanded side bar\'s view rail hide', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      await navigationPanelActions.setArtistTreeFolded(false);
+      await expect(viewBar).toBeVisible();
+      await letViewRailHide();
+    });
+
+    // SIDEBAR-RETRIGGER-01 (owner, 2026-12-06): "Don't retrigger side bar to show ... every time there's a change in
+    // the gallery. after it disappears it shows only if user moves the cursor to the left edge".
+    await stepLogger.step('SIDEBAR-RETRIGGER-01: an artist from the tree and a search only the gallery matches leave it hidden', async () => {
+      await navigationPanelActions.selectSidebarArtistByName(NO_LOOSE_ARTIST);
+      await navigationPanelActions.waitForSidebarSelection(NO_LOOSE_ARTIST);
+      await galleryActions.waitForSelectedArtistGallery(NO_LOOSE_ARTIST, { requireArtistQuery: true });
+      await expectViewRailHidden('opening an artist from the tree');
+      await searchToolbarActions.search(NO_LOOSE_ARTIST, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(NO_LOOSE_ARTIST);
+      await expect(navigation.artistsViewButton).toHaveAttribute('data-search-match', 'true');
+      await expect(artistPageSettings.looseTracksSearchDotButton).toHaveAttribute('data-search-match', 'false');
+      await expectViewRailHidden('a search no loose track matches');
+    });
+
+    // SEARCH-SIDEBAR-01 (owner, 2026-12-06): "after side bar hide, if search finds matches in loose tracks in addition
+    // to artist page/current gallery page - it should open side bar to show user that there are matches there".
+    await stepLogger.step('SEARCH-SIDEBAR-01: a search that also matches loose tracks opens it, with the dot', async () => {
+      await searchToolbarActions.search('Rarity', { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery('Rarity');
+      await expect(artistPageSettings.looseTracksSearchDotButton).toHaveAttribute('data-search-match', 'true');
+      await expect(viewBar).toBeVisible();
+      await expect(navigation.artistRail).not.toHaveClass(/is-library-mode-rail-hidden/u);
+      await expect(artistPageSettings.looseTracksSearchDotButton).toBeVisible();
+    });
+
+    await stepLogger.step('Once: hidden again, the same search\'s next gallery change leaves it hidden', async () => {
+      await letViewRailHide();
+      await navigationPanelActions.selectSidebarArtistByName(RARITY_ARTIST);
+      await navigationPanelActions.waitForSidebarSelection(RARITY_ARTIST);
+      await galleryActions.waitForAlbumVisible(RARITY_ALBUM);
+      await searchToolbarActions.waitForQuery('Rarity');
+      await expect(artistPageSettings.looseTracksSearchDotButton).toHaveAttribute('data-search-match', 'true');
+      await expectViewRailHidden('a redraw for the same search');
+    });
+
+    await stepLogger.step('The left edge still brings it back', async () => {
+      await page.mouse.move(1, 300);
+      await expect(viewBar).toBeVisible();
+    });
+  });
+
   test('FTC-LOOSE-OWNER-004 only a loose track with a real problem shows the problem mark whose hover names the reason and which opens that entry', { tag: '@area:gallery-search' }, async ({
     artistPageSettingsActions,
     galleryActions,

@@ -46591,6 +46591,66 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/artistTreeFoldCardSharpness.spec.js",
+    "case": "a gallery scrolled far down keeps its top card at the same pixel through twelve collapse and expand pairs folded back after each fold settles",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-fold-sequence-keeps-top-card-far-down-settled"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeFoldCardSharpness.spec.js",
+    "case": "a gallery scrolled far down keeps its top card at the same pixel through twelve collapse and expand pairs folded back before each fold settles",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-fold-sequence-keeps-top-card-far-down-mid-motion"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeFoldCardSharpness.spec.js",
+    "case": "a gallery scrolled near its end keeps its top card at the same pixel through twelve collapse and expand pairs folded back after each fold settles",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-fold-sequence-keeps-top-card-near-end-settled"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeFoldCardSharpness.spec.js",
+    "case": "a gallery scrolled near its end keeps its top card at the same pixel through twelve collapse and expand pairs folded back before each fold settles",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-fold-sequence-keeps-top-card-near-end-mid-motion"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/artistTreeReflow.spec.js",
     "case": "folding Artist Tree reclaims layout width and preserves the persistent player node",
     "profile": null,

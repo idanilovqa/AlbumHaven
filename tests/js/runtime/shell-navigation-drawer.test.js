@@ -392,6 +392,7 @@ test('desktop library mode rail hides after 30 seconds idle, then reveals at the
   assert.equal(rootStyles.get('--compact-rail-width'), '261px');
   // Owner 2026-11-18: once the narrower side bar settles, the gallery refits its cards to the freed width.
   const settledBefore = settledEvents.length;
+  documentElement.dispatchEvent({ type: 'transitionrun', target: documentElement, propertyName: '--compact-rail-width' });
   documentElement.dispatchEvent({ type: 'transitionend', target: documentElement, propertyName: '--compact-rail-width' });
   assert.equal(settledEvents.length, settledBefore + 1);
 
@@ -870,6 +871,7 @@ test('the phone drawer is at most 320px and 75% of the screen, independent of th
     propertyName: '--compact-player-width',
   });
   assert.equal(resizeEvents.length, 0);
+  documentElement.dispatchEvent({ type: 'transitionrun', target: documentElement, propertyName: '--compact-rail-width' });
   documentElement.dispatchEvent({
     type: 'transitionend',
     target: documentElement,
@@ -880,6 +882,7 @@ test('the phone drawer is at most 320px and 75% of the screen, independent of th
   assert.equal(drawerRail.classList.contains('is-collapsing'), false);
   assert.equal(expandedTree.hidden, true);
   assert.equal(artistList.hidden, true);
+  documentElement.dispatchEvent({ type: 'transitionrun', target: documentElement, propertyName: '--compact-rail-width' });
   documentElement.dispatchEvent({
     type: 'transitionend',
     target: documentElement,
@@ -896,6 +899,11 @@ test('the phone drawer is at most 320px and 75% of the screen, independent of th
   context.toggleArtistTreeFold();
 
   assert.equal([...pendingTimers.values()].filter(callback => callback.delay === 470).length, 1);
+  // Owner 2026-12-12: the edge transition the second toggle replaced is cancelled after it has started listening.
+  // That cancel does not settle the tree at the half-open width; the second toggle's own transition does.
+  documentElement.dispatchEvent({ type: 'transitioncancel', target: documentElement, propertyName: '--compact-rail-width' });
+  assert.equal(settledEvents.length, 0, 'the replaced transition does not settle the tree');
+  documentElement.dispatchEvent({ type: 'transitionrun', target: documentElement, propertyName: '--compact-rail-width' });
   documentElement.dispatchEvent({
     type: 'transitionend',
     target: documentElement,
@@ -916,6 +924,7 @@ test('the phone drawer is at most 320px and 75% of the screen, independent of th
   assert.equal(resizeEvents.length, 0);
   assert.equal(settledEvents.length, 1);
   assert.equal(pendingTimers.size, 0);
+  documentElement.dispatchEvent({ type: 'transitionrun', target: documentElement, propertyName: '--compact-rail-width' });
   documentElement.dispatchEvent({
     type: 'transitionend',
     target: documentElement,
@@ -946,6 +955,7 @@ test('the phone drawer is at most 320px and 75% of the screen, independent of th
   assert.equal(drawerRail.classList.contains('is-expanding'), true);
   assert.equal(drawerRail.classList.contains('is-transitioning'), true);
   assert.equal(context.document.activeElement, navigationButton);
+  documentElement.dispatchEvent({ type: 'transitionrun', target: documentElement, propertyName: '--compact-rail-width' });
   documentElement.dispatchEvent({
     type: 'transitionend',
     target: documentElement,
@@ -1081,6 +1091,7 @@ for (const pendingArtist of ['', 'Latest Artist']) {
   context.renderSidebar = () => { renders += 1; };
   context.toggleArtistTreeFold();
   assert.equal(renders, 0);
+  documentElement.dispatchEvent({ type: 'transitionrun', target: documentElement, propertyName: '--compact-rail-width' });
   documentElement.dispatchEvent({ type: 'transitionend', target: documentElement,
     propertyName: '--compact-rail-width' });
   assert.equal(renders, pendingArtist ? 1 : 0);
@@ -1168,6 +1179,7 @@ test('folding reassembles the panel: buttons travel, the edge moves, text fades'
   context.syncArtistTreeFoldVisibility();
   assert.equal(drawerRail.classList.contains('is-expanding'), true, 'a re-sync keeps the motion');
   assert.equal(compactNavigation.hidden, false);
+  documentElement.dispatchEvent({ type: 'transitionrun', target: documentElement, propertyName: '--compact-rail-width' });
   documentElement.dispatchEvent({ type: 'transitionend', target: documentElement, propertyName: '--compact-rail-width' });
   assert.equal(drawerRail.classList.contains('is-expanding'), false);
   assert.equal(compactNavigation.hidden, true);

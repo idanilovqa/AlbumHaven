@@ -594,6 +594,7 @@ class VirtualArtistGrid {
     this._deferredAppends = [];
     this._deferredArtistTreeSettlement = false;
     this._artistTreeReflowAnchor = undefined;
+    this._artistTreeFoldAnchor = null;
     this._deferredResizeOptions = null;
     this._resetScrollAfterMeasure = false;
     this.isScrollSettled = true;
@@ -740,6 +741,7 @@ class VirtualArtistGrid {
     this._deferredAppends = [];
     this._deferredArtistTreeSettlement = false;
     this._artistTreeReflowAnchor = undefined;
+    this._artistTreeFoldAnchor = null;
     this._deferredResizeOptions = null;
     if (this._measureRaf) {
       cancelBrowserAnimationFrame(this._measureRaf);
@@ -1300,8 +1302,12 @@ class VirtualArtistGrid {
     // The scroll offset that holds the anchored artwork point under the finger. The browser keeps a whole-pixel
     // scroll offset, so the preview sets the rounded one and moves its whole stack by the remainder: the anchor
     // lands on its point, not up to half a pixel off, and every card keeps its place relative to the others.
+    // A fold that resumes its sequence's anchor (resumeArtistTreeFoldAnchor) moves it from where it sits to its
+    // place in the sequence over the motion.
+    const { offsetTop, startOffsetTop = offsetTop } = preview.anchor;
+    const heldTop = preview.fold ? startOffsetTop + (offsetTop - startOffsetTop) * preview.progress : offsetTop;
     const target = preview.anchor.scrollTop <= 1 ? 0
-      : Math.max(0, Number(preview.contentOffset || 0) + anchorY(a, b) - preview.anchor.offsetTop);
+      : Math.max(0, Number(preview.contentOffset || 0) + anchorY(a, b) - heldTop);
     const scrollTop = Math.round(target);
     // A fold's last frames hand the remainder back to the whole-pixel offset the settled gallery takes.
     const shift = (scrollTop - target) * (preview.fold?.shiftScale ?? 1);
@@ -1340,7 +1346,7 @@ class VirtualArtistGrid {
       const anchorCard = preview.cards.get(preview.anchorKey);
       // A scroll offset the browser clamped is not an origin error.
       const error = anchorCard && preview.anchor.scrollTop > 1 && this.scrollEl.scrollTop === scrollTop
-        ?anchorCard.getBoundingClientRect().top - this.scrollEl.getBoundingClientRect().top - preview.anchor.offsetTop
+        ?anchorCard.getBoundingClientRect().top - this.scrollEl.getBoundingClientRect().top - heldTop
         : 0;
       if (Math.abs(error) > 0.01) {
         preview.contentOffset = Number(preview.contentOffset || 0) + error;
@@ -2700,6 +2706,39 @@ class VirtualArtistGrid {
     this.onResize({ artistTreeSettlement: true });
     this.stabilizeReflowAnchor(anchor);
     this.dropScrollAnchorVisualPhase();
+    const kept = this._artistTreeFoldAnchor;
+    if (kept?.anchor === anchor) {
+      kept.top = this.anchoredCardTop(anchor);
+      if (kept.top === null) this._artistTreeFoldAnchor = null;
+    }
+  }
+
+  // The mounted album card a captured anchor names, or null.
+  anchoredCard(anchor) {
+    if (!anchor?.albumKey) return null;
+    return Array.from(this.containerEl.querySelectorAll('[data-open-tracklist="1"][data-album-key]'))
+      .find(element => element.getAttribute('data-album-key') === anchor.albumKey
+        && this.getRenderedSectionOccurrenceKey(element, this.containerEl) === anchor.sectionOccurrenceKey)
+      ?.closest('.album-card') || null;
+  }
+
+  // The anchored album card's top in the gallery's viewport, or null when it is not mounted.
+  anchoredCardTop(anchor) {
+    const card = this.anchoredCard(anchor);
+    return card ? card.getBoundingClientRect().top - this.scrollEl.getBoundingClientRect().top : null;
+  }
+
+  // Folds in a row keep one anchor (owner 2026-12-12, Sandbox1 recording: "When I collapse/expand in a sequence on a
+  // scrolled down gallery I end up at the top of the gallery with time"). Each fold kept the first card of the top
+  // row still; in the other column count that card sits further along a row that starts earlier, so the next fold
+  // anchored an earlier card and every collapse and expand moved the gallery up a row. While the last fold's anchor
+  // is still where that fold left it, the next fold anchors the same card at the same place, so folding back returns
+  // the gallery to where it was. Once the gallery has moved, the next fold anchors the top card on screen again.
+  resumeArtistTreeFoldAnchor() {
+    const kept = this._artistTreeFoldAnchor;
+    const top = this.anchoredCardTop(kept?.anchor);
+    if (top === null || Math.abs(top - kept.top) > 0.5) return null;
+    return { ...kept.anchor, scrollTop: Number(this.scrollEl.scrollTop || 0), startOffsetTop: top };
   }
 
   // The fold settles on a whole-pixel scroll offset with no sub-pixel phase left on the gallery (owner 2026-12-11):
@@ -2721,7 +2760,9 @@ class VirtualArtistGrid {
     // belongs to the toggle this one replaces, which the drawer cancels.
     if (this._pinchPreview?.fold?.tail) this._pinchPreview.fold.tail.drawn = null;
     if (this._pinchPreview?.fold) this.finishPinchPreview(this.columns, { cancelled: true });
-    this._artistTreeReflowAnchor = this.captureScrollAnchor({ requireVisibleTrigger: true });
+    const anchor = this.resumeArtistTreeFoldAnchor() || this.captureScrollAnchor({ requireVisibleTrigger: true });
+    this._artistTreeReflowAnchor = anchor;
+    this._artistTreeFoldAnchor = anchor?.albumKey ? { anchor, top: anchor.startOffsetTop ?? anchor.offsetTop } : null;
     this.beginArtistTreeFoldPreview(this._artistTreeReflowAnchor, event?.detail?.railWidth);
   }
 
@@ -2737,10 +2778,7 @@ class VirtualArtistGrid {
       || !(window.innerWidth > 900) || !['cards', 'covers'].includes(mode)
       || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
       || this._touchScrollGestureActive || !this.isScrollSettled || !this.hasMeasurableScrollSurface()) return false;
-    const trigger = Array.from(this.containerEl.querySelectorAll('[data-open-tracklist="1"][data-album-key]'))
-      .find(element => element.getAttribute('data-album-key') === anchor.albumKey
-        && this.getRenderedSectionOccurrenceKey(element, this.containerEl) === anchor.sectionOccurrenceKey);
-    const card = trigger?.closest('.album-card');
+    const card = this.anchoredCard(anchor);
     const anchorSection = this.sectionByRenderedKey?.get(anchor.sectionOccurrenceKey);
     const cardIdentity = card?.getAttribute('data-gallery-card-key');
     if (!anchorSection?.group?.albums?.some(album => getAlbumCardNodeIdentity(album) === cardIdentity)) return false;

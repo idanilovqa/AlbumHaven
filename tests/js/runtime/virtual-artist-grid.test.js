@@ -9027,13 +9027,18 @@ test('desktop artist-tree toggled again mid-motion restores the DOM before captu
   scene.setRail(150);
   scene.runFrame();
   const first = grid._pinchPreview;
-  let restoredWhenCaptured = null;
-  const capture = grid.captureScrollAnchor;
-  grid.captureScrollAnchor = (options) => {
-    restoredWhenCaptured = anchored.cards.every(card => !card.style.left && !card.style.top);
-    return capture(options);
-  };
+  // The next anchor is the one the folds in a row keep (owner 2026-12-12), or a fresh capture; either is read off
+  // the restored DOM.
+  const restoredWhenCaptured = [];
+  for (const method of ['resumeArtistTreeFoldAnchor', 'captureScrollAnchor']) {
+    const choose = grid[method];
+    grid[method] = (options) => {
+      restoredWhenCaptured.push(anchored.cards.every(card => !card.style.left && !card.style.top));
+      return choose.call(grid, options);
+    };
+  }
   grid.onArtistTreeToggleStarting({ detail: { folded: true, railWidth: { from: 150, to: 64 } } });
-  assert.equal(restoredWhenCaptured, true);
+  assert.ok(restoredWhenCaptured.length > 0);
+  assert.ok(restoredWhenCaptured.every(Boolean));
   assert.notEqual(grid._pinchPreview, first);
 });

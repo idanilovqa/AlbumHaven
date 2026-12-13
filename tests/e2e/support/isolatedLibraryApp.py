@@ -6041,8 +6041,6 @@ def main() -> None:
     # Every connection this process opens names it, so a session that outlives a target can be traced
     # to its process (scripts/ci/functional-golden-image.py reports the sessions a restore waits on).
     os.environ["PGAPPNAME"] = f"{ISOLATED_APP_SESSION_PREFIX}{os.getpid()}"
-    # The app-shell document carries its arrival-to-first-byte split as Server-Timing (FTC-GALLERY-NAV-036).
-    os.environ["ALBUM_HAVEN_E2E_SERVER_TIMING"] = "1"
 
     if args.cleanup_lock_only:
         cleanup_isolated_database(lock_only=True)

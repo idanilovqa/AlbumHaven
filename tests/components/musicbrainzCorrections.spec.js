@@ -30,6 +30,11 @@ async function mount(page, { width = 1440, height = 900, phone = false } = {}) {
       </div>
     </div></body></html>`);
   for (const file of stylesheets) await page.addStyleTag({ path: file });
+  await page.evaluate((template) => {
+    const node = document.createElement('script');
+    Object.assign(node, { id: 'navigation-tree-item-template', type: 'text/plain', textContent: template });
+    document.head.append(node);
+  }, read('music_app/templates/components/navigation-tree-item.html'));
   await page.addScriptTag({ content: `
     window.state = { utility: { activeTab: 'edits-queue', problematicFiles: [] } };
     window.AlbumHavenCapabilities = { allows: (action) => action === 'library.metadata_matches.review' };
@@ -42,6 +47,7 @@ async function mount(page, { width = 1440, height = 900, phone = false } = {}) {
   ` });
   for (const file of [
     'music_app/static/js/button-component.js',
+    'music_app/static/js/navigation-tree.js',
     'music_app/static/js/runtime/markup-format-helpers.js',
     'music_app/static/js/runtime/alert-components.js',
     'music_app/static/js/runtime/album-artbox.js',
@@ -113,11 +119,20 @@ test('E1: Applied automatically lists kinds and pages albums with Undo; Auto sub
   await expect(detail.locator('[data-edits-queue-open-kind]')).toHaveText(['Accents · 2 albums, 2 changes', 'Case only · 40 albums, 120 changes']);
   const albums = detail.locator('[data-edits-queue-album-row]');
   await expect(albums).toHaveCount(2);
-  await expect(albums.first().locator('.version-picker-option-name')).toHaveText('Lumor Ïvel');
+  // Each album is the shared wide NavigationTree item (owner 11-08), styled by its own stylesheet.
+  const item = albums.first().locator('.navigation-tree-item--wide');
+  await expect(item.locator('.utility-list-item-title')).toHaveText('Lumor Ïvel');
+  await expect(item.locator('.utility-list-item-subtitle')).toHaveText('Fixture Singer · 1974');
+  const look = await item.evaluate((node) => {
+    const art = node.querySelector('.navigation-tree-artwork').getBoundingClientRect();
+    return { display: getComputedStyle(node).display, weight: getComputedStyle(node.querySelector('.utility-list-item-title')).fontWeight,
+      art: [art.width, art.height] };
+  });
+  expect(look).toEqual({ display: 'flex', weight: '500', art: [40, 40] });
   await expect(albums.first().getByRole('cell')).toHaveText(['Track 1 title', 'tovarelimaan', 'Tovarêlimaan', 'Applied']);
   await expect(albums.first().getByRole('button', { name: 'Undo' })).toBeEnabled();
   await expect(detail.getByRole('button', { name: /Approve|Skip/ })).toHaveCount(0);
-  const [list, row, undo] = await Promise.all([detail.locator('.version-picker-list').boundingBox(), albums.first().boundingBox(),
+  const [list, row, undo] = await Promise.all([detail.locator('.edits-queue-list').boundingBox(), albums.first().boundingBox(),
     albums.first().getByRole('button', { name: 'Undo' }).boundingBox()]);
   expect(list.width).toBeGreaterThan(1000);
   expect(row.x + row.width - (undo.x + undo.width)).toBeLessThan(24);
@@ -147,12 +162,12 @@ test('E2: the MusicBrainz Look Up tab lists queued look ups with when they start
 
   await expect(detail.getByRole('tab', { name: 'MusicBrainz Look Up' })).toHaveAttribute('aria-selected', 'true');
   await expect(detail.getByRole('switch')).toHaveCount(0);
-  const rows = detail.locator('.version-picker-option');
-  await expect(rows.locator('.version-picker-option-name')).toHaveText(['Live At Fixture Hall', 'Fixture Quartet']);
-  await expect(rows.first().locator('.version-picker-option-subtitle')).toContainText('Release · Fixture Theatre · 2004 — queued ');
-  await expect(rows.first().locator('.version-picker-option-subtitle')).toContainText('starts by itself at ');
-  await expect(rows.nth(1).locator('.version-picker-option-subtitle')).toContainText('Artist — queued ');
-  await expect(rows.nth(1).locator('.version-picker-option-cover')).toHaveText('No cover');
+  const rows = detail.locator('.edits-queue-entry');
+  await expect(rows.locator('.navigation-tree-item--wide .utility-list-item-title')).toHaveText(['Live At Fixture Hall', 'Fixture Quartet']);
+  await expect(rows.first().locator('.utility-list-item-subtitle')).toContainText('Release · Fixture Theatre · 2004 — queued ');
+  await expect(rows.first().locator('.utility-list-item-subtitle')).toContainText('starts by itself at ');
+  await expect(rows.nth(1).locator('.utility-list-item-subtitle')).toContainText('Artist — queued ');
+  await expect(rows.nth(1).locator('.navigation-tree-artwork .album-artbox')).toHaveAttribute('aria-label', 'Artwork for Fixture Quartet');
 });
 
 test('I1: album details show the a.k.a. title dimmed, at the title size, after the title and before the year', async ({ page }) => {
@@ -199,7 +214,7 @@ test('P2: on a phone the Edits Queue MusicBrainz Look Up list keeps open/remove 
 
   await expect(page.locator('.utility-sidebar')).toBeHidden();
   await expect(detail.locator('.edits-queue > .in-page-tabs').getByRole('tab')).toHaveText(['Data Correction', 'MusicBrainz Look Up']);
-  const rows = detail.locator('.version-picker-option');
+  const rows = detail.locator('.edits-queue-entry');
   await expect(rows).toHaveCount(2);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
   for (const index of [0, 1]) {
@@ -208,7 +223,7 @@ test('P2: on a phone the Edits Queue MusicBrainz Look Up list keeps open/remove 
       expect(box.x).toBeGreaterThanOrEqual(0);
       expect(box.x + box.width).toBeLessThanOrEqual(390);
     }
-    const name = await rows.nth(index).locator('.version-picker-option-name').boundingBox();
+    const name = await rows.nth(index).locator('.utility-list-item-title').boundingBox();
     expect(name.width).toBeGreaterThan(80);
   }
 });

@@ -42,15 +42,15 @@ test('1B: web album details show "Series: <name>" on one line under the cover; t
   expect(linkBox.x).toBeGreaterThan(label.x + label.width);
 });
 
-// X5 (owner 2026-11-22, batch 5e): each list on its own line, never comma-separated. The first
-// sits beside its label when it fits; the next start at one indent under the label; a name that
-// wraps continues on a further-indented line, so one list can be told from the next.
-test('web album details put each series on its own line, indent the next ones and indent a wrapped name further', async ({ page }) => {
+// X5 (owner 2026-11-22, confirmed 2026-12-13): no comma anywhere; each list is its own block,
+// all aligned right of the label; a name that wraps continues one indent deeper, so its second
+// line is visibly deeper than where the next list starts.
+test('web album details put each series in its own block right of the label, and indent a wrapped name further', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.setContent('<div id="track-modal"><div id="track-modal-cover" style="width:280px"><div class="cover" style="height:280px"></div></div><div id="track-modal-list"></div></div>');
   await loadAlbumDetailsComponents(page);
   const series = ['Cendrel Projects', 'Spirit of the Seasons'];
-  const featured = ['Kestova Collection', 'Example Press: The Hundred Greatest Albums of All Time, Ranked', 'Short List'];
+  const featured = ['Kestova Award for Northern Album of the Year', 'Example Press: The Hundred Greatest Albums of All Time, Ranked', 'Short List'];
   await page.evaluate(([one, other]) => syncAlbumDetailsSeries({ musicbrainz_series: [
     ...one.map((name, index) => ({ mbid: `00000000-0000-4000-8000-00000000000${index}`, name, kind: 'series' })),
     ...other.map((name, index) => ({ mbid: `00000000-0000-4000-8000-00000000001${index}`, name, kind: 'featured_in' })),
@@ -66,36 +66,36 @@ test('web album details put each series on its own line, indent the next ones an
     const geometry = await block.evaluate((element) => {
       const box = element.getBoundingClientRect();
       const label = element.querySelector('.album-details-series__label').getBoundingClientRect();
+      const names = element.querySelector('.album-details-series__names');
       const links = [...element.querySelectorAll('.album-details-series__link')].map((link) => {
         const range = document.createRange();
         range.selectNodeContents(link);
-        return [...range.getClientRects()].map((rect) => ({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }));
+        return { display: getComputedStyle(link).display,
+          lines: [...range.getClientRects()].map((rect) => ({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom })) };
       });
-      const text = [...element.childNodes].map((node) => node.textContent).join('');
-      return { box: { left: box.left, right: box.right }, label: { left: label.left, right: label.right, top: label.top },
-        links, text, clipped: element.scrollWidth > element.clientWidth };
+      // Text directly inside the names, between the links: none, so never a comma.
+      const loose = [...names.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent);
+      return { box: { right: box.right }, label: { right: label.right, top: label.top }, links, loose,
+        clipped: element.scrollWidth > element.clientWidth };
     });
-    // No comma joins two lists.
-    expect(geometry.text).toBe(`${label} ${names.join('')}`);
-    // The first list sits beside its label.
-    const [first, ...rest] = geometry.links;
-    expect(first[0].left).toBeGreaterThan(geometry.label.right);
-    expect(Math.abs(first[0].top - geometry.label.top)).toBeLessThanOrEqual(3);
-    // Every next list starts on a new line, all at one indent right of the label's left edge.
-    const starts = rest.map((lines) => lines[0].left);
-    rest.forEach((lines, index) => {
-      const previous = geometry.links[index];
-      expect(lines[0].top).toBeGreaterThanOrEqual(previous.at(-1).bottom - 1);
-      expect(lines[0].left).toBeGreaterThan(geometry.box.left + 4);
-      expect(Math.abs(lines[0].left - starts[0])).toBeLessThanOrEqual(1);
+    expect(geometry.loose.join('')).toBe('');
+    const starts = geometry.links.map((link) => link.lines[0].left);
+    geometry.links.forEach((link, index) => {
+      // Each list is its own block, starts on its own line, right of the label, at one left edge.
+      expect(link.display).toBe('block');
+      expect(link.lines[0].left).toBeGreaterThan(geometry.label.right);
+      expect(Math.abs(link.lines[0].left - starts[0])).toBeLessThanOrEqual(1);
+      if (index) expect(link.lines[0].top).toBeGreaterThanOrEqual(geometry.links[index - 1].lines.at(-1).bottom - 1);
+      // A wrapped name continues deeper than every list's start.
+      for (const line of link.lines.slice(1)) expect(line.left).toBeGreaterThan(starts[0] + 8);
     });
-    // A wrapped name continues further right than its own first line.
-    for (const lines of geometry.links.slice(1)) {
-      for (const line of lines.slice(1)) expect(line.left).toBeGreaterThan(lines[0].left + 4);
+    expect(Math.abs(geometry.links[0].lines[0].top - geometry.label.top)).toBeLessThanOrEqual(3);
+    if (kind === 'featured_in') {
+      expect(geometry.links[0].lines.length).toBeGreaterThan(1);
+      expect(geometry.links[1].lines.length).toBeGreaterThan(1);
     }
-    if (kind === 'featured_in') expect(geometry.links[1].length).toBeGreaterThan(1);
     expect(geometry.clipped).toBe(false);
-    for (const lines of geometry.links) for (const line of lines) expect(line.right).toBeLessThanOrEqual(geometry.box.right + 0.5);
+    for (const link of geometry.links) for (const line of link.lines) expect(line.right).toBeLessThanOrEqual(geometry.box.right + 0.5);
   }
 });
 

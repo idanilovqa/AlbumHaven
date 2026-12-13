@@ -8077,7 +8077,7 @@ function buildMissingAlbumDetailsHtml(config = {}) {
 // The MusicBrainz series the album is part of: a Series line for real series and a Featured
 // In line for the lists, awards and collections that name the album.
 // Each shows only when it has an entry; every name is a link to that series' gallery.
-// Web: "Series: <name>", each further series on its own line, never comma-separated (X5).
+// Web: "Series: <name>", each series its own line right of the label, never comma-separated (X5).
 // Phone (approved 4A): the label above its names.
 function buildAlbumDetailsSeriesHtml(album, { inline = false } = {}) {
   const series = Array.isArray(album?.musicbrainz_series) ? album.musicbrainz_series.filter((item) => item?.mbid) : [];

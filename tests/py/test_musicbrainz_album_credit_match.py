@@ -131,6 +131,17 @@ def test_a_local_collaboration_is_never_matched_to_one_participant(local_name, a
     assert bool(repository.recorded) is promoted
 
 
+@pytest.mark.parametrize("local_name", ["Unknown Artist", "[unknown]", ""])
+def test_a_placeholder_artist_is_never_matched_from_its_albums_credits(local_name):
+    """The albums of an "Unknown Artist" each get their own release's artist (Edits Queue proposes it
+    per album); the placeholder artist itself is never matched."""
+    repository = Repository((None, [_album(1, AMBERLINE), _album(2, AMBERLINE)]), local_name=local_name)
+    client = Client({"classification": "matched", "artist": {"mbid": AMBER, "canonical_name": "Amberline"}})
+
+    assert _processor(repository, client).match_from_album_credits(local_artist_id=7) is False
+    assert client.lookups == [] and repository.recorded == []
+
+
 def test_a_match_the_owner_undid_is_not_asked_about_or_made_again():
     repository = Repository((None, [_album(1, AMBERLINE), _album(2, AMBERLINE)]), undone_mbid=AMBER)
     client = Client({"classification": "matched", "artist": {"mbid": AMBER, "canonical_name": "Amberline"}})

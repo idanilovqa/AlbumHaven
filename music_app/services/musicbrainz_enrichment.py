@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from music_app.services.filename_evidence import is_placeholder
 from music_app.services.musicbrainz_album_credit_match import credited_artist
 from music_app.services.musicbrainz_evidence import (
     has_non_latin_letters,
@@ -142,6 +143,10 @@ class MusicBrainzArtistEnrichmentProcessor:
         credits one MusicBrainz artist, store that artist as this artist's match, with those
         albums as its evidence. False when nothing changed or MusicBrainz did not answer."""
         evidence = self._repository.load_album_credit_evidence(local_artist_id=local_artist_id)
+        # "Unknown Artist" holds albums of many artists: each album takes its own release's artist
+        # through Edits Queue, and the placeholder itself is never matched.
+        if is_placeholder("artist", evidence.get("local_name")):
+            return False
         found = credited_artist(evidence["match"], evidence["albums"])
         # The owner undid this match: it is not made again (nor asked about).
         if found is None or found["artist_mbid"] == evidence.get("undone_mbid"):

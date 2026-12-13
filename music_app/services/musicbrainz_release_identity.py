@@ -343,6 +343,10 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
         # One disc of a larger release is decided on its own tracks, as a whole album is.
         return _unresolved(album, "title_only")
     certain = level == "strong" and _CERTAIN_SIGNALS <= signals and evidence.get("release_id")
+    if album.get("derived") or any(track.get("derived") for track in album.get("tracks") or []):
+        # Read through placeholder tags filled from file names: this album's own release, never
+        # evidence of who its local artist is.
+        signals = signals | {"file_names"}
     return {"local_album_id": album.get("id"), "local_title": album.get("title"), "local_year": album.get("year"),
             "state": "release" if certain else "release_group",
             "release_group_mbid": evidence["group"].get("id"),

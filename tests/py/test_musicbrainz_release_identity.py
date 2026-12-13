@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import pytest
+
 from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_release_identity import (
     display_track_artists,
@@ -354,3 +356,20 @@ def test_without_musicbrainz_types_the_local_tag_keeps_the_type():
     assert release_type_label(None, []) is None
     assert release_type_label("", ["", "  "]) is None
     assert release_type_label(None, "Live") is None, "a malformed stored value is not a type list"
+
+
+@pytest.mark.parametrize(("album_derived", "track_derived", "flagged"), [
+    ([], [], False), (["title"], [], True), ([], ["title"], True), (["year"], ["artist"], True)])
+def test_a_decision_reached_through_file_names_is_flagged_so_it_never_promotes_the_artist(
+        album_derived, track_derived, flagged):
+    from music_app.services.musicbrainz_release_identity import _decision
+
+    album = {"id": 1, "title": "Cedar", "year": 1993, "derived": album_derived,
+             "tracks": [{"title": "Song", "derived": track_derived}]}
+    evidence = {"title": "exact", "group": {"id": "g"}, "signals": {"track_list", "track_count"},
+                "level": "strong", "release_id": "r", "disc": None}
+
+    result = _decision(album, evidence)
+
+    assert result["state"] == "release"
+    assert ("file_names" in result["signals"]) is flagged

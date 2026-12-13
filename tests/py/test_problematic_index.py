@@ -403,6 +403,35 @@ def test_loose_tracks_problem_icon_names_the_track_reasons_its_group_still_lists
         "L/01.mp3": {"key": "loose::legacy", "problem_reasons": ["Missing album"]},
         "A/01.mp3": {"key": "a::b", "problem_reasons": ["Missing cover art"]},
     }
-    page, _reasons = problematic_index._read(repository, limit=None, after=None, needle="", reasons=(),
-                                             with_reason_types=False)
+    page, _reasons, _waiting = problematic_index._read(repository, limit=None, after=None, needle="", reasons=(),
+                                                       with_reason_types=False)
     assert all("track_problem_reasons" not in item for item in page)
+
+
+def test_a_first_page_reads_the_waiting_marks_before_its_items(monkeypatch):
+    """FTC-UTIL-PROBLEMS-014: an evaluation commits its items before it clears their marks. Read before the
+    page, a change the page does not show yet is still marked; read after it, a pass finishing in between would
+    leave the page without the change and say nothing waited."""
+    from contextlib import contextmanager
+
+    statements = []
+
+    class Browse:
+        def execute(self, sql, params=None):
+            statements.append("marks" if sql is problematic_index._WAITING_MARKS_SQL else "page")
+            return SimpleNamespace(fetchone=lambda: {"marked": True}, fetchall=lambda: [])
+
+    @contextmanager
+    def browse_lease():
+        yield Browse()
+
+    monkeypatch.setattr(problematic_index, "refresh", lambda _repository: True)
+    monkeypatch.setattr(problematic_index, "_library_id", lambda _connection: 1)
+    monkeypatch.setattr(problematic_index, "_with_pending_ignores", lambda _r, _c, items: items)
+    repository = SimpleNamespace(_browse_connection_context=browse_lease)
+
+    assert problematic_index.read_first_page(repository, limit=50) == ([], [], True)
+    assert statements == ["marks", "page"]
+    statements.clear()
+    assert problematic_index.read_page(repository, limit=50, after=None) == []
+    assert statements == ["page"], "a later page does not read the marks"

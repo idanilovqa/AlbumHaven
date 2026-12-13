@@ -3642,8 +3642,9 @@ class PostgresLibraryBrowseRepository:
         opening = after is None and not scope
         if opening:
             read = problematic_index.read_first_page(self, limit=limit)
-            items, reason_types = read if read is not None else (None, [])
+            items, reason_types, marks_waiting = read if read is not None else (None, [], False)
         else:
+            marks_waiting = False
             items = problematic_index.read_page(self, limit=limit, after=after, needle=needle, reasons=reasons)
         if items is None:
             return self._problematic_indexing_payload()
@@ -3670,6 +3671,8 @@ class PostgresLibraryBrowseRepository:
             "total_candidate_count": None,
             "projection_cache_status": "indexed",
             "problem_reason_types": reason_types if opening else _problematic_filter_reason_types(items),
+            # The first page was read while changes waited for the index: the open list reads it again.
+            "marks_waiting": marks_waiting,
             "persistence_backend": PERSISTENCE_BACKEND_POSTGRES,
             "persistence_seam": _LIBRARY_BROWSE_SEAM_ID,
             "view_data_source": _SOURCE_TELEMETRY,

@@ -4383,6 +4383,27 @@ test('a finished Problematic Files index pass refreshes the loaded list once', a
   assert.deepEqual(fixture.refreshes, [true, true]);
 });
 
+test('a Problematic Files list read while changes waited for the index is read again until none did', async () => {
+  // FTC-UTIL-PROBLEMS-014 (run 49069242330): the refresh for a watcher addition read the index while the pass
+  // that evaluates the album held it, and the pass started and ended between two polls, so no poll saw it run.
+  const fixture = watcherRefreshFixture();
+  const waiting = [true, true, false];
+  fixture.context.loadProblematicFiles = async () => {
+    fixture.refreshes.push(true);
+    fixture.context.state.utility.problematicMarksWaiting = waiting.shift();
+    return [];
+  };
+  const healthy = { state: 'healthy', problems: [] };
+  await fixture.observe(healthy, 13);
+  assert.deepEqual(fixture.refreshes, [true], 'the inventory change refreshes at once');
+  await fixture.observe(healthy, 13);
+  assert.deepEqual(fixture.refreshes, [true, true], 'a list read while changes waited is read again');
+  await fixture.observe(healthy, 13);
+  assert.deepEqual(fixture.refreshes, [true, true, true]);
+  await fixture.observe(healthy, 13);
+  assert.deepEqual(fixture.refreshes, [true, true, true], 'a list read with nothing waiting is not read again');
+});
+
 test('watcher health changes do not load an unused utility', async () => {
   const fixture = watcherRefreshFixture();
   fixture.context.state.utility.loaded = false;

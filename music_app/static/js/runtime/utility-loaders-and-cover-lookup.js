@@ -206,6 +206,8 @@ async function loadProblematicFiles(force = false, options = {}) {
       state.utility.problematicHasMore = data.has_more === true
         || (data.has_more === undefined && data.complete === false);
       state.utility.problematicNextCursor = String(data.next_cursor || '');
+      // Changes were waiting for the index when this page was read: the status poll reads it again.
+      state.utility.problematicMarksWaiting = data.marks_waiting === true;
       settleInitialSummary(state.utility.problematicFiles);
       // Track navigation paints the page it waits on even when this load draws nothing else.
       if (shouldRenderInitialPage()) {

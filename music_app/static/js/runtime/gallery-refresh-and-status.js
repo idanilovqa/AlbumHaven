@@ -2565,9 +2565,11 @@ async function pollStatus() {
       try {
         // An earlier in-flight summary cannot satisfy a later status change.
         // Failed/superseded loads return null; keep the change pending for the next poll.
+        // So does a list read while changes waited for the index: a pass that started and ended between
+        // two polls never shows as in progress (FTC-UTIL-PROBLEMS-014).
         const refreshedItems = await loadProblematicFiles(true, { preserveSelectedDetail: true });
         if (!ownsStatus()) return;
-        if (state.utility === utility && Array.isArray(refreshedItems)) {
+        if (state.utility === utility && Array.isArray(refreshedItems) && utility.problematicMarksWaiting !== true) {
           utility.problematicStatusSyncedRevision = requestedRefreshRevision;
         }
       } catch (problematicFilesError) {

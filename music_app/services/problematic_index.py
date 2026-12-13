@@ -1362,17 +1362,24 @@ def read_page(repository: Any, *, limit: int | None, after: tuple[str, str, str,
     return None if read is None else read[0]
 
 
-def read_first_page(repository: Any, *, limit: int) -> tuple[list[dict[str, object]], list[str]] | None:
-    """The first ``limit + 1`` items and every filter reason of the list (the filter menu offers only those,
-    and no client holds the whole list); None until a ready index exists."""
+def read_first_page(repository: Any, *, limit: int) -> tuple[list[dict[str, object]], list[str], bool] | None:
+    """The first ``limit + 1`` items, every filter reason of the list (the filter menu offers only those,
+    and no client holds the whole list) and whether changes were waiting for evaluation when it was read
+    (an open list reads again until none were, FTC-UTIL-PROBLEMS-014); None until a ready index exists."""
     return _read(repository, limit=limit, after=None, needle="", reasons=(), with_reason_types=True)
 
 
 def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str] | None, needle: str,
-          reasons: tuple[str, ...], with_reason_types: bool) -> tuple[list[dict[str, object]], list[str]] | None:
+          reasons: tuple[str, ...], with_reason_types: bool,
+          ) -> tuple[list[dict[str, object]], list[str], bool] | None:
     if not refresh(repository):
         return None
     with repository._browse_connection_context() as connection:
+        # Read before the page: an evaluation commits its items before it clears their marks, so a change
+        # this page does not show yet is still marked here. A read never waits for the evaluator holding it.
+        marks_waiting = with_reason_types and bool(_value(connection.execute(
+            _WAITING_MARKS_SQL, {"library_id": _library_id(connection)},
+        ).fetchone(), "marked"))
         rows = connection.execute(
             _READ_PAGE_SQL,
             {"after": list(after) if after is not None else None, "needle": needle,
@@ -1388,7 +1395,7 @@ def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str
             if (item := _value(row, "item")) is not None
         ]
         reason_types = sorted(str(reason) for reason in (_value(rows[0], "reason_types") or []) if reason) if rows else []
-        return _with_pending_ignores(repository, connection, items), reason_types
+        return _with_pending_ignores(repository, connection, items), reason_types, marks_waiting
 
 
 def _with_pending_ignores(repository: Any, connection: Any, items: list[dict[str, object]]) -> list[dict[str, object]]:

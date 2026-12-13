@@ -65,3 +65,19 @@ def test_live_an_item_whose_album_waits_for_the_index_is_pending_until_it_is_eva
 
     # The lock is free: the read evaluates the mark and the item is current again.
     assert _pending_by_name(index) == {"Album A": False, "Album B": False}
+
+
+def test_live_a_first_page_read_while_a_change_waits_for_the_index_says_so(index):
+    """FTC-UTIL-PROBLEMS-014: a watcher's new album has no item yet, so no row can say ``pending``. The first
+    page says whether any change waited for the index when it was read; an open list reads again until none did."""
+    def marks_waiting():
+        return index["module"].read_first_page(index["repository"], limit=50)[2]
+
+    assert marks_waiting() is False
+
+    with _evaluator_holding_the_lock(index):
+        _mark(index, index["albums"]["Album B"])
+        assert marks_waiting() is True, "the page did not say a change waited for the index"
+
+    # The lock is free: the read evaluates the mark itself, and nothing waits any more.
+    assert marks_waiting() is False

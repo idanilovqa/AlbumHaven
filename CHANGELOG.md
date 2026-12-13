@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.26 - 2026-12-13
+
+- CI only, no change to the app: the Python test jobs dump thread stacks only for a test that runs past 300 s, not 60 s. Several legitimate tests run longer than a minute (the 14,000-album gallery membership test runs 91–186 s), so the dump fired in green runs, and dumping a running Windows process can crash it with an access violation. One such crash took down #386's Python 1/5. A real hang still gets its dump well inside the job's 30-minute limit.
+
 ## 0.12.16 - 2026-12-12
 
 - Tests only, no change to the app: the Cover Look Up test FTC-COVERS-028 no longer misses a reopen that appears at once. Its frame recorders now wait for one more painted frame before they stop, so a screen drawn from cached results is still checked.

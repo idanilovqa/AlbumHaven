@@ -720,7 +720,11 @@ jobs:
           BOUNDED_INTERACTION_EVIDENCE: ${{ runner.temp }}\bounded-interactions-evidence.jsonl
         run: |
           $env:PGPASSWORD = $null
-          python -m pytest -q --junitxml="${{ runner.temp }}\pytest-results.xml" -vv --durations=20 -o faulthandler_timeout=60
+          # faulthandler dumps every thread's stack once one test runs past its timeout, and dumping a running
+          # Windows process can crash it with an access violation (#386's Python 1/5; run 47677100665). So the
+          # dump is for hangs only: 300 s is past every legitimate test (the longest, the 14,000-album gallery
+          # membership test, runs 91-186 s) and still fires well inside the job's 30-minute limit.
+          python -m pytest -q --junitxml="${{ runner.temp }}\pytest-results.xml" -vv --durations=20 -o faulthandler_timeout=300
 
       - name: Validate Python skip policy
         if: ${{ !cancelled() }}

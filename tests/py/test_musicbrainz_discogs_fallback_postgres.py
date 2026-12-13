@@ -187,3 +187,15 @@ def test_a_fallback_albums_sub_sections_are_stored_and_shown_after_the_musicbrai
     with isolatedPostgres._connect(setup_url) as connection:
         assert _album_track_sections(connection, albums["crows"]) == sections
         assert _album_track_sections(connection, albums["found"]) == []
+
+
+def test_album_details_link_the_discogs_page_of_a_fallback_release(monkeypatch):
+    """Acceptance 2026-12-13: Discogs release links showed only in artist info, never in Album Details."""
+    from music_app.services.library_browse_postgres import _album_release_links
+
+    setup_url, repository, _ids, albums = _seed(monkeypatch)
+    _run(monkeypatch, repository, lambda context: _found(context, hints=[])).process_next(worker_id="w")
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert _album_release_links(connection, albums["crows"]) == [
+            {"provider": "discogs", "url": "https://www.discogs.com/release/601"}]
+        assert _album_release_links(connection, albums["found"]) == []

@@ -306,6 +306,28 @@ def test_album_details_name_the_last_main_disc_only_when_musicbrainz_decided(mon
         assert _album_musicbrainz_release(connection, albums["none"], three_discs) is None
 
 
+def test_album_details_link_the_musicbrainz_page_of_the_matched_release_or_group(monkeypatch):
+    """Acceptance 2026-12-13: the server never sent release links, so Album Details showed none."""
+    from music_app.services.library_browse_postgres import _album_release_links
+
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: _outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
+    processor.process_next(worker_id="w")
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert _album_release_links(connection, albums["cedar"]) == [
+            {"provider": "musicbrainz", "url": f"https://musicbrainz.org/release/{RELEASE}"}]
+        connection.execute("update library.local_album_musicbrainz_releases set state = 'release_group',"
+                           " release_mbid = null where release_mbid is not null")
+        assert _album_release_links(connection, albums["cedar"]) == [
+            {"provider": "musicbrainz", "url": f"https://musicbrainz.org/release-group/{GROUP}"}]
+        # The negative: an unresolved or undecided album links nothing.
+        assert _album_release_links(connection, albums["harbor"]) == []
+        assert _album_release_links(connection, albums["none"]) == []
+
+
 def test_lost_track_artists_show_the_release_credit_and_readable_ones_stay():
     from music_app.services.library_browse_postgres import _apply_musicbrainz_track_artists
 

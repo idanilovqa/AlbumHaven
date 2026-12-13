@@ -2974,6 +2974,9 @@ class PostgresLibraryBrowseRepository:
                                                          detail_album.get("tracks") or [])
         if musicbrainz_release:
             detail_album["musicbrainz_release"] = musicbrainz_release
+        release_links = _album_release_links(connection, first_row_payload.get("album_id"))
+        if release_links:
+            detail_album["external_links"] = release_links
         track_sections = _album_track_sections(connection, first_row_payload.get("album_id"))
         musicbrainz_series = _album_musicbrainz_series(connection, first_row_payload.get("album_id"))
         if musicbrainz_series:
@@ -11717,6 +11720,36 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
         "alternative_titles": _alternative_album_titles(
             row.get("local_title"), (row.get("release_title"), row.get("group_title"))),
     }
+
+
+def _album_release_links(connection: Any, album_id: object) -> list[dict[str, str]]:
+    """The release pages shown under the album art: the matched MusicBrainz release, or its
+    release group when no single release is certain, then the Discogs fallback release."""
+    if not album_id:
+        return []
+    rows = connection.execute(
+        """
+        select decision.state, decision.release_mbid::text, decision.release_group_mbid::text,
+               discogs.discogs_release_id
+        from library.local_albums album
+        left join library.local_album_musicbrainz_releases decision
+          on decision.library_id = album.library_id and decision.album_key = album.album_key
+        left join library.local_album_discogs_releases discogs
+          on discogs.library_id = album.library_id and discogs.album_key = album.album_key
+        where album.id = %(album_id)s
+        """,
+        {"album_id": album_id},
+    ).fetchall()
+    row = _row_mapping(rows[0]) if rows else {}
+    links = []
+    if row.get("state") == "release" and row.get("release_mbid"):
+        links.append({"provider": "musicbrainz", "url": f"https://musicbrainz.org/release/{row['release_mbid']}"})
+    elif row.get("state") == "release_group" and row.get("release_group_mbid"):
+        links.append({"provider": "musicbrainz",
+                      "url": f"https://musicbrainz.org/release-group/{row['release_group_mbid']}"})
+    if row.get("discogs_release_id"):
+        links.append({"provider": "discogs", "url": f"https://www.discogs.com/release/{row['discogs_release_id']}"})
+    return links
 
 
 def _album_track_sections(connection: Any, album_id: object) -> list[dict[str, object]]:

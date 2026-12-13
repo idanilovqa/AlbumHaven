@@ -1045,6 +1045,9 @@ jobs:
         env:
           PLAYWRIGHT_BROWSER: chrome
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_mobile_chrome.outputs.chrome-path }}
+          # Diagnostics: log each Chrome launch and close (pids, close start, process exit), so a
+          # worker that never exits after its last test shows which browser step it waited on.
+          DEBUG: pw:browser
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
@@ -1056,10 +1059,29 @@ jobs:
         env:
           PLAYWRIGHT_BROWSER: chrome
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_mobile_chrome.outputs.chrome-path }}
+          # Diagnostics: log each Chrome launch and close (pids, close start, process exit), so a
+          # worker that never exits after its last test shows which browser step it waited on.
+          DEBUG: pw:browser
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
           npm run test:e2e:mobile:feedback
+
+      # Diagnostics: a Chrome process still running here outlived its Playwright worker.
+      - name: List Chrome processes left after the phone suites
+        if: ${{ always() }}
+        run: |
+          $all = @(Get-CimInstance Win32_Process)
+          $alive = @{}
+          foreach ($p in $all) { $alive[[int]$p.ProcessId] = $p.Name }
+          $chrome = @($all | Where-Object { $_.Name -eq 'chrome.exe' })
+          Write-Host "Chrome processes still running: $($chrome.Count)"
+          foreach ($p in $chrome) {
+            $type = if ($p.CommandLine -match '--type=([\w-]+)') { $Matches[1] } else { 'browser' }
+            $parent = if ($alive.ContainsKey([int]$p.ParentProcessId)) { $alive[[int]$p.ParentProcessId] } else { 'gone' }
+            Write-Host ("pid={0} parent={1} ({2}) type={3} started={4}" -f $p.ProcessId, $p.ParentProcessId, $parent, $type, $p.CreationDate)
+          }
+          exit 0
 
       - name: Teardown isolated PostgreSQL
         if: ${{ always() }}

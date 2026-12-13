@@ -22,15 +22,18 @@
 .album-details-series { display: flex; flex-direction: column; gap: 4px; margin-top: 14px; }
 .album-details-series > .section-split-label { margin: 0; padding: 0; }
 .album-details-series__link { text-align: left; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
-/* Web: one line, "Series: <name>"; the label keeps its own column and the
-   names wrap left-aligned under the first name. Top-aligned, not baseline:
-   a name button is an inline block whose baseline is its last line, so a long wrapped name
-   would pull the label down to that line. */
-.album-details-series--inline { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 0.3em; align-items: start; }
+/* Web (X5, batch 5e): "Series: <name>"; each further series on its own line one indent
+   right of the label, never comma-separated. The first stays beside the label when it fits,
+   else it moves to that indent. A name that wraps continues one more indent to the right,
+   so one list can be told from the next. */
+.album-details-series--inline { display: block; padding-left: 1.25em; text-indent: -1.25em; }
 .album-details-series--inline + .album-details-series--inline { margin-top: 4px; }
 .album-details-series__label { color: var(--muted); white-space: nowrap; }
-.album-details-series__names { min-width: 0; overflow-wrap: anywhere; }
-.album-details-series--inline .album-details-series__link { display: inline; white-space: normal; overflow-wrap: anywhere; }
+.album-details-series--inline .album-details-series__names { display: inline; }
+.album-details-series--inline .album-details-series__link {
+  display: block; max-width: 100%; padding-left: 1.25em; text-indent: -1.25em; white-space: normal; overflow-wrap: anywhere;
+}
+.album-details-series--inline .album-details-series__link:first-child { display: inline-block; vertical-align: top; width: auto; }
 :root[data-library-source-icons="false"] .album-details-source-markers { display: none; }
 /* Release pages under the album art: one line, official icon, only the name underlines on hover. */
 .album-details-service-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 10px; }

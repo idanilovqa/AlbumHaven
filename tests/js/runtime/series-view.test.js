@@ -34,11 +34,12 @@ const components = () => load(['gallery-main-components.js', 'alert-components.j
 const viewHelpers = () => load(['view-state-helpers.js', 'browser-navigation-helpers.js', 'view-value-helpers.js',
   'markup-format-helpers.js', 'render-markup-helpers.js']);
 
-test('web album details read "Series: <name>" on one line; the name links to its gallery', () => {
+// X5: several series are never comma-separated; each is its own line.
+test('web album details read "Series: <name>"; the name links to its gallery; names are never comma-joined', () => {
   const html = components().buildAlbumDetailsSeriesHtml(
     { musicbrainz_series: [{ ...SERIES, kind: 'series' }, { ...SERIES, mbid: 'b', name: 'Second Series', kind: 'series' }] },
     { inline: true });
-  assert.equal(html, `<div class="album-details-series album-details-series--inline" data-album-details-series="series"><span class="album-details-series__label">Series:</span> <span class="album-details-series__names"><button type="button" class="album-open-trigger album-title-button album-details-series__link" title="Show all albums in this series" data-open-series="${CENDREL}">Cendrel Projects</button>, <button type="button" class="album-open-trigger album-title-button album-details-series__link" title="Show all albums in this series" data-open-series="b">Second Series</button></span></div>`);
+  assert.equal(html, `<div class="album-details-series album-details-series--inline" data-album-details-series="series"><span class="album-details-series__label">Series:</span> <span class="album-details-series__names"><button type="button" class="album-open-trigger album-title-button album-details-series__link" title="Show all albums in this series" data-open-series="${CENDREL}">Cendrel Projects</button><button type="button" class="album-open-trigger album-title-button album-details-series__link" title="Show all albums in this series" data-open-series="b">Second Series</button></span></div>`);
   const featured = components().buildAlbumDetailsSeriesHtml(
     { musicbrainz_series: [{ mbid: 'c', name: 'Metal Albums', kind: 'featured_in' }] }, { inline: true });
   assert.match(featured, /<span class="album-details-series__label">Featured In:<\/span> <span class="album-details-series__names"><button[^>]*data-open-series="c">Metal Albums<\/button><\/span><\/div>$/);

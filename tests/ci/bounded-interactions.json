@@ -18331,6 +18331,54 @@
       "proof": "static"
     },
     {
+      "id": "py:services/filename_evidence_postgres.py#refresh_filename_evidence",
+      "action": "Refresh the file-name evidence of the given albums (one read, at most one upsert and one delete)",
+      "entrypoints": [
+        "py:music_app/services/filename_evidence_postgres.py#refresh_filename_evidence:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/filename_evidence_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "selected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/filename_evidence_postgres.py#refresh_artist_filename_evidence",
+      "action": "Refresh the file-name evidence of one matcher job's artist's albums",
+      "entrypoints": [
+        "py:music_app/services/filename_evidence_postgres.py#refresh_artist_filename_evidence:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/filename_evidence_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "selected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/filename_evidence_postgres.py#_refresh",
+      "action": "Read the selected albums with their stored signatures and write only the changed evidence",
+      "entrypoints": [
+        "py:music_app/services/filename_evidence_postgres.py#_refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/filename_evidence_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "selected-set",
+      "proof": "static"
+    },
+    {
       "id": "py:services/folder_file_counts.py#FolderFileCountBackfill.run",
       "action": "Walk each library root not yet walked, once, to fill the stored folder file counts (migration 0362), with progress on /status and in the duplicate-copy Delete dialog; a completed backfill never runs again",
       "entrypoints": [

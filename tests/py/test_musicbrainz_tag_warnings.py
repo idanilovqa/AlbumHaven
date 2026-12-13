@@ -23,19 +23,38 @@ def _album(**extra):
             "release_credit": "Vela", "media": [], "tracks": [], **extra}
 
 
+CONFIRMED = {("album_artist", 0, 0, "The Vela Collective", "Vela"): "confirmed_edit"}
+
+
 def test_data_correction_leaves_a_confirmed_value_out():
     from music_app.services.musicbrainz_correction_kinds import compare_album
 
-    confirmed = {("album_artist", 0, 0, "The Vela Collective")}
-    assert compare_album(_album(exceptions=confirmed))["rows"] == []
+    assert compare_album(_album(exceptions=CONFIRMED))["rows"] == []
 
 
 def test_a_later_change_to_another_value_is_flagged_again():
     from music_app.services.musicbrainz_correction_kinds import compare_album
 
-    confirmed = {("album_artist", 0, 0, "The Vela Collective")}
-    rows = compare_album(_album(artist_name="The Vela Orchestra", exceptions=confirmed))["rows"]
+    rows = compare_album(_album(artist_name="The Vela Orchestra", exceptions=CONFIRMED))["rows"]
     assert [row["field"] for row in rows] == ["album_artist"]
+
+
+def test_an_exception_covers_only_the_musicbrainz_value_it_was_confirmed_against():
+    from music_app.services.musicbrainz_correction_kinds import compare_album
+
+    rows = compare_album(_album(release_credit="Vela Ensemble", exceptions=CONFIRMED))["rows"]
+    assert [(row["field"], row["proposed_value"]) for row in rows] == [("album_artist", "Vela Ensemble")]
+
+
+def test_a_removed_correction_stays_as_a_suggestion_and_never_applies_automatically():
+    from music_app.services.musicbrainz_correction_kinds import compare_album
+
+    # A case change applies automatically, until the user removed it from the Edits Queue.
+    album = _album(title="resolvance", artist_name="Vela")
+    assert [row["mode"] for row in compare_album(album)["rows"]] == ["auto"]
+    kept = {("album", 0, 0, "resolvance", "Resolvance"): "removed_correction"}
+    assert [(row["kind"], row["mode"]) for row in compare_album({**album, "exceptions": kept})["rows"]] == [
+        ("case", "review")]
 
 
 def test_keeping_the_name_the_release_credits_is_no_difference():

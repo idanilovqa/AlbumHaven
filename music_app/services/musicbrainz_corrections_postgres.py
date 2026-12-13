@@ -35,6 +35,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _transaction,
 )
 from music_app.services.musicbrainz_release_identity_postgres import parse_track_pairing
+from music_app.services.musicbrainz_tag_exceptions import KEPT_SQL, excepted_fields
 
 # The review group of albums the guard (or an ambiguous pairing) sends to review whole.
 WHOLE_ALBUM_GROUP = "whole_album"
@@ -55,12 +56,14 @@ _DECISION_MATCH = """
     and decision.current_value = correction.current_value and decision.proposed_value = correction.proposed_value
 """
 # A row is applied when automatic and not undone, or approved; pending while it waits for approval.
-# Both are shown in place of the tag at once; only a skipped or undone row is not.
+# Both are shown in place of the tag at once; only a skipped, undone or kept row is not. A kept row
+# is a correction removed from the Edits Queue (a Tag exception): a suggestion until approved.
 _SHOWN_STATES = "('applied', 'pending')"
 _STATE_SQL = f"""
     case
       when exists (select 1 from library.local_album_musicbrainz_correction_decisions decision
                    where {_DECISION_MATCH} and decision.decision = 'approved') then 'applied'
+      when {KEPT_SQL} then 'kept'
       when exists (select 1 from library.local_album_musicbrainz_correction_decisions decision
                    where {_DECISION_MATCH} and decision.decision = 'undone') then 'undone'
       when exists (select 1 from library.local_album_musicbrainz_correction_decisions decision
@@ -81,7 +84,12 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
                                 order by tracks.disc_number, tracks.track_number, tracks.id)
               from library.local_tracks tracks
               left join library.local_artists track_artists on track_artists.id = tracks.artist_id
-              where tracks.album_id = albums.id))) as signature,
+              where tracks.album_id = albums.id),
+             (select string_agg(concat_ws(E'\\x1e', exception.origin, exception.field, exception.local_track_id,
+                                          exception.user_value, exception.musicbrainz_value), E'\\x1d'
+                                order by exception.id)
+              from library.local_album_tag_exceptions exception
+              where exception.library_id = albums.library_id and exception.album_key = albums.album_key))) as signature,
            stored.signature as stored_signature
     from active_library
     join library.local_album_musicbrainz_releases decision
@@ -234,9 +242,11 @@ _ALBUM_ROWS_SQL = _active_library_cte() + f"""
 _LISTED_SQL = _active_library_cte() + f"""
     , rows as (
       select correction.*, stored.review_whole,
-             case decision.decision when 'approved' then 'applied' when 'undone' then 'undone'
-                                    when 'skipped' then 'skipped'
-                                    else case when correction.mode = 'auto' then 'applied' else 'pending' end
+             case when decision.decision = 'approved' then 'applied'
+                  when {KEPT_SQL} then 'kept'
+                  when decision.decision in ('undone', 'skipped') then decision.decision
+                  when correction.mode = 'auto' then 'applied'
+                  else 'pending'
              end as state
       from library.local_album_musicbrainz_correction_rows correction
       join active_library on active_library.library_id = correction.library_id
@@ -451,14 +461,16 @@ def _json(value: object) -> object:
     return json.loads(value) if isinstance(value, str) else value
 
 
-def compare_stored_album(row: Mapping[str, object]) -> dict[str, object]:
-    """Compare one album as the compare query returns it."""
+def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, str] | None = None
+                         ) -> dict[str, object]:
+    """Compare one album as the compare query returns it, with its Tag exceptions."""
     return compare_album({
         "title": row.get("title"), "artist_name": row.get("artist_name"),
         "release_title": row.get("release_title"),
         "release_credit": credited_album_artist(_json(row.get("artist_credit")) or []) or None,
         "media": _json(row.get("media")) or [], "tracks": _json(row.get("tracks")) or [],
         "disc_position": row.get("disc_position"), "pairing": parse_track_pairing(row),
+        "exceptions": exceptions,
     })
 
 
@@ -632,10 +644,13 @@ class MusicBrainzCorrectionsPostgresRepository:
             _SIGNATURES_SQL, scope).fetchall()) if row["signature"] != row.get("stored_signature")}
         compared_albums = connection.execute(
             _COMPARE_SQL, {"album_ids": sorted(changed)}).fetchall() if changed else ()
+        # One read for the batch; every album here is in the active library.
+        exceptions = excepted_fields(connection, next(iter(changed.values()))["library_id"], [
+            row["album_key"] for row in changed.values()]) if changed else {}
         albums, rows = [], []
         for compared in map(_row_mapping, compared_albums):
             signed = changed[compared["album_id"]]
-            result = compare_stored_album(compared)
+            result = compare_stored_album(compared, exceptions.get(signed["album_key"]))
             auto = sum(1 for row in result["rows"] if row["mode"] == "auto")
             albums.append({"library_id": signed["library_id"], "album_key": signed["album_key"],
                            "signature": signed["signature"], "release_mbid": signed["release_mbid"],

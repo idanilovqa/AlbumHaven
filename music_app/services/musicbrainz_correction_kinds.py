@@ -183,21 +183,23 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     [{disc_number, track_number, title, artist}] and ``pairing`` as album_track_pairing
     returns it (None until the album is re-checked). Tracks pair as paired_tracks says. An
     ambiguous pairing compares no tracks and sends the album to review whole; so does the
-    guard. ``exceptions`` holds the confirmed (field, disc, track, value) to leave out.
+    guard. ``exceptions`` maps a kept change (field, disc, track, tag, MusicBrainz value) to its
+    origin, as musicbrainz_tag_exceptions.excepted_fields reads it: a confirmed edit is left out,
+    and a removed correction stays a suggestion that never applies automatically.
     Returns {"rows": [...], "review_whole": bool}."""
     rows: list[dict[str, object]] = []
-    confirmed = album.get("exceptions") or frozenset()
+    exceptions = album.get("exceptions") or {}
     seen_changes: set[tuple[object, ...]] = set()
 
     def add(field, disc, track, current, proposed):
         change = (field, disc, track, str(current or ""), str(proposed or "").strip())
-        # A Tag exception covers only the value the user confirmed. Copies with different titles
-        # can still share an artist change: it is one change.
-        if _differs(current, proposed) and change[:4] not in confirmed and change not in seen_changes:
+        # Copies with different titles can still share an artist change: it is one change.
+        if (_differs(current, proposed) and exceptions.get(change) != "confirmed_edit"
+                and change not in seen_changes):
             seen_changes.add(change)
             rows.append({"field": field, "disc_number": disc, "track_number": track,
                          "current_value": str(current or ""), "proposed_value": str(proposed).strip(),
-                         "kind": classify(field, current, proposed)})
+                         "kind": classify(field, current, proposed), "kept": change in exceptions})
 
     add("album", 0, 0, album.get("title"), album.get("release_title"))
     add("album_artist", 0, 0, album.get("artist_name"), album.get("release_credit"))
@@ -217,5 +219,6 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     substantial = sum(1 for row in rows if row["field"] == "title" and row["kind"] == "track_title")
     review_whole = quality == "ambiguous" or (compared_titles > 0 and substantial / compared_titles > GUARD_SHARE)
     for row in rows:
-        row["mode"] = "auto" if row["kind"] in AUTO_KINDS and not review_whole else "review"
+        automatic = row["kind"] in AUTO_KINDS and not review_whole and not row.pop("kept")
+        row["mode"] = "auto" if automatic else "review"
     return {"rows": rows, "review_whole": review_whole}

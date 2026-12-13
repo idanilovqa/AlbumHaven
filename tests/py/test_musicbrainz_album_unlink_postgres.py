@@ -64,8 +64,8 @@ def album_pair(monkeypatch):
                 " values (%s, %s, %s, 4)", (library_id, key, BAND))
             connection.execute(
                 "insert into library.local_album_tag_exceptions (library_id, album_key, field, user_value,"
-                " musicbrainz_value, release_mbid, created_at)"
-                " values (%s, %s, 'album_artist', 'The Vela Collective', 'Vela', %s, %s)",
+                " musicbrainz_value, release_mbid, origin, created_at)"
+                " values (%s, %s, 'album_artist', 'The Vela Collective', 'Vela', %s, 'confirmed_edit', %s)",
                 (library_id, key, RELEASE, NOW))
             connection.execute(
                 "insert into library.local_album_musicbrainz_corrections (library_id, album_key, signature,"

@@ -1,120 +1,140 @@
-"""The one rule that keeps a confirmed value out of Data Correction and the Edits Queue, on real
-isolated PostgreSQL (an exception covers only the confirmed value)."""
+"""Tag exceptions in Data Correction, on real isolated PostgreSQL. An exception covers only the
+value it was made for: the user's tag against that MusicBrainz value. A confirmed edit leaves
+Data Correction; a correction removed from the Edits Queue stays a suggestion that never applies.
+Each test owns a freshly migrated database; nothing calls MusicBrainz."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
-import pytest
-
+from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_artist_migration_postgres import (
-    _apply_pre_delivery_migrations,
-    _dedicated_database_urls_or_skip,
-    _drop_application_schemas,
-    apply_delivery_migrations,
-    leave_setup_database_migrated,
-)
-
-pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
-
-NOW = datetime(2026, 11, 22, 8, 0, tzinfo=timezone.utc)
-RELEASE = "d7e8f9a0-1b2c-4d3e-8f4a-0123456789ab"
+from tests.py.test_musicbrainz_corrections_postgres import _corrections, _rows
+from tests.py.test_musicbrainz_release_identity_postgres import NOW, RELEASE
 
 
-@pytest.fixture
-def confirmed_album(monkeypatch):
-    """One album with a confirmed album artist and a confirmed title of track 5, each also
-    still stored as a correction row."""
-    setup_url, _runtime = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    _apply_pre_delivery_migrations(setup_url)
-    isolatedPostgres.seed_bootstrap_owner_and_library(setup_url)
-    with isolatedPostgres._connect(setup_url) as connection:
-        apply_delivery_migrations(connection)
-        library_id = connection.execute(
-            "select library.libraries.id from app.bootstrap_owners join library.libraries"
-            " on library.libraries.owner_account_id = app.bootstrap_owners.account_id"
-            " where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'").fetchone()["id"]
-        connection.execute(
-            "insert into integration.musicbrainz_releases (mbid, title, refreshed_at) values (%s, 'Resolvance', %s)",
-            (RELEASE, NOW))
-        artist_id = connection.execute(
-            "insert into library.local_artists (library_id, artist_key, name, metadata)"
-            " values (%s, 'te-artist', 'The Vela Collective', '{}'::jsonb) returning id",
-            (library_id,)).fetchone()["id"]
-        album_id = connection.execute(
-            "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
-            " values (%s, %s, 'te-album', 'Resolvance', '{}'::jsonb) returning id",
-            (library_id, artist_id)).fetchone()["id"]
-        track_id = connection.execute(
-            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, track_number,"
-            " metadata) values (%s, %s, %s, 'te-5', 'My Lanterns', 5, '{}'::jsonb) returning id",
-            (library_id, album_id, artist_id)).fetchone()["id"]
-        for field, track, number, value, remote in (
-            ("album_artist", None, 0, "The Vela Collective", "Vela"),
-            ("title", track_id, 5, "My Lanterns", "Harbour Lanterns"),
-        ):
-            connection.execute(
-                "insert into library.local_album_tag_exceptions (library_id, album_key, field, local_track_id,"
-                " user_value, musicbrainz_value, release_mbid, created_at)"
-                " values (%s, 'te-album', %s, %s, %s, %s, %s, %s)",
-                (library_id, field, track, value, remote, RELEASE, NOW))
-            connection.execute(
-                "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field,"
-                " disc_number, track_number, current_value, proposed_value, kind, mode)"
-                " values (%s, 'te-album', %s, %s, %s, %s, %s, 'track_title', 'review')",
-                (library_id, field, 1 if track else 0, number, value, remote))
-        connection.commit()
-    return setup_url, library_id
-
-
-def _queueable(url):
-    from music_app.services.musicbrainz_tag_exceptions import NOT_EXCEPTED_SQL
-
+def _sql(url, statement, params=()):
     with isolatedPostgres._connect(url) as connection:
-        return {row["field"] for row in connection.execute(
-            "select correction.field from library.local_album_musicbrainz_correction_rows correction"
-            f" where {NOT_EXCEPTED_SQL}").fetchall()}
+        cursor = connection.execute(statement, params)
+        rows = cursor.fetchall() if cursor.description else []
+        connection.commit()
+        return rows
 
 
-def _excepted(url, library_id, album_keys=("te-album",)):
+def _except(url, *, origin, field, track_key, user_value, musicbrainz_value):
+    _sql(url, "insert into library.local_album_tag_exceptions (library_id, album_key, field, local_track_id,"
+              " user_value, musicbrainz_value, release_mbid, origin, created_at)"
+              " select albums.library_id, albums.album_key, %s, tracks.id, %s, %s, %s, %s, %s"
+              " from library.local_albums albums join library.local_tracks tracks on tracks.album_id = albums.id"
+              " where tracks.track_key = %s",
+         (field, user_value, musicbrainz_value, RELEASE, origin, NOW, track_key))
+
+
+def _library_id(url):
+    return _sql(url, "select library_id from library.local_albums where album_key = 'rel-cedar'")[0]["library_id"]
+
+
+def _shown(url, track_key):
+    row = _sql(url, "select corrected_title, corrected_artist from library.local_tracks where track_key = %s",
+               (track_key,))[0]
+    return row["corrected_title"], row["corrected_artist"]
+
+
+def _needed(repository):
+    return {row["album_key"]: row["review_count"] for row in repository.list_summaries()["items"]}
+
+
+def test_a_confirmed_edit_leaves_data_correction_until_its_exception_is_removed(monkeypatch):
+    url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    _except(url, origin="confirmed_edit", field="artist", track_key="rel-cedar-2",
+            user_value="Amberline", musicbrainz_value="Amberline & Guest Singer")
+
+    assert repository.refresh(observed_at=NOW) == 1, "the new exception marks its album"
+    assert [row[3] for row in _rows(repository, "rel-cedar")] == ["case"]
+    assert _shown(url, "rel-cedar-2") == (None, None)
+    assert "rel-cedar" not in _needed(repository)
+
+    _sql(url, "delete from library.local_album_tag_exceptions")
+    assert repository.refresh(observed_at=NOW) == 1, "removing it in Rules marks the album again"
+    assert _rows(repository, "rel-cedar")[1][-1] == "pending"
+
+
+def test_an_exception_for_another_musicbrainz_value_covers_nothing(monkeypatch):
+    url, repository, _ids = _corrections(monkeypatch)
+    _except(url, origin="confirmed_edit", field="artist", track_key="rel-cedar-2",
+            user_value="Amberline", musicbrainz_value="Amberline & Another Singer")
+
+    repository.refresh(observed_at=NOW)
+
+    assert [row[3] for row in _rows(repository, "rel-cedar")] == ["case", "track_artist_joined"]
+
+
+def test_a_removed_correction_is_a_suggestion_that_is_never_shown_queued_or_applied(monkeypatch):
+    from music_app.services.musicbrainz_tag_exceptions import record_removed_correction
+
+    url, repository, _ids = _corrections(monkeypatch)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+    assert _shown(url, "rel-cedar-1") == ("Don’t Wander", None)
+
+    # The Edits Queue's Remove, for the automatic case change of track 1.
+    with isolatedPostgres._connect(url) as connection:
+        assert record_removed_correction(
+            connection, _library_id(url), "rel-cedar", field="title", disc_number=1, track_number=1,
+            kept_value="don't wander", refused_value="Don’t Wander", actor_account_id=None, now=NOW)
+        connection.commit()
+    repository.refresh(observed_at=NOW)
+
+    assert _rows(repository, "rel-cedar")[0] == ("title", "don't wander", "Don’t Wander", "case", "review", "kept")
+    assert _shown(url, "rel-cedar-1") == (None, None), "the tag is shown again"
+    assert _needed(repository)["rel-cedar"] == 2, "the album keeps Data Correction Needed"
+    queued = {group["kind"] for section in ("applied", "review")
+              for group in service.edits_queue(section=section)["kinds"]}
+    assert "case" not in queued, "neither applied nor waiting in the Edits Queue"
+    assert service.approve_album(album_key="rel-cedar", actor_account_id=None) == 1, "only the waiting artist row"
+    assert _shown(url, "rel-cedar-1") == (None, None)
+
+    _sql(url, "delete from library.local_album_tag_exceptions")
+    repository.refresh(observed_at=NOW)
+    assert _rows(repository, "rel-cedar")[0][-2:] == ("auto", "applied"), "removed in Rules, it applies again"
+
+
+def test_remove_records_nothing_for_an_album_without_a_release(monkeypatch):
+    from music_app.services.musicbrainz_tag_exceptions import record_removed_correction
+
+    url, _repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(url) as connection:
+        assert not record_removed_correction(
+            connection, _library_id(url), "rel-else", field="title", disc_number=1, track_number=1,
+            kept_value="Song 1", refused_value="Song One", actor_account_id=None, now=NOW)
+        connection.commit()
+    assert _sql(url, "select count(*) as n from library.local_album_tag_exceptions")[0]["n"] == 0
+
+
+def test_the_writers_last_check_names_each_exception_and_follows_renumbering(monkeypatch):
     from music_app.services.musicbrainz_tag_exceptions import excepted_fields
 
+    url, _repository, _ids = _corrections(monkeypatch)
+    _except(url, origin="removed_correction", field="title", track_key="rel-cedar-2",
+            user_value="Song 2", musicbrainz_value="Song Two")
+    _sql(url, "update library.local_tracks set track_number = 6 where track_key = 'rel-cedar-2'")
+
     with isolatedPostgres._connect(url) as connection:
-        return excepted_fields(connection, library_id, album_keys)
+        assert excepted_fields(connection, _library_id(url), ["rel-cedar", "rel-harbor"]) == {
+            "rel-cedar": {("title", 1, 6, "Song 2", "Song Two"): "removed_correction"}}
 
 
-def test_a_confirmed_value_is_never_queueable(confirmed_album):
-    url, _library_id = confirmed_album
-    assert _queueable(url) == set()
-
-
-def test_the_writers_last_check_names_each_confirmed_value(confirmed_album):
-    url, library_id = confirmed_album
-    assert _excepted(url, library_id) == {
-        ("te-album", "album_artist", 0, 0, "The Vela Collective"), ("te-album", "title", 1, 5, "My Lanterns")}
-
-
-def test_another_album_has_no_exception(confirmed_album):
-    url, library_id = confirmed_album
-    assert _excepted(url, library_id, ("te-elsewhere",)) == set()
-
-
-def test_a_later_value_is_queueable_again(confirmed_album):
-    url, _library_id = confirmed_album
-    with isolatedPostgres._connect(url) as connection:
-        connection.execute("update library.local_album_musicbrainz_correction_rows"
-                           " set current_value = 'The Vela Orchestra' where field = 'album_artist'")
-        connection.commit()
-    assert _queueable(url) == {"album_artist"}
-
-
-def test_renumbering_keeps_a_track_exception(confirmed_album):
-    url, library_id = confirmed_album
-    with isolatedPostgres._connect(url) as connection:
-        connection.execute("update library.local_tracks set track_number = 6 where track_key = 'te-5'")
-        connection.execute("update library.local_album_musicbrainz_correction_rows"
-                           " set track_number = 6 where field = 'title'")
-        connection.commit()
-    assert _queueable(url) == set()
-    assert ("te-album", "title", 1, 6, "My Lanterns") in _excepted(url, library_id)
+def test_disc_numbers_can_be_kept_per_album_or_per_track_and_0271s_field_rule_is_gone(monkeypatch):
+    url, _repository, _ids = _corrections(monkeypatch)
+    for track_key in ("rel-cedar-1", "rel-cedar-2"):
+        _except(url, origin="removed_correction", field="disc_number", track_key=track_key,
+                user_value="1", musicbrainz_value="2")
+    _sql(url, "insert into library.local_album_tag_exceptions (library_id, album_key, field, user_value,"
+              " musicbrainz_value, release_mbid, origin, created_at)"
+              " select library_id, album_key, 'disc_total', '1', '2', %s, 'removed_correction', %s"
+              " from library.local_albums where album_key = 'rel-cedar'", (RELEASE, NOW))
+    checks = {row["conname"] for row in _sql(
+        url, "select conname from pg_constraint"
+             " where conrelid = 'library.local_album_tag_exceptions'::regclass and contype = 'c'")}
+    assert checks == {"local_album_tag_exceptions_field_check", "local_album_tag_exceptions_origin_check",
+                      "local_album_tag_exceptions_album_field_check", "local_album_tag_exceptions_track_field_check",
+                      "local_album_tag_exceptions_user_value_check",
+                      "local_album_tag_exceptions_musicbrainz_value_check"}

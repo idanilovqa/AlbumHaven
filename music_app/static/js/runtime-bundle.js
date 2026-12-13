@@ -21501,6 +21501,16 @@ async function takeOverAtConfirmedPlace() {
       if (!started) await discardPlaybackClaim(result);
     }
   }
+  // A press here still waiting for its own answer holds its loaded song silent until this tab is granted. This
+  // grant is the taken-over song's: that press goes no further, and its song is paused before the grant lets it
+  // sound. Hosted FTC-PLAYBACK-TAKEOVER-006: a switch pressed while playback moved away answered late under load,
+  // and the next Play here sounded that song from 0:00 instead of the paused one at its place.
+  if (typeof cancelPendingPlayerSelection === 'function') cancelPendingPlayerSelection();
+  if (typeof pauseStreamingPlayback === 'function') await Promise.resolve(pauseStreamingPlayback()).catch(() => {});
+  if (version !== ownership.requestVersion) {
+    await discardPlaybackClaim(result);
+    return false;
+  }
   // The reference is renewed with the first heartbeat: its expiry was never told here.
   acceptPlaybackClaim(result, { path: result.path, track: result.track,
     referenceExpiresAt: new Date(0).toISOString() });

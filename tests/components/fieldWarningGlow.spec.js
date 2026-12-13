@@ -61,6 +61,9 @@ test('a field without a warning keeps its plain focus edge', async ({ page }) =>
 });
 
 test('tonal sits between hollow and solid and looks disabled when it is', async ({ page }) => {
+  // Buttons fade into their colours for 150 ms; reduced motion removes the fade, so this reads
+  // the settled colour.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await mountFields(page);
   const background = (selector) => page.locator(selector).evaluate((element) => getComputedStyle(element).backgroundColor);
   const [hollow, tonal, solid] = await Promise.all(['#hollow', '#tonal', '#solid'].map(background));

@@ -137,6 +137,15 @@ class MusicBrainzLookupQueuePostgresRepository:
         return int(row["batch_id"]) if row.get("batch_id") else None
 
 
+
+def queue_album_lookup(connection: Any, *, album_key: str, actor_account_id: int | None,
+                       observed_at: datetime) -> None:
+    """Queue one album's lookup in the caller's transaction ("Queue" mode, so it starts with the
+    next batch); a waiting or running lookup for it is kept."""
+    connection.execute(_REQUEST_SQL, {
+        "target_kind": "album", "mode": "queue", "observed_at": _aware_utc(observed_at),
+        "account_id": actor_account_id, "local_artist_id": None, "album_key": str(album_key)})
+
 # The target in the active library; an album names its own artist.
 _REQUEST_SQL = _active_library_cte() + """
     , target as (

@@ -49,7 +49,7 @@ def _letters(text: str) -> str:
     return re.sub(r"[\W_]+", "", text.casefold())
 
 
-def _unaccented(text: str) -> str:
+def unaccented(text: str) -> str:
     return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
 
 
@@ -60,17 +60,28 @@ def _without_suffixes(text: str) -> str:
     return text
 
 
-def _within_two_edits(left: str, right: str) -> bool:
-    if abs(len(left) - len(right)) > 2:
-        return False
-    previous = list(range(len(right) + 1))
+def plain_letters(text: str) -> str:
+    """Letters and digits alone, without case or accents."""
+    return _letters(unaccented(text))
+
+
+def edit_distance(left: str, right: str, *, limit: int) -> int:
+    """Edits between two texts, or ``limit + 1`` once they are further apart. Only the band
+    within ``limit`` is compared, so the work grows with the length, not its square."""
+    beyond = limit + 1
+    if abs(len(left) - len(right)) > limit:
+        return beyond
+    previous = {column: column for column in range(min(len(right), limit) + 1)}
     for row, left_char in enumerate(left, 1):
-        current = [row]
-        for column, right_char in enumerate(right, 1):
-            current.append(min(previous[column] + 1, current[column - 1] + 1,
-                               previous[column - 1] + (left_char != right_char)))
+        current: dict[int, int] = {}
+        for column in range(max(0, row - limit), min(len(right), row + limit) + 1):
+            current[column] = row if column == 0 else min(
+                beyond, previous.get(column, beyond) + 1, current.get(column - 1, beyond) + 1,
+                previous.get(column - 1, beyond) + (left_char != right[column - 1]))
+        if min(current.values()) > limit:
+            return beyond
         previous = current
-    return previous[-1] <= 2
+    return previous.get(len(right), beyond)
 
 
 def classify(field: str, current: object, proposed: object) -> str:
@@ -84,13 +95,13 @@ def classify(field: str, current: object, proposed: object) -> str:
         return "case_spacing"
     if _letters(a) == _letters(b):
         return "punctuation"
-    if _letters(_unaccented(a)) == _letters(_unaccented(b)):
+    if plain_letters(a) == plain_letters(b):
         return "accents"
     if field in ("title", "album"):
         stripped = _without_suffixes(a)
         if stripped and stripped.casefold() == _without_suffixes(b).casefold():
             return "edition_suffix"
-        if _within_two_edits(_letters(_unaccented(a)), _letters(_unaccented(b))):
+        if edit_distance(plain_letters(a), plain_letters(b), limit=2) <= 2:
             return "small_edit"
         return "track_title" if field == "title" else "album_title"
     prefix = "track_artist" if field == "artist" else "album_artist"
@@ -134,11 +145,14 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     [{disc_number, track_number, title, artist}] and ``pairing`` as album_track_pairing
     returns it (None until the album is re-checked). Tracks pair as paired_tracks says. An
     ambiguous pairing compares no tracks and sends the album to review whole; so does the
-    guard. Returns {"rows": [...], "review_whole": bool}."""
+    guard. ``exceptions`` holds the confirmed (field, disc, track, value) to leave out.
+    Returns {"rows": [...], "review_whole": bool}."""
     rows: list[dict[str, object]] = []
+    confirmed = album.get("exceptions") or frozenset()
 
     def add(field, disc, track, current, proposed):
-        if _differs(current, proposed):
+        # A Tag exception covers only the value the user confirmed.
+        if _differs(current, proposed) and (field, disc, track, str(current or "")) not in confirmed:
             rows.append({"field": field, "disc_number": disc, "track_number": track,
                          "current_value": str(current or ""), "proposed_value": str(proposed).strip(),
                          "kind": classify(field, current, proposed)})

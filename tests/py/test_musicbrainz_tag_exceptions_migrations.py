@@ -1,4 +1,4 @@
-"""0271 (tag exceptions, release rejections, save choices) and 0272 (album Discogs lookups)."""
+"""0271 (tag exceptions, unlinked albums, save choices) and 0272 (album Discogs lookups)."""
 from __future__ import annotations
 
 import re
@@ -41,11 +41,13 @@ def test_tag_exception_follows_its_album_key_and_its_track_row():
     assert "(library_id, created_at desc, id desc)" in sql
 
 
-def test_rejection_keeps_both_the_group_and_the_edition():
+def test_an_unlinked_album_takes_suggestions_and_blocks_no_release():
     sql = _sql(EXCEPTIONS)
-    assert "create table if not exists library.local_album_release_rejections" in sql
-    assert "release_group_mbid uuid not null references integration.musicbrainz_release_groups(mbid)" in sql
-    assert "release_mbid uuid references integration.musicbrainz_releases(mbid)" in sql
+    # An unlinked album may match again, to any release, but nothing is selected for it.
+    assert "rejection" not in sql
+    assert "create table if not exists library.local_album_release_unlinks" in sql
+    assert "create table if not exists library.local_album_release_suggestions" in sql
+    assert "references library.local_album_release_unlinks(library_id, album_key) on update cascade on delete cascade" in sql
 
 
 def test_save_choice_lives_with_its_intent_for_crash_recovery():
@@ -66,8 +68,8 @@ def test_album_lookup_stores_only_an_answer_and_what_was_searched():
 
 
 @pytest.mark.parametrize("path, tables", [
-    (EXCEPTIONS, ("library.local_album_tag_exceptions", "library.local_album_release_rejections",
-                  "ops.tag_edit_match_choices")),
+    (EXCEPTIONS, ("library.local_album_tag_exceptions", "library.local_album_release_unlinks",
+                  "library.local_album_release_suggestions", "ops.tag_edit_match_choices")),
     (LOOKUPS, ("library.local_album_discogs_lookups",)),
 ])
 def test_tables_are_private_and_granted_to_the_app(path, tables):

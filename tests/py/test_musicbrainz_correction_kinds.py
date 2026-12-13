@@ -279,3 +279,11 @@ def test_a_tag_exception_covers_a_proposal_too():
     album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, exceptions={("year", 0, 0, "1994")},
                    proposals=[_proposal("year", "1994", "1977", "original_year")])
     assert _rows(album) == []
+
+
+def test_an_album_sent_to_review_whole_still_gets_its_original_year_automatically():
+    # The year depends on the release group alone, not on how the tracks pair with the release.
+    album = _album(["Sail Out"], ["Sail Out"], pairing={"match_quality": "ambiguous"},
+                   proposals=[_proposal("year", "1994", "1977", "original_year")])
+    result = compare_album(album)
+    assert result["review_whole"] and _rows(album) == [("year", 0, "1977", "original_year", "auto")]

@@ -261,5 +261,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     substantial = sum(1 for row in rows if row["field"] == "title" and row["kind"] == "track_title")
     review_whole = quality == "ambiguous" or (compared_titles > 0 and substantial / compared_titles > GUARD_SHARE)
     for row in rows:
-        row["mode"] = "auto" if row["kind"] in AUTO_KINDS and not review_whole else "review"
+        # An original year depends on the release group alone: no pairing or title guard holds it back.
+        whole = review_whole and row["kind"] != "original_year"
+        row["mode"] = "auto" if row["kind"] in AUTO_KINDS and not whole else "review"
     return {"rows": rows, "review_whole": review_whole}

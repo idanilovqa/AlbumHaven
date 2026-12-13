@@ -101,11 +101,10 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
                                 order by proposal.field, proposal.disc_number, proposal.track_number)
               {_COMPARED_PROPOSALS}))) as signature,
            stored.signature as stored_signature
-    from active_library
+    from library.local_albums albums
+    join active_library on active_library.library_id = albums.library_id
     join library.local_album_musicbrainz_releases decision
-      on decision.library_id = active_library.library_id and {_COMPARED_DECISION}
-    join library.local_albums albums
-      on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+      on decision.library_id = albums.library_id and decision.album_key = albums.album_key and {_COMPARED_DECISION}
     left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
     left join library.local_artists artists on artists.id = albums.artist_id
     left join library.local_album_musicbrainz_corrections stored

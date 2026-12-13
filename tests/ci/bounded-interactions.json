@@ -10260,7 +10260,7 @@
         "filesystem_enumerations": 0,
         "returned_rows": 23,
         "pending_intent_rows": 2,
-        "scanned_rows": 380
+        "scanned_rows": 381
       },
       "growth": {
         "metric": "scanned_rows",
@@ -10302,7 +10302,7 @@
         "filesystem_enumerations": 0,
         "returned_rows": 23,
         "pending_intent_rows": 2,
-        "scanned_rows": 380
+        "scanned_rows": 381
       },
       "growth": {
         "metric": "scanned_rows",

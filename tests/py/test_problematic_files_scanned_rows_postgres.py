@@ -22,7 +22,7 @@ from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_ski
 # This contract checks scanned_rows alone; it runs 16 statements, over the in-process contract's 5.
 DETAIL_SIZES = (20, 160000)
 DETAIL_BUDGETS = {"membership_rows": 0, "candidate_rows": 12, "sql_statements": 5, "filesystem_enumerations": 0,
-                  "returned_rows": 23, "pending_intent_rows": 2, "scanned_rows": 380}
+                  "returned_rows": 23, "pending_intent_rows": 2, "scanned_rows": 381}
 DETAIL_ROUTES = {
     "py:routes/api_read_asgi_routes.py#utilities_problematic_file_detail": lambda key: (
         f"/utilities/problematic-files/{key}", {}),
@@ -42,13 +42,17 @@ def _stray(music_dir, folder, number=1, write=True):
 
 
 def _unrelated_entries(music_dir, tracks):
-    """``tracks`` unrelated tracks: half in albums of ten tracks, half in loose folders of ten files."""
+    """``tracks`` unrelated tracks: half in albums of ten tracks, each album by its own artist, half in loose
+    folders of ten files. The library grows by artists, as a real one does: one artist owning every album would
+    make each seeding batch recount that artist (0369's triggers), seeding in time quadratic in the size."""
     entries = []
     for folder in range(tracks // (2 * TRACKS_PER_FOLDER)):
         for number in range(1, TRACKS_PER_FOLDER + 1):
             # Only the measured album and group are opened: the unrelated tracks' files are not written.
-            entries.append(_entry(music_dir, f"Other {folder:05d}/Album {folder:05d}/{number:02d}.flac",
-                                  f"Album {folder:05d}", number=number, write=False))
+            album = _entry(music_dir, f"Other {folder:05d}/Album {folder:05d}/{number:02d}.flac",
+                           f"Album {folder:05d}", number=number, write=False)
+            album.update(artist=f"Other {folder:05d}", album_artist=f"Other {folder:05d}")
+            entries.append(album)
             entries.append(_stray(music_dir, f"Strays {folder:05d}", number, write=False))
     return entries
 

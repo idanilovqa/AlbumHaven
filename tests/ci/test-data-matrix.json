@@ -561,7 +561,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:album-identity-lineage",
-      "filesystemCopy": "media/cases/album-identity-lineage"
+      "filesystemCopy": "media/E2E Rarity Artist/Two Track Rarity Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -7707,7 +7707,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:album-identity-logical-release",
-      "filesystemCopy": "media/cases/album-identity-logical-release"
+      "filesystemCopy": "media/ДДТ/Студийные записи"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -8572,7 +8572,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:logical-album-scoped-problems",
-      "filesystemCopy": "media/cases/logical-album-scoped-problems"
+      "filesystemCopy": "media/ДДТ/Студийные записи"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -8872,7 +8872,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:selected-list-stale-identity",
-      "filesystemCopy": "media/cases/selected-list-stale-identity"
+      "filesystemCopy": "media/ДДТ/Студийные записи"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -9368,7 +9368,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:album-rename-task",
-      "filesystemCopy": "media/cases/album-rename-task"
+      "filesystemCopy": "media/E2E Rarity Artist/Queued Album Rename Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -9577,7 +9577,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:persisted-notification-album-rename",
-      "filesystemCopy": "media/cases/persisted-notification-album-rename"
+      "filesystemCopy": "media/E2E Rarity Artist/Queued Album Rename Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -9898,7 +9898,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:optimistic-rename-terminal",
-      "filesystemCopy": "media/cases/optimistic-rename-terminal"
+      "filesystemCopy": "media/E2E Rarity Artist/Queued Album Rename Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -10106,7 +10106,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:accepted-terminal-failure",
-      "filesystemCopy": "media/cases/accepted-terminal-failure"
+      "filesystemCopy": "media/E2E Rarity Artist/Two Track Rarity Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -10255,7 +10255,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:temporary-album-restore",
-      "filesystemCopy": "media/cases/temporary-album-restore"
+      "filesystemCopy": "media/E2E Rarity Artist/Selected Track Split Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -10838,7 +10838,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:five-track-moves",
-      "filesystemCopy": "media/cases/five-track-moves"
+      "filesystemCopy": "media/E2E Rarity Artist/Selected Track Split Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -15949,7 +15949,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:fake-album-cover-search",
-      "filesystemCopy": "media/cases/fake-album-cover-search"
+      "filesystemCopy": "media/Mastodon/Crack The Skye Fixture 05"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -16961,8 +16961,8 @@
     "test": "tests/e2e/specs/coverLookup.spec.js",
     "case": "FTC-COVERS-039 stale split identity stays open and chooses an exact current release",
     "profile": "functional-core",
-    "setupScope": "suite",
-    "stateMode": "read-only",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
     "executionWave": 1,
     "databaseScenarios": [],
     "filesystemScenarios": [],
@@ -17317,6 +17317,10 @@
         ],
         "process": "shared"
       }
+    },
+    "mutationOwnership": {
+      "databaseIdentity": "case:stale-split-identity",
+      "filesystemCopy": "media/ДДТ/Студийные записи"
     }
   },
   {
@@ -17340,7 +17344,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:unhydrated-split-notification",
-      "filesystemCopy": "media/cases/unhydrated-split-notification"
+      "filesystemCopy": "media/ДДТ/Студийные записи"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -17727,7 +17731,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:split-notification-fresh-page",
-      "filesystemCopy": "media/cases/split-notification-fresh-page"
+      "filesystemCopy": "media/ДДТ/Студийные записи"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -18114,7 +18118,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:split-from-search-notification",
-      "filesystemCopy": "media/cases/split-from-search-notification"
+      "filesystemCopy": "media/ДДТ/Студийные записи"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -18511,7 +18515,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:split-remerge-unanswered-notification",
-      "filesystemCopy": "media/cases/split-remerge-unanswered-notification"
+      "filesystemCopy": "media/ДДТ/Студийные записи"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -18898,7 +18902,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:split-remerge-chosen-notification",
-      "filesystemCopy": "media/cases/split-remerge-chosen-notification"
+      "filesystemCopy": "media/ДДТ/Студийные записи"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -20836,7 +20840,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:provider-reopen",
-      "filesystemCopy": "media/cases/provider-reopen"
+      "filesystemCopy": "media/Mastodon/Crack The Skye Fixture 10"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -23938,7 +23942,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:ddt-remixes-rerenders",
-      "filesystemCopy": "media/cases/ddt-remixes-rerenders"
+      "filesystemCopy": "media/ДДТ/Ремиксы"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -24182,7 +24186,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:ddt-remixes-context-menu",
-      "filesystemCopy": "media/cases/ddt-remixes-context-menu"
+      "filesystemCopy": "media/ДДТ/Ремиксы"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -24425,7 +24429,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:ddt-remixes-search-matches",
-      "filesystemCopy": "media/cases/ddt-remixes-search-matches"
+      "filesystemCopy": "media/ДДТ/Ремиксы"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -24670,7 +24674,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:ddt-studio-records",
-      "filesystemCopy": "media/cases/ddt-studio-records"
+      "filesystemCopy": "media/ДДТ/Студийные записи"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -29101,7 +29105,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:failed-save-retry",
-      "filesystemCopy": "media/cases/failed-save-retry"
+      "filesystemCopy": "media/E2E Rarity Artist/Two Track Rarity Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -29304,7 +29308,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:non-album-exception-groups",
-      "filesystemCopy": "media/cases/non-album-exception-groups"
+      "filesystemCopy": "media/E2E Rarity Artist/Two Track Rarity Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -29513,7 +29517,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:post-rarity-album-rename",
-      "filesystemCopy": "media/cases/post-rarity-album-rename"
+      "filesystemCopy": "media/E2E Rarity Artist/Two Track Rarity Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -29727,7 +29731,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:durable-album-clear",
-      "filesystemCopy": "media/cases/durable-album-clear"
+      "filesystemCopy": "media/E2E Rarity Artist/Two Track Rarity Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -29919,7 +29923,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:rapid-album-exception-edits",
-      "filesystemCopy": "media/cases/rapid-album-exception-edits"
+      "filesystemCopy": "media/E2E Rarity Artist/Two Track Rarity Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -30113,7 +30117,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:rarity-modal-state",
-      "filesystemCopy": "media/cases/rarity-modal-state"
+      "filesystemCopy": "media/E2E Rarity Artist/Two Track Rarity Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -30502,6 +30506,10 @@
         "providers": [],
         "process": "restart"
       }
+    },
+    "mutationOwnership": {
+      "databaseIdentity": "case:verified-album-exception-intent",
+      "filesystemCopy": "media/E2E Rarity Artist/Two Track Rarity Fixture"
     }
   },
   {
@@ -35271,7 +35279,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:auto-number-per-disc",
-      "filesystemCopy": "media/cases/auto-number-per-disc"
+      "filesystemCopy": "media/E2E Rarity Artist/Auto Number Selected Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -35585,7 +35593,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:tag-editor-selection-reorder",
-      "filesystemCopy": "media/cases/tag-editor-selection-reorder"
+      "filesystemCopy": "media/E2E Rarity Artist/Backdrop Tag Editor Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -36912,7 +36920,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:suggestion-and-opening",
-      "filesystemCopy": "media/cases/suggestion-and-opening"
+      "filesystemCopy": "media/Mastodon/Crack The Skye Fixture 07"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -64937,7 +64945,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:non-album-custom-collections",
-      "filesystemCopy": "media/cases/non-album-custom-collections"
+      "filesystemCopy": "media/E2E Rarity Artist/Two Track Rarity Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -76805,7 +76813,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:finishing-save-overlay",
-      "filesystemCopy": "media/cases/finishing-save-overlay"
+      "filesystemCopy": "media/E2E Rarity Artist/Queued Album Rename Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -77060,7 +77068,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:failed-write-overlay-revert",
-      "filesystemCopy": "media/cases/failed-write-overlay-revert"
+      "filesystemCopy": "media/E2E Rarity Artist/Two Track Rarity Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -78078,7 +78086,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:relation-reconciliation-edit",
-      "filesystemCopy": "media/cases/relation-reconciliation-edit"
+      "filesystemCopy": "media/E2E Rarity Artist/Two Track Rarity Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -78340,7 +78348,8 @@
       "search-and-album-open-within-budgets-during-catch-up"
     ],
     "mutationOwnership": {
-      "databaseIdentity": "case:gallery-restore-catch-up"
+      "databaseIdentity": "case:gallery-restore-catch-up",
+      "filesystemCopy": "media/E2E Rarity Artist/Two Track Rarity Fixture"
     },
     "ownerApproval": "approved"
   },
@@ -79782,7 +79791,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:ddt-remixes-split-merge-round-trip",
-      "filesystemCopy": "media/cases/ddt-remixes-split-merge-round-trip"
+      "filesystemCopy": "media/ДДТ/Ремиксы"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -84172,7 +84181,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:loose-only-artist-search",
-      "filesystemCopy": "media/cases/loose-only-artist-search"
+      "filesystemCopy": "media/E2E Rarity Artist/Two Track Rarity Fixture"
     },
     "ownerApproval": "approved",
     "preparationAudit": {
@@ -99736,7 +99745,7 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:phone-notification-sheet",
-      "filesystemCopy": "media/cases/phone-notification-sheet"
+      "filesystemCopy": "media/Mastodon/Crack The Skye"
     },
     "ownerApproval": "approved",
     "preparationAudit": {

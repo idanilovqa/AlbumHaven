@@ -5677,10 +5677,21 @@ function buildAlbumAdditionalArtboxHtml(album, activeIndex = 0) {
   return '';
 }
 
+const ALBUM_ADDITIONAL_ARTBOX_FRONT_IMAGE = '.track-modal-cover-button img:not(.album-details-cover-stack__stand-in)';
+
+// The decoded picture the second artbox shows at its front, kept for the same album drawn again.
+function collectAlbumAdditionalArtboxPicture(coverElement) {
+  const image = coverElement?.querySelector?.(`.track-modal-additional-artbox ${ALBUM_ADDITIONAL_ARTBOX_FRONT_IMAGE}`);
+  return image?.complete && image.naturalWidth > 0 ? image : null;
+}
+
 // Draws the second artbox at the end of the cover column, or in its place when it is already shown. After a step in
 // its own stack (shuffled: captureAlbumDetailsCoverStack of the stack before it), it redraws alone: its rear cards
 // and the cover brought forward keep their decoded pictures, and the album cover is never touched (owner 2026-12-11).
-function renderAlbumAdditionalArtbox(coverElement, album, shuffled = null) {
+// Drawn again for the same album (keptPicture: collectAlbumAdditionalArtboxPicture before the redraw), a front that
+// shows the same address keeps that picture, as the album cover keeps its own: the details loaded again after this
+// tab's own Save put a new image there, which reloaded it (FTC-COVERS-073).
+function renderAlbumAdditionalArtbox(coverElement, album, shuffled = null, keptPicture = null) {
   if (!coverElement?.querySelectorAll) return;
   const shownIndex = typeof getTrackModalSelectedCoverIndex === 'function'
     ? getTrackModalSelectedCoverIndex(album, ALBUM_ADDITIONAL_ARTBOX_SLOT) : 0;
@@ -5704,6 +5715,11 @@ function renderAlbumAdditionalArtbox(coverElement, album, shuffled = null) {
     raised.removeAttribute('loading');
     raised.alt = front.alt;
     front.replaceWith(raised);
+  }
+  const drawnFront = !raised && keptPicture ? artbox.querySelector(ALBUM_ADDITIONAL_ARTBOX_FRONT_IMAGE) : null;
+  if (drawnFront && drawnFront.getAttribute('src') === keptPicture.getAttribute('src')) {
+    keptPicture.alt = drawnFront.alt;
+    drawnFront.replaceWith(keptPicture);
   }
   if (shown) shown.replaceWith(artbox);
   else coverElement.append(artbox);
@@ -57960,6 +57976,10 @@ function renderTrackModalRelease(album) {
   const previousRearPictures = [!previousCoverStack, !albumCoverStepOnly].map((redrawn, artbox) => (
     redrawn && sameAlbumShown ? collectAlbumDetailsRearPictures(trackModalArtboxCoverStack(els.cover, artbox)) : null
   ));
+  // The second artbox's front keeps its picture too when the same album is drawn again (FTC-COVERS-073).
+  const previousSecondArtboxPicture = !albumCoverStepOnly && sameAlbumShown
+    && typeof collectAlbumAdditionalArtboxPicture === 'function'
+    ? collectAlbumAdditionalArtboxPicture(els.cover) : null;
   const keptRearPicture = previousCoverStack && typeof albumDetailsShuffleKeptPicture === 'function'
     ? (rear) => albumDetailsShuffleKeptPicture(previousCoverStack, rear)
     : previousRearPictures[0] && typeof albumDetailsRedrawKeptPicture === 'function'
@@ -58276,7 +58296,7 @@ function renderTrackModalRelease(album) {
     `);
   }
   if (!albumCoverStepOnly && !albumMissing && typeof renderAlbumAdditionalArtbox === 'function') {
-    renderAlbumAdditionalArtbox(els.cover, album);
+    renderAlbumAdditionalArtbox(els.cover, album, null, previousSecondArtboxPicture);
   }
   // The art quality alert sits in the album cover's artbox on a desktop, so it is drawn with it.
   if (typeof renderAlbumArtQualityAlert === 'function') renderAlbumArtQualityAlert(els.cover, albumMissing ? null : album);

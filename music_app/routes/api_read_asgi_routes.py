@@ -677,6 +677,14 @@ async def status(request: Request) -> JSONResponse:
     from music_app.services.folder_file_counts import backfill_progress
 
     payload["folder_file_counts_backfill"] = backfill_progress(_app_config(request))
+    # An open Problematic Files list reads again when this moves (one keyed read, FTC-UTIL-PROBLEMS-014).
+    try:
+        payload["problematic_index_revision"] = (
+            await run_in_threadpool(problematic_index.revision, repository) if repository else None
+        )
+    except Exception:
+        logging.getLogger(__name__).warning("The Problematic Files index revision is unavailable", exc_info=True)
+        payload["problematic_index_revision"] = None
     # The gallery catch-up after a restore (0344) shows as the relations step, counted in albums, while no
     # scan's relations step runs: the gallery keeps refreshing to each batch as it lands.
     from music_app.services import gallery_membership_catch_up

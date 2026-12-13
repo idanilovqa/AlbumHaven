@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.29 - 2026-12-13
+## 0.12.30 - 2026-12-13
 
 - Multi-root follow-on fixes from the Sandbox1 acceptance:
   - Search: reloading the page during a search keeps its results on screen and never opens Loose Tracks. While a search lists artists, the Artists tree buttons carry the search dot, drawn in the player's main colour in every theme. Every indicator dot on a button (search matches, info, the Problematic Files filter) is one shared ActionButton dot, the same size and place on every button.
@@ -16,7 +16,12 @@
   - Utility Loops: reopening the Loops tab right after a loop is saved shows the saved loops instead of staying on "Loading loops...".
   - Gallery: the long-scroll memory test folds the Artist Tree first; slow requests (over 1 s to first byte) log where they waited.
   - Player: Play here ends a press still waiting for its answer, so a song switched to during a takeover never sounds after it.
+  - Album Details: after a second-artbox save, the redraw keeps the second artbox's cover instead of reloading it.
   - Saves: each track file's system identity is stored when it is indexed, and media writes hold Postgres reservations that check that identity before writing. A whole-root reservation holds a bounded number of locks.
+
+## 0.12.29 - 2026-12-13
+
+- Problematic Files: an album the library watcher adds while the list is open now always appears in it without a reload. The list refreshed as soon as the library changed, but if the background pass that checks the new album was still running at that moment, the list was read without it and, when that pass started and finished between two status checks, nothing read the list again. The index now keeps a revision that moves each time it checks albums; the status check reports it, and the open page reads the list again only when it moved since the page last read it, so a long scan that leaves changes waiting causes no extra reads.
 
 ## 0.12.28 - 2026-12-13
 

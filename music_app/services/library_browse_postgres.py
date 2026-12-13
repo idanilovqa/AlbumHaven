@@ -98,6 +98,7 @@ from music_app.services.non_album_view_payloads import (
 from music_app.services import problematic_index
 from music_app.services.runtime_shutdown import create_daemon_executor
 from music_app.services.track_transliteration import latin_search_key
+from music_app.services.tracklist_sections import local_disc_number, untagged_disc
 from music_app.services.utility_rule_fallbacks import fallback_version_album_payload
 from music_app.services.utils import (
     MOJIBAKE_CANDIDATE_PATTERN,
@@ -11933,13 +11934,16 @@ def _apply_musicbrainz_track_artists(album: dict[str, object] | None) -> dict[st
     nothing when it is the album artist, the credit otherwise. Track rows only, so the
     tag editor still sees the tags as they are."""
     release = (album or {}).get("musicbrainz_release") or {}
-    credits = {(int(item.get("disc_number") or 1), int(item.get("track_number") or 0)): str(item["artist"])
+    credits = {(int(item.get("disc_number") or 0), int(item.get("track_number") or 0)): str(item["artist"])
                for item in release.get("track_artists") or []}
     if not credits:
         return album
     album_artist = str(album.get("album_artist") or "").strip().casefold()
-    for row in album.get("track_rows") or []:
-        credit = credits.get((_positive_number(row.get("disc_number")) or 1, _positive_number(row.get("track_number")) or 0))
+    rows = album.get("track_rows") or []
+    untagged = untagged_disc(row.get("disc_number") for row in rows)
+    for row in rows:
+        credit = credits.get((local_disc_number(row.get("disc_number"), untagged),
+                              _positive_number(row.get("track_number")) or 0))
         if credit is not None:
             row["secondary_artist"] = None if credit.strip().casefold() == album_artist else credit
     return album
@@ -11950,7 +11954,7 @@ def _apply_track_sections(album: dict[str, object] | None,
     """Name each track row's sub-section heading ("Bonus EP"); the track table
     shows it between rows inside the disc. Track rows only: tags never change."""
     by_path = {str(item["path"]): str(item["section"]) for item in sections if item.get("path")}
-    by_position = {(int(item.get("disc_number") or 1), int(item.get("track_number") or 0)): str(item["section"])
+    by_position = {(int(item.get("disc_number") or 0), int(item.get("track_number") or 0)): str(item["section"])
                    for item in sections if not item.get("path")}
     if not album or not (by_position or by_path):
         return album
@@ -11962,10 +11966,12 @@ def _apply_track_sections(album: dict[str, object] | None,
                 row["section"] = by_path[str(row["path"])]
         album["track_rows"] = ([row for row in rows if str(row.get("path") or "") not in by_path]
                                + [row for row in rows if str(row.get("path") or "") in by_path])
-    for row in album.get("track_rows") or []:
+    rows = album.get("track_rows") or []
+    untagged = untagged_disc(row.get("disc_number") for row in rows)
+    for row in rows:
         if str(row.get("path") or "") in by_path:
             continue
-        section = by_position.get((_positive_number(row.get("disc_number")) or 1,
+        section = by_position.get((local_disc_number(row.get("disc_number"), untagged),
                                    _positive_number(row.get("track_number")) or 0))
         if section:
             row["section"] = section

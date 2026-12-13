@@ -127,6 +127,9 @@ def test_an_album_lookup_runs_before_the_artist_backlog_and_settles_with_its_rel
         def process_next(self, *, worker_id):
             raise AssertionError("the manual album lookup must run first")
 
+        def match_from_album_credits(self, *, local_artist_id):
+            return False
+
     chain = MusicBrainzEnrichmentChain(Backlog(), albums, lookups=lookups, now=lambda: NOW)
     cedar = lookups.request(target_kind="album", mode="search", album_key="rel-cedar", actor_account_id=None,
                           observed_at=NOW)

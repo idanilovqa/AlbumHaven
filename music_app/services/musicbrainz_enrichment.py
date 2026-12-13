@@ -7,7 +7,10 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from music_app.services.musicbrainz_album_credit_match import credited_artist
 from music_app.services.musicbrainz_evidence import (
+    name_relation,
+    same_collaboration,
     SPECIAL_PURPOSE_ARTISTS,
     album_folders,
     decide_by_folder,
@@ -132,6 +135,32 @@ class MusicBrainzArtistEnrichmentProcessor:
         self._jitter = jitter
         self._lease_duration = lease_duration
         self._max_attempts = max(1, int(max_attempts))
+
+    def match_from_album_credits(self, *, local_artist_id: int) -> bool:
+        """After the artist's albums were compared: when every album matched to a release
+        credits one MusicBrainz artist, store that artist as this artist's match, with those
+        albums as its evidence. False when nothing changed or MusicBrainz did not answer."""
+        evidence = self._repository.load_album_credit_evidence(local_artist_id=local_artist_id)
+        found = credited_artist(evidence["match"], evidence["albums"])
+        # The owner undid this match: it is not made again (nor asked about).
+        if found is None or found["artist_mbid"] == evidence.get("undone_mbid"):
+            return False
+        lookup = self._client.lookup_artist(found["artist_mbid"])
+        artist = lookup.get("artist") if lookup.get("classification") == "matched" else None
+        # A merged artist answers under another MBID: not the credited artist.
+        if not artist or str(artist.get("mbid") or "").lower() != found["artist_mbid"]:
+            return False
+        # A local collaboration is never matched to one of its participants: a credit naming them
+        # all is split per participant (S2); MusicBrainz's own artist for it, by its name ("Godley &
+        # Creme"; a sort name "Soule, Jeremy" names one artist), is it.
+        if (name_relation(evidence["local_name"], artist) == "collaboration"
+                and not same_collaboration(evidence["local_name"], artist.get("canonical_name"))):
+            return False
+        row = self._repository.record_automatic_outcome(
+            local_artist_id=local_artist_id, state="matched", artist=artist, confidence=1,
+            evidence_summary="Every album matched to a MusicBrainz release credits this artist.",
+            observed_at=self._now(), album_evidence=found["album_evidence"], from_album_credits=True)
+        return not (row or {}).get("protected")
 
     def process_next(self, *, worker_id: str) -> dict[str, object]:
         observed_at = self._now()

@@ -38603,10 +38603,18 @@ function getMusicBrainzArtistProblemView(detail = {}) {
   return 'provider';
 }
 
+// A match its albums' release credits made: matched, yet still to confirm.
+function hasMusicBrainzUnconfirmedCurrentMatch(detail = {}) {
+  return getMusicBrainzArtistProblemView(detail) === 'multiple' && detail.match_state === 'matched'
+    && Boolean(detail.artist_mbid);
+}
+
 function getMusicBrainzArtistProblemIdentityRows(detail = {}) {
   const view = getMusicBrainzArtistProblemView(detail);
   const candidates = Array.isArray(detail.candidates) ? detail.candidates : [];
-  if (view !== 'conflict' || !detail.artist_mbid) return candidates.map((candidate) => ({ ...candidate, role: 'candidate' }));
+  if ((view !== 'conflict' && !hasMusicBrainzUnconfirmedCurrentMatch(detail)) || !detail.artist_mbid) {
+    return candidates.map((candidate) => ({ ...candidate, role: 'candidate' }));
+  }
   const current = {
     artist_mbid: detail.artist_mbid,
     canonical_name: detail.canonical_name || detail.local_artist_name,
@@ -38769,8 +38777,9 @@ function buildMusicBrainzArtistProblemDetail(item) {
   } else if (view === 'multiple' || view === 'conflict') {
     body = `<h4 class="utility-detail-section-title">${view === 'conflict' ? 'Identity comparison' : 'Candidate artists'}</h4>
       <div class="utility-detected-table">${buildMusicBrainzArtistProblemTableHtml(detail, ui)}</div>`;
-    const canAssign = Boolean(ui.selectedMbid) && ui.selectedMbid !== (view === 'conflict' ? detail.artist_mbid : null);
-    actions = `${view === 'conflict' && detail.artist_mbid ? ButtonComponent.renderButton({ label: 'Keep current MBID', disabled: !actionsAvailable || ui.busy, attributes: { 'data-musicbrainz-keep-current': '1' } }) : ''}
+    const hasCurrent = view === 'conflict' || hasMusicBrainzUnconfirmedCurrentMatch(detail);
+    const canAssign = Boolean(ui.selectedMbid) && ui.selectedMbid !== (hasCurrent ? detail.artist_mbid : null);
+    actions = `${hasCurrent && detail.artist_mbid ? ButtonComponent.renderButton({ label: 'Keep current MBID', disabled: !actionsAvailable || ui.busy, attributes: { 'data-musicbrainz-keep-current': '1' } }) : ''}
       ${ButtonComponent.renderButton({ label: 'Assign MBID', variant: 'primary', disabled: !actionsAvailable || !canAssign || ui.busy, attributes: { 'data-musicbrainz-assign': '1' } })}`;
   } else {
     body = buildMusicBrainzProviderStatusHtml(detail, view);

@@ -1,0 +1,223 @@
+"""An artist whose matched albums all credit one MusicBrainz artist is matched to it (Delivery 2)."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+
+from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID, credited_artist
+from music_app.services.musicbrainz_enrichment import MusicBrainzArtistEnrichmentProcessor
+from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
+
+NOW = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+AMBER = "00000000-0000-4000-8000-0000000000a1"
+OTHER = "00000000-0000-4000-8000-0000000000a2"
+
+
+def _album(album_id, *credits, release=None):
+    """``credits``: (MBID, credited name) pairs, in credit order."""
+    return {"local_album_id": album_id, "local_title": f"Album {album_id}",
+            "release_group_mbid": f"00000000-0000-4000-8000-00000000{album_id:04d}",
+            "release_mbid": release or f"00000000-0000-4000-8000-0000000{album_id:05d}",
+            "credits": [{"artist_mbid": mbid, "name": name, "artist_name": name,
+                         "join_phrase": " & " if index < len(credits) - 1 else ""}
+                        for index, (mbid, name) in enumerate(credits)]}
+
+
+def _automatic(state):
+    return {"state": state, "decision_source": "automatic"}
+
+
+AMBERLINE = (AMBER, "Amberline")
+
+
+@pytest.mark.parametrize("match", [None, _automatic("pending"), _automatic("not_found"),
+                                   _automatic("ambiguous"), _automatic("manual_review")])
+def test_albums_that_all_credit_one_artist_match_an_artist_without_a_confident_match(match):
+    found = credited_artist(match, [_album(1, AMBERLINE), _album(2, AMBERLINE)])
+
+    assert found["artist_mbid"] == AMBER
+    assert [album["local_album_id"] for album in found["album_evidence"]] == [1, 2]
+    assert found["album_evidence"][0]["release_mbid"] == _album(1)["release_mbid"]
+
+
+@pytest.mark.parametrize("match", [_automatic("matched"), _automatic("per_album"), _automatic("conflict"),
+                                   {"state": "not_found", "decision_source": "manual"}])
+def test_a_confident_disputed_or_manual_match_is_left_alone(match):
+    assert credited_artist(match, [_album(1, AMBERLINE)]) is None
+
+
+def test_albums_crediting_different_artists_leave_the_artist_as_it_is():
+    assert credited_artist(None, [_album(1, AMBERLINE), _album(2, (OTHER, "Amberline"))]) is None
+
+
+def test_a_featured_or_duet_credit_names_two_artists_and_does_not_count():
+    assert credited_artist(None, [_album(1, AMBERLINE), _album(2, AMBERLINE, (OTHER, "Guest"))]) is None
+
+
+def test_no_credited_album_or_various_artists_is_no_evidence():
+    assert credited_artist(None, []) is None
+    assert credited_artist(None, [_album(1)]) is None
+    assert credited_artist(None, [_album(1, (VARIOUS_ARTISTS_MBID, "Various Artists"))]) is None
+
+
+def test_an_album_without_a_credit_is_neither_evidence_nor_disagreement():
+    found = credited_artist(None, [_album(1, AMBERLINE), _album(2)])
+
+    assert [album["local_album_id"] for album in found["album_evidence"]] == [1]
+
+
+def test_a_collaboration_whose_albums_all_credit_one_member_matches_that_member():
+    # The owner's rule: every such artist is matched, and stays to confirm in Problematic Files.
+    assert credited_artist(None, [_album(1, AMBERLINE)])["artist_mbid"] == AMBER
+
+
+class Repository:
+    def __init__(self, evidence, undone_mbid=None, local_name="Amberline"):
+        self.evidence, self.undone_mbid, self.local_name, self.recorded = evidence, undone_mbid, local_name, []
+
+    def load_album_credit_evidence(self, *, local_artist_id):
+        match, albums = self.evidence
+        return {"match": match, "albums": albums, "undone_mbid": self.undone_mbid, "local_name": self.local_name}
+
+    def record_automatic_outcome(self, **kwargs):
+        self.recorded.append(kwargs)
+        return {"protected": False}
+
+
+class Client:
+    def __init__(self, answer):
+        self.answer, self.lookups = answer, []
+
+    def lookup_artist(self, mbid):
+        self.lookups.append(mbid)
+        return self.answer
+
+
+def _processor(repository, client):
+    return MusicBrainzArtistEnrichmentProcessor(repository=repository, client=client,
+                                                resolve_artist=lambda *a, **k: {}, now=lambda: NOW)
+
+
+@pytest.mark.parametrize(("local_name", "artist", "promoted"), [
+    # A collaboration's credit is split per participant (S2), never given to one of them.
+    ("Amberline & Cedar Quay", {"canonical_name": "Amberline"}, False),
+    ("Amberline feat. Cedar Quay", {"canonical_name": "Amberline"}, False),
+    ("Amberline and Cedar Quay", {"canonical_name": "Amberline"}, False),
+    # A slash spelling variant of one name is that artist.
+    ("Kitaro/Kitarō", {"canonical_name": "Kitarō", "aliases": [{"name": "Kitaro"}]}, True),
+    ("JBK/JBK", {"canonical_name": "JBK"}, True),
+    # MusicBrainz's own duo artist, credited for the albums, is the local collaboration.
+    ("Lol Creme & Kevin Godley", {"canonical_name": "Godley & Creme"}, True),
+    ("Michael Kiske & Amanda Somerville", {"canonical_name": "Kiske/Somerville"}, True),
+    ("John Wetton & Geoffrey Downes", {"canonical_name": "Wetton/Downes"}, True),
+    # Only one member credited: never matched to that member.
+    ("Miles Davis & Sonny Rollins", {"canonical_name": "Miles Davis"}, False),
+    # A sort name ("Soule, Jeremy") is one artist's, never a duo.
+    ("Jeremy Soule & Julian Soule", {"canonical_name": "Jeremy Soule", "sort_name": "Soule, Jeremy",
+                                     "aliases": [{"name": "Soule, Jeremy"}]}, False),
+    ("Gorillaz feat George Benson", {"canonical_name": "Gorillaz"}, False),
+    ("Lol Creme & Kevin Godley", {"canonical_name": "Godley & Smith"}, False),
+    # A credited duo named as the local artist is that artist.
+    ("Amberline & Cedar Quay", {"canonical_name": "Amberline & Cedar Quay"}, True),
+    # A different plain name: the album stage already proved each release is this artist's.
+    ("Amberline", {"canonical_name": "Ambreline Ensemble"}, True),
+])
+def test_a_local_collaboration_is_never_matched_to_one_participant(local_name, artist, promoted):
+    repository = Repository((None, [_album(1, AMBERLINE), _album(2, AMBERLINE)]), local_name=local_name)
+    client = Client({"classification": "matched", "artist": {"mbid": AMBER, **artist}})
+
+    assert _processor(repository, client).match_from_album_credits(local_artist_id=7) is promoted
+    assert bool(repository.recorded) is promoted
+
+
+def test_a_match_the_owner_undid_is_not_asked_about_or_made_again():
+    repository = Repository((None, [_album(1, AMBERLINE), _album(2, AMBERLINE)]), undone_mbid=AMBER)
+    client = Client({"classification": "matched", "artist": {"mbid": AMBER, "canonical_name": "Amberline"}})
+
+    assert _processor(repository, client).match_from_album_credits(local_artist_id=7) is False
+    assert client.lookups == [] and repository.recorded == []
+
+
+def test_a_credited_artist_is_stored_through_the_artist_match_with_its_albums_as_evidence():
+    repository = Repository((None, [_album(1, AMBERLINE), _album(2, AMBERLINE)]))
+    client = Client({"classification": "matched", "artist": {"mbid": AMBER, "canonical_name": "Amberline"}})
+
+    assert _processor(repository, client).match_from_album_credits(local_artist_id=7) is True
+
+    assert client.lookups == [AMBER]
+    [recorded] = repository.recorded
+    assert recorded["local_artist_id"] == 7 and recorded["state"] == "matched"
+    assert recorded["artist"]["mbid"] == AMBER and recorded["observed_at"] == NOW
+    assert [album["local_album_id"] for album in recorded["album_evidence"]] == [1, 2]
+    assert "credit" in recorded["evidence_summary"]
+
+
+@pytest.mark.parametrize("answer", [
+    {"classification": "rate_limited"},
+    {"classification": "not_found", "artist": None},
+    # A merged artist answers under another MBID: not the credited artist.
+    {"classification": "matched", "artist": {"mbid": OTHER, "canonical_name": "Other"}},
+])
+def test_an_unanswered_or_merged_lookup_stores_nothing(answer):
+    repository = Repository((None, [_album(1, AMBERLINE)]))
+
+    assert _processor(repository, Client(answer)).match_from_album_credits(local_artist_id=7) is False
+    assert repository.recorded == []
+
+
+def test_without_agreeing_credits_nothing_is_looked_up():
+    repository = Repository((None, [_album(1, AMBERLINE), _album(2, (OTHER, "Other"))]))
+    client = Client({"classification": "matched", "artist": {"mbid": AMBER}})
+
+    assert _processor(repository, client).match_from_album_credits(local_artist_id=7) is False
+    assert client.lookups == [] and repository.recorded == []
+
+
+class Artists:
+    def __init__(self, calls, matched):
+        self.calls, self.matched = calls, matched
+
+    def process_next(self, *, worker_id):
+        self.calls.append("artist")
+        return {"processed": False, "state": "idle"}
+
+    def match_from_album_credits(self, *, local_artist_id):
+        self.calls.append(("credits", local_artist_id))
+        return self.matched
+
+
+class Albums:
+    def __init__(self, calls, result):
+        self.calls, self.result = calls, result
+
+    def process_next(self, *, worker_id, min_priority=None):
+        self.calls.append("album")
+        return self.result
+
+    def queue_artist(self, local_artist_id):
+        self.calls.append(("queue", local_artist_id))
+
+
+@pytest.mark.parametrize("matched, expected", [
+    (True, ["artist", "album", ("credits", 7), ("queue", 7)]),
+    (False, ["artist", "album", ("credits", 7)]),
+])
+def test_after_an_artists_albums_are_compared_its_credits_may_match_it_and_compare_them_again(matched, expected):
+    calls = []
+    chain = MusicBrainzEnrichmentChain(
+        Artists(calls, matched), Albums(calls, {"processed": True, "state": "succeeded", "local_artist_id": 7}))
+
+    chain.process_next(worker_id="w")
+
+    assert calls == expected
+
+
+def test_a_failed_album_job_matches_nothing():
+    calls = []
+    chain = MusicBrainzEnrichmentChain(
+        Artists(calls, True), Albums(calls, {"processed": True, "state": "retry_wait", "local_artist_id": 7}))
+
+    chain.process_next(worker_id="w")
+
+    assert calls == ["artist", "album"]

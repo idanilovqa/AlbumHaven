@@ -568,6 +568,10 @@ _REQUIRED_POSTGRES_SEAMS = (
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# DIAGNOSTIC (P9-CI-039-06, not for merge): the app's opt-in playback timing lines, so a slow switch says
+# whether the open waited in the page, on the socket, or in the server's loop.
+os.environ.setdefault("ALBUM_HAVEN_PLAYBACK_TIMING", "1")
+
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION  # noqa: E402
 from tests.e2e.support.isolatedPostgres import (  # noqa: E402
     ISOLATED_APP_SESSION_PREFIX,

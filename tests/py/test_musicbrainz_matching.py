@@ -271,6 +271,24 @@ def test_album_signals_compare_year_track_count_titles_and_durations():
     assert album_signals(local, {"first_release_date": "2015", "tracks": []}) == set()
 
 
+SUITE = [{"title": "Close to the Edge: I. The Solid Time of Change / II. Total Mass Retain / III. I Get Up, I Get Down"
+                    " / IV. Seasons of Man"},
+         {"title": "And You and I: I. Cord of Life / II. Eclipse / III. The Preacher, the Teacher / IV. Apocalypse"},
+         {"title": "Siberian Khatru"}]
+
+
+@pytest.mark.parametrize(("titles", "agrees"), [
+    # MusicBrainz names a suite's movements after its title; the tags name the suite.
+    (["Close To The Edge", "And You And I", "Siberian Khatru"], True),
+    # Only the whole title before the movements agrees, never a part of it.
+    (["Close", "And You", "Siberian Khatru"], False),
+])
+def test_a_suite_title_agrees_with_the_movements_musicbrainz_lists_after_it(titles, agrees):
+    local = {"tracks": [{"title": title} for title in titles]}
+
+    assert ("track_list" in album_signals(local, {"tracks": SUITE})) is agrees
+
+
 @pytest.mark.parametrize(("local", "remote"), [
     ("The Blue Öyster Cult", "Blue Öyster Cult"),
     ("A Helmet Of Gnats", "Helmet of Gnats"),

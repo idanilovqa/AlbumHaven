@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.12.21 - 2026-12-13
+## 0.12.29 - 2026-12-13
 
 - The first tag save after the app starts is no longer slower than the ones after it. That save used to load the readers for every audio format while it wrote the files; the app now loads them in its start-up warm-up. The consecutive-saves timing test FTC-TAGS-032P also waits for that warm-up to finish before its first save, so the first save is not measured against start-up work.
+
+## 0.12.22 - 2026-12-13
+
+- Problematic Files no longer jumps back to the old album when you open a track you just moved to another album while the save is still running. Right after a save, the list can still show the old album's entry from before the move, with the moved track still in it. The album you opened now stays listed and selected until the save is done, and an old entry like that no longer decides which album a track belongs to. This fixes the intermittent FTC-TAGS-020 failure ("Студийные записи5" showed "Студийные записи").
 
 ## 0.12.16 - 2026-12-12
 

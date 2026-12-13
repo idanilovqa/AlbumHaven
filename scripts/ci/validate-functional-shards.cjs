@@ -553,7 +553,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   const provesSettledStart = options.provesSettledStart ?? shardName === settleProvingShard(contract);
   // Column detail in write reports, opt-in (P9-CI-033): the evidence for resolver kinds, at 0.4-0.8% of
   // a shard. Only on the images that keep their rows (ready, started).
-  const writeDetail = env[WRITE_DETAIL_ENV] === '1';
+  const writeDetail = true; // DIAG (P9-CI-033 fix e): revert before review
   const detailArgs = (variant) => (writeDetail && ['ready', 'started'].includes(variant) ? ['--detail'] : []);
   const settledInvocations = executionWaves.flatMap((wave) => wave.invocations)
     .filter((invocation) => startsSettled(invocation, firstStartCases));

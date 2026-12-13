@@ -26,7 +26,7 @@ from tests.e2e.support import isolatedPostgres
 
 _ROOT_ID = "relation-diff-main"
 # 120 diffed publications, checked against the rebuild after every step. Each case stays well under PR
-# Gates' 60 s faulthandler watchdog (about 2 s a step there): a watchdog dump of a running Windows process
+# Gates' 300 s faulthandler watchdog (about 2 s a step there): a watchdog dump of a running Windows process
 # can itself crash it with an access violation, which lost a whole Python shard (run 47677100665).
 _SEEDS = (11, 23, 47, 59, 71, 83)
 _STEPS = 20

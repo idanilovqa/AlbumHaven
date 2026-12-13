@@ -156,9 +156,9 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
             join lateral (
               select json_agg(json_build_object(
                        'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
-                       'disc_number', coalesce(nullif(tracks.disc_number, 0), 1), 'track_number', tracks.track_number,
+                       'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,
                        'artist', track_artists.name)
-                       order by coalesce(nullif(tracks.disc_number, 0), 1), tracks.track_number, tracks.title) as tracks
+                       order by nullif(tracks.disc_number, 0) nulls last, tracks.track_number, tracks.title) as tracks
               from library.local_tracks tracks
               left join library.local_artists track_artists
                 on track_artists.library_id = tracks.library_id and track_artists.id = tracks.artist_id
@@ -249,8 +249,8 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
             join lateral (
               select json_agg(json_build_object(
                        'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
-                       'disc_number', coalesce(nullif(tracks.disc_number, 0), 1), 'track_number', tracks.track_number)
-                       order by coalesce(nullif(tracks.disc_number, 0), 1), tracks.track_number, tracks.title) as tracks
+                       'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number)
+                       order by nullif(tracks.disc_number, 0) nulls last, tracks.track_number, tracks.title) as tracks
               from library.local_tracks tracks
               where tracks.library_id = albums.library_id and tracks.album_id = albums.id
             ) album_tracks on true;

@@ -156,7 +156,7 @@ object SessionMapping {
         )
     }
 
-    /** [notice] replaces the current item's artist line, so the media card says why playback did not resume. */
+    /** [notice] replaces the current item's artist line, so the media card says why playback did not resume or waits. */
     fun withNotice(view: SessionView, notice: String?): SessionView {
         if (notice == null || view.items.isEmpty()) return view
         return view.copy(items = view.items.mapIndexed { position, item -> if (position == view.currentIndex) item.copy(artist = notice) else item })

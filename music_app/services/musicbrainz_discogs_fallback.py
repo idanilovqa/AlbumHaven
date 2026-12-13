@@ -1,7 +1,7 @@
 """Discogs fallback for artists and albums MusicBrainz lacks, then MusicBrainz again
-(MusicBrainz Delivery 2, S3; owner 2026-11-07 and 2026-11-09).
+(MusicBrainz Delivery 2, S3).
 
-1. Discogs: the artist by name (Discogs numbers namesakes, "Amarok (2)"), then each local
+1. Discogs: the artist by name (Discogs numbers namesakes, "Twin Name (2)"), then each local
    album against that artist's masters and releases by title ("original = translation"
    titles included) and, decisively, by tracks: the same bar as MusicBrainz, a release is
    certain on its title, track titles and track count.

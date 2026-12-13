@@ -1,6 +1,6 @@
 -- depends on: 0257_add_musicbrainz_artist_area.sql
--- MusicBrainz Delivery 2, same-name splits (owner 2026-11-21, "Fix first, then test"): the root
--- gallery projection files a split name's proven albums under labelled entries ("Amarok
+-- MusicBrainz Delivery 2, same-name splits: the root
+-- gallery projection files a split name's proven albums under labelled entries ("Twin
 -- (Poland)"). The labels come from the album identities of per_album artists and from the
 -- MusicBrainz artist's disambiguation, area, type and country, none of which invalidated the
 -- projection, so the tree kept plain names until an unrelated inventory change.
@@ -123,7 +123,7 @@ create trigger gallery_split_label_delete after delete on integration.musicbrain
   for each statement execute function library.invalidate_gallery_projection_split_labels();
 
 -- A gallery published before this migration may file split albums under names from before their
--- labels were known (sandbox6, 2026-11-21): mark each library with a split artist out of date once,
+-- labels were known: mark each library with a split artist out of date once,
 -- so the stale gallery keeps serving until the queued refresh republishes it with the labels.
 insert into library.gallery_projection_state(library_id, generation, last_invalidation_xid)
   select distinct matches.library_id, 1, pg_current_xact_id()

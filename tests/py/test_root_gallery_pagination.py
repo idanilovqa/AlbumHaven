@@ -62,6 +62,8 @@ def test_root_page_hydrates_only_selected_album_ids_in_one_snapshot(monkeypatch)
         def execute(self, sql, params=None):
             calls.append((sql, params))
             result = [row for row in rows if row["album_id"] in params["gallery_album_ids"]] if params and "gallery_album_ids" in params else rows
+            if "incremental_membership" in str(sql):
+                result = []  # no gallery projection state: the page is built from the rows, which is under test
             return type("Cursor", (), {"fetchall": lambda self: result})()
         def rollback(self): calls.append(("rollback", None))
         def close(self): calls.append(("close", None))

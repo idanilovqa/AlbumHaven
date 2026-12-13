@@ -30,6 +30,8 @@ class NativeMediaPlayer(
     private val controller: () -> NativePlaybackController,
     private val origin: () -> String,
     private val resume: (SystemRequest) -> ListenableFuture<*>? = { null },
+    /** The card's line for a wait for the server, in place of the artist (owner answer 2, 2026-11-30). */
+    private val offlineNotice: (OfflinePhase) -> String,
 ) : SimpleBasePlayer(looper) {
 
     private val handler = Handler(looper)
@@ -82,7 +84,7 @@ class NativeMediaPlayer(
         val view = SessionMapping.withNotice(
             restored?.takeIf { snapshot.items.isEmpty() }?.let { SessionMapping.restoredView(it, resuming, failed = resumeFailure != null) }
                 ?: SessionMapping.view(snapshot, origin()),
-            resumeFailure?.message,
+            resumeFailure?.message ?: snapshot.offline?.let(offlineNotice),
         )
         val builder = State.Builder()
             .setAvailableCommands(commands(view))

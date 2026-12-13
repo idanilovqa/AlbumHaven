@@ -66,7 +66,7 @@ def _needs_romanized_name(name: str) -> bool:
 
 def romanized_name(local_name: object, artist: JsonDict | None) -> str | None:
     """The Latin form of an original-script artist name, from the stored MusicBrainz artist
-    (owner 2026-11-15, J3): a primary Latin alias (English first), else a Latin canonical
+    (J3): a primary Latin alias (English first), else a Latin canonical
     name, else another Latin alias with a locale, else the Latin sort name read first name
     first ("Hirasawa, Susumu" is "Susumu Hirasawa"). Search hints never count."""
     name = str(local_name or "").strip()

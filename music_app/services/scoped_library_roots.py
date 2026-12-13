@@ -6,10 +6,13 @@ from music_app.services.library_roots_postgres import (
 )
 
 
-def _lock_host(connection, library_id, media_host_library_id):
+def _lock_host(connection, library_id, media_host_library_id, lock):
+    """Lock the host row without blocking writers that only reference it: a foreign-key check takes KEY SHARE,
+    which FOR UPDATE would block while this save waits on a row such a writer holds (FTC-LIBROOTS-023 deadlock).
+    Saves take NO KEY UPDATE, so two saves still serialize; reads take KEY SHARE."""
     if type(library_id) is not int or library_id <= 0 or library_id != media_host_library_id:
         raise ValueError("Library is not the configured media host")
-    row = connection.execute("select id from library.libraries where id=%s for update", (library_id,)).fetchone()
+    row = connection.execute(f"select id from library.libraries where id=%s for {lock}", (library_id,)).fetchone()
     if row is None:
         raise ValueError("Configured media host is unavailable")
 
@@ -17,7 +20,7 @@ def _lock_host(connection, library_id, media_host_library_id):
 def load_scoped_roots(store, *, library_id, media_host_library_id):
     from music_app.services.library_roots import read_persisted_library_root_settings, empty_library_root_settings
     with store._connect_to_database() as connection:
-        _lock_host(connection, library_id, media_host_library_id)
+        _lock_host(connection, library_id, media_host_library_id, "key share")
         row = connection.execute("select settings_payload from library.library_root_settings where library_id=%s", (library_id,)).fetchone()
     return read_persisted_library_root_settings(row["settings_payload"]) if row else empty_library_root_settings()
 
@@ -30,7 +33,7 @@ def save_scoped_roots(store, payload, *, library_id, media_host_library_id):
         raise ValueError("At least one Main Library root is required")
     settings = _library_root_settings_row(normalized, roots)
     with store._connect_to_database() as connection:
-        _lock_host(connection, library_id, media_host_library_id)
+        _lock_host(connection, library_id, media_host_library_id, "no key update")
         prior = connection.execute("select settings_payload from library.library_root_settings where library_id=%s for update", (library_id,)).fetchone()
         previous = read_persisted_library_root_settings(prior["settings_payload"]) if prior else {}
         old = {(category, row["id"], row["path"]) for category in ("main_library_roots", "hoarding_library_roots", "new_arrivals_roots") for row in previous.get(category, [])}

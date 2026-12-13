@@ -69,7 +69,7 @@ def duration_ms(value: object) -> int | None:
 
 
 def artist_name(value: object) -> str:
-    """Discogs numbers same-named artists: "Amarok (2)" is "Amarok"."""
+    """Discogs numbers same-named artists: "Twin Name (2)" is "Twin Name"."""
     return _TRAILING_NUMBER.sub("", str(value or "").strip())
 
 

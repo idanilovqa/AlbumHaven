@@ -260,14 +260,23 @@ for (const [method, setup, name, expectedOpen] of [
   test(`${method} checks the changed drawer state produced by native activation`, async () => {
     const calls = [];
     const button = { focus: async () => calls.push('focus'), press: async key => { assert.equal(key, 'Space'); calls.push('space'); } };
+    const drawerCloseButton = name === 'drawerCloseButton' ? button : {};
     const Actions = loadActions('coverLookupActions.js', 'CoverLookupActions', actual => ({
-      async toBeFocused() { assert.equal(actual, button); calls.push('focused'); },
+      async toBeFocused() {
+        assert.ok(actual === button || actual === drawerCloseButton);
+        calls.push(actual === button ? 'focused' : 'close-focused');
+      },
     }));
     const owner = Object.create(Actions.prototype);
     owner[setup] = async () => calls.push('setup');
-    owner.coverLookup = { [name]: button, async waitForDrawerState(open) { assert.equal(open, expectedOpen); calls.push('state'); } };
+    owner.coverLookup = {
+      [name]: button,
+      drawerCloseButton,
+      async waitForDrawerState(open) { assert.equal(open, expectedOpen); calls.push('state'); },
+    };
     await owner[method]({ afterSpace: async () => calls.push('playback') });
-    assert.deepEqual(calls, ['setup', 'focus', 'focused', 'space', 'state', 'playback', ...(expectedOpen ? ['focused'] : [])]);
+    // FTC-PLAYER-014 (owner-approved 2026-11-29): a keyboard open moves focus to the drawer's Close.
+    assert.deepEqual(calls, ['setup', 'focus', 'focused', 'space', 'state', 'playback', ...(expectedOpen ? ['close-focused'] : [])]);
   });
 }
 

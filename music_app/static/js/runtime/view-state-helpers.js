@@ -119,7 +119,7 @@ function buildUrl(view) {
   if (resolvedSurface === 'home') {
     return '/';
   }
-  if (resolvedSurface === 'playlists' || resolvedSurface === 'albums') {
+  if (resolvedSurface === 'playlists') {
     params.set('surface', resolvedSurface);
   }
   appendPlaylistStateParams(params, view, resolvedSurface);
@@ -145,22 +145,51 @@ function buildUrl(view) {
   if (view.primary_filter_active) params.set('primary_filter', '1');
   appendSearchFilterParams(params, view.search_filters);
   const qs = params.toString();
-  return `/${qs ? `?${qs}` : ''}`;
+  const pathname = resolvedSurface === 'albums' ? '/albums' : '/';
+  return `${pathname}${qs ? `?${qs}` : ''}`;
+}
+
+// BUGFIX-04: the top artist of a search is the server's pick for that query, not a request. Refreshing
+// it by name returns that artist's albums only and loses the search's other matches, so a refresh asks
+// for the same search and names the pick to keep (an edit can change which owner ranks first).
+// Family filters belong to that artist and keep it.
+function viewForSearchRefresh(view) {
+  const query = String(view?.query || '').trim();
+  const searchContext = view?.search_context || {};
+  const committedQuery = String(searchContext.committed_query ?? query).trim();
+  if (
+    !query
+    || committedQuery !== query
+    || String(searchContext.selected_artist_source || '').trim() !== 'auto_top_match'
+    || view.primary_filter_active
+    || (view.related_filter_artists || []).length
+  ) return view;
+  return { ...view, selected_artist: '', search_kept_artist: view.selected_artist };
 }
 
 function buildApiUrl(view, options = {}) {
   const resolvedSurface = resolveViewSurface(view);
+  const requestedSources = typeof resolveRequestedGallerySources === 'function'
+    ? resolveRequestedGallerySources(view, state.gallery?.mainState) : null;
   if (resolvedSurface === 'home') {
-    return options.omitSidebar ? '/home-data?omit_sidebar=1' : '/home-data';
+    // Home carries a source scope only when it leaves a source out, as /view-data does.
+    const homeSources = requestedSources || view.visible_library_categories || [];
+    if (homeSources.length === 3 || (!requestedSources && !homeSources.length)) return options.omitSidebar ? '/home-data?omit_sidebar=1' : '/home-data';
+    const homeParams = new URLSearchParams(options.omitSidebar ? { omit_sidebar: '1' } : {});
+    homeParams.set('gallery_scope', 'all');
+    homeSources.forEach(category => homeParams.append('category', category));
+    return `/home-data?${homeParams}`;
   }
   const params = new URLSearchParams();
   params.set('surface', resolvedSurface);
   appendPlaylistStateParams(params, view, resolvedSurface);
   if (view.query) params.set('q', view.query);
   if (view.selected_artist) params.set('artist', view.selected_artist);
+  else if (view.query && view.search_kept_artist) params.set('keep_artist', view.search_kept_artist);
   if (view.all_artists_active) params.set('all_artists', '1');
   if (resolveViewSeries(view)) params.set('series', resolveViewSeries(view));
-  if (view.gallery_scope) params.set('gallery_scope', view.gallery_scope);
+  const galleryScope = requestedSources ? 'all' : view.gallery_scope;
+  if (galleryScope) params.set('gallery_scope', galleryScope);
   const galleryDisplayMode = normalizeGalleryDisplayMode(view.gallery_display_mode);
   if (galleryDisplayMode !== 'cards') params.set('gallery_display', galleryDisplayMode);
   const selectedArtistFamilyDisplayMode = resolveSelectedArtistFamilyDisplayMode(view);
@@ -169,7 +198,7 @@ function buildApiUrl(view, options = {}) {
   }
   const galleryScalePercent = normalizeGalleryScalePercent(view.gallery_scale_percent);
   if (galleryScalePercent !== 100) params.set('gallery_scale_percent', String(galleryScalePercent));
-  (view.visible_library_categories || []).forEach((category) => {
+  (requestedSources || view.visible_library_categories || []).forEach((category) => {
     if (category) params.append('category', category);
   });
   // A series is one bounded view: never paged, tiered, anchored or filtered like artists.
@@ -193,6 +222,8 @@ function buildApiUrl(view, options = {}) {
     params.set('payload_tier', String(options.payloadTier).trim());
   } else if (resolvedSurface === 'albums' && view.selected_artist && !view.query && !options.rootSidebar) {
     params.set('payload_tier', 'gallery_summary');
+    // The artist's own loose tracks arrive with its gallery, in the same request.
+    params.set('include_non_album', '1');
   } else if (
     options.rootFullPayload
     && resolvedSurface === 'albums'
@@ -201,6 +232,10 @@ function buildApiUrl(view, options = {}) {
   ) {
     params.set('payload_tier', 'full');
   }
+  if (resolvedSurface === 'albums' && view.selected_artist && !view.query
+      && !view.all_artists_active && !options.rootSidebar && options.payloadTier !== 'sidebar') {
+    params.set('include_non_album', '1');
+  }
   const qs = params.toString();
   return `/view-data${qs ? `?${qs}` : ''}`;
 }
@@ -208,7 +243,7 @@ function buildApiUrl(view, options = {}) {
 function parseUrlStateFromUrl(url, baseOrigin) {
   const u = new URL(url, baseOrigin);
   return {
-    surface_request: u.searchParams.get('surface') || '',
+    surface_request: u.pathname === '/albums' ? 'albums' : u.searchParams.get('surface') || '',
     playlist_id: u.searchParams.get('playlist_id') || '',
     query: u.searchParams.get('q') || '',
     selected_artist: u.searchParams.get('artist') || '',
@@ -233,4 +268,64 @@ function parseUrlStateFromUrl(url, baseOrigin) {
 
 function parseUrlState(url) {
   return parseUrlStateFromUrl(url, window.location.origin);
+}
+
+// The track-title highlight ranges the server reported, by search and title (owner 2026-11-21: only track names
+// are highlighted). The Loose Tracks response carries them; /search/highlights answers for Album Details titles.
+// A title the server was asked about and did not match is known, with no ranges. The latest few searches are
+// kept: a new search's tracks can arrive while the previous search's page is still shown.
+function searchHighlightTexts(query, create = false) {
+  state.searchHighlights ||= { byQuery: new Map() };
+  const { byQuery } = state.searchHighlights;
+  if (!byQuery.has(query) && create) {
+    byQuery.set(query, new Map());
+    while (byQuery.size > 3) byQuery.delete(byQuery.keys().next().value);
+  }
+  return byQuery.get(query) || null;
+}
+
+function activeSearchHighlightQuery() {
+  return String(state?.view?.query || '').trim();
+}
+
+function rememberSearchHighlights(highlights, askedTexts = []) {
+  const query = String(highlights?.query || '').trim();
+  const texts = highlights?.texts;
+  if (!query || !texts || typeof texts !== 'object') return;
+  const known = searchHighlightTexts(query, true);
+  for (const text of askedTexts) known.set(String(text), []);
+  for (const [text, ranges] of Object.entries(texts)) {
+    if (Array.isArray(ranges)) known.set(text, ranges);
+  }
+}
+
+function searchHighlightRanges(value) {
+  const query = activeSearchHighlightQuery();
+  if (!query) return null;
+  const ranges = searchHighlightTexts(query)?.get(String(value ?? ''));
+  return ranges?.length ? ranges : null;
+}
+
+// A search tints a track row when its title or the artist the row shows matches (owner 2026-11-22: "The name
+// of the artist should be on the track. And that track should be tinted").
+function searchMatchesTrackRow(title, shownArtist) {
+  return Boolean(searchHighlightRanges(title) || (shownArtist && searchHighlightRanges(shownArtist)));
+}
+
+async function requestSearchHighlights(values) {
+  const query = activeSearchHighlightQuery();
+  const known = searchHighlightTexts(query);
+  const texts = [...new Set((values || []).map((value) => String(value ?? '')).filter(Boolean))]
+    .filter((text) => !known?.has(text))
+    .slice(0, 1000);
+  if (!query || !texts.length) return false;
+  const response = await fetch('/search/highlights', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ q: query, texts }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || !payload?.ok || payload.search_highlights?.query !== query) return false;
+  rememberSearchHighlights(payload.search_highlights, texts);
+  return true;
 }

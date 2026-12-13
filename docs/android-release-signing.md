@@ -39,6 +39,19 @@ merge, and stable cannot be promoted before it.
    tree identical to the promoted commit's tree (promote the up-to-date pull
    request head that became the release). The release page is the manifest's
    `releaseNotesUrl`; sandbox uses the commit page.
+   **Forced stable** (owner decision, December 2, 2026) is the deliberate
+   exception for a release admin-merged past flaky gates, so it has no
+   successful `PR Gates` run. Dispatch stable with `force_reason` (at most 200
+   printable characters). Only the repository owner may dispatch it (`actor` and
+   `triggering_actor`), `main` must contain the commit or be at it, and the
+   release check above still applies, so promote the merge commit whose tree
+   is the release tag's tree. The pipeline is not looked up; instead the build
+   job runs `testStableDebugUnitTest` and `:playback-engine:testDebugUnitTest`
+   in the same isolated container before the release build, and nothing is
+   signed if either fails. No emulator, browser or Python suite runs.
+   `promotion.json` records `ciGate: "forced-main-release"`, the
+   `forceReason` and `smokeRunId` (this promotion run) instead of
+   `pipelineRunId`. Sandbox promotions refuse `force_reason`.
 2. **Allocate.** Version codes are recorded as tags `android/<channel>/<code>`
    pointing at the promoted commit. The next code is one more than the highest
    such tag (or `ANDROID_VERSION_CODE_FLOOR`, when set). The workflow's
@@ -172,6 +185,22 @@ the run is named `... for sandbox<N>`. Stable takes none of the three.
 
 Approve the `android-stable` deployment when the sign job waits; sandbox signs
 without approval. Promote and accept sandbox before stable.
+
+### Automatic stable builds after a release
+
+`android-auto-stable.yml` runs when a release is published. It finds the pull
+request the release commit merged and compares that pull request's head with the
+commit of the newest `android/stable/<N>` tag. The APK is built only from
+`apps/android-shell`, so when none of the changed files is a stable APK source
+(tests, test fixtures, the sandbox flavor, build output and Markdown are not), it
+builds nothing and its summary says why. Otherwise it dispatches the stable
+promotion of the pull request head. Android Promote still applies every stable
+check. A head without a passed PR Gates pipeline (an admin merge) fails this
+workflow with that reason; it never forces a promotion. Only the owner forces one,
+from Android Promote with `force_reason`. To check a release again, run the
+workflow with its `tag` input. A release created with the workflow
+`GITHUB_TOKEN` starts no workflow, so releases must be published from an
+account.
 
 ### Sandbox test builds from a pull request
 

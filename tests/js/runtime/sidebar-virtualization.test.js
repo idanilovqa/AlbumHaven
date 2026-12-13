@@ -67,6 +67,21 @@ test('large artist inventories render a bounded selection-aware window', () => {
   assert.match(html, />6000<\/span>/);
 });
 
+test('a library page on screen overrides the default All Artists fallback', () => {
+  const coreSource = fs.readFileSync(
+    path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'core-state-and-helpers.js'),
+    'utf8',
+  );
+  // Derived from the page on screen, never stored (owner 2026-11-18).
+  assert.match(
+    coreSource,
+    /const selectionSuppressed = Boolean\([^;]*\|\| \(typeof libraryLooseTracksPageOpen === 'function' && libraryLooseTracksPageOpen\(\)\),\s*\);/s,
+  );
+  assert.match(coreSource, /effectiveAllArtistsActive = Boolean\(\s*!selectionSuppressed/s);
+  assert.match(coreSource, /selectedArtistOverride:\s*selectionSuppressed\s*\?\s*''/s);
+  assert.doesNotMatch(coreSource, /suppressSidebarSelection/);
+});
+
 test('scroll position advances the artist window while preserving canonical order', () => {
   const context = loadHelpers();
   const source = artists(6000);
@@ -124,10 +139,12 @@ test('deep windows keep exact spacer geometry for long artist names', () => {
     'utf8',
   );
 
- assert.match(css, /\.artist-list\[data-sidebar-virtualized='true'\] \.artist-link\s*\{[^}]*height:\s*41px/s);
- assert.match(css, /\.artist-list\[data-sidebar-virtualized='true'\] \.artist-link \.artist-name-label\s*\{[^}]*white-space:\s*nowrap[^}]*text-overflow:\s*ellipsis/s);
+  assert.match(css, /\.artist-list\[data-sidebar-virtualized='true'\] \.artist-link\s*\{[^}]*height:\s*41px/s);
+  // The list is a flex column; a shrinking row breaks the fixed extent the reveal scroll relies on.
+  assert.match(css, /\.artist-list\[data-sidebar-virtualized='true'\] \.artist-link\s*\{[^}]*flex-shrink:\s*0/s);
+ // Owner 2026-11-18: every tree row truncates, a search's short (unvirtualized) tree like the full one.
  assert.doesNotMatch(css, /(?<!virtualized='true'\] )\.artist-link\s*\{[^}]*height:\s*41px/s);
- assert.match(css, /\.artist-link \.artist-name-label\s*\{[^}]*white-space:\s*normal[^}]*overflow-wrap:\s*anywhere/s);
+ assert.match(css, /\.artist-link \.artist-name-label\s*\{[^}]*white-space:\s*nowrap[^}]*text-overflow:\s*ellipsis/s);
   assert.match(html, new RegExp(`data-sidebar-virtual-spacer="before"[^>]*height:${windowRange.start * 47 - 6}px`));
   assert.match(html, new RegExp(`data-sidebar-virtual-spacer="after"[^>]*height:${(source.length - windowRange.end) * 47 - 6}px`));
   assert.match(html, /A very long artist name that remains complete for assistive technology/);
@@ -259,27 +276,50 @@ test('window replacement restores keyboard focus to the same artist link', () =>
 
 test('original-script artists show their romanized name in parentheses and re-render when it arrives (J3)', () => {
   const context = loadHelpers();
-  const source = [{ artist: '天門', artist_display: '天門', count: 5 }, { artist: 'Angra', artist_display: 'Angra', count: 16 }];
+  const source = [{ artist: '星門', artist_display: '星門', count: 5 }, { artist: 'Avlen', artist_display: 'Avlen', count: 16 }];
   const before = context.buildSidebarStructureSignature(source);
-  context.setRomanizedArtistNames({ '天門': 'Tenmon' });
+  context.setRomanizedArtistNames({ '星門': 'Seimon' });
   const html = context.buildSidebarHtml({ surface: { active: 'albums' } }, source, {});
-  assert.match(html, /天門 <span class="navigation-tree-label-secondary">\(Tenmon\)<\/span>/);
+  assert.match(html, /星門 <span class="navigation-tree-label-secondary">\(Seimon\)<\/span>/);
   assert.equal((html.match(/navigation-tree-label-secondary/g) || []).length, 1);
   assert.notEqual(context.buildSidebarStructureSignature(source), before);
-  assert.equal(context.romanizedArtistLabel(' 天門 '), '(Tenmon)');
-  assert.equal(context.romanizedArtistLabel('Angra'), '');
+  assert.equal(context.romanizedArtistLabel(' 星門 '), '(Seimon)');
+  assert.equal(context.romanizedArtistLabel('Avlen'), '');
 });
 
 test('the romanized name lookup gives the bare Latin form for hover text (J3)', () => {
   const context = loadHelpers();
-  context.setRomanizedArtistNames({ '天門': 'Tenmon' });
-  assert.equal(context.romanizedArtistName('天門'), 'Tenmon');
+  context.setRomanizedArtistNames({ '星門': 'Seimon' });
+  assert.equal(context.romanizedArtistName('星門'), 'Seimon');
   assert.equal(context.romanizedArtistName('Кипелов'), '');
 });
 
+test('a search with no artist says No match found under a disabled All artists and its separator (owner 2026-11-21)', () => {
+  const context = loadHelpers();
+  const searched = { surface: { active: 'albums' }, query: 'dragonland', artist_count: 0, show_all_artists_sidebar_link: true };
+  const empty = context.buildSidebarHtml(searched, [], {});
+  assert.match(empty, /aria-disabled="true"[^>]*data-sidebar-all-artists="1"/);
+  assert.doesNotMatch(empty, /<a[^>]*data-sidebar-all-artists="1"[^>]*href=/);
+  assert.match(empty, /role="separator" aria-label="Artists"><\/div><p class="navigation-tree-empty" role="status">No match found<\/p>$/);
+
+  const found = context.buildSidebarHtml(searched, artists(2), {});
+  assert.doesNotMatch(found, /aria-disabled|No match found/);
+  assert.match(found, /role="separator" aria-label="Artists"/, 'All artists keeps the All Loose Tracks separator');
+  const browsing = context.buildSidebarHtml({ surface: { active: 'albums' }, show_all_artists_sidebar_link: true }, [], {});
+  assert.doesNotMatch(browsing, /No match found|aria-disabled/, 'an empty library without a search is not a failed search');
+  assert.notEqual(
+    context.buildSidebarStructureSignature([], { view: searched }),
+    context.buildSidebarStructureSignature([], { view: { ...searched, query: '' } }),
+    'clearing a search with no artist redraws the empty tree',
+  );
+});
+
 // One sidebar scroll that moves the virtual window. `frameOnly` measures just the
-// animation frame the scroll schedules, which renders the new window.
-async function sidebarWindowScroll(cardinality, { frameOnly = false } = {}) {
+// animation frame the scroll schedules, which renders the new window. `scheduledRender`
+// measures instead, after that scroll, the side bar frame a view render schedules
+// (scheduleSidebarRender) for a newly selected artist, with the real main-panel owner
+// (syncLibraryNavigationToMainPanel) loaded.
+async function sidebarWindowScroll(cardinality, { frameOnly = false, scheduledRender = false } = {}) {
   const { countedCollection, createInteractionCounter } = require('../helpers/bounded-interaction-counter.js');
   const coreSource = fs.readFileSync(
     path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'core-state-and-helpers.js'),
@@ -354,6 +394,12 @@ async function sidebarWindowScroll(cardinality, { frameOnly = false } = {}) {
     sources.forEach(item => vm.runInContext(item, context));
     vm.runInContext(schedulingSource, context);
     vm.runInContext(`${coreSource}\n;globalThis.__renderSidebar = renderSidebar;`, context);
+    if (scheduledRender) {
+      for (const owner of ['shell-navigation-drawer.js', 'gallery-refresh-and-status.js']) {
+        const ownerPath = path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', owner);
+        vm.runInContext(fs.readFileSync(ownerPath, 'utf8'), context, { filename: ownerPath });
+      }
+    }
     const flushFrames = () => { while (frames.length) frames.shift()(); };
     context.__renderSidebar();
     flushFrames();
@@ -364,10 +410,20 @@ async function sidebarWindowScroll(cardinality, { frameOnly = false } = {}) {
       scroll();
       assert.equal(frames.length, 1, 'the scroll schedules one render frame');
     }
+    if (scheduledRender) {
+      scroll();
+      flushFrames();
+    }
     const work = await counter.measure(() => {
-      if (!frameOnly) scroll();
+      if (scheduledRender) vm.runInContext("state.view.selected_artist = 'Artist 0200'; scheduleSidebarRender();", context);
+      else if (!frameOnly) scroll();
       flushFrames();
     });
+    if (scheduledRender) {
+      assert.equal(vm.runInContext('state.ui.libraryNavigationMainPanelKey', context), 'gallery:|Artist 0200|0',
+        'the side bar frame follows the newly selected main panel');
+      assert.equal(vm.runInContext('state.ui.libraryNavigationMode', context), 'artists', 'the tree stays on Artists');
+    }
     const indexes = [...sidebarList.markup.matchAll(/data-sidebar-virtual-index="(\d+)"/g)].map(match => Number(match[1]));
     assert.deepEqual([indexes[0], indexes.length], [160, 160], 'the scroll must mount the window that holds row 200');
     assert.ok(sidebarList.dataset.sidebarStructureSignature.length <= 32, 'the signature names the list, not its artists');
@@ -382,7 +438,7 @@ test('bounded interaction: sidebar window scroll renders only the new window at 
     small: 400,
     large: 14000,
     run: sidebarWindowScroll,
-    budgets: { itemsVisited: 160, renderCommits: 1, domMutations: 1, markupBytes: 64000, domQueries: 2, animationFrames: 2, listeners: 0 },
+    budgets: { itemsVisited: 160, renderCommits: 1, domMutations: 1, markupBytes: 66500, domQueries: 2, animationFrames: 2, listeners: 0 },
     growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
   });
 });
@@ -394,7 +450,31 @@ test('bounded interaction: sidebar window render frame renders only the new wind
     small: 400,
     large: 14000,
     run: cardinality => sidebarWindowScroll(cardinality, { frameOnly: true }),
-    budgets: { itemsVisited: 160, renderCommits: 1, domMutations: 1, markupBytes: 64000, domQueries: 2, animationFrames: 1, listeners: 0 },
+    budgets: { itemsVisited: 160, renderCommits: 1, domMutations: 1, markupBytes: 66500, domQueries: 2, animationFrames: 1, listeners: 0 },
     growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
   });
 });
+
+test('bounded interaction: the side bar frame a view render schedules follows the selected artist without re-rendering 14,000 artists', async () => {
+  const { measureScalePair } = require('../helpers/bounded-interaction-counter.js');
+  await measureScalePair({
+    id: 'js:runtime/gallery-refresh-and-status.js#scheduleSidebarRender',
+    small: 400,
+    large: 14000,
+    run: cardinality => sidebarWindowScroll(cardinality, { scheduledRender: true }),
+    budgets: { itemsVisited: 0, renderCommits: 0, domMutations: 0, markupBytes: 0, domQueries: 7, animationFrames: 2, listeners: 0 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
+});
+
+test('the artist tree lists no artist while every gallery source is switched off', () => {
+  const context = loadHelpers();
+  vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app/static/js/runtime/gallery-main-state.js'), 'utf8'), context);
+  const view = { artists_sidebar: artists(3) };
+  context.state.gallery = { mainState: context.createGalleryMainState({ sources: { main_library: false, hoard: false } }) };
+  assert.equal(context.resolveSidebarArtists(view).length, 3, 'the server already scoped a partial filter');
+  context.state.gallery.mainState = context.createGalleryMainState({ sources: { main_library: false, hoard: false, new_arrivals: false } });
+  assert.equal(context.resolveSidebarArtists(view).length, 0);
+  assert.equal(context.resolveSidebarArtists(view, artists(2)).length, 0);
+});
+

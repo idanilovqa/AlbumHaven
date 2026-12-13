@@ -48,6 +48,10 @@ async function authenticatedPageOptions(page, url, options = {}, { mutation = fa
     throw new Error('Authenticated functional requests manage the Cookie header.');
   }
   headers.Cookie = serialized.join('; ');
+  // Playwright pools idle connections and never retries a reset one. The app server closes an idle connection
+  // after its keep-alive (uvicorn: 5 s), so a request sent as it closes gets "socket hang up" (FTC-COVERS-016).
+  // A browser retries that request itself; these one-off reads close their connection instead of pooling it.
+  if (!hasHeader(headers, 'connection')) headers.Connection = 'close';
   if (mutation) {
     const csrfCookie = cookies.find((cookie) => (
       cookie?.name === SESSION_CSRF_COOKIE

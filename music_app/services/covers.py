@@ -5,9 +5,12 @@ import hashlib
 import io
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import re
 from threading import Lock, RLock
 
+from config import DataDirectory, data_directory
+from music_app.services.generated_preview_storage import is_managed_preview_path
 from music_app.services.library_watch_suppression import suppress_library_watch_events
 
 try:
@@ -189,6 +192,60 @@ def measure_image_sharpness(image) -> float:
         return 0.0
 
 
+_EMBEDDED_ART_AUDIO_EXTENSIONS = frozenset({".mp3", ".flac", ".m4a", ".mp4", ".aac", ".ogg", ".opus", ".wv", ".tta"})
+# WavPack and TTA keep embedded art in an APEv2 "Cover Art (Front)" item.
+_APEV2_ART_AUDIO_EXTENSIONS = frozenset({".wv", ".tta"})
+_EMBEDDED_ART_PROBE_LIMIT = 3
+
+
+def embedded_front_cover_bytes(folder: Path) -> bytes | None:
+    """Return the front-cover picture embedded in the album's first tracks."""
+    try:
+        from mutagen import File as MutagenFile
+    except Exception:
+        return None
+    try:
+        tracks = sorted(
+            (path for path in Path(folder).iterdir()
+             if path.is_file() and path.suffix.casefold() in _EMBEDDED_ART_AUDIO_EXTENSIONS),
+            key=lambda path: path.name.casefold(),
+        )[:_EMBEDDED_ART_PROBE_LIMIT]
+    except OSError:
+        return None
+    for track in tracks:
+        try:
+            audio = MutagenFile(track)
+        except Exception:
+            audio = None
+        if audio is None and track.suffix.casefold() == ".mp3":
+            # Tag-only reads still work when the MPEG stream itself is unreadable.
+            try:
+                from mutagen.id3 import ID3
+
+                audio = SimpleNamespace(tags=ID3(track))
+            except Exception:
+                audio = None
+        if audio is None:
+            continue
+        pictures = list(getattr(audio, "pictures", None) or [])
+        tags = getattr(audio, "tags", None)
+        if tags is not None and hasattr(tags, "getall"):
+            pictures.extend(tags.getall("APIC"))
+        front = next((picture for picture in pictures if getattr(picture, "type", None) == 3), None)
+        picture = front or (pictures[0] if pictures else None)
+        if picture is not None and getattr(picture, "data", None):
+            return bytes(picture.data)
+        covers = tags.get("covr") if tags is not None and hasattr(tags, "get") else None
+        if covers:
+            return bytes(covers[0])
+        if track.suffix.casefold() in _APEV2_ART_AUDIO_EXTENSIONS:
+            from music_app.services.apev2_tag_file import apev2_front_cover
+
+            if (cover := apev2_front_cover(track)) is not None:
+                return cover
+    return None
+
+
 def images_are_visually_similar(existing_path: Path, raw_bytes: bytes) -> bool:
     if not existing_path.is_file():
         return False
@@ -196,6 +253,10 @@ def images_are_visually_similar(existing_path: Path, raw_bytes: bytes) -> bool:
         existing_bytes = existing_path.read_bytes()
     except Exception:
         return False
+    return image_bytes_are_visually_similar(existing_bytes, raw_bytes)
+
+
+def image_bytes_are_visually_similar(existing_bytes: bytes, raw_bytes: bytes) -> bool:
     existing_img = _decode_image_bytes(existing_bytes)
     incoming_img = _decode_image_bytes(raw_bytes)
     if existing_img is None or incoming_img is None:
@@ -236,16 +297,64 @@ def images_are_visually_similar(existing_path: Path, raw_bytes: bytes) -> bool:
             pass
 
 
-def reserve_existing_cover_variant(folder: Path, raw_bytes: bytes) -> Path | None:
+def _album_image_has_bytes(folder: Path, excluded: Path, data: bytes) -> bool:
+    for root, directories, files in os.walk(folder):
+        directories[:] = [name for name in directories if not is_managed_preview_path(Path(root) / name)]
+        for name in files:
+            path = Path(root) / name
+            if path == excluded or path.suffix.lower() not in _COVER_IMAGE_EXTENSIONS:
+                continue
+            try:
+                if path.stat().st_size == len(data) and path.read_bytes() == data:
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+def planned_cover_backup_name(folder: Path) -> str | None:
+    """Name reserve_existing_cover_variant would give the current cover.jpg, or None when a save keeps no backup."""
+    current_cover = folder / "cover.jpg"
+    if not current_cover.is_file() or _album_image_has_bytes(folder, current_cover, current_cover.read_bytes()):
+        return None
+    index = 1
+    while (folder / f"cover-existing-{index}.jpg").exists():
+        index += 1
+    return f"cover-existing-{index}.jpg"
+
+
+UNPLANNED_COVER_RESERVE = object()
+
+
+def plan_existing_cover_variant(folder: Path, raw_bytes: bytes) -> Path | None:
+    """Choose the exact existing-workflow backup destination without writing it."""
     current_cover = folder / "cover.jpg"
     if not current_cover.is_file():
         return None
-    if images_are_visually_similar(current_cover, raw_bytes):
-        return None
     current_bytes = current_cover.read_bytes()
+    # Keep the replaced cover only when no other album image already holds its bytes.
+    if current_bytes == raw_bytes or _album_image_has_bytes(folder, current_cover, current_bytes):
+        return None
     index = 1
     while True:
         candidate = folder / f"cover-existing-{index}.jpg"
+        if not os.path.lexists(candidate):
+            return candidate
+        index += 1
+
+
+def reserve_existing_cover_variant(
+    folder: Path, raw_bytes: bytes, *, reserved_path=UNPLANNED_COVER_RESERVE,
+) -> Path | None:
+    from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
+
+    while True:
+        candidate = plan_existing_cover_variant(folder, raw_bytes)
+        if reserved_path is not UNPLANNED_COVER_RESERVE and candidate != reserved_path:
+            raise OrderedCoverSelectionConflict("The image backup destination changed. Retry the selection.")
+        if candidate is None:
+            return None
+        current_bytes = (folder / "cover.jpg").read_bytes()
         try:
             with suppress_library_watch_events((candidate,)):
                 with candidate.open("xb") as reserve_file:
@@ -253,7 +362,8 @@ def reserve_existing_cover_variant(folder: Path, raw_bytes: bytes) -> Path | Non
                     reserve_file.flush()
                     os.fsync(reserve_file.fileno())
         except FileExistsError:
-            index += 1
+            if reserved_path is not UNPLANNED_COVER_RESERVE:
+                raise OrderedCoverSelectionConflict("The image backup destination changed. Retry the selection.")
             continue
         except Exception:
             candidate.unlink(missing_ok=True)
@@ -345,7 +455,7 @@ def display_cover_variant_cache_root(
     if storage_policy is not None:
         return storage_policy.write_cache_root(source_path)
     if data_dir:
-        return Path(str(data_dir)) / "display-cover-cache"
+        return data_directory(DataDirectory.DISPLAY_COVER_CACHE, data_dir=data_dir)
     return Path(source_path).parent / ".album-haven"
 
 
@@ -358,7 +468,7 @@ def display_cover_variant_cache_roots(
     if storage_policy is not None:
         roots = list(storage_policy.read_cache_roots(source_path))
         if data_dir:
-            roots.append(Path(str(data_dir)) / "display-cover-cache")
+            roots.append(data_directory(DataDirectory.DISPLAY_COVER_CACHE, data_dir=data_dir))
         return tuple(dict.fromkeys(roots))
     return (display_cover_variant_cache_root(source_path, data_dir=data_dir),)
 
@@ -396,6 +506,9 @@ def _find_existing_cover_variant(variant_base_path: Path) -> Path | None:
     return None
 
 
+_JPEG_DRAFT_MAX_SIZE = 480
+
+
 def _render_cover_variant(
     source_path: Path,
     *,
@@ -411,7 +524,12 @@ def _render_cover_variant(
         existing_variant = _find_existing_cover_variant(variant_base_path)
         if existing_variant is not None:
             return existing_variant
-        if str(source_path.suffix or "").strip().casefold() in {".jpg", ".jpeg"}:
+        # JPEG draft decodes at a reduced scale: fast for gallery-sized variants, but the larger tier
+        # (Album Details on a dense screen) is rendered from the full decode.
+        if (
+            str(source_path.suffix or "").strip().casefold() in {".jpg", ".jpeg"}
+            and normalized_size <= _JPEG_DRAFT_MAX_SIZE
+        ):
             source_image.draft("RGB", (normalized_size, normalized_size))
         source_image.load()
         rendered = source_image.copy()
@@ -419,14 +537,13 @@ def _render_cover_variant(
         save_kwargs: dict[str, object] = {}
         if save_format == "JPEG":
             rendered = rendered.convert("RGB")
-            save_kwargs = {
-                "quality": 85,
-            }
+            save_kwargs = {"quality": 85}
             if source_path.suffix.casefold() == ".png":
-                save_kwargs = {
-                    "quality": 95,
-                    "subsampling": 0,
-                }
+                save_kwargs = {"quality": 95, "subsampling": 0}
+            elif normalized_size > _JPEG_DRAFT_MAX_SIZE:
+                # The larger tier is looked at closely, on a phone: full colour resolution, since
+                # 4:2:0 subsampling smears coloured lettering and edges. Gallery tiles stay as before.
+                save_kwargs = {"quality": 90, "subsampling": 0}
         elif save_format == "WEBP":
             rendered = rendered.convert("RGB")
             save_kwargs = {
@@ -899,7 +1016,10 @@ def _local_cover_name_rank(path: Path) -> int:
     return 0 if tokens & {"cover", "front"} else 1
 
 
-def find_cover_image(folder: Path, image_extensions: set[str]) -> Path | None:
+def find_cover_image(
+    folder: Path, image_extensions: set[str], *, listing: tuple[Path, ...] | None = None,
+) -> Path | None:
+    """``listing`` is the folder's entries when the caller has already listed it."""
     if folder is None or not folder.exists() or not folder.is_dir():
         return None
     for stem in _PREFERRED_COVER_STEMS:
@@ -908,7 +1028,8 @@ def find_cover_image(folder: Path, image_extensions: set[str]) -> Path | None:
             if candidate.exists():
                 return candidate
     try:
-        candidates = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in image_extensions]
+        entries = folder.iterdir() if listing is None else listing
+        candidates = [p for p in entries if p.is_file() and p.suffix.lower() in image_extensions]
     except FileNotFoundError:
         return None
     if not candidates:

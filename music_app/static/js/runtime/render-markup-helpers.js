@@ -1,4 +1,7 @@
 function resolveSidebarArtists(view = {}, sidebarArtistsOverride = null) {
+  // Every source off leaves no artist with albums to list; a request cannot scope to no source.
+  const mainState = typeof activeGallerySourceCategories === 'function' ? state.gallery?.mainState : null;
+  if (mainState && !activeGallerySourceCategories(mainState).length) return [];
   const override = Array.isArray(sidebarArtistsOverride) ? sidebarArtistsOverride : null;
   if (override && override.length) {
     return override;
@@ -120,7 +123,7 @@ function resolveSidebarVirtualWindow(sidebarArtists = [], options = {}) {
   };
 }
 
-// Romanized artist names (owner-approved J3): the Latin form MusicBrainz gives an
+// Romanized artist names (J3): the Latin form MusicBrainz gives an
 // original-script name, shown in parentheses beside it. Display only.
 let romanizedArtistNames = new Map();
 // Bumped whenever either label map is replaced, so a drawn tree knows to redraw.
@@ -131,19 +134,19 @@ function setRomanizedArtistNames(names = {}) {
   artistDisplayLabelsVersion += 1;
 }
 
-// "Tenmon" for "天門" (hover text); empty for every other name.
+// "Yoake" for "夜明け" (hover text); empty for every other name.
 function romanizedArtistName(name) {
   return romanizedArtistNames.get(String(name || '').trim()) || '';
 }
 
-// "(Tenmon)" for "天門" (visible text); empty for every other name.
+// "(Yoake)" for "夜明け" (visible text); empty for every other name.
 function romanizedArtistLabel(name) {
   const latin = romanizedArtistName(name);
   return latin ? `(${latin})` : '';
 }
 
 // Same-name artists MusicBrainz splits per album (approved D2 batch 3, 3): the server names
-// each group "Amarok (Poland)" and lists its qualifier here, dimmed like a romanized name.
+// each group "Twin Name (Poland)" and lists its qualifier here, dimmed like a romanized name.
 let splitArtistQualifiers = new Map();
 
 function setSplitArtistQualifiers(qualifiers = {}) {
@@ -151,7 +154,7 @@ function setSplitArtistQualifiers(qualifiers = {}) {
   artistDisplayLabelsVersion += 1;
 }
 
-// The one way an artist name is drawn: { name: 'Amarok', qualifier: '(Poland)', secondary:
+// The one way an artist name is drawn: { name: 'Twin Name', qualifier: '(Poland)', secondary:
 // the dimmed text after the name } for a split group label, which ends in " (qualifier)";
 // any other name is drawn whole, with its romanized form (if any) as the dimmed text.
 function artistDisplayParts(artist) {
@@ -179,9 +182,13 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
     : { virtualized: false, start: 0, end: sidebarArtists.length, before: 0, after: 0 };
   const visibleArtists = sidebarArtists.slice(virtualWindow.start, virtualWindow.end);
   let html = showAllArtistsLink ? renderItem({
-    label: 'All artists', href: '/?surface=albums', key: 'all-artists', count: artistCount,
+    label: 'All artists', href: '/albums', key: 'all-artists', count: artistCount,
     selected: allArtistsActive, attributes: { 'data-nav': '1', 'data-sidebar-all-artists': '1' },
-  }) : '';
+    disabled: !sidebarArtists.length && Boolean(String(view.query || '').trim()),
+  }) + window.NavigationTree.renderSeparator({ label: 'Artists' }) : '';
+  if (!sidebarArtists.length && String(view.query || '').trim()) {
+    html += window.NavigationTree.renderEmpty({ text: 'No match found' });
+  }
   if (virtualWindow.virtualized && virtualWindow.before > 0) {
     html += `<div class="sidebar-virtual-spacer" data-sidebar-virtual-spacer="before" aria-hidden="true" style="height:${virtualWindow.before}px"></div>`;
   }
@@ -276,8 +283,10 @@ function buildSidebarStructureSignature(sidebarArtists = [], options = {}) {
   const virtualWindow = options.virtualWindow?.virtualized
     ? `${options.virtualWindow.start}:${options.virtualWindow.end}`
     : 'all';
+  // An empty search answer shows "No match found", so whether a search is on is part of an empty tree's shape.
+  const emptySearch = !sidebarArtists.length && String(options.view?.query || '').trim() ? '1' : '0';
   // The dimmed text (romanized names, split qualifiers) arrives apart from the list.
-  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${artistDisplayLabelsVersion}:${virtualWindow}`;
+  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${artistDisplayLabelsVersion}:${virtualWindow}:${emptySearch}`;
 }
 
 function applySidebarSelectionMarkup(container, options = {}) {

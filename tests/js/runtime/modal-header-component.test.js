@@ -5,7 +5,9 @@ const test = require('node:test');
 
 const css = fs.readFileSync(path.join(
   __dirname, '..', '..', '..', 'music_app', 'static', 'css', 'runtime', 'cover-lookup-modal.css',
-), 'utf8').replace(/\r\n/g, '\n');
+), 'utf8').replace(/\r\n/g, '\n')
+  // Base rules only: a surface may adapt its own header inside a media query.
+  .replace(/@media[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, '');
 
 function declarations(selector) {
   return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]

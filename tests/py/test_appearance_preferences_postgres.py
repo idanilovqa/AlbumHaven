@@ -29,6 +29,7 @@ EXTENDED_DEFAULTS = {
     "alert_family": "ember",
     "loop_control_style": "capsule",
     "library_source_indicators": {"card_colors": False, "hover_outline_colors": True, "icons": True},
+    "album_art_quality_alert": "enabled",
 }
 AGGREGATE_DEFAULTS = {
     "revision": 0,
@@ -400,7 +401,7 @@ def test_repository_load_returns_the_complete_authoritative_snapshot_for_one_own
 
     result = _repository(connection).load_preferences(account_id=41, client_profile="desktop")
 
-    assert result == {**AGGREGATE_APPEARANCE, "loop_control_style": "capsule", "library_source_indicators": EXTENDED_DEFAULTS["library_source_indicators"]}
+    assert result == {**AGGREGATE_APPEARANCE, "loop_control_style": "capsule", "library_source_indicators": EXTENDED_DEFAULTS["library_source_indicators"], "album_art_quality_alert": "enabled"}
     assert len(connection.operations) == 1
     sql, params = connection.operations[0]
     for column in (
@@ -427,7 +428,7 @@ def test_repository_conditionally_saves_every_section_and_increments_revision_in
         expected_revision=7,
     )
 
-    assert result == {**saved, "loop_control_style": "capsule", "library_source_indicators": EXTENDED_DEFAULTS["library_source_indicators"]}
+    assert result == {**saved, "loop_control_style": "capsule", "library_source_indicators": EXTENDED_DEFAULTS["library_source_indicators"], "album_art_quality_alert": "enabled"}
     assert len(connection.operations) == 1
     sql, params = connection.operations[0]
     assert sql.count("%s") == len(params)
@@ -529,3 +530,21 @@ def test_panel_outline_rejects_invalid_color():
     from music_app.services.appearance_preferences_postgres import normalize_appearance_preferences
     with pytest.raises(ValueError):
         normalize_appearance_preferences(aggregate_write(interaction_overrides={**INTERACTION_OVERRIDES, "panel_outline": "red;"}))
+
+
+def test_album_page_local_cover_badge_choice_is_optional_and_outside_the_keep_one_rule():
+    # Owner 2026-11-17: "Display provider badge for local covers" is an album page setting. It is a fourth,
+    # optional key of library_source_indicators ("on" when absent), and turning it off never counts toward
+    # the rule that one of the three library-source choices stays enabled.
+    import pytest
+    from music_app.services.appearance_preferences_postgres import _source_indicators
+
+    three = {"card_colors": False, "hover_outline_colors": True, "icons": False}
+    assert _source_indicators(three) == three
+    assert _source_indicators({**three, "local_cover_badges": False}) == {**three, "local_cover_badges": False}
+    with pytest.raises(ValueError):
+        _source_indicators({"card_colors": False, "hover_outline_colors": False, "icons": False, "local_cover_badges": True})
+    with pytest.raises(ValueError):
+        _source_indicators({**three, "local_cover_badges": "yes"})
+    with pytest.raises(ValueError):
+        _source_indicators({**three, "unknown": True})

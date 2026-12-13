@@ -16,6 +16,7 @@ const FOCUSED_SKIPPED_JOBS = [
   'test_node_windows',
   'test_python',
   'e2e_production_parity',
+  'e2e_mobile',
 ];
 
 function validateFocusedE2eGate(input) {

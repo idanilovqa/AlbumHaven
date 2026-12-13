@@ -107,7 +107,7 @@ def test_preloaded_artist_rows_are_merged_without_another_query():
 
 
 def test_an_artist_musicbrainz_lacks_also_carries_the_has_no_info_label():
-    """Owner decision 2026-11-15 (C2): an automatic contribution flag reads "MusicBrainz has no info"."""
+    """C2: An automatic contribution flag reads "MusicBrainz has no info"."""
     flagged = [{**ROWS[0], "unresolved_reason": "MBID: Not found", "musicbrainz_has_no_info": True}]
 
     items = load_problematic_artist_items(_request(flagged))

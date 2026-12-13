@@ -32,6 +32,11 @@ export class ScanPage extends BasePage {
     this.galleryScroll = page.locator(this.galleryScrollSelector);
   }
 
+  /** Selectors the read-only warning frame recorder samples. */
+  get frameSelectors() {
+    return { warning: '#toast-layer .system-warning-notification' };
+  }
+
   get loaderSelector() {
     return '#library-loader';
   }
@@ -58,6 +63,10 @@ export class ScanPage extends BasePage {
 
   get currentPhaseSelector() {
     return '#library-loader-phase-guide [data-scan-stage].is-current';
+  }
+
+  get completePhaseSelector() {
+    return '#library-loader-phase-guide [data-scan-stage].is-complete';
   }
 
   get progressDetailSelector() {
@@ -605,7 +614,6 @@ export class ScanPage extends BasePage {
     // parity-check: allow-read-only-measurement-evaluate -- observe visible Scan Page phase titles without changing app state
     const observationHandle = await this.page.evaluateHandle((selectors) => {
       const titles = [];
-      const relationActionSamples = [];
       const appendTitle = (title) => {
         if (title && !titles.includes(title)) titles.push(title);
       };
@@ -633,19 +641,13 @@ export class ScanPage extends BasePage {
           .filter(visible)
           .map((phase) => String(phase.querySelector('strong')?.textContent || '').trim());
         currentPhaseTitles.forEach(appendTitle);
-        const loaderCopy = [
-          String(document.querySelector(selectors.titleSelector)?.textContent || '').trim(),
-          ...currentPhaseTitles,
-          ...Array.from(document.querySelectorAll(selectors.progressTitleSelector))
-            .map((title) => String(title.textContent || '').trim()),
-        ].join(' ');
-        if (/artist famil|artist relation|relationship/i.test(loaderCopy)) {
-          relationActionSamples.push({
-            browseVisible: visible(document.querySelector(selectors.browseButtonSelector)),
-            cancelVisible: visible(document.querySelector(selectors.cancelButtonSelector)),
-            loaderCopy,
-          });
-        }
+        // A stage shorter than one status poll is never drawn as current. The guide still shows that it
+        // ran: complete, with the elapsed time the server recorded for it. Complete alone is not enough,
+        // since every stage before the current one is drawn complete.
+        Array.from(document.querySelectorAll(selectors.completePhaseSelector))
+          .filter((phase) => visible(phase)
+            && String(phase.querySelector('[data-stage-progress]')?.textContent || '').includes('elapsed '))
+          .forEach((phase) => appendTitle(String(phase.querySelector('strong')?.textContent || '').trim()));
       };
       inspect();
       const observer = new MutationObserver(inspect);
@@ -658,14 +660,13 @@ export class ScanPage extends BasePage {
         finish() {
           inspect();
           observer.disconnect();
-          return { relationActionSamples, titles };
+          return { titles };
         },
       };
     }, {
       loaderSelector: this.loaderSelector,
-      browseButtonSelector: this.browseButtonSelector,
-      cancelButtonSelector: this.cancelButtonSelector,
       currentPhaseSelector: this.currentPhaseSelector,
+      completePhaseSelector: this.completePhaseSelector,
       progressTitleSelector: `${this.progressLineSelector} ${this.progressTitleSelector}`,
       titleSelector: this.titleSelector,
     });

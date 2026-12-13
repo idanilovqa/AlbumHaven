@@ -32,6 +32,6 @@ def test_scoped_source_without_cached_cover_uses_its_authorized_track_artwork(tm
     monkeypatch.setattr(SavedLoopsPostgresAdapter,'get_scoped_track_cover',cover,raising=False)
     result,error=resolve_loop_creation_source({'source_path':str(source),'start_seconds':0,'end_seconds':1,'cover_path':'C:/foreign/art.jpg'},
         config={},get_loop=lambda *_args:None,resolve_loop_media_path=lambda *_args:None,
-        normalize_music_file_path=lambda _path:source,file_cache={},scope={'account_id':7,'library_id':9})
+        normalize_music_file_path=lambda _path:source,file_entry=lambda _path:None,scope={'account_id':7,'library_id':9})
     assert error is None and calls
     assert result['cover_path']=='C:/owned/album/art.jpg'

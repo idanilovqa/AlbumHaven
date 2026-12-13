@@ -104,7 +104,7 @@ class LogHistoryPostgresAdapter:
                 where.append("position(lower(%s) in lower(concat_ws(' ',payload->>'action',payload->>'message',payload->>'error',payload->>'artist',payload->>'album',payload->>'title'))) > 0")
                 params.append(query.text)
             if after:
-                where.append('(event_timestamp,event_id)>(%s,%s)')
+                where.append('(event_timestamp,event_id)<(%s,%s)')
                 params.extend([after['timestamp'], after['event_id']])
             sql = """with visible as (
                 select distinct on(event_id) event_id,event_timestamp,payload from ops.log_history_events
@@ -112,7 +112,8 @@ class LogHistoryPostgresAdapter:
             ) select * from visible"""
             if where:
                 sql += ' where ' + ' and '.join(where)
-            sql += ' order by event_timestamp,event_id limit %s'
+            # Owner (2026-12-07): newest on top, so the first page always holds the latest events.
+            sql += ' order by event_timestamp desc,event_id desc limit %s'
             params.append(limit + 1)
             records = connection.execute(sql, params).fetchall()
             next_cursor = None

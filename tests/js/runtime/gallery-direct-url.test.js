@@ -45,3 +45,15 @@ test('navigation to another primary artist initializes that view selection', () 
   c.syncGalleryMainStateFromView(c.state.view, next);
   assert.deepEqual(Array.from(c.state.gallery.mainState.familyArtists), ['Casualties of Cool']);
 });
+test('the server-chosen Sources open the gallery, and an address naming none keeps the saved selection', () => {
+  const saved = { main_library: true, new_arrivals: false, hoard: false };
+  const c = load({ visible_library_categories: ['main_library'] }, 'albums?q=Roots');
+  c.window.AlbumHavenDevicePreferences = { read: (field, fallback) => (field === 'gallerySources' ? saved : fallback) };
+  const plain = value => JSON.parse(JSON.stringify(value));
+  assert.deepEqual(plain(c.ensureGalleryMainState().sources), saved);
+  c.syncGalleryMainStateFromLocation();
+  assert.deepEqual(plain(c.state.gallery.mainState.sources), saved);
+  c.window.location.href = 'https://localhost/albums?q=Roots&category=main_library&category=hoard';
+  c.syncGalleryMainStateFromLocation();
+  assert.deepEqual(plain(c.state.gallery.mainState.sources), { main_library: true, new_arrivals: false, hoard: true });
+});

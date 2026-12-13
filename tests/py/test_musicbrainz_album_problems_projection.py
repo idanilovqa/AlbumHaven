@@ -14,10 +14,10 @@ from music_app.routes.musicbrainz_enrichment_asgi import (
 
 LABEL = "MusicBrainz has no info"
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "musicbrainz" / "problematic-album-summary-item.json"
-CAROUSEL = {"album_key": "carousel", "album_title": "…Карусель Эпох…", "year": 2004, "cover_path": None,
-            "local_artist_id": 9, "artist_name": "R.D.(Роман Дрозд)"}
-WINGS = {"album_key": "wings", "album_title": "...And the Wings Embraced Us", "year": 1995, "cover_path": None,
-         "local_artist_id": 4, "artist_name": "Lacrimas Profundere"}
+CAROUSEL = {"album_key": "lantern", "album_title": "…Фонарь Ветров…", "year": 2004, "cover_path": None,
+            "local_artist_id": 9, "artist_name": "K.L.(Кирилл Лунин)"}
+LANTERNS = {"album_key": "lanterns", "album_title": "...And the Lanterns Followed Us", "year": 1995, "cover_path": None,
+         "local_artist_id": 4, "artist_name": "Larkspur Profundo"}
 
 
 def _request(rows, *, owner=True, fail=False, calls=None):
@@ -39,7 +39,7 @@ def _request(rows, *, owner=True, fail=False, calls=None):
 
 
 def _payload():
-    return {"items": [{"key": "wings::year::1995", "name": "...And the Wings Embraced Us",
+    return {"items": [{"key": "lanterns::year::1995", "name": "...And the Lanterns Followed Us",
                        "problem_reasons": ["Missing cover art"]},
                       {"key": "zed", "name": "Zed", "problem_reasons": ["Missing year"]}], "count": 2}
 
@@ -47,11 +47,11 @@ def _payload():
 def test_a_listed_album_gains_the_label_and_an_unlisted_one_becomes_its_own_row_by_name():
     payload = _payload()
 
-    project_album_problems_into_problematic_files(_request([CAROUSEL, WINGS]), payload)
+    project_album_problems_into_problematic_files(_request([CAROUSEL, LANTERNS]), payload)
 
-    assert [item["key"] for item in payload["items"]] == ["wings::year::1995", "zed", "musicbrainz-album:carousel"]
-    wings = payload["items"][0]
-    assert (wings["problem_reasons"], wings["musicbrainz_album_key"]) == (["Missing cover art", LABEL], "wings")
+    assert [item["key"] for item in payload["items"]] == ["lanterns::year::1995", "zed", "musicbrainz-album:lantern"]
+    lanterns = payload["items"][0]
+    assert (lanterns["problem_reasons"], lanterns["musicbrainz_album_key"]) == (["Missing cover art", LABEL], "lanterns")
     # The same row the client's summary validation accepts (musicbrainz-lookups.test.js).
     assert payload["items"][2] == json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert payload["count"] == 3
@@ -61,13 +61,13 @@ def test_a_listed_album_gains_the_label_and_an_unlisted_one_becomes_its_own_row_
 def test_the_label_is_never_added_twice():
     payload = _payload()
     payload["items"][0]["problem_reasons"].append(LABEL)
-    project_album_problems_into_problematic_files(_request([WINGS]), payload)
+    project_album_problems_into_problematic_files(_request([LANTERNS]), payload)
     assert payload["items"][0]["problem_reasons"] == ["Missing cover art", LABEL]
     assert payload["count"] == 2
 
 
 def test_non_owners_and_failures_leave_the_payload_unchanged():
-    for request in (_request([CAROUSEL, WINGS], owner=False), _request([CAROUSEL, WINGS], fail=True)):
+    for request in (_request([CAROUSEL, LANTERNS], owner=False), _request([CAROUSEL, LANTERNS], fail=True)):
         payload = _payload()
         project_album_problems_into_problematic_files(request, payload)
         assert payload == _payload()
@@ -77,23 +77,23 @@ def test_preloaded_album_rows_are_merged_without_another_query():
     items = load_problematic_album_items(_request([CAROUSEL]))
     payload = _payload()
     project_album_problems_into_problematic_files(_request([], fail=True), payload, items)
-    assert payload["items"][-1]["key"] == "musicbrainz-album:carousel"
+    assert payload["items"][-1]["key"] == "musicbrainz-album:lantern"
 
 
 def test_a_loaded_album_detail_keeps_its_label_and_only_that_album_is_read():
     calls = []
-    detail = {"key": "wings::year::1995", "problem_reasons": ["Missing cover art"]}
-    project_album_problem_into_problematic_detail(_request([WINGS], calls=calls), detail)
+    detail = {"key": "lanterns::year::1995", "problem_reasons": ["Missing cover art"]}
+    project_album_problem_into_problematic_detail(_request([LANTERNS], calls=calls), detail)
     assert detail["problem_reasons"] == ["Missing cover art", LABEL]
-    assert calls == ["wings"]
+    assert calls == ["lanterns"]
 
     other = {"key": "zed", "problem_reasons": ["Missing year"]}
-    project_album_problem_into_problematic_detail(_request([WINGS]), other)
+    project_album_problem_into_problematic_detail(_request([LANTERNS]), other)
     assert other == {"key": "zed", "problem_reasons": ["Missing year"]}
 
-    stranger = {"key": "wings", "problem_reasons": []}
-    project_album_problem_into_problematic_detail(_request([WINGS], owner=False), stranger)
-    assert stranger == {"key": "wings", "problem_reasons": []}
+    stranger = {"key": "lanterns", "problem_reasons": []}
+    project_album_problem_into_problematic_detail(_request([LANTERNS], owner=False), stranger)
+    assert stranger == {"key": "lanterns", "problem_reasons": []}
 
 
 def test_the_album_attention_query_reads_only_automatic_missing_album_flags_of_present_albums():

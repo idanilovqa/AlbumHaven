@@ -1,6 +1,6 @@
 """Discogs fallback and MusicBrainz re-query (Delivery 2, S3): one test per rule, each with
 its negative case. Payloads follow the Discogs and MusicBrainz web-service shapes; the
-owner-named cases are added as recorded answers once Discogs access is approved.
+named cases are added as recorded answers once Discogs access is approved.
 """
 from __future__ import annotations
 
@@ -143,8 +143,8 @@ def test_an_outage_on_either_side_retries_instead_of_calling_it_absent():
         "classification"] == "provider_unavailable"
 
 
-# Owner-named fallback cases, replayed from real Discogs and mirror answers recorded once on
-# sandbox6. Tests never call Discogs: any request the recording lacks fails the test.
+# Fallback cases, replayed from Discogs and mirror answers that were recorded once.
+# Tests never call Discogs: any request the recording lacks fails the test.
 
 _RECORDED = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "musicbrainz"
                          / "delivery-2-discogs-fallback.json").read_text(encoding="utf-8"))

@@ -9,6 +9,7 @@ export class UtilityIntegrationsTab extends BasePage {
     this.sidebar = new UtilitySidebarSection(page, testInfo);
     this.mainBody = new UtilityMainBody(page, testInfo);
     this.listItems = page.locator(this.listItemSelector);
+    this.detailTitle = page.locator(this.detailTitleSelector).first();
     this.activeListItem = page.locator('[data-utility-integration-key][aria-current="true"]');
     this.scrobbling = page.locator('[data-utility-integration-key="lastfm"]');
     this.connectedStatus = page.locator('.settings-connected-status');
@@ -22,7 +23,8 @@ export class UtilityIntegrationsTab extends BasePage {
     this.lastfmTotal = page.locator('[data-lastfm-total]');
     this.lastfmPending = page.locator('[data-lastfm-pending]');
     this.playbackStatistics = page.locator('.settings-playback-statistics');
-    this.localPlaycount = this.playbackStatistics.locator('div').filter({ has: page.getByText('Local playcount', { exact: true }) }).locator('dd');
+    this.fullPlays = this.playbackStatistics.locator('div').filter({ has: page.getByText('Full plays', { exact: true }) }).locator('dd');
+    this.partialPlays = this.playbackStatistics.locator('div').filter({ has: page.getByText('Partial plays', { exact: true }) }).locator('dd');
     this.totalListeningTime = this.playbackStatistics.locator('div').filter({ has: page.getByText('Total listening time', { exact: true }) }).locator('dd');
     this.lastfmSubmitButton = page.locator('[data-submit-lastfm-scrobbles="1"]');
     this.lastfmSubmitAlert = page.locator('#repair-alert');
@@ -33,6 +35,11 @@ export class UtilityIntegrationsTab extends BasePage {
 
   get listItemSelector() {
     return '[data-utility-integration-key]';
+  }
+
+  // Each Integrations tab opens with its section heading (owner, 11-29: the first line is the section name).
+  get detailTitleSelector() {
+    return '#utility-problematic-detail .utility-section-heading .utility-detail-section-title';
   }
 
   async readPersistedLastfmTimeZone() {

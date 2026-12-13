@@ -9,6 +9,7 @@ from music_app.services.cache import (
     schedule_cache_updates_save_for_config,
 )
 from music_app.services.covers import find_cover_image, image_dimensions
+from music_app.services.utils import DISC_PART_FOLDER_NAME_RE
 from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers
 from music_app.services.exception_overrides import apply_exception_override
 from music_app.services.library import build_albums_from_file_cache
@@ -22,11 +23,10 @@ from music_app.services.library_roots import (
 )
 from music_app.services.persistence_selection import select_runtime_persistence_adapter
 from music_app.services.relation_state import empty_relation_views
-from music_app.services.scan_cache_persistence import select_scan_cache_adapter
+from music_app.services.scan_cache_persistence import ScanCachePublicationSuperseded, select_scan_cache_adapter
 from music_app.services.separate_releases import load_separate_release_keys
 
 
-_DISC_FOLDER_NAMES = {"cd1", "cd 1", "cd2", "cd 2", "disc1", "disc 1", "disc2", "disc 2"}
 _HYDRATION_FILE_ERROR_PATH_LIMIT = 1024
 _HYDRATION_FILE_ERROR_MESSAGE_LIMIT = 1000
 
@@ -178,14 +178,16 @@ def _path_exists_in_cached_directory(
     return file_names is not None and file_name in file_names
 
 
-def find_cover_for_track_folder(folder: Path, image_extensions: set[str]) -> Path | None:
+def find_cover_for_track_folder(
+    folder: Path, image_extensions: set[str], *, listing: tuple[Path, ...] | None = None,
+) -> Path | None:
+    """``listing`` is ``folder``'s entries when the caller has already listed it."""
     if folder is None or not folder.exists() or not folder.is_dir():
         return None
-    cover = find_cover_image(folder, image_extensions)
+    cover = find_cover_image(folder, image_extensions, listing=listing)
     if cover:
         return cover
-    folder_name = folder.name.strip().casefold()
-    if folder_name in _DISC_FOLDER_NAMES:
+    if DISC_PART_FOLDER_NAME_RE.fullmatch(folder.name.strip()):
         return find_cover_image(folder.parent, image_extensions)
     return None
 
@@ -255,7 +257,7 @@ def sanitize_hydrated_file_cache(
         ):
             changed_entries[path_str] = dict(entry)
 
-    changed_entries.update(clear_ambiguous_folder_covers(sanitized_file_cache))
+    changed_entries.update(clear_ambiguous_folder_covers(sanitized_file_cache, cooperative=True))
     return sanitized_file_cache, changed_entries
 
 
@@ -304,10 +306,13 @@ def hydrate_library_state_from_disk(
         if adapter_was_selected or strict_scan_cache_load
         else scan_cache_adapter.load_snapshot
     )
-    file_cache, disk_last_scan, relation_views, relations_last_built, disk_error = load_snapshot(
-        config["CACHE_PATH"],
-        root_identity,
+    # Read before the snapshot, so a publication after it supersedes the repair save.
+    load_inventory_revision = getattr(scan_cache_adapter, "load_inventory_mutation_revision", None)
+    snapshot_inventory_revision = (
+        int(load_inventory_revision())
+        if validate_cache and callable(load_inventory_revision) else None
     )
+    file_cache, disk_last_scan, relation_views, relations_last_built, disk_error = load_snapshot(root_identity)
     if shared_browse and (
         disk_error or not file_cache
         or not relation_projection_structure_complete(relation_views)
@@ -321,7 +326,7 @@ def hydrate_library_state_from_disk(
         _record_hydration_file_error(
             record_file_error,
             "Library scan cache load failed",
-            path=config["CACHE_PATH"],
+            path="postgres scan cache",
             error=RuntimeError(disk_error),
         )
     library_state["last_scan"] = disk_last_scan
@@ -372,27 +377,37 @@ def hydrate_library_state_from_disk(
         snapshot_options = {}
         if ensure_relations and relations_changed:
             snapshot_options["rebuild_relation_projection"] = True
-        committed_relations = scan_cache_adapter.save_snapshot(
-            config["CACHE_PATH"],
-            sanitized_file_cache,
-            root_identity,
-            disk_last_scan,
-            relation_views=relation_views,
-            relations_last_built=relations_last_built,
-            **snapshot_options,
-        )
-        saved_sanitized_snapshot = True
-        if relations_changed:
+        if len(sanitized_file_cache) == len(file_cache):
+            # Only repaired entries: the loaded snapshot may already be older
+            # than a scan's publication. Dropped entries still need the full save.
+            snapshot_options["publish_paths"] = set(changed_entries)
+        if snapshot_inventory_revision is not None:
+            snapshot_options["expected_inventory_mutation_revision"] = snapshot_inventory_revision
+        try:
+            committed_relations = scan_cache_adapter.save_snapshot(
+                sanitized_file_cache,
+                root_identity,
+                disk_last_scan,
+                relation_views=relation_views,
+                relations_last_built=relations_last_built,
+                **snapshot_options,
+            )
+        except ScanCachePublicationSuperseded:
+            # A newer publication landed after this snapshot was read; the queued
+            # update below rebases the repairs onto it instead.
+            committed_relations = None
+        else:
+            saved_sanitized_snapshot = True
+        if saved_sanitized_snapshot and relations_changed:
             library_state["relation_projection_ready"] = False
             library_state["relation_projection_rebuild_reason"] = "hydration_inventory_changed"
-        if ensure_relations and relations_changed and isinstance(committed_relations, dict):
+        if saved_sanitized_snapshot and ensure_relations and relations_changed and isinstance(committed_relations, dict):
             relation_views = committed_relations["relation_views"]
             relations_last_built = committed_relations["relations_last_built"]
             library_state["relation_projection_ready"] = True
     elif validate_cache and len(sanitized_file_cache) != len(file_cache):
         save_cache_to_disk_for_config(
             config,
-            config["CACHE_PATH"],
             sanitized_file_cache,
             root_identity,
             disk_last_scan,

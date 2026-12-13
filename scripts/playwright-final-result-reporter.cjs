@@ -13,10 +13,12 @@ class PlaywrightFinalResultReporter {
     this.nonce = String(options.nonce || consumeFinalResultNonce());
     this.pendingWrites = new Set();
     this.writeError = null;
+    this.failOnFlakyTests = false;
   }
 
-  onBegin(_config, suite) {
+  onBegin(config, suite) {
     this.total = suite.allTests().length;
+    this.failOnFlakyTests = config?.failOnFlakyTests === true;
   }
 
   onTestEnd(test, result) {
@@ -30,9 +32,13 @@ class PlaywrightFinalResultReporter {
       this.outcomes.delete(test.id);
       return;
     }
+    const expectedStatus = test.expectedStatus || 'passed';
+    // A test that only met its expectation on a retry is flaky; with failOnFlakyTests the
+    // early tests-complete result must already fail, as Playwright's own final status does.
+    const flakyFailure = this.failOnFlakyTests && retry > 0 && result.status === expectedStatus;
     this.outcomes.set(test.id, {
-      status: result.status,
-      expectedStatus: test.expectedStatus || 'passed',
+      status: flakyFailure ? 'flaky' : result.status,
+      expectedStatus,
     });
     if (this.outcomes.size === this.total) {
       void this.emitResult(this.resolveObservedStatus(), 'tests-complete');

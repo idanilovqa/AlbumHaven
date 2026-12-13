@@ -31,7 +31,7 @@ MANUAL_LOOKUP_PRIORITY = 100
 QUEUE_DELAY = timedelta(hours=1)
 TARGET_KINDS = frozenset({"artist", "album"})
 MODES = frozenset({"queue", "search"})
-# Problematic Files wording for an album without a release (G1 mockup, owner-approved).
+# Problematic Files wording for an album without a release (G1 mockup).
 RELEASE_NOT_FOUND_LABEL = "Release not found on MusicBrainz"
 LOOKUP_INCOMPLETE_LABEL = "MusicBrainz lookup incomplete"
 PROVIDER_UNAVAILABLE_LABEL = "MusicBrainz: Provider unavailable"

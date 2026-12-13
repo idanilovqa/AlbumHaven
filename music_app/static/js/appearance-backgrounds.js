@@ -14,16 +14,23 @@
     { id: 'graphite-moss', name: 'Graphite moss', description: 'Dark graphite with muted moss details.', style: { surface: { mode: 'gradient', angle: 0, start: '#292B23', end: '#151713' }, controls: { fill: '#9BAA64', border: '#D0D8AA' }, waveform: { fill: '#74884D', edge: '#C4D19A' }, handles: { color: '#C4D19A' } } },
     { id: 'soft-black', name: 'Soft black', description: 'A quiet neutral player with silver detail.', style: { surface: { mode: 'gradient', angle: 0, start: '#171817', end: '#050606' }, controls: { fill: '#BFC4C1', border: '#F0F2F1' }, waveform: { fill: '#8E9691', edge: '#E5E8E6' }, handles: { color: '#E5E8E6' } } },
   ];
+  // local_cover_badges is the album page "Display provider badge for local covers" (owner 2026-11-17): on when
+  // absent from older saved settings, and outside the keep-one-enabled rule of the three library-source choices.
+  const librarySourceFields = ['card_colors', 'hover_outline_colors', 'icons'];
   const sourceIndicatorDefaults = () => ({ card_colors: false, hover_outline_colors: true, icons: true });
+  const localCoverBadgesEnabled = indicators => indicators?.local_cover_badges !== false;
   function normalizeSourceIndicators(value = sourceIndicatorDefaults()) {
-    const fields = Object.keys(sourceIndicatorDefaults());
-    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== fields.length
-        || !fields.every(field => typeof value[field] === 'boolean')) throw new TypeError('Library source indicators require three boolean choices.');
-    if (!Object.values(value).some(Boolean)) throw new TypeError('At least one library source indicator must remain enabled.');
+    const keys = value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : null;
+    if (!keys || !librarySourceFields.every(field => typeof value[field] === 'boolean')
+        || keys.some(key => !librarySourceFields.includes(key) && key !== 'local_cover_badges')
+        || (Object.hasOwn(value, 'local_cover_badges') && typeof value.local_cover_badges !== 'boolean')) {
+      throw new TypeError('Library source indicators require three boolean choices.');
+    }
+    if (!librarySourceFields.some(field => value[field])) throw new TypeError('At least one library source indicator must remain enabled.');
     return { ...value };
   }
   const empty = () => ({ main_surface_color: null, panel_background_color: null });
-  const canonicalEmpty = () => ({ ...empty(), palette_id: null, panel_index: 0, player_override: null, compact_player_style: 'docked', docked_compact_player_behavior: 'follow_sidebar', docked_compact_player_regular_style: false, compact_player_motion: 'normal', floating_player_edge: { source: 'player', color: null }, album_details_layout: 'classic_bar', album_playing_row_animation: 'enabled', library_source_indicators: sourceIndicatorDefaults(), alert_family: 'ember', loop_control_style: 'capsule', action_button_outlines: true, device_profiles: {} });
+  const canonicalEmpty = () => ({ ...empty(), palette_id: null, panel_index: 0, player_override: null, compact_player_style: 'docked', docked_compact_player_behavior: 'follow_sidebar', docked_compact_player_regular_style: false, compact_player_motion: 'normal', floating_player_edge: { source: 'player', color: null }, album_details_layout: 'classic_bar', album_playing_row_animation: 'enabled', library_source_indicators: sourceIndicatorDefaults(), album_art_quality_alert: 'enabled', alert_family: 'ember', loop_control_style: 'capsule', action_button_outlines: true, device_profiles: {} });
   const isCanonical = value => ['palette_id', 'panel_index', 'player_override'].some(key => Object.hasOwn(value, key));
   const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
   const stableJson = value => JSON.stringify(value, (_key, candidate) => (
@@ -31,6 +38,11 @@
       ? Object.fromEntries(Object.entries(candidate).sort(([left], [right]) => left.localeCompare(right)))
       : candidate
   ));
+  // Settings with the same effect are no change to discard: badges absent means on, and a device section that
+  // follows desktop does not use the values it keeps (owner 2026-11-22).
+  const effectiveJson = value => stableJson(JSON.parse(JSON.stringify(value, (key, item) => (
+    key === 'local_cover_badges' && item === true ? undefined : item?.mode === 'follow' ? { mode: 'follow' } : item
+  ))));
   const isAggregate = value => Boolean(value && ['revision', 'interaction_overrides', 'selection_accent', 'player_style_override', 'player_recent_sets'].some(key => Object.hasOwn(value, key)));
   function normalizeColor(value) {
     if (value === null) return null;
@@ -199,13 +211,15 @@
     const floatingPlayerEdge = normalizeFloatingPlayerEdge(value.floating_player_edge);
     const albumDetailsLayout = value.album_details_layout === undefined ? 'classic_bar' : value.album_details_layout;
     const albumPlayingRowAnimation = value.album_playing_row_animation === undefined ? 'enabled' : value.album_playing_row_animation;
+    const albumArtQualityAlert = value.album_art_quality_alert === undefined ? 'enabled' : value.album_art_quality_alert;
+    if (!['enabled', 'disabled'].includes(albumArtQualityAlert)) throw new TypeError('Unknown art quality alert choice.');
     const alertFamily = value.alert_family === undefined ? 'ember' : value.alert_family;
     if (!['classic_bar', 'stacked_bar', 'editorial_canvas'].includes(albumDetailsLayout)) throw new TypeError('Unknown Album Details layout.');
     if (!['enabled', 'disabled'].includes(albumPlayingRowAnimation)) throw new TypeError('Unknown playing-row animation.');
     if (!['ember', 'signal', 'quiet'].includes(alertFamily)) throw new TypeError('Unknown alert family.');
     const loopControlStyle = value.loop_control_style === undefined ? 'capsule' : value.loop_control_style;
     if (!['capsule', 'companion'].includes(loopControlStyle)) throw new TypeError('Unknown loop control style.');
-    const preference = { ...(id === null ? normalized : empty()), palette_id: id, panel_index: value.panel_index, player_override: normalizePlayerOverride(value.player_override), compact_player_style: compactStyle, docked_compact_player_behavior: dockedCompactPlayerBehavior, docked_compact_player_regular_style: dockedCompactPlayerRegularStyle, compact_player_motion: compactPlayerMotion, floating_player_edge: floatingPlayerEdge, album_details_layout: albumDetailsLayout, album_playing_row_animation: albumPlayingRowAnimation, library_source_indicators: normalizeSourceIndicators(value.library_source_indicators), alert_family: alertFamily, loop_control_style: loopControlStyle, action_button_outlines: value.action_button_outlines !== false, device_profiles: value.device_profiles && typeof value.device_profiles === 'object' ? copy(value.device_profiles) : {} };
+    const preference = { ...(id === null ? normalized : empty()), palette_id: id, panel_index: value.panel_index, player_override: normalizePlayerOverride(value.player_override), compact_player_style: compactStyle, docked_compact_player_behavior: dockedCompactPlayerBehavior, docked_compact_player_regular_style: dockedCompactPlayerRegularStyle, compact_player_motion: compactPlayerMotion, floating_player_edge: floatingPlayerEdge, album_details_layout: albumDetailsLayout, album_playing_row_animation: albumPlayingRowAnimation, album_art_quality_alert: albumArtQualityAlert, library_source_indicators: normalizeSourceIndicators(value.library_source_indicators), alert_family: alertFamily, loop_control_style: loopControlStyle, action_button_outlines: value.action_button_outlines !== false, device_profiles: value.device_profiles && typeof value.device_profiles === 'object' ? copy(value.device_profiles) : {} };
     if (!isAggregate(value)) return preference;
     const interaction = value.interaction_overrides;
     const accent = value.selection_accent;
@@ -336,9 +350,14 @@
     rootElement.setAttribute?.('data-docked-compact-player-regular-style', String(preference.docked_compact_player_regular_style === true));
     rootElement.setAttribute?.('data-album-details-layout', preference.album_details_layout || 'classic_bar');
     rootElement.setAttribute?.('data-album-playing-row-animation', preference.album_playing_row_animation || 'enabled');
-    for (const [name, enabled] of Object.entries(normalizeSourceIndicators(preference.library_source_indicators))) {
-      rootElement.setAttribute?.('data-library-source-' + name.replaceAll('_', '-'), String(enabled));
+    const artQualityAlert = preference.album_art_quality_alert || 'enabled';
+    // Every color input re-applies the theme; a write restyles the document, so write only a changed choice.
+    if (rootElement.getAttribute?.('data-album-art-quality-alert') !== artQualityAlert) rootElement.setAttribute?.('data-album-art-quality-alert', artQualityAlert);
+    const sourceIndicators = normalizeSourceIndicators(preference.library_source_indicators);
+    for (const name of librarySourceFields) {
+      rootElement.setAttribute?.('data-library-source-' + name.replaceAll('_', '-'), String(sourceIndicators[name]));
     }
+    rootElement.setAttribute?.('data-library-source-local-cover-badges', String(localCoverBadgesEnabled(sourceIndicators)));
     rootElement.setAttribute?.('data-alert-family', preference.alert_family || 'ember');
     if (preference.action_button_outlines === false) rootElement.setAttribute?.('data-action-button-outlines', 'off');
     else rootElement.removeAttribute?.('data-action-button-outlines');
@@ -350,8 +369,6 @@
     editor.style.setProperty('--appearance-main-surface', effective.main);
     editor.style.setProperty('--appearance-panel-background', effective.panel);
     for (const [token, color] of Object.entries(effective.tokens)) editor.style.setProperty('--appearance-' + token, color);
-    editor.style.setProperty('--appearance-primary-button', effective.tokens['primary-button']);
-    editor.style.setProperty('--appearance-primary-button-ink', effective.tokens['primary-button-ink']);
     const interactions = value.interaction_overrides || {};
     editor.style.setProperty('--appearance-selected-accent', interactions.panel_outline || '#55C7FF');
     editor.style.setProperty('--selection-body-background', interactions.item_selected
@@ -394,7 +411,7 @@
     player: ['player_override', 'player_style_override', 'compact_player_style', 'docked_compact_player_behavior', 'docked_compact_player_regular_style', 'compact_player_motion', 'floating_player_edge', 'loop_control_style'],
     interaction: ['interaction_overrides', 'selection_accent', 'action_button_outlines'],
     alerts: ['alert_family'],
-    album: ['album_details_layout', 'album_playing_row_animation', 'library_source_indicators'],
+    album: ['album_details_layout', 'album_playing_row_animation', 'album_art_quality_alert', 'library_source_indicators'],
   };
   const appearanceSectionFieldsForProfile = (section, profile) => (
     profile !== 'web_desktop' && section === 'player'
@@ -510,10 +527,11 @@
     const getState = () => {
       const comparable = comparableDraftState();
       const dirty = [...seekbarModes.values()].some(mode => mode.draft !== mode.saved)
-        || stableJson(comparable.baseDraft) !== stableJson(saved)
-        || stableJson(persistedDeviceProfiles(comparable.profiles)) !== stableJson(persistedDeviceProfiles(savedDeviceProfiles))
-        || Object.keys(errors).length > 0
-        || waveformColorUpdates.length > 0;
+        || effectiveJson(comparable.baseDraft) !== effectiveJson(saved)
+        || effectiveJson(persistedDeviceProfiles(comparable.profiles)) !== effectiveJson(persistedDeviceProfiles(savedDeviceProfiles))
+        || Object.keys(errors).length > 0;
+      // Recent waveform colours alone can still be saved, but they are no unsaved change to warn about
+      // (owner 2026-11-18: a setting changed and changed back asks nothing on leaving).
       const effective = resolveAppearance({ ...draft, player_override: draft.player_style_override || draft.player_override }), warnings = [];
       if (!draft.palette_id) for (const key of keys) {
         const label = key === 'main_surface_color' ? 'Main surface' : 'App bar and panels';
@@ -521,7 +539,7 @@
           if (contrastRatio(draft[key] || defaults[key], foreground) < 4.5) warnings.push(`${labelText} on ${label}`);
         }
       }
-      const canSave = dirty && !busy() && !Object.keys(errors).length;
+      const canSave = (dirty || waveformColorUpdates.length > 0) && !busy() && !Object.keys(errors).length;
       return { canEdit: !editBlocked(), seekbarMode: seekbarState().draft, saved: copy(saved), draft: copy(draft), revision, activeSection, activeDeviceProfile, deviceProfiles: copy(deviceProfiles), playerRecentSets: copy(playerRecentSets), errors: { ...errors }, inputValues: { ...inputValues }, effective,
         recentColors: [...recentColors], waveformColorUpdates: [...waveformColorUpdates], loading, saving, dirty, canSave, error, loadFailed, warnings, canChangeLoopStyle: mayChangeLoopStyle(),
         footer: { dirty, canSave, canRetry: dirty && Boolean(error), status: dirty ? 'Unsaved appearance changes' : 'Saved to your account' } };
@@ -557,6 +575,13 @@
           enabled: draft.selection_accent?.enabled !== false,
           color: selectedPalette.selectionAccent,
         };
+      }
+      // Going back to the saved palette restores what picking another one replaced, so a round trip leaves
+      // nothing to discard (owner 2026-11-18).
+      if (id === (saved.palette_id ?? null)) {
+        keys.forEach(key => { draft[key] = copy(saved[key]); });
+        draft.panel_index = saved.panel_index;
+        if (aggregate && activeDeviceProfile === 'web_desktop') draft.selection_accent = copy(saved.selection_accent);
       }
       keys.forEach(key => delete errors[key]); error = ''; syncInputs(true); notify();
     };
@@ -646,12 +671,17 @@
       promoteAggregate(); draft.album_details_layout = layout; error = ''; notify();
     };
     const setLibrarySourceIndicator = (field, enabled) => {
-      if (!Object.hasOwn(sourceIndicatorDefaults(), field) || typeof enabled !== 'boolean') throw new TypeError('Invalid library source indicator.');
+      if ((!librarySourceFields.includes(field) && field !== 'local_cover_badges') || typeof enabled !== 'boolean') throw new TypeError('Invalid library source indicator.');
       const next = normalizeSourceIndicators({ ...(draft.library_source_indicators || sourceIndicatorDefaults()), [field]: enabled });
       if (editBlocked()) return;
       promoteAggregate();
       draft.library_source_indicators = next;
       error = ''; notify();
+    };
+    const setAlbumArtQualityAlert = value => {
+      if (!['enabled', 'disabled'].includes(value)) throw new TypeError('Unknown art quality alert choice.');
+      if (editBlocked()) return;
+      promoteAggregate(); draft.album_art_quality_alert = value; error = ''; notify();
     };
     const setAlbumPlayingRowAnimation = value => {
       if (!['enabled', 'disabled'].includes(value)) throw new TypeError('Unknown playing-row animation.');
@@ -848,6 +878,7 @@
       } else if (section === 'album-page') {
         draft.album_details_layout = 'classic_bar';
         draft.album_playing_row_animation = 'enabled';
+        draft.album_art_quality_alert = 'enabled';
         draft.library_source_indicators = sourceIndicatorDefaults();
       } else if (section === 'alerts') {
         draft.alert_family = 'ember';
@@ -855,18 +886,20 @@
       else throw new TypeError('Unknown Appearance section.');
       error = ''; syncInputs(true); notify();
     };
-    const load = async () => {
+    // A background load follows a change made elsewhere: the editor stays usable, and edits made meanwhile win.
+    const load = async ({ background = false } = {}) => {
       if (loading || saving) return false;
-      const ownGeneration = ++generation; loading = true; error = ''; notify();
+      const ownGeneration = ++generation;
+      if (!background) { loading = true; error = ''; notify(); }
       try {
         const response = await request('GET');
         const preference = normalizePreferences(response), history = normalizeRecentColors(response.waveform_recent_colors);
-        if (ownGeneration !== generation) return false;
+        if (ownGeneration !== generation || (background && getState().dirty)) return false;
         aggregate = isAggregate(response); revision = aggregate && Number.isInteger(response.revision) ? response.revision : revision;
         playerRecentSets = aggregate ? normalizePlayerSets(response.player_recent_sets) : [];
         saved = preference; draft = copy(saved); deviceProfiles = profileApi.normalize(response.device_profiles, appearancePreferenceSections(saved)); savedDeviceProfiles = copy(deviceProfiles); pendingPlayerSet = null; recentColors = history; waveformColorUpdates = []; errors = {}; loadFailed = false; applyActiveDeviceSection(); syncInputs(); apply(copy(saved)); return true;
       } catch (_failure) {
-        if (ownGeneration === generation) { error = 'Backgrounds could not be loaded. Try again.'; loadFailed = true; } return false;
+        if (ownGeneration === generation && !background) { error = 'Backgrounds could not be loaded. Try again.'; loadFailed = true; } return false;
       } finally { if (ownGeneration === generation) { loading = false; notify(); } }
     };
     const save = async () => {
@@ -929,7 +962,7 @@
       recentColors = []; waveformColorUpdates = []; playerRecentSets = []; pendingPlayerSet = null; revision = 0;
       error = typeof message === 'string' ? message : ''; loading = false; saving = false; loadFailed = true; syncInputs(); notify();
     };
-    return { getState, setColor, setPalette, setPanelIndex, setPlayerMode, setCompactPlayerStyle, setDockedCompactPlayerBehavior, setDockedCompactPlayerRegularStyle, setCompactPlayerMotion, setFloatingPlayerEdge, setLoopControlStyle, setAlbumDetailsLayout, setAlbumPlayingRowAnimation, setLibrarySourceIndicator, setAlertFamily, setPlayerColor, setWaveformColor, restoreWaveformColors,
+    return { getState, setColor, setPalette, setPanelIndex, setPlayerMode, setCompactPlayerStyle, setDockedCompactPlayerBehavior, setDockedCompactPlayerRegularStyle, setCompactPlayerMotion, setFloatingPlayerEdge, setLoopControlStyle, setAlbumDetailsLayout, setAlbumPlayingRowAnimation, setAlbumArtQualityAlert, setLibrarySourceIndicator, setAlertFamily, setPlayerColor, setWaveformColor, restoreWaveformColors,
       configureSeekbar(mode, applyMode, readMode = () => mode) {
         readSeekbarMode = readMode; applySeekbarMode = applyMode;
         if (!seekbarConfigured) { seekbarModes.clear(); seekbarConfigured = true; }
@@ -982,7 +1015,26 @@
     const tracks = [['1', 'Mystery Train', '6:53'], ['2', 'My New World', '16:20'], ['3', 'We All Need Some Light', '5:45'], ['4', 'Duel With The Devil', '26:43']];
     return `<div class="appearance-album-preview__table"><div class="appearance-album-preview__table-head"><span></span><b>#</b><strong>Track</strong><em>Length</em></div>${tracks.map(([number, title, length], index) => `<div class="appearance-album-preview__track${index === 0 ? ' is-playing' : ''}"><button type="button" tabindex="-1" aria-label="Play ${title}">▶</button><b>${number}</b><strong>${title}</strong><em>${length}</em></div>`).join('')}<div class="appearance-album-preview__total"><strong>Total Length: 1h 17m 13s</strong></div></div>`;
   }
-  function albumPageMarkup({ mobile = false } = {}) {
+  // Album page samples are built by the runtime's own GalleryCard, AlbumArtbox and CoverSourceBadge builders, which
+  // the bridge-mounted editor passes in, so each sample always has every element its switches control.
+  const sampleCoverHtml = (from, to) => `<img alt="" src="data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><linearGradient id="g" x2="1" y2="1"><stop stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient><rect width="8" height="8" fill="url(#g)"/></svg>`)}">`;
+  function albumSourcePreviewMarkup({ galleryCard, artbox }) {
+    const samples = [
+      ['hoard', 'Sheet Music', '1974', ['#4a3a5e', '#9b6ab0'], true],
+      ['new_arrivals', 'Deceptive Bends', '1977', ['#1f4b52', '#57a8a0'], false],
+      ['main', 'How Dare You!', '1976', ['#5b3424', '#c8873b'], false],
+    ];
+    return samples.map(([source, title, year, colors, hasDuplicateFiles]) => galleryCard({
+      identity: `appearance-sample-${source}`, title, artist: '10cc', year, trackCount: 10, lengthDisplay: '41m 3s',
+      displayMode: 'cards', sourceCategories: [source], hasDuplicateFiles,
+      artboxHtml: artbox({ state: 'ready', label: `Album cover for ${title}`, coverHtml: sampleCoverHtml(...colors) }),
+    })).join('');
+  }
+  function coverBadgePreviewMarkup({ artbox, coverSourceBadge }) {
+    return [['downloaded', 'Loaded from Deezer', ['#2c3e5c', '#7aa0c8']], ['local', 'Local cover downloaded from Deezer', ['#5b3424', '#c8873b']]]
+      .map(([kind, caption, colors]) => `<figure class="appearance-cover-badge-preview__sample" data-cover-badge-sample="${kind}"><span class="appearance-cover-badge-preview__art">${artbox({ state: 'ready', label: caption, coverHtml: sampleCoverHtml(...colors) })}${coverSourceBadge('deezer', { artist: '10cc', album: 'How Dare You!' })}</span><figcaption>${caption}</figcaption></figure>`).join('');
+  }
+  function albumPageMarkup({ mobile = false, components }) {
     const layouts = mobile ? [
       ['classic_bar', 'Large cover', 'Full-width artwork with album information in the Gallery Bar.'],
       ['stacked_bar', 'Compact cover', 'Small artwork beside the album information.'],
@@ -992,7 +1044,7 @@
       ['stacked_bar', 'Stacked Bar', 'Identity and metadata use two header lines.'],
       ['editorial_canvas', 'Editorial Canvas', 'Art and large album identity lead the page.'],
     ];
-    return `<section class="appearance-background-editor appearance-album-page" aria-labelledby="appearance-album-page-title"><div class="appearance-section-heading"><div><h3 id="appearance-album-page-title">Album page</h3><p class="background-intro">Choose the Album Details composition and current-track motion.</p></div><span>Draft preview</span></div><div class="appearance-album-page__workspace"><section class="appearance-album-page__controls" aria-labelledby="appearance-album-layout-title"><div class="appearance-subsection-heading"><div><h4 id="appearance-album-layout-title">Album Details layout</h4><p class="background-help">Choose how the header, art, and album information are arranged.</p></div></div><div class="appearance-album-layout-grid">${layouts.map(([value, label, description]) => `<button class="appearance-album-layout-card" type="button" data-album-details-layout="${value}" aria-pressed="false"><span class="appearance-album-layout-card__diagram appearance-album-layout-card__diagram--${value}" aria-hidden="true"><i></i><b></b><em></em><u></u></span><strong>${label}</strong><small>${description}</small></button>`).join('')}</div><div class="appearance-album-motion"><div><strong>Currently playing animation</strong><p class="background-help">Use perimeter motion on the active track. Reduced motion keeps a static accent outline.</p></div><div class="appearance-segmented" role="group" aria-label="Currently playing animation"><button type="button" data-album-playing-row-animation="enabled" aria-pressed="false">On</button><button type="button" data-album-playing-row-animation="disabled" aria-pressed="false">Off</button></div></div><div class="appearance-subsection-heading"><div><h4>Library sources</h4><p class="background-help">Keep at least one source indicator enabled. Warning icons remain visible independently.</p></div></div>${[['card_colors', 'Color cards by library source'], ['hover_outline_colors', 'Color hover outlines by library source'], ['icons', 'Show library source icons']].map(([field, label]) => `<div class="appearance-album-motion"><strong>${label}</strong><div class="appearance-segmented" role="group" aria-label="${label}"><button type="button" data-library-source-indicator="${field}" aria-pressed="false">On</button></div></div>`).join('')}</section><section class="appearance-live-preview appearance-album-page__preview"><div class="appearance-preview-heading"><div><h4>Live preview</h4><p class="background-help">The state switch previews behavior; it is not saved.</p></div><div class="appearance-segmented" role="group" aria-label="Album preview state"><button type="button" data-album-preview-state="present" aria-pressed="true">Present</button><button type="button" data-album-preview-state="missing" aria-pressed="false">Missing</button></div></div><div class="appearance-album-preview" data-album-page-live-preview data-layout="classic_bar" data-preview-state="present"><header class="appearance-album-preview__bar"><div class="appearance-album-preview__identity"><strong><span>Transatlantic</span><i>•</i><span>SMPTe - The Roine Stolt Mixes</span><i>•</i><span>2003</span></strong><small><span>2003</span><i>•</i><span>ALBUM</span></small></div><span class="appearance-album-preview__type">ALBUM</span><div class="appearance-album-preview__actions"><button type="button" data-album-preview-file-action aria-label="Edit tags">${previewPencilIcon}</button><button type="button" data-album-preview-file-action aria-label="Open folder">${previewFolderIcon}</button><button type="button" aria-label="Close">${previewCloseIcon}</button></div></header><div class="appearance-album-preview__body"><div class="appearance-album-preview__art" aria-label="Missing album artwork"><span></span></div><div class="appearance-album-preview__content"><div class="appearance-album-preview__editorial-copy"><h5>SMPTe - The Roine Stolt Mixes</h5><p>Transatlantic <i>•</i> 2003 <i>•</i> ALBUM</p></div><div data-album-preview-present>${albumPreviewTableMarkup()}</div><div data-album-preview-missing hidden>${previewOnPageAlertMarkup()}</div></div></div></div></section></div><div class="background-request-error" data-background-request-error hidden></div><div class="background-actions"></div></section>`;
+    return `<section class="appearance-background-editor appearance-album-page" aria-labelledby="appearance-album-page-title"><div class="appearance-section-heading"><div><h3 id="appearance-album-page-title">Album page</h3><p class="background-intro">Choose the Album Details composition, current-track motion, library source markers, and cover badges.</p></div><span>Draft preview</span></div><div class="appearance-album-page__groups"><section class="appearance-album-page__panel" aria-labelledby="appearance-album-layout-title"><div class="appearance-album-page__controls"><div class="appearance-subsection-heading"><div><h4 id="appearance-album-layout-title">Album Details layout</h4><p class="background-help">Choose how the header, art, and album information are arranged.</p></div></div><div class="appearance-album-layout-grid">${layouts.map(([value, label, description]) => `<button class="appearance-album-layout-card" type="button" data-album-details-layout="${value}" aria-pressed="false"><span class="appearance-album-layout-card__diagram appearance-album-layout-card__diagram--${value}" aria-hidden="true"><i></i><b></b><em></em><u></u></span><strong>${label}</strong><small>${description}</small></button>`).join('')}</div><div class="appearance-album-motion"><div><strong>Currently playing animation</strong><p class="background-help">Use perimeter motion on the active track. Reduced motion keeps a static accent outline.</p></div>${ButtonComponent.renderTextSwitch({ variant: 'compact', label: 'Currently playing animation', attribute: 'data-album-playing-row-animation-switch' })}</div><div class="appearance-album-motion"><strong>Show art quality alert on album details page</strong>${ButtonComponent.renderTextSwitch({ variant: 'compact', label: 'Show art quality alert on album details page', attribute: 'data-album-art-quality-alert-switch' })}</div></div><div class="appearance-live-preview appearance-album-page__preview"><div class="appearance-album-page__preview-sticky"><div class="appearance-preview-heading"><div><h4>Preview</h4><p class="background-help">The state switch previews behavior; it is not saved.</p></div><div class="appearance-segmented" role="group" aria-label="Album preview state"><button type="button" data-album-preview-state="present" aria-pressed="true">Present</button><button type="button" data-album-preview-state="missing" aria-pressed="false">Missing</button></div></div><div class="appearance-album-preview" data-album-page-live-preview data-layout="classic_bar" data-preview-state="present"><header class="appearance-album-preview__bar"><div class="appearance-album-preview__identity"><strong><span>Transatlantic</span><i>•</i><span>SMPTe - The Roine Stolt Mixes</span><i>•</i><span>2003</span></strong><small><span>2003</span><i>•</i><span>ALBUM</span></small></div><span class="appearance-album-preview__type">ALBUM</span><div class="appearance-album-preview__actions"><button type="button" data-album-preview-file-action aria-label="Edit tags">${previewPencilIcon}</button><button type="button" data-album-preview-file-action aria-label="Open folder">${previewFolderIcon}</button><button type="button" aria-label="Close">${previewCloseIcon}</button></div></header><div class="appearance-album-preview__body"><div class="appearance-album-preview__art" aria-label="Missing album artwork"><span></span>${AlertComponent.buildSmallAlertHtml({ severity: 'warning', message: 'Poor art quality', className: 'album-details-art-quality-alert' })}</div><div class="appearance-album-preview__content"><div class="appearance-album-preview__editorial-copy"><h5>SMPTe - The Roine Stolt Mixes</h5><p>Transatlantic <i>•</i> 2003 <i>•</i> ALBUM</p></div><div data-album-preview-present>${albumPreviewTableMarkup()}</div><div data-album-preview-missing hidden>${previewOnPageAlertMarkup()}</div></div></div></div></div></div></section><section class="appearance-album-page__panel" aria-labelledby="appearance-album-sources-title"><div class="appearance-album-page__controls"><div class="appearance-subsection-heading"><div><h4 id="appearance-album-sources-title">Library sources</h4><p class="background-help">How Hoard and New Arrivals albums are marked in the gallery.</p></div></div>${[['card_colors', 'Color cards by library source'], ['hover_outline_colors', 'Color hover outlines by library source'], ['icons', 'Show library source icons']].map(([field, label]) => `<div class="appearance-album-motion"><strong>${label}</strong>${ButtonComponent.renderTextSwitch({ variant: 'compact', label, attribute: 'data-library-source-indicator', value: field })}</div>`).join('')}</div><div class="appearance-live-preview appearance-album-page__preview"><div class="appearance-preview-heading"><div><h4>Gallery preview</h4><p class="background-help">Sample cards are shown hovered.</p></div></div><div class="appearance-source-preview" data-library-source-scope data-component-preview-hover data-album-page-sample inert>${albumSourcePreviewMarkup(components)}</div></div></section><section class="appearance-album-page__panel" aria-labelledby="appearance-album-covers-title"><div class="appearance-album-page__controls"><div class="appearance-subsection-heading"><div><h4 id="appearance-album-covers-title">Covers</h4><p class="background-help">A cover downloaded from an online provider keeps that provider's badge.</p></div></div><div class="appearance-album-motion"><strong>Display provider badge for local covers</strong>${ButtonComponent.renderTextSwitch({ variant: 'compact', label: 'Display provider badge for local covers', attribute: 'data-library-source-indicator', value: 'local_cover_badges' })}</div></div><div class="appearance-live-preview appearance-album-page__preview"><div class="appearance-preview-heading"><div><h4>Cover preview</h4></div></div><div class="appearance-cover-badge-preview" data-cover-badge-preview data-component-preview-hover data-album-page-sample inert>${coverBadgePreviewMarkup(components)}</div></div></section></div><div class="background-request-error" data-background-request-error hidden></div><div class="background-actions"></div></section>`;
   }
   const defaultSelectionAccent = { enabled: true, color: '#34CA78' };
   const mutedInteractionColors = ['#35506B', '#526B8B', '#4F665D', '#737548', '#785568', '#855F4F', '#666B72'];
@@ -1070,7 +1122,7 @@
         </div>
       </div>
       </div>
-      <section class="player-seekbar-mode" aria-labelledby="appearance-seekbar-style-label"><h4 id="appearance-seekbar-style-label">Seekbar style</h4><p class="background-help">Choose the player seekbar style. Changes apply after Save.</p><div class="appearance-section player-seekbar-options"><label class="appearance-option"><input type="radio" name="seekbar-mode" value="default" ${seekbarMode === 'default' ? 'checked' : ''} data-appearance-seekbar-mode="default"><span>Default seekbar</span></label><label class="appearance-option"><input type="radio" name="seekbar-mode" value="waveform" ${waveformSelected ? 'checked' : ''} data-appearance-seekbar-mode="waveform"><span>Waveform seekbar</span></label>${mobile ? `<label class="appearance-option"><input type="radio" name="seekbar-mode" value="thin" ${seekbarMode === 'thin' ? 'checked' : ''} data-appearance-seekbar-mode="thin"><span>Thin progress line</span></label>` : ''}</div></section>
+      <section class="player-seekbar-mode" aria-labelledby="appearance-seekbar-style-label"><h4 id="appearance-seekbar-style-label">Seekbar style</h4><p class="background-help">Choose the player seekbar style. Changes apply after Save.</p><div class="appearance-section player-seekbar-options"><label class="appearance-option ui-radio-option"><input type="radio" name="seekbar-mode" value="default" ${seekbarMode === 'default' ? 'checked' : ''} data-appearance-seekbar-mode="default"><span>Default seekbar</span></label><label class="appearance-option ui-radio-option"><input type="radio" name="seekbar-mode" value="waveform" ${waveformSelected ? 'checked' : ''} data-appearance-seekbar-mode="waveform"><span>Waveform seekbar</span></label>${mobile ? `<label class="appearance-option ui-radio-option"><input type="radio" name="seekbar-mode" value="thin" ${seekbarMode === 'thin' ? 'checked' : ''} data-appearance-seekbar-mode="thin"><span>Thin progress line</span></label>` : ''}</div></section>
       <div class="player-editor-workspace">
         <div class="player-editor-controls">
           <section class="player-theme-suggestions" aria-labelledby="appearance-player-themes-label"><h4 id="appearance-player-themes-label">Player themes</h4><p class="background-help">Choose a complete starting style, then adjust any individual color below.</p><div class="player-theme-grid">${playerThemes.map(theme => `<button type="button" class="player-theme-card" data-player-theme="${theme.id}" aria-pressed="false" title="${theme.description}" style="--theme-surface-start:${theme.style.surface.start};--theme-surface-end:${theme.style.surface.end};--theme-surface-angle:${theme.style.surface.angle}deg;--theme-control:${theme.style.controls.fill};--theme-wave-fill:${theme.style.waveform.fill};--theme-wave-edge:${theme.style.waveform.edge}"><span class="player-theme-swatch"><i></i><b></b></span><strong>${theme.name}</strong></button>`).join('')}</div></section>
@@ -1129,6 +1181,8 @@
       if (typeof window.CustomEvent === 'function') window.dispatchEvent?.(new window.CustomEvent('album-haven-appearance-change'));
     };
     applySavedTheme(initial);
+    // The one message for a session that ended (signed out elsewhere or expired), whichever request saw it first.
+    const SESSION_EXPIRED_MESSAGE = 'Your session changed or expired. Sign in again, then try again.';
     const clearSession = (message = '') => { ++sessionGeneration; csrfToken = ''; loaded = false; controller.clear(message); savedPlayerColors = null; clearTheme(root); if (typeof window.CustomEvent === 'function') window.dispatchEvent?.(new window.CustomEvent('album-haven-appearance-change')); };
     const request = async (method, payload) => {
       const ownSession = sessionGeneration;
@@ -1141,7 +1195,7 @@
         let failureData = null;
         try { failureData = await response.json(); } catch (_error) {}
         if (ownSession !== sessionGeneration) throw new Error('Session changed.');
-        if (response.status === 401 || (response.status === 403 && failureData?.error !== 'loop_style_forbidden') || (response.redirected && new URL(response.url, window.location.href).pathname === '/login')) clearSession('Your session changed or expired. Sign in again, then try loading backgrounds again.');
+        if (response.status === 401 || (response.status === 403 && failureData?.error !== 'loop_style_forbidden') || (response.redirected && new URL(response.url, window.location.href).pathname === '/login')) clearSession(SESSION_EXPIRED_MESSAGE);
         const failure = new Error('Appearance unavailable.'); failure.status = response.status; failure.data = failureData; throw failure;
       }
       const data = await response.json();
@@ -1153,7 +1207,7 @@
     controller.setDeviceProfile(window.AlbumHavenDevicePreferences?.profile?.() || 'web_desktop');
     const applyEditorPreview = () => applySavedTheme(mounted ? controller.getMainPreview() : controller.getState().saved);
     controller.subscribe(applyEditorPreview);
-    const load = async () => { const result = await controller.load(); if (result) loaded = true; return result; };
+    const load = async options => { const result = await controller.load(options); if (result) loaded = true; return result; };
     let footerDispose = null, mountedFooter = null, restoreFooterTheme = null;
     const mountSharedFooter = (localHost, options) => {
       footerDispose?.(); footerDispose = null;
@@ -1168,7 +1222,18 @@
         });
         localHost.remove(); dialogHost.hidden = false;
       }
-      footerDispose = window.EditorPage?.mountFooter?.(mountedFooter, { status: 'Saved to your account', ...options, resetLabel: isPhoneEditor() ? 'Reset' : options.resetLabel }) || null;
+      // SETTINGS-NETZERO-01 (owner): the Settings dialog's Cancel is always enabled and always closes Settings by the
+      // close button's path, so a draft that really differs from the saved appearance asks in the same discard dialog
+      // and edits that add up to the saved state close without asking. A clean draft still drops what Cancel owns
+      // (such as unsaved recent waveform colours) first. The phone Settings page is not a dialog: its Cancel discards
+      // in place and is disabled for a clean draft, as on main.
+      const secondary = mountedFooter === dialogHost && typeof window.closeUtilityModal === 'function'
+        ? { ...options.secondary, action: () => {
+          if (isPhoneEditor()) { options.secondary?.action?.(); return; }
+          if (!controller.getState().dirty) options.secondary?.action?.();
+          window.closeUtilityModal();
+        } } : options.secondary;
+      footerDispose = window.EditorPage?.mountFooter?.(mountedFooter, { status: 'Saved to your account', ...options, secondary, resetLabel: isPhoneEditor() ? 'Reset' : options.resetLabel }) || null;
       mountedFooter.querySelector('[data-background-reset]')?.setAttribute('aria-label', options.resetLabel || 'Reset');
       return mountedFooter;
     };
@@ -1180,6 +1245,7 @@
       applySavedTheme(controller.getState().saved);
     };
     const isPhoneEditor = () => window.AlbumHavenDevicePreferences?.profile?.() === 'mobile';
+    const cancelDisabled = state => isPhoneEditor() && (state.loading || state.saving || !state.dirty);
     const mountDeviceProfileControls = editor => {
       const fields = document.createElement('fieldset');
       fields.className = 'appearance-device-fields';
@@ -1205,11 +1271,14 @@
         if (mode && !mode.disabled) controller.setDeviceSectionMode(mode.getAttribute('data-appearance-device-mode'));
       });
       return state => {
-        const busy = state.loading || state.saving || state.loadFailed;
+        // Owner (11-09, UI-MOBILE-SETTINGS): the first load only confirms the values the page bootstrapped with,
+        // so the editor ignores input while it runs instead of dimming every control and flashing the page.
+        editor.inert = Boolean(state.loading);
+        const busy = state.saving || state.loadFailed;
         controls.querySelectorAll('[data-appearance-device]').forEach(button => {
           const profile = button.getAttribute('data-appearance-device');
+          // Owner (11-09, UI-MOBILE-SETTINGS): a phone shows the same device selector, with only Mobile unlocked.
           button.disabled = profile === 'tv' || busy || (isPhoneEditor() && profile !== 'mobile');
-          button.hidden = isPhoneEditor() && profile !== 'mobile';
           button.setAttribute('aria-disabled', String(button.disabled));
           button.setAttribute('aria-pressed', String(profile === state.activeDeviceProfile));
         });
@@ -1241,7 +1310,7 @@
       let drawnPalette;
       const sync = state => {
         if (mounted !== editor) return;
-        const disabled = state.loading || state.saving || state.loadFailed, preference = state.draft, effective = state.effective;
+        const disabled = state.saving || state.loadFailed, preference = state.draft, effective = state.effective;
         editor.setAttribute('aria-busy', String(state.loading || state.saving));
         editor.querySelectorAll('button,input').forEach(element => { element.disabled = disabled; });
         syncDeviceProfile(state);
@@ -1268,8 +1337,8 @@
         syncAppearanceAlert(find('[data-background-warning]'), state.warnings.length ? `Low contrast: ${state.warnings.join('; ')}. Some text may be hard to read. You can still save these colors.` : '', 'warning');
         syncAppearanceAlert(find('[data-background-request-error]'), state.error);
         footerFind('[data-background-reset]').disabled = !state.canEdit;
-        footerFind('[data-background-cancel]').disabled = state.loading || state.saving || !state.dirty;
-        footerFind('[data-background-save]').disabled = !state.canSave; footerFind('[data-background-save]').textContent = state.saving ? 'Saving…' : 'Save';
+        footerFind('[data-background-cancel]').disabled = cancelDisabled(state);
+        const saveButton = footerFind('[data-background-save]'); saveButton.disabled = !state.canSave; (saveButton.querySelector('.ui-button__content') || saveButton).textContent = state.saving ? 'Saving…' : 'Save';
         footerFind('[data-background-retry]').hidden = !state.loadFailed; footerFind('[data-background-retry]').disabled = state.loading || state.saving;
         footerFind('.editor-footer-status').textContent = state.loading ? 'Loading your appearance…' : state.saving ? 'Saving appearance…' : (state.error || state.loadFailed) ? '' : state.dirty ? 'Unsaved appearance changes' : 'Saved to your account';
       };
@@ -1309,7 +1378,7 @@
       };
     const sync = state => {
       if (mounted !== editor) return;
-        const disabled = state.loading || state.saving || state.loadFailed;
+        const disabled = state.saving || state.loadFailed;
         editor.setAttribute('aria-busy', String(state.loading || state.saving));
         editor.querySelectorAll('button').forEach(button => { button.disabled = disabled; });
         syncDeviceProfile(state);
@@ -1327,7 +1396,7 @@
         syncAppearanceAlert(find('[data-background-request-error]'), state.error);
         const findFooter = selector => footerHost.querySelector(selector);
         findFooter('[data-background-reset]').disabled = !state.canEdit;
-        findFooter('[data-background-cancel]').disabled = state.loading || state.saving || !state.dirty;
+        findFooter('[data-background-cancel]').disabled = cancelDisabled(state);
         const saveButton = findFooter('[data-background-save]'); saveButton.disabled = !state.canSave; (saveButton.querySelector('.ui-button__content') || saveButton).textContent = state.saving ? 'Saving…' : 'Save';
         findFooter('[data-background-retry]').hidden = !state.loadFailed;
         findFooter('.editor-footer-status').textContent = state.loading ? 'Loading your appearance…' : state.saving ? 'Saving appearance…' : state.dirty ? 'Unsaved appearance changes' : 'Saved to your account';
@@ -1340,7 +1409,7 @@
       unsubscribe = controller.subscribe(sync); sync(controller.getState()); if (!loaded) void load(); return unmount;
     };
     const mountAlbumPage = host => {
-      unmount(); remountEditor = () => mountAlbumPage(host); host.innerHTML = albumPageMarkup({ mobile: isPhoneEditor() }); mounted = host.querySelector('.appearance-album-page');
+      unmount(); remountEditor = () => mountAlbumPage(host); host.innerHTML = albumPageMarkup({ mobile: isPhoneEditor(), components: { galleryCard: window.buildGalleryCardHtml, artbox: window.buildAlbumArtboxHtml, coverSourceBadge: window.buildTrackModalCoverSourceBadge } }); mounted = host.querySelector('.appearance-album-page');
     controller.setActiveSection('album-page');
     const editor = mounted;
     const syncDeviceProfile = mountDeviceProfileControls(editor);
@@ -1354,21 +1423,27 @@
       });
     const sync = state => {
       if (mounted !== editor) return;
-        const disabled = state.loading || state.saving || state.loadFailed;
+        const disabled = state.saving || state.loadFailed;
         editor.setAttribute('aria-busy', String(state.loading || state.saving));
         editor.querySelectorAll('button').forEach(button => { button.disabled = disabled; });
         syncDeviceProfile(state);
         editor.querySelectorAll('[data-album-details-layout]').forEach(button => button.setAttribute('aria-pressed', String(button.getAttribute('data-album-details-layout') === state.draft.album_details_layout)));
-        editor.querySelectorAll('[data-album-playing-row-animation]').forEach(button => button.setAttribute('aria-pressed', String(button.getAttribute('data-album-playing-row-animation') === state.draft.album_playing_row_animation)));
+        ButtonComponent.syncTextSwitch(editor.querySelector('[data-album-playing-row-animation-switch]'), state.draft.album_playing_row_animation !== 'disabled');
+        ButtonComponent.syncTextSwitch(editor.querySelector('[data-album-art-quality-alert-switch]'), state.draft.album_art_quality_alert !== 'disabled');
         const indicators = state.draft.library_source_indicators || sourceIndicatorDefaults();
         editor.querySelectorAll('[data-library-source-indicator]').forEach(button => {
-          const field = button.getAttribute('data-library-source-indicator'), enabled = indicators[field];
-          button.setAttribute('aria-pressed', String(enabled));
-          button.textContent = enabled ? 'On' : 'Off';
-          const lastIndicator = enabled && Object.values(indicators).filter(Boolean).length === 1;
+          const field = button.getAttribute('data-library-source-indicator');
+          const enabled = Boolean(field === 'local_cover_badges' ? localCoverBadgesEnabled(indicators) : indicators[field]);
+          ButtonComponent.syncTextSwitch(button, enabled);
+          const lastIndicator = enabled && librarySourceFields.includes(field)
+            && librarySourceFields.filter(name => indicators[name]).length === 1;
           button.disabled = disabled || !state.canEdit || lastIndicator;
           button.title = lastIndicator ? 'Keep at least one source indicator enabled' : '';
         });
+        const sourcePreview = editor.querySelector('[data-library-source-scope]');
+        for (const field of librarySourceFields) sourcePreview.setAttribute('data-library-source-' + field.replaceAll('_', '-'), String(indicators[field]));
+        editor.querySelector('[data-cover-badge-preview]').setAttribute('data-local-cover-badges', String(localCoverBadgesEnabled(indicators)));
+        for (const sample of editor.querySelectorAll('[data-album-page-sample]')) applyDraftEditorTheme(state.draft, sample);
         editor.querySelectorAll('[data-album-preview-state]').forEach(button => button.setAttribute('aria-pressed', String(button.getAttribute('data-album-preview-state') === previewState)));
         const preview = editor.querySelector('[data-album-page-live-preview]');
         applyDraftEditorTheme(state.draft, preview);
@@ -1378,10 +1453,11 @@
         editor.querySelector('[data-album-preview-missing]').hidden = previewState !== 'missing';
         editor.querySelectorAll('[data-album-preview-file-action]').forEach(button => { button.disabled = disabled || previewState === 'missing'; });
         preview.setAttribute('data-album-playing-row-animation', state.draft.album_playing_row_animation || 'enabled');
+        preview.setAttribute('data-album-art-quality-alert', state.draft.album_art_quality_alert || 'enabled');
         syncAppearanceAlert(editor.querySelector('[data-background-request-error]'), state.error);
         const findFooter = selector => footerHost.querySelector(selector);
         findFooter('[data-background-reset]').disabled = !state.canEdit;
-        findFooter('[data-background-cancel]').disabled = state.loading || state.saving || !state.dirty;
+        findFooter('[data-background-cancel]').disabled = cancelDisabled(state);
         const saveButton = findFooter('[data-background-save]'); saveButton.disabled = !state.canSave; (saveButton.querySelector('.ui-button__content') || saveButton).textContent = state.saving ? 'Saving…' : 'Save';
         findFooter('[data-background-retry]').hidden = !state.loadFailed;
         findFooter('.editor-footer-status').textContent = state.loading ? 'Loading your appearance…' : state.saving ? 'Saving appearance…' : state.dirty ? 'Unsaved appearance changes' : 'Saved to your account';
@@ -1389,10 +1465,10 @@
       editor.addEventListener('click', event => {
         const button = event.target.closest('button'); if (!button || button.disabled) return;
         if (button.hasAttribute('data-album-details-layout')) controller.setAlbumDetailsLayout(button.getAttribute('data-album-details-layout'));
-        else if (button.hasAttribute('data-album-playing-row-animation')) controller.setAlbumPlayingRowAnimation(button.getAttribute('data-album-playing-row-animation'));
+        else if (button.hasAttribute('data-album-playing-row-animation-switch')) controller.setAlbumPlayingRowAnimation(button.getAttribute('aria-pressed') === 'true' ? 'disabled' : 'enabled');
+        else if (button.hasAttribute('data-album-art-quality-alert-switch')) controller.setAlbumArtQualityAlert(button.getAttribute('aria-pressed') === 'true' ? 'disabled' : 'enabled');
         else if (button.hasAttribute('data-library-source-indicator')) {
-          const field = button.getAttribute('data-library-source-indicator');
-          controller.setLibrarySourceIndicator(field, !controller.getState().draft.library_source_indicators[field]);
+          controller.setLibrarySourceIndicator(button.getAttribute('data-library-source-indicator'), button.getAttribute('aria-pressed') !== 'true');
         }
         else if (button.hasAttribute('data-album-preview-state')) { previewState = button.getAttribute('data-album-preview-state'); sync(controller.getState()); }
       });
@@ -1413,7 +1489,7 @@
       find('.background-status').hidden = true;
     const sync = state => {
       if (mounted !== editor) return;
-        const disabled = state.loading || state.saving || state.loadFailed;
+        const disabled = state.saving || state.loadFailed;
         editor.setAttribute('aria-busy', String(state.loading || state.saving));
         editor.querySelectorAll('button,input').forEach(element => { element.disabled = disabled; });
         syncDeviceProfile(state);
@@ -1440,7 +1516,7 @@
         preview.style.setProperty('--navigation-tree-selection-accent-width', accent.enabled ? '3px' : '0px');
         syncAppearanceAlert(find('[data-background-request-error]'), state.error);
         footerFind('[data-background-reset]').disabled = !state.canEdit;
-        footerFind('[data-background-cancel]').disabled = state.loading || state.saving || !state.dirty;
+        footerFind('[data-background-cancel]').disabled = cancelDisabled(state);
         footerFind('[data-background-save]').disabled = !state.canSave;
         footerFind('[data-background-retry]').hidden = !state.loadFailed; footerFind('[data-background-retry]').disabled = state.loading || state.saving;
         footerFind('.editor-footer-status').textContent = state.loading ? 'Loading your appearance…' : state.saving ? 'Saving appearance…' : (state.error || state.loadFailed) ? '' : state.dirty ? 'Unsaved appearance changes' : 'Saved to your account';
@@ -1495,7 +1571,7 @@
           if (restoreModeFocus) mounted.querySelector(`[data-appearance-seekbar-mode="${state.seekbarMode}"]`)?.focus();
           return;
         }
-        const disabled = state.loading || state.saving || state.loadFailed, custom = Boolean(state.draft.player_style_override || state.draft.player_override);
+        const disabled = state.saving || state.loadFailed, custom = Boolean(state.draft.player_style_override || state.draft.player_override);
         editor.querySelectorAll('[data-appearance-seekbar-mode]').forEach(radio => { radio.checked = radio.value === state.seekbarMode; });
         editor.setAttribute('aria-busy', String(state.loading || state.saving));
         editor.querySelectorAll('button,input').forEach(element => { element.disabled = disabled; });
@@ -1598,7 +1674,7 @@
         ].filter(Boolean).join(' ');
         syncAppearanceAlert(find('[data-background-request-error]'), state.error);
         footerFind('[data-background-reset]').disabled = !state.canEdit;
-        footerFind('[data-background-cancel]').disabled = state.loading || state.saving || !state.dirty;
+        footerFind('[data-background-cancel]').disabled = cancelDisabled(state);
         const saveButton = footerFind('[data-background-save]'); saveButton.disabled = !state.canSave; (saveButton.querySelector('.ui-button__content') || saveButton).textContent = state.saving ? 'Saving…' : 'Save';
         footerFind('[data-background-retry]').hidden = !state.loadFailed; footerFind('[data-background-retry]').disabled = state.loading || state.saving;
         footerFind('.editor-footer-status').textContent = state.loading ? 'Loading your appearance…' : state.saving ? 'Saving appearance…' : (state.error || state.loadFailed) ? '' : state.dirty ? 'Unsaved appearance changes' : 'Saved to your account';
@@ -1666,7 +1742,7 @@
       const response = await originalFetch(input, init);
       let sameOrigin = false;
       try { sameOrigin = new URL(typeof input === 'string' ? input : input.url, window.location.href).origin === window.location.origin; } catch (_failure) {}
-      if (sameOrigin && (response.status === 401 || (response.redirected && new URL(response.url, window.location.href).pathname === '/login'))) clearSession();
+      if (sameOrigin && (response.status === 401 || (response.redirected && new URL(response.url, window.location.href).pathname === '/login'))) clearSession(SESSION_EXPIRED_MESSAGE);
       return response;
     };
     document.addEventListener('click', event => {
@@ -1692,7 +1768,10 @@
       if (profile !== previous.activeDeviceProfile) remountEditor?.();
       applyEditorPreview();
     });
-    return { controller, mount, mountSeekbar, mountSelectionAccent, mountAlerts, mountAlbumPage, unmount, allowLeave, clearSession, load,
+    // Every page that finds the session ended asks here first: an open appearance editor shows why its draft is
+    // gone and keeps its page, where the user signs in again; any other page goes to sign-in.
+    const sessionExpired = () => { clearSession(SESSION_EXPIRED_MESSAGE); return Boolean(mounted); };
+    return { controller, mount, mountSeekbar, mountSelectionAccent, mountAlerts, mountAlbumPage, unmount, allowLeave, clearSession, sessionExpired, load,
       setLoopCreateAllowed(value) { const next = value === true; if (next === loopCreateAllowed) return; loopCreateAllowed = next; controller.reconcileLoopCapability(); },
       getSavedLoopControlStyle: () => controller.getState().saved.loop_control_style === 'companion' ? 'companion' : 'capsule',
       getSavedPlayerColors: () => savedPlayerColors ? { ...savedPlayerColors } : null };

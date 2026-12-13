@@ -1,4 +1,4 @@
-"""A split name's undecided albums (owner, 2026-11-18): recordings first, then the folder they
+"""A split name's undecided albums: recordings first, then the folder they
 share with one artist's decided albums; disagreements and ties stay undecided."""
 from __future__ import annotations
 
@@ -62,16 +62,16 @@ def test_under_two_is_weak_evidence_and_nothing_is_none():
 
 
 def test_the_artist_folder_is_the_album_folder_s_parent_and_a_disc_folder_is_part_of_the_album():
-    assert album_folders(["3:Amarok PL/Live 2004/CD1", "3:Amarok PL/Live 2004/CD2"]) == (
-        "3:Amarok PL/Live 2004", "3:Amarok PL")
-    assert album_folders(["3:Amarok PL/Live"]) == ("3:Amarok PL/Live", "3:Amarok PL")
+    assert album_folders(["3:Avelok PL/Live 2004/CD1", "3:Avelok PL/Live 2004/CD2"]) == (
+        "3:Avelok PL/Live 2004", "3:Avelok PL")
+    assert album_folders(["3:Avelok PL/Live"]) == ("3:Avelok PL/Live", "3:Avelok PL")
     assert album_folders(["3:Live"]) is None, "an album directly under the root has no artist folder"
     assert album_folders(["3:A/Live", "4:A/Live"]) is None, "files across roots decide nothing"
 
 
 def test_a_general_folder_decides_nothing():
-    decided = {GERMAN: {"3:amarok pl"}, TRANCE: {"3:amarok es"}}
-    assert decide_by_folder("3:amarok pl", decided) == GERMAN
+    decided = {GERMAN: {"3:avelok pl"}, TRANCE: {"3:avelok es"}}
+    assert decide_by_folder("3:avelok pl", decided) == GERMAN
     assert decide_by_folder("3:music", {GERMAN: {"3:music"}, TRANCE: {"3:music"}}) is None
     assert decide_by_folder("3:elsewhere", decided) is None
 
@@ -162,7 +162,7 @@ def test_an_owner_s_choice_is_kept_and_never_looked_up():
 
 
 def test_titles_split_between_two_artists_are_a_mixed_album():
-    """Owner 2026-11-21 (Millenium): two sampled titles under one artist and one under the other
+    """Two sampled titles under one artist and one under the other
     mean the local album holds two releases, so it stays undecided."""
     sample = ["Dawn Over the Northern Sea", "The Long Way Home Tonight", "Ashes in the Harbour"]
     results = {sample[0]: [{"title": sample[0], "artist_mbids": [GERMAN], "release_mbids": ["g"]}],

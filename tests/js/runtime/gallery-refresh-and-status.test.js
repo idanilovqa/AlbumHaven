@@ -26,6 +26,117 @@ test('a stale gallery projection does not count applying inventory revision', as
   assert.equal(context.state.view.artist_groups[0].albums[0].identity_revision, undefined);
 });
 
+test('FTC-SEARCH-NAV-031: a stale gallery is fetched again by an idle poll though the revision stays', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  let now = 1_000_000;
+  vm.runInContext('Date', context).now = () => now;
+  context.buildApiUrl = () => '/view-data?surface=albums';
+  const idle = { scan_in_progress: false, relations_in_progress: false, covers_in_progress: false };
+  // The page loads after the watcher's revision: status will never report a newer one.
+  context.state.status = { ...idle, inventory_mutation_revision: 2 };
+
+  const load = context.fetchAndRender('/view-data?surface=albums&omit_sidebar=1', false, { preserveScroll: true });
+  pendingRequests[0].resolveWith({
+    artist_groups: [{ artist: 'Watcher Artist One', albums: [{ key: 'one' }] }],
+    inventory_mutation_revision: 2,
+    gallery_page: { projection_stale: true },
+  });
+  await load;
+  assert.equal(context.state.ui.staleProjectionViewRefreshDueAt, now + 3000);
+
+  // A poll before the first back-off step asks nothing more.
+  const early = context.pollStatus();
+  pendingRequests[1].resolveWith({ ...idle, inventory_mutation_revision: 2 });
+  await early;
+  for (let attempt = 0; attempt < 5; attempt += 1) await flushMicrotasks();
+  assert.equal(pendingRequests.length, 2);
+
+  now += 3000;
+  const due = context.pollStatus();
+  pendingRequests[2].resolveWith({ ...idle, inventory_mutation_revision: 2 });
+  for (let attempt = 0; attempt < 10 && pendingRequests.length < 4; attempt += 1) await flushMicrotasks();
+  assert.equal(pendingRequests.length, 4, 'the due idle poll asks for the view again');
+  pendingRequests[3].resolveWith({
+    artist_groups: [
+      { artist: 'Watcher Artist One', albums: [{ key: 'one' }] },
+      { artist: 'Watcher Artist Two', albums: [{ key: 'two' }] },
+    ],
+    inventory_mutation_revision: 2,
+    gallery_page: { projection_stale: false },
+  });
+  await due;
+
+  assert.deepEqual(calls.fetchRequests.map(request => request.url).slice(1, 3), ['/status', '/status']);
+  assert.deepEqual(context.state.view.artist_groups.map(group => group.artist), ['Watcher Artist One', 'Watcher Artist Two']);
+  assert.equal(context.state.ui.pendingInventoryMutationViewRefresh, false);
+  assert.equal(context.state.ui.staleProjectionViewRefreshCount, 0);
+  assert.equal(context.state.ui.staleProjectionViewRefreshDueAt, null);
+});
+
+test('RESCAN-DUPLICATE-MARKER: cards whose duplicate state is settling are fetched again by an idle poll', async () => {
+  const { context, pendingRequests } = createContext();
+  let now = 1_000_000;
+  vm.runInContext('Date', context).now = () => now;
+  context.buildApiUrl = () => '/view-data?surface=albums';
+  const idle = { scan_in_progress: false, relations_in_progress: false, covers_in_progress: false };
+  // The rescan's completion refresh: its revision is current, but the background pass has not evaluated the
+  // new pair yet, so nothing else would ask again.
+  context.state.status = { ...idle, inventory_mutation_revision: 5 };
+
+  const load = context.fetchAndRender('/view-data?surface=albums', false, { preserveScroll: true });
+  pendingRequests[0].resolveWith({
+    artist_groups: [{ artist: 'Pair', albums: [
+      { key: 'one', has_duplicate_files: false, duplicate_state_pending: true },
+      { key: 'two', has_duplicate_files: false, duplicate_state_pending: true },
+    ] }],
+    inventory_mutation_revision: 5,
+    gallery_page: { projection_stale: false },
+  });
+  await load;
+  assert.equal(context.state.ui.staleProjectionViewRefreshDueAt, now + 3000);
+
+  now += 3000;
+  const due = context.pollStatus();
+  pendingRequests[1].resolveWith({ ...idle, inventory_mutation_revision: 5 });
+  for (let attempt = 0; attempt < 10 && pendingRequests.length < 3; attempt += 1) await flushMicrotasks();
+  assert.equal(pendingRequests.length, 3, 'the due idle poll asks for the cards again');
+  pendingRequests[2].resolveWith({
+    artist_groups: [{ artist: 'Pair', albums: [
+      { key: 'one', has_duplicate_files: true },
+      { key: 'two', has_duplicate_files: true },
+    ] }],
+    inventory_mutation_revision: 5,
+    gallery_page: { projection_stale: false },
+  });
+  await due;
+
+  assert.deepEqual(context.state.view.artist_groups[0].albums.map(album => album.has_duplicate_files), [true, true]);
+  assert.equal(context.state.ui.staleProjectionViewRefreshDueAt, null);
+});
+
+test('a gallery that stays stale is refetched six times, each wait twice as long', async () => {
+  const { context, pendingRequests } = createContext();
+  const now = 1_000_000;
+  vm.runInContext('Date', context).now = () => now;
+  const staleResponse = {
+    artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'tender-buttons' }] }],
+    inventory_mutation_revision: 2,
+    gallery_page: { projection_stale: true },
+  };
+  const delays = [];
+  for (let index = 0; index < 7; index += 1) {
+    context.state.ui.staleProjectionViewRefreshDueAt = null;
+    const applied = context.fetchAndRender('/view-data?surface=albums', false, { preserveScroll: true });
+    pendingRequests[index].resolveWith(staleResponse);
+    await applied;
+    delays.push(context.state.ui.staleProjectionViewRefreshDueAt === null
+      ? null : context.state.ui.staleProjectionViewRefreshDueAt - now);
+  }
+
+  assert.deepEqual(delays, [3000, 6000, 12000, 24000, 48000, 96000, null]);
+  assert.equal(Boolean(context.state.ui.pendingInventoryMutationViewRefresh), false);
+});
+
 const galleryEventHandlersPath = path.join(path.dirname(helperPath), 'bootstrap-gallery-event-handlers.js');
 const galleryEventHandlersSource = fs.readFileSync(galleryEventHandlersPath, 'utf8');
 const tagMutationSource = fs.readFileSync(path.join(path.dirname(helperPath), 'utility-list-builders.js'), 'utf8');
@@ -166,6 +277,30 @@ test('foreground view consumes a deferred inventory refresh at the revision it a
   assert.equal(context.state.ui.pendingInventoryMutationViewRefresh, false);
 });
 
+test('background refresh replays an automatic search without narrowing it to the top artist', async () => {
+  const { context } = createContext();
+  const requestedViews = [];
+  context.state.view = {
+    ...context.state.view,
+    query: 'ремиксы',
+    selected_artist: 'ДДТ',
+    search_context: { selected_artist_source: 'auto_top_match' },
+  };
+  context.buildApiUrl = (view) => {
+    requestedViews.push(JSON.parse(JSON.stringify(view)));
+    return '/view-data';
+  };
+  context.fetchAndRender = async () => true;
+
+  assert.equal(await context.refreshCurrentViewAfterBackgroundCompletion(), true);
+  assert.equal(requestedViews[0].query, 'ремиксы');
+  assert.equal(requestedViews[0].selected_artist, '');
+
+  context.state.view.search_context.selected_artist_source = 'requested_artist';
+  assert.equal(await context.refreshCurrentViewAfterBackgroundCompletion(), true);
+  assert.equal(requestedViews[1].selected_artist, 'ДДТ');
+});
+
 test('post-scan search refresh rejects a transient active-scan snapshot', async () => {
   const { context, calls, pendingRequests } = createSearchOwnerContext();
   const scheduledRetries = [];
@@ -260,7 +395,7 @@ test('search uses one request and applies its complete payload', async () => {
   assert.equal(context.state.view.payload_tier, 'full');
 });
 
-test('source refresh falls back to All Artists when the selected artist leaves the authoritative tree', async () => {
+test('a source refresh keeps the selected artist when the scoped tree no longer lists it', async () => {
   const { context, calls, pendingRequests } = createContext();
   context.state.view = {
     ...context.state.view,
@@ -269,35 +404,22 @@ test('source refresh falls back to All Artists when the selected artist leaves t
   };
 
   const refresh = context.fetchAndRender(
-    '/view-data?artist=Hoard%20only%20artist&category=new_arrivals',
+    '/view-data?artist=Hoard%20only%20artist&category=new_arrivals&root_sidebar=1',
     false,
-    { fallbackToAllArtistsWhenSelectionMissing: true },
+    { revealSidebarSelection: true },
   );
   pendingRequests[0].resolveWith({
     selected_artist: 'Hoard only artist',
-    album_count: 1,
-    artist_groups: [{ artist: 'Related artist', albums: [{ key: 'related::album' }] }],
-    artists_sidebar: [{ artist: 'New arrivals artist', count: 1 }],
-  });
-  await new Promise(resolve => setImmediate(resolve));
-
-  assert.equal(pendingRequests.length, 2);
-  const fallbackUrl = new URL(pendingRequests[1].url, 'http://localhost');
-  assert.equal(fallbackUrl.searchParams.get('artist'), null);
-  assert.equal(fallbackUrl.searchParams.get('category'), 'new_arrivals');
-  assert.equal(fallbackUrl.searchParams.get('all_artists'), '1');
-  pendingRequests[1].resolveWith({
-    selected_artist: '',
-    all_artists_active: true,
-    album_count: 1,
-    artist_groups: [{ artist: 'New arrivals artist', albums: [{ key: 'new::album' }] }],
+    album_count: 0,
+    artist_groups: [],
     artists_sidebar: [{ artist: 'New arrivals artist', count: 1 }],
   });
 
   assert.equal(await refresh, true);
+  assert.equal(pendingRequests.length, 1);
   assert.equal(calls.applyViewPayload.length, 1);
-  assert.equal(context.state.view.selected_artist, '');
-  assert.equal(context.state.view.all_artists_active, true);
+  assert.equal(context.state.view.selected_artist, 'Hoard only artist');
+  assert.deepEqual(context.state.view.artists_sidebar.map(item => item.artist), ['New arrivals artist']);
 });
 
 test('superseding a search aborts its request', async () => {
@@ -878,7 +1000,86 @@ test('initial startup readiness waits for its successful full render', async () 
   pendingRequests[0].resolveWith({ artist_groups: [], initial_view_partial: false });
   assert.equal(await startup, true);
   assert.equal(context.startupMetrics.completed, 1);
+  assert.deepEqual(context.startupMetrics.progress, [75, 85, 90, 95]);
 });
+
+for (const revision of ['albumCoverMutationRevision', 'tagEditOptimisticMutationRevision']) {
+  test(`a startup response discarded for ${revision} is requested again and completes readiness`, async () => {
+    const { context, pendingRequests } = createContext();
+    const url = '/view-data?surface=albums&artist=Current';
+    const startup = context.fetchAndRender(url, false, { startupRefresh: true, startupHydrationTier: 'full' });
+    context.state.ui[revision] = Number(context.state.ui[revision] || 0) + 1;
+    pendingRequests[0].resolveWith({ selected_artist: 'Current', artist_groups: [], initial_view_partial: false });
+
+    assert.equal(await startup, false, 'the stale response is still not applied');
+    assert.equal(pendingRequests.length, 2, 'startup asks again for the current state');
+    assert.equal(context.startupMetrics.completed, 0);
+
+    pendingRequests[1].resolveWith({ selected_artist: 'Current', artist_groups: [], initial_view_partial: false });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(context.startupMetrics.completed, 1);
+    assert.equal(pendingRequests.length, 2);
+  });
+}
+
+test('a discarded startup response is not requested again over a pending tag edit', async () => {
+  const { context, pendingRequests } = createContext();
+  context.hasPendingTagEditViewMutations = () => true;
+  const startup = context.fetchAndRender('/view-data?surface=albums', false, { startupRefresh: true });
+  context.state.ui.tagEditOptimisticMutationRevision = 1;
+  pendingRequests[0].resolveWith({ artist_groups: [] });
+
+  assert.equal(await startup, false);
+  assert.equal(pendingRequests.length, 1);
+});
+
+test('a discarded response outside startup is not requested again', async () => {
+  const { context, pendingRequests } = createContext();
+  const request = context.fetchAndRender('/view-data?artist=Current', false, {});
+  context.state.ui.albumCoverMutationRevision = 1;
+  pendingRequests[0].resolveWith({ selected_artist: 'Current', artist_groups: [] });
+
+  assert.equal(await request, false);
+  assert.equal(pendingRequests.length, 1);
+});
+
+test('a discarded startup response leaves an already queued navigation in charge', async () => {
+  const { context, pendingRequests } = createContext();
+  const startup = context.fetchAndRender('/view-data?surface=albums', false, { startupRefresh: true });
+  context.state.ui.albumCoverMutationRevision = 1;
+  context.state.ui.pendingViewRequest = {
+    url: '/view-data?artist=Chosen', push: true, options: {}, originatingViewStateRevision: 0,
+  };
+  pendingRequests[0].resolveWith({ artist_groups: [] });
+
+  assert.equal(await startup, false);
+  assert.equal(pendingRequests.length, 2);
+  assert.match(pendingRequests[1].url, /artist=Chosen/);
+});
+
+// FTC-LOOSE-OWNER-002 (hosted run 47732543304): a tree click on a reloaded page started its request, and the page's
+// own deferred startup hydration, dispatched 24 ms later for the view still on screen, aborted it. The click was lost.
+for (const followupOptions of [
+  { startupRefresh: true, startupHydrationTier: 'full' },
+  { startupRefresh: true, startupHydrationTier: 'sidebar' },
+]) {
+  test(`a deferred ${followupOptions.startupHydrationTier} startup hydration never aborts the user's navigation`, async () => {
+    const { context, pendingRequests } = createContext();
+    context.state.view = { ...context.state.view, selected_artist: 'Underlying' };
+    const navigation = context.fetchAndRender('/view-data?surface=albums&artist=Chosen', true);
+    const followup = context.fetchAndRender(
+      '/view-data?surface=albums&artist=Underlying&payload_tier=gallery_summary', false, followupOptions,
+    );
+
+    assert.equal(await followup, false, 'the follow-up drops itself');
+    assert.equal(pendingRequests.length, 1, 'the follow-up sends no request');
+    assert.equal(pendingRequests[0].options.signal.aborted, false, "the user's request is not aborted");
+    pendingRequests[0].resolveWith({ selected_artist: 'Chosen', artist_groups: [], initial_view_partial: false });
+    assert.equal(await navigation, true, "the user's request renders");
+    assert.equal(context.state.view.selected_artist, 'Chosen');
+    assert.equal(pendingRequests.length, 1, 'the dropped follow-up is not sent afterwards either');
+  });
+}
 
 test('current canonical navigation completes startup readiness and a late superseded response cannot repeat it', async () => {
   const { context, calls, pendingRequests } = createContext();
@@ -2177,6 +2378,120 @@ test('fetchAndRender schedules sidebar hydration after gallery-first startup wit
   assert.equal(applyOptions[1].preserveMountedGalleryChildren, true);
 });
 
+test('a selected startup page shows its gallery while the root sidebar rebuilds, then requests the sidebar the server named', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  const scheduledTimeouts = [];
+  context.scheduleBrowserTimeout = (callback, delayMs) => {
+    scheduledTimeouts.push({ callback, delayMs });
+    return scheduledTimeouts.length;
+  };
+  context.isEffectivelyEmptyView = () => false;
+  context.state.view.selected_artist = 'Broadcast';
+  const sidebarEndpoint = '/view-data?surface=albums&payload_tier=sidebar&category=main_library';
+
+  const selectedPromise = context.fetchAndRender('/view-data?surface=albums&artist=Broadcast&root_sidebar=1', false, {
+    startupRefresh: true,
+    startupHydrationTier: 'full',
+    startupHydrationFollowupEndpoint: '',
+  });
+  pendingRequests[0].resolveWith({
+    selected_artist: 'Broadcast',
+    artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'tender-buttons' }] }],
+    album_count: 1,
+    root_sidebar_followup_endpoint: sidebarEndpoint,
+  });
+  await selectedPromise;
+  await flushMicrotasks();
+
+  // The gallery is on screen before any sidebar request, and startup is not complete without the sidebar.
+  assert.deepEqual(context.state.view.artist_groups, [
+    { artist: 'Broadcast', albums: [{ key: 'tender-buttons' }] },
+  ]);
+  assert.equal(pendingRequests.length, 1);
+  assert.equal(context.startupMetrics.completed, 0);
+  assert.equal(scheduledTimeouts.length, 1);
+  scheduledTimeouts[0].callback();
+  await flushMicrotasks();
+
+  assert.equal(pendingRequests.length, 2);
+  assert.equal(pendingRequests[1].url, sidebarEndpoint);
+  pendingRequests[1].resolveWith({
+    artists_sidebar: [{ artist: 'Broadcast', count: 1 }, { artist: 'Mono', count: 2 }],
+    artist_count: 2,
+    payload_tier: 'sidebar',
+  });
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  assert.equal(context.state.view.selected_artist, 'Broadcast');
+  assert.deepEqual(context.state.view.artists_sidebar, [
+    { artist: 'Broadcast', count: 1 }, { artist: 'Mono', count: 2 },
+  ]);
+  assert.strictEqual(calls.applyViewPayload[1].artist_groups, calls.applyViewPayload[0].artist_groups);
+});
+
+test('a Sources change on an artist page answered before its root tree is built requests the tree the server named and keeps the page', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  context.state.view.selected_artist = 'Broadcast';
+  const sidebarEndpoint = '/view-data?surface=albums&payload_tier=sidebar&category=new_arrivals';
+  let hideCount = 0;
+  context.state.gallery = { menuOpen: true };
+  context.hideGalleryOptionsMenu = () => {
+    hideCount += 1;
+    context.state.gallery.menuOpen = false;
+  };
+
+  const selectedPromise = context.fetchAndRender('/view-data?surface=albums&artist=Broadcast&category=new_arrivals&root_sidebar=1', false, {
+    preserveScroll: true,
+    preserveGalleryOptionsMenu: true,
+    preserveSidebarState: false,
+  });
+  pendingRequests[0].resolveWith({
+    selected_artist: 'Broadcast',
+    artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'tender-buttons' }] }],
+    album_count: 1,
+    root_sidebar_followup_endpoint: sidebarEndpoint,
+  });
+  await selectedPromise;
+  await flushMicrotasks();
+
+  assert.equal(pendingRequests.length, 2);
+  assert.equal(pendingRequests[1].url, sidebarEndpoint);
+  pendingRequests[1].resolveWith({
+    artists_sidebar: [{ artist: 'Broadcast', count: 1 }],
+    artist_count: 1,
+    payload_tier: 'sidebar',
+  });
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  assert.equal(context.state.view.selected_artist, 'Broadcast');
+  assert.deepEqual(context.state.view.artists_sidebar, [{ artist: 'Broadcast', count: 1 }]);
+  assert.strictEqual(calls.applyViewPayload[1].artist_groups, calls.applyViewPayload[0].artist_groups);
+  // The tree completes the Sources switch, so the Sources menu stays open under the user.
+  assert.equal(hideCount, 0);
+  assert.equal(context.state.gallery.menuOpen, true);
+});
+
+test('a startup answer without a named sidebar request queues no followup', async () => {
+  const { context, pendingRequests } = createContext();
+  context.state.view.selected_artist = 'Broadcast';
+  const selectedPromise = context.fetchAndRender('/view-data?surface=albums&artist=Broadcast&root_sidebar=1', false, {
+    startupRefresh: true,
+    startupHydrationTier: 'full',
+    startupHydrationFollowupEndpoint: '',
+  });
+  pendingRequests[0].resolveWith({
+    selected_artist: 'Broadcast',
+    artist_groups: [{ artist: 'Broadcast', albums: [] }],
+    artists_sidebar: [{ artist: 'Broadcast', count: 1 }],
+  });
+  await selectedPromise;
+  await flushMicrotasks();
+  assert.ok(!context.state.ui.pendingStartupHydrationFollowup);
+  assert.equal(pendingRequests.length, 1);
+});
+
 test('fetchAndRender still schedules the full startup followup when sidebar hydration leaves a non-empty root view', async () => {
   const { context, calls, pendingRequests } = createContext();
   const scheduledTimeouts = [];
@@ -2384,6 +2699,8 @@ test('dispatchStartupHydrationFollowup dispatches sidebar hydration for the reta
 test('dispatchStartupHydrationFollowup cancels retained sidebar hydration after navigation changes', async () => {
   for (const change of [
     (context) => { context.state.view.selected_artist = 'Another artist'; },
+    // FTC-GALLERY-STARTUP-005Q: Home clears the selection; the stale follow-up must not bring it back.
+    (context) => { context.state.view.selected_artist = ''; },
     (context) => { context.state.view.query = 'Another query'; },
     (context) => { context.state.ui.viewStateRevision += 1; },
   ]) {
@@ -2739,6 +3056,32 @@ test('browseScannedLibrarySnapshot restarts an in-flight identical browse reques
   await browsePromise;
   await flushMicrotasks();
   await startupPromise;
+});
+
+test('browseScannedLibrarySnapshot interrupts a background view request in flight (FTC-OPS-014)', async () => {
+  const { context, pendingRequests } = createContext();
+  context.buildApiUrl = () => '/view-data?surface=albums';
+  context.isEffectivelyEmptyView = () => false;
+
+  // A next page of the gallery, still loading when the user presses Browse on the scan page.
+  const backgroundPromise = context.fetchAndRender('/view-data?surface=albums&gallery_cursor=page-2', false, {
+    preserveScroll: true,
+  });
+  assert.equal(pendingRequests.length, 1);
+
+  const browsePromise = context.browseScannedLibrarySnapshot();
+
+  assert.equal(pendingRequests.length, 2);
+  assert.equal(pendingRequests[0].options.signal.aborted, true, 'Browse restarts the background request');
+  assert.equal(pendingRequests[1].url, '/view-data?surface=albums');
+  pendingRequests[1].resolveWith({
+    surface: { active: 'albums', default: 'albums' },
+    artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'tender-buttons' }] }],
+    album_count: 1,
+  });
+  await browsePromise;
+  await flushMicrotasks();
+  await backgroundPromise;
 });
 
 test('browseScannedLibrarySnapshot leaves the loader as soon as a snapshot is returned', async () => {
@@ -3327,6 +3670,40 @@ test('idle pollStatus cannot wait forever for stalled foreground cover work', as
   await statusPromise;
 });
 
+// Owner 2026-12-06 (LIVE-UPDATES-01): a merge or split showed in another open tab "later than 2 s". A structural save
+// publishes its gallery membership in a second commit, so the change that shows it arrives just after the first
+// refresh drew new cards, while their covers load. That live change reads status at once instead of waiting for
+// the covers (up to 1.2 s); routine polls still wait.
+test('a live library change reads status at once while foreground covers load, and only that poll skips the wait', async () => {
+  const { context, pendingRequests } = createContext();
+  const scheduled = [];
+  context.state.status = {
+    scan_in_progress: false,
+    relations_in_progress: false,
+    covers_in_progress: false,
+  };
+  context.galleryCoverLoadScheduler = {
+    isForegroundIdle() { return false; },
+    whenForegroundIdle() { return new Promise(() => {}); },
+  };
+  context.scheduleBrowserTimeout = (callback, delayMs) => {
+    scheduled.push({ callback, delayMs });
+    return scheduled.length;
+  };
+
+  context.requestLibraryChangeViewRefresh(7);
+  assert.deepEqual(scheduled.map(({ delayMs }) => delayMs), [0]);
+  void scheduled[0].callback();
+  await flushMicrotasks();
+  assert.deepEqual(pendingRequests.map(({ url }) => url), ['/status'], 'the live change waits for no cover');
+  assert.deepEqual(scheduled.map(({ delayMs }) => delayMs), [0]);
+
+  void context.pollStatus();
+  await flushMicrotasks();
+  assert.equal(pendingRequests.length, 1, 'a routine poll still waits for foreground covers');
+  assert.equal(scheduled.at(-1).delayMs, 1200);
+});
+
 test('busy pollStatus is never delayed by foreground cover activity', async () => {
   const { context, pendingRequests } = createContext();
   context.scheduleBrowserTimeout = () => {};
@@ -3407,6 +3784,53 @@ test('pollStatus does not refresh the populated root browse when cover work fini
   assert.deepEqual(calls.fetchRequests.map((request) => request.url), ['/status']);
   assert.deepEqual(calls.showToast, []);
 });
+
+for (const coversChanged of [false, true]) {
+  test(`pollStatus ${coversChanged ? 'refreshes' : 'leaves'} the open artist view when a cover run that ${coversChanged ? 'changed' : 'changed no'} cover finishes`, async () => {
+    const { context, calls, pendingRequests } = createContext();
+    context.scheduleBrowserTimeout = () => {};
+    context.state.view = {
+      ...context.state.view,
+      query: 'flower kings',
+      selected_artist: 'The Flower Kings',
+      artist_groups: [{ artist: 'The Flower Kings', albums: [{ key: 'islands' }] }],
+    };
+    context.buildApiUrl = () => '/view-data?surface=albums&q=flower+kings&artist=The+Flower+Kings';
+    context.state.wasCoverPollingBusy = true;
+    context.state.wasPollingBusy = false;
+    context.state.coverChangeRevisionAtIdle = 4;
+
+    const statusPromise = context.pollStatus();
+    pendingRequests[0].resolveWith({
+      covers_in_progress: false,
+      covers_outcome: 'completed',
+      covers_change_revision: coversChanged ? 5 : 4,
+      scan_in_progress: false,
+      relations_in_progress: false,
+    });
+    for (let attempt = 0; attempt < 5 && pendingRequests.length < 2; attempt += 1) {
+      await flushMicrotasks();
+    }
+    if (coversChanged) {
+      pendingRequests[1].resolveWith({
+        selected_artist: 'The Flower Kings',
+        artist_groups: [{ artist: 'The Flower Kings', albums: [{ key: 'islands' }] }],
+        album_count: 1,
+      });
+    }
+    await statusPromise;
+    await flushMicrotasks();
+
+    assert.deepEqual(
+      calls.fetchRequests.map((request) => request.url),
+      coversChanged
+        ? ['/status', '/view-data?surface=albums&q=flower+kings&artist=The+Flower+Kings']
+        : ['/status'],
+    );
+    assert.equal(context.state.coverChangeRevisionAtIdle, coversChanged ? 5 : 4);
+    assert.deepEqual(calls.showToast, []);
+  });
+}
 
 test('pollStatus reports an interrupted cover run without claiming covers were updated', async () => {
   const { context, calls, pendingRequests } = createContext();
@@ -3609,22 +4033,42 @@ test('pollStatus refreshes the loaded gallery when targeted inventory revision a
   assert.deepEqual(calls.showToast, []);
 });
 
-test('a library view without the artist tree does not count as applying an inventory revision', async () => {
-  const { context, pendingRequests } = createContext();
-  context.state.ui.appliedViewInventoryMutationRevision = 12;
+for (const [label, scanPhase, lastRefreshAgoMs, refreshes] of [
+  ['shows albums a reading scan has published', 'indexing', 60_000, true],
+  ['waits a few seconds between live scan refreshes', 'indexing', 1_000, false],
+  ['leaves a finalizing scan to its completion refresh', 'finalizing', 60_000, false],
+]) {
+  test(`pollStatus ${label}`, async () => {
+    const { context, pendingRequests } = createContext();
+    context.scheduleBrowserTimeout = () => {};
+    context.buildApiUrl = () => '/view-data?surface=albums';
+    context.state.ui.lastLiveScanRefreshAt = Date.now() - lastRefreshAgoMs;
+    // Already finalizing: entering that phase has its own completion refresh.
+    context.state.wasScanFinalizing = scanPhase === 'finalizing';
+    const scanning = {
+      scan_in_progress: true,
+      scan_phase: scanPhase,
+      relations_in_progress: false,
+      covers_in_progress: false,
+    };
+    context.state.status = { ...scanning, inventory_mutation_revision: 12 };
 
-  const refresh = context.fetchAndRender('/view-data?surface=albums&omit_sidebar=1', false, {
-    preserveScroll: true,
-  });
-  pendingRequests[0].resolveWith({
-    artist_groups: [{ artist: 'Ben', albums: [{ key: 'ben::album', name: 'Album' }] }],
-    payload_tier: 'full',
-    inventory_mutation_revision: 13,
-  });
-  await refresh;
+    const statusPromise = context.pollStatus();
+    pendingRequests[0].resolveWith({ ...scanning, inventory_mutation_revision: 13 });
+    for (let attempt = 0; attempt < 5 && pendingRequests.length < 2; attempt += 1) {
+      await flushMicrotasks();
+    }
 
-  assert.equal(context.state.ui.appliedViewInventoryMutationRevision, 12);
-});
+    assert.equal(pendingRequests.length, refreshes ? 2 : 1, pendingRequests.map((request) => request.url).join(' '));
+    if (refreshes) {
+      assert.equal(pendingRequests[1].url, '/view-data?surface=albums');
+      pendingRequests[1].resolveWith({ artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'new' }] }], album_count: 1 });
+    }
+    await statusPromise;
+    await flushMicrotasks();
+    assert.equal(context.state.ui.pendingInventoryMutationViewRefresh, !refreshes);
+  });
+}
 
 test('pollStatus does not reload a foreground view already read at the advanced inventory revision', async () => {
   const { context, calls, pendingRequests } = createContext();
@@ -3664,8 +4108,8 @@ function galleryPublicationFixture(knownRevision) {
   fixture.context.buildApiUrl = () => '/view-data?surface=albums';
   fixture.context.state.view = {
     ...fixture.context.state.view,
-    artists_sidebar: [{ artist: 'Amarok', artist_display: 'Amarok', count: 7 }],
-    artist_groups: [{ artist: 'Amarok', albums: [{ key: 'amarok::neo' }] }],
+    artists_sidebar: [{ artist: 'Avelok', artist_display: 'Avelok', count: 7 }],
+    artist_groups: [{ artist: 'Avelok', albums: [{ key: 'avelok::neo' }] }],
   };
   fixture.context.state.status = {
     scan_in_progress: false, relations_in_progress: false, covers_in_progress: false,
@@ -3695,22 +4139,42 @@ test('a republished gallery reloads an open tree once, with no inventory change'
   const { context, calls, poll } = galleryPublicationFixture(4);
   await poll(5, {
     artists_sidebar: [
-      { artist: 'Amarok', artist_display: 'Amarok (Poland)', count: 4 },
-      { artist: 'Amarok', artist_display: 'Amarok (Spain)', count: 3 },
+      { artist: 'Avelok', artist_display: 'Avelok (Poland)', count: 4 },
+      { artist: 'Avelok', artist_display: 'Avelok (Spain)', count: 3 },
     ],
-    artist_groups: [{ artist: 'Amarok', albums: [{ key: 'amarok::neo' }] }],
+    artist_groups: [{ artist: 'Avelok', albums: [{ key: 'avelok::neo' }] }],
     album_count: 7,
     payload_tier: 'full',
     inventory_mutation_revision: 12,
   });
   assert.deepEqual(
     Array.from(context.state.view.artists_sidebar, entry => [entry.artist_display, entry.count]),
-    [['Amarok (Poland)', 4], ['Amarok (Spain)', 3]],
+    [['Avelok (Poland)', 4], ['Avelok (Spain)', 3]],
   );
   await poll(5);
   assert.deepEqual(calls.fetchRequests.map(request => request.url), [
     '/status', '/view-data?surface=albums', '/status',
   ]);
+  assert.equal(Boolean(context.state.ui.pendingInventoryMutationViewRefresh), false);
+});
+
+test('a republication waits for the gallery page in flight, then reloads once', async () => {
+  const { context, calls, poll } = galleryPublicationFixture(4);
+  vm.runInContext('rootGalleryPageRequest = { controller: { abort() { globalThis.continuationAborted = true; } } };', context);
+  await poll(5);
+  assert.equal(context.continuationAborted, undefined, 'the continuation is never cancelled by the reload');
+  assert.deepEqual(calls.fetchRequests.map(request => request.url), ['/status']);
+  assert.equal(context.state.ui.pendingInventoryMutationViewRefresh, true);
+
+  vm.runInContext('rootGalleryPageRequest = null;', context); // The page settled.
+  await poll(5, {
+    artists_sidebar: [{ artist: 'Avelok', artist_display: 'Avelok (Poland)', count: 4 }],
+    artist_groups: [{ artist: 'Avelok', albums: [{ key: 'avelok::neo' }] }],
+    album_count: 4,
+    payload_tier: 'full',
+    inventory_mutation_revision: 12,
+  });
+  assert.deepEqual(calls.fetchRequests.map(request => request.url), ['/status', '/status', '/view-data?surface=albums']);
   assert.equal(Boolean(context.state.ui.pendingInventoryMutationViewRefresh), false);
 });
 
@@ -3723,6 +4187,75 @@ test('an unchanged gallery publication count, or a first one, never refetches th
     assert.equal(Boolean(context.state.ui.pendingInventoryMutationViewRefresh), false);
     assert.equal(context.state.view.artists_sidebar[0].count, 7);
   }
+});
+
+function artistTreeStatus(revision) {
+  return {
+    scan_in_progress: false,
+    relations_in_progress: false,
+    covers_in_progress: false,
+    inventory_mutation_revision: revision,
+  };
+}
+
+test('a library change refreshes only the artist tree on an artist page', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  context.scheduleBrowserTimeout = () => {};
+  context.buildApiUrl = (view, options = {}) => (
+    `/view-data?artist=${view.selected_artist || ''}&payload_tier=${options.payloadTier || ''}`
+  );
+  const artistGroups = [{ artist: 'Ben', albums: [{ key: 'ben::album' }] }];
+  context.state.view = {
+    ...context.state.view,
+    selected_artist: 'Ben',
+    artist_groups: artistGroups,
+    artists_sidebar: [{ artist: 'Ben' }],
+  };
+  context.state.ui.appliedViewInventoryMutationRevision = 13;
+  context.state.ui.appliedArtistTreeInventoryMutationRevision = 12;
+  context.state.status = artistTreeStatus(12);
+
+  const statusRequest = context.pollStatus();
+  pendingRequests[0].resolveWith(artistTreeStatus(13));
+  for (let attempt = 0; attempt < 5 && pendingRequests.length < 2; attempt += 1) {
+    await flushMicrotasks();
+  }
+  pendingRequests[1].resolveWith({
+    artists_sidebar: [{ artist: 'Ben' }, { artist: 'Beny' }],
+    inventory_mutation_revision: 13,
+  });
+  await statusRequest;
+
+  assert.deepEqual(calls.fetchRequests.map((request) => request.url), [
+    '/status',
+    '/view-data?artist=&payload_tier=sidebar',
+  ]);
+  assert.deepEqual(context.state.view.artists_sidebar.map((item) => item.artist), ['Ben', 'Beny']);
+  assert.equal(context.state.view.selected_artist, 'Ben');
+  assert.equal(context.state.view.artist_groups, artistGroups);
+  assert.equal(context.state.ui.appliedArtistTreeInventoryMutationRevision, 13);
+  assert.equal(calls.renderSidebar, 1);
+  assert.equal(calls.renderView.length, 0);
+});
+
+test('a library change leaves a search tree to the next search response', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  context.scheduleBrowserTimeout = () => {};
+  context.state.view = {
+    ...context.state.view,
+    query: 'Ben',
+    artists_sidebar: [{ artist: 'Ben' }],
+  };
+  context.state.ui.appliedViewInventoryMutationRevision = 13;
+  context.state.ui.appliedArtistTreeInventoryMutationRevision = 12;
+  context.state.status = artistTreeStatus(12);
+
+  const statusRequest = context.pollStatus();
+  pendingRequests[0].resolveWith(artistTreeStatus(13));
+  await statusRequest;
+
+  assert.deepEqual(calls.fetchRequests.map((request) => request.url), ['/status']);
+  assert.equal(Boolean(context.state.ui.pendingArtistTreeRefresh), false);
 });
 
 test('pollStatus refreshes an open Album Details after applying an inventory mutation', async () => {
@@ -3760,6 +4293,36 @@ test('pollStatus refreshes an open Album Details after applying an inventory mut
   await statusRequest;
 
   assert.equal(modalRefreshes, 1);
+});
+
+test('fetchAndRender hands the open album reload to a caller that reports the gallery first', async () => {
+  const { context, pendingRequests } = createContext();
+  context.state.modalReleases = [{ key: 'saved-album' }];
+  context.state.modalReleaseIndex = 0;
+  context.state.ui.appliedViewInventoryMutationRevision = 12;
+  let finishModalRefresh;
+  context.refreshOpenTrackModalAfterInventoryMutation = () => new Promise((resolve) => {
+    finishModalRefresh = resolve;
+  });
+  const deferredRefreshes = [];
+
+  const render = context.fetchAndRender('/view-data?surface=albums', false, {
+    deferOpenTrackModalRefresh: (refresh) => deferredRefreshes.push(refresh),
+  });
+  for (let attempt = 0; attempt < 10 && !pendingRequests.length; attempt += 1) {
+    await flushMicrotasks();
+  }
+  pendingRequests[0].resolveWith({ artist_groups: [], inventory_mutation_revision: 13 });
+
+  assert.equal(await render, true);
+  assert.equal(deferredRefreshes.length, 1);
+  let modalRefreshSettled = false;
+  deferredRefreshes[0].then(() => { modalRefreshSettled = true; });
+  await flushMicrotasks();
+  assert.equal(modalRefreshSettled, false);
+  finishModalRefresh();
+  await deferredRefreshes[0];
+  assert.equal(modalRefreshSettled, true);
 });
 
 test('pollStatus defers an inventory refresh while a tag edit owns gallery resources', async () => {
@@ -3838,7 +4401,9 @@ test('pollStatus preserves mutation-owned hydrated membership and reconciles it 
   pendingRequests[0].resolveWith({ ...status, inventory_mutation_revision: 13 });
   await first;
   assert.equal(context.getCachedHydratedTrackModalAlbum(albumKey), optimistic);
-  assert.equal(context.getIndexedAlbum(albumKey), optimistic);
+  // The pending edit's membership (17) disagrees with the card's own count (18), so the gallery
+  // card keeps the server's version until the save settles (multiroot acceptance, 2026-11-14).
+  assert.equal(context.getIndexedAlbum(albumKey), preview);
   assert.equal(context.getCachedHydratedTrackModalAlbum('unclaimed'), null);
   assert.equal(context.state.ui.pendingInventoryMutationViewRefresh, true);
   assert.equal(calls.fetchRequests.length, 1);
@@ -3914,6 +4479,31 @@ test('watcher health ordering is stable and simultaneous inventory changes refre
   assert.equal(fixture.calls.hydratedAlbumDetailInvalidations, 1);
 });
 
+test('a finished Problematic Files index pass refreshes the loaded list once', async () => {
+  // FTC-UTIL-PROBLEMS-014: the refresh for a watcher addition read the index while its pass still ran,
+  // and nothing reloaded the list once the pass had written the album.
+  const fixture = watcherRefreshFixture();
+  const healthy = { state: 'healthy', problems: [] };
+  const observe = async (inventoryRevision, indexBusy) => {
+    const requestIndex = fixture.pendingRequests.length;
+    const pending = fixture.context.pollStatus();
+    fixture.pendingRequests[requestIndex].resolveWith({
+      inventory_mutation_revision: inventoryRevision,
+      watcher_health: healthy,
+      problematic_index_in_progress: indexBusy,
+    });
+    await pending;
+  };
+  await observe(13, true);
+  assert.deepEqual(fixture.refreshes, [true], 'the inventory change refreshes at once');
+  await observe(13, true);
+  assert.deepEqual(fixture.refreshes, [true], 'a running pass does not reload again');
+  await observe(13, false);
+  assert.deepEqual(fixture.refreshes, [true, true], 'the finished pass reloads the list');
+  await observe(13, false);
+  assert.deepEqual(fixture.refreshes, [true, true]);
+});
+
 test('watcher health changes do not load an unused utility', async () => {
   const fixture = watcherRefreshFixture();
   fixture.context.state.utility.loaded = false;
@@ -3950,6 +4540,25 @@ test('a failed health refresh remains pending even when the utility loader clear
   assert.equal(attempts, 2);
   await fixture.observe(watcherWarning());
   assert.equal(attempts, 2);
+});
+
+test('the first watcher health observation is a baseline, not a change that reloads Problematic Files', async () => {
+  // FTC-UTIL-PROBLEMS-009: Settings opened right after page load; the first status poll landed during
+  // the utility's own load and forced a second complete summary 140 ms after it.
+  const fixture = watcherRefreshFixture();
+  fixture.context.state.status = {};
+  const utility = fixture.context.state.utility;
+  utility.loaded = false;
+  utility.loading = true;
+  utility.loadPromise = Promise.resolve(['summary from the page load']);
+  await fixture.observe({ state: 'healthy', problems: [] });
+  utility.loading = false;
+  utility.loaded = true;
+  utility.loadPromise = null;
+  await fixture.observe({ state: 'healthy', problems: [] });
+  assert.deepEqual(fixture.refreshes, [], 'the page load already reflects the first observed health');
+  await fixture.observe(watcherWarning());
+  assert.deepEqual(fixture.refreshes, [true], 'a later real health change still refreshes the loaded list');
 });
 
 test('pollStatus treats the first inventory revision observation as a baseline', async () => {
@@ -6413,6 +7022,21 @@ test(`search failure ${status} retains the gallery and redirects only an expired
 });
 }
 
+test('an expired session keeps the page when an open appearance editor shows why (appearanceRecovery)', async () => {
+  for (const [editorOpen, expected] of [[true, []], [false, ['/login']]]) {
+    const { context, pendingRequests } = createSearchOwnerContext();
+    const navigations = [];
+    const expiries = [];
+    context.window.location.assign = url => navigations.push(url);
+    context.window.AlbumHavenAppearance = { instance: { sessionExpired: () => { expiries.push(1); return editorOpen; } } };
+    context.commitGallerySearchQuery('Neal Morse');
+    pendingRequests[0].resolveWith({ status: 401, responseOk: false, detail: 'Authentication required' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(expiries.length, 1);
+    assert.deepEqual(navigations, expected);
+  }
+});
+
 test('pollStatus preserves valid status when the server returns malformed JSON', async () => {
   const { context, calls } = createContext();
   context.state.status = { total_albums: 42, allowed_actions: { 'library.loops.create': true } };
@@ -7126,6 +7750,59 @@ test('status changes that only add or remove actions never refetch Problematic F
   assert.deepEqual(fixture.refreshes, [], 'only inventory or watcher-health changes refresh the list');
 });
 
+test('a live library change refreshes the view and the open album now, even without a newer inventory revision', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  const scheduled = [];
+  const modalRefreshes = [];
+  context.scheduleBrowserTimeout = (callback, delayMs) => { scheduled.push({ callback, delayMs }); return scheduled.length; };
+  context.refreshOpenTrackModalAfterInventoryMutation = async () => { modalRefreshes.push(true); return true; };
+  context.buildApiUrl = () => '/view-data?surface=albums';
+  context.state.view.artist_groups = [{ artist: 'Artist', albums: [{ key: 'album', name: 'Old cover' }] }];
+  const status = { scan_in_progress: false, relations_in_progress: false, covers_in_progress: false, inventory_mutation_revision: 12 };
+  context.state.status = { ...status };
+  context.state.ui.appliedViewInventoryMutationRevision = 12;
+  context.state.utility.loaded = false;
+
+  context.requestLibraryChangeViewRefresh();
+
+  assert.equal(context.state.ui.pendingInventoryMutationViewRefresh, true);
+  assert.deepEqual(scheduled.map(({ delayMs }) => delayMs), [0], 'the next status read is due now');
+  const poll = scheduled[0].callback();
+  pendingRequests[0].resolveWith({ ...status });
+  for (let attempt = 0; attempt < 10 && pendingRequests.length < 2; attempt += 1) await flushMicrotasks();
+  assert.equal(pendingRequests.length, 2, 'the unchanged revision still refreshes the current view');
+  pendingRequests[1].resolveWith({
+    ...context.state.view,
+    inventory_mutation_revision: 12,
+    artist_groups: [{ artist: 'Artist', albums: [{ key: 'album', name: 'New cover' }] }],
+  });
+  await poll;
+  await flushMicrotasks();
+
+  assert.deepEqual(calls.consoleErrors, []);
+  assert.equal(context.state.view.artist_groups[0].albums[0].name, 'New cover');
+  assert.equal(modalRefreshes.length, 1);
+  assert.equal(context.state.ui.pendingInventoryMutationViewRefresh, false);
+  assert.equal(context.state.ui.pendingLiveChangeModalRefresh, false);
+});
+
+test('a live inventory change drops only album details older than the revision it names', () => {
+  // FTC-TAGS-009/020: this tab's own save announces its revision; details fetched after it stay.
+  const { context } = createContext();
+  const invalidated = [];
+  context.scheduleBrowserTimeout = () => 1;
+  context.invalidateAllHydratedTrackModalAlbumDetails = (throughRevision, albumKeys) => {
+    invalidated.push([throughRevision, [...albumKeys]]);
+  };
+  context.state.utility.loaded = false;
+
+  context.requestLibraryChangeViewRefresh(13, ['old-key', 'new-key']);
+  context.requestLibraryChangeViewRefresh();
+
+  assert.deepEqual(invalidated, [[13, ['old-key', 'new-key']], [Infinity, []]],
+    'rated albums are named; without a named revision every cached album still goes');
+});
+
 // Request-capture contracts (tests/ci/bounded-interactions.json): the real refresh runtime, with the
 // real view URL helpers, records every request; each must hit its owned endpoint, once per action.
 const { assertRequestOwnership } = require('../helpers/bounded-interaction-counter');
@@ -7697,6 +8374,562 @@ test('BI cover completion refresh retry requests the current view once at produc
   measureCompletionRefreshRetry('Cover')
 ));
 
+// ---- Server unreachable (server down while the device is online, or the device offline) ----
+
+function unreachableGallery() {
+  const fixture = createContext();
+  useRealViewUrls(fixture.context);
+  fixture.context.state.view = {
+    ...fixture.context.state.view, selected_artist: '3 Crows', query: '',
+    artist_groups: [{ artist: '3 Crows', albums: [{ key: 'crows::one' }] }],
+  };
+  return fixture;
+}
+
+// Answers each health check the page sends with [answer], until [count] were answered.
+async function answerHealthChecks(pendingRequests, answer, count) {
+  for (let answered = 0, turn = 0; answered < count && turn < 400; turn += 1) {
+    const check = pendingRequests.find(request => request.url === '/health' && !request.answered);
+    if (check) {
+      check.answered = true;
+      answer(check);
+      answered += 1;
+    }
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
+
+for (const [cause, fail] of [
+  ['no answer at all', request => request.rejectWith(new TypeError('Failed to fetch'))],
+  // A gateway's answer is Offline only once health checks in a row fail to connect too.
+  ['a gateway answering for it (530) and health checks that fail to connect', (request, pendingRequests) => {
+    request.resolveWith({ status: 530, ok: false });
+    return answerHealthChecks(pendingRequests, check => check.rejectWith(new TypeError('Failed to fetch')), 2);
+  }],
+]) {
+  test(`IAR-W10: an artist opened while the server cannot be reached is named and says why it is empty (${cause})`, async () => {
+    const { context, pendingRequests, calls } = unreachableGallery();
+
+    const navigation = context.fetchAndRender('/view-data?artist=Chris+Buck', true);
+    await fail(pendingRequests[0], pendingRequests);
+
+    assert.equal(await navigation, false);
+    assert.equal(context.state.view.selected_artist, 'Chris Buck', 'the bar names the artist asked for');
+    assert.equal(context.state.view.artist_groups.length, 0, 'the previous artist is never left on screen');
+    assert.equal(context.state.ui.galleryUnreachable, "Can't reach the server to load Chris Buck, try again later");
+    assert.equal(calls.pushBrowserViewState.at(-1).selected_artist, 'Chris Buck');
+    assert.deepEqual(calls.showToast, []);
+  });
+}
+
+test('IAR-W10: a background refresh that cannot reach the server leaves the view as it is', async () => {
+  const { context, pendingRequests } = unreachableGallery();
+  const before = context.state.view;
+
+  const refresh = context.fetchAndRender('/view-data?artist=3+Crows', false, { preserveScroll: true });
+  pendingRequests[0].rejectWith(new TypeError('Failed to fetch'));
+
+  await assert.rejects(refresh, { serverUnreachable: true });
+  assert.equal(context.state.view, before);
+  assert.equal(context.state.ui.galleryUnreachable ?? null, null);
+});
+
+// The flag belongs to the view on screen: an artist selected from loaded albums, or a server
+// answer, replaces the unreachable view rather than staying covered by its alert.
+test('IAR-W10: any view applied replaces one the server could not be reached for', async () => {
+  const { context, pendingRequests } = createArtistFamilyOwnershipContext();
+  useRealViewUrls(context);
+  const failed = context.fetchAndRender('/view-data?artist=Chris+Buck', true);
+  pendingRequests[0].rejectWith(new TypeError('Failed to fetch'));
+  await failed;
+  assert.equal(context.state.ui.galleryUnreachable, "Can't reach the server to load Chris Buck, try again later");
+
+  context.applyViewPayload({ ...context.state.view, selected_artist: 'Mono', artist_groups: [{ artist: 'Mono', albums: [{ key: 'mono::one' }] }] });
+
+  assert.equal(context.state.ui.galleryUnreachable, null);
+});
+
+// FTC-COVERS-019P: a `body:has(...)` rule hid the kept-library line above the unreachable view and
+// made Chrome re-check style on every change anywhere in the page (Cover Lookup's save went over
+// its 200 ms task budget). <body> is marked instead, written only when the view starts or ends.
+test('the unreachable view marks <body> while it shows, and the stylesheet never uses body:has()', async () => {
+  const { context, pendingRequests } = createArtistFamilyOwnershipContext();
+  useRealViewUrls(context);
+  const marks = [];
+  context.document.body = {
+    toggleAttribute(name, on) {
+      marks.push([name, on]);
+    },
+  };
+  const navigation = context.fetchAndRender('/view-data?artist=Chris+Buck', true);
+  pendingRequests[0].rejectWith(new TypeError('Failed to fetch'));
+  await navigation;
+  context.applyViewPayload({ ...context.state.view, selected_artist: 'Mono', artist_groups: [{ artist: 'Mono', albums: [{ key: 'mono::one' }] }] });
+  context.applyViewPayload({ ...context.state.view });
+
+  assert.deepEqual(marks, [['data-gallery-view-unreachable', true], ['data-gallery-view-unreachable', false]]);
+  const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'gallery-main.css'), 'utf8');
+  assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ''), /body:has\(/);
+  assert.match(css, /body\[data-gallery-view-unreachable\] #app-copy-offline-notice \{ display: none; \}/);
+});
+
+test('IAR-W10: the app\'s own "not ready yet" (503) is never taken for an unreachable server', async () => {
+  const { context, pendingRequests } = createContext();
+  const request = context.fetchRetryingPendingProjection('/view-data', {});
+  pendingRequests[0].resolveWith({ status: 503, ok: false, error: 'unavailable' });
+  const response = await request;
+  assert.equal(response.status, 503);
+});
+
+// A dead network behind a VPN, or a tunnel holding the connection for its stopped server, fails no
+// request: it hangs. Owner (2026-12-06): one threshold of 10 s with no answer, confirmed by a health
+// check sent 2 s before it ends; any answer to that check keeps the request waiting.
+function hangingRequestContext({ health }) {
+  const { context } = createContext();
+  const due = [];
+  context.AbortController = AbortController;
+  context.AbortSignal = { timeout: (delay) => { const controller = new AbortController(); due.push({ delay, controller }); return controller.signal; } };
+  // The health check's own 2 s limit, run by hand; other timers (the later probes) do not keep the
+  // process running.
+  const checkLimits = [];
+  context.setTimeout = (callback, delay) => {
+    if (delay === 2000) {
+      checkLimits.push(callback);
+      return 0;
+    }
+    const timer = setTimeout(callback, delay);
+    timer.unref();
+    return timer;
+  };
+  const urls = [];
+  let answer;
+  context.fetch = (url, init = {}) => {
+    urls.push(String(url));
+    if (url === '/health') {
+      if (health === 'answers') return Promise.resolve({ status: 200 });
+      if (health === 'refused') return Promise.reject(new TypeError('Failed to fetch'));
+    }
+    return new Promise((resolve, reject) => {
+      if (url !== '/health') answer = resolve;
+      init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    });
+  };
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  return { context, due, urls, checkLimits, turn, answer: response => answer(response) };
+}
+
+test('a request unanswered 8 s whose health check fails to connect fails as unreachable, after one check', async () => {
+  const { context, due, urls } = hangingRequestContext({ health: 'refused' });
+  const request = context.fetchRetryingPendingProjection('/view-data', {});
+  assert.deepEqual(due.map(({ delay }) => delay), [8000], 'the check is sent 2 s before the 10 s threshold');
+  due[0].controller.abort();
+  await assert.rejects(request, error => error.serverUnreachable === true);
+  assert.deepEqual(urls, ['/view-data', '/health']);
+  assert.equal(context.isServerUnreachable(), true);
+});
+
+test('a request whose health check gets no answer either fails as unreachable when the 10 s threshold ends', async () => {
+  const { context, due, urls, checkLimits, turn } = hangingRequestContext({ health: 'silent' });
+  let settled = false;
+  const request = context.fetchRetryingPendingProjection('/view-data', {}).finally(() => { settled = true; });
+  due[0].controller.abort();
+  await turn();
+  assert.deepEqual(urls, ['/view-data', '/health']);
+  assert.equal(settled, false, 'not before the check has had its 2 s');
+  assert.equal(context.isServerUnreachable(), false);
+  checkLimits.at(-1)();
+  await assert.rejects(request, error => error.serverUnreachable === true);
+  assert.equal(context.isServerUnreachable(), true);
+});
+
+// Owner (2026-12-05), of a server answering slowly at 100% CPU: "it is not offline". Owner
+// (2026-12-06): "Slow but answering stays online".
+test('a slow request is waited on, checked again every threshold, while the server answers its health check', async () => {
+  const { context, due, urls, turn, answer } = hangingRequestContext({ health: 'answers' });
+  let settled = false;
+  const request = context.fetchRetryingPendingProjection('/view-data', {}).finally(() => { settled = true; });
+  for (let round = 0; round < 3; round += 1) {
+    due.at(-1).controller.abort();
+    await turn();
+    await turn();
+  }
+  assert.deepEqual(urls, ['/view-data', '/health', '/health', '/health'], 'one check per threshold');
+  assert.deepEqual(due.map(({ delay }) => delay), [8000, 8000, 8000, 8000], 'each next check another 10 s on');
+  assert.equal(settled, false, 'the request is waited on');
+  assert.equal(context.isServerUnreachable(), false);
+  answer({ status: 200, ok: true, headers: { get: () => null } });
+  assert.equal((await request).status, 200);
+  assert.equal(context.isServerUnreachable(), false);
+});
+
+test('a page the device copy\'s worker controls waits 1 s past the threshold for the worker\'s own answer', async () => {
+  const { context, due } = hangingRequestContext({ health: 'refused' });
+  context.navigator = { onLine: true, serviceWorker: { controller: {} } };
+  let settled = false;
+  const request = context.fetchRetryingPendingProjection('/view-data', {}).finally(() => { settled = true; });
+  due[0].controller.abort();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(context.isServerUnreachable(), true, 'the page switches at the threshold');
+  assert.equal(settled, false, 'the request is left to the worker for 1 s');
+  assert.equal(due.at(-1).delay, 1000);
+  due.at(-1).controller.abort();
+  await assert.rejects(request, error => error.serverUnreachable === true);
+});
+
+test('the worker giving up on the server is the page\'s verdict too, with no health check of its own', async () => {
+  const { context } = createContext();
+  const urls = [];
+  context.fetch = async (url) => {
+    urls.push(String(url));
+    return { status: 504, ok: false, headers: { get: name => (name === 'X-Album-Haven-App-Copy' ? 'unanswered' : null) } };
+  };
+  await assert.rejects(context.fetchRetryingPendingProjection('/album-details?album_key=never', {}), error => error.serverUnreachable === true);
+  assert.deepEqual(urls, ['/album-details?album_key=never']);
+  assert.equal(context.isServerUnreachable(), true);
+});
+
+// Owner (2026-12-06): "distinguish between server is unavailable and offline".
+test('what cannot load says Offline for the device offline and Server unavailable for an online device', () => {
+  const { context } = createContext();
+  context.navigator = { onLine: false };
+  assert.equal(context.serverUnreachableTitle(), 'Offline');
+  assert.equal(context.serverUnreachableMessage('more albums'), "Offline. Can't load more albums, check your network or try again later");
+  context.navigator = { onLine: true };
+  assert.equal(context.serverUnreachableTitle(), 'Server unavailable');
+  assert.equal(context.serverUnreachableMessage('more albums'), "Server unavailable. Can't reach the server to load more albums, try again later");
+});
+
+for (const [name, healthAnswer] of [
+  ['answers its health check', check => check.resolveWith({ status: 200 })],
+  ['answers its health check with its own 500', check => check.resolveWith({ status: 500, ok: false })],
+]) {
+  test(`a gateway timeout (504) from a server that ${name} is that request's readable error, not Offline`, async () => {
+    const { context, pendingRequests } = createContext();
+    const request = context.fetchRetryingPendingProjection('/view-data', {});
+    pendingRequests[0].resolveWith({ status: 504, ok: false });
+    const answering = answerHealthChecks(pendingRequests, healthAnswer, 1);
+    await assert.rejects(request, error => error.serverUnreachable === false && error.status === 504
+      && /could not finish this request/.test(error.message));
+    await answering;
+    assert.equal(context.isServerUnreachable(), false);
+  });
+}
+
+test('one failed health check between answers is not Offline: the checks must fail in a row', async () => {
+  const { context, pendingRequests } = createContext();
+  const request = context.fetchRetryingPendingProjection('/view-data', {});
+  pendingRequests[0].resolveWith({ status: 502, ok: false });
+  let checks = 0;
+  const answering = answerHealthChecks(pendingRequests, (check) => {
+    checks += 1;
+    if (checks === 1) check.rejectWith(new TypeError('Failed to fetch'));
+    else check.resolveWith({ status: 200 });
+  }, 2);
+  await assert.rejects(request, error => error.serverUnreachable === false);
+  await answering;
+  assert.equal(context.isServerUnreachable(), false);
+});
+
+test('once the server is known unreachable, data requests tell the device copy so', async () => {
+  const { context } = createContext();
+  context.Headers = Headers;
+  const sent = [];
+  context.fetch = async (url, init = {}) => {
+    sent.push(new Headers(init.headers).get('X-Album-Haven-Unreachable'));
+    return { status: 200, ok: true, headers: { get: () => null }, json: async () => ({}) };
+  };
+  await context.fetchRetryingPendingProjection('/view-data', { headers: { Accept: 'application/json' } });
+  context.noteServerUnreachable();
+  await context.fetchRetryingPendingProjection('/view-data', { headers: { Accept: 'application/json' } });
+  assert.deepEqual(sent, [null, '1']);
+});
+
+// v003: the end of the kept gallery says why nothing more loads, and stays
+// until more albums do; the short-lived error toast is gone for this case.
+test('IAR-W10: more albums that cannot load end the gallery with the offline line until some do', async () => {
+  let online = false;
+  const gallery = capturedGallery(async () => {
+    if (!online) throw new TypeError('Failed to fetch');
+    return jsonResponse(rootPage);
+  });
+  const text = { textContent: '' };
+  const endNotice = { hidden: true, querySelector: selector => (selector === '.offline-notice__text' ? text : null) };
+  const getElementById = gallery.context.document.getElementById;
+  gallery.context.document.getElementById = id => (id === 'gallery-end-offline' ? endNotice : getElementById(id));
+  gallery.context.state.view = retainedRootView(3);
+
+  assert.equal(await gallery.context.loadNextRootGalleryPage(), false);
+
+  assert.equal(endNotice.hidden, false);
+  assert.equal(text.textContent, "Server unavailable. Can't reach the server to load more albums, try again later");
+  assert.deepEqual(gallery.calls.showToast, []);
+
+  online = true;
+  await gallery.context.loadNextRootGalleryPage();
+  assert.equal(endNotice.hidden, true, 'albums that load take the line away');
+});
+
+// Owner (2026-12-05): back at All artists on a machine at 100% CPU the gallery stayed empty. A
+// continuation a busy server fails is not Offline and is asked again by itself, after a growing
+// wait, instead of waiting for a scroll the short gallery cannot make.
+test('more albums a busy server fails are asked again by themselves, never Offline', async () => {
+  let failing = true;
+  const gallery = capturedGallery(async () => (failing
+    ? jsonResponse({ ok: false, error: 'busy' }, { status: 500 })
+    : jsonResponse(rootPage)));
+  const retries = [];
+  gallery.context.scheduleBrowserTimeout = (callback, delayMs) => { retries.push({ callback, delayMs }); return retries.length; };
+  gallery.context.scheduleBrowserAnimationFrame = () => 0;
+  const endNotice = { hidden: true, querySelector: () => ({ textContent: '' }) };
+  const getElementById = gallery.context.document.getElementById;
+  gallery.context.document.getElementById = id => (id === 'gallery-end-offline' ? endNotice : getElementById(id));
+  gallery.context.state.view = retainedRootView(1);
+
+  assert.equal(await gallery.context.loadNextRootGalleryPage(), false);
+  assert.equal(endNotice.hidden, true, 'no Offline line for a busy server');
+  assert.equal(gallery.context.isServerUnreachable(), false);
+  assert.deepEqual(retries.map(retry => retry.delayMs), [2000]);
+  assert.doesNotMatch(gallery.calls.showToast.at(-1)?.[0] || '', /Scroll/);
+
+  retries[0].callback();
+  await settleRequests();
+  assert.deepEqual(retries.map(retry => retry.delayMs), [2000, 4000], 'the wait grows');
+
+  failing = false;
+  retries[1].callback();
+  await settleRequests();
+  const pages = gallery.capture.urls().filter(url => new URL(url, 'http://localhost').searchParams.get('gallery_cursor'));
+  assert.equal(pages.length, 3);
+  assert.ok(gallery.context.state.view.artist_groups.some(group => group.artist === 'Zed'), 'the albums arrive without a scroll');
+  assert.equal(retries.length, 2);
+});
+
+// While the page already says Offline (here: started from its device copy, no answer yet), a server
+// error for more albums ends the gallery with the offline line instead of a red error alert.
+test('more albums failing while the page says Offline show the offline line, not an error alert', async () => {
+  const gallery = capturedGallery(async () => jsonResponse({ error: 'unavailable' }, { status: 500 }));
+  const text = { textContent: '' };
+  const endNotice = { hidden: true, querySelector: selector => (selector === '.offline-notice__text' ? text : null) };
+  const pageNotice = { hidden: false };
+  const getElementById = gallery.context.document.getElementById;
+  gallery.context.document.getElementById = id => (
+    id === 'gallery-end-offline' ? endNotice : id === 'app-copy-offline-notice' ? pageNotice : getElementById(id));
+  gallery.context.state.view = retainedRootView(3);
+
+  assert.equal(await gallery.context.loadNextRootGalleryPage(), false);
+
+  assert.deepEqual(gallery.calls.showToast, []);
+  assert.equal(endNotice.hidden, false);
+  assert.equal(text.textContent, "Server unavailable. Can't reach the server to load more albums, try again later");
+});
+
+// ---- Recovery (after the network returns, Offline does not stay for minutes) ----
+
+// [fixture] with timers that run only when the test says, and a window that records listeners.
+function recoveringGallery() {
+  const fixture = unreachableGallery();
+  const { context } = fixture;
+  const timers = [];
+  const windowListeners = new Map();
+  context.setTimeout = (callback, delay) => { timers.push({ callback, delay }); return timers.length; };
+  context.clearTimeout = () => {};
+  context.window.addEventListener = (name, listener) => windowListeners.set(name, listener);
+  context.window.location.pathname = '/';
+  context.window.location.search = '?artist=Chris+Buck';
+  const settle = async () => { for (let turn = 0; turn < 10; turn += 1) await flushMicrotasks(); };
+  const probeAt = delay => timers.filter(timer => timer.delay === delay).at(-1);
+  return { ...fixture, timers, windowListeners, settle, probeAt };
+}
+
+test('IAR-W15: an artist that could not load loads by itself once the server answers again', async () => {
+  const { context, pendingRequests, calls, settle, probeAt } = recoveringGallery();
+  const failed = context.fetchAndRender('/view-data?artist=Chris+Buck', true);
+  pendingRequests[0].rejectWith(new TypeError('Failed to fetch'));
+  await failed;
+
+  probeAt(2500).callback();
+  await settle();
+  assert.equal(pendingRequests[1].url, '/health');
+  assert.equal(pendingRequests[1].options.cache, 'no-store');
+  pendingRequests[1].resolveWith({ status: 502, ok: false });
+  await settle();
+  assert.equal(pendingRequests.length, 2, 'a gateway answer is not the server: no reload yet');
+
+  probeAt(2500).callback();
+  await settle();
+  pendingRequests[2].resolveWith({ healthy: true });
+  await settle();
+
+  const reload = pendingRequests[3];
+  assert.match(reload.url, /^\/view-data\?.*artist=Chris\+Buck/);
+  reload.resolveWith({ selected_artist: 'Chris Buck', artist_groups: [{ artist: 'Chris Buck', albums: [{ key: 'buck::one' }] }] });
+  await settle();
+  assert.equal(calls.applyViewPayload.at(-1).artist_groups.length, 1);
+});
+
+test('IAR-W15: the browser coming back online probes at once instead of waiting', async () => {
+  const { context, pendingRequests, windowListeners, settle } = recoveringGallery();
+  const failed = context.fetchAndRender('/view-data?artist=Chris+Buck', true);
+  pendingRequests[0].rejectWith(new TypeError('Failed to fetch'));
+  await failed;
+
+  windowListeners.get('online')();
+  await settle();
+
+  assert.equal(pendingRequests[1].url, '/health');
+});
+
+test('IAR-W15: a probe that gets no answer is given up after the 10 s threshold, so a held request never stalls recovery', async () => {
+  const { context, pendingRequests, settle, timers } = recoveringGallery();
+  const failed = context.fetchAndRender('/view-data?artist=Chris+Buck', true);
+  pendingRequests[0].rejectWith(new TypeError('Failed to fetch'));
+  await failed;
+
+  timers.filter(timer => timer.delay === 2500).at(-1).callback();
+  await settle();
+  const giveUp = timers.filter(timer => timer.delay === 10000).at(-1);
+  assert.ok(giveUp, 'the probe has a 10 s limit');
+  giveUp.callback();
+  await settle();
+
+  assert.ok(timers.filter(timer => timer.delay === 2500).length >= 2, 'the next probe is scheduled');
+});
+
+test('IAR-W15: the end of a gallery that could not load more continues by itself once the server answers', async () => {
+  let online = false;
+  const gallery = capturedGallery(async (url) => {
+    if (new URL(url, 'http://localhost').pathname === '/health') return online ? jsonResponse({ status: 'ok' }) : Promise.reject(new TypeError('Failed to fetch'));
+    if (!online) throw new TypeError('Failed to fetch');
+    return jsonResponse(rootPage);
+  });
+  const text = { textContent: '' };
+  const endNotice = { hidden: true, querySelector: selector => (selector === '.offline-notice__text' ? text : null) };
+  const getElementById = gallery.context.document.getElementById;
+  gallery.context.document.getElementById = id => (id === 'gallery-end-offline' ? endNotice : getElementById(id));
+  gallery.context.state.view = retainedRootView(3);
+  assert.equal(await gallery.context.loadNextRootGalleryPage(), false);
+  assert.equal(endNotice.hidden, false);
+
+  online = true;
+  const probe = gallery.timers.at(-1);
+  probe();
+  await settleRequests();
+
+  assert.equal(endNotice.hidden, true, 'the line goes');
+  const pages = gallery.capture.urls().filter(url => new URL(url, 'http://localhost').searchParams.get('gallery_cursor'));
+  assert.equal(pages.length, 2, 'the next page is asked for again without a scroll');
+});
+
+// Request-capture contracts for recovery (tests/ci/bounded-interactions.json).
+function unreachableCapturedGallery() {
+  let up = false;
+  const gallery = capturedGallery(async (url) => {
+    if (!up) throw new TypeError('Failed to fetch');
+    return new URL(url, 'http://localhost').pathname === '/health' ? jsonResponse({ status: 'ok' }) : jsonResponse({ artist_groups: [], payload_tier: 'full' });
+  });
+  gallery.context.window.location.search = '?artist=Chris+Buck';
+  return { ...gallery, bringUp: () => { up = true; }, cutOff: () => { up = false; } };
+}
+
+test('request capture: once the server answers again, a view that could not load reloads once, however many failed', async () => {
+  const id = 'js:runtime/gallery-refresh-and-status.js#resumeGalleryAfterServerReachable';
+  const failNavigation = gallery => gallery.context.fetchAndRender('/view-data?artist=Chris+Buck', true);
+  await measureInteractionContract(id, {
+    async setup(failedNavigations) {
+      const gallery = unreachableCapturedGallery();
+      for (let index = 0; index < failedNavigations; index += 1) await failNavigation(gallery);
+      return gallery;
+    },
+    // Each pass is one recovery; a later pass is cut off again first.
+    async act(gallery, pass) {
+      if (pass > 1) {
+        gallery.cutOff();
+        await failNavigation(gallery);
+      }
+      assert.ok(gallery.context.state.ui.galleryUnreachable);
+      gallery.bringUp();
+      const before = gallery.capture.urls().length;
+      const metrics = await gallery.capture.counter.measure(async () => {
+        gallery.timers.at(-1)();
+        await settleRequests();
+      });
+      const urls = gallery.capture.urls().slice(before);
+      assert.deepEqual(urls.map(url => new URL(url, 'http://localhost').pathname), ['/health', '/view-data']);
+      return { requests: urls.slice(1), metrics: { ...metrics, requests: metrics.requests - 1 /* the /health probe */ } };
+    },
+  });
+});
+
+test('request capture: while the server is unreachable, one /health probe per tick, however many requests failed', async () => {
+  const id = 'js:runtime/pending-projection-fetch.js#serverReachability';
+  const failRequest = gallery => gallery.context.fetchRetryingPendingProjection('/view-data', {}).catch(() => {});
+  await measureInteractionContract(id, {
+    async setup(failedRequests) {
+      const gallery = unreachableCapturedGallery();
+      const session = { gallery, surfacesTold: 0 };
+      gallery.context.onServerReachableAgain(() => { session.surfacesTold += 1; });
+      for (let index = 0; index < failedRequests; index += 1) await failRequest(gallery);
+      return session;
+    },
+    // Each pass is one failed probe and one answered probe; a later pass is cut off again first.
+    async act(session, pass) {
+      const { gallery } = session;
+      if (pass > 1) {
+        gallery.cutOff();
+        await failRequest(gallery);
+      }
+      const told = session.surfacesTold;
+      const timersBefore = gallery.timers.length;
+      const before = gallery.capture.urls().length;
+      const metrics = await gallery.capture.counter.measure(async () => {
+        gallery.timers.at(-1)();
+        await settleRequests();
+        gallery.bringUp();
+        gallery.timers.at(-1)();
+        await settleRequests();
+        gallery.capture.counter.count('timers', gallery.timers.length - timersBefore);
+        gallery.capture.counter.count('outputEmissions', session.surfacesTold - told);
+      });
+      const urls = gallery.capture.urls().slice(before);
+      assert.deepEqual(urls, ['/health', '/health']);
+      assert.equal(session.surfacesTold - told, 1, 'each surface is told once');
+      return { requests: urls, metrics };
+    },
+  });
+});
+
+// The offline-data follow-up's worker answers some requests from the device copy, marked
+// `X-Album-Haven-App-Copy: cache`, here with its verdict that the server is unavailable
+// (`X-Album-Haven-Server: unavailable`): those views refresh on recovery.
+const deviceCopyAnswer = body => ({
+  ok: true, status: 200,
+  headers: { get: name => ({ 'X-Album-Haven-App-Copy': 'cache', 'X-Album-Haven-Server': 'unavailable' })[name] ?? null },
+  json: async () => body, clone() { return deviceCopyAnswer(body); },
+});
+
+test('IAR-W15: an answer from the device copy is shown but starts probing, and never counts as the server answering', async () => {
+  const { context } = createContext();
+  context.fetch = async () => deviceCopyAnswer({ artist_groups: [] });
+  const response = await context.fetchRetryingPendingProjection('/view-data?artist=Kept', {});
+
+  assert.equal(response.status, 200, 'the kept data is returned as usual');
+  assert.equal(context.isServerUnreachable(), true);
+});
+
+test('IAR-W15: a view shown from the device copy is brought up to date in place once the server answers', async () => {
+  const { context } = createContext();
+  let refreshed = 0;
+  context.refreshCurrentViewAfterBackgroundCompletion = async () => { refreshed += 1; return true; };
+  context.fetch = async () => deviceCopyAnswer({ artist_groups: [] });
+  await context.fetchRetryingPendingProjection('/view-data?artist=Kept', {});
+
+  context.noteServerReachable();
+  await flushMicrotasks();
+
+  assert.equal(refreshed, 1);
+});
+
 test('a refreshed root window anchors on the section of the card on screen, not the first group holding its album', () => {
   // FTC-TAGS-011/012: the card at the top of the screen was a jointly credited album, also listed
   // under an artist far above; anchoring there ended the window before the artist on screen.
@@ -7773,4 +9006,140 @@ test('request capture: a series link requests its gallery once, also after a pho
       return captured;
     },
   });
+});
+
+test('a kept-artist search refresh that no longer picks the artist leaves the address without it', async () => {
+  const { context, pendingRequests } = createContext();
+  const replaced = [];
+  let href = 'http://localhost/albums?q=Two+Track+Rarity+Fixture&artist=E2E+Rarity+Artist';
+  context.getBrowserLocationHref = () => href;
+  context.replaceBrowserViewState = (view) => {
+    replaced.push(view.selected_artist);
+    href = 'http://localhost/albums?q=Two+Track+Rarity+Fixture';
+  };
+  context.state.view = { ...context.state.view, query: 'Two Track Rarity Fixture', selected_artist: 'E2E Rarity Artist' };
+
+  const refresh = context.fetchAndRender(
+    '/view-data?surface=albums&q=Two+Track+Rarity+Fixture&keep_artist=E2E+Rarity+Artist', false, { preserveScroll: true },
+  );
+  pendingRequests[0].resolveWith({ query: 'Two Track Rarity Fixture', selected_artist: '', artist_groups: [] });
+  await refresh;
+
+  assert.equal(context.state.view.selected_artist, '');
+  assert.deepEqual(replaced, [''], 'the address follows the view that dropped the artist');
+
+  // A refresh that keeps the artist leaves the address as it is.
+  href = 'http://localhost/albums?q=Two+Track+Rarity+Fixture&artist=E2E+Rarity+Artist';
+  context.state.view = { ...context.state.view, selected_artist: 'E2E Rarity Artist' };
+  const kept = context.fetchAndRender(
+    '/view-data?surface=albums&q=Two+Track+Rarity+Fixture&keep_artist=E2E+Rarity+Artist', false, { preserveScroll: true },
+  );
+  pendingRequests[1].resolveWith({ query: 'Two Track Rarity Fixture', selected_artist: 'E2E Rarity Artist', artist_groups: [] });
+  await kept;
+  assert.deepEqual(replaced, ['']);
+});
+
+test('a request told to push its chosen view does so when it starts and pushes no second entry', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  const chosen = { ...context.state.view, selected_artist: 'Broadcast' };
+
+  const request = context.fetchAndRender('/view-data?surface=albums&artist=Broadcast', true, { pushViewNow: chosen });
+  assert.deepEqual(calls.pushBrowserViewState.map((view) => view.selected_artist), ['Broadcast']);
+  pendingRequests[0].resolveWith({ selected_artist: 'Broadcast', artist_groups: [] });
+  await request;
+  assert.equal(calls.pushBrowserViewState.length, 1);
+});
+
+// Coordinator review (2026-12-06): kept data the worker shows sooner, while the server is only
+// silent, is instant return, not the server unavailable; only its verdict switches the page.
+for (const [name, verdict, unreachable] of [
+  ['without the worker\'s verdict', null, false],
+  ['with the worker\'s verdict', 'unavailable', true],
+]) {
+  test(`kept data from the device ${name} ${unreachable ? 'switches' : 'leaves'} the page ${unreachable ? 'to' : 'out of'} the server unavailable`, async () => {
+    const { context } = createContext();
+    const headers = { 'X-Album-Haven-App-Copy': 'cache', 'X-Album-Haven-Server': verdict };
+    context.fetch = async () => ({ status: 200, ok: true, headers: { get: name => headers[name] ?? null }, json: async () => ({ ok: true }) });
+    const response = await context.fetchRetryingPendingProjection('/album-details?album_key=seen', {});
+    assert.equal(response.status, 200);
+    assert.equal(context.isServerUnreachable(), unreachable);
+  });
+}
+
+// Owner 2026-12-08 (Sandbox1): every inventory advance read the whole artist tree again (531 KB, every ~8 s from a
+// second client) though nothing in the tree changed. The tree reads again only when its own revision (the status's
+// artist_tree_revision, the gallery's source generation) moves; an inventory advance alone sends nothing.
+test('request capture: the artist tree reads again only when its own revision moves', async () => {
+  const id = 'js:runtime/gallery-refresh-and-status.js#refreshArtistTreeAfterInventoryMutation';
+  const treeView = (artists) => ({
+    surface_request: 'albums', query: '', selected_artist: '',
+    artists_sidebar: Array.from({ length: artists }, (_, index) => ({ artist: `Artist ${index}` })),
+  });
+  await measureInteractionContract(id, {
+    setup(artists) {
+      const gallery = capturedGallery(() => jsonResponse({ artists_sidebar: treeView(artists).artists_sidebar }));
+      gallery.context.state.view = treeView(artists);
+      gallery.context.state.status = { ...artistTreeStatus(100), artist_tree_revision: '7' };
+      gallery.context.state.ui.appliedArtistTreeRevision = '7';
+      return { gallery, inventory: 100, tree: 7 };
+    },
+    async act(session) {
+      const { gallery } = session;
+      const { context } = gallery;
+      session.tree += 1;
+      session.inventory += 1;
+      context.state.status = { ...artistTreeStatus(session.inventory), artist_tree_revision: String(session.tree) };
+      context.state.ui.pendingArtistTreeRefresh = true;
+      const pass = await capturedPass(gallery, async () => {
+        await context.refreshArtistTreeAfterInventoryMutation(session.inventory);
+        await settleRequests();
+      });
+      assert.deepEqual(pass.requests.map(url => new URL(url, 'http://localhost').pathname), ['/view-data']);
+      assert.equal(context.state.ui.appliedArtistTreeRevision, String(session.tree));
+      return pass;
+    },
+    // Album-only work (a cover lookup, a gallery catch-up batch) moves the inventory revision as often as several
+    // times a second; the tree's own revision stays, so the tree on screen is never read again.
+    async unrelatedChange({ gallery, inventory, tree }, moves) {
+      const { context } = gallery;
+      const before = gallery.capture.requests.length;
+      for (let move = 1; move <= moves; move += 1) {
+        context.state.status = { ...artistTreeStatus(inventory + 1000 + move), artist_tree_revision: String(tree) };
+        context.state.ui.pendingArtistTreeRefresh = true;
+        await context.refreshArtistTreeAfterInventoryMutation(inventory + 1000 + move);
+      }
+      await settleRequests();
+      assert.equal(Boolean(context.state.ui.pendingArtistTreeRefresh), false);
+      return { requests: gallery.capture.urls().slice(before) };
+    },
+  });
+});
+
+test('pollStatus asks for the artist tree only when the tree revision moved, not for an inventory advance alone', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  context.scheduleBrowserTimeout = () => {};
+  context.buildApiUrl = (view, options = {}) => `/view-data?artist=${view.selected_artist || ''}&payload_tier=${options.payloadTier || ''}`;
+  context.state.view = { ...context.state.view, selected_artist: 'Ben', artists_sidebar: [{ artist: 'Ben' }] };
+  context.state.ui.appliedViewInventoryMutationRevision = 1000;
+  context.state.status = { ...artistTreeStatus(12), artist_tree_revision: '4' };
+
+  for (let revision = 13; revision <= 20; revision += 1) {
+    const poll = context.pollStatus();
+    pendingRequests[pendingRequests.length - 1].resolveWith({ ...artistTreeStatus(revision), artist_tree_revision: '4' });
+    await poll;
+    for (let attempt = 0; attempt < 5; attempt += 1) await flushMicrotasks();
+  }
+  assert.deepEqual(calls.fetchRequests.map((request) => request.url).filter((url) => url !== '/status'), [],
+    'an inventory advance alone read the artist tree again');
+
+  const moved = context.pollStatus();
+  pendingRequests[pendingRequests.length - 1].resolveWith({ ...artistTreeStatus(21), artist_tree_revision: '5' });
+  const polls = pendingRequests.length;
+  for (let attempt = 0; attempt < 10 && pendingRequests.length === polls; attempt += 1) await flushMicrotasks();
+  assert.equal(pendingRequests.length, polls + 1, `requests: ${calls.fetchRequests.map((request) => request.url)}`);
+  pendingRequests[pendingRequests.length - 1].resolveWith({ artists_sidebar: [{ artist: 'Ben' }, { artist: 'Beny' }] });
+  await moved;
+  assert.deepEqual(calls.fetchRequests.map((request) => request.url).filter((url) => url !== '/status'),
+    ['/view-data?artist=&payload_tier=sidebar'], 'a moved tree revision reads the tree once');
+  assert.equal(context.state.ui.appliedArtistTreeRevision, '5');
 });

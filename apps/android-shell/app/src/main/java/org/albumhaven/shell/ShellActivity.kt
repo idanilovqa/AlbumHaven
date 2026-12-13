@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.View
@@ -34,6 +35,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
@@ -51,6 +53,8 @@ import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.Lifecycle
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import org.albumhaven.shell.playback.NativePlaybackEvent
+import org.albumhaven.shell.playback.NativePlaybackState
 import org.albumhaven.shell.playback.PlaybackServiceBinder
 import org.albumhaven.shell.playback.PlaybackServiceHandle
 import org.albumhaven.shell.updates.BuildAction
@@ -64,6 +68,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 class ShellActivity : ComponentActivity(), BridgeHost {
 
@@ -84,6 +89,12 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     // loads meanwhile; its messages wait in earlyBridgeMessages.
     private var playback: PlaybackServiceHandle? = null
     private var playbackBound = false
+
+    /** This Activity's own listener, so destroying it never silences the Activity that replaced it. */
+    private val playbackEvents: (NativePlaybackEvent) -> Unit = { event ->
+        bridge.emit(event)
+        if (event is NativePlaybackEvent.State && event.snapshot.state == NativePlaybackState.PLAYING) promptForNotifications()
+    }
     private val page = ShellPage(originPolicy)
     private var updater: Updater? = null
     private val updateEvents: (UpdateState) -> Unit = { state ->
@@ -131,7 +142,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
                 },
                 picker?.let { ShellBuildPort(it) },
             )
-            service.setEventListener { event -> bridge.emit(event) }
+            service.attachEventListener(playbackEvents)
             updater?.addListener(updateEvents)
             picker?.addListener(pickerEvents)
             earlyBridgeMessages.forEach { it() }
@@ -148,7 +159,9 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     private lateinit var lastScreenView: ImageView
     private lateinit var sandboxWarning: View
     private lateinit var batteryPrompt: BatteryPrompt
-    private lateinit var batteryCard: View
+    private lateinit var notificationPrompt: NotificationPrompt
+    /** One offer at a time: battery or notification settings. */
+    private lateinit var offerCard: View
 
     /** The battery offer's Settings screen while it is open; on return it may lead on to App info. */
     private var batterySettingsOpen: BatterySettings? = null
@@ -156,7 +169,11 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     private lateinit var pendingBuildStrip: View
     private val handshakes = HandshakeWatch(originPolicy.channel)
     private val foregrounds = ForegroundWatch()
+    private var foregroundProbeStarted = 0L
     private var returnedFromBackground = false
+
+    /** How much of the page the keyboard covers, in CSS pixels; the page lays itself out above it. */
+    private var keyboardInsetCss = 0
     private val handshakeTimeout = Runnable {
         if (!handshakes.timedOut() || recovery.choosingSandbox) return@Runnable
         Log.w(TAG, "bridge_handshake_timeout")
@@ -164,6 +181,8 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     }
 
     private var mainFrameFailed = false
+    /** The page an in-app update kept is loading; its window (UpdatePageWindow) starts once it shows. */
+    private var showingUpdatePage = false
     private var incompatibleWeb = false
     private var sandboxProbePending = false
     private var clearHistoryOnNextPage = false
@@ -211,13 +230,8 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         findViewById<View>(R.id.sandbox_warning_switch).setOnClickListener { showSandboxChoice() }
         findViewById<View>(R.id.sandbox_warning_dismiss).setOnClickListener { sandboxWarning.isVisible = false }
         batteryPrompt = BatteryPrompt(preferences)
-        batteryCard = findViewById(R.id.battery_prompt)
-        findViewById<TextView>(R.id.battery_prompt_reason).setText(BatteryPrompt.reason(Build.MANUFACTURER))
-        findViewById<View>(R.id.battery_prompt_allow).setOnClickListener {
-            answerBattery()
-            openBatterySettings(BatterySettings.REQUEST)
-        }
-        findViewById<View>(R.id.battery_prompt_decline).setOnClickListener { answerBattery() }
+        notificationPrompt = NotificationPrompt(preferences)
+        offerCard = findViewById(R.id.offer_card)
         pendingBuildStrip = findViewById(R.id.pending_build)
         findViewById<View>(R.id.pending_build_cancel).setOnClickListener {
             preferences.pendingBuild = null
@@ -236,7 +250,8 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         }
         if (origin != null) siteOrigin = origin
         // A saved page wins; after an in-app update, the page Update was pressed on.
-        val updatePage = preferences.takeUpdatePage()
+        val updatePage = preferences.updatePage(System.currentTimeMillis())
+        showingUpdatePage = updatePage != null
         val startUrl = origin?.let {
             if (savedInstanceState != null || updatePage == null) {
                 page.restore(savedInstanceState?.getString(STATE_ORIGIN), savedInstanceState?.getString(STATE_URL), it)
@@ -315,7 +330,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
     override fun onDestroy() {
         // Playback belongs to the service and outlives the Activity; only its document and listeners go.
-        playback?.setEventListener(null)
+        playback?.detachEventListener(playbackEvents)
         if (::bridge.isInitialized) bridge.reset()
         updater?.removeListener(updateEvents)
         picker?.removeListener(pickerEvents)
@@ -353,11 +368,60 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
     /** Once the library has drawn, with nothing of the shell's own over it or waiting on the user. */
     private fun offerBattery() {
-        if (batteryCard.isVisible || recovery.showing || sandboxWarning.isVisible || pendingBuildStrip.isVisible ||
+        if (offerCard.isVisible || recovery.showing || sandboxWarning.isVisible || pendingBuildStrip.isVisible ||
             downloadAfterAsking != null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
             webView.url?.toUri()?.path == SIGN_IN_PATH
         ) return
-        batteryCard.isVisible = batteryPrompt.shouldOffer(batteryState())
+        if (!batteryPrompt.shouldOffer(batteryState())) return
+        showOffer(R.string.battery_prompt_title, BatteryPrompt.reason(Build.MANUFACTURER), R.string.battery_prompt_allow, ::answerBattery) {
+            answerBattery()
+            openBatterySettings(BatterySettings.REQUEST)
+        }
+    }
+
+    /** Shows the offer card; either button closes it after [onDecline] or [onAllow]. */
+    private fun showOffer(@StringRes title: Int, @StringRes reason: Int, @StringRes allow: Int, onDecline: () -> Unit, onAllow: () -> Unit) {
+        findViewById<TextView>(R.id.offer_title).setText(title)
+        findViewById<TextView>(R.id.offer_reason).setText(reason)
+        findViewById<Button>(R.id.offer_allow).apply {
+            setText(allow)
+            setOnClickListener {
+                offerCard.isVisible = false
+                onAllow()
+            }
+        }
+        findViewById<View>(R.id.offer_decline).setOnClickListener {
+            offerCard.isVisible = false
+            onDecline()
+        }
+        offerCard.isVisible = true
+    }
+
+    /** A song plays: notifications let the paused song stay in the shade (PausedNotificationProvider). */
+    private fun promptForNotifications() {
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val tiramisu = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        val permission = NotificationPermission(
+            required = tiramisu,
+            granted = !tiramisu || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED,
+            androidWouldAsk = tiramisu && shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS),
+        )
+        val offerFree = !offerCard.isVisible && !recovery.showing && downloadAfterAsking == null
+        when (notificationPrompt.onPlaying(permission, offerFree)) {
+            NotificationAsk.ASK -> notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            NotificationAsk.OPEN_SETTINGS -> showOffer(
+                R.string.notification_offer_title, R.string.notification_offer_reason, R.string.notification_offer_allow, onDecline = {},
+            ) { openNotificationSettings() }
+            NotificationAsk.NOTHING -> Unit
+        }
+    }
+
+    private fun openNotificationSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        } catch (_: ActivityNotFoundException) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
+        }
     }
 
     private fun batteryState() = BatteryState(
@@ -385,7 +449,6 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
     private fun answerBattery() {
         batteryPrompt.answered()
-        batteryCard.isVisible = false
     }
 
     private fun returnedFromBatterySettings(opened: BatterySettings) {
@@ -396,7 +459,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     }
 
     override fun onForegroundReady(token: Long) {
-        foregrounds.answered(token)
+        if (foregrounds.answered(token)) Log.i(TAG, "foreground_ready ms=${SystemClock.uptimeMillis() - foregroundProbeStarted}")
     }
 
     override fun onIncompatibleWeb(webProtocols: IntRange) {
@@ -594,7 +657,8 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     private fun askForNotifications(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
         if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) return false
-        if (!preferences.takeFirstAsk(ShellPreferences.ASK_NOTIFICATIONS)) return false
+        if (preferences.askedForNotifications) return false
+        preferences.recordNotificationAsk()
         notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         return true
     }
@@ -626,11 +690,11 @@ class ShellActivity : ComponentActivity(), BridgeHost {
      * view, which draws at once; else with the picture of it [asLeft] by the user when there is one,
      * else with the Connecting screen, which also replaces a picture that waits too long.
      */
-    private fun open(url: String, asLeft: Boolean = false, useCachedCopy: Boolean = true) {
+    private fun open(url: String, asLeft: Boolean = false) {
         mainFrameFailed = false
         // A build chosen on this sandbox waits for its page to connect, after any sign-in.
         val pending = pendingHere()
-        val cached = useCachedCopy && copies.exists(siteOrigin)
+        val cached = copies.exists(siteOrigin)
         val picture = if (asLeft && !cached) lastScreen.load(siteOrigin, url, resources.configuration.orientation) else null
         hideLastScreen()
         if (cached) {
@@ -694,12 +758,22 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         sandboxWarning.isVisible = false
     }
 
+    /**
+     * Asks the page to draw and report alive after a return. One that does not within 5 s is
+     * replaced and loaded again like any other page: from its copy when it has one, which draws at
+     * once with no Connecting screen.
+     */
     private fun probeForegroundDocument() {
         if (!::siteOrigin.isInitialized || page.url == null || recovery.showing || webView.visibility != View.VISIBLE) return
         val token = foregrounds.start()
+        val started = SystemClock.uptimeMillis()
+        foregroundProbeStarted = started
+        // When the page's script ran again tells a page Android left frozen from one that runs but cannot draw.
+        var scriptRan = "none"
         webView.evaluateJavascript(
             "typeof window.AlbumHavenForegroundHealth === 'function' ? window.AlbumHavenForegroundHealth($token) : false",
         ) { result ->
+            scriptRan = "${SystemClock.uptimeMillis() - started}ms"
             // Older compatible pages have no health hook; do not reload them merely for version skew.
             if (result == "false") foregrounds.answered(token)
         }
@@ -707,9 +781,9 @@ class ShellActivity : ComponentActivity(), BridgeHost {
             if (!foregrounds.timedOut(token) || recovery.showing
                 || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@postDelayed
             val url = page.url ?: return@postDelayed
-            Log.w(TAG, "foreground_document_timeout")
+            Log.w(TAG, "foreground_document_timeout script=$scriptRan copy=${copies.exists(siteOrigin)}")
             replaceWebView()
-            open(url, asLeft = true, useCachedCopy = false)
+            open(url, asLeft = true)
         }, FOREGROUND_TIMEOUT_MS)
     }
 
@@ -724,12 +798,26 @@ class ShellActivity : ComponentActivity(), BridgeHost {
             )
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             // The native screens end above it instead, so the chooser's field stays in view as it is typed in.
-            val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            val keyboard = (insets.getInsets(WindowInsetsCompat.Type.ime()).bottom - bars.bottom).coerceAtLeast(0)
             view.findViewById<View>(R.id.recovery_root).updateLayoutParams<FrameLayout.LayoutParams> {
-                bottomMargin = (keyboard - bars.bottom).coerceAtLeast(0)
+                bottomMargin = keyboard
+            }
+            // The page is told instead, so a form such as sign-in can move its fields above it.
+            val keyboardCss = (keyboard / resources.displayMetrics.density).roundToInt()
+            if (keyboardCss != keyboardInsetCss) {
+                keyboardInsetCss = keyboardCss
+                if (::webView.isInitialized) publishKeyboardInset()
             }
             WindowInsetsCompat.CONSUMED
         }
+    }
+
+    /** `--album-haven-keyboard-inset` on the page's root; each new document starts without it. */
+    private fun publishKeyboardInset() {
+        webView.evaluateJavascript(
+            "document.documentElement.style.setProperty('--album-haven-keyboard-inset', '${keyboardInsetCss}px')",
+            null,
+        )
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -845,8 +933,11 @@ class ShellActivity : ComponentActivity(), BridgeHost {
             // The sign-in page means signed out: the page's copy went as it left (app-copy-worker.js).
             if (url.toUri().path == SIGN_IN_PATH && originPolicy.isSameOrigin(url, siteOrigin)) {
                 copies.reported(siteOrigin, stored = false)
+                // Nothing of the account stays on the phone but the songs kept for offline play.
+                playback?.signedOut()
+                lastScreen.clear()
                 // An offer still unanswered waits for the library after signing in.
-                batteryCard.isVisible = false
+                offerCard.isVisible = false
             }
             // The same origin's next document re-attaches to the running queue from its handshake.
             documentGone()
@@ -856,12 +947,18 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
         override fun onPageCommitVisible(view: WebView, url: String) {
             hideLastScreen()
+            if (keyboardInsetCss > 0) publishKeyboardInset()
+            if (showingUpdatePage && !mainFrameFailed) {
+                showingUpdatePage = false
+                preferences.updatePageShown(System.currentTimeMillis())
+            }
             if (!mainFrameFailed && !incompatibleWeb && !recovery.choosingSandbox) recovery.hide()
         }
 
         // Also follows the history the page pushes, which is where the web app keeps its view.
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
             page.visited(url, siteOrigin)
+            page.url?.let { preferences.followUpdatePage(it, System.currentTimeMillis()) }
         }
 
         override fun onPageFinished(view: WebView, url: String) {

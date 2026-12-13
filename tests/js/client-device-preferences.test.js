@@ -8,6 +8,12 @@ test('phones share one profile; wide mobile tablets keep mobile preferences, not
   assert.equal(classifyProfile({ viewportWidth: 1280, userAgent: 'Android Tablet' }), 'mobile');
   assert.equal(classifyProfile({ viewportWidth: 1024, platform: 'MacIntel', maxTouchPoints: 5 }), 'mobile');
   assert.equal(classifyProfile({ viewportWidth: 1920, clientSurfaceClass: 'tv' }), 'tv');
+  // Owner (11-08): after Chrome's device toolbar switches back to the web layout the phone user agent can
+  // linger; a wide browser with no touch input is the web layout whatever its user agent or server hint says.
+  assert.equal(classifyProfile({ viewportWidth: 1440, userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile', maxTouchPoints: 0 }), 'web_desktop');
+  assert.equal(classifyProfile({ viewportWidth: 1440, clientSurfaceClass: 'mobile', maxTouchPoints: 0 }), 'web_desktop');
+  assert.equal(classifyProfile({ viewportWidth: 1440, userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile', maxTouchPoints: 5 }), 'mobile');
+  assert.equal(classifyProfile({ viewportWidth: 390, maxTouchPoints: 0 }), 'mobile');
 });
 
 test('phone geometry is two or three columns; rows fill the width and covers stay square', () => {
@@ -63,6 +69,33 @@ test('an unsuccessful save remains unsaved and can be retried without losing the
   await store.flush();
   assert.equal(store.read('mobileGridColumns'), 2);
   assert.equal(store.syncState, 'saved');
+});
+
+// The phone kept its network while the server was down: `online` never fired, and "Settings have not
+// synced" stayed after the server was back.
+test('unsaved settings are saved, and the notice goes, once the page hears from the server again', async () => {
+  let fail = true;
+  const listeners = new Map();
+  const window = { innerWidth: 390, navigator: {}, setTimeout: () => 1, clearTimeout() {},
+    addEventListener: (name, listener) => listeners.set(name, listener) };
+  const store = createStore({ window, fetch: async () => ({ ok: !fail }),
+    bootstrap: { account_id: 12, load_failed: true, profiles: {} } });
+  assert.equal(store.syncState, 'unavailable');
+  store.write('mobileGridColumns', 3);
+  await store.flush();
+  assert.equal(store.syncState, 'unsaved');
+
+  fail = false;
+  listeners.get('album-haven:server-reachable')();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(store.syncState, 'saved');
+
+  // Settings that could not be loaded say so only until the server answers.
+  const loadFailed = createStore({ window, fetch: async () => ({ ok: true }),
+    bootstrap: { account_id: 12, load_failed: true, profiles: {} } });
+  listeners.get('album-haven:server-reachable')();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(loadFailed.syncState, 'saved');
 });
 
 test('anonymous contexts never claim an account preference namespace', () => {
@@ -196,6 +229,57 @@ test('flush acknowledges its finite profile revisions while preserving newer que
   assert.deepEqual(store.read('playerAppearance', null, 'mobile'), { seekbarMode: 'waveform' });
 });
 
+// Owner (2026-12-05): a server answering slowly at 100% CPU "is not offline". Owner (2026-12-06):
+// offline and server unavailable are told apart. Only the device offline speaks of reconnecting and
+// waits for the network; a network error while online is the server unavailable, and it, like a
+// failed or slow answer, retries by itself after a growing wait.
+test('a save the server fails retries by itself; a network error online is the server unavailable; only the device offline waits to reconnect', async () => {
+  const timers = [];
+  const events = [];
+  let answer = async () => ({ ok: false, status: 500 });
+  const window = {
+    innerWidth: 390, navigator: { onLine: true },
+    setTimeout: (callback, delay) => { timers.push({ callback, delay }); return timers.length; },
+    clearTimeout() {}, addEventListener() {},
+    CustomEvent: function CustomEvent(name, init) { this.name = name; this.detail = init.detail; },
+    document: { documentElement: { setAttribute() {} }, dispatchEvent: event => events.push(event.detail) },
+  };
+  const retryDelays = () => timers.filter(timer => timer.delay >= 5000).map(timer => timer.delay);
+  const store = createStore({ window, bootstrap: { account_id: 12, profiles: {} }, fetch: (...args) => answer(...args) });
+  store.write('mobileGridColumns', 3);
+  await store.flush();
+  assert.equal(store.syncState, 'unsaved');
+  assert.equal(store.offline, false);
+  assert.equal(store.serverUnavailable, false);
+  assert.deepEqual(events.at(-1), { state: 'unsaved', offline: false, serverUnavailable: false });
+  assert.deepEqual(retryDelays(), [5000], 'one retry, in 5 s');
+
+  timers.at(-1).callback();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(retryDelays(), [5000, 10000], 'the wait grows');
+
+  answer = async () => { throw new TypeError('Failed to fetch'); };
+  timers.at(-1).callback();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(store.offline, false);
+  assert.equal(store.serverUnavailable, true);
+  assert.deepEqual(events.at(-1), { state: 'unsaved', offline: false, serverUnavailable: true });
+  assert.deepEqual(retryDelays(), [5000, 10000, 20000], 'the server unavailable retries by itself');
+
+  window.navigator.onLine = false;
+  timers.at(-1).callback();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(store.offline, true);
+  assert.equal(store.serverUnavailable, false);
+  assert.deepEqual(events.at(-1), { state: 'unsaved', offline: true, serverUnavailable: false });
+  assert.equal(retryDelays().length, 3, 'offline waits for the network instead');
+
+  window.navigator.onLine = true;
+  answer = async () => ({ ok: true });
+  assert.equal(await store.flush(), true);
+  assert.equal(store.syncState, 'saved');
+});
+
 test('failed flush reports failure and retry persists the newer profile edit', async () => {
   const requests = [];
   let rejectRequest;
@@ -214,4 +298,52 @@ test('failed flush reports failure and retry persists the newer profile edit', a
   assert.equal(await store.flush(), true);
   assert.deepEqual(requests[1], { profile: 'mobile', changes: { playerAppearance: { seekbarMode: 'thin' } } });
   assert.equal(store.syncState, 'saved');
+});
+
+// Owner (2026-12-05 on sandbox1): "Settings have not synced. They will retry when you reconnect." while
+// online. Saving a setting online shows no notice; one shows only for a save or load that really failed,
+// and only the device offline speaks of reconnecting.
+test('the settings sync notice: none for a save online, even a slow one; each real failure says its cause', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const context = vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../music_app/static/js/runtime/mobile-navigation.js'), 'utf8'), context);
+  const notices = [];
+  let answer = async () => ({ ok: true });
+  const window = {
+    innerWidth: 1280, navigator: { onLine: true },
+    setTimeout: () => 0, clearTimeout() {}, addEventListener() {},
+    CustomEvent: function CustomEvent(name, init) { this.name = name; this.detail = init.detail; },
+    document: { documentElement: { setAttribute() {} }, dispatchEvent: event => notices.push(context.preferenceSyncNotice(event.detail)) },
+  };
+  const store = createStore({ window, bootstrap: { account_id: 12, profiles: {} }, fetch: (...args) => answer(...args) });
+
+  let release;
+  answer = () => new Promise(resolve => { release = () => resolve({ ok: true }); });
+  store.write('mobileGridColumns', 2);
+  const slow = store.flush();
+  await new Promise(resolve => setImmediate(resolve));
+  release();
+  assert.equal(await slow, true);
+  assert.deepEqual(notices, ['', '', ''], 'loaded, saving and saved show nothing');
+
+  answer = async () => ({ ok: false, status: 503 });
+  store.write('mobileGridColumns', 3);
+  await store.flush();
+  assert.equal(notices.at(-1), 'Settings have not synced yet. They will retry shortly.');
+  answer = async () => { throw new TypeError('Failed to fetch'); };
+  await store.flush();
+  assert.equal(notices.at(-1), 'Settings have not synced. Can’t reach the server, they will retry when it answers.');
+  window.navigator.onLine = false;
+  await store.flush();
+  assert.equal(notices.at(-1), 'Settings have not synced. You’re offline, they will retry when you reconnect.');
+  window.navigator.onLine = true;
+  answer = async () => ({ ok: true });
+  await store.flush();
+  assert.equal(notices.at(-1), '', 'the next save online clears it');
+
+  notices.length = 0;
+  createStore({ window, bootstrap: { account_id: 12, profiles: {}, load_failed: true }, fetch: answer });
+  assert.deepEqual(notices, ['Settings could not be loaded. Changes you make are still saved.']);
 });

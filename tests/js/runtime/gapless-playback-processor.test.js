@@ -45,6 +45,8 @@ function loadProcessorModule() {
       registrations.push({ name, Processor });
     },
     sampleRate: 48_000,
+    Date: { now: () => context.wallMs },
+    wallMs: 1_000_000,
   };
   vm.createContext(context);
   const source = fs.readFileSync(processorPath, 'utf8');
@@ -53,6 +55,7 @@ function loadProcessorModule() {
 }
 
 function createProcessor({
+  processorOptions = undefined,
   generation = 7,
   sampleRate = 48_000,
   currentCapacityFrames = 512,
@@ -63,7 +66,7 @@ function createProcessor({
   loaded.context.sampleRate = sampleRate;
   const registration = loaded.registrations.find(({ name }) => name === PROCESSOR_NAME);
   assert.ok(registration, `${PROCESSOR_NAME} must be registered`);
-  const processor = new registration.Processor();
+  const processor = new registration.Processor(processorOptions && { processorOptions });
   const fixture = {
     ...loaded,
     generation,
@@ -145,6 +148,92 @@ function renderQuantum(fixture) {
   fixture.renderedFrames += QUANTUM_FRAMES;
   return { left: [...left], right: [...right] };
 }
+
+const SILENCE_FADE_QUANTA = 3;
+
+// Renders the fade to silence and returns its samples: each one no louder than the one before, ending at 0.
+function renderSilenceFade(fixture) {
+  const faded = [];
+  for (let quantum = 0; quantum < SILENCE_FADE_QUANTA; quantum += 1) faded.push(...renderQuantum(fixture).left);
+  for (let index = 1; index < faded.length; index += 1) {
+    assert.ok(Math.abs(faded[index]) <= Math.abs(faded[index - 1]), `frame ${index} is no louder than the last`);
+    assert.ok(Math.abs(faded[index] - faded[index - 1]) < 0.002, `frame ${index} steps smoothly`);
+  }
+  assert.equal(faded.at(-1), 0);
+  return faded;
+}
+
+test('a relay port fades the music out without the page, then renders zeros', () => {
+  const fixture = createProcessor({ currentCapacityFrames: 2048 });
+  enqueue(fixture, { streamId: 1, role: 'current', sequence: 0, left: new Array(1024).fill(0.25) });
+  fixture.send({ type: 'play', generation: 7 });
+  const relay = {};
+  fixture.send({ type: 'silence-port', port: relay });
+  assert.equal(renderQuantum(fixture).left[0], 0.25);
+  relay.onmessage({ data: 'silence' });
+  assert.ok(renderSilenceFade(fixture)[0] > 0.24, 'the fade starts at the music, not at zero');
+  assert.ok(renderQuantum(fixture).left.every((sample) => sample === 0));
+  assert.equal(fixture.events('silenced').length, 0, 'a relay is not answered');
+});
+
+test('silence fades out whatever the generation and is answered after the last position', () => {
+  const fixture = createProcessor({ currentCapacityFrames: 2048 });
+  enqueue(fixture, { streamId: 1, role: 'current', sequence: 0, left: new Array(1024).fill(0.25) });
+  fixture.send({ type: 'play', generation: 7 });
+  assertRenderedNonSilentStereo(fixture);
+  assertRenderedNonSilentStereo(fixture);
+  fixture.send({ type: 'silence' });
+  assert.equal(fixture.events('silenced').length, 0, 'not silent before the fade has played');
+  renderSilenceFade(fixture);
+  const last = fixture.port.events.at(-1);
+  assert.equal(last.type, 'silenced');
+  assert.equal(fixture.events('position').at(-1).timelineFrame, 256 + SILENCE_FADE_QUANTA * QUANTUM_FRAMES);
+  assert.ok(renderQuantum(fixture).left.every((sample) => sample === 0));
+});
+
+test('a paused player is answered silent at once, and a pause during the fade ends it', () => {
+  const paused = createProcessor({ currentCapacityFrames: 1024 });
+  paused.send({ type: 'silence' });
+  assert.equal(paused.port.events.at(-1).type, 'silenced');
+  const fixture = createProcessor({ currentCapacityFrames: 2048 });
+  enqueue(fixture, { streamId: 1, role: 'current', sequence: 0, left: new Array(1024).fill(0.25) });
+  fixture.send({ type: 'play', generation: 7 });
+  assertRenderedStereo(fixture, Array(QUANTUM_FRAMES).fill(0.25));
+  fixture.send({ type: 'silence' });
+  assertRenderedNonSilentStereo(fixture);
+  fixture.send({ type: 'pause', generation: 7 });
+  assert.ok(renderQuantum(fixture).left.every((sample) => sample === 0));
+  assert.equal(fixture.events('silenced').length, 1);
+});
+
+test('a start during the fade answers the silence and plays at full level', () => {
+  const fixture = createProcessor({ currentCapacityFrames: 2048 });
+  enqueue(fixture, { streamId: 1, role: 'current', sequence: 0, left: new Array(1024).fill(0.25) });
+  fixture.send({ type: 'play', generation: 7 });
+  assertRenderedStereo(fixture, Array(QUANTUM_FRAMES).fill(0.25));
+  fixture.send({ type: 'silence' });
+  assertRenderedNonSilentStereo(fixture);
+  fixture.send({ type: 'play', generation: 7 });
+  assert.equal(fixture.events('silenced').length, 1);
+  for (let quantum = 0; quantum < SILENCE_FADE_QUANTA + 1; quantum += 1) {
+    assert.ok(renderQuantum(fixture).left.every((sample) => sample === 0.25));
+  }
+});
+
+test('a drain is answered once that many more frames were rendered, playing or not', () => {
+  const fixture = createProcessor({ currentCapacityFrames: 1024 });
+  fixture.send({ type: 'drain', requestId: 4, frames: 300 });
+  fixture.send({ type: 'drain', requestId: 5, frames: 0 });
+  assertRenderedSilence(fixture);
+  assert.deepEqual(fixture.events('drained').map((event) => event.requestId), [5]);
+  assertRenderedSilence(fixture);
+  assert.deepEqual(fixture.events('drained').map((event) => event.requestId), [5]);
+  assertRenderedSilence(fixture);
+  assert.deepEqual(fixture.events('drained').map((event) => event.requestId), [5, 4]);
+  fixture.send({ type: 'drain', requestId: 6, frames: -1 });
+  assertRenderedSilence(fixture);
+  assert.equal(fixture.events('drained').length, 2, 'an invalid drain is ignored');
+});
 
 function assertRenderedStereo(fixture, expectedLeft, expectedRight = expectedLeft.map((value) => -value)) {
   const rendered = renderQuantum(fixture);
@@ -585,6 +674,26 @@ test('prepared seek cuts over on the render clock without a silent frame', () =>
   assert.equal(fixture.events('first-frame').at(-1).streamId, 42);
 });
 
+// A seek never stops playback, resets the head to the start or dims Play. The
+// worklet cut over to the seek's stream; the engine, not yet told, still delivered the old stream's
+// next chunk as current, and the worklet rejected it, which stopped playback.
+test('a chunk or end of the stream a seek just replaced is dropped, and the seek plays on', () => {
+  const fixture = createProcessor({ currentCapacityFrames: 512, continuityCapacityFrames: 512 });
+  enqueue(fixture, { streamId: 41, role: 'current', sequence: 0, left: Array(256).fill(0.25) });
+  play(fixture);
+  assertRenderedNonSilentStereo(fixture);
+  enqueue(fixture, { streamId: 42, role: 'continuity', sequence: 0, left: Array(256).fill(-0.25) });
+  fixture.send({ type: 'prepare-seek', generation: fixture.generation, streamId: 42, timelineStartFrame: 144_000 });
+  assertRenderedNonSilentStereo(fixture);
+  assert.equal(fixture.events('seek-boundary').length, 1);
+
+  enqueue(fixture, { streamId: 41, role: 'current', sequence: 1, left: Array(128).fill(0.25) });
+  fixture.send({ type: 'eos', generation: fixture.generation, streamId: 41, role: 'current', emittedFrames: 384, authoritativeTotalFrames: 384 });
+
+  assert.deepEqual(fixture.events('protocol-reject'), [], 'the replaced stream is not a protocol error');
+  assert.deepEqual(renderQuantum(fixture).left, Array(128).fill(-0.25), 'the seek keeps playing');
+});
+
 test('buffered forward seek cuts within unread current PCM and preserves queued continuity', () => {
   const fixture = createProcessor({ currentCapacityFrames: 512, continuityCapacityFrames: 512 });
   enqueue(fixture, {
@@ -910,6 +1019,79 @@ test('initial playback waits for its configured PCM cushion before rendering the
   assert.deepEqual(rendered.left, Array(QUANTUM_FRAMES).fill(0.25));
   assert.equal(fixture.events('first-frame').length, 1);
   assert.equal(fixture.events('underrun').length, 0);
+});
+
+function primedSeekFixture() {
+  const fixture = createProcessor({
+    currentCapacityFrames: 512,
+    continuityCapacityFrames: 512,
+    startupBufferFrames: QUANTUM_FRAMES * 3,
+  });
+  enqueue(fixture, { streamId: 41, role: 'current', sequence: 0, left: Array(QUANTUM_FRAMES * 3).fill(0.25) });
+  play(fixture);
+  assertRenderedNonSilentStereo(fixture);
+  fixture.send({ type: 'reserve-seek', generation: fixture.generation, streamId: 42, timelineStartFrame: 0 });
+  enqueue(fixture, { streamId: 42, role: 'continuity', sequence: 0, left: Array(QUANTUM_FRAMES).fill(-0.5) });
+  return fixture;
+}
+
+test('a primed replacement plays at its cutover without waiting for the startup cushion', () => {
+  const fixture = primedSeekFixture();
+  fixture.send({
+    type: 'prepare-seek', generation: fixture.generation, streamId: 42, timelineStartFrame: 0, primed: true,
+  });
+
+  assert.deepEqual(renderQuantum(fixture).left, Array(QUANTUM_FRAMES).fill(-0.5));
+  assert.equal(fixture.events('seek-boundary').length, 1);
+  assert.equal(fixture.events('first-frame').length, 2);
+});
+
+test('an unprimed seek target still waits for the startup cushion after its cutover', () => {
+  const fixture = primedSeekFixture();
+  fixture.send({ type: 'prepare-seek', generation: fixture.generation, streamId: 42, timelineStartFrame: 0 });
+
+  assertRenderedSilence(fixture);
+  assert.equal(fixture.events('seek-boundary').length, 1);
+  assert.equal(fixture.events('first-frame').length, 1);
+});
+
+function drainedPrimedSeekFixture() {
+  const fixture = primedSeekFixture();
+  for (let quantum = 0; quantum < 3; quantum += 1) renderQuantum(fixture);
+  assert.equal(fixture.events('buffering-start').length, 1, 'the old song ran dry while the switch waited');
+  return fixture;
+}
+
+test('a primed replacement plays at its cutover although the old song ran dry waiting for it', () => {
+  const fixture = drainedPrimedSeekFixture();
+  fixture.send({
+    type: 'prepare-seek', generation: fixture.generation, streamId: 42, timelineStartFrame: 0, primed: true,
+  });
+
+  assert.deepEqual(renderQuantum(fixture).left, Array(QUANTUM_FRAMES).fill(-0.5));
+  assert.deepEqual(fixture.events('buffering-end').map(({ streamId }) => streamId), [42]);
+  const types = fixture.port.events.map(({ type }) => type);
+  assert.ok(types.indexOf('seek-boundary') < types.indexOf('buffering-end'),
+    'the engine knows the new stream before it hears that it stopped buffering');
+});
+
+test('an unprimed seek target still refills after the old audio ran dry', () => {
+  const fixture = drainedPrimedSeekFixture();
+  fixture.send({ type: 'prepare-seek', generation: fixture.generation, streamId: 42, timelineStartFrame: 0 });
+
+  assertRenderedSilence(fixture);
+  assert.equal(fixture.events('buffering-end').length, 0);
+});
+
+test('a silenced player stays silent and reports no resumed audio when a primed replacement cuts over', () => {
+  const fixture = drainedPrimedSeekFixture();
+  fixture.send({ type: 'pause', generation: fixture.generation });
+  fixture.send({
+    type: 'prepare-seek', generation: fixture.generation, streamId: 42, timelineStartFrame: 0, primed: true,
+  });
+
+  for (let quantum = 0; quantum < 3; quantum += 1) assertRenderedSilence(fixture);
+  assert.equal(fixture.events('buffering-end').length, 0);
 });
 
 test('reserved seek retains the outgoing window from seek intent while preparation catches up', () => {
@@ -1747,6 +1929,15 @@ test('whole-track repeat promotes a frame-zero head without duplicating the boun
   assert.equal(fixture.events('underrun').length, 0);
 });
 
+test('a position says when it was rendered, so a late page can tell', () => {
+  const fixture = createProcessor();
+  enqueue(fixture, { streamId: 41, role: 'current', sequence: 0, left: Array(256).fill(0.25) });
+  play(fixture);
+  assertRenderedNonSilentStereo(fixture);
+
+  assert.equal(fixture.events('position').at(-1).contextTime, fixture.events('first-frame').at(-1).contextTime);
+});
+
 test('stop clears playback and reports the exact rendered position', () => {
   const fixture = createProcessor();
   enqueue(fixture, {
@@ -1802,6 +1993,70 @@ test('processor partial underrun credits preceding frames before ending the meas
   assert.equal(receiver.session.measurement.total,2+32/48000);
   assert.equal(receiver.session.measurement.longest,2+32/48000);
   assert.equal(receiver.session.measurement.contiguous,0);
+});
+
+test('a spliced stream of the same track continues the timeline where the cut stream ended', () => {
+  const fixture = createProcessor();
+  const beforeCut = sequence(1, 64);
+  const afterCut = sequence(101, 64);
+  enqueue(fixture, { streamId: 41, role: 'current', sequence: 0, left: beforeCut });
+  markEos(fixture, { streamId: 41, role: 'current', emittedFrames: 64, authoritativeTotalFrames: 5_064 });
+  fixture.send({ type: 'expect-continuity', generation: fixture.generation, active: true, timelineStartFrame: 5_064 });
+  play(fixture);
+
+  // The splice stream is late: the cut stream's end waits for it instead of ending the track.
+  const silence = Array(64).fill(0);
+  assertRenderedStereo(fixture, [...beforeCut, ...silence], [...beforeCut.map((value) => -value), ...silence]);
+  assert.equal(fixture.events('ended').length, 0);
+  assert.equal(fixture.events('underrun').length, 1);
+
+  enqueue(fixture, { streamId: 42, role: 'continuity', sequence: 0, left: afterCut });
+  // It starts at its first frame: nothing skipped or repeated.
+  assertRenderedStereo(fixture, [...afterCut, ...silence], [...afterCut.map((value) => -value), ...silence]);
+
+  const [boundary] = fixture.events('boundary');
+  assert.equal(boundary.incomingStreamId, 42);
+  assert.equal(boundary.timelineFrame, 5_064 + 64, 'the timeline continues from the splice frame');
+  assert.equal(fixture.events('position').at(-1).timelineFrame, 5_064 + 64);
+});
+
+// The received audio ran out before the server was back (FTC-PLAYBACK-OFFLINE-007): the splice joins
+// on its first chunk, while the engine, not yet told, still sends the next ones as continuity.
+test('chunks sent as continuity to a splice already joined play on as the current stream', () => {
+  const fixture = createProcessor();
+  const beforeCut = sequence(1, 64);
+  const firstAfterCut = sequence(101, 64);
+  const nextAfterCut = sequence(201, QUANTUM_FRAMES);
+  enqueue(fixture, { streamId: 41, role: 'current', sequence: 0, left: beforeCut });
+  markEos(fixture, { streamId: 41, role: 'current', emittedFrames: 64, authoritativeTotalFrames: 5_064 });
+  fixture.send({ type: 'expect-continuity', generation: fixture.generation, active: true, timelineStartFrame: 5_064 });
+  play(fixture);
+  const silence = Array(64).fill(0);
+  assertRenderedStereo(fixture, [...beforeCut, ...silence], [...beforeCut.map((value) => -value), ...silence]);
+
+  enqueue(fixture, { streamId: 42, role: 'continuity', sequence: 0, left: firstAfterCut });
+  assertRenderedStereo(fixture, [...firstAfterCut, ...silence], [...firstAfterCut.map((value) => -value), ...silence]);
+  enqueue(fixture, { streamId: 42, role: 'continuity', sequence: 1, left: nextAfterCut });
+  markEos(fixture, { streamId: 42, role: 'continuity', emittedFrames: 64 + QUANTUM_FRAMES });
+
+  assert.deepEqual(fixture.events('protocol-reject'), []);
+  assertRenderedStereo(fixture, nextAfterCut);
+  assertRenderedSilence(fixture);
+  assert.equal(fixture.events('ended').length, 1, 'the joined stream ends the track at its own end');
+});
+
+test('a later successor after a splice starts its own timeline at zero again', () => {
+  const fixture = createProcessor();
+  fixture.send({ type: 'expect-continuity', generation: fixture.generation, active: true, timelineStartFrame: 5_000 });
+  fixture.send({ type: 'expect-continuity', generation: fixture.generation, active: true });
+  enqueue(fixture, { streamId: 41, role: 'current', sequence: 0, left: sequence(1, 64) });
+  enqueue(fixture, { streamId: 42, role: 'continuity', sequence: 0, left: sequence(101, 64) });
+  markEos(fixture, { streamId: 41, role: 'current', emittedFrames: 64 });
+  play(fixture);
+
+  assertRenderedStereo(fixture, [...sequence(1, 64), ...sequence(101, 64)]);
+
+  assert.equal(fixture.events('boundary')[0].timelineFrame, 64);
 });
 
 test('bounded interaction: worklet seek commands copy one fixed boundary capture after 10,000 rendered quanta', async () => {
@@ -1929,4 +2184,79 @@ test('a hard cut without quiet edges is left untouched', () => {
 
   assert.equal(rendered.indexOf(0.5), 1_000);
   assert.ok(fixture.events('boundary-padding').every(({ removableFrames }) => removableFrames === 0));
+});
+
+// The shortened wait loads silently, and music stops 5 minutes after the
+// server was last heard, enforced here so that a frozen page or a sleeping computer cannot outlast it.
+function gatedPlayer() {
+  const fixture = createProcessor({ processorOptions: { awaitsPermission: true }, currentCapacityFrames: 48_000 });
+  fixture.send({ type: 'enqueue', generation: fixture.generation, streamId: 1, role: 'current', sequence: 0,
+    frameCount: 48_000, pcm: new Float32Array(96_000).fill(0.5) });
+  fixture.send({ type: 'play', generation: fixture.generation });
+  return {
+    ...fixture,
+    sound() {
+      const output = [new Float32Array(QUANTUM_FRAMES), new Float32Array(QUANTUM_FRAMES)];
+      fixture.processor.process([], [output]);
+      return output[0].some((sample) => sample !== 0);
+    },
+    permit: (forMs, untilMs = fixture.context.wallMs + forMs) => fixture.send({ type: 'may-sound', forMs, untilMs }),
+  };
+}
+
+test('a playing stream renders and consumes nothing until it may sound', () => {
+  const player = gatedPlayer();
+
+  for (let quantum = 0; quantum < 20; quantum += 1) assert.equal(player.sound(), false);
+  assert.equal(player.events('first-frame').length, 0);
+  assert.equal(player.processor.current.bufferedFrames, 48_000, 'loaded, waiting');
+
+  player.permit(300_000);
+
+  assert.equal(player.sound(), true, 'the grant is all it waited for');
+});
+
+test('it falls silent after the allowed time of rendered audio, whatever the wall clock says', () => {
+  const player = gatedPlayer();
+  player.permit(8, player.context.wallMs + 3_600_000);
+
+  assert.equal(player.sound(), true);
+  assert.equal(player.sound(), true);
+  assert.equal(player.sound(), true);
+  assert.equal(player.sound(), false, '8 ms are three quanta');
+});
+
+test('it falls silent at the wall clock deadline, as after the computer slept', () => {
+  const player = gatedPlayer();
+  player.permit(300_000);
+  assert.equal(player.sound(), true);
+
+  player.context.wallMs += 300_001;
+
+  assert.equal(player.sound(), false);
+});
+
+test('a permission that waited in the queue never counts from when it arrived', () => {
+  const player = gatedPlayer();
+  const until = player.context.wallMs + 300_000;
+  player.context.wallMs += 300_001;
+
+  player.permit(300_000, until);
+
+  assert.equal(player.sound(), false);
+});
+
+test('a permission taken back silences the next quantum, and a new one plays on from that frame', () => {
+  const player = gatedPlayer();
+  player.permit(300_000);
+  assert.equal(player.sound(), true);
+
+  player.permit(0, 0);
+  assert.equal(player.sound(), false);
+  const held = player.processor.current.bufferedFrames;
+  assert.equal(player.sound(), false);
+  assert.equal(player.processor.current.bufferedFrames, held);
+
+  player.permit(300_000);
+  assert.equal(player.sound(), true);
 });

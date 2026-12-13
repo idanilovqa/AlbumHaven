@@ -105,27 +105,37 @@ test('foreground health is acknowledged only after two painted frames', async ()
   assert.deepEqual({ ...bridge.sent[1].payload }, { token: 7 });
 });
 
-test('foreground health waits for a visible selection transition to settle', async () => {
+test('a page still loading a selection on a slow server is healthy once it paints, so the shell keeps it', async () => {
   const frames = [];
   const bridge = fakeBridge(message => (message.name === 'bridge.handshake' ? handshakePayload : { ok: true }));
   const context = loadRuntime({ bridge, requestAnimationFrame: callback => frames.push(callback) });
-  const loader = { hidden: false };
   context.document.visibilityState = 'visible';
-  context.document.getElementById = id => (id === 'library-loader' ? loader
+  context.document.getElementById = id => (id === 'library-loader' ? { hidden: false }
     : id === 'library-loader-title' ? { textContent: 'Loading selection' } : null);
   await context.api.connectAndroidBridge();
 
   context.api.acknowledgeAndroidForeground(8);
   frames.shift()();
   frames.shift()();
-  assert.equal(bridge.sent.length, 1);
+  await new Promise(setImmediate);
 
-  loader.hidden = true;
-  await new Promise(resolve => setTimeout(resolve, 110));
+  assert.equal(bridge.sent[1].name, 'shell.foregroundReady');
+  assert.deepEqual({ ...bridge.sent[1].payload }, { token: 8 });
+});
+
+test('a hidden page does not report healthy', async () => {
+  const frames = [];
+  const bridge = fakeBridge(message => (message.name === 'bridge.handshake' ? handshakePayload : { ok: true }));
+  const context = loadRuntime({ bridge, requestAnimationFrame: callback => frames.push(callback) });
+  context.document.visibilityState = 'hidden';
+  await context.api.connectAndroidBridge();
+
+  context.api.acknowledgeAndroidForeground(9);
   frames.shift()();
   frames.shift()();
   await new Promise(setImmediate);
-  assert.equal(bridge.sent[1].name, 'shell.foregroundReady');
+
+  assert.equal(bridge.sent.length, 1);
 });
 
 test('a failed handshake is asked again instead of leaving the document silent', async () => {

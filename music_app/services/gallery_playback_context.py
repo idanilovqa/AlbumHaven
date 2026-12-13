@@ -30,8 +30,8 @@ def album_can_play_in_gallery_context(album: object) -> bool:
     if explicit_can_play is not None:
         return bool(explicit_can_play)
 
-    open_directory_paths = _album_value(album, "open_directory_paths", None)
-    if isinstance(open_directory_paths, list) and any(str(path or "").strip() for path in open_directory_paths):
+    open_directory_ref = _album_value(album, "open_directory_ref", None)
+    if isinstance(open_directory_ref, list) and any(str(ref or "").strip() for ref in open_directory_ref):
         return True
 
     tracks = _album_value(album, "tracks", None)

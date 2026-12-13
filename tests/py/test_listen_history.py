@@ -138,7 +138,7 @@ def test_build_listen_history_status_counts_uses_one_history_snapshot(monkeypatc
     counts = build_listen_history_status_counts(config)
 
     assert load_calls == [config]
-    assert counts == {"listen_history_count": 1, "pending_scrobble_count": 1}
+    assert counts == {"listen_history_count": 1, "pending_scrobble_count": 1, "too_old_scrobble_count": 0}
 
 
 def test_selected_postgres_listen_history_append_update_pending_leaves_stale_json_untouched(

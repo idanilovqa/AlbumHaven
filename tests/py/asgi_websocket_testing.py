@@ -17,7 +17,7 @@ class AsgiWebSocketSession:
         scheme: str,
     ) -> None:
         self._app = app
-        self._path = path
+        self._path, _, self._query = path.partition("?")
         self._origin = origin
         self._host = host
         self._scheme = scheme
@@ -38,7 +38,7 @@ class AsgiWebSocketSession:
             "scheme": self._scheme,
             "path": self._path,
             "raw_path": self._path.encode("ascii"),
-            "query_string": b"",
+            "query_string": self._query.encode("ascii"),
             "headers": headers,
             "client": ("testclient", 50000),
             "server": (self._host.split(":", 1)[0], 80),
@@ -101,12 +101,12 @@ class AsgiWebSocketSession:
         assert self.close_code is not None
         return self.close_code
 
-    async def disconnect(self, *, code: int = 1000) -> None:
+    async def disconnect(self, *, code: int = 1000, timeout: float = 2) -> None:
         if self._task is None:
             return
         if not self._task.done():
             await self._incoming.put({"type": "websocket.disconnect", "code": code})
-        await asyncio.wait_for(self._task, timeout=2)
+        await asyncio.wait_for(self._task, timeout=timeout)
 
 
 @asynccontextmanager

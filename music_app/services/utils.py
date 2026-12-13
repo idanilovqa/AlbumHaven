@@ -6,11 +6,15 @@ import unicodedata
 
 def artist_collation_key(value: object) -> tuple[str, str]:
     folded = str(value or "").strip().casefold()
-    text = folded
+    text = folded.replace("\u2019", "'").replace("\u2018", "'")
     while text and unicodedata.category(text[0]).startswith("P"):
         text = text[1:].lstrip()
     return text, folded
 
+# Folder words that name one disc or part of a release ("CD 2", "Part 2", "Часть 2").
+DISC_PART_FOLDER_WORDS = r"cd|disc|disk|disque|part|pt|parte|partie|teil|часть|диск"
+# A folder named only by one of those words and its number ("CD3", "Часть 1").
+DISC_PART_FOLDER_NAME_RE = re.compile(rf"(?:{DISC_PART_FOLDER_WORDS})\.?\s*[-_.]?\s*\d{{1,2}}", re.IGNORECASE)
 _QUESTIONABLE_MARKERS = {"??", "�"}
 _SUSPICIOUS_MOJIBAKE_SEQUENCES = (
     "Ð", "Ñ", "Ã", "Â", "ÄÄ", "ÄÅ", "ÄÆ", "ÄÇ", "ÄÈ", "ÄÉ", "ÄÊ", "ÄË", "ÄÌ", "ÄÍ", "ÄÎ", "ÄÏ", "ÄÒ", "ÄÓ",
@@ -258,7 +262,8 @@ def title_case_tag_value(text: str | None) -> str | None:
             return word
         return word[:1].upper() + word[1:].lower()
 
-    return re.sub(r"[^\W\d_]+(?:['’][^\W\d_]+)?", convert_word, normalized, flags=re.UNICODE)
+    # A word glued to digits (the "th" of "20th") is not a new word.
+    return re.sub(r"(?<![^\W_])[^\W\d_]+(?:['’][^\W\d_]+)?", convert_word, normalized, flags=re.UNICODE)
 
 def safe_int(value) -> int | None:
     if value is None:

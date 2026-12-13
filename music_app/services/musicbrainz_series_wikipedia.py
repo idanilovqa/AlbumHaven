@@ -1,8 +1,7 @@
 """A MusicBrainz series' general information, from Wikipedia only (Delivery 2, S6).
 
-Owner 2026-11-17: "Unless there's a Wikipedia link from which there could be shown a general
-info about this series/list, nothing should be shown. Because number of albums and all of
-that is seen in our gallery." The link comes from the series' MusicBrainz URL relationships:
+A series without a Wikipedia article shows no information: the gallery already shows its
+albums and their number. The link comes from the series' MusicBrainz URL relationships:
 a Wikipedia link, else its Wikidata item's English article, else another Wikipedia article
 of that item. The article's introduction is read from the Wikipedia REST summary in the
 enrichment worker's idle time (step ``musicbrainz_series_wikipedia``), a few series per pass
@@ -29,7 +28,7 @@ FIRST_FAILURE_REST = timedelta(days=1)
 LONGEST_FAILURE_REST = timedelta(days=30)
 EXTRACT_LIMIT = 2000
 NOT_FOUND = "__not_found__"
-# Owner-approved (2026-11-17): the app and its public project page; no contact, user or host details.
+# The app and its public project page; no contact, user or host details.
 USER_AGENT = f"AlbumHaven/{RELEASE_VERSION} (+https://github.com/idanilovqa/AlbumHaven)"
 
 _MIN_INTERVAL_SECONDS = 1.0

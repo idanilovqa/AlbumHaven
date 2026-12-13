@@ -1,5 +1,5 @@
-"""A series' general information comes only from Wikipedia (MusicBrainz Delivery 2, S6; owner
-2026-11-17), rule by rule with each negative case. Every answer is replayed from
+"""A series' general information comes only from Wikipedia (MusicBrainz Delivery 2,
+S6), rule by rule with each negative case. Every answer is replayed from
 ``delivery-2-series-wikipedia.json``; no test reaches the network."""
 from __future__ import annotations
 

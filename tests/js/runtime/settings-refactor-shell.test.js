@@ -139,6 +139,7 @@ test('S01 ordinary typing and modified shortcuts do not change the active tab', 
 
 test('S03 ArrowDown opens Filters and focuses its first option', () => {
   const { context, els } = harness();
+  context.state.utility.problematicFilesComplete = true;
   const option = element({ 'data-problem-filter-value': 'Missing year' });
   els.problemFilterButton.closest = (selector) => selector.includes('problem-filter') ? els.problemFilterButton : null;
   els.problemFilterMenu.querySelectorAll = () => [option];
@@ -198,6 +199,7 @@ test('S03 disabled Filters does not activate through keyboard navigation', () =>
 
 test('S03 filter menu uses the shared trigger anchor and clears it when closed', () => {
   const { context, els } = harness();
+  context.state.utility.problematicFilesComplete = true;
   const anchored = [];
   const cleared = [];
   context.getProblemReasonTypes = () => ['Missing year', 'Encoding'];
@@ -212,6 +214,51 @@ test('S03 filter menu uses the shared trigger anchor and clears it when closed',
   context.renderProblemFilterControls(els);
   assert.deepEqual(cleared, [els.problemFilterMenu]);
   assert.equal(els.problemFilterMenu.hidden, true);
+});
+
+test('S03 a selected problem filter shows a check instead of the word on', () => {
+  const { context, els } = harness();
+  context.state.utility.problematicFilesComplete = true;
+  context.getProblemReasonTypes = () => ['Missing year', 'Encoding'];
+  context.state.utility.problemDropdownOpen = true;
+  context.renderProblemFilterControls(els);
+  assert.match(els.problemFilterMenu.innerHTML, /utility-problem-filter-check" aria-hidden="true"><\/span>/);
+  // A pick re-marks the rendered options in place.
+  const options = ['Missing year', 'Encoding'].map((value) => {
+    const option = element({ 'data-problem-filter-value': value, 'aria-selected': 'false' });
+    const check = { innerHTML: '' };
+    option.querySelector = () => check;
+    return { option, check };
+  });
+  els.problemFilterMenu.querySelectorAll = () => options.map(({ option }) => option);
+  context.state.utility.selectedProblemFilters = ['Missing year'];
+  context.renderProblemFilterControls(els);
+  const [selected, unselected] = options;
+  assert.equal(selected.option.getAttribute('aria-selected'), 'true');
+  assert.match(selected.check.innerHTML, /^<svg viewBox="0 0 16 16"><path /);
+  assert.doesNotMatch(selected.check.innerHTML, /on/);
+  assert.equal(unselected.option.getAttribute('aria-selected'), 'false');
+  assert.equal(unselected.check.innerHTML, '');
+});
+
+test('S03 the filter menu stays closed and disabled until every problem type has loaded', () => {
+  const { context, els } = harness();
+  context.getProblemReasonTypes = () => ['Missing year'];
+  context.state.utility.problemDropdownOpen = true;
+  context.state.utility.problematicFilesComplete = false;
+  context.renderProblemFilterControls(els);
+  // cd08172b3 replaced the partial list and its "Loading more problem types" note.
+  assert.equal(els.problemFilterButton.disabled, true);
+  assert.equal(context.state.utility.problemDropdownOpen, false);
+  assert.equal(els.problemFilterMenu.hidden, true);
+  assert.doesNotMatch(els.problemFilterMenu.innerHTML, /Missing year|Loading more problem types/);
+  context.state.utility.problematicFilesComplete = true;
+  context.state.utility.problemDropdownOpen = true;
+  context.renderProblemFilterControls(els);
+  assert.equal(els.problemFilterButton.disabled, false);
+  assert.equal(els.problemFilterMenu.hidden, false);
+  assert.match(els.problemFilterMenu.innerHTML, /Missing year/);
+  assert.doesNotMatch(els.problemFilterMenu.innerHTML, /Loading more problem types/);
 });
 
 test('S03 the integrated search control labels Filters without replacing its shared icon', () => {
@@ -304,6 +351,29 @@ for (const kind of ['problematic', 'loops']) {
   });
 }
 
+test('problematic loose-track card subtext shows folder artist and album metadata', () => {
+  const { context } = harness();
+  const base = {
+    ...album,
+    key: 'loose-source::private-hash',
+    name: 'Loose Tracks',
+    loose_track_folder_path: 'Main/Loose',
+    loose_track_artist: 'First Artist',
+  };
+
+  assert.equal(
+    context.getProblematicAlbumNavigationOptions({
+      ...base,
+      loose_track_album: 'First Album',
+    }, false).subtitle,
+    'Main/Loose · First Artist · First Album',
+  );
+  assert.equal(
+    context.getProblematicAlbumNavigationOptions(base, false).subtitle,
+    'Main/Loose · First Artist',
+  );
+});
+
 test('S01/S03 live Settings template removes redundant visible shell and sidebar headings', () => {
   const template = read('music_app/templates/partials/primary-modals.html').split('<div class="tag-editor-modal"')[0];
   assert.doesNotMatch(template, /<h2[^>]*>Utilities<\/h2>/);
@@ -363,10 +433,13 @@ test('S05 exhausted local artwork replaces the entire enlargement trigger with m
 test('S05 local artwork tries the full remote fallback once then removes enlargement on failure', () => {
   const { context } = harness();
   const original = 'https://example.test/original.jpg';
+  const proxied = `/utilities/cover-lookup/remote-image?url=${encodeURIComponent(original)}`;
+  context.buildRemoteCoverLookupImageUrl = (url) => `/utilities/cover-lookup/remote-image?url=${encodeURIComponent(url)}`;
   const { image, trigger } = failedArtwork({ remote: original });
   context.handleUtilityAlbumArtboxError(image);
-  assert.equal(image.src, original);
-  assert.equal(trigger.getAttribute('data-cover-src'), original);
+  // The fallback goes through the app's remote-image proxy; the page never requests a third-party host.
+  assert.equal(image.src, proxied);
+  assert.equal(trigger.getAttribute('data-cover-src'), proxied);
   assert.equal(trigger.outerHTML, undefined, 'first failure leaves the fallback eligible to load');
   context.handleUtilityAlbumArtboxError(image);
   assert.match(trigger.outerHTML, /data-album-artbox-state="missing"/);

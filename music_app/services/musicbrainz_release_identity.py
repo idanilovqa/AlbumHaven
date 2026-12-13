@@ -285,7 +285,8 @@ def _credited_release(album: dict[str, object], local_name: str,
 
 
 def _unresolved(album: dict[str, object], diagnostic: str) -> dict[str, object]:
-    return {"local_album_id": album.get("id"), "local_title": album.get("title"), "state": "unresolved",
+    return {"local_album_id": album.get("id"), "local_title": album.get("title"), "local_year": album.get("year"),
+            "state": "unresolved",
             "release_group_mbid": None, "release_mbid": None, "disc_position": None, "signals": [],
             "diagnostic": diagnostic}
 
@@ -300,7 +301,7 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
     if level not in {"strong", "agree"}:
         return _unresolved(album, "title_only")
     certain = level == "strong" and _CERTAIN_SIGNALS <= signals and evidence.get("release_id")
-    return {"local_album_id": album.get("id"), "local_title": album.get("title"),
+    return {"local_album_id": album.get("id"), "local_title": album.get("title"), "local_year": album.get("year"),
             "state": "release" if certain else "release_group",
             "release_group_mbid": evidence["group"].get("id"),
             "release_mbid": evidence.get("release_id") if certain else None,

@@ -140,6 +140,23 @@ def test_the_guard_sends_an_album_to_review_whole_and_ambiguous_pairing_compares
     assert "whole_album" in {group["kind"] for group in service.edits_queue(section="review")["kinds"]}
 
 
+def test_an_ambiguous_album_without_differences_refreshes_and_needs_no_correction(monkeypatch):
+    # A stored "needed" group counts the album's rows, and a group never has none.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set title = 'Harbor Field' where album_key = 'rel-harbor'")
+        connection.execute("update library.local_album_musicbrainz_releases set match_quality = 'ambiguous',"
+                           " track_order_differs = true where album_key = 'rel-harbor'")
+
+    repository.refresh(observed_at=NOW)
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select count(*) as n from library.musicbrainz_correction_refresh_marks"
+                                  ).fetchone()["n"] == 0, "no album's refresh failed"
+    assert "rel-harbor" not in {row["album_key"] for row in repository.list_summaries()["items"]}
+    assert _rows(repository, "rel-harbor") == []
+
+
 def test_without_substantial_title_changes_the_guard_stays_off_and_trivial_rows_apply(monkeypatch):
     _setup_url, repository, _ids = _corrections(monkeypatch)
     repository.refresh(observed_at=NOW)

@@ -60232,6 +60232,38 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
   }).catch(() => {});
 }
 
+// Song sets the album's matched release lacks, as the server marks their rows: a set on another edition
+// (edition_disc) is that edition's disc, placed in disc order and never naming the edition; a set found nowhere
+// (local_extra) closes the last disc under its own "LOCAL EXTRAS" heading. Both leave the disc their tags name.
+function placeLeftoverSets(groups, trackRowByPath) {
+  const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
+  const isLocalExtra = (track) => Boolean(rowOf(track)?.local_extra);
+  const editionDisc = (track) => Number(rowOf(track)?.edition_disc?.number) || 0;
+  const moved = (track) => isLocalExtra(track) || editionDisc(track) > 0;
+  const tracks = groups.flatMap((group) => group.tracks);
+  if (!tracks.some(moved)) return groups;
+  let placed = groups.map((group) => ({ ...group, tracks: group.tracks.filter((track) => !moved(track)) }))
+    .filter((group) => group.tracks.length);
+  const editionDiscs = new Map();
+  tracks.filter((track) => !isLocalExtra(track) && editionDisc(track)).forEach((track) => {
+    const number = editionDisc(track);
+    if (!editionDiscs.has(number)) {
+      editionDiscs.set(number, { discNumber: number, discLabel: `CD${number}`, isBonus: true, tracks: [],
+        discSubtitle: String(rowOf(track).edition_disc.title || '').trim() });
+    }
+    editionDiscs.get(number).tracks.push(track);
+  });
+  [...editionDiscs.values()].sort((left, right) => left.discNumber - right.discNumber).forEach((disc) => {
+    const at = placed.findIndex((group) => (group.discNumber || 0) > disc.discNumber);
+    placed = at < 0 ? [...placed, disc] : [...placed.slice(0, at), disc, ...placed.slice(at)];
+  });
+  const extras = tracks.filter(isLocalExtra);
+  if (!extras.length) return placed;
+  if (!placed.length) return [{ ...groups[0], tracks: extras }];
+  const last = placed[placed.length - 1];
+  return [...placed.slice(0, -1), { ...last, tracks: [...last.tracks, ...extras] }];
+}
+
 function buildTrackListHtml(tracks, album = null, totalLength = null) {
   const grouped = groupAlbumTracks(tracks, album);
   const playback = getPlayerPlaybackSnapshot();
@@ -60259,7 +60291,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     (Array.isArray(albumPreference.disc_ratings) ? albumPreference.disc_ratings : [])
       .map((discRating) => [discRating?.disc_key, discRating?.rating])
   );
-  const componentGroups = grouped.groups.map((group) => {
+  const discGroups = placeLeftoverSets(grouped.groups, trackRowByPath);
+  const componentGroups = discGroups.map((group) => {
     let discLabel = String(group.discLabel || '').trim();
     if (!discLabel && Number.isInteger(group.discNumber) && group.discNumber > 0) {
       discLabel = `CD ${group.discNumber}`;
@@ -60358,7 +60391,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     groups: componentGroups,
     albumRating: albumPreference.rating ?? null,
 
-    multiDisc: grouped.multiDisc,
+    multiDisc: discGroups.length > 1,
     perDiscLengths: hasNamedLaterDisc,
     totalLength: totalLength ?? (album?.total_duration_display || formatAlbumDuration(album?.total_duration_seconds)),
     mainLength: hasMainAndBonusDiscs && durationForGroups(false) > 0 ? (formatTrackDuration(durationForGroups(false)) || formatAlbumDuration(durationForGroups(false))) : '',

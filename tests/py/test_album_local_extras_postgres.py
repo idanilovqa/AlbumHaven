@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
+from psycopg.types.json import Jsonb
 
 from music_app.services.album_local_extras import (
     EXTRA_LOCAL_TRACKS_LABEL,
@@ -121,8 +122,8 @@ def test_a_set_found_nowhere_labels_the_album_and_shows_last_under_local_extras(
         write_album_leftovers(connection, library_id, {harbour["album_key"]: [_none(harbour, 1, 2)],
                                                        amber["album_key"]: [own]})
         sections = _album_track_sections(connection, harbour["id"])
-        assert [(item["path"], item["section"]) for item in sections if item.get("path")] == [
-            (harbour["paths"][1], LOCAL_EXTRAS_SECTION), (harbour["paths"][2], LOCAL_EXTRAS_SECTION)]
+        assert [(item["path"], item["section"], item["local_extra"]) for item in sections if item.get("path")] == [
+            (harbour["paths"][1], LOCAL_EXTRAS_SECTION, True), (harbour["paths"][2], LOCAL_EXTRAS_SECTION, True)]
         # A set filed under another release is not an extra.
         assert not [item for item in _album_track_sections(connection, amber["id"]) if item.get("path")]
 
@@ -140,3 +141,24 @@ def test_a_set_found_nowhere_labels_the_album_and_shows_last_under_local_extras(
         connection.execute("delete from library.local_tracks where album_id = %s", (harbour["id"],))
         connection.execute("delete from library.local_albums where id = %s", (harbour["id"],))
         assert album_leftovers(connection, library_id, [harbour["album_key"]]) == {}
+
+
+def test_a_set_on_another_edition_shows_as_that_disc_with_its_medium_title(library):
+    setup_url, library_id, albums = library
+    amber = albums["Amber Cry"]
+    edition = str(uuid4())
+    disc = {**_none(amber, 1, 2, folder="Amber Cry/Live"), "outcome": "edition_disc", "release_mbid": edition,
+            "disc_position": 2, "diagnostic": None}
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("""insert into integration.musicbrainz_releases (mbid, title, media, refreshed_at)
+            values (%s, 'Amber Cry (Deluxe)', %s, now())""", (edition, Jsonb([
+            {"position": 1, "title": "", "track_count": 1}, {"position": 2, "title": "Live at the Harbour",
+                                                              "track_count": 2}])))
+        write_album_leftovers(connection, library_id, {amber["album_key"]: [disc]})
+        sections = [item for item in _album_track_sections(connection, amber["id"]) if item.get("path")]
+    assert sections == [{"path": path, "edition_disc": {"number": 2, "title": "Live at the Harbour"}}
+                        for path in amber["paths"][1:3]]
+    # A disc of another edition is not an extra.
+    repository = MusicBrainzEnrichmentPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    assert amber["album_key"] not in {row["album_key"] for row in repository.list_album_attention()}

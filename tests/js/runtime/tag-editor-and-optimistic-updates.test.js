@@ -635,6 +635,54 @@ test('track modal hands each track row provider sub-section to the track table, 
   assert.deepEqual([...tableConfig.groups[0].tracks].map((track) => track.section), ['', 'Where Dead Angels Lie']);
 });
 
+test('Album Details lists LOCAL EXTRAS once, after the album\'s own songs, whatever their disc and number', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const track = (folder, number, disc) => ({ path: `C:/Music/${folder}/${number}.flac`, title: `${folder} ${number}`,
+    track_number: number, disc_number: disc, duration_seconds: 180 });
+  // The extras folder is tagged CD 1 and CD 3; the album itself is CD 1 and CD 2.
+  const tracks = [track('own', 1, 1), track('extra', 1, 1), track('own', 2, 1), track('extra', 2, 3),
+    track('own', 1, 2)];
+  const extra = (item) => ({ path: item.path, track_number: item.track_number, section: 'LOCAL EXTRAS', local_extra: true });
+  context.buildTrackListHtml(tracks, { track_rows: [extra(tracks[1]), extra(tracks[3])] });
+
+  const shown = [...tableConfig.groups].map((group) => [...group.tracks].map((item) => `${item.title}|${item.section}`));
+  assert.deepEqual(shown, [['own 1|', 'own 2|'], ['own 1|', 'extra 1|LOCAL EXTRAS', 'extra 2|LOCAL EXTRAS']]);
+  assert.equal(tableConfig.multiDisc, true);
+});
+
+test('Album Details shows a set found on another edition as that disc, in disc order, without the edition', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const track = (folder, number, disc) => ({ path: `C:/Music/${folder}/${number}.flac`, title: `${folder} ${number}`,
+    track_number: number, disc_number: disc, duration_seconds: 180 });
+  // One folder of the album's own songs, one of live songs that are disc 2 of another edition; none tagged a disc.
+  const tracks = [track('own', 1), track('live', 1), track('own', 2), track('live', 2), track('odd', 1)];
+  const live = (item) => ({ path: item.path, edition_disc: { number: 2, title: 'Live at the Harbour' } });
+  context.buildTrackListHtml(tracks, { track_rows: [live(tracks[1]), live(tracks[3]),
+    { path: tracks[4].path, section: 'LOCAL EXTRAS', local_extra: true }] });
+
+  const shown = [...tableConfig.groups].map((group) => [group.discLabel, [...group.tracks].map((item) => item.title)]);
+  assert.deepEqual(shown, [['', ['own 1', 'own 2']], ['CD 2 • Live at the Harbour', ['live 1', 'live 2', 'odd 1']]]);
+  assert.equal(tableConfig.multiDisc, true);
+});
+
 test('track modal hands a track row Latin form to the track table only beside the title it was made for', () => {
   let tableConfig = null;
   const context = loadHelper([], {

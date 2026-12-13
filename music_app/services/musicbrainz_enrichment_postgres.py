@@ -899,9 +899,10 @@ def _transaction(connection: Any) -> Any:
 
 def _loose_name_key_sql(column: str) -> str:
     """A name without case, accents, a leading article or punctuation. Only finds
-    sibling candidates; the matcher compares their names with its own keys."""
+    sibling candidates; the matcher compares their names with its own keys. Lowered under
+    ICU, as library.fold_search_accents does: a C-locale lower() keeps "À" uppercase."""
     return (
-        "regexp_replace(regexp_replace(regexp_replace(normalize(lower(" + column + "), NFKD), "
+        "regexp_replace(regexp_replace(regexp_replace(normalize(lower(" + column + ' collate "und-x-icu"), NFKD), '
         "'[\\u0300-\\u036f]', '', 'g'), '^(the|a|an)[^[:alnum:]]+', ''), '[^[:alnum:]]+', '', 'g')"
     )
 

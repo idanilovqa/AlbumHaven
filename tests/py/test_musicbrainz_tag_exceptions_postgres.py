@@ -97,16 +97,23 @@ def test_a_removed_correction_is_a_suggestion_that_is_never_shown_queued_or_appl
     assert _rows(repository, "rel-cedar")[0][-2:] == ("auto", "applied"), "removed in Rules, it applies again"
 
 
-def test_remove_records_nothing_for_an_album_without_a_release(monkeypatch):
+def test_remove_keeps_a_release_group_year_and_records_nothing_for_an_album_without_a_match(monkeypatch):
     from music_app.services.musicbrainz_tag_exceptions import record_removed_correction
 
     url, _repository, _ids = _corrections(monkeypatch)
-    with isolatedPostgres._connect(url) as connection:
-        assert not record_removed_correction(
-            connection, _library_id(url), "rel-else", field="title", disc_number=1, track_number=1,
-            kept_value="Song 1", refused_value="Song One", actor_account_id=None, now=NOW)
-        connection.commit()
-    assert _sql(url, "select count(*) as n from library.local_album_tag_exceptions")[0]["n"] == 0
+
+    def remove(album_key):
+        with isolatedPostgres._connect(url) as connection:
+            written = record_removed_correction(
+                connection, _library_id(url), album_key, field="year", disc_number=0, track_number=0,
+                kept_value="1993", refused_value="1991", actor_account_id=None, now=NOW)
+            connection.commit()
+        return written
+
+    # rel-else is matched to a release group only: its original year has no release.
+    assert remove("rel-else") and not remove("rel-none")
+    assert [(row["album_key"], row["release_mbid"]) for row in _sql(
+        url, "select album_key, release_mbid from library.local_album_tag_exceptions")] == [("rel-else", None)]
 
 
 def test_the_writers_last_check_names_each_exception_and_follows_renumbering(monkeypatch):

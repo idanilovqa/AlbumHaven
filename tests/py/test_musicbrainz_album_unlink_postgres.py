@@ -53,7 +53,8 @@ def album_pair(monkeypatch):
         for key, year in (("ul-chosen", 2001), ("ul-other", 2002)):
             connection.execute(
                 "insert into library.local_albums (library_id, artist_id, album_key, title, release_year,"
-                " corrected_title, metadata) values (%s, %s, %s, 'resolvance', %s, 'Resolvance', '{}'::jsonb)",
+                " corrected_title, corrected_release_year, metadata)"
+                " values (%s, %s, %s, 'resolvance', %s, 'Resolvance', 1977, '{}'::jsonb)",
                 (library_id, artist_id, key, year))
             connection.execute(
                 "insert into library.local_album_musicbrainz_releases (library_id, album_key, state,"
@@ -126,9 +127,10 @@ def test_unlink_shows_the_tags_again(album_pair):
     url, library_id = album_pair
     _unlink(url, library_id)
     with isolatedPostgres._connect(url) as connection:
-        shown = {row["album_key"]: row["corrected_title"] for row in connection.execute(
-            "select album_key, corrected_title from library.local_albums where album_key like 'ul-%'").fetchall()}
-    assert shown == {"ul-chosen": None, "ul-other": "Resolvance"}
+        shown = {row["album_key"]: (row["corrected_title"], row["corrected_release_year"]) for row in connection.execute(
+            "select album_key, corrected_title, corrected_release_year from library.local_albums"
+            " where album_key like 'ul-%'").fetchall()}
+    assert shown == {"ul-chosen": (None, None), "ul-other": ("Resolvance", 1977)}
 
 
 def test_unlink_puts_the_album_in_the_look_up_queue_once(album_pair):

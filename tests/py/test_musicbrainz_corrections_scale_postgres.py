@@ -106,8 +106,9 @@ def _deep_page(_connection, repository):
 
 
 def _problem_labels(_connection, repository):
-    found = repository.list_summaries(album_keys=["scale::1", "scale::7"])
-    assert len(found["items"]) == 2 and found["total"] >= SMALL
+    # Albums 1-3 wait for approval at every size; album 7's case change applied automatically.
+    found = repository.list_summaries(album_keys=["scale::1", "scale::2", "scale::7"])
+    assert sorted(row["album_key"] for row in found["items"]) == ["scale::1", "scale::2"] and found["total"] == 3
 
 
 def _problem_first_page(_connection, repository):

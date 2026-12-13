@@ -73,10 +73,23 @@ _STATE_SQL = f"""
     end
 """
 
+# The albums compared: a certain release, or a release group the matcher proposes an original year
+# for (the year depends on the group alone; every other field needs the release).
+_COMPARED_DECISION = """(decision.state = 'release'
+      or (decision.state = 'release_group'
+          and exists (select 1 from library.local_album_musicbrainz_proposals year_proposal
+                      where year_proposal.library_id = decision.library_id
+                        and year_proposal.album_key = decision.album_key and year_proposal.field = 'year')))"""
+# The proposals an album's comparison reads: all of a release's, a release group's year alone.
+_COMPARED_PROPOSALS = """from library.local_album_musicbrainz_proposals proposal
+              where proposal.library_id = albums.library_id and proposal.album_key = albums.album_key
+                and (decision.state = 'release' or proposal.field = 'year')"""
+
 # The given albums' signatures: everything a comparison reads. A new input needs a mark in 0260's triggers.
 _SIGNATURES_SQL = _active_library_cte() + f"""
     select albums.id as album_id, albums.library_id, albums.album_key, decision.release_mbid::text,
-           md5(concat_ws(E'\\x1f', 'rules-{COMPARE_RULES_VERSION}', decision.release_mbid,
+           md5(concat_ws(E'\\x1f', 'rules-{COMPARE_RULES_VERSION}', nullif(decision.state, 'release'),
+             decision.release_mbid,
              releases.refreshed_at, decision.disc_position,
              decision.match_quality, decision.track_pairing::text, albums.title, artists.name,
              (select string_agg(concat_ws(E'\\x1e', tracks.disc_number, tracks.track_number, tracks.title,
@@ -89,14 +102,18 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
                                           exception.user_value, exception.musicbrainz_value), E'\\x1d'
                                 order by exception.id)
               from library.local_album_tag_exceptions exception
-              where exception.library_id = albums.library_id and exception.album_key = albums.album_key))) as signature,
+              where exception.library_id = albums.library_id and exception.album_key = albums.album_key),
+             -- Null without proposals, so the signatures of the albums the matcher proposes nothing for hold.
+             (select string_agg(concat_ws(E'\\x1e', proposal.field, proposal.disc_number, proposal.track_number,
+                                          proposal.current_value, proposal.proposed_value, proposal.kind), E'\\x1d'
+                                order by proposal.field, proposal.disc_number, proposal.track_number)
+              {_COMPARED_PROPOSALS}))) as signature,
            stored.signature as stored_signature
-    from active_library
+    from library.local_albums albums
+    join active_library on active_library.library_id = albums.library_id
     join library.local_album_musicbrainz_releases decision
-      on decision.library_id = active_library.library_id and decision.state = 'release'
-    join library.local_albums albums
-      on albums.library_id = decision.library_id and albums.album_key = decision.album_key
-    join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
+      on decision.library_id = albums.library_id and decision.album_key = albums.album_key and {_COMPARED_DECISION}
+    left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
     left join library.local_artists artists on artists.id = albums.artist_id
     left join library.local_album_musicbrainz_corrections stored
       on stored.library_id = albums.library_id and stored.album_key = albums.album_key
@@ -104,8 +121,8 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
 """
 
 # Everything one comparison needs, for the given albums.
-_COMPARE_SQL = """
-    select albums.id as album_id, albums.library_id, albums.album_key, albums.title, artists.name as artist_name,
+_COMPARE_SQL = f"""
+    select decision.state, albums.id as album_id, albums.library_id, albums.album_key, albums.title, artists.name as artist_name,
            releases.title as release_title, releases.artist_credit, releases.media, decision.disc_position,
            decision.release_mbid::text, decision.match_quality, decision.track_pairing, decision.track_order_differs,
            coalesce((select json_agg(json_build_object(
@@ -114,11 +131,16 @@ _COMPARE_SQL = """
                        order by tracks.disc_number, tracks.track_number, tracks.id)
                      from library.local_tracks tracks
                      left join library.local_artists track_artists on track_artists.id = tracks.artist_id
-                     where tracks.album_id = albums.id), '[]'::json) as tracks
+                     where tracks.album_id = albums.id), '[]'::json) as tracks,
+           coalesce((select json_agg(json_build_object(
+                       'field', proposal.field, 'disc_number', proposal.disc_number,
+                       'track_number', proposal.track_number, 'current_value', proposal.current_value,
+                       'proposed_value', proposal.proposed_value, 'kind', proposal.kind))
+              {_COMPARED_PROPOSALS}), '[]'::json) as proposals
     from library.local_albums albums
     join library.local_album_musicbrainz_releases decision
-      on decision.library_id = albums.library_id and decision.album_key = albums.album_key and decision.state = 'release'
-    join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
+      on decision.library_id = albums.library_id and decision.album_key = albums.album_key and {_COMPARED_DECISION}
+    left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
     left join library.local_artists artists on artists.id = albums.artist_id
     where albums.id = any(%(album_ids)s::bigint[]);
 """
@@ -142,15 +164,15 @@ _ALBUM_KEYS_SQL = _active_library_cte() + """
     where albums.id = any(%(album_ids)s::bigint[]);
 """
 
-# Stored results whose album is no longer certainly matched (within the refreshed albums).
-_PRUNE_SQL = _active_library_cte() + """
+# Stored results whose album is no longer compared (within the refreshed albums).
+_PRUNE_SQL = _active_library_cte() + f"""
     delete from library.local_album_musicbrainz_corrections stored
     using active_library
     where stored.library_id = active_library.library_id
       and stored.album_key = any(%(album_keys)s::text[])
       and not exists (select 1 from library.local_album_musicbrainz_releases decision
                       where decision.library_id = stored.library_id and decision.album_key = stored.album_key
-                        and decision.state = 'release');
+                        and {_COMPARED_DECISION});
 """
 _PRUNE_ROWS_SQL = _active_library_cte() + """
     delete from library.local_album_musicbrainz_correction_rows correction
@@ -401,17 +423,22 @@ _SYNC_SQL = _active_library_cte() + f"""
     ), album_values as (
       select scope.id,
              max(applied.proposed_value) filter (where applied.field = 'album') as title,
-             max(applied.proposed_value) filter (where applied.field = 'album_artist') as album_artist
+             max(applied.proposed_value) filter (where applied.field = 'album_artist') as album_artist,
+             max(applied.proposed_value::integer)
+               filter (where applied.field = 'year' and applied.proposed_value ~ '^[0-9]{{4}}$') as release_year
       from scope
-      left join applied on applied.album_key = scope.album_key and applied.field in ('album', 'album_artist')
+      left join applied
+        on applied.album_key = scope.album_key and applied.field in ('album', 'album_artist', 'year')
       group by scope.id
     ), albums_changed as (
       update library.local_albums albums
-      set corrected_title = album_values.title, corrected_album_artist = album_values.album_artist
+      set corrected_title = album_values.title, corrected_album_artist = album_values.album_artist,
+          corrected_release_year = album_values.release_year
       from album_values
       where albums.id = album_values.id
         and (albums.corrected_title is distinct from album_values.title
-             or albums.corrected_album_artist is distinct from album_values.album_artist)
+             or albums.corrected_album_artist is distinct from album_values.album_artist
+             or albums.corrected_release_year is distinct from album_values.release_year)
       returning albums.album_key
     ), track_values as (
       select tracks.id, scope.album_key,
@@ -463,7 +490,11 @@ def _json(value: object) -> object:
 
 def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, str] | None = None
                          ) -> dict[str, object]:
-    """Compare one album as the compare query returns it, with its Tag exceptions."""
+    """Compare one album as the compare query returns it, with its Tag exceptions: a release group
+    match by its year alone."""
+    if row.get("state") == "release_group":
+        return compare_album({"proposals": [proposal for proposal in _json(row.get("proposals")) or []
+                                            if proposal.get("field") == "year"], "exceptions": exceptions})
     return compare_album({
         "title": row.get("title"), "artist_name": row.get("artist_name"),
         "release_title": row.get("release_title"),
@@ -471,6 +502,7 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         "media": _json(row.get("media")) or [], "tracks": _json(row.get("tracks")) or [],
         "disc_position": row.get("disc_position"), "pairing": parse_track_pairing(row),
         "exceptions": exceptions,
+        "proposals": _json(row.get("proposals")) or [],
     })
 
 

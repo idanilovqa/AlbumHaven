@@ -99,9 +99,11 @@ def test_the_data_correction_extension_follows_0271_and_infers_no_origin():
 def test_an_exception_can_keep_every_data_correction_field():
     sql = _sql(EXTENSION)
     assert ("check (field in ( 'album', 'album_artist', 'title', 'artist', 'disc_number', 'disc_total',"
-            " 'track_number'))") in sql
+            " 'track_number', 'year'))") in sql
     # Album fields have no track; track fields name one; disc numbers come either way.
-    assert "check (field not in ('album', 'album_artist') or local_track_id is null)" in sql
+    assert "check (field not in ('album', 'album_artist', 'year') or local_track_id is null)" in sql
+    # A release group match's original year has no release to keep it against.
+    assert "alter column release_mbid drop not null" in sql
     assert "check (field not in ('title', 'artist', 'track_number') or local_track_id is not null)" in sql
 
 

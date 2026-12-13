@@ -168,10 +168,10 @@ def test_only_a_certain_release_stores_its_edition_track_order():
                                                                 "release_disc": 1, "release_position": 12}],
                "track_order_differs": True}
     now = datetime(2026, 11, 16, tzinfo=timezone.utc)
-    stored = _album_row({"state": "release", "edition": edition}, {}, now)
+    stored = _album_row({"state": "release", "edition": edition}, {}, {}, now)
     assert (stored["match_quality"], stored["track_pairing"], stored["track_order_differs"]) == (
         "reordered", edition["track_pairing"], True)
-    stored = _album_row({"state": "release_group", "edition": edition}, {}, now)
+    stored = _album_row({"state": "release_group", "edition": edition}, {}, {}, now)
     assert (stored["match_quality"], stored["track_pairing"], stored["track_order_differs"]) == (None, [], False)
 
 

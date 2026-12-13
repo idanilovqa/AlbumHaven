@@ -18,13 +18,16 @@ KINDS = (
     "case", "spacing", "case_spacing", "punctuation", "accents", "small_edit", "edition_suffix",
     "track_title", "album_title", "track_artist_renamed", "track_artist_joined", "album_artist_renamed",
     "album_artist_joined", "leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc",
+    "original_year",
 )
 # Spelling alone: all a credited album artist may give way to.
 _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit"})
 # Confident changes, applied with no approval: spelling, a leading "The" in an artist name and a
 # placeholder filled from a certain match. The matcher's own kinds (a title from a numbered
-# sequence, a disc of a split release or a bonus disc of the edition) never come from classify().
-AUTO_KINDS = _SPELLING_KINDS | {"leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc"}
+# sequence, a disc of a split release or a bonus disc of the edition) never come from classify();
+# nor does an album's original year, which only the matcher proposes.
+AUTO_KINDS = _SPELLING_KINDS | {"leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc",
+                                "original_year"}
 # Wait for the owner; artist kinds only ever per album, never per kind or all at once.
 ARTIST_KINDS = frozenset({"track_artist_renamed", "track_artist_joined", "album_artist_renamed",
                           "album_artist_joined"})
@@ -39,6 +42,13 @@ _SUFFIX = re.compile(r"\s*([\(\[][^\)\]]*[\)\]]|\s-\s.*)$")
 _JOINED = re.compile(r"\b(feat\.?|ft\.?|featuring|with|vs\.?|x)\b|[&,;]| and ", re.IGNORECASE)
 _LEADING_THE = re.compile(r"^the\s+", re.IGNORECASE)
 _PLACEHOLDER_TITLE = re.compile(r"^(track\s*\d+|untitled)$")
+_YEAR = re.compile(r"^\d{4}$")
+
+
+def is_year_change(current: object, proposed: object) -> bool:
+    """An original year: a 4-digit year replacing another, or filling a missing one."""
+    current, proposed = str(current or "").strip(), str(proposed or "").strip()
+    return bool(_YEAR.match(proposed)) and (current == "" or bool(_YEAR.match(current))) and current != proposed
 
 
 def _placeholder(field: str, value: str) -> bool:
@@ -104,7 +114,9 @@ def edit_distance(left: str, right: str, *, limit: int) -> int:
 
 
 def classify(field: str, current: object, proposed: object) -> str:
-    """The kind of one change; ``field`` is album, album_artist, title or artist."""
+    """The kind of one change; ``field`` is album, album_artist, title, artist or year."""
+    if field == "year":
+        return "original_year"
     a, b = comparable(current), comparable(proposed)
     if _placeholder(field, a) and not _placeholder(field, b):
         return "placeholder"
@@ -176,6 +188,27 @@ def paired_tracks(album: Mapping[str, object]) -> list[tuple[Mapping[str, object
     return pairs
 
 
+# The fields each kind the matcher sends may name; a proposal whose kind does not fit is left out.
+_SENT_KIND_FIELDS = {"original_year": {"year"}, "sequence_title": {"title", "track_number"},
+                     "disc_split": {"disc_number", "disc_total"}, "bonus_disc": {"disc_number", "disc_total"}}
+_TAG_FIELDS = frozenset({"album", "album_artist", "title", "artist"})
+
+
+def _proposal_kind(proposal: Mapping[str, object]) -> str | None:
+    """The kind of one matcher proposal, or None to leave it out. A tag value is classified as
+    any compared one; the sent kind names it only where that is no change for approval, so a
+    sent kind never makes a big change automatic."""
+    field, sent = proposal.get("field"), proposal.get("kind")
+    current, proposed = proposal.get("current_value"), proposal.get("proposed_value")
+    fits = field in _SENT_KIND_FIELDS.get(sent, ())
+    if field in _TAG_FIELDS:
+        own = classify(field, current, proposed)
+        return sent if fits and own not in REVIEW_KINDS else own
+    if not fits or (field == "year" and not is_year_change(current, proposed)):
+        return None
+    return sent
+
+
 def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     """Every difference between an album's tags and its certain release, classified.
 
@@ -185,13 +218,21 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     ambiguous pairing compares no tracks and sends the album to review whole; so does the
     guard. ``exceptions`` maps a kept change (field, disc, track, tag, MusicBrainz value) to its
     origin, as musicbrainz_tag_exceptions.excepted_fields reads it: a confirmed edit is left out,
-    and a removed correction stays a suggestion that never applies automatically.
+    and a removed correction stays a suggestion that never applies automatically. ``proposals``
+    holds the matcher's own changes (0281), which replace the compared change at their place.
     Returns {"rows": [...], "review_whole": bool}."""
     rows: list[dict[str, object]] = []
     exceptions = album.get("exceptions") or {}
     seen_changes: set[tuple[object, ...]] = set()
 
-    def add(field, disc, track, current, proposed):
+    proposals = [(proposal, kind) for proposal in album.get("proposals") or ()
+                 if (kind := _proposal_kind(proposal))]
+    proposed_places = {(proposal["field"], int(proposal.get("disc_number") or 0),
+                        int(proposal.get("track_number") or 0)) for proposal, _kind in proposals}
+
+    def add(field, disc, track, current, proposed, kind=None):
+        if kind is None and (field, disc, track) in proposed_places:
+            return
         change = (field, disc, track, str(current or ""), str(proposed or "").strip())
         # Copies with different titles can still share an artist change: it is one change.
         if (_differs(current, proposed) and exceptions.get(change) != "confirmed_edit"
@@ -199,7 +240,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             seen_changes.add(change)
             rows.append({"field": field, "disc_number": disc, "track_number": track,
                          "current_value": str(current or ""), "proposed_value": str(proposed).strip(),
-                         "kind": classify(field, current, proposed), "kept": change in exceptions})
+                         "kind": kind or classify(field, current, proposed), "kept": change in exceptions})
 
     add("album", 0, 0, album.get("title"), album.get("release_title"))
     add("album_artist", 0, 0, album.get("artist_name"), album.get("release_credit"))
@@ -216,9 +257,16 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     for disc, number, local, remote in pairs:
         add("title", disc, number, local.get("title"), remote.get("title"))
         add("artist", disc, number, local.get("artist"), credit_text(remote.get("artist_credit") or []))
+    for proposal, kind in proposals:
+        add(proposal["field"], int(proposal.get("disc_number") or 0), int(proposal.get("track_number") or 0),
+            proposal.get("current_value"), proposal.get("proposed_value"), kind)
     substantial = sum(1 for row in rows if row["field"] == "title" and row["kind"] == "track_title")
     review_whole = quality == "ambiguous" or (compared_titles > 0 and substantial / compared_titles > GUARD_SHARE)
     for row in rows:
-        automatic = row["kind"] in AUTO_KINDS and not review_whole and not row.pop("kept")
-        row["mode"] = "auto" if automatic else "review"
+        kept = row.pop("kept")
+        # An original year depends on the release group alone: no pairing or title guard holds it back.
+        whole = review_whole and row["kind"] != "original_year"
+        row["mode"] = "auto" if row["kind"] in AUTO_KINDS and not whole and not kept else "review"
+    # Review whole names what waits: an album with nothing waiting is never listed as needing it.
+    review_whole = review_whole and any(row["mode"] == "review" for row in rows)
     return {"rows": rows, "review_whole": review_whole}

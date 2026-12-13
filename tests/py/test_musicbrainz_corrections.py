@@ -188,6 +188,24 @@ def test_cards_get_display_fields_only_where_the_corrected_value_differs():
     assert connection.queries == [{"album_keys": ["a", "b", "c"]}], "one read per response"
 
 
+def test_cards_show_the_corrected_year_only_where_it_differs_from_the_shown_year():
+    from music_app.services.musicbrainz_correction_display import project_correction_display
+
+    connection = _Connection([{"album_key": "a", "corrected_title": None, "corrected_album_artist": None,
+                               "corrected_release_year": 1977},
+                              {"album_key": "b", "corrected_title": None, "corrected_album_artist": None,
+                               "corrected_release_year": 1994}])
+    payload = {"albums": [{"key": "a", "name": "A", "album_artist": "Band", "year": 1994, "display_year": "1994"},
+                          {"key": "b", "name": "B", "album_artist": "Band", "year": 1994, "display_year": "1994"}]}
+
+    project_correction_display({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://x"}, payload,
+                               connect=lambda _url: connection)
+
+    a, b = payload["albums"]
+    assert (a["year"], a["display_year"]) == (1994, "1977"), "the tag year stays; the shown year is corrected"
+    assert b["display_year"] == "1994" and "display_title" not in b
+
+
 def test_search_matches_the_corrected_values_through_their_own_prefiltered_indexes():
     from music_app.services.library_browse_postgres import _search_preview_sql
 
@@ -371,3 +389,23 @@ def test_a_correction_row_stored_before_the_rule_is_compared_again_and_dropped()
 
     assert repository._refresh_albums(Connection(), [1], NOW)[0] == 1
     assert stored_rows == []
+
+
+def test_0282_adds_the_year_field_the_original_year_kind_and_the_corrected_year():
+    path = (__import__("pathlib").Path(__file__).resolve().parents[2]
+            / "migrations" / "postgres" / "0282_add_musicbrainz_original_year_corrections.sql")
+    sql = " ".join(path.read_text(encoding="utf-8").lower().split())
+    assert sql.startswith("-- depends on: 0278_add_automatic_musicbrainz_correction_kinds.sql")
+    assert "'bonus_disc', 'original_year'))" in sql and "'track_number', 'year'))" in sql
+    assert "add column if not exists corrected_release_year integer" in sql
+    # A release group match stores its year row with no release.
+    assert ("alter table library.local_album_musicbrainz_corrections alter column release_mbid drop not null"
+            in sql)
+    assert "insert into" not in sql and "update library" not in sql, "additive: no backfill"
+
+
+def test_a_year_row_is_labelled_as_the_album_year():
+    from music_app.services.musicbrainz_corrections import label_rows
+
+    (row,) = label_rows([{"field": "year", "disc_number": 0, "track_number": 0}])
+    assert row["label"] == "Year"

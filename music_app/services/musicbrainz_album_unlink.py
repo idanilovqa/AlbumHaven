@@ -60,7 +60,8 @@ _UNLINK_SQL = f"""
     ), removed_summary as (
       delete from library.local_album_musicbrainz_corrections where {_THIS_ALBUM} and exists (select 1 from marked)
     ), album as (
-      update library.local_albums set corrected_title = null, corrected_album_artist = null
+      update library.local_albums set corrected_title = null, corrected_album_artist = null,
+        corrected_release_year = null
       where {_THIS_ALBUM} and exists (select 1 from marked)
       returning id
     ), tracks as (

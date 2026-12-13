@@ -22,24 +22,30 @@ from music_app.services.album_local_membership import physical_album_folder_sql
 _FOLDER = physical_album_folder_sql("files.private_path")
 _SIBLING_FOLDER = physical_album_folder_sql("sibling_files.private_path")
 
+# Both steps are materialized so the planner can't drive the read from the library's tracks: the files of the
+# given albums' folders are found by (root, folder) on the 0088 index, and only their tracks are joined.
 _SIBLINGS_SQL = f"""
 with given_folders as materialized (
   select distinct tracks.album_id, files.library_root_id, {_FOLDER} as folder
   from library.local_tracks tracks
   join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
   where tracks.library_id = %(library_id)s and tracks.album_id = any(%(album_ids)s)
+),
+folder_files as materialized (
+  select distinct given_folders.album_id as given_album_id, sibling_files.track_id
+  from given_folders
+  join library.local_track_files sibling_files
+    on sibling_files.library_root_id = given_folders.library_root_id
+    and sibling_files.scan_cache_stale is false
+    and {_SIBLING_FOLDER} = given_folders.folder
 )
 select distinct given.id as album_id, given.album_key, siblings.album_key as folder_album_key
-from given_folders
-join library.local_track_files sibling_files
-  on sibling_files.library_root_id = given_folders.library_root_id
-  and sibling_files.scan_cache_stale is false
-  and {_SIBLING_FOLDER} = given_folders.folder
+from folder_files
 join library.local_tracks sibling_tracks
-  on sibling_tracks.id = sibling_files.track_id and sibling_tracks.library_id = %(library_id)s
-join library.local_albums given on given.id = given_folders.album_id
+  on sibling_tracks.id = folder_files.track_id and sibling_tracks.library_id = %(library_id)s
+join library.local_albums given on given.id = folder_files.given_album_id
 join library.local_albums siblings on siblings.id = sibling_tracks.album_id
-where sibling_tracks.album_id <> given_folders.album_id
+where sibling_tracks.album_id <> folder_files.given_album_id
 order by given.album_key, siblings.album_key
 """
 

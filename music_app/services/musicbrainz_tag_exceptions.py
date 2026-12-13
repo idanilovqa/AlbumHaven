@@ -41,8 +41,9 @@ _EXCEPTED_SQL = """
     where exception.library_id = %(library_id)s and exception.album_key = any(%(album_keys)s::text[]);
 """
 
-# The Edits Queue's Remove: the tag stays, against the album's current release. A track field
-# follows the track at the row's position (copies at one position are one change).
+# The Edits Queue's Remove: the tag stays, against the album's current match (its release, when it
+# has one: a release group match's year has none). A track field follows the track at the row's
+# position (copies at one position are one change).
 _RECORD_REMOVED_SQL = """
     insert into library.local_album_tag_exceptions (
       library_id, album_key, field, local_track_id, user_value, musicbrainz_value, release_mbid, origin,
@@ -52,7 +53,7 @@ _RECORD_REMOVED_SQL = """
     from library.local_albums albums
     join library.local_album_musicbrainz_releases decision
       on decision.library_id = albums.library_id and decision.album_key = albums.album_key
-     and decision.state = 'release'
+     and decision.state in ('release', 'release_group')
     left join lateral (
       select tracks.id from library.local_tracks tracks
       where %(track_number)s > 0 and tracks.album_id = albums.id
@@ -89,8 +90,8 @@ def record_removed_correction(connection: Any, library_id: int, album_key: str, 
                               disc_number: int, track_number: int, kept_value: str, refused_value: str,
                               actor_account_id: int | None, now: datetime) -> bool:
     """Keep ``kept_value`` against ``refused_value``, from one correction row's own columns, in the
-    caller's transaction. False when the album has no release to keep it against, or the row's
-    track is gone."""
+    caller's transaction. False when the album has no match to keep it against, or the row's track
+    is gone."""
     return connection.execute(_RECORD_REMOVED_SQL, {
         "library_id": library_id, "album_key": str(album_key), "field": field, "disc_number": int(disc_number),
         "track_number": int(track_number), "kept_value": kept_value, "refused_value": refused_value,

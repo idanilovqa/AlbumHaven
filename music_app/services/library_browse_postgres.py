@@ -14748,7 +14748,8 @@ def _search_preview_sql(
         -- A track found by its Latin form ("Tiān mén"), folded like the query (0255): no
         -- query_latin_like (a query with nothing Latin to fold) finds none.
         latin_title_track_matches as materialized (
-          select library.local_tracks.library_id, library.local_tracks.album_id, library.local_tracks.id as track_id
+          select library.local_tracks.library_id, library.local_tracks.album_id, library.local_tracks.id as track_id,
+                 library.local_tracks.artist_id
           from library.local_track_latin_titles
           join library.local_tracks on library.local_tracks.id = library.local_track_latin_titles.track_id
           where library.local_track_latin_titles.search_key is not null
@@ -14798,7 +14799,7 @@ def _search_preview_sql(
             track_title_matches.artist_id
           from track_title_matches
           union
-          select library_id, album_id, track_id from latin_title_track_matches
+          select library_id, album_id, track_id, artist_id from latin_title_track_matches
           union
           select
             library.local_tracks.library_id,

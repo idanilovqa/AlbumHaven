@@ -353,11 +353,11 @@ def project_album_problems_into_problematic_files(
         # The client spreads it over its summary row, so it carries the same label.
         album_key = _problematic_album_key(initial_detail.get("key"))
         if album_key in by_key:
-            _label_flagged_album(initial_detail, album_key)
+            _label_flagged_album(initial_detail, album_key, by_key[album_key]["problem_reasons"])
     for item in payload["items"]:
         flagged = by_key.pop(_problematic_album_key(item.get("key")), None)
         if flagged is not None:
-            _label_flagged_album(item, flagged["musicbrainz_album_key"])
+            _label_flagged_album(item, flagged["musicbrainz_album_key"], flagged["problem_reasons"])
     if by_key:
         payload["items"] = sorted([*payload["items"], *by_key.values()],
                                   key=lambda item: str(item.get("name") or "").lower())
@@ -369,8 +369,9 @@ def project_album_problem_into_problematic_detail(request: Request, payload: obj
     """A loaded album detail keeps the label its summary row carried."""
     if isinstance(payload, dict) and payload.get("key"):
         album_key = _problematic_album_key(payload["key"])
-        if load_problematic_album_items(request, album_key=album_key):
-            _label_flagged_album(payload, album_key)
+        flagged = load_problematic_album_items(request, album_key=album_key)
+        if flagged:
+            _label_flagged_album(payload, album_key, flagged[0]["problem_reasons"])
     return payload
 
 
@@ -379,10 +380,14 @@ def _problematic_album_key(key: object) -> str:
     return re.sub(r"::year::\d{4}$", "", str(key or ""))
 
 
-def _label_flagged_album(item: dict[str, object], album_key: str) -> None:
+def _album_labels(row: Mapping[str, object]) -> list[str]:
+    # "MusicBrainz has no info" and "MBID: Extra local tracks"; a row without labels is the former.
+    return [str(label) for label in row.get("labels") or [MUSICBRAINZ_HAS_NO_INFO_LABEL]]
+
+
+def _label_flagged_album(item: dict[str, object], album_key: str, labels: list[str]) -> None:
     reasons = list(item.get("problem_reasons") or [])
-    if MUSICBRAINZ_HAS_NO_INFO_LABEL not in reasons:
-        item["problem_reasons"] = [*reasons, MUSICBRAINZ_HAS_NO_INFO_LABEL]
+    item["problem_reasons"] = [*reasons, *(label for label in labels if label not in reasons)]
     item["musicbrainz_album_key"] = album_key
 
 
@@ -397,7 +402,7 @@ def _problematic_album_item(row: Mapping[str, object]) -> dict[str, object]:
         "album_artist": str(row.get("artist_name") or "").strip() or "Unknown Artist",
         "year": row.get("year"),
         "cover_path": row.get("cover_path") or None,
-        "problem_reasons": [MUSICBRAINZ_HAS_NO_INFO_LABEL],
+        "problem_reasons": _album_labels(row),
         # A summary row like every other; its detail is the row itself.
         "detail_loaded": False,
     }

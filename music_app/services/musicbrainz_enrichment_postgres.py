@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
 from music_app.services.musicbrainz_matching import romanized_name
 from music_app.services.postgres_connections import pooled_connection
 
@@ -859,10 +860,13 @@ class MusicBrainzEnrichmentPostgresRepository:
         return [_attention_row(row) for row in rows]
 
     def list_album_attention(self, *, album_key: str | None = None) -> list[dict[str, object]]:
-        """Present albums MusicBrainz has no info on (an automatic contribution flag, S5),
-        all or one: the owner's Problematic Files "MusicBrainz has no info" album rows."""
+        """Present albums MusicBrainz has no info on (an automatic contribution flag, S5) or with
+        a song set it has on no release (0288), all or one, each with its labels: the owner's
+        Problematic Files album rows."""
         with self._connect(self._database_url) as connection:
-            rows = connection.execute(_ALBUM_ATTENTION_SQL, {"album_key": album_key}).fetchall()
+            rows = connection.execute(_ALBUM_ATTENTION_SQL, {
+                "album_key": album_key, "no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL,
+                "extra": EXTRA_LOCAL_TRACKS_LABEL}).fetchall()
         return [_row_mapping(row) for row in rows]
 
     def get_artist_problem(self, *, local_artist_id: int) -> dict[str, object] | None:
@@ -1417,13 +1421,28 @@ _ATTENTION_FIELDS = (
 
 
 _ALBUM_ATTENTION_SQL = _active_library_cte() + """
+    , flagged as (
+      -- "MusicBrainz has no info": no release of the artist has the album's title (S5).
+      select flags.library_id, flags.album_key, %(no_info)s::text as label
+      from active_library
+      join library.musicbrainz_contribution_flags flags
+        on flags.library_id = active_library.library_id and flags.target_kind = 'album'
+       and flags.source = 'automatic' and flags.reason = 'missing_from_musicbrainz'
+       and (%(album_key)s::text is null or flags.album_key = %(album_key)s::text)
+      union
+      -- "MBID: Extra local tracks": a song set MusicBrainz has on no release (0288).
+      select leftovers.library_id, leftovers.album_key, %(extra)s::text
+      from active_library
+      join library.local_album_musicbrainz_leftovers leftovers
+        on leftovers.library_id = active_library.library_id and leftovers.outcome = 'none'
+       and (%(album_key)s::text is null or leftovers.album_key = %(album_key)s::text)
+    ), labelled as (
+      select library_id, album_key, array_agg(label order by label = %(no_info)s::text desc, label) as labels
+      from flagged group by library_id, album_key
+    )
     select albums.album_key, albums.title as album_title, albums.release_year as year, albums.cover_path,
-           artists.id as local_artist_id, artists.name as artist_name
-    from active_library
-    join library.musicbrainz_contribution_flags flags
-      on flags.library_id = active_library.library_id and flags.target_kind = 'album'
-     and flags.source = 'automatic' and flags.reason = 'missing_from_musicbrainz'
-     and (%(album_key)s::text is null or flags.album_key = %(album_key)s::text)
+           artists.id as local_artist_id, artists.name as artist_name, flags.labels
+    from labelled flags
     join library.local_albums albums on albums.library_id = flags.library_id and albums.album_key = flags.album_key
     join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
     where exists (select 1 from library.local_tracks tracks

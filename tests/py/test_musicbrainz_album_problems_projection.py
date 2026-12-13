@@ -112,3 +112,15 @@ def test_the_first_album_s_preloaded_detail_keeps_the_label_the_filter_reads():
     project_album_problems_into_problematic_files(_request([LANTERNS]), payload)
 
     assert payload["initial_detail"]["problem_reasons"] == ["Missing cover art", LABEL]
+
+
+def test_an_album_with_extra_local_tracks_carries_that_label_in_the_mbid_family():
+    extra = "MBID: Extra local tracks"
+    payload = _payload()
+
+    project_album_problems_into_problematic_files(
+        _request([{**LANTERNS, "labels": [extra]}, {**CAROUSEL, "labels": [LABEL, extra]}]), payload)
+
+    by_key = {item["key"]: item for item in payload["items"]}
+    assert by_key["lanterns::year::1995"]["problem_reasons"] == ["Missing cover art", extra]
+    assert by_key["musicbrainz-album:lantern"]["problem_reasons"] == [LABEL, extra]

@@ -1261,11 +1261,14 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
     : { start, size });
   const scope = sidebarArtistWindowScope(view);
   const answered = state.ui.sidebarArtistWindowAnswered;
-  if (state.ui.sidebarArtistWindowLoading === url
+  const loading = state.ui.sidebarArtistWindowLoading;
+  // A read in flight for a view since replaced would be dropped on arrival, so the new view asks again.
+  if ((loading && loading.url === url && loading.view === view)
     || (answered && answered.url === url && answered.count === count && answered.rows === view.artists_sidebar)) {
     return;
   }
-  state.ui.sidebarArtistWindowLoading = url;
+  const request = { url, view };
+  state.ui.sidebarArtistWindowLoading = request;
   let data;
   try {
     const response = await fetchRetryingPendingProjection(url, {
@@ -1276,7 +1279,7 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
       throw new Error(data?.error || 'Failed to load the artist tree.');
     }
   } finally {
-    if (state.ui.sidebarArtistWindowLoading === url) state.ui.sidebarArtistWindowLoading = '';
+    if (state.ui.sidebarArtistWindowLoading === request) state.ui.sidebarArtistWindowLoading = null;
     else data = null;
   }
   // A newer window request, a newer view, a search or another scope owns the tree now.

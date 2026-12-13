@@ -228,35 +228,14 @@ function buildDiscRatingHtml(group, groupIndex, albumRating) {
   });
 }
 
-// A provider sub-section ("Bonus EP", S8) splits a disc's rows wherever
-// track.section changes; the disc itself stays one disc.
-function splitAlbumTrackSections(tracks) {
-  const segments = [];
-  tracks.forEach((track, index) => {
-    const section = String(track?.section || '').trim();
-    const last = segments.at(-1);
-    if (last?.section === section) last.rows.push([track, index]);
-    else segments.push({ section, rows: [[track, index]] });
-  });
-  return segments.length ? segments : [{ section: '', rows: [] }];
-}
-
-function buildAlbumTrackLengthHtml(className, label, rows) {
-  const seconds = rows.reduce((total, [track]) => total + Math.max(0, Number(track?.durationSeconds) || 0), 0);
-  return seconds > 0
-    ? `<div class="${className}">${escapeHtml(label)}: ${escapeHtml(formatTrackDuration(seconds))}</div>`
-    : '';
-}
-
 // One section's table, as buildAlbumTrackTableHtml writes it. A section's rows may start at `group.rowOffset`
 // when a long table appends them after its first paint (buildAlbumTrackTableSectionRowsHtml,
-// renderAlbumTrackTableProgressively). A disc split by provider sub-sections (S8) has one table per part:
-// `segmentIndex` numbers the part, `group.subSection` names it.
-function albumTrackSectionTableConfig(config, groups, group, groupIndex, segmentIndex = 0) {
+// renderAlbumTrackTableProgressively); `group.sectionBefore` is then the sub-section of the row before them.
+function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
   const showPath = Boolean(config.showPath);
   const ariaLabel = String(config.ariaLabel || 'Album tracks').trim() || 'Album tracks';
   const idPrefix = String(config.idPrefix || 'album-track-table').trim() || 'album-track-table';
-  const label = String(group?.subSection || '').trim() || albumTrackGroupLabel(group);
+  const label = albumTrackGroupLabel(group);
   // Column priority: number, title and length always fit; the Problematic Files slot exists only when a
   // listed track needs it (or the caller, rendering part of a list, says one does); File path is optional and
   // yields first when the table narrows (see CSS).
@@ -280,11 +259,10 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex, segment
     'minmax(54px, auto)',
   ].join(' ') : 'var(--album-track-table-columns)';
   return {
-    id: `${idPrefix}-tracks-${groupIndex + 1}${segmentIndex ? `-${segmentIndex + 1}` : ''}`,
+    id: `${idPrefix}-tracks-${groupIndex + 1}`,
     ariaLabel: label ? `${ariaLabel} — ${label}` : ariaLabel,
-    // Collapsible sections each carry their own column headers so any section can be read alone;
-    // a disc's later sub-section parts never repeat them.
-    headers: !segmentIndex && (groupIndex === 0 || config.collapsibleGroups) ? 'visible' : 'absent',
+    // Collapsible sections each carry their own column headers so any section can be read alone.
+    headers: groupIndex === 0 || config.collapsibleGroups ? 'visible' : 'absent',
     columns,
     mobileColumns: config.mobileColumns,
     columnsConfig: [
@@ -302,15 +280,17 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex, segment
       ...(hasProblemColumn ? [{ key: 'problem', label: 'Problem', header: 'absent', action: true }] : []),
       { key: 'duration', label: 'Length', action: true },
     ],
-    // A named section (provider tracklist heading) is a shaded full-span row before its first track.
+    // A provider sub-section ("Bonus EP", S8) is a shaded full-span row where its tracks start, inside
+    // the disc's one table (owner 2026-12-13); only a real disc starts another table.
     rows: group?.loadingRows ? Array.from({ length: Number(group.loadingRows) }, (_, index) => buildAlbumTrackTableSkeletonRow(index)) : tracks.flatMap((track, index) => {
       const row = buildAlbumTrackTableRow(track, rowOffset + index, rowConfig);
-      const sectionTitle = String(track?.sectionTitle || '').trim();
-      return sectionTitle ? [{
+      const section = String(track?.section || '').trim();
+      const before = String((index ? tracks[index - 1]?.section : group?.sectionBefore) || '').trim();
+      return section && section !== before ? [{
         key: `section:${row.key}`,
         className: 'album-track-table__section-row',
-        ariaLabel: sectionTitle,
-        fullSpanContent: `<span class="album-track-table__section-title">${escapeHtml(sectionTitle)}</span>`,
+        ariaLabel: section,
+        fullSpanContent: `<span class="album-track-table__section-title">${escapeHtml(section)}</span>`,
       }, row] : [row];
     }),
     density: config.density === 'default' ? 'default' : 'compact',
@@ -345,23 +325,8 @@ function buildAlbumTrackTableHtml(config = {}) {
   const density = config.density === 'default' ? 'default' : 'compact';
   const multiDisc = Boolean(config.multiDisc) || groups.length > 1;
   const mainDiscCount = groups.filter((group) => !group?.isBonus).length;
-  // Provider sub-sections (S8) split a disc into parts; with them every part ends with its length
-  // (approved look): the main album (everything before the first sub-section), then each sub-section.
-  const segmentedGroups = groups.map((group) => splitAlbumTrackSections(Array.isArray(group?.tracks) ? group.tracks : []));
-  const segments = segmentedGroups.flat();
-  const firstSection = segments.findIndex((segment) => segment.section);
-  const lengthAfter = (position) => {
-    const segment = segments[position];
-    if (firstSection < 0) return '';
-    if (segment.section) return buildAlbumTrackLengthHtml('album-track-table__section-total', `${segment.section} Length`, segment.rows);
-    if (position !== firstSection - 1) return '';
-    return buildAlbumTrackLengthHtml('album-track-table__main-total', 'Total Main Album Length',
-      segments.slice(0, firstSection).flatMap((part) => part.rows));
-  };
-  let position = -1;
   const totalLength = String(config.totalLength || '').trim();
-  // With sub-sections the main album's length already follows its rows.
-  const mainLength = firstSection < 0 ? String(config.mainLength || '').trim() : '';
+  const mainLength = String(config.mainLength || '').trim();
   const bonusLength = String(config.bonusLength || '').trim();
   const summaryLine = (className, label, value) => (
     `<div class="${className}">${escapeHtml(label)}: ${escapeHtml(value)}</div>`
@@ -388,13 +353,9 @@ function buildAlbumTrackTableHtml(config = {}) {
     const label = groupLabel(group) || `CD ${groupIndex + 1}`;
     return length ? summaryBox([summaryLine('album-track-table__disc-total', `${label} Length`, length)]) : '';
   };
-  // The last sub-section's length joins the album totals.
-  const lastSectionLength = segments.length ? lengthAfter(segments.length - 1) : '';
   const finalSummaryHtml = summaryBox(perDiscLengths ? [
-    lastSectionLength,
     totalLength ? summaryLine('album-track-table__aggregate-total', 'Total Length', totalLength) : '',
   ] : [
-    lastSectionLength,
     !splitTotals && mainLength ? summaryLine('album-track-table__main-total', 'Total Main Album Length', mainLength) : '',
     bonusLength ? summaryLine('album-track-table__bonus-total', `${bonusLabel} Length`, bonusLength) : '',
     totalLength ? summaryLine('album-track-table__aggregate-total', 'Total Length', totalLength) : '',
@@ -406,23 +367,7 @@ function buildAlbumTrackTableHtml(config = {}) {
       || groups.length > 1
       || (multiDisc && Boolean(group?.isBonus))
     );
-    const parts = segmentedGroups[groupIndex];
-    const table = parts.map((segment, segmentIndex) => {
-      position += 1;
-      const part = parts.length === 1 && !segment.section ? group : {
-        ...group,
-        subSection: segment.section,
-        tracks: segment.rows.map(([track]) => track),
-        rowOffset: (Number(group?.rowOffset) || 0) + (segment.rows[0]?.[1] || 0),
-      };
-      const tableHtml = buildCompactDataTable(albumTrackSectionTableConfig(config, groups, part, groupIndex, segmentIndex));
-      const sectionHeading = segment.section
-        ? `<h4 class="album-track-table__disc-heading">${escapeHtml(segment.section)}</h4>`
-        : '';
-      // The last part's length joins the album totals below.
-      const length = position < segments.length - 1 ? lengthAfter(position) : '';
-      return `${sectionHeading}${tableHtml}${length ? `<div class="album-track-table__total">${length}</div>` : ''}`;
-    }).join('');
+    const table = buildCompactDataTable(albumTrackSectionTableConfig(config, groups, group, groupIndex));
     const summaryHtml = perDiscLengths ? discSummaryHtml(group, groupIndex) : '';
     // A CD whose name the search matched; Album Details opens scrolled to it.
     const searchMatchAttribute = group?.discMatchesSearch && showLabel ? ' data-disc-search-match="true"' : '';
@@ -472,8 +417,10 @@ function renderAlbumTrackTableProgressively(container, config = {}, options = {}
     // A group keeps at least one row so its table, header and empty state are built normally.
     const shown = Math.max(1, budget);
     budget = 0;
-    pending.push({ group, groupIndex, next: shown });
-    return { ...group, tracks: tracks.slice(0, shown) };
+    const first = tracks.slice(0, shown);
+    // The sub-section a later batch continues, from rows already read.
+    pending.push({ group, groupIndex, next: shown, sectionBefore: first.at(-1)?.section });
+    return { ...group, tracks: first };
   });
   const render = {};
   container.albumTrackTableRender = render;
@@ -483,11 +430,13 @@ function renderAlbumTrackTableProgressively(container, config = {}, options = {}
     const target = pending[0];
     const tracks = target.group.tracks.slice(target.next, target.next + batchRows);
     const sectionConfig = albumTrackSectionTableConfig(
-      tableConfig, groups, { ...target.group, tracks, rowOffset: target.next }, target.groupIndex,
+      tableConfig, groups, { ...target.group, tracks, rowOffset: target.next, sectionBefore: target.sectionBefore },
+      target.groupIndex,
     );
     container.querySelector(`#${sectionConfig.id} .compact-data-table-body`)
       ?.insertAdjacentHTML('beforeend', buildCompactDataTableRowsHtml(sectionConfig));
     target.next += tracks.length;
+    target.sectionBefore = tracks.at(-1)?.section;
     if (target.next >= target.group.tracks.length) pending.shift();
     onBatch({ complete: !pending.length });
     if (pending.length) scheduleBrowserAnimationFrame(appendBatch);

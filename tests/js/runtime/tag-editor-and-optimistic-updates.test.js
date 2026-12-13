@@ -630,9 +630,12 @@ test('track modal hands each track row provider sub-section to the track table, 
       { path: tracks[0].path, track_number: 8 },
       { path: tracks[1].path, track_number: 9, section: 'Where Dead Angels Lie' },
     ],
+    // The album-level list no server sends is not read (owner 2026-12-13: one sub-section look).
+    track_sections: [{ first_track_path: tracks[0].path, title: 'Not a heading' }],
   });
 
   assert.deepEqual([...tableConfig.groups[0].tracks].map((track) => track.section), ['', 'Where Dead Angels Lie']);
+  assert.ok([...tableConfig.groups[0].tracks].every((track) => !('sectionTitle' in track)));
 });
 
 test('track modal hands a track row Latin form to the track table only beside the title it was made for', () => {
@@ -6857,21 +6860,6 @@ test('details rule snapshot covers empty-shell opening until current rules arriv
   context.state.view.ignored_version_keys = [];
   context.state.view.manual_version_links = {};
   assert.deepEqual(Array.from(context.getAlbumReleaseSet(album).releases, item => item.key), [original.key, edition.key]);
-});
-
-test('Album Details names a tracklist section from album.track_sections on its first track (MusicBrainz contract)', () => {
-  // Contract with MusicBrainz Delivery 3: album.track_sections = [{ first_track_path, title }].
-  const { context } = createTrackModalCoverContext();
-  const track = (number, title) => ({ path: `C:/Music/Wallet Box/CD6/${number}.flac`, title, disc_number: 6, track_number: number });
-  const markup = context.buildTrackListHtml([track(1, 'Introducción'), track(2, 'Tema'), track(11, 'Libertango')], {
-    track_sections: [
-      { first_track_path: 'C:/Music/Wallet Box/CD6/1.flac', title: 'Suite Punta Del Este' },
-      { first_track_path: '', title: 'Ignored without a first track' },
-    ],
-  });
-  assert.equal((markup.match(/album-track-table__section-title">Suite Punta Del Este</g) || []).length, 1);
-  assert.ok(markup.indexOf('Suite Punta Del Este') < markup.indexOf('Introducción'), 'the name sits above its first track');
-  assert.doesNotMatch(markup, /Ignored without a first track/);
 });
 
 require('node:test')('same-name albums are versions only when the server found shared tracks (Helloween 1985 vs 2021)', () => {

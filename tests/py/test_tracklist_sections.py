@@ -121,6 +121,17 @@ def test_musicbrainz_medium_titles_of_media_on_one_local_disc_are_sections():
     assert musicbrainz_sections(local_discs(_tracks(13)), release) == DISSECTION_SECTIONS
 
 
+
+def test_a_local_disc_with_repeated_track_numbers_is_two_discs_and_gets_no_media_sections():
+    """Acceptance 2026-12-13: a second CD tagged with no disc number counts as disc 1, so 13 + 10
+    tracks looked like one disc and the CD's title became a sub-section over the wrong tracks."""
+    tagged = _tracks(13)
+    untagged = [{**track, "disc_number": None} for track in _tracks(10, prefix="Score")]
+    release = {"media": [_medium(13, title="Kestova Songs"), _medium(10, title="Kestova Score", position=2)]}
+    assert musicbrainz_sections(local_discs(tagged + untagged), release) == []
+    # The negative: once tagged as disc 2, it is a real CD, never a section either.
+    assert musicbrainz_sections(local_discs(tagged + [{**track, "disc_number": 2} for track in untagged]), release) == []
+
 # When Discogs is asked ------------------------------------------------------------------
 
 def test_a_slash_title_asks_discogs_unless_musicbrainz_names_its_media():

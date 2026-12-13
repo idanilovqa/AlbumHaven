@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.41 - 2026-12-13
+
+- Tests only, no change to the app: the Artist Tree jump test (FTC-GALLERY-NAV-031) no longer scrolls the gallery once more after the previous page is requested. That extra scroll moved the album the test records to check that loading earlier artists does not shift the gallery, so the check failed by the scroll's distance.
+
 ## 0.12.32 - 2026-12-13
 
 - Problematic Files: an album you exclude from Problems stays gone even when the server applies the exclusion a moment later. If the library was busy when you clicked Create Exception, the server kept the exclusion and applied it afterwards. Until the list was updated, reloading or searching brought the album back with the excluded problem. The page now keeps your exclusion over those reads, as it already does for tag edits.

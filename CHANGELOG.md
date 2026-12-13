@@ -1,9 +1,13 @@
 # Changelog
 
-## 0.12.30 - 2026-12-13
+## 0.12.36 - 2026-12-13
 
 - Cover Look Up: reopening the lookup right after saving a cover from a downloadable service (such as Apple Music) now always shows that saved cover selected, even when the save takes a while to finish in the background. Before, if the lookup was reopened before the picture had been written to the album folder, it went back to showing the earlier choice (for example a linked Spotify cover) as selected, and kept showing it after the save had finished. Now the saved cover stays selected while the save finishes, and the lookup then shows the folder as saved, including the backup of the cover it replaced. If the save fails, the lookup shows the earlier cover again, as before.
 - Tests only: the check of that reopen waits until the folder's new listing has arrived before it looks for the backup.
+
+## 0.12.30 - 2026-12-13
+
+- Tests only, no change to the app: the phone check that the Admin page opens within 1 second (FTC-SETTINGS-NAV-002) no longer starts its clock while the "Just a sec" start-up screen is still on screen. It used to tap Settings and Admin as soon as Home existed under that screen, so the time it reported included the end of start-up, and once, when start-up ran long, it reported 1.6 seconds. It now waits until the start-up screen is gone, as the owner does, before it taps. The 1 second target and 1.4 second limit are unchanged.
 
 ## 0.12.29 - 2026-12-13
 

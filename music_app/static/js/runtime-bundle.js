@@ -44758,7 +44758,10 @@ async function loadCoverLookupTasks(options = {}) {
       // A task gone from the complete list can never report its end; stop holding the album for it.
       const listedIds = new Set(nextTasks.map((task) => String(task?.id || '')));
       coverLookupPendingRemoteSaves.forEach((save, id) => {
-        if (save.mutation && remoteSavesBeforeRequest.has(save) && !listedIds.has(id)) forgetCoverLookupRemoteSave(id);
+        if (!save.mutation || !remoteSavesBeforeRequest.has(save) || listedIds.has(id)) return;
+        // Its outcome is unknown: the next listing shows the folder as it is.
+        settlePendingRemoteSaveInventory(save.previousAlbum, id, true);
+        forgetCoverLookupRemoteSave(id);
       });
     }
     const modalTaskId = String(state.coverLookup.modal.taskId || '');
@@ -45047,6 +45050,7 @@ function applyCoverLookupTaskCoverUpdates(task, options = {}) {
   if (isStalePendingRemoteSaveUpdate(task)) return;
   if (pendingRemoteSave && ['failed', 'canceled'].includes(taskStatus)) {
     coverLookupPendingRemoteSaves.delete(taskId);
+    settlePendingRemoteSaveInventory(pendingRemoteSave.previousAlbum, taskId, false);
     restoreCoverLookupGalleryAfterRemoteSaveFailure(
       pendingRemoteSave.previousAlbum,
       pendingRemoteSave,
@@ -45073,6 +45077,13 @@ function applyCoverLookupTaskCoverUpdates(task, options = {}) {
   }
   if (pendingRemoteSave && taskStatus === 'completed') {
     coverLookupPendingRemoteSaves.delete(taskId);
+    // A lookup reopened before the worker wrote cover.jpg listed the folder as it was; read the saved one.
+    if (settlePendingRemoteSaveInventory(pendingRemoteSave.previousAlbum, taskId, true)
+        && buildCoverLookupGalleryCacheKey(state.coverLookup.modal.album)
+          === buildCoverLookupGalleryCacheKey(pendingRemoteSave.previousAlbum)
+        && getCoverLookupModalElements().overlay?.hidden === false) {
+      void refreshCoverLookupGallery(false, { coalesce: true });
+    }
   }
   if (!task || !Array.isArray(task.updated_albums) || !task.updated_albums.length) return;
   const signature = JSON.stringify({
@@ -45473,7 +45484,40 @@ function cacheOptimisticRemoteCoverGallery(album, selectedMatch, coverRef, taskI
         .map((cover) => ({ ...cover, is_active: false })),
     ],
   });
+  // Until the worker writes cover.jpg, a reopen is answered with the listing from before the save; that answer
+  // keeps this card selected, as a local save's does, until the save ends (FTC-COVERS-019).
+  const key = buildCoverLookupGalleryCacheKey(album);
+  const mutation = coverLookupLocalInventoryMutations.get(key)
+    || { addedCovers: new Map(), deletedPaths: new Set(), selectedPath: '' };
+  mutation.selectedPath = normalizedPath;
+  mutation.addedCovers.set(normalizedPath, { ...optimisticCover, pending_save: true });
+  mutation.deletedPaths.delete(normalizedPath);
+  coverLookupLocalInventoryMutations.set(key, mutation);
   return previousGallery;
+}
+
+// A downloadable remote save's worker ended: once saved, the next listing may confirm its card; otherwise its card
+// leaves. Returns whether the card was still laid over the listing.
+function settlePendingRemoteSaveInventory(album, taskId, saved) {
+  const key = buildCoverLookupGalleryCacheKey(album);
+  const mutation = coverLookupLocalInventoryMutations.get(key);
+  if (!mutation) return false;
+  let settled = false;
+  mutation.addedCovers.forEach((cover, path) => {
+    if (!cover?.pending_save || String(cover.pending_remote_save_task_id || '') !== String(taskId || '')) return;
+    settled = true;
+    const { pending_save: _pending, ...confirmable } = cover;
+    if (saved) {
+      mutation.addedCovers.set(path, confirmable);
+      return;
+    }
+    mutation.addedCovers.delete(path);
+    if (coverLookupLocalPathMatches(mutation.selectedPath, path)) mutation.selectedPath = '';
+  });
+  if (!mutation.addedCovers.size && !mutation.deletedPaths.size && !mutation.selectedPath) {
+    coverLookupLocalInventoryMutations.delete(key);
+  }
+  return settled;
 }
 
 // A linked-only remote save writes no file: the next opening shows that cover as the selected REMOTE card at once,
@@ -47089,6 +47133,8 @@ async function saveRemoteCoverFromLookup() {
       // Until the worker is done it can still overwrite a save sent after it. An internal task is never
       // listed, so its end cannot be observed and is not waited for.
       waitsForWorker = ['pending', 'running'].includes(String(acceptedTask?.status || '')) && !acceptedTask.internal;
+      // A save whose end is not observed lays no card the listing cannot confirm.
+      if (!waitsForWorker) settlePendingRemoteSaveInventory(album, acceptedTaskId, true);
       coverLookupPendingRemoteSaves.set(acceptedTaskId, {
         mutation: waitsForWorker ? mutation : null,
         previousAlbum,

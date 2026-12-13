@@ -1415,3 +1415,61 @@ test('deleting the card the lookup shows selected selects the fallback when the 
   ));
   assert.equal(shownSelected.length, 1, JSON.stringify(modal.localCovers));
 });
+
+// FTC-COVERS-019 (CI jobs 151035301474, 151118484509): the lookup was reopened while the worker of an accepted Apple
+// save had not yet written cover.jpg. Its gallery answer still described the folder from before the save, with the
+// earlier Spotify cover linked, and replaced the saved card: Spotify stayed selected for minutes, and nothing read
+// the folder again once the worker had written it.
+for (const status of ['completed', 'failed']) {
+  test(`a lookup reopened before a downloadable remote save's worker is ${status} shows the outcome`, async () => {
+    const h = harness();
+    const a = album('A');
+    const { context } = h;
+    const spotify = { id: 'saved-remote:spotify', url: 'https://example.test/spotify.jpg', source: 'spotify' };
+    const beforeSave = { ok: true, remote_cover: spotify, active_cover_ref: '', selected_source_cover_ref: '',
+      local_covers: [{ candidate_cover_ref: '/A/cover.jpg', is_active: false, cover_revision: 'A-old' }] };
+    h.server.set('A', beforeSave);
+    await h.open(a);
+    assert.equal(context.state.coverLookup.modal.remoteCover?.id, spotify.id, 'Spotify starts as the linked cover');
+    context.state.coverLookup.tasks = [{ id: 'task-A', status: 'completed', album_payload: a }];
+    context.state.coverLookup.appliedTaskUpdateSignatures = {};
+    context.markCoverLookupTaskActionTaken = () => {};
+    Object.assign(context.state.coverLookup.modal, { taskId: 'task-A', selectedRemoteId: 'apple',
+      possibleMatches: [{ id: 'apple', source: 'apple', url: 'https://example.test/apple.jpg', width: 640, height: 640 }] });
+    const saving = context.saveRemoteCoverFromLookup();
+    h.requests[0].resolve({ ok: true, json: async () => ({ ok: true, optimistic_cover_ref: '/A/cover.jpg',
+      task: { id: 'task-A', status: 'running', save_generation: 'save-1' } }) });
+    await saving;
+
+    await h.open(clone(a));
+    const modal = context.state.coverLookup.modal;
+    const selected = () => [...(modal.localCovers || []).filter(cover => cover.is_active)
+      .map(cover => cover.candidate_cover_ref)];
+    assert.equal(modal.remoteCover, null, 'the answer from before the save does not select Spotify again');
+    assert.deepEqual(selected(), ['/A/cover.jpg'], 'the saved cover is the one selected card');
+    assert.equal(modal.activeLocalSelectionRef, '/A/cover.jpg');
+
+    const reads = h.galleries.length;
+    if (status === 'completed') {
+      h.server.set('A', { ok: true, active_cover_ref: '/A/cover.jpg', selected_source_cover_ref: '/A/cover.jpg',
+        local_covers: [{ candidate_cover_ref: '/A/cover.jpg', is_active: true, cover_revision: 'A-apple' },
+          { candidate_cover_ref: '/A/cover-existing-1.jpg', is_active: false, cover_revision: 'A-old' }] });
+    }
+    context.applyCoverLookupTaskUpdates({ id: 'task-A', status, save_generation: 'save-1', message: 'Remote save failed',
+      updated_albums: status === 'completed' ? [{ ...a, cover_ref: '/A/cover.jpg', cover_revision: 'A-apple' }] : [] });
+    await nextTurn();
+    await nextTurn();
+    if (status === 'completed') {
+      assert.equal(h.galleries.length, reads + 1, 'the open lookup reads the folder the worker wrote');
+      assert.deepEqual([...modal.localCovers.map(cover => cover.candidate_cover_ref)].sort(),
+        ['/A/cover-existing-1.jpg', '/A/cover.jpg'], 'the saved listing, with the backup of the replaced cover');
+      assert.deepEqual(selected(), ['/A/cover.jpg']);
+      assert.equal(modal.remoteCover, null);
+    } else {
+      assert.equal(h.galleries.length, reads, 'a failed save writes nothing to read');
+      assert.equal(modal.remoteCover?.id, spotify.id, 'a failed save shows the cover from before it again');
+      assert.deepEqual(selected(), []);
+    }
+    assert.equal(context.isCoverLookupMutationPending(a), false);
+  });
+}

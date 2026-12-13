@@ -2013,6 +2013,11 @@ test('FTC-COVERS-035 persisted notification candidates remain visible and save a
   });
 });
 
+// Its failures depend on when the save's worker lands, which a retry from changed media cannot reproduce: every
+// attempt keeps its trace (FTC-COVERS-019, CI jobs 151035301474 and 151118484509 left none of the first attempt).
+test.describe(() => {
+test.use({ trace: { ...TIMED_FUNCTIONAL_FAILURE_TRACE, mode: 'retain-on-failure' } });
+
 test('FTC-COVERS-019 Spotify stays linked while a downloadable provider reopens locally', { tag: '@area:cover-providers' }, async ({
   galleryActions,
   coverLookupActions,
@@ -2073,11 +2078,23 @@ test('FTC-COVERS-019 Spotify stays linked while a downloadable provider reopens 
       .find((candidate) => candidate.id === appleCandidate.id);
     expect(reopenedApple?.selected).toBe(false);
     expect(reopened.remoteCandidates.some((candidate) => candidate.selected)).toBe(false);
-    const reserveCover = (await coverLookupActions.readLocalCoverCandidates())
-      .find((candidate) => /^cover-existing-/i.test(candidate.name));
+    // The replaced cover.jpg is kept once as its backup. A folder still being re-listed after the save answers
+    // with its previous listing first (owner, 2026-11-18); the page shows the new listing once it is complete.
+    await expect.poll(async () => (await coverLookupActions.readLocalCoverNames())
+      .filter((name) => /^cover-existing-/i.test(name)), {
+      message: 'the replaced cover.jpg is listed once as its backup after the Apple save',
+      timeout: 15000,
+    }).toHaveLength(1);
+    const localCovers = await coverLookupActions.readLocalCoverCandidates();
+    expect(localCovers.filter((candidate) => candidate.isActive).map((candidate) => candidate.name))
+      .toEqual(['cover.jpg']);
+    const reserveCover = localCovers.find((candidate) => /^cover-existing-/i.test(candidate.name));
     expect(reserveCover?.image.sha256).toBe(baselineLocalCover.image.sha256);
+    await expect(coverLookupActions.coverLookup.savedRemoteCoverCards, 'no linked remote cover is shown once the saved listing is complete')
+      .toHaveCount(0);
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
   });
+});
 });
 
 test('FTC-COVERS-039 stale split identity stays open and chooses an exact current release', { tag: '@area:cover-providers' }, async ({

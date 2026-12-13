@@ -7,7 +7,7 @@ comparison marks that album (0260), so a refresh reads only those albums, and a 
 recompares only those that differ; refreshes run when a release decision is recorded and in the
 background after Problematic Files is invalidated (tag edits, rescans, watcher). Each album's
 Edits Queue groups and their totals are stored (0260): nothing here reads the whole library. The
-owner's undo, skip and approval decisions are kept by the exact change, so a refresh never
+owner's undo and approval decisions are kept by the exact change, so a refresh never
 reapplies an undone change. Every change is shown at once, a waiting one too; approval decides only
 the write, and nothing here writes media tags.
 """
@@ -42,7 +42,9 @@ WHOLE_ALBUM_GROUP = "whole_album"
 # The stored group of every album needing a correction, for Problematic Files.
 NEEDED_SECTION, NEEDED_GROUP = "needed", "album"
 REFRESH_BATCH_MARKS = 200
-DECISIONS = frozenset({"undone", "skipped", "approved"})
+# A change is approved or undone. 0198 still allows "skipped", the old way to clear a
+# waiting change; such a decision reads as undone.
+DECISIONS = frozenset({"undone", "approved"})
 # Part of every signature, so rows stored under older comparison rules are compared again when their
 # album is refreshed. A change here compares nothing by itself: only marked albums are refreshed, so
 # its migration marks the albums the new rules change (0260 for 2, credited album artists; 0278 for
@@ -57,7 +59,7 @@ _DECISION_MATCH = """
     and decision.current_value = correction.current_value and decision.proposed_value = correction.proposed_value
 """
 # A row is applied when automatic and not undone, or approved; pending while it waits for approval.
-# Both are shown in place of the tag at once; only a skipped, undone or kept row is not. A kept row
+# Both are shown in place of the tag at once; only an undone or kept row is not. A kept row
 # is a correction removed from the Edits Queue (a Tag exception): a suggestion until approved.
 _SHOWN_STATES = "('applied', 'pending')"
 _STATE_SQL = f"""
@@ -66,9 +68,7 @@ _STATE_SQL = f"""
                    where {_DECISION_MATCH} and decision.decision = 'approved') then 'applied'
       when {KEPT_SQL} then 'kept'
       when exists (select 1 from library.local_album_musicbrainz_correction_decisions decision
-                   where {_DECISION_MATCH} and decision.decision = 'undone') then 'undone'
-      when exists (select 1 from library.local_album_musicbrainz_correction_decisions decision
-                   where {_DECISION_MATCH} and decision.decision = 'skipped') then 'skipped'
+                   where {_DECISION_MATCH} and decision.decision in ('undone', 'skipped')) then 'undone'
       when correction.mode = 'auto' then 'applied'
       else 'pending'
     end
@@ -278,7 +278,7 @@ _LISTED_SQL = _active_library_cte() + f"""
       select correction.*, stored.review_whole,
              case when decision.decision = 'approved' then 'applied'
                   when {KEPT_SQL} then 'kept'
-                  when decision.decision in ('undone', 'skipped') then decision.decision
+                  when decision.decision in ('undone', 'skipped') then 'undone'
                   when correction.mode = 'auto' then 'applied'
                   else 'pending'
              end as state
@@ -394,8 +394,8 @@ _RECORD_DECISION_SQL = """
     select count(*)::integer as decided, coalesce(array_agg(distinct album_key), '{}'::text[]) as album_keys
     from decided;
 """
-# Record one decision for an album's applied automatic rows (undone) or its waiting rows
-# (approved, skipped).
+# Record one decision for an album's rows in one state: applied (undone) or waiting (approved
+# or undone).
 _DECIDE_ALBUM_SQL = _active_library_cte() + f"""
     , chosen as ({_CHOSEN_COLUMNS_SQL}
       from library.local_album_musicbrainz_correction_rows correction

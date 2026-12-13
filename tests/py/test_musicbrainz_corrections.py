@@ -52,14 +52,17 @@ def test_album_decisions_record_what_they_change_and_from_which_state():
     repository = Repository()
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
 
-    service.undo_album(album_key="a", actor_account_id=7)
+    service.undo_album(album_key="a", section="applied", actor_account_id=7)
     service.approve_album(album_key="b", actor_account_id=7)
-    service.skip_album(album_key="c", actor_account_id=7)
+    service.undo_album(album_key="c", section="review", actor_account_id=7)
     service.approve_kind(kind="edition_suffix", actor_account_id=7)
 
     assert [(item["decision"], item["from_state"], item["album_key"], item["kind"]) for item in repository.decisions] == [
-        ("undone", "applied", "a", None), ("approved", "pending", "b", None), ("skipped", "pending", "c", None),
+        ("undone", "applied", "a", None), ("approved", "pending", "b", None), ("undone", "pending", "c", None),
         ("approved", "pending", None, "edition_suffix")]
+    assert not hasattr(service, "skip_album"), "a change is approved or undone; there is no skip"
+    with pytest.raises(ValueError):
+        service.undo_album(album_key="d", section="elsewhere", actor_account_id=7)
 
 
 @pytest.mark.parametrize("kind", ["track_artist_renamed", "track_artist_joined", "album_artist_renamed",

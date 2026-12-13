@@ -107239,6 +107239,36 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/virtualGalleryResizeAnchor.spec.js",
+    "case": "a one-pixel resize after a deep wheel scroll keeps the top card in place",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-one-pixel-resize-after-a-deep-wheel-scroll-keeps-the-top-card-in-place"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/virtualGalleryResizeAnchor.spec.js",
+    "case": "a one-pixel resize during a deep wheel scroll keeps the top card in place",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-one-pixel-resize-during-a-deep-wheel-scroll-keeps-the-top-card-in-place"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/playbackMissingTrack.functional.spec.js",

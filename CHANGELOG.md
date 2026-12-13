@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.12.19 - 2026-12-13
+## 0.12.27 - 2026-12-13
 
 - Tests only, no change to the app: the phone test job now records diagnostics for a rare stall. Once, all 75 phone feedback tests passed but the test runner waited five minutes for its browser worker to exit and then failed the job. A Chrome process was still running at the end of that job. The job now logs each Chrome start and close and lists any Chrome processes still running after the phone suites, so the next stall shows which step it waited on.
+
+## 0.12.22 - 2026-12-13
+
+- Problematic Files no longer jumps back to the old album when you open a track you just moved to another album while the save is still running. Right after a save, the list can still show the old album's entry from before the move, with the moved track still in it. The album you opened now stays listed and selected until the save is done, and an old entry like that no longer decides which album a track belongs to. This fixes the intermittent FTC-TAGS-020 failure ("Студийные записи5" showed "Студийные записи").
 
 ## 0.12.16 - 2026-12-12
 

@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.12.30 - 2026-12-13
+## 0.12.33 - 2026-12-13
 
 - Diagnostics only, nothing you see changes: when the server sends the main page (`/`, `/albums`, `/loose-tracks`), it now records where the time went before the first byte left. That is the time before the page code started (signing in and so on), the page code itself, the time after it (mostly swapping cover file paths for their opaque names), and the total. The split goes into one log line, "Document request timing", for each such page. The page itself is unchanged, so visitors never see it. No extra database reads and no new background work. The FTC-GALLERY-NAV-036 gallery memory test also records when the browser's redirect ended and its page request started, but does not check them. The test sometimes waited 0.6 to 1.5 seconds for the page while the page code took under 0.1 second, and nothing so far showed where that time went. Budgets are unchanged.
+
+## 0.12.30 - 2026-12-13
+
+- Tests only, no change to the app: the phone check that the Admin page opens within 1 second (FTC-SETTINGS-NAV-002) no longer starts its clock while the "Just a sec" start-up screen is still on screen. It used to tap Settings and Admin as soon as Home existed under that screen, so the time it reported included the end of start-up, and once, when start-up ran long, it reported 1.6 seconds. It now waits until the start-up screen is gone, as the owner does, before it taps. The 1 second target and 1.4 second limit are unchanged.
 
 ## 0.12.29 - 2026-12-13
 

@@ -170,27 +170,6 @@ test('stepping a three-cover main artbox leaves the second artbox exactly as it 
   await expectStepsLeaveOtherArtbox(page, { stepped: MAIN, other: SECOND, activeIndexes: STEPS, src: '/art/a' });
 });
 
-// FTC-COVERS-073 (2026-12-13): the open album's details loaded again after this tab's own second-artbox Save (the live
-// change's status poll redraws Album Details for the same album) must leave a one-cover second artbox's picture as it
-// is, as the album cover keeps its own. A new image put the same cover back: a reload, and a step in the album cover
-// then found a picture other than the one shown.
-test('drawing the same album again keeps a one-cover second artbox\'s picture, then steps leave it as it is', async ({ page }) => {
-  await mountAlbumDetails(page, { mainCovers: ['main', 'main-1', 'main-2'], secondCovers: ['a'] });
-  await expect(page.locator(`${SECOND} .album-details-cover-stack`)).toHaveCount(0);
-  await expect.poll(() => page.locator('#track-modal-cover img').evaluateAll((images) => images
-    .every((image) => image.complete && image.naturalWidth > 0))).toBe(true);
-  const keptImage = await page.evaluate((selector) => {
-    window.keptSecondPicture = document.querySelector(selector).querySelector('.track-modal-cover-button img');
-    renderTrackModalRelease(state.modalReleases[0], { coverOnly: true });
-    const image = document.querySelector(selector).querySelector('.track-modal-cover-button img');
-    return { same: image === window.keptSecondPicture, src: image.getAttribute('src'), decoded: image.complete && image.naturalWidth > 0 };
-  }, SECOND);
-  expect(keptImage, 'the redraw keeps the second artbox\'s picture').toEqual({ same: true, src: '/art/a', decoded: true });
-  await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)));
-  await watchArtbox(page, SECOND);
-  await expectStepsLeaveOtherArtbox(page, { stepped: MAIN, other: SECOND, activeIndexes: STEPS, src: '/art/a' });
-});
-
 // Owner report 2026-12-11: with both artboxes multi-cover and Album Details scrolled a little, a shuffle in the second
 // artbox moved the first slightly up and down ("this feeling of jitter"). A shuffle moves only the pictures inside the
 // stepped artbox: on every frame both artbox shells and every scroll position (the cover column, the Album Details

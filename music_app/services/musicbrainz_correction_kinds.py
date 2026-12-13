@@ -64,12 +64,12 @@ def _letters(text: str) -> str:
     return re.sub(r"[\W_]+", "", text.casefold())
 
 
-def _unaccented(text: str) -> str:
+def unaccented(text: str) -> str:
     return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
 
 
 def _without_the(text: str) -> str:
-    return _letters(_unaccented(_LEADING_THE.sub("", _spaced(text))))
+    return _letters(unaccented(_LEADING_THE.sub("", _spaced(text))))
 
 
 def _without_suffixes(text: str) -> str:
@@ -79,17 +79,28 @@ def _without_suffixes(text: str) -> str:
     return text
 
 
-def _within_two_edits(left: str, right: str) -> bool:
-    if abs(len(left) - len(right)) > 2:
-        return False
-    previous = list(range(len(right) + 1))
+def plain_letters(text: str) -> str:
+    """Letters and digits alone, without case or accents."""
+    return _letters(unaccented(text))
+
+
+def edit_distance(left: str, right: str, *, limit: int) -> int:
+    """Edits between two texts, or ``limit + 1`` once they are further apart. Only the band
+    within ``limit`` is compared, so the work grows with the length, not its square."""
+    beyond = limit + 1
+    if abs(len(left) - len(right)) > limit:
+        return beyond
+    previous = {column: column for column in range(min(len(right), limit) + 1)}
     for row, left_char in enumerate(left, 1):
-        current = [row]
-        for column, right_char in enumerate(right, 1):
-            current.append(min(previous[column] + 1, current[column - 1] + 1,
-                               previous[column - 1] + (left_char != right_char)))
+        current: dict[int, int] = {}
+        for column in range(max(0, row - limit), min(len(right), row + limit) + 1):
+            current[column] = row if column == 0 else min(
+                beyond, previous.get(column, beyond) + 1, current.get(column - 1, beyond) + 1,
+                previous.get(column - 1, beyond) + (left_char != right[column - 1]))
+        if min(current.values()) > limit:
+            return beyond
         previous = current
-    return previous[-1] <= 2
+    return previous.get(len(right), beyond)
 
 
 def classify(field: str, current: object, proposed: object) -> str:
@@ -109,7 +120,7 @@ def classify(field: str, current: object, proposed: object) -> str:
                 "artist": "track_artist_renamed"}[field]
     if _letters(a) == _letters(b):
         return "punctuation"
-    if _letters(_unaccented(a)) == _letters(_unaccented(b)):
+    if plain_letters(a) == plain_letters(b):
         return "accents"
     if field in ("artist", "album_artist") and _without_the(a) == _without_the(b):
         return "leading_the"
@@ -117,7 +128,7 @@ def classify(field: str, current: object, proposed: object) -> str:
         stripped = _without_suffixes(a)
         if stripped and stripped.casefold() == _without_suffixes(b).casefold():
             return "edition_suffix"
-        if _within_two_edits(_letters(_unaccented(a)), _letters(_unaccented(b))):
+        if edit_distance(plain_letters(a), plain_letters(b), limit=2) <= 2:
             return "small_edit"
         return "track_title" if field == "title" else "album_title"
     prefix = "track_artist" if field == "artist" else "album_artist"
@@ -139,22 +150,50 @@ def _differs(current: object, proposed: object) -> bool:
     return bool(str(proposed or "").strip()) and comparable(current) != comparable(proposed)
 
 
+def paired_tracks(album: Mapping[str, object]) -> list[tuple[Mapping[str, object], Mapping[str, object]]]:
+    """Each local track with the release track it is compared against: by the stored edition
+    pairing when reordered; by position when the order is exact; without a stored pairing, by
+    position only where the titles agree. An ambiguous pairing pairs none."""
+    pairing = album.get("pairing")
+    quality = (pairing or {}).get("match_quality")
+    if quality == "ambiguous":
+        return []
+    by_position = {(int(medium.get("position") or 1), int(track.get("position") or 0)): track
+                   for medium in album.get("media") or [] for track in medium.get("tracks") or []}
+    first_medium = int(album.get("disc_position") or 1)
+    stored = (pairing or {}).get("pairing") or {}
+    pairs = []
+    for local in album.get("tracks") or []:
+        disc, number = int(local.get("disc_number") or 1), int(local.get("track_number") or 0)
+        if quality == "reordered":
+            remote = by_position.get(stored.get((disc, number)))
+        else:
+            remote = by_position.get((first_medium + disc - 1, number))
+            if remote is not None and pairing is None and not same_track_title(local.get("title"), remote.get("title")):
+                remote = None
+        if remote is not None:
+            pairs.append((local, remote))
+    return pairs
+
+
 def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     """Every difference between an album's tags and its certain release, classified.
 
     ``album`` carries title, artist_name, release_title, release_credit, media, tracks
     [{disc_number, track_number, title, artist}] and ``pairing`` as album_track_pairing
-    returns it (None until the album is re-checked). Tracks pair by the stored edition pairing
-    when reordered; by position when the order is exact; without a stored pairing, by position
-    only where the titles agree. An ambiguous pairing compares no tracks and sends the album to
-    review whole; so does the guard. Returns {"rows": [...], "review_whole": bool}."""
+    returns it (None until the album is re-checked). Tracks pair as paired_tracks says. An
+    ambiguous pairing compares no tracks and sends the album to review whole; so does the
+    guard. ``exceptions`` holds the confirmed (field, disc, track, value) to leave out.
+    Returns {"rows": [...], "review_whole": bool}."""
     rows: list[dict[str, object]] = []
+    confirmed = album.get("exceptions") or frozenset()
     seen_changes: set[tuple[object, ...]] = set()
 
     def add(field, disc, track, current, proposed):
         change = (field, disc, track, str(current or ""), str(proposed or "").strip())
-        # Copies with different titles can still share an artist change.
-        if _differs(current, proposed) and change not in seen_changes:
+        # A Tag exception covers only the value the user confirmed. Copies with different titles
+        # can still share an artist change: it is one change.
+        if _differs(current, proposed) and change[:4] not in confirmed and change not in seen_changes:
             seen_changes.add(change)
             rows.append({"field": field, "disc_number": disc, "track_number": track,
                          "current_value": str(current or ""), "proposed_value": str(proposed).strip(),
@@ -162,34 +201,19 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
 
     add("album", 0, 0, album.get("title"), album.get("release_title"))
     add("album_artist", 0, 0, album.get("artist_name"), album.get("release_credit"))
-    pairing = album.get("pairing")
-    quality = (pairing or {}).get("match_quality")
-    by_position = {(int(medium.get("position") or 1), int(track.get("position") or 0)): track
-                   for medium in album.get("media") or [] for track in medium.get("tracks") or []}
-    first_medium = int(album.get("disc_position") or 1)
-    compared_titles = 0
-    if quality != "ambiguous":
-        stored = (pairing or {}).get("pairing") or {}
-        compared: set[tuple[object, ...]] = set()
-        for local in album.get("tracks") or []:
-            disc, number = int(local.get("disc_number") or 1), int(local.get("track_number") or 0)
-            # Copies of one song at one position are one track: the same change twice can't be
-            # decided (one decision per exact change) and would weigh twice in the guard.
-            copy = (disc, number, local.get("title"), local.get("artist"))
-            if copy in compared:
-                continue
-            compared.add(copy)
-            if quality == "reordered":
-                remote = by_position.get(stored.get((disc, number)))
-            else:
-                remote = by_position.get((first_medium + disc - 1, number))
-                if remote is not None and pairing is None and not same_track_title(local.get("title"), remote.get("title")):
-                    remote = None
-            if remote is None:
-                continue
-            compared_titles += 1
-            add("title", disc, number, local.get("title"), remote.get("title"))
-            add("artist", disc, number, local.get("artist"), credit_text(remote.get("artist_credit") or []))
+    quality = (album.get("pairing") or {}).get("match_quality")
+    # Copies of one song at one position are one track: the same change twice can't be decided
+    # (one decision per exact change) and would weigh twice in the guard.
+    pairs, copies = [], set()
+    for local, remote in paired_tracks(album):
+        copy = (int(local.get("disc_number") or 1), int(local.get("track_number") or 0), local.get("title"), local.get("artist"))
+        if copy not in copies:
+            copies.add(copy)
+            pairs.append((copy[0], copy[1], local, remote))
+    compared_titles = len(pairs)
+    for disc, number, local, remote in pairs:
+        add("title", disc, number, local.get("title"), remote.get("title"))
+        add("artist", disc, number, local.get("artist"), credit_text(remote.get("artist_credit") or []))
     substantial = sum(1 for row in rows if row["field"] == "title" and row["kind"] == "track_title")
     review_whole = quality == "ambiguous" or (compared_titles > 0 and substantial / compared_titles > GUARD_SHARE)
     for row in rows:

@@ -287,6 +287,13 @@ test('external service link CSS uses panel text, a non-colour cue and the real s
   }
 });
 
+test('tonal Button is a catalog variant for the half-hollow choice between quiet and primary', () => {
+  const button = require(componentPath);
+  const html = button.renderButton({ label: 'Continue', variant: 'tonal' });
+  assert.match(html, /class="button ui-button ui-button--tonal ui-button--medium"/);
+  assert.match(html, /<span class="ui-button__content">Continue<\/span>/);
+});
+
 test('the indicator dot is one solid fill with no ring and leaves an open trigger its own pseudo-element', () => {
   const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
   const dotRule = css.match(/\[data-indicator='dot'\]:not\(\[aria-expanded='true'\], \.trigger-anchor-open\)::before \{([^}]*)\}/);

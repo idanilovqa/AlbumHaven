@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-187:] == [
+    assert migration_names[-191:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -606,14 +606,18 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0256_add_album_latin_titles.sql",
         "0257_add_musicbrainz_artist_area.sql",
         "0258_invalidate_gallery_on_split_labels.sql",
+        "0259_create_album_artist_suggestions.sql",
         "0260_bound_musicbrainz_correction_reads.sql",
         "0266_mark_problematic_albums_named_by_rule_keys.sql",
         "0267_trust_relation_publication_marker.sql",
         "0268_create_album_duplicate_results.sql",
         "0269_index_stray_decision_lookups.sql",
         "0270_add_latin_title_reading_evidence.sql",
+        "0271_create_musicbrainz_tag_exceptions.sql",
+        "0272_create_album_discogs_lookups.sql",
         "0275_index_credited_album_artist_names.sql",
         "0278_add_automatic_musicbrainz_correction_kinds.sql",
+        "0279_create_album_disc_split_displays.sql",
         "0290_index_user_cover_choices.sql",
         "0292_index_local_cover_inventory_roots.sql",
         "0293_create_cover_provider_cache.sql",

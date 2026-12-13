@@ -25,6 +25,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _row_mapping,
     _transaction,
 )
+from music_app.services.musicbrainz_original_year import album_years
 from music_app.services.musicbrainz_release_identity import DIAGNOSTICS, RELEASE_MATCHER_VERSION
 from music_app.services.tracklist_sections import section_retry_at
 
@@ -233,8 +234,12 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 row = connection.execute(_REPLACE_ALBUMS, {
                     "job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
                     "job_kind": JOB_KIND, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION,
-                    "rows": json.dumps([_album_row(album, releases, observed) for album in albums]),
+                    "rows": json.dumps([_album_row(album, groups, releases, observed) for album in albums]),
                 }).fetchone()
+                album_ids = [album["local_album_id"] for album in albums if album.get("local_album_id")]
+                _store_manual_years(connection, album_ids)
+                if album_ids:
+                    connection.execute(_REPLACE_YEAR_PROPOSALS, {"album_ids": album_ids, "observed_at": observed})
         # The decided albums' data corrections (S4), stored for Problematic Files.
         from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 
@@ -522,12 +527,18 @@ def _replace_series(connection, groups, releases, observed: datetime) -> None:
             params)
 
 
-def _album_row(album: dict[str, object], releases: dict[str, object], observed: datetime) -> dict[str, object]:
+def _album_row(album: dict[str, object], groups: dict[str, object], releases: dict[str, object],
+               observed: datetime) -> dict[str, object]:
     main = album.get("main_disc") or {}
     unavailable = bool(album.get("discogs_sections_unavailable"))
     original = album.get("original_release_mbid")
     diagnostic = album.get("diagnostic")
     edition = album.get("edition") if album.get("state") == "release" else None
+    decided = album.get("state") in {"release", "release_group"}
+    original_year, edition_year, edition_kind = album_years(
+        groups.get(album.get("release_group_mbid")) if decided else None,
+        releases.get(album.get("release_mbid")) if album.get("state") == "release" else None,
+        album_title=album.get("local_title"), tag_year=album.get("local_year"))
     return {"local_album_id": album.get("local_album_id"), "state": album.get("state"),
             "artist_mbid": album.get("artist_mbid"), "release_group_mbid": album.get("release_group_mbid"),
             "release_mbid": album.get("release_mbid"),
@@ -542,7 +553,94 @@ def _album_row(album: dict[str, object], releases: dict[str, object], observed: 
             "discogs_section_retry_at": section_retry_at(observed, observed).isoformat() if unavailable else None,
             "match_quality": (edition or {}).get("match_quality"),
             "track_pairing": (edition or {}).get("track_pairing") or [],
-            "track_order_differs": bool((edition or {}).get("track_order_differs"))}
+            "track_order_differs": bool((edition or {}).get("track_order_differs")),
+            "original_year": original_year, "edition_year": edition_year, "edition_kind": edition_kind}
+
+
+def _store_manual_years(connection, album_ids: list[int]) -> None:
+    """An owner's manual decision keeps its choice; only its years are filled, from the
+    release group and release it names, so the original year shows on every album."""
+    if not album_ids:
+        return
+    rows = connection.execute(_MANUAL_YEAR_SOURCES, {"album_ids": album_ids}).fetchall()
+    years = []
+    for row in map(_row_mapping, rows):
+        original, edition, kind = album_years(
+            {"first_release_date": row.get("first_release_date")} if row.get("first_release_date") else None,
+            {"date": row.get("release_date"), "title": row.get("release_title"),
+             "disambiguation": row.get("release_disambiguation")} if row.get("release_title") else None,
+            album_title=row.get("album_title"), tag_year=row.get("tag_year"))
+        years.append({"library_id": row["library_id"], "album_key": row["album_key"], "original_year": original,
+                      "edition_year": edition, "edition_kind": kind})
+    if years:
+        connection.execute(_STORE_MANUAL_YEARS, {"rows": json.dumps(years)})
+
+
+_MANUAL_YEAR_SOURCES = """
+    select decision.library_id, decision.album_key, albums.title as album_title, albums.release_year as tag_year,
+           release_groups.first_release_date, releases.release_date, releases.title as release_title,
+           releases.disambiguation as release_disambiguation
+    from library.local_albums albums
+    join library.local_album_musicbrainz_releases decision
+      on decision.library_id = albums.library_id and decision.album_key = albums.album_key
+    left join integration.musicbrainz_release_groups release_groups
+      on release_groups.mbid = decision.release_group_mbid
+    left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
+    where albums.id = any(%(album_ids)s::bigint[]) and decision.decision_source = 'manual'
+"""
+
+# Years only: a manual decision's state, release ids and source are never touched here.
+_STORE_MANUAL_YEARS = """
+    update library.local_album_musicbrainz_releases decision
+    set original_year = rows.original_year, edition_year = rows.edition_year, edition_kind = rows.edition_kind
+    from jsonb_to_recordset(%(rows)s::jsonb) as rows(
+      library_id bigint, album_key text, original_year smallint, edition_year smallint, edition_kind text)
+    where decision.library_id = rows.library_id and decision.album_key = rows.album_key
+      and decision.decision_source = 'manual'
+      and (decision.original_year, decision.edition_year, decision.edition_kind)
+          is distinct from (rows.original_year, rows.edition_year, rows.edition_kind)
+"""
+
+
+# The batch's original-year proposals for Edits Queue: one where the tag year differs from the
+# decision's original year, none otherwise. Other fields' proposals are never touched here.
+_REPLACE_YEAR_PROPOSALS = """
+    with batch as (
+      select albums.library_id, albums.album_key, albums.release_year, decision.original_year,
+             decision.release_group_mbid, decision.release_mbid
+      from library.local_albums albums
+      join library.local_album_musicbrainz_releases decision
+        on decision.library_id = albums.library_id and decision.album_key = albums.album_key
+      where albums.id = any(%(album_ids)s::bigint[])
+    ), wanted as (
+      select library_id, album_key, coalesce(release_year::text, '') as current_value,
+             original_year::text as proposed_value, release_group_mbid, release_mbid
+      from batch
+      where original_year is not null and release_year is distinct from original_year
+    ), stale as (
+      delete from library.local_album_musicbrainz_proposals proposal
+      using batch
+      where proposal.library_id = batch.library_id and proposal.album_key = batch.album_key
+        and proposal.field = 'year'
+        and not exists (select 1 from wanted where wanted.library_id = proposal.library_id
+                                               and wanted.album_key = proposal.album_key)
+      returning 1
+    )
+    insert into library.local_album_musicbrainz_proposals (
+      library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind,
+      release_group_mbid, release_mbid, observed_at)
+    select library_id, album_key, 'year', 0, 0, current_value, proposed_value, 'original_year',
+           release_group_mbid, release_mbid, %(observed_at)s
+    from wanted
+    on conflict (library_id, album_key, field, disc_number, track_number) do update
+    set current_value = excluded.current_value, proposed_value = excluded.proposed_value, kind = excluded.kind,
+        release_group_mbid = excluded.release_group_mbid, release_mbid = excluded.release_mbid,
+        observed_at = excluded.observed_at
+    where (library.local_album_musicbrainz_proposals.current_value,
+           library.local_album_musicbrainz_proposals.proposed_value,
+           library.local_album_musicbrainz_proposals.kind)
+          is distinct from (excluded.current_value, excluded.proposed_value, excluded.kind)
+"""
 
 
 _UPSERT_GROUP = """
@@ -598,7 +696,8 @@ _REPLACE_ALBUMS = _active_library_cte() + """
         original_release_mbid uuid, disc_position integer, diagnostic text, main_disc_count integer,
         main_disc_source text, track_artists jsonb, track_sections jsonb, signals text[],
         discogs_section_first_failed_at timestamptz, discogs_section_retry_at timestamptz,
-        match_quality text, track_pairing jsonb, track_order_differs boolean)
+        match_quality text, track_pairing jsonb, track_order_differs boolean,
+        original_year smallint, edition_year smallint, edition_kind text)
       join library.local_albums albums
         on albums.library_id = job.library_id and albums.artist_id = job.local_artist_id
        and albums.id = rows.local_album_id
@@ -607,7 +706,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
         library_id, album_key, state, artist_mbid, release_group_mbid, release_mbid, original_release_mbid,
         disc_position, diagnostic, main_disc_count, main_disc_source, track_artists, track_sections, signals,
         discogs_section_attempts, discogs_section_first_failed_at, discogs_section_retry_at,
-        match_quality, track_pairing, track_order_differs,
+        match_quality, track_pairing, track_order_differs, original_year, edition_year, edition_kind,
         decision_source, matcher_version, observed_at, created_at, updated_at)
       select incoming.library_id, incoming.album_key, incoming.state,
              (select mbid from integration.musicbrainz_artists where mbid = incoming.artist_mbid),
@@ -618,7 +717,8 @@ _REPLACE_ALBUMS = _active_library_cte() + """
              case when incoming.discogs_section_first_failed_at is null then 0 else 1 end,
              incoming.discogs_section_first_failed_at, incoming.discogs_section_retry_at,
              incoming.match_quality, coalesce(incoming.track_pairing, '[]'::jsonb),
-             coalesce(incoming.track_order_differs, false), 'automatic',
+             coalesce(incoming.track_order_differs, false), incoming.original_year, incoming.edition_year,
+             incoming.edition_kind, 'automatic',
              %(matcher_version)s, %(observed_at)s, %(observed_at)s, %(observed_at)s
       from incoming
       on conflict (library_id, album_key) do update
@@ -636,7 +736,8 @@ _REPLACE_ALBUMS = _active_library_cte() + """
           discogs_section_first_failed_at = excluded.discogs_section_first_failed_at,
           discogs_section_retry_at = excluded.discogs_section_retry_at,
           match_quality = excluded.match_quality, track_pairing = excluded.track_pairing,
-          track_order_differs = excluded.track_order_differs,
+          track_order_differs = excluded.track_order_differs, original_year = excluded.original_year,
+          edition_year = excluded.edition_year, edition_kind = excluded.edition_kind,
           signals = excluded.signals, matcher_version = excluded.matcher_version,
           observed_at = excluded.observed_at, updated_at = excluded.updated_at
       where library.local_album_musicbrainz_releases.decision_source <> 'manual'

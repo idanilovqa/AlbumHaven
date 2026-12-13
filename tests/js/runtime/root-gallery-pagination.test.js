@@ -8,15 +8,15 @@ const source = fs.readFileSync(path.resolve(__dirname, '../../../music_app/stati
 // The visible-artist lookup a refresh falls back to when no album anchor is captured.
 const galleryMainSource = fs.readFileSync(path.resolve(__dirname, '../../../music_app/static/js/runtime/gallery-main-interactions.js'), 'utf8');
 function fixture({ mobile = false } = {}) {
-  const pending = [], renders = [], timers = [];
+  const pending = [], renders = [], timers = [], retries = [];
   const scroll = { scrollTop: 0, clientHeight: 500, scrollHeight: 1000 };
   const semanticScrollAnchor = { albumKey: 'a1', offset: 24, scrollLeft: 0, scrollTop: 400 };
   const state = { ui: {}, busy: false, view: { query: '', selected_artist: '', surface_request: 'albums', artist_count: 6045, album_count: 20000, artists_sidebar: [{ artist: 'A', count: 5 }], artist_groups: [{ artist: 'A', albums: [{ key: 'a1' }] }], gallery_page: { next_cursor: 'page-1', revision: 'r1', has_more: true, page_size: 8 } } };
-  const context = vm.createContext({ state, URL, URLSearchParams, AbortController, console, window: { innerWidth: mobile ? 390 : 1024, location: { href: 'https://localhost/', assign() {} }, matchMedia: query => ({ matches: mobile && /max-width/.test(query) }) }, document: { documentElement: { clientWidth: mobile ? 390 : 1024 }, getElementById: id => id === 'albums-scroll' ? scroll : null }, virtualGrid: { captureScrollAnchor: () => semanticScrollAnchor, getUserScrollIntentGeneration: () => 7 }, buildApiUrl: () => '/view-data?surface=albums', getAlbumCardRenderKey: album => album.key, applyViewPayload: data => { state.view = { ...state.view, ...data }; }, renderArtistGroups: options => renders.push(options), scheduleBrowserAnimationFrame: callback => timers.push(callback), showToast() {}, fetch: (url, options) => new Promise((resolve, reject) => pending.push({ url, options, resolveResponse: resolve, resolve: data => resolve({ ok: true, status: 200, json: async () => data }), reject })) });
+  const context = vm.createContext({ state, URL, URLSearchParams, AbortController, console, window: { innerWidth: mobile ? 390 : 1024, location: { href: 'https://localhost/', assign() {} }, matchMedia: query => ({ matches: mobile && /max-width/.test(query) }) }, document: { documentElement: { clientWidth: mobile ? 390 : 1024 }, getElementById: id => id === 'albums-scroll' ? scroll : null }, virtualGrid: { captureScrollAnchor: () => semanticScrollAnchor, getUserScrollIntentGeneration: () => 7 }, buildApiUrl: () => '/view-data?surface=albums', getAlbumCardRenderKey: album => album.key, applyViewPayload: data => { state.view = { ...state.view, ...data }; }, renderArtistGroups: options => renders.push(options), scheduleBrowserAnimationFrame: callback => timers.push(callback), scheduleBrowserTimeout: (callback, delayMs) => retries.push({ callback, delayMs }), showToast() {}, fetch: (url, options) => new Promise((resolve, reject) => pending.push({ url, options, resolveResponse: resolve, resolve: data => resolve({ ok: true, status: 200, json: async () => data }), reject })) });
   loadPendingProjectionFetch(context);
   vm.runInContext(galleryMainSource, context);
   vm.runInContext(source, context);
-  return { context, state, scroll, pending, renders, timers, semanticScrollAnchor };
+  return { context, state, scroll, pending, renders, timers, retries, semanticScrollAnchor };
 }
 const page = (groups, extra = {}) => ({ artist_groups: groups, gallery_page: { next_cursor: null, revision: 'r1', has_more: false, page_size: 50 }, ...extra });
 test('root page appends split artist albums without duplicates and preserves authoritative sidebar/totals', async () => {
@@ -119,6 +119,7 @@ test('catalog revision mismatch keeps mounted page and refuses mixed snapshots',
 test('failed continuation keeps cards and releases request for later user retry', async () => {
   const f = fixture(); const first = f.context.loadNextRootGalleryPage(); f.pending[0].reject(new Error('offline'));
   assert.equal(await first, false); assert.equal(f.renders.length, 0);
+  assert.deepEqual(f.retries.map(retry => retry.delayMs), [2000]);
   const second = f.context.loadNextRootGalleryPage(); assert.equal(f.pending.length, 2); f.pending[1].resolve(page([])); await second;
 });
 test('explicit navigation aborts continuation without taking foreground request slot', async () => {

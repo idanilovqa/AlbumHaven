@@ -176,7 +176,9 @@ test('each group heading carries the fold arrow of the artist tree', () => {
 
 test('4B: the separator comes before Featured In only where NavigationTree draws one', () => {
   const view = { selected_series: 'all', series_sidebar: TREE };
+  // NavigationTree now draws separators itself; remove it to check the fallback.
   const without = viewHelpers();
+  delete without.window.NavigationTree.renderSeparator;
   assert.equal(typeof without.window.NavigationTree.renderSeparator, 'undefined');
   assert.doesNotMatch(without.buildSeriesSidebarHtml(view, {}), /separator/);
   const helpers = viewHelpers();

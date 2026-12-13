@@ -56,3 +56,45 @@ def test_album_grouping_steps_aside_at_its_cooperative_yields(monkeypatch):
         library._cooperative_album_build_yield(processed, enabled=True)
     library._cooperative_album_build_yield(interval, enabled=False)
     assert len(paused) == 2
+
+
+def test_a_playback_stream_open_counts_as_in_flight_until_it_is_answered():
+    # Sandbox1, 2026-12-08: background work stepped aside for requests but not for a press's open.
+    import asyncio
+
+    from music_app.routes.playback_stream_asgi import _PlaybackPcmConnection
+
+    seen = []
+
+    class Connection:
+        async def _open_tracked(self, control, ticket):
+            seen.append(foreground_requests.busy())
+            return True
+
+    assert not foreground_requests.busy()
+    assert asyncio.run(_PlaybackPcmConnection._open_in_foreground(Connection(), {}, None)) is True
+    assert seen == [True]
+    assert not foreground_requests.busy(), "an answered open no longer holds background work back"
+
+
+def test_an_automatic_cover_lookup_steps_aside_for_a_press_and_gets_the_wait_back(monkeypatch):
+    from music_app.services import cover_provider_http
+
+    given_back = []
+    monkeypatch.setattr(cover_provider_http, "automatic_cover_budget_active", lambda: True)
+    monkeypatch.setattr(cover_provider_http, "extend_automatic_cover_deadline", given_back.append)
+    monkeypatch.setattr(foreground_requests, "step_aside", lambda: 0.2)
+    monkeypatch.setattr(cover_provider_http, "_SERVICE_REQUEST_INTERVAL_SECONDS", {})
+
+    cover_provider_http._wait_for_service_slot("musicbrainz", "automatic")
+
+    assert given_back == [0.2]
+
+
+def test_a_cover_lookup_the_owner_starts_never_steps_aside(monkeypatch):
+    from music_app.services import cover_provider_http
+
+    monkeypatch.setattr(cover_provider_http, "automatic_cover_budget_active", lambda: False)
+    monkeypatch.setattr(foreground_requests, "step_aside", lambda: (_ for _ in ()).throw(AssertionError()))
+
+    cover_provider_http._wait_for_service_slot("musicbrainz", "manual")

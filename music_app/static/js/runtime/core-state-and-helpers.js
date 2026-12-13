@@ -34,6 +34,7 @@ const state = {
     activeFullSource: '',
       activeAlt: '',
     activePreloader: null,
+    openingPreview: null,
       activeSourceTimeoutId: null,
       fullSizeRetryAttempted: false,
       fullSizeRetryNonce: 0,
@@ -74,17 +75,13 @@ const state = {
     pendingTrackModalLoadAlbumKey: '',
     pendingTrackModalLoadToken: 0,
     trackModalCoverLightboxGallery: true,
-    ignoreOverlayCloseUntil: 0,
     pendingSidebarRevealArtist: '',
     pendingSidebarSelectedArtist: '',
     pendingSidebarAllArtistsActive: false,
     artistsDrawerOpen: false,
     artistTreeFolded: null,
-    pendingAppRefocusSuppression: false,
-    suppressNextViewportClick: false,
-    suppressClickSequenceUntil: 0,
-    refocusHoverIntentCount: 0,
-    refocusLastHoverIntentKey: '',
+    libraryNavigationMode: 'artists',
+    customCollectionArtworkByName: {},
     preSearchView: null,
     preSearchViewOrigin: '',
     pageEntryBrowseContextPending: (() => {
@@ -331,6 +328,8 @@ const state = {
       },
     },
     current: null,
+    // The song the server last found no file for: the player shows it as unplayable.
+    unplayableTrackPath: '',
     playbackQueue: null,
     lastKnownWasPlaying: false,
     appearance: {
@@ -374,6 +373,8 @@ const state = {
     anchorPath: '',
     dragSelecting: false,
     dragAnchorPath: '',
+    dragBasePaths: null,
+    dragMoved: false,
     dragHoverPath: '',
     values: {},
   },
@@ -399,6 +400,7 @@ const state = {
     appliedTaskUpdateSignatures: {},
     modal: {
       album: null,
+      collectionName: '',
       taskId: '',
       remoteCover: null,
       localCovers: [],
@@ -408,6 +410,15 @@ const state = {
       pendingLocalRef: '',
       pendingPastedImageId: '',
       selectedRemoteId: '',
+      orderedCoverSelections: [],
+      orderedSelectionMode: false,
+      orderedCoversRevision: 0,
+      currentCoverToken: '',
+      orderedCoverMutationId: '',
+      orderedCoverBaseline: '[]',
+      orderedSelectionLoaded: false,
+      savedCoverCardsPending: false,
+      suppressOrderedSelectionClickKey: '',
       possibleMatches: [],
       candidateSnapshot: null,
       candidateGeneration: '',
@@ -580,7 +591,7 @@ function renderSeriesSidebar(el, view) {
   const kind = series ? 'series' : 'artists';
   // The heading and fold button change only when the tree does; a scroll frame reads neither.
   if (el.dataset.navigationTree !== kind) {
-    const heading = document.querySelector('.desktop-artists-heading');
+    const heading = document.getElementById('library-navigation-heading');
     const label = series ? 'Series' : 'Artists';
     if (heading && heading.textContent !== label) heading.textContent = label;
     const fold = document.getElementById('artist-tree-fold-button');
@@ -606,6 +617,20 @@ function renderSidebar() {
   const el = document.getElementById('sidebar-list');
   const v = state.view;
   if (!el) return;
+  // The tree follows the main panel (owner 2026-11-18); a switch redraws the tree itself.
+  if (typeof syncLibraryNavigationToMainPanel === 'function' && syncLibraryNavigationToMainPanel()) return;
+  // The Custom Collections tree follows the current search (owner 2026-11-17).
+  if (typeof syncCustomCollectionSearchIndicator === 'function') void syncCustomCollectionSearchIndicator();
+  // The gallery's artist or search names the tab while no page is open (owner 2026-11-17).
+  if (typeof syncAlbumHavenDocumentTitle === 'function') syncAlbumHavenDocumentTitle();
+  if (state.ui.libraryNavigationMode === 'custom-collections') {
+    if (typeof customCollectionCatalogUrl === 'function' && typeof setLibraryNavigationMode === 'function'
+        && el.dataset.customCollectionsSearch !== customCollectionCatalogUrl().search) {
+      void setLibraryNavigationMode('custom-collections');
+    }
+    return;
+  }
+  // Series share the Artists tree's slot, so they render only while the Artists mode is shown.
   if (renderSeriesSidebar(el, v)) {
     if (!state.ui?.pendingGallerySearch) releaseSearchPendingRail();
     return;
@@ -620,8 +645,13 @@ function renderSidebar() {
     pendingSidebarSelectedArtist
     || Boolean(state.ui.pendingSidebarAllArtistsActive)
   );
-  // A scan page or library-wide Loose Tracks is the page: no tree row is the current selection.
-  const selectionSuppressed = Boolean(state.ui.scanPageReturnContext || state.ui.looseTracksNavigationActive);
+  // A scan page, library-wide Loose Tracks or a collection page is the page: no Artists tree row is the current
+  // selection. Derived from the page, never stored (audit 2026-11-18).
+  const selectionSuppressed = Boolean(
+    state.ui.scanPageReturnContext
+    || state.ui.looseTracksNavigationActive
+    || (typeof libraryLooseTracksPageOpen === 'function' && libraryLooseTracksPageOpen()),
+  );
   const effectiveView = selectionSuppressed
     ? {
       ...v,
@@ -663,7 +693,7 @@ function renderSidebar() {
     view: effectiveView,
     usingSidebarOverride: Boolean(sidebarOverride && sidebarOverride.length),
     showAllArtistsOverride: sidebarOverride ? sidebarShowAllArtistsOverride : null,
-    selectedArtistOverride: effectiveView.selected_artist,
+    selectedArtistOverride: selectionSuppressed ? '' : effectiveView.selected_artist,
     allArtistsActiveOverride: effectiveAllArtistsActive,
     virtualWindow,
   };
@@ -688,6 +718,9 @@ function renderSidebar() {
   scheduleBrowserAnimationFrame(() => {
     const activeLink = el.querySelector('.artist-link.active');
     if (activeLink instanceof HTMLElement) {
+      // Resolve after the new rows exist: a short search tree is not scrollable, so the container picked
+      // before the render (the outer sidebar) is the wrong one once the full tree replaces it.
+      const scrollContainer = resolveSidebarScrollContainer(el);
       if (!(scrollContainer instanceof HTMLElement)) return;
       const activeRect = activeLink.getBoundingClientRect();
       // Folded trees have zero-size rows; keep the reveal for their visible layout.
@@ -883,6 +916,8 @@ function renderLibraryLoader(data = {}, options = {}) {
   // NEW-005 (owner): while a search runs, the side panel never shows the previous search's tree (leaving Loose
   // Tracks briefly showed the old selected artist). The tree shows again once it has rendered the new results.
   holdSearchPendingRail(searching);
+  // Owner 2026-11-22: whichever tree is shown says "Searching" while a search runs, instead of keeping the old results.
+  document.getElementById('artist-tree-expanded')?.classList?.toggle('is-search-loading', searching);
   document.getElementById('shell-main-surface')?.classList.toggle('has-library-loader', shouldShow);
   // SMALL-12: a source switch that loads its albums keeps the Gallery header, already showing the new count.
   document.querySelector?.('[data-gallery-bar-instance="gallery"]')?.toggleAttribute('data-kept-over-library-loader',

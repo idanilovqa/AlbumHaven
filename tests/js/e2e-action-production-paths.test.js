@@ -156,7 +156,7 @@ test('Artist Tree folding waits for the shell transition to settle', async () =>
   assert.equal(result.transitioning, false);
 });
 
-test('sidebar selection actions unfold the Artist Tree before using its links', async () => {
+test('sidebar selection actions show the Artists tree before using its links', async () => {
   const { NavigationPanelActions } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/navigationPanelActions.js')).href);
   const calls = [];
   const indexedArtist = {
@@ -175,8 +175,7 @@ test('sidebar selection actions unfold the Artist Tree before using its links', 
       async click() { calls.push('all-click'); },
     },
   });
-  actions.setArtistTreeFolded = async (folded) => {
-    assert.equal(folded, false);
+  actions.showArtistsTree = async () => {
     calls.push('unfold');
   };
 
@@ -189,6 +188,36 @@ test('sidebar selection actions unfold the Artist Tree before using its links', 
     'unfold', 'named-click',
     'unfold', 'all-scroll', 'all-click',
   ]);
+});
+
+test('showing the Artists tree unfolds a folded panel and switches an unfolded one on its view rail', async () => {
+  const { NavigationPanelActions } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/navigationPanelActions.js')).href);
+  const run = async ({ folded, tree, railShown }) => {
+    const calls = [];
+    const sidebarList = {
+      async getAttribute(name) { assert.equal(name, 'data-navigation-tree'); return tree; },
+    };
+    const actions = new NavigationPanelActions({
+      sidebarList,
+      async readArtistTreeFoldState() { return { folded, transitioning: false }; },
+      // Pointing at the edge brings the hidden view rail back.
+      libraryViewsEdge: { async click() { calls.push('edge'); railShown = true; } },
+      artistsViewButton: {
+        async isVisible() { return railShown; },
+        async click() { calls.push('artists'); tree = 'artists'; },
+      },
+    });
+    actions.setArtistTreeFolded = async (value) => { calls.push(`fold:${value}`); tree = 'artists'; };
+    // The settled tree is asserted through Playwright; only the user actions are recorded here.
+    await actions.showArtistsTree().catch((error) => {
+      if (!/toHaveAttribute|toBeVisible|expect|locator/i.test(String(error?.message || error))) throw error;
+    });
+    return calls;
+  };
+  assert.deepEqual(await run({ folded: true, tree: 'custom-collections', railShown: false }), ['fold:false']);
+  assert.deepEqual(await run({ folded: false, tree: 'custom-collections', railShown: false }), ['edge', 'artists']);
+  assert.deepEqual(await run({ folded: false, tree: 'custom-collections', railShown: true }), ['artists']);
+  assert.deepEqual(await run({ folded: false, tree: 'artists', railShown: false }), []);
 });
 
 test('cover toast entrance observation is cancelled when native search fails', async () => {
@@ -642,7 +671,9 @@ test('active sidebar viewport evidence uses the scrolling sidebar and excludes t
     navigation,
     /document\.querySelector\(selectors\.globalPlayerSelector\)/,
   );
-  assert.match(navigation, /activeRect\.top >= sidebarRect\.top \+ selectors\.viewportPadding/);
+  // The tree list scrolls: unscrolled, its first row may sit on the list's top edge; scrolled, rows clear it.
+  assert.match(navigation, /const topPadding = sidebar\.scrollTop > 0 \? selectors\.viewportPadding : 0;/);
+  assert.match(navigation, /activeRect\.top >= sidebarRect\.top \+ topPadding/);
   assert.match(
     navigation,
     /const visibleBottom = Math\.min\([\s\S]*sidebarRect\.bottom - selectors\.viewportPadding,[\s\S]*playerRect\.top - selectors\.viewportPadding[\s\S]*activeRect\.bottom <= visibleBottom/,
@@ -1368,7 +1399,7 @@ test('cover lookup and loop journeys select exact seeded albums before feature a
     coverLookup,
     /FTC-COVERS-013[\s\S]*holdLaterProviderFixture\(\)[\s\S]*waitForLaterProviderFixtureBlocked\(\)[\s\S]*waitForPartialRemoteCandidates\(\)[\s\S]*waitForTaskActive\(taskTitle\)[\s\S]*selectFirstRemoteCoverAndSave\(\{[\s\S]*?stableCoverLocator:\s*trackModalActions\.trackModal\.detailedCoverImage,[\s\S]*?\}\)[\s\S]*waitForTaskStatus\(taskTitle, '1 covers found'[\s\S]*releaseLaterProviderFixture\(\)[\s\S]*reloadAndOpenDrawer\(\)/,
   );
-  assert.match(coverLookup, /selectedRemoteCover = selection\.candidate[\s\S]*selectedCoverPath = await coverPathForReference\(selection\.payload\?\.optimistic_cover_ref\)[\s\S]*modal\.activeLocalCover\.coverPath[\s\S]*selectedCoverPath/);
+  assert.match(coverLookup, /selectedRemoteCover = selection\.candidate[\s\S]*modal\.activeLocalCover\.coverPath\)\.toMatch\(\/\[\\\\\/\]cover\\\.jpg\$\/i\)/);
   assert.match(
     coverLookup,
     /selectedRemoteCandidateId = selection\.candidateId[\s\S]*readRemoteCandidateEvidence\([\s\S]*selectedRemoteCandidateId[\s\S]*persistedSelectedRemoteCover\.sha256[\s\S]*selectedRemoteCover\.sha256/,
@@ -6831,4 +6862,37 @@ test('Edit Tags duration gates use the shared timing-budget helper', () => {
     performanceSpec,
     /expectTimingBudget\(\s*expect,\s*probe\.durationMs,\s*CONCURRENT_PROBE_BUDGET/,
   );
+});
+
+// FTC-ALBUM-DETAILS-031 reads 14 Cover Look Up cards; each read named its file through a new Python
+// process and database connection, twice, about 5 s a card, so the case ran out of its 300 s on a busy
+// runner. A reference names one file for good, so each is looked up once per test process.
+test('cover references are read from the database once per reference', async () => {
+  const { createCoverReferences } = await import(pathToFileURL(
+    path.join(repoRoot, 'tests/e2e/helpers/coverReferences.js'),
+  ).href);
+  const queries = [];
+  const named = [['RefOne', 'C:/Music/Album/cover.jpg'], ['RefTwo', 'C:/Music/Album/back.jpg']];
+  const references = createCoverReferences(async (refs, paths) => {
+    queries.push({ refs, paths });
+    return named.filter(([reference, coverPath]) => refs.includes(reference) || paths.includes(coverPath));
+  });
+
+  for (let pass = 0; pass < 3; pass += 1) {
+    assert.equal(await references.coverPathForReference('RefOne'), 'C:/Music/Album/cover.jpg');
+  }
+  assert.equal(queries.length, 1, 'a card read again names its file without another query');
+  // A file's reference is asked each time (a database reset names it anew), and its answer is kept.
+  assert.equal(await references.coverReferenceForPath('C:/Music/Album/back.jpg'), 'RefTwo');
+  named[1][0] = 'RefTwoAfterReset';
+  assert.equal(await references.coverReferenceForPath('C:/Music/Album/back.jpg'), 'RefTwoAfterReset');
+  assert.equal(await references.coverPathForReference('RefTwo'), 'C:/Music/Album/back.jpg');
+  assert.equal(queries.length, 3);
+
+  // A reference the server has not named is asked again; an empty one never is.
+  assert.equal(await references.coverPathForReference('RefNew'), '');
+  named.push(['RefNew', 'C:/Music/Album/new.jpg']);
+  assert.equal(await references.coverPathForReference('RefNew'), 'C:/Music/Album/new.jpg');
+  assert.equal(await references.coverPathForReference(''), '');
+  assert.equal(queries.length, 5);
 });

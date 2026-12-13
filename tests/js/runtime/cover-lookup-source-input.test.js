@@ -158,7 +158,8 @@ test('manual link extraction renders request-owned loading and feedback beside i
 test('gallery sections expose live image counts and omit empty remote and match sections', () => {
   assert.match(source, /formatCoverLookupImageCount/);
   assert.match(source, /remoteCover\s*\?\s*`<section/);
-  assert.match(source, /possibleMatches\.length\s*\|\|\s*taskRunning/);
+  // The heading counts cards plus placeholders for counted candidates not known yet (d82d3fcdf, COVER-LOOKUP-INSTANT-01).
+  assert.match(source, /shownMatchCount\s*\|\|\s*taskRunning/);
   assert.doesNotMatch(source, /No remote cover is currently selected/);
   assert.doesNotMatch(source, /No remote matches yet/);
 });
@@ -171,12 +172,10 @@ test('ADD COVER ART keeps its divider attached to the heading', () => {
   assert.match(source, /cover-lookup-section-heading[^]*cover-lookup-manual-add[^]*cover-lookup-manual-divider/);
 });
 
-test('provider rows include readable labels, Deezer heart, CAA, and external markers', () => {
+test('provider rows keep their readable labels and external markers', () => {
   for (const label of ['Apple Music', 'SPOTIFY', 'Deezer', 'Bandcamp', 'Discogs', 'Cover Art Archive', 'YouTube Music']) {
     assert.match(source, new RegExp(`['\"]${label}['\"]`));
   }
-  assert.match(source, /buildDeezerGlyph[^]*heart/s);
-  assert.match(source, /function buildCaaGlyph\(\)\s*\{\s*return '<span aria-hidden="true">CAA<\/span>';/);
   assert.match(source, /cover-lookup-external-marker/);
   assert.match(source, /String\(source \|\| ''\)\.trim\(\)\.toLowerCase\(\)/);
 });

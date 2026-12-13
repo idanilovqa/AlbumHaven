@@ -788,7 +788,7 @@ def test_index_selected_artist_defers_gallery_until_runtime_hydration(asgi_app, 
     )
 
 
-def test_index_surface_albums_uses_postgres_root_sidebar_startup_patch(asgi_app, monkeypatch):
+def test_index_surface_albums_uses_postgres_root_sidebar_startup_patch(asgi_app, monkeypatch, caplog):
     from music_app.routes import web_asgi
 
     monkeypatch.setattr(
@@ -852,12 +852,15 @@ def test_index_surface_albums_uses_postgres_root_sidebar_startup_patch(asgi_app,
     )
     monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
 
-    status, headers, body = run_asgi_request(asgi_app, "GET", "/albums")
+    with caplog.at_level("INFO", logger="music_app"):
+        status, headers, body = run_asgi_request(asgi_app, "GET", "/albums")
 
     assert status == 200
-    # FTC-GALLERY-NAV-036 diagnostics: the document names where its time went before its first byte.
-    timed = [entry.split(";")[0] for entry in headers["server-timing"].split(", ")]
-    assert [name for name in timed if name != "cover-rewrite"] == ["before-handler", "handler", "after-handler", "first-byte"]
+    # FTC-GALLERY-NAV-036 diagnostics: the document's split is logged, but the public response never carries it.
+    assert "server-timing" not in headers
+    [timing] = [json.loads(record.getMessage()) for record in caplog.records
+                if "Document request timing" in record.getMessage()]
+    assert {"before_handler_ms", "handler_ms", "after_handler_ms", "first_byte_ms"} <= set(timing)
     payload = _extract_bootstrap_payload_from_shell(body)
     assert payload["bootstrap"]["startupPreview"]["mode"] == "fresh_preview"
     assert payload["bootstrap"]["startupHydration"]["tier"] == "sidebar"

@@ -3303,11 +3303,15 @@ function replaceProblematicEntries(items, originalKey, originalPaths, updatedAlb
 // A list read can come from the index before it evaluated a save (a read never waits for the evaluator that
 // holds the index): such an album's item says `pending`, and the save's own answer stays in its place until a
 // read shows the album evaluated (FTC-UTIL-PROBLEMS-017).
+// A held answer (a Problem exclusion the server may apply later, ignored_repair_intents.drain) also outlasts
+// reads that show the album unchanged or leave it out (FTC-UTIL-PROBLEMS-001). `hold` is 'request' while its
+// request is out (a pending row then can be an earlier change's) and 'intent' once the server kept it: its
+// first pending row shows it applied, and from then on it ends as a save's does.
 const MAX_SETTLED_PROBLEMATIC_SAVES = 20;
 
-function rememberSettledProblematicSave(originalKey, originalPaths, answer) {
+function rememberSettledProblematicSave(originalKey, originalPaths, answer, { hold = null } = {}) {
   const saves = (state.utility.problematicSettledSaves || []).filter((save) => save.originalKey !== originalKey);
-  saves.push({ originalKey: String(originalKey || ''), originalPaths, answer: answer || null });
+  saves.push({ originalKey: String(originalKey || ''), originalPaths, answer: answer || null, hold });
   state.utility.problematicSettledSaves = saves.slice(-MAX_SETTLED_PROBLEMATIC_SAVES);
 }
 
@@ -3316,15 +3320,17 @@ function keepSettledProblematicSaves(items, { complete = false } = {}) {
   const saves = state.utility.problematicSettledSaves || [];
   if (!saves.length) return items;
   let kept = items;
-  state.utility.problematicSettledSaves = saves.filter((save) => {
+  state.utility.problematicSettledSaves = saves.flatMap((save) => {
     const answerKey = String(save.answer?.key || '');
     const matching = kept.filter((item) => item.key === save.originalKey
       || (answerKey && item.key === answerKey) || albumsShareTrackPath(item, save.originalPaths));
-    if (matching.some((item) => item.pending === true)) {
+    const pending = matching.some((item) => item.pending === true);
+    if (pending || (save.hold && matching.length)) {
       kept = replaceProblematicEntries(kept, save.originalKey, save.originalPaths, save.answer).items;
-      return true;
     }
-    return !matching.length && !complete;
+    if (save.hold === 'request' || (save.hold && !pending)) return [save];
+    if (pending) return [{ ...save, hold: null }];
+    return !matching.length && !complete ? [save] : [];
   });
   return kept;
 }

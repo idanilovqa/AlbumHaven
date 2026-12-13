@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.17 - 2026-12-13
+
+- Problematic Files: an album you exclude from Problems stays gone even when the server applies the exclusion a moment later. If the library was busy when you clicked Create Exception, the server kept the exclusion and applied it afterwards. Until the list was updated, reloading or searching brought the album back with the excluded problem. The page now keeps your exclusion over those reads, as it already does for tag edits.
+- Tests only: when the Problematic Files exclusion test (FTC-UTIL-PROBLEMS-001) times out waiting for "Nothing found.", its error now names the checks that failed and shows the page's search state.
+
 ## 0.12.15 - 2026-12-12
 
 - Tests only, no change to the app: the Artist Family test (FTC-ARTIST-FAMILY-019) no longer gives up on a visible album right after opening an artist. The gallery scroll helper now decides whether the gallery is already at its top or bottom from the same layout it measured the album in. It used to check a later one, after the gallery had jumped back to the top.

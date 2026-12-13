@@ -89,10 +89,12 @@ test(
     });
 
     await stepLogger.step('Problematic Files flags every file with the unreadable track artist', async () => {
-      const { summary, rows } = await readProblematicAlbum(problems);
-      expect(summary.problemReasons).toContain(UNREADABLE_REASON);
-      expect(rows.map((row) => row.filename).sort()).toEqual(ownedFixture.files.map((file) => file.filename).sort());
-      expect(rows.every((row) => row.reasons.includes(UNREADABLE_REASON))).toBe(true);
+      await utilityProblematicFilesActions.withSelectedDetailDiagnostics(ownedFixture.album, async () => {
+        const { summary, rows } = await readProblematicAlbum(problems);
+        expect(summary.problemReasons).toContain(UNREADABLE_REASON);
+        expect(rows.map((row) => row.filename).sort()).toEqual(ownedFixture.files.map((file) => file.filename).sort());
+        expect(rows.every((row) => row.reasons.includes(UNREADABLE_REASON))).toBe(true);
+      });
       await settingsModalAppBarActions.closeSettings();
     });
 
@@ -138,9 +140,11 @@ test(
       await utilityProblematicFilesActions.waitForServerListing(ownedFixture.album, (items) => (
         items.length === 1 && !(items[0].problem_reasons || []).includes(UNREADABLE_REASON)
       ));
-      const { summary, rows } = await readProblematicAlbum(problems);
-      expect(summary.problemReasons).not.toContain(UNREADABLE_REASON);
-      expect(rows.filter((row) => row.reasons.includes(UNREADABLE_REASON))).toEqual([]);
+      await utilityProblematicFilesActions.withSelectedDetailDiagnostics(ownedFixture.album, async () => {
+        const { summary, rows } = await readProblematicAlbum(problems);
+        expect(summary.problemReasons).not.toContain(UNREADABLE_REASON);
+        expect(rows.filter((row) => row.reasons.includes(UNREADABLE_REASON))).toEqual([]);
+      });
       await settingsModalAppBarActions.closeSettings();
     });
 

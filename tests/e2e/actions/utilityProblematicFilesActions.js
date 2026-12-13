@@ -37,6 +37,7 @@ export class UtilityProblematicFilesActions {
       if (typeof state === 'undefined') return null;
       const utility = state.utility || {};
       const matches = (item) => !term || String(item?.name || '').includes(term);
+      const selected = (utility.problematicFiles || []).find((item) => item?.key === utility.selectedProblematicKey);
       const pick = (items) => (items || []).filter(matches).slice(0, 5).map((item) => ({
         key: item?.key, name: item?.name, reasons: item?.problem_reasons, detailLoaded: item?.detail_loaded,
       }));
@@ -47,6 +48,12 @@ export class UtilityProblematicFilesActions {
         hasCompleteLoadPromise: Boolean(utility.completeLoadPromise), selected: utility.selectedProblematicKey,
         itemCount: (utility.problematicFiles || []).length, items: pick(utility.problematicFiles),
         searchItems: pick(utility.problematicServerSearchItems),
+        selectedEntry: selected && {
+          key: selected.key, pending: selected.pending, detailLoaded: selected.detail_loaded,
+          detailLoadFailed: selected.detail_load_failed, detailLoadingDeferred: selected.detail_loading_deferred,
+          reasons: selected.problem_reasons, albumProblemRows: (selected.album_problem_rows || []).map((row) => row?.reason),
+          trackProblemRows: (selected.track_problem_rows || []).length,
+        },
       };
     }, searchTerm);
     const pills = await this.readAlbumProblemReasons();
@@ -67,6 +74,38 @@ export class UtilityProblematicFilesActions {
       client, pills, firstPage: summarize(first), search: summarize(search),
       indexInProgress: status.body?.problematic_index_in_progress,
     });
+  }
+
+  // Diagnostic (FTC-LIBRARY-CORRECTIONS-001): runs a read of the selected album and, when it fails, appends the
+  // detail answers the page received and the page and server state, so a detail without problem labels shows
+  // whether the answer or the page lacked them.
+  async withSelectedDetailDiagnostics(searchTerm, run) {
+    const page = this.utilityProblematicFilesTab.page;
+    const detailAnswers = [];
+    const recordDetail = async (response) => {
+      if (new URL(response.url()).pathname !== '/utilities/problematic-files/detail') return;
+      const body = await response.json().catch((error) => ({ unreadable: String(error?.message || error) }));
+      detailAnswers.push({
+        at: new Date().toISOString(), status: response.status(), key: body.key, detailLoaded: body.detail_loaded,
+        unreadable: body.unreadable, reasons: body.problem_reasons,
+        albumProblemRows: (body.album_problem_rows || []).map((row) => row?.reason),
+        trackProblemRows: (body.track_problem_rows || []).map((row) => row?.reasons),
+      });
+    };
+    page.on('response', recordDetail);
+    try {
+      return await run();
+    } catch (failure) {
+      const title = await this.utilityProblematicFilesTab.detailTitle.textContent({ timeout: 1000 })
+        .catch((error) => `unreadable: ${error.message}`);
+      failure.message += `
+Problematic Files detail answers: ${JSON.stringify(detailAnswers)}
+Detail title at failure: ${JSON.stringify(title)}
+Problematic Files state: ${await this.describeProblematicState(searchTerm)}`;
+      throw failure;
+    } finally {
+      page.off('response', recordDetail);
+    }
   }
 
   async waitForReady(options = {}) {

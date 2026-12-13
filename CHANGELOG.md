@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.25 - 2026-12-13
+
+- Tests only, no change to the app: when the Data corrections test (FTC-LIBRARY-CORRECTIONS-001) fails to read an album's problems in Problematic Files, its failure now lists the detail answers the page received, the detail title, the selected entry as the page holds it, and the server's list answers. A first try once found no problem labels at all and left no way to tell which side lacked them.
+
 ## 0.12.16 - 2026-12-12
 
 - Tests only, no change to the app: the Cover Look Up test FTC-COVERS-028 no longer misses a reopen that appears at once. Its frame recorders now wait for one more painted frame before they stop, so a screen drawn from cached results is still checked.

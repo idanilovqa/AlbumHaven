@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.12.33 - 2026-12-13
+## 0.12.30 - 2026-12-13
 
 - Diagnostics only, nothing you see changes: when the server sends the main page (`/`, `/albums`, `/loose-tracks`), it now records where the time went before the first byte left. That is the time before the page code started (signing in and so on), the page code itself, the time after it (mostly swapping cover file paths for their opaque names), and the total. The split goes into one log line, "Document request timing", for each such page. The page itself is unchanged, so visitors never see it. No extra database reads and no new background work. The FTC-GALLERY-NAV-036 gallery memory test also records when the browser's redirect ended and its page request started, but does not check them. The test sometimes waited 0.6 to 1.5 seconds for the page while the page code took under 0.1 second, and nothing so far showed where that time went. Budgets are unchanged.
+
+## 0.12.29 - 2026-12-13
+
+- Problematic Files: an album the library watcher adds while the list is open now always appears in it without a reload. The list refreshed as soon as the library changed, but if the background pass that checks the new album was still running at that moment, the list was read without it and, when that pass started and finished between two status checks, nothing read the list again. The index now keeps a revision that moves each time it checks albums; the status check reports it, and the open page reads the list again only when it moved since the page last read it, so a long scan that leaves changes waiting causes no extra reads.
+
+## 0.12.28 - 2026-12-13
+
+- Tests only, no change to the app: the check that an album rename reads the same amount at 2,001 and 6,001 albums no longer fails at random. The test now cleans up (vacuums) its seeded albums itself, as Postgres's background cleanup would. Before, that background cleanup ran at an unpredictable moment, before one measured save and not the other, so the two saves were measured against differently prepared tables. The 25-row limit is unchanged.
 
 ## 0.12.22 - 2026-12-13
 

@@ -121,8 +121,7 @@ def _refresh(connection, load_sql: str, params: dict[str, object]) -> tuple[str,
     albums: dict[int, dict[str, object]] = {}
     files: dict[int, list[dict[str, object]]] = {}
     with connection.cursor(row_factory=dict_row) as cursor:
-        cursor.execute(load_sql, params)
-        for row in cursor.fetchall():
+        for row in cursor.execute(load_sql, params).fetchall():
             albums.setdefault(row["album_id"], row)
             files.setdefault(row["album_id"], [])
             if row["private_path"]:
@@ -151,5 +150,5 @@ def filename_evidence(connection, library_id: int, album_keys) -> dict[str, dict
     if not keys:
         return {}
     with connection.cursor(row_factory=dict_row) as cursor:
-        cursor.execute(_READ_SQL, {"library_id": library_id, "album_keys": keys})
-        return {row["album_key"]: row for row in cursor.fetchall()}
+        rows = cursor.execute(_READ_SQL, {"library_id": library_id, "album_keys": keys}).fetchall()
+        return {row["album_key"]: row for row in rows}

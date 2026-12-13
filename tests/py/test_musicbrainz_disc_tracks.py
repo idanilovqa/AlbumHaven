@@ -51,3 +51,21 @@ def test_a_disc_match_is_compared_with_that_discs_tracks(disc_two, level):
     assert mirror.calls == [("lookup_release_tracklist", (RELEASE,))]
     assert evidence["level"] == level
     assert ("track_list" in evidence["signals"]) is (level == "strong")
+
+
+@pytest.mark.parametrize(("disc_two", "state", "diagnostic"), [
+    (SONGS, "release", None),
+    ([("Sunset on the Golden Age", 680), ("1741", 330), ("Magnetic North", 400)], "unresolved", "tracks_differ"),
+    # No tracks to compare: a disc's title, count and year alone never decide it.
+    (None, "unresolved", "title_only"),
+], ids=["its tracks agree", "its tracks differ", "no tracks"])
+def test_a_disc_is_decided_only_on_its_own_tracks(disc_two, state, diagnostic):
+    from music_app.services.musicbrainz_release_identity import _decision
+
+    evidence = _disc_evidence(ALBUM)
+    if disc_two is not None:
+        _fetch_tracks(evidence, ALBUM, Mirror([_medium(1, [("Walk the Plank", 220)]), _medium(2, disc_two)]))
+
+    result = _decision(ALBUM, evidence)
+
+    assert (result["state"], result["diagnostic"]) == (state, diagnostic)

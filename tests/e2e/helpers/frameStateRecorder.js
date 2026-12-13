@@ -7,9 +7,11 @@
  * - `matches`: selectors counted inside the whole document (for example `.album-card:focus-visible`);
  * - `count`: the number of nodes matching `selector`.
  * Read-only: it observes the rendered nodes and never changes them.
+ * With `afterPaint`, it reads only once each frame has painted (a task posted from the frame), so it
+ * records what was on screen and never a state the page changed again before painting it.
  */
-export async function startFrameStateRecorder(page, probes, { maxEntries = 4000 } = {}) {
-  const recorder = await page.evaluateHandle(({ probes, maxEntries }) => {
+export async function startFrameStateRecorder(page, probes, { maxEntries = 4000, afterPaint = false } = {}) {
+  const recorder = await page.evaluateHandle(({ probes, maxEntries, afterPaint }) => {
     const entries = [];
     const startedAt = performance.now();
     let stopped = false;
@@ -55,10 +57,15 @@ export async function startFrameStateRecorder(page, probes, { maxEntries = 4000 
       entries.push({ at: Math.round(performance.now() - startedAt), source, state });
     };
     const observer = new MutationObserver(() => record('mutation'));
-    observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    if (!afterPaint) {
+      observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    }
+    const painted = new MessageChannel();
+    painted.port1.onmessage = () => record('painted');
     const tick = () => {
       if (stopped) return;
-      record('frame');
+      if (afterPaint) painted.port2.postMessage(0);
+      else record('frame');
       requestAnimationFrame(tick);
     };
     record('start');
@@ -68,10 +75,11 @@ export async function startFrameStateRecorder(page, probes, { maxEntries = 4000 
         record('stop');
         stopped = true;
         observer.disconnect();
+        painted.port1.close();
         return { entries, overflowed: entries.length >= maxEntries };
       },
     };
-  }, { probes, maxEntries });
+  }, { probes, maxEntries, afterPaint });
   return {
     /** Stops recording and returns every distinct recorded state in order. */
     async finish() {

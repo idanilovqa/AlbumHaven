@@ -81,7 +81,13 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
                                 order by tracks.disc_number, tracks.track_number, tracks.id)
               from library.local_tracks tracks
               left join library.local_artists track_artists on track_artists.id = tracks.artist_id
-              where tracks.album_id = albums.id))) as signature,
+              where tracks.album_id = albums.id),
+             -- Null without proposals, so the signatures of the albums the matcher proposes nothing for hold.
+             (select string_agg(concat_ws(E'\x1e', proposal.field, proposal.disc_number, proposal.track_number,
+                                          proposal.current_value, proposal.proposed_value, proposal.kind), E'\x1d'
+                                order by proposal.field, proposal.disc_number, proposal.track_number)
+              from library.local_album_musicbrainz_proposals proposal
+              where proposal.library_id = albums.library_id and proposal.album_key = albums.album_key))) as signature,
            stored.signature as stored_signature
     from active_library
     join library.local_album_musicbrainz_releases decision
@@ -106,7 +112,14 @@ _COMPARE_SQL = """
                        order by tracks.disc_number, tracks.track_number, tracks.id)
                      from library.local_tracks tracks
                      left join library.local_artists track_artists on track_artists.id = tracks.artist_id
-                     where tracks.album_id = albums.id), '[]'::json) as tracks
+                     where tracks.album_id = albums.id), '[]'::json) as tracks,
+           coalesce((select json_agg(json_build_object(
+                       'field', proposal.field, 'disc_number', proposal.disc_number,
+                       'track_number', proposal.track_number, 'current_value', proposal.current_value,
+                       'proposed_value', proposal.proposed_value, 'kind', proposal.kind))
+                     from library.local_album_musicbrainz_proposals proposal
+                     where proposal.library_id = albums.library_id and proposal.album_key = albums.album_key),
+                    '[]'::json) as proposals
     from library.local_albums albums
     join library.local_album_musicbrainz_releases decision
       on decision.library_id = albums.library_id and decision.album_key = albums.album_key and decision.state = 'release'
@@ -464,6 +477,7 @@ def compare_stored_album(row: Mapping[str, object]) -> dict[str, object]:
         "release_credit": credited_album_artist(_json(row.get("artist_credit")) or []) or None,
         "media": _json(row.get("media")) or [], "tracks": _json(row.get("tracks")) or [],
         "disc_position": row.get("disc_position"), "pairing": parse_track_pairing(row),
+        "proposals": _json(row.get("proposals")) or [],
     })
 
 

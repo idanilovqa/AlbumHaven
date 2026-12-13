@@ -188,6 +188,27 @@ def paired_tracks(album: Mapping[str, object]) -> list[tuple[Mapping[str, object
     return pairs
 
 
+# The fields each kind the matcher sends may name; a proposal whose kind does not fit is left out.
+_SENT_KIND_FIELDS = {"original_year": {"year"}, "sequence_title": {"title", "track_number"},
+                     "disc_split": {"disc_number", "disc_total"}, "bonus_disc": {"disc_number", "disc_total"}}
+_TAG_FIELDS = frozenset({"album", "album_artist", "title", "artist"})
+
+
+def _proposal_kind(proposal: Mapping[str, object]) -> str | None:
+    """The kind of one matcher proposal, or None to leave it out. A tag value is classified as
+    any compared one; the sent kind names it only where that is no change for approval, so a
+    sent kind never makes a big change automatic."""
+    field, sent = proposal.get("field"), proposal.get("kind")
+    current, proposed = proposal.get("current_value"), proposal.get("proposed_value")
+    fits = field in _SENT_KIND_FIELDS.get(sent, ())
+    if field in _TAG_FIELDS:
+        own = classify(field, current, proposed)
+        return sent if fits and own not in REVIEW_KINDS else own
+    if not fits or (field == "year" and not is_year_change(current, proposed)):
+        return None
+    return sent
+
+
 def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     """Every difference between an album's tags and its certain release, classified.
 
@@ -196,12 +217,20 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     returns it (None until the album is re-checked). Tracks pair as paired_tracks says. An
     ambiguous pairing compares no tracks and sends the album to review whole; so does the
     guard. ``exceptions`` holds the confirmed (field, disc, track, value) to leave out.
-    Returns {"rows": [...], "review_whole": bool}."""
+    ``proposals`` holds the matcher's own changes (0281), which replace the compared change at
+    their place. Returns {"rows": [...], "review_whole": bool}."""
     rows: list[dict[str, object]] = []
     confirmed = album.get("exceptions") or frozenset()
     seen_changes: set[tuple[object, ...]] = set()
 
-    def add(field, disc, track, current, proposed):
+    proposals = [(proposal, kind) for proposal in album.get("proposals") or ()
+                 if (kind := _proposal_kind(proposal))]
+    proposed_places = {(proposal["field"], int(proposal.get("disc_number") or 0),
+                        int(proposal.get("track_number") or 0)) for proposal, _kind in proposals}
+
+    def add(field, disc, track, current, proposed, kind=None):
+        if kind is None and (field, disc, track) in proposed_places:
+            return
         change = (field, disc, track, str(current or ""), str(proposed or "").strip())
         # A Tag exception covers only the value the user confirmed. Copies with different titles
         # can still share an artist change: it is one change.
@@ -209,7 +238,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             seen_changes.add(change)
             rows.append({"field": field, "disc_number": disc, "track_number": track,
                          "current_value": str(current or ""), "proposed_value": str(proposed).strip(),
-                         "kind": classify(field, current, proposed)})
+                         "kind": kind or classify(field, current, proposed)})
 
     add("album", 0, 0, album.get("title"), album.get("release_title"))
     add("album_artist", 0, 0, album.get("artist_name"), album.get("release_credit"))
@@ -226,6 +255,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     for disc, number, local, remote in pairs:
         add("title", disc, number, local.get("title"), remote.get("title"))
         add("artist", disc, number, local.get("artist"), credit_text(remote.get("artist_credit") or []))
+    for proposal, kind in proposals:
+        add(proposal["field"], int(proposal.get("disc_number") or 0), int(proposal.get("track_number") or 0),
+            proposal.get("current_value"), proposal.get("proposed_value"), kind)
     substantial = sum(1 for row in rows if row["field"] == "title" and row["kind"] == "track_title")
     review_whole = quality == "ambiguous" or (compared_titles > 0 and substantial / compared_titles > GUARD_SHARE)
     for row in rows:

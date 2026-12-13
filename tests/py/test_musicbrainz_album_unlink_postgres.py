@@ -49,10 +49,12 @@ def album_pair(monkeypatch):
         artist_id = connection.execute(
             "insert into library.local_artists (library_id, artist_key, name, metadata)"
             " values (%s, 'ul-vela', 'Vela', '{}'::jsonb) returning id", (library_id,)).fetchone()["id"]
-        for key in ("ul-chosen", "ul-other"):
+        # Two releases of one title: a library holds one album per artist, title, year and edition.
+        for key, year in (("ul-chosen", 2001), ("ul-other", 2002)):
             connection.execute(
-                "insert into library.local_albums (library_id, artist_id, album_key, title, corrected_title, metadata)"
-                " values (%s, %s, %s, 'resolvance', 'Resolvance', '{}'::jsonb)", (library_id, artist_id, key))
+                "insert into library.local_albums (library_id, artist_id, album_key, title, release_year,"
+                " corrected_title, metadata) values (%s, %s, %s, 'resolvance', %s, 'Resolvance', '{}'::jsonb)",
+                (library_id, artist_id, key, year))
             connection.execute(
                 "insert into library.local_album_musicbrainz_releases (library_id, album_key, state,"
                 " release_group_mbid, release_mbid, matcher_version, observed_at)"

@@ -391,6 +391,10 @@ def _write(connection: Any, library_id: int, index_rows: list[dict[str, object]]
            replace_loose: bool, loose_keys: list[str] = ()) -> None:
     """``loose_keys`` names the loose groups re-evaluated: their items are replaced by key, and a group
     with no loose file left loses its item."""
+    # Every evaluation moves the index's revision (``revision``): an open list reads again only then.
+    connection.execute(
+        "update library.problematic_index_state set updated_at = now() where library_id = %s", (library_id,),
+    )
     connection.execute(
         """delete from library.problematic_index_items
            where library_id = %(library_id)s
@@ -1309,6 +1313,12 @@ _PAGE_FILTER = """
           and (cardinality(%(reasons)s::text[]) = 0 or exists (
             select 1 from jsonb_array_elements_text(coalesce(items.item -> 'problem_reasons', '[]'::jsonb)) reason
             where """ + _FILTER_REASON_SQL.format(reason="reason") + """ = any(%(reasons)s::text[])))"""
+# The index's revision: moved by every evaluation and backfill (``_write``, ``_backfill``); one keyed read.
+_REVISION_OF = """
+    select (extract(epoch from updated_at) * 1000000)::bigint::text as revision from library.problematic_index_state
+    where library_id = ({library}) and status = 'ready'
+"""
+_REVISION_SQL = _REVISION_OF.format(library=_LIBRARY_SQL)
 _READ_PAGE_SQL = f"""
     with library_scope as materialized (select ({_LIBRARY_SQL}) as library_id),
     page as (
@@ -1344,8 +1354,13 @@ _READ_PAGE_SQL = f"""
              cross join lateral jsonb_array_elements_text(coalesce(items.item -> 'problem_reasons', '[]'::jsonb)) reason
              where items.library_id = (select library_id from library_scope)
                and (items.root_id is null or roots.is_active is true)
-           ) end as reason_types
-    from page
+           ) end as reason_types,
+           -- And the index revision, in this statement's snapshot: an evaluation committing after it moves the
+           -- revision /status then reports (FTC-UTIL-PROBLEMS-014).
+           case when %(with_reason_types)s then ({_REVISION_OF.format(library="select library_id from library_scope")})
+             end as index_revision
+    -- An empty page is still one row (its item null), so it still names the revision.
+    from (select) anchor left join page on true
     order by sort_name, sort_artist, sort_year, sort_key
     limit %(limit)s"""
 
@@ -1362,14 +1377,31 @@ def read_page(repository: Any, *, limit: int | None, after: tuple[str, str, str,
     return None if read is None else read[0]
 
 
-def read_first_page(repository: Any, *, limit: int) -> tuple[list[dict[str, object]], list[str]] | None:
-    """The first ``limit + 1`` items and every filter reason of the list (the filter menu offers only those,
-    and no client holds the whole list); None until a ready index exists."""
+def revision(repository: Any) -> str | None:
+    """For /status: the index's revision, moved by every evaluation and backfill (one keyed read). An open list
+    reads again when it differs from the one its first page was read at (FTC-UTIL-PROBLEMS-014). None when this
+    repository keeps no ready index."""
+    if not _available(repository):
+        return None
+    try:
+        with repository._browse_connection_context() as connection:
+            row = connection.execute(_REVISION_SQL).fetchone()
+    except Exception as error:
+        if _is_undefined_table(error):
+            return None
+        raise
+    return None if row is None else str(_value(row, "revision"))
+
+
+def read_first_page(repository: Any, *, limit: int) -> tuple[list[dict[str, object]], list[str], str | None] | None:
+    """The first ``limit + 1`` items, every filter reason of the list (the filter menu offers only those,
+    and no client holds the whole list) and the index revision it was read at; None until a ready index exists."""
     return _read(repository, limit=limit, after=None, needle="", reasons=(), with_reason_types=True)
 
 
 def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str] | None, needle: str,
-          reasons: tuple[str, ...], with_reason_types: bool) -> tuple[list[dict[str, object]], list[str]] | None:
+          reasons: tuple[str, ...], with_reason_types: bool,
+          ) -> tuple[list[dict[str, object]], list[str], str | None] | None:
     if not refresh(repository):
         return None
     with repository._browse_connection_context() as connection:
@@ -1388,7 +1420,9 @@ def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str
             if (item := _value(row, "item")) is not None
         ]
         reason_types = sorted(str(reason) for reason in (_value(rows[0], "reason_types") or []) if reason) if rows else []
-        return _with_pending_ignores(repository, connection, items), reason_types
+        read_at = _value(rows[0], "index_revision") if rows else None
+        return (_with_pending_ignores(repository, connection, items), reason_types,
+                None if read_at is None else str(read_at))
 
 
 def _with_pending_ignores(repository: Any, connection: Any, items: list[dict[str, object]]) -> list[dict[str, object]]:

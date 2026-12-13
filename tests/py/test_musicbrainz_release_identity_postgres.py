@@ -526,3 +526,40 @@ def test_an_albums_leftover_song_sets_are_stored_with_its_decision_and_cleared_b
     assert run() == {"rel-cedar": [("Amber Cedar/Bonus", "none", track_ids[1:])]}
     state["leftovers"] = []
     assert run() == {}
+
+
+def test_each_track_reaches_the_matcher_with_its_folder_under_the_library_root_and_never_its_path(monkeypatch):
+    from psycopg.types.json import Jsonb
+
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where id = %s",
+                                        (albums["cedar"],)).fetchone()["library_id"]
+        root_id = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+            " values (%s, '/music-root/', 'main_library', true) returning id", (library_id,)).fetchone()["id"]
+        for track_key, path in (("rel-cedar-1", "/music-root/Amber/Cedar/01.flac"),
+                                ("rel-cedar-2", "/music-root/Amber/Cedar/Bonus/02.flac"),
+                                ("rel-harbor-1", "/music-root/03.flac")):
+            connection.execute(
+                "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+                " select id, %s, %s, %s from library.local_tracks where track_key = %s",
+                (root_id, path, Jsonb({"scan_cache": {"stale": False}}), track_key))
+    seen = {}
+
+    def outcome(context):
+        for album in context["albums"]:
+            for track in album["tracks"]:
+                seen[(album["title"], track["track_number"])] = track
+        return _outcome(context)
+
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: outcome(context))
+    repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
+    MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(),
+                                     now=lambda: NOW).process_next(worker_id="w")
+
+    assert {key: track.get("folder") for key, track in seen.items()} == {
+        ("Amber Cedar", 1): "Amber/Cedar", ("Amber Cedar", 2): "Amber/Cedar/Bonus",
+        ("Harbor Field", 1): ".", ("Harbor Field", 2): None}
+    assert not any("music-root" in str(track) for track in seen.values())

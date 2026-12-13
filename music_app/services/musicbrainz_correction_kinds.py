@@ -264,4 +264,6 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         # An original year depends on the release group alone: no pairing or title guard holds it back.
         whole = review_whole and row["kind"] != "original_year"
         row["mode"] = "auto" if row["kind"] in AUTO_KINDS and not whole else "review"
+    # Review whole names what waits: an album with nothing waiting is never listed as needing it.
+    review_whole = review_whole and any(row["mode"] == "review" for row in rows)
     return {"rows": rows, "review_whole": review_whole}

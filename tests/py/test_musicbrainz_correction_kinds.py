@@ -286,4 +286,10 @@ def test_an_album_sent_to_review_whole_still_gets_its_original_year_automaticall
     album = _album(["Sail Out"], ["Sail Out"], pairing={"match_quality": "ambiguous"},
                    proposals=[_proposal("year", "1994", "1977", "original_year")])
     result = compare_album(album)
-    assert result["review_whole"] and _rows(album) == [("year", 0, "1977", "original_year", "auto")]
+    assert _rows(album) == [("year", 0, "1977", "original_year", "auto")]
+    assert result["review_whole"] is False, "nothing waits for review, so the album is not listed as needing it"
+
+
+def test_an_ambiguous_album_without_differences_waits_for_nothing():
+    result = compare_album(_album(["a"], ["a"], pairing={"match_quality": "ambiguous", "pairing": {}}))
+    assert result == {"rows": [], "review_whole": False}

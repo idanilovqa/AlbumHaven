@@ -169,7 +169,11 @@ async function loadProblematicFiles(force = false, options = {}) {
         const pinCandidate = pinnedKey && !summaryItems.some((item) => item.key === pinnedKey)
           ? state.utility.problematicFiles.find((item) => item.key === pinnedKey) || null
           : null;
-        const pinnedAlbum = pageMayHold(pinCandidate) ? pinCandidate : null;
+        // Nor can a read say anything of an album a save still running makes (a read right after its commit can
+        // come from the index before it evaluated the save, FTC-TAGS-020).
+        const awaitsItsSave = (album) => Boolean(album) && Object.values(state.utility.pendingProblematicSaveTasks || {})
+          .some((entry) => (entry?.optimisticAlbums || []).some((optimistic) => optimistic?.key === album.key));
+        const pinnedAlbum = pageMayHold(pinCandidate) || awaitsItsSave(pinCandidate) ? pinCandidate : null;
         if (!pinnedAlbum) state.utility.pinnedProblematicKey = '';
         state.utility.problematicFiles = summaryItems.map((item) => {
           if (initialDetailKey && String(item?.key || '').trim() === initialDetailKey) {

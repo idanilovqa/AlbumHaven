@@ -17,11 +17,14 @@ test('a phone pinch grows the track table continuously to 1.6x at the page width
   const phone = new MobileTrackTablePinchPage(page);
   await openAlbum(phone);
   await phone.scrollRegion('album', 300);
+  await phone.waitForAlbumScrollToRest();
   const before = await phone.table();
   expect(before.scale).toBe(1);
   const anchorIndex = 6;
   const anchor = before.rows[anchorIndex];
   const center = await phone.rowCenter(anchorIndex);
+  // A first try once left the table at 1x after the first finger step, with no trace of why.
+  const pinchEvidence = await phone.observePagePinch(center);
   const gesture = await phone.beginPagePinch(center);
   const samples = [];
   try {
@@ -38,7 +41,14 @@ test('a phone pinch grows the track table continuously to 1.6x at the page width
     }
     await testInfo.attach('track-table-pinch-max', { body: await page.screenshot(), contentType: 'image/png' });
     await gesture.end();
-  } finally { await gesture.close(); }
+  } catch (failure) {
+    const evidence = await pinchEvidence.read();
+    await testInfo.attach('track-table-pinch-failure.json', { body: JSON.stringify(evidence, null, 2), contentType: 'application/json' });
+    failure.message += `\nPinch at ${JSON.stringify(center)} after steps ${JSON.stringify(samples.map(sample => sample.scale))}: ${JSON.stringify(evidence)}`;
+    throw failure;
+  } finally {
+    try { await gesture.close(); } finally { await pinchEvidence.dispose(); }
+  }
   // Continuous: each finger step gave a new, larger size, not a jump to a preset.
   const scales = samples.map(sample => sample.scale);
   expect(new Set(scales).size).toBe(scales.length);

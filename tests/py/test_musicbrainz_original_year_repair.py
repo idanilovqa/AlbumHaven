@@ -56,7 +56,8 @@ def _row(**changes):
     ({"album_title": "Vomr", "disc_position": 2, "signals": ["durations"]}, False),
     ({"state": "release_group", "album_title": "Vomr", "disc_position": 2, "signals": ["track_count"]}, True),
     ({"state": "release_group", "release_status": "Pseudo-Release"}, False),
+    ({"state": "release_group", "album_title": "Vomr", "mixed_discs": True}, True),
 ], ids=["original script", "pseudo-release", "latin release", "latin album", "disc by count",
-        "disc by durations", "group disc by count", "group only"])
+        "disc by durations", "group disc by count", "group only", "untagged beside a tagged disc"])
 def test_which_stored_decisions_the_matcher_now_decides_differently(changes, expected):
     assert _decided_differently_now(_row(**changes)) is expected

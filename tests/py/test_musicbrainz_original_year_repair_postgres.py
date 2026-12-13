@@ -203,3 +203,17 @@ def test_an_album_the_owner_kept_against_musicbrainz_is_never_repaired_or_queued
     assert (progress["checked"], progress["repaired"], progress["requeued"]) == (2, 0, 0)
     assert _years(setup_url)[0]["rel-cedar"] == 1983
     assert _queued(setup_url) == []
+
+
+def test_an_album_with_untagged_tracks_beside_a_tagged_disc_is_queued_once(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _release(connection, "rel-cedar", 1, title="Amber Cedar")
+        _release(connection, "rel-harbor", 2, title="Harbor Field")
+        connection.execute("update library.local_tracks set disc_number = null where track_key = 'rel-cedar-2'")
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+
+    progress = repository.repair_original_years(limit=10, observed_at=NOW)
+
+    assert progress["requeued"] == 1
+    assert _queued(setup_url) == [ids["amber"]]

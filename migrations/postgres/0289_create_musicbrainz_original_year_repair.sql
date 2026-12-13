@@ -6,8 +6,8 @@
 -- album the owner kept an edit against, is never touched. The same pass queues, once, the
 -- artists of the automatic decisions the matcher would now decide differently from evidence it
 -- never stored: an album titled in another script than Latin matched to a Pseudo-Release or a
--- Latin-script release, and a disc matched without track evidence; the normal paced matcher
--- redoes them. This row is its cursor and progress and, once completed_at is set, the
+-- Latin-script release, a disc matched without track evidence, and an album whose untagged
+-- tracks sit beside a tagged disc; the normal paced matcher redoes them. This row is its cursor and progress and, once completed_at is set, the
 -- completion marker that keeps it from ever running again. Each batch moves the cursor in its
 -- own transaction, so an interrupted pass resumes where it stopped. It holds no user choice;
 -- rollback leaves the table unused.

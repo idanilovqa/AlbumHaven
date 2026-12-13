@@ -641,10 +641,13 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
 
 
 def _decided_differently_now(row: Mapping[str, object]) -> bool:
-    """An automatic decision the matcher now makes from evidence it never stored: a disc of a
-    larger release matched without its tracks compared, or an album in another script than
+    """An automatic decision the matcher now makes from evidence it never stored: an album whose
+    untagged tracks sit beside a tagged disc (no longer folded into disc 1), a disc of a larger
+    release matched without its tracks compared, or an album in another script than
     Latin matched to a Pseudo-Release or to a Latin-script release (the original script comes
     first)."""
+    if row.get("mixed_discs"):
+        return True
     if row.get("disc_position") and not {"track_list", "durations"} & set(row.get("signals") or []):
         return True
     if row.get("state") != "release":
@@ -693,14 +696,21 @@ _YEAR_REPAIR_BATCH = """
            exists (select 1 from library.local_album_tag_exceptions kept
                    where kept.library_id = decision.library_id and kept.album_key = decision.album_key) as kept,
            releases.status as release_status, releases.media as release_media,
-           (select array_agg(tracks.title) from library.local_tracks tracks
-            where tracks.library_id = albums.library_id and tracks.album_id = albums.id) as track_titles,
+           album_tracks.track_titles, album_tracks.mixed_discs,
            albums.release_year as tag_year, decision.original_year, decision.edition_year, decision.edition_kind,
            groups.title as group_title, groups.secondary_types, groups.first_release_date,
            releases.title as release_title, releases.release_date, releases.disambiguation as release_disambiguation
     from library.local_album_musicbrainz_releases decision
     join library.local_albums albums
       on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+    -- Its track titles, and whether untagged tracks sit beside a tagged disc (their own disc 0).
+    cross join lateral (
+      select array_agg(tracks.title) as track_titles,
+             bool_or(coalesce(tracks.disc_number, 0) = 0) and bool_or(coalesce(tracks.disc_number, 0) > 0)
+               as mixed_discs
+      from library.local_tracks tracks
+      where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+    ) album_tracks
     left join integration.musicbrainz_release_groups groups on groups.mbid = decision.release_group_mbid
     left join integration.musicbrainz_releases releases
       on releases.mbid = decision.release_mbid and decision.state = 'release'

@@ -8,7 +8,9 @@ export class MobileSettingsFeedbackPage extends MobileLoopsPage {
     this.settingsDrawerBack = this.settingsDrawer.getByRole('button', { name: 'Back to settings', exact: true });
     this.loopCount = this.pageSummary.locator('.mobile-loop-count');
     this.detail = this.root.locator('#utility-problematic-detail');
-    this.exportLogs = this.detail.locator('[data-log-history-action="export-current"]');
+    // Page-level actions live in the Settings footer that stays on screen.
+    this.footer = this.root.locator('#utility-modal-footer');
+    this.exportLogs = this.footer.locator('[data-log-history-action="export-current"]');
     this.list = this.root.locator('#utility-problematic-list');
     this.problemTitle = this.detail.locator('.utility-detail-summary .utility-detail-title');
     this.problemCover = this.detail.locator('.utility-detail-cover');
@@ -22,8 +24,8 @@ export class MobileSettingsFeedbackPage extends MobileLoopsPage {
     this.libraryAdd = this.detail.locator('[data-add-library-root]');
     this.libraryBrowse = this.detail.locator('[data-browse-library-root]');
     this.libraryDelete = this.detail.locator('[data-remove-library-root]');
-    this.librarySave = this.detail.locator('[data-save-library-settings]');
-    this.libraryRefresh = this.detail.locator('[data-reload-library-settings]');
+    this.librarySave = this.footer.locator('[data-save-library-settings]');
+    this.libraryRefresh = this.footer.locator('[data-reload-library-settings]');
   }
 
   async expectReadable(node) {
@@ -63,24 +65,32 @@ export class MobileSettingsFeedbackPage extends MobileLoopsPage {
     expect(popup.y + popup.height).toBeLessThanOrEqual((await this.player.boundingBox()).y);
   }
 
-  // The cards the screen shows (any part inside the window and the list's scroll frame); the list also
-  // mounts cards just off screen.
+  // Each mounted card's key, its box and the part of the screen its scroll frames leave visible (the window
+  // clipped by every scrolling or clipping ancestor); the list also mounts cards just off screen.
+  async readProblemCardFrames() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the mounted cards' geometry without changing it
+    return this.problemCards.evaluateAll(cards => cards.map((card) => {
+      const box = card.getBoundingClientRect();
+      let visibleTop = 0;
+      let visibleBottom = window.innerHeight;
+      for (let frame = card.parentElement; frame; frame = frame.parentElement) {
+        if (!/(auto|scroll|hidden)/u.test(getComputedStyle(frame).overflowY)) continue;
+        const clip = frame.getBoundingClientRect();
+        visibleTop = Math.max(visibleTop, clip.top);
+        visibleBottom = Math.min(visibleBottom, clip.bottom);
+      }
+      return {
+        key: card.getAttribute('data-problematic-album-key'),
+        top: box.top, bottom: box.bottom, height: box.height, visibleTop, visibleBottom,
+      };
+    }));
+  }
+
+  // The cards the screen shows (any part inside the window and the list's scroll frame).
   async readOnScreenProblemCardKeys() {
-    // parity-check: allow-read-only-measurement-evaluate -- read the on-screen card keys before any scroll input
-    return this.problemCards.evaluateAll(cards => cards
-      .filter((card) => {
-        const box = card.getBoundingClientRect();
-        let top = 0;
-        let bottom = window.innerHeight;
-        for (let frame = card.parentElement; frame; frame = frame.parentElement) {
-          if (!/(auto|scroll|hidden)/u.test(getComputedStyle(frame).overflowY)) continue;
-          const clip = frame.getBoundingClientRect();
-          top = Math.max(top, clip.top);
-          bottom = Math.min(bottom, clip.bottom);
-        }
-        return box.height > 0 && box.bottom > top && box.top < bottom;
-      })
-      .map(card => card.getAttribute('data-problematic-album-key')));
+    return (await this.readProblemCardFrames())
+      .filter(card => card.height > 0 && card.bottom > card.visibleTop && card.top < card.visibleBottom)
+      .map(card => card.key);
   }
 
   problemCardTitle(card) {
@@ -97,11 +107,12 @@ export class MobileSettingsFeedbackPage extends MobileLoopsPage {
     const seen = new Set();
     try {
       for (let swipe = 0; swipe < 20; swipe += 1) {
-        // parity-check: allow-read-only-measurement-evaluate -- read the mounted card keys after each real scroll input
-        const keys = await this.problemCards.evaluateAll(cards => cards.map(card => card.getAttribute('data-problematic-album-key')));
-        keys.forEach(key => seen.add(key));
-        const box = await edgeCard().boundingBox();
-        if (box && box.y >= 0 && box.y + box.height <= viewport.height) break;
+        const cards = await this.readProblemCardFrames();
+        cards.forEach(card => seen.add(card.key));
+        // The end card is reached only once the list's scroll frame shows all of it: inside the window is not
+        // enough, as the frame clips a card under the page header.
+        const edge = direction === 'down' ? cards.at(-1) : cards[0];
+        if (edge && edge.height > 0 && edge.top >= edge.visibleTop && edge.bottom <= edge.visibleBottom) break;
         const distance = direction === 'down' ? viewport.height * 0.4 : -viewport.height * 0.4;
         if (session) {
           const x = viewport.width / 2;

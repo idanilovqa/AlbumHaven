@@ -10,7 +10,9 @@ from pathlib import Path
 import pytest
 
 from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
-from music_app.services.playback_pcm import PcmDecoderProcess, PcmOpenCommand
+from music_app.services.playback_encoded import open_encoded_stream
+from music_app.services.playback_pcm import PcmOpenCommand
+from tests.py.encoded_playback_testing import client_samples
 
 
 def _tag_crc(payload: bytes) -> int:
@@ -64,25 +66,16 @@ def encoded_gapless_pair(tmp_path_factory):
 
 
 def _decode(path: Path, *, sample_rate: int, start_frame: int):
-    async def run():
-        decoder = await PcmDecoderProcess.start(PcmOpenCommand(
+    """The samples a FLAC client keeps from `start_frame`, and the frame count the stream declares."""
+    stream, samples = client_samples(open_encoded_stream(
+        PcmOpenCommand(
             generation=1, stream_id=1, role="current", path=path,
             start_frame=start_frame, sample_rate=sample_rate,
             provisional_duration_seconds=3.1,
-        ))
-        samples = array.array("f")
-        try:
-            decoder.grant_credit(sample_rate * 4)
-            while True:
-                chunk = await decoder.read_credited_frames(max_frames=4096)
-                if not chunk.frame_count:
-                    metadata = await decoder.finish()
-                    break
-                samples.frombytes(chunk.pcm)
-            return samples, metadata
-        finally:
-            await decoder.cancel()
-    return asyncio.run(run())
+        ),
+        codecs=frozenset({"flac"}), quality="original",
+    ))
+    return samples, stream.total_frames
 
 
 @pytest.mark.parametrize("position", [0, 1.25, 2.9])
@@ -91,12 +84,12 @@ def test_mixed_case_gapless_tag_matches_native_decoder_without_removing_intentio
 ):
     sample_rate = 44100
     start_frame = round(position * sample_rate)
-    expected, reference_metadata = _decode(encoded_gapless_pair["recognized"],
-                                         sample_rate=sample_rate, start_frame=start_frame)
-    actual, metadata = _decode(encoded_gapless_pair["mixed_case"],
-                              sample_rate=sample_rate, start_frame=start_frame)
+    expected, reference_total = _decode(encoded_gapless_pair["recognized"],
+                                        sample_rate=sample_rate, start_frame=start_frame)
+    actual, total = _decode(encoded_gapless_pair["mixed_case"],
+                            sample_rate=sample_rate, start_frame=start_frame)
     assert len(actual) == len(expected)
-    assert metadata.authoritative_total_frames == reference_metadata.authoritative_total_frames
+    assert total == reference_total
     assert max(abs(left - right) for left, right in zip(actual, expected)) < 0.00001
     if position == 0:
         assert len(actual) // 2 == sample_rate * 3
@@ -127,10 +120,10 @@ def test_padding_and_crc_follow_native_decoder_semantics(encoded_gapless_pair, t
     data[tag:tag + 4] = b"LAME"
     recognized = tmp_path / "recognized.mp3"
     recognized.write_bytes(data)
-    actual, metadata = _decode(mixed, sample_rate=44100, start_frame=0)
-    expected, reference = _decode(recognized, sample_rate=44100, start_frame=0)
+    actual, total = _decode(mixed, sample_rate=44100, start_frame=0)
+    expected, reference_total = _decode(recognized, sample_rate=44100, start_frame=0)
     assert len(actual) == len(expected)
-    assert metadata.authoritative_total_frames == reference.authoritative_total_frames
+    assert total == reference_total
     assert max(abs(left - right) for left, right in zip(actual, expected)) < .00001
 
 

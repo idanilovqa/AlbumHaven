@@ -11,8 +11,12 @@ import tempfile
 from threading import Lock
 from typing import Callable
 
+from music_app.services.cover_mutation import CoverMutationEffect
+from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.cover_remote_image_downloads import fetch_remote_image
-from music_app.services.covers import Image, reserve_existing_cover_variant
+from music_app.services.covers import (
+    Image, UNPLANNED_COVER_RESERVE, image_bytes_are_visually_similar, reserve_existing_cover_variant,
+)
 from music_app.services.file_write_access import clear_read_only_flag, replace_file
 from music_app.services.generated_preview_storage import (
     is_generated_cover_artifact,
@@ -20,19 +24,19 @@ from music_app.services.generated_preview_storage import (
 )
 from music_app.services.library_roots import (
     get_library_roots,
-    iter_library_root_paths,
     resolve_configured_media_path,
     resolve_media_path_within_roots,
 )
 from music_app.services.library_watch_suppression import suppress_library_watch_events
+from music_app.services.utils import DISC_PART_FOLDER_WORDS
 
 
 _ALBUM_DISC_MARKER_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:cd|disc|disk)\s*[-_.]?\s*(?P<number>\d{1,2})(?![A-Za-z0-9])",
+    rf"(?<![^\W_])(?:{DISC_PART_FOLDER_WORDS})\.?\s*[-_.]?\s*(?P<number>\d{{1,2}})(?![^\W_])",
     re.IGNORECASE,
 )
 _ALBUM_RELEASE_PART_FOLDER_RE = re.compile(
-    r"^(?:(?:cd|disc|disk|lp)\s*[-_.]?\s*"
+    rf"^(?:(?:{DISC_PART_FOLDER_WORDS}|lp)\.?\s*[-_.]?\s*"
     r"(?:\d{1,2}|[ivx]{1,4}|one|two|three|four|five|six|seven|eight|nine|ten)"
     r"|bonus\s+(?:disc|tracks?))(?:\s*[-_.]\s*.*)?$",
     re.IGNORECASE,
@@ -61,6 +65,23 @@ class LocalCoverPromotion:
     prior_cover_mtime_ns: int | None = None
     prior_reserve_artifacts: frozenset[Path] = frozenset()
     reserve_artifacts: frozenset[Path] = frozenset()
+    # A download that is the same artwork as this album file: that file is the cover (owner 2026-12-06).
+    matched_existing: bool = False
+    wrote_cover: bool = True
+
+
+def cover_promotion_effect(promotion: LocalCoverPromotion, **selection) -> CoverMutationEffect:
+    """Carry exact written bytes and compensation into the adapter boundary."""
+    return CoverMutationEffect(
+        selection={
+            **selection,
+            "selected_cover_path": promotion.cover_path,
+            "cover_revision": promotion.promoted_cover_revision,
+        },
+        value=promotion.cover_path,
+        rollback=lambda: rollback_local_image_promotion(promotion),
+        complete=lambda: complete_local_image_promotion(promotion),
+    )
 
 
 def normalize_music_file_path(config: dict[str, object], raw_path: str) -> Path | None:
@@ -198,6 +219,49 @@ def resolve_album_root_within_roots(
     return album_root
 
 
+def resolve_album_copy_roots(
+    album_root: Path,
+    track_paths: set[str],
+    configured_roots: list[dict[str, object]],
+) -> list[Path]:
+    """The folders of an album's other copies: track folders that `album_root` does not contain.
+
+    A logical album can hold a copy of its tracks in several library roots; its local art is every
+    image in all of them (owner 2026-11-21, Art Zoyd Phase IV). The caller's one root-settings read
+    serves every folder and every source it checks.
+    """
+    primary_root = album_root.resolve(strict=False)
+    paths_by_folder: dict[str, set[str]] = {}
+    for raw_path in track_paths:
+        folder = Path(str(raw_path)).resolve(strict=False).parent
+        if not _is_path_within(folder, primary_root):
+            paths_by_folder.setdefault(os.path.normcase(str(folder)), set()).add(str(raw_path))
+    copy_roots: dict[str, Path] = {}
+    for folder_paths in paths_by_folder.values():
+        copy_root = resolve_album_root_within_roots(folder_paths, configured_roots)
+        if copy_root is not None and not _is_path_within(copy_root, primary_root):
+            copy_roots.setdefault(os.path.normcase(str(copy_root)), copy_root)
+    return sorted(copy_roots.values(), key=lambda path: os.path.normcase(str(path)))
+
+
+def album_source_root_for(
+    album_root: Path,
+    path: Path,
+    *,
+    track_paths: set[str] | None,
+    configured_roots: list[dict[str, object]],
+) -> Path | None:
+    """The album folder holding `path`: its own folder, else one of its copies' folders."""
+    primary_root = restrict_album_root_to_represented_disc(album_root, track_paths or set())
+    if _is_path_within(path, primary_root):
+        return primary_root
+    return next(
+        (root for root in resolve_album_copy_roots(album_root, track_paths or set(), configured_roots)
+         if _is_path_within(path, root)),
+        None,
+    )
+
+
 def resolve_album_context(
     config: dict[str, object],
     album: dict[str, object],
@@ -223,11 +287,13 @@ def resolve_album_write_root_from_track_paths(
         return album_root
     # Owner (11-09): part folders with any name ("Р§Р°СЃС‚СЊ 1".."Р§Р°СЃС‚СЊ 4") under one album folder: that shared folder
     # is the album folder, as Cover Look Up already lists it, so the art beside the parts can be saved.
-    folders = {Path(str(path)).resolve(strict=False).parent for path in track_paths}
+    resolved_tracks = {Path(str(path)).resolve(strict=False) for path in track_paths}
+    folders = {track.parent for track in resolved_tracks}
     parents = {folder.parent for folder in folders}
     if len(folders) > 1 and len(parents) == 1:
         shared = next(iter(parents))
-        if _is_valid_album_root(shared, configured_roots, enforce_layout_depth=True):
+        if (_is_valid_album_root(shared, configured_roots, enforce_layout_depth=True)
+                and holds_only_album_tracks(shared, resolved_tracks, config)):
             return shared
     track_roots = [
         resolve_album_root_within_roots({path}, configured_roots)
@@ -236,6 +302,24 @@ def resolve_album_write_root_from_track_paths(
     if any(root is None for root in track_roots):
         return None
     return track_roots[0]
+
+
+def holds_only_album_tracks(folder: Path, track_paths, config) -> bool:
+    """Whether every track file below `folder` is one of the album's own tracks.
+
+    Owner (12-07): a folder that several of an album's track folders share is that album's folder only
+    when it holds nothing but that album; a folder of other albums' folders never is, and its art is
+    theirs. Decided by co-location, never by folder names (owner 11-24). Stops at the first other track.
+    `track_paths` are spelled as `folder` is (both resolved, or both unresolved)."""
+    own = {os.path.normcase(os.path.normpath(str(path))) for path in track_paths}
+    extensions = {str(extension).lower() for extension in config.get("SUPPORTED_EXTENSIONS") or ()}
+    extensions |= {os.path.splitext(path)[1].lower() for path in own}
+    for directory, _folders, files in os.walk(folder):
+        for name in files:
+            path = os.path.normcase(os.path.join(directory, name))
+            if os.path.splitext(name)[1].lower() in extensions and path not in own:
+                return False
+    return True
 
 
 def _is_path_within(path: Path, root: Path) -> bool:
@@ -310,13 +394,13 @@ def _is_shared_disc_parent_image(
     return image.parent == shared_disc_parent_folder(disc_root, configured_roots)
 
 
-def _is_in_album_track_folder(config: dict[str, object], image: Path, track_paths: set[str]) -> bool:
+def _is_in_album_track_folder(
+    image: Path, track_paths: set[str], configured_roots: list[dict[str, object]],
+) -> bool:
     """Owner (11-09): an image Cover Look Up shows for the album can be used. An album whose tracks span several
     folders (two editions grouped as one album) lists the art of each, so art in any folder holding the album's
     own tracks qualifies, as does art beside its disc folders; always inside the configured library roots."""
-    library_roots = tuple(iter_library_root_paths(config))
-    # The root settings are read once per check, not once per track folder.
-    configured_roots = get_library_roots(config)
+    library_roots = tuple(Path(str(root["path"])) for root in configured_roots)
     for raw_path in track_paths:
         if not str(raw_path or "").strip():
             continue
@@ -338,18 +422,54 @@ def validate_local_cover_source(
     *,
     track_paths: set[str] | None = None,
 ) -> Path:
+    """Check one source against one read of the root settings."""
+    return validate_local_cover_source_within_roots(
+        album_root, source_path, track_paths=track_paths, configured_roots=get_library_roots(config),
+    )
+
+
+def validate_local_cover_sources(
+    config: dict[str, object],
+    album_root: Path,
+    source_paths: list[str],
+    *,
+    track_paths: set[str] | None = None,
+) -> list[Path]:
+    """Check every source of one save against one read of the root settings."""
+    configured_roots = get_library_roots(config)
+    return [
+        validate_local_cover_source_within_roots(
+            album_root, source_path, track_paths=track_paths, configured_roots=configured_roots,
+        )
+        for source_path in source_paths
+    ]
+
+
+def validate_local_cover_source_within_roots(
+    album_root: Path,
+    source_path: str,
+    *,
+    track_paths: set[str] | None,
+    configured_roots: list[dict[str, object]],
+) -> Path:
+    """Check a source against root settings the caller read once (in a cover mutation, on its own
+    connection), so checking every selected source opens no database connection."""
     resolved_album_root = restrict_album_root_to_represented_disc(
         album_root,
         track_paths or set(),
     )
-    if not any(_is_path_within(resolved_album_root, root) for root in iter_library_root_paths(config)):
+    roots = [Path(str(root["path"])) for root in configured_roots]
+    if not any(_is_path_within(resolved_album_root, root) for root in roots):
         raise ValueError("Selected image is outside the configured library roots")
     candidate = Path(str(source_path or "").strip())
     resolved = candidate.resolve(strict=True)
-    if not (_is_path_within(resolved, resolved_album_root)
-            or _is_shared_disc_parent_image(resolved, resolved_album_root, get_library_roots(config))
-            or _is_in_album_track_folder(config, resolved, track_paths or set())):
-        raise ValueError("Selected image is outside the album folder")
+    # The album's own folder is already resolved above; only an image outside it looks for its copies' folders.
+    if not _is_path_within(resolved, resolved_album_root) and album_source_root_for(
+        album_root, resolved, track_paths=track_paths, configured_roots=configured_roots,
+    ) is None:
+        if not (_is_shared_disc_parent_image(resolved, resolved_album_root, configured_roots)
+                or _is_in_album_track_folder(resolved, track_paths or set(), configured_roots)):
+            raise ValueError("Selected image is outside the album folder")
     if not resolved.is_file():
         raise FileNotFoundError("Selected image was not found")
     if is_managed_preview_path(resolved):
@@ -357,8 +477,7 @@ def validate_local_cover_source(
     return resolved
 
 
-def save_pasted_image_as_authoritative_cover(data_url: str, album_root: Path) -> LocalCoverPromotion:
-    """Write a pasted image as cover.jpg; the promotion names any backup it created."""
+def prepare_pasted_cover_bytes(data_url: str) -> bytes:
     match = re.match(
         r"^data:(image/[a-z0-9.+-]+);base64,(.+)$",
         str(data_url or "").strip(),
@@ -375,18 +494,16 @@ def save_pasted_image_as_authoritative_cover(data_url: str, album_root: Path) ->
     if Image is None:
         if mime_type != "image/jpeg":
             raise ValueError("Clipboard image saving requires Pillow for non-JPEG images.")
-        target = album_root / "cover.jpg"
-        prior_cover_bytes = target.read_bytes() if target.is_file() else None
-        reserve_artifact = reserve_existing_cover_variant(album_root, raw_bytes)
-        _atomic_replace_file_bytes(target, raw_bytes)
-        return LocalCoverPromotion(
-            cover_path=target,
-            prior_cover_existed=prior_cover_bytes is not None,
-            prior_cover_bytes=prior_cover_bytes,
-            reserve_artifact=reserve_artifact,
-            promoted_cover_revision=hashlib.sha256(raw_bytes).hexdigest(),
-        )
-    promotion = begin_remote_cover_promotion(album_root, raw_bytes)
+        return raw_bytes
+    prepared = prepare_remote_cover_bytes_for_authoritative_write(raw_bytes)
+    if prepared is None:
+        raise ValueError("Clipboard image could not be processed.")
+    return prepared
+
+
+def save_pasted_image_as_authoritative_cover(data_url: str, album_root: Path) -> LocalCoverPromotion:
+    """Write a pasted image as cover.jpg; the promotion names any backup it created."""
+    promotion = begin_prepared_remote_cover_promotion(album_root, prepare_pasted_cover_bytes(data_url))
     if promotion is None:
         raise ValueError("Clipboard image could not be processed.")
     complete_local_image_promotion(promotion)
@@ -485,6 +602,18 @@ def download_remote_cover_to_folder(
     return written, detail
 
 
+def write_new_cover_file(album_root: Path, prepared_bytes: bytes, file_name: str) -> Path:
+    """Write a downloaded cover under `file_name`, or `stem-2.jpg`..., never over an existing file."""
+    stem, suffix = Path(file_name).stem, Path(file_name).suffix
+    target = album_root / file_name
+    attempt = 2
+    while target.exists():
+        target = album_root / f"{stem}-{attempt}{suffix}"
+        attempt += 1
+    _atomic_replace_file_bytes(target, prepared_bytes)
+    return target
+
+
 def promote_local_image_to_authoritative_cover(source_path: Path, album_root: Path) -> Path:
     promotion = begin_local_image_promotion(source_path, album_root)
     complete_local_image_promotion(promotion)
@@ -533,11 +662,14 @@ def begin_local_image_promotion(
     album_root: Path,
     *,
     serialize_selection: bool = False,
+    reserved_cover_variant_path=UNPLANNED_COVER_RESERVE,
     chosen_bytes: bytes | None = None,
+    select_in_place: bool = False,
 ) -> LocalCoverPromotion:
     """Promote `source_path`; `chosen_bytes` are what the user clicked, read before this waited for a lock.
 
     Those also lock the source's folder, whose automatic writer could replace them, in key order with the root's.
+    `select_in_place` makes the source itself the cover: nothing is written, copied or renamed (owner 2026-12-06).
     """
     lock_key, selection_lock = "", None
     other_locks: list[tuple[str, Lock]] = []
@@ -554,7 +686,7 @@ def begin_local_image_promotion(
                 other_locks.append(held)
     try:
         resolved_source = source_path.resolve(strict=True)
-        target = album_root / "cover.jpg"
+        target = resolved_source if select_in_place else album_root / "cover.jpg"
         prior_cover_existed = target.is_file()
         prior_cover_stat = target.stat() if prior_cover_existed else None
         prior_cover_bytes = target.read_bytes() if prior_cover_existed else None
@@ -601,7 +733,9 @@ def begin_local_image_promotion(
                 else None
             ),
         )
-        promotion.reserve_artifact = reserve_existing_cover_variant(album_root, raw_bytes)
+        promotion.reserve_artifact = reserve_existing_cover_variant(
+            album_root, raw_bytes, reserved_path=reserved_cover_variant_path,
+        )
         _atomic_replace_file_bytes(target, raw_bytes)
     except Exception:
         if "promotion" in locals():
@@ -632,20 +766,83 @@ def begin_local_image_promotion(
     return promotion
 
 
+def _image_area(raw_bytes: bytes) -> int:
+    decoded = decode_image_bytes(raw_bytes)
+    if decoded is None:
+        return 0
+    image, width, height = decoded
+    try:
+        image.close()
+    except Exception:
+        pass
+    return int(width or 0) * int(height or 0)
+
+
+def encoded_like(path: Path, prepared_bytes: bytes) -> bytes:
+    """The prepared JPEG bytes in the format `path`'s name says, so a file overwritten in place keeps its kind."""
+    if Image is None or path.suffix.casefold() in {".jpg", ".jpeg"}:
+        return prepared_bytes
+    image_format = {".png": "PNG", ".webp": "WEBP"}.get(path.suffix.casefold())
+    if image_format is None:
+        return prepared_bytes
+    with Image.open(io.BytesIO(prepared_bytes)) as image:
+        output = io.BytesIO()
+        image.save(output, format=image_format)
+        return output.getvalue()
+
+
+def find_matching_local_cover(album_root: Path, prepared_bytes: bytes) -> tuple[Path, bool] | None:
+    """The album file holding the same artwork as `prepared_bytes` (any size or compression), and whether the
+    download is larger in pixels. Owner 2026-12-06: a save of art the album already has selects that file, and a
+    larger copy replaces it in place."""
+    if Image is None or not album_root.is_dir():
+        return None
+    incoming_area = _image_area(prepared_bytes)
+    matches: list[tuple[int, Path]] = []
+    for path in sorted(album_root.rglob("*"), key=lambda item: os.path.normcase(str(item))):
+        if (not path.is_file() or path.suffix.casefold() not in {".jpg", ".jpeg", ".png", ".webp"}
+                or is_generated_cover_artifact(path, album_root)):
+            continue
+        try:
+            existing_bytes = path.read_bytes()
+        except OSError:
+            continue
+        if image_bytes_are_visually_similar(existing_bytes, prepared_bytes):
+            matches.append((_image_area(existing_bytes), path))
+    if not matches:
+        return None
+    existing_area, path = max(matches, key=lambda match: match[0])
+    return path, incoming_area > existing_area
+
+
 def begin_prepared_remote_cover_promotion(
     album_root: Path,
     prepared_bytes: bytes,
     *,
     serialize_selection: bool = False,
+    reserved_cover_variant_path=UNPLANNED_COVER_RESERVE,
+    reuse_matching_local: bool = False,
+    local_match: tuple[Path, bool] | None = None,
 ) -> LocalCoverPromotion | None:
-    decoded = decode_image_bytes(prepared_bytes)
-    if decoded is None:
+    """Write a download as cover.jpg, keeping the previous cover.jpg as a cover-existing-N backup.
+
+    With `reuse_matching_local` (a user's single remote or pasted save), a download that is the same artwork as an
+    album file writes no new file: that file becomes the cover, overwritten in place only by a larger copy.
+    `local_match` is that match when the caller already looked it up (find_matching_local_cover).
+    """
+    # Bytes must be produced by prepare_remote_cover_bytes_for_authoritative_write
+    # (or the existing JPEG-only no-Pillow paste path) before DB locks are held.
+    if not prepared_bytes:
         return None
-    prepared_image, _width, _height = decoded
-    try:
-        prepared_image.close()
-    except Exception:
-        pass
+    if Image is not None:
+        decoded = decode_image_bytes(prepared_bytes)
+        if decoded is None:
+            return None
+        prepared_image, _width, _height = decoded
+        try:
+            prepared_image.close()
+        except Exception:
+            pass
 
     lock_key, selection_lock = (
         _acquire_local_cover_selection_lock(album_root)
@@ -655,6 +852,27 @@ def begin_prepared_remote_cover_promotion(
     target = album_root / "cover.jpg"
     promotion: LocalCoverPromotion | None = None
     try:
+        match = local_match or (find_matching_local_cover(album_root, prepared_bytes) if reuse_matching_local else None)
+        if match is not None:
+            target, larger = match
+            written_bytes = encoded_like(target, prepared_bytes) if larger else target.read_bytes()
+            target_stat = target.stat()
+            promotion = LocalCoverPromotion(
+                cover_path=target,
+                prior_cover_existed=True,
+                prior_cover_bytes=target.read_bytes(),
+                reserve_artifact=None,
+                promoted_cover_revision=hashlib.sha256(written_bytes).hexdigest(),
+                selection_lock_key=lock_key,
+                selection_lock=selection_lock,
+                prior_cover_atime_ns=target_stat.st_atime_ns,
+                prior_cover_mtime_ns=target_stat.st_mtime_ns,
+                matched_existing=True,
+                wrote_cover=larger,
+            )
+            if larger:
+                _atomic_replace_file_bytes(target, written_bytes)
+            return promotion
         prior_cover_existed = target.is_file()
         prior_cover_stat = target.stat() if prior_cover_existed else None
         prior_cover_bytes = target.read_bytes() if prior_cover_existed else None
@@ -679,7 +897,7 @@ def begin_prepared_remote_cover_promotion(
         )
         promotion.reserve_artifact = reserve_existing_cover_variant(
             album_root,
-            prepared_bytes,
+            prepared_bytes, reserved_path=reserved_cover_variant_path,
         )
         _atomic_replace_file_bytes(target, prepared_bytes)
     except Exception:
@@ -696,6 +914,7 @@ def begin_remote_cover_promotion(
     raw_bytes: bytes,
     *,
     serialize_selection: bool = False,
+    reuse_matching_local: bool = False,
 ) -> LocalCoverPromotion | None:
     prepared_bytes = prepare_remote_cover_bytes_for_authoritative_write(raw_bytes)
     if prepared_bytes is None:
@@ -704,6 +923,7 @@ def begin_remote_cover_promotion(
         album_root,
         prepared_bytes,
         serialize_selection=serialize_selection,
+        reuse_matching_local=reuse_matching_local,
     )
 
 
@@ -871,14 +1091,23 @@ def cover_revision_for_path(cover_path: Path) -> str:
     return hashlib.sha256(cover_path.read_bytes()).hexdigest()
 
 
-def choose_best_remaining_local_cover(
+def prepare_local_cover_image(path: Path, image_dimensions) -> tuple[tuple, str]:
+    """Decode before locking and bind its metadata to the exact prepared bytes."""
+    revision = cover_revision_for_path(path)
+    dimensions = image_dimensions(path)
+    if cover_revision_for_path(path) != revision:
+        raise OrderedCoverSelectionConflict("The image changed while it was being prepared. Retry the selection.")
+    return dimensions, revision
+
+
+def ranked_local_cover_candidates(
     album_root: Path,
     *,
     image_extensions: set[str],
     image_dimensions,
     is_squareish_cover,
     score_image,
-) -> Path | None:
+) -> list[Path]:
     candidates = [
         path
         for path in album_root.rglob("*")
@@ -886,9 +1115,7 @@ def choose_best_remaining_local_cover(
         and path.suffix.lower() in image_extensions
         and not is_generated_cover_artifact(path, album_root)
     ]
-    if not candidates:
-        return None
-    return min(
+    return sorted(
         candidates,
         key=lambda path: (
             not is_squareish_cover(*image_dimensions(path)),
@@ -897,6 +1124,49 @@ def choose_best_remaining_local_cover(
     )
 
 
+def choose_best_remaining_local_cover(album_root: Path, **options) -> Path | None:
+    candidates = ranked_local_cover_candidates(album_root, **options)
+    return candidates[0] if candidates else None
+
+
+def delete_local_cover_effect(*, source_path: Path, active_cover_path: Path | None,
+                              prepared_candidates: list[Path],
+                              prepared_dimensions: dict[Path, tuple] | None = None,
+                              prepared_revisions: dict[Path, str] | None = None) -> CoverMutationEffect:
+    """Delete only under the adapter's source/folder protection, with compensation."""
+    prior_stat = source_path.stat()
+    prior_bytes = source_path.read_bytes()
+
+    def restore():
+        _atomic_replace_file_bytes(source_path, prior_bytes,
+                                   atime_ns=prior_stat.st_atime_ns, mtime_ns=prior_stat.st_mtime_ns)
+
+    changing_primary = active_cover_path is not None and source_path.resolve() == active_cover_path.resolve()
+    next_cover = next((path for path in prepared_candidates
+                       if path.resolve() != source_path.resolve() and path.is_file()), None) if changing_primary else None
+    revision = cover_revision_for_path(next_cover) if next_cover else None
+    if next_cover and prepared_revisions is not None and revision != prepared_revisions.get(next_cover):
+        raise OrderedCoverSelectionConflict("The replacement image changed while deletion was prepared. Retry the deletion.")
+    width, height = (prepared_dimensions or {}).get(next_cover, (None, None))
+    try:
+        with suppress_library_watch_events((source_path,)):
+            source_path.unlink()
+        if not changing_primary:
+            return CoverMutationEffect(value=active_cover_path, rollback=restore)
+        selection = {
+            **({"local_cover_width": width, "local_cover_height": height} if width and height else {}),
+            "selected_cover_path": next_cover,
+            # Owner 2026-12-06: the next card is selected in place, so it is also the selected source.
+            **({"selected_local_cover_source_path": next_cover} if next_cover else {}),
+            "cover_revision": revision,
+            "cover_selection_origin": "user" if next_cover else None,
+            "explicit_selection": next_cover is not None,
+            "clear_selection": next_cover is None,
+        }
+        return CoverMutationEffect(selection=selection, value=next_cover, rollback=restore)
+    except BaseException:
+        restore()
+        raise
 @dataclass
 class DeletedCoverCopy:
     """A deleted selected image and the app's cover.jpg copy of it, kept until the next selection commits."""

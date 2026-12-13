@@ -29,6 +29,24 @@ export class UtilityProblematicFilesActions {
     throw new Error(`The Problematic Files index did not finish filling: ${JSON.stringify(last?.problematic_index_in_progress)}`);
   }
 
+  // An open Problematic Files list reads again when the page's own /status poll sees the index settle or the
+  // inventory advance. A test asserting that an action reloads nothing starts once the index has settled and
+  // the page has seen it, so the index fill a rescan started is not counted as the action's reload.
+  async waitForPageObservedIndexReady(options = {}) {
+    await this.waitForIndexReady(options);
+    const response = await authenticatedPageGet(this.utilityProblematicFilesTab.page, '/status');
+    assert.ok(response.ok(), `/status answered ${response.status()} after the Problematic Files index settled.`);
+    const settled = await response.json();
+    assert.ok(isProblematicIndexReady(settled), 'The Problematic Files index started filling again.');
+    await this.utilityProblematicFilesTab.waitForPageCondition((expected) => (
+      typeof state !== 'undefined'
+      && state.status?.problematic_index_in_progress === false
+      && Number(state.status?.inventory_mutation_revision || 0) >= expected.inventoryRevision
+    ), { timeout: options.timeout || 60000 }, {
+      inventoryRevision: Number(settled.inventory_mutation_revision || 0),
+    });
+  }
+
   // Diagnostic (FTC-UTIL-PROBLEMS-001): what the page holds and what the server answers.
   async describeProblematicState(searchTerm = '') {
     const page = this.utilityProblematicFilesTab.page;
@@ -245,13 +263,14 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await this.utilityProblematicFilesTab.waitForVisible(this.utilityProblematicFilesTab.detailOpenInExplorerButton);
     await this.utilityProblematicFilesTab.waitForVisible(this.utilityProblematicFilesTab.detailEditTagsButton);
     await this.utilityProblematicFilesTab.waitForVisible(this.utilityProblematicFilesTab.detailDiscogsButton);
-    await this.utilityProblematicFilesTab.waitForVisible(this.utilityProblematicFilesTab.detectedProblemsHeading);
     if (await this.utilityProblematicFilesTab.trackProblemsTable.count()) {
+      await this.utilityProblematicFilesTab.waitForVisible(this.utilityProblematicFilesTab.detectedProblemsHeading);
       await this.utilityProblematicFilesTab.waitForVisible(this.utilityProblematicFilesTab.trackProblemsTable);
       const headers = await this.utilityProblematicFilesTab.trackProblemHeaders.allTextContents();
       assert.deepEqual(headers.map(text => text.trim()), ['Track / file', 'Problems', 'Current Value -> Suggested Value']);
     } else {
-      await this.utilityProblematicFilesTab.waitForVisible(this.utilityProblematicFilesTab.noTrackProblems);
+      // Owner 2026-11-16: an album without per-track problems shows no Detected problems section at all.
+      await expect(this.utilityProblematicFilesTab.detectedProblemsHeading).toHaveCount(0);
     }
   }
 
@@ -665,6 +684,14 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     };
   }
 
+  async readCueSheetProblemMessage() {
+    return ((await this.utilityProblematicFilesTab.detailCueSheetProblemMessage.textContent()) || '').trim();
+  }
+
+  async readCueSheetDetailLefts() {
+    return this.utilityProblematicFilesTab.readCueSheetDetailLefts();
+  }
+
   /** The folder rows of the open entry's info block, by kind, and the folders its payload carries. */
   async readSelectedDetailFolders() {
     return this.utilityProblematicFilesTab.readDetailFolders();
@@ -805,7 +832,8 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       if (expected.key && String(selectedAlbum?.key || '') !== expected.key) {
         return false;
       }
-      if (selectedAlbum?.entity_kind !== 'artist' && selectedAlbum?.detail_loaded === false) {
+      // An artist or a CUE sheet without album is its own entry: no album detail loads for it.
+      if (!['artist', 'cue_sheet'].includes(selectedAlbum?.entity_kind) && selectedAlbum?.detail_loaded === false) {
         return false;
       }
       if (selectedAlbum?.entity_kind === 'artist') {
@@ -835,6 +863,34 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   // The answered search found nothing: the list and the detail both say "Nothing found." ("Searching..." or
   // "Loading more results…" is a search still running, never its answer; BUGFIX-13).
   async waitForNoSearchResults(searchTerm, options = {}) {
+    try {
+      await this.waitForNoSearchResultsCondition(searchTerm, options);
+    } catch (error) {
+      if (error?.name !== 'TimeoutError') throw error;
+      // What the tab showed instead, so a hosted failure names its cause.
+      // parity-check: allow-read-only-measurement-evaluate -- read the tab's search state after a timeout
+      const shown = await this.utilityProblematicFilesTab.page.evaluate((selectors) => ({
+        searchQuery: typeof state === 'undefined' ? null : state.utility?.searchQuery ?? null,
+        pendingQuery: typeof state === 'undefined' ? null : state.utility?.problematicServerSearchPendingQuery ?? null,
+        settledQuery: typeof state === 'undefined' ? null : state.utility?.problematicServerSearchSettledQuery ?? null,
+        rows: Array.from(document.querySelectorAll(selectors.listItemSelector))
+          .map((row) => String(row.textContent || '').replace(/\s+/g, ' ').trim()).slice(0, 10),
+        listTexts: Array.from(document.querySelectorAll(selectors.listEmptyStateSelector))
+          .map((element) => String(element.textContent || '').trim()),
+        detailTexts: Array.from(document.querySelectorAll(selectors.detailEmptyStateSelector))
+          .map((element) => String(element.textContent || '').trim()),
+      }), {
+        listItemSelector: this.utilityProblematicFilesTab.listItemSelector,
+        listEmptyStateSelector: this.utilityProblematicFilesTab.listEmptyStateSelector,
+        detailEmptyStateSelector: this.utilityProblematicFilesTab.detailEmptyStateSelector,
+      }).catch((readError) => ({ unreadable: String(readError?.message || readError) }));
+      error.message = `${error.message}\nSearch "${searchTerm}" never answered "Nothing found."; the tab showed ${JSON.stringify(shown)}`;
+      throw error;
+    }
+    await expect(this.utilityProblematicFilesTab.listEmptyState).toHaveText(this.utilityProblematicFilesTab.nothingFoundText);
+  }
+
+  async waitForNoSearchResultsCondition(searchTerm, options) {
     await this.utilityProblematicFilesTab.waitForPageCondition((expected) => {
       if (typeof state === 'undefined') return false;
       if ((state.utility?.searchQuery || '') !== expected.term) return false;
@@ -855,7 +911,6 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       listEmptyStateSelector: this.utilityProblematicFilesTab.listEmptyStateSelector,
       detailEmptyStateSelector: this.utilityProblematicFilesTab.detailEmptyStateSelector,
     });
-    await expect(this.utilityProblematicFilesTab.listEmptyState).toHaveText(this.utilityProblematicFilesTab.nothingFoundText);
   }
 
   async waitForTargetAlbumBelowSidebarViewport(albumTitle, options = {}) {

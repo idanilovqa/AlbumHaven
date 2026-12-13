@@ -73,8 +73,9 @@ class AlbumIdentityLineageRepository:
             ).fetchall()
 
         candidates = [_row_mapping(row) for row in rows]
-        if any(bool(candidate.get("cycle_detected")) for candidate in candidates):
-            return _result("invalid")
+        # A merge back into the album a split kept records a transition back to it, so the lineage of every
+        # later card on that album loops. The card's tracks still decide a split (below); only the lineage is void.
+        lineage_loops = any(bool(candidate.get("cycle_detected")) for candidate in candidates)
 
         live = [
             candidate
@@ -83,7 +84,7 @@ class AlbumIdentityLineageRepository:
             and not _is_synthetic_unknown_album(candidate)
         ]
         if not live:
-            return _result("unresolved")
+            return _result("invalid" if lineage_loops else "unresolved")
 
         identity_matches = [
             candidate for candidate in live
@@ -107,6 +108,8 @@ class AlbumIdentityLineageRepository:
         ):
             choices = sorted((_album(candidate) for candidate in path_owners), key=lambda item: item["album_id"])
             return {"status": "split", "album": None, "choices": choices}
+        if lineage_loops:
+            return _result("invalid")
         if not identity_matches:
             live = path_owners
 

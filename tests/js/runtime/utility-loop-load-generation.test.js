@@ -71,3 +71,64 @@ for(const operation of ['create','delete']) test(`saved ${operation} invalidates
   h.events.length=0;h.resolve();await pending;
   assert.deepEqual(h.context.state.utility.loops,expected);assert.deepEqual(h.events,[]);
 });
+
+// A live change from elsewhere (FTC-SETTINGS-L02, FTC-UTIL-LOOPS-021): the open Loops list keeps what the user had
+// open instead of collapsing every group and returning the detail to the group.
+function backgroundHarness(loops) {
+  const events = [];
+  const context = vm.createContext({
+    state: { utility: {
+      loops: [{ id: 'a' }, { id: 'b' }], activeTab: 'loops', loopDataGeneration: 1, loopMutationGeneration: 0,
+      collapsedLoopGroups: { 'track:1': false }, selectedLoopGroupKey: 'track:1', selectedLoopId: 'b', selectedLoopDetailMode: 'loop',
+    } },
+    fetch: async () => ({ ok: true, json: async () => ({ ok: true, allowed_actions: {}, loops }) }),
+    renderUtilityModalContent: () => events.push('render'), showToast() {}, console, syncLoopCreateCapability() {},
+    groupUtilityLoops: items => [
+      { key: 'track:1', loops: items.filter(item => item.id !== 'n') },
+      ...(items.some(item => item.id === 'n') ? [{ key: 'track:2', loops: items.filter(item => item.id === 'n') }] : []),
+    ],
+    collapseAllUtilityLoopGroups() { events.push('collapse-all'); },
+  });
+  vm.runInContext(loader, context);
+  return { context, events };
+}
+test('a background loop refresh keeps expanded groups, the selected loop and its detail, with no loading render first', async () => {
+  const h = backgroundHarness([{ id: 'a' }, { id: 'b' }, { id: 'n' }]);
+  await h.context.loadUtilityLoops(true, { background: true });
+  const utility = h.context.state.utility;
+  assert.deepEqual({ ...utility.collapsedLoopGroups }, { 'track:1': false, 'track:2': true });
+  assert.equal(utility.selectedLoopId, 'b');
+  assert.equal(utility.selectedLoopDetailMode, 'loop');
+  assert.deepEqual(h.events, ['render']);
+});
+test('a background loop refresh whose selected loop is gone selects the group as a full load does', async () => {
+  const h = backgroundHarness([{ id: 'a' }]);
+  await h.context.loadUtilityLoops(true, { background: true });
+  assert.equal(h.context.state.utility.selectedLoopId, 'a');
+  assert.equal(h.context.state.utility.selectedLoopDetailMode, 'group');
+});
+test('an ordinary forced loop load still collapses every group and shows the group detail', async () => {
+  const h = backgroundHarness([{ id: 'a' }, { id: 'b' }]);
+  await h.context.loadUtilityLoops(true);
+  assert.deepEqual(h.events, ['render', 'collapse-all', 'render']);
+  assert.equal(h.context.state.utility.selectedLoopDetailMode, 'group');
+});
+// FTC-SETTINGS-L02: the live event of this tab's own drag reads the loops already on screen; a redraw would replace
+// the playing loop's audio element.
+test('a background loop refresh that reads the loops on screen draws nothing, so a playing loop keeps its audio', async () => {
+  const h = backgroundHarness([{ name: 'B', id: 'b' }, { id: 'a' }]);
+  const utility = h.context.state.utility;
+  Object.assign(utility, { loopsLoaded: true, allowedActions: {}, loops: [{ id: 'b', name: 'B' }, { id: 'a' }] });
+  const shown = utility.loops;
+  await h.context.loadUtilityLoops(true, { background: true });
+  assert.deepEqual(h.events, []);
+  assert.equal(utility.loops, shown);
+  assert.equal(utility.loopsLoading, false);
+  assert.equal(utility.selectedLoopDetailMode, 'loop');
+});
+test('a background loop refresh that reads another order draws it', async () => {
+  const h = backgroundHarness([{ id: 'b' }, { id: 'a' }]);
+  Object.assign(h.context.state.utility, { loopsLoaded: true, allowedActions: {} });
+  await h.context.loadUtilityLoops(true, { background: true });
+  assert.deepEqual(h.events, ['render']);
+});

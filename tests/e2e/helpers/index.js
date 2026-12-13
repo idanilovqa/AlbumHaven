@@ -2,8 +2,10 @@ export { createPerformanceCheckpointRecorder } from './performanceCheckpointRepo
 export {
   MAX_PERFORMANCE_GRACE_MS,
   MIN_PERFORMANCE_GRACE_MS,
+  STRICT_CONTINUITY_MODE,
   TIMING_BUDGET_STATUS,
   defaultPerformanceGraceMs,
+  defineStrictContinuityBudget,
   defineTimingBudget,
   evaluateTimingBudget,
   expectTimingBudget,

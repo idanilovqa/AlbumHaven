@@ -20,3 +20,7 @@ alter table library.local_album_musicbrainz_correction_rows
 -- Null while no year is shown.
 alter table library.local_albums
   add column if not exists corrected_release_year integer;
+
+-- The original year depends on the release group alone: an album matched only to its group stores
+-- its year row, and its stored summary has no release.
+alter table library.local_album_musicbrainz_corrections alter column release_mbid drop not null;

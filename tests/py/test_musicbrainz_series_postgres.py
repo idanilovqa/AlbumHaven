@@ -265,9 +265,10 @@ def test_a_series_view_lists_its_albums_chronologically_with_the_number_breaking
         ("Kestova", "Various Artists"), ("Garnet! One Suite for the Gardener", "Various Artists"),
         ("Dorin's Island", "Various Artists"), ("Islet, A Grand Piano Excursion", "Cendrel Project")]
     assert payload["album_count"] == 4
+    # By name, case-insensitively: "Cendrel" before "CORVA!".
     assert payload["series_sidebar"] == [
-        {"mbid": CORVA, "name": "CORVA! TWIN", "count": 1, "kind": "series", "owner_kind": None},
         {"mbid": CENDREL, "name": "Cendrel Projects", "count": 4, "kind": "series", "owner_kind": None},
+        {"mbid": CORVA, "name": "CORVA! TWIN", "count": 1, "kind": "series", "owner_kind": None},
         {"mbid": METAL_LIST, "name": "Example Press: The 100 Greatest Albums of All Time", "count": 2,
          "kind": "featured_in", "owner_kind": None}]
 
@@ -278,9 +279,9 @@ def test_all_series_shows_every_series_and_an_unknown_series_shows_nothing(monke
     payload = browse.build_series_payload(query_params={"series": "all"})
     assert (payload["selected_series"], payload["series"]) == ("all", None)
     assert [(group["artist"], len(group["albums"])) for group in payload["artist_groups"]] == [
-        ("CORVA! TWIN", 1), ("Cendrel Projects", 4),
+        ("Cendrel Projects", 4), ("CORVA! TWIN", 1),
         ("Example Press: The 100 Greatest Albums of All Time", 2)]
-    assert payload["artist_groups"][1]["series"]["type_label"] == "Album series"
+    assert payload["artist_groups"][0]["series"]["type_label"] == "Album series"
     missing = browse.build_series_payload(query_params={"series": "00000000-0000-4000-8000-000000000000"})
     assert (missing["series"], missing["artist_groups"], missing["album_count"]) == (None, [], 0)
 
@@ -375,7 +376,7 @@ def test_featured_in_is_in_the_series_tree_and_opens_its_gallery_but_a_hidden_se
         connection.execute("update integration.musicbrainz_series set owner_kind = null where mbid = %s",
                            (METAL_LIST,))
     # Search matches both kinds by name.
-    assert {row["album_title"] for row in browse._load_search_rows("metal albums", VIEW_STATE)} == {
+    assert {row["album_title"] for row in browse._load_search_rows("greatest albums", VIEW_STATE)} == {
         "Kestova", "Islet, A Grand Piano Excursion"}
 
 

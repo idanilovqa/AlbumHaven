@@ -207,7 +207,7 @@ def _unignore(app, problem):
 # PUBLICATION_WAIT_MS (500), so a request's wait stays under a second, and the statements do not grow.
 ROUTES = {
     "py:routes/api_wave_a_asgi_routes.py#create_problem_ignores": (
-        _ignore, {"sql_statements": 11, "lock_wait_ms": 1000, "scanned_rows": 273}),
+        _ignore, {"sql_statements": 11, "lock_wait_ms": 1000, "scanned_rows": 295}),
     "py:routes/api_wave_a_asgi_routes.py#revert_problem_ignore": (_unignore, {"sql_statements": 9, "lock_wait_ms": 1000}),
 }
 

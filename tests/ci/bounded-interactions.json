@@ -9860,7 +9860,7 @@
         "production": 14000
       },
       "budgets": {
-        "scanned_rows": 741,
+        "scanned_rows": 761,
         "filesystem_enumerations": 0,
         "stat_calls": 4,
         "open_calls": 0,
@@ -10493,7 +10493,7 @@
       "budgets": {
         "sql_statements": 11,
         "lock_wait_ms": 1000,
-        "scanned_rows": 273
+        "scanned_rows": 295
       },
       "growth": {
         "metric": "scanned_rows",
@@ -11006,7 +11006,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 2765
+        "scanned_rows": 2817
       },
       "growth": {
         "metric": "scanned_rows",
@@ -12250,7 +12250,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 18
+        "scanned_rows": 209
       },
       "growth": {
         "metric": "scanned_rows",

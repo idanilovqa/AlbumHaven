@@ -1846,6 +1846,28 @@ test('Play here waits for the server\'s answer past the heartbeat deadline, as t
   assert.equal(started[0].options.startSeconds, 61.5);
 });
 
+// Hosted FTC-PLAYBACK-TAKEOVER-006 (run 49061020489): Play here, pressed while this tab's own switch press still
+// waited for its answer, sounded the switched song from 0:00 instead of the paused song at its place.
+test('Play here ends a press still waiting for its answer and silences its song before the taken-over song plays', async () => {
+  const order = [];
+  const { context } = loadHelper({
+    state: playingElsewhereState(),
+    cancelPendingPlayerSelection: () => order.push('cancel pending press'),
+    pauseStreamingPlayback: async () => { order.push('pause'); },
+    playTrackFromPayload: async (track, options) => {
+      order.push(`play ${track.title} at ${options.startSeconds}`);
+      return true;
+    },
+    fetch: async () => jsonResponse({ protocol: 1, claimToken: 'taken-claim', expiresAt: '2099-01-01T00:00:00Z',
+      leaseMs: 30000, confirmed: true, path: 'C:/Music/their.flac',
+      track: { playbackRef: 'their-ref', title: 'Their Song', artist: 'Them', album: 'Their Album', artworkUrl: null },
+      position: { ms: 17000, durationMs: 300000 } }),
+  });
+
+  assert.equal(await context.takeOverPlaybackHere(), true);
+  assert.deepEqual(order, ['cancel pending press', 'pause', 'play Their Song at 17']);
+});
+
 test('a takeover claim asks to replace the other claim once and every claim request reports the place', async () => {
   const bodies = [];
   const { context } = loadHelper({

@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta, timezone
 
+from music_app.services.musicbrainz_album_credit_match import credit_names_artist
 from music_app.services.musicbrainz_evidence import (
     TITLE_RANK,
     album_level,
@@ -72,6 +73,7 @@ DIAGNOSTICS = {
     "no_title_match": "No release of this artist on MusicBrainz has this album's title.",
     "tracks_differ": "A release with this title exists, but its tracks differ from this album's.",
     "title_only": "Only the title agrees; the year, track count and tracks do not confirm it.",
+    "artist_differs": "A release with this title exists, but MusicBrainz credits it to another artist.",
     "budget_exhausted": "MusicBrainz was not asked about this album yet; it is retried on the next sync.",
 }
 
@@ -239,7 +241,7 @@ def _resolve_by_credit(albums: list[dict[str, object]], local_name: str, mirror:
 
 def _credited_release(album: dict[str, object], local_name: str,
                       mirror: _Mirror) -> tuple[dict[str, object], dict[str, object] | None]:
-    hits = []
+    hits, artist_differs = [], False
     for credit_name, phrase in _CREDIT_SEARCHES:
         found = mirror.call("search_releases", album["title"], credit_name=local_name if credit_name else None,
                             phrase=phrase)
@@ -252,12 +254,18 @@ def _credited_release(album: dict[str, object], local_name: str,
             agreements = {title_agreement(album["title"], title, credited)
                           for title in (release.get("title"), release.get("release_group_title")) if title}
             agreement = next((level for level in ("exact", "fuzzy") if level in agreements), None)
-            if agreement and release.get("id") and release.get("release_group_id"):
+            if not (agreement and release.get("id") and release.get("release_group_id")):
+                continue
+            # MusicBrainz found a credited-name hit by that name; the title-alone search also
+            # finds other artists' releases of the same songs.
+            if credit_name or credit_names_artist(local_name, release.get("credits") or []):
                 hits.append((release, agreement))
+            else:
+                artist_differs = True
         if hits:
             break
     if not hits:
-        return _unresolved(album, "no_title_match"), None
+        return _unresolved(album, "artist_differs" if artist_differs else "no_title_match"), None
     count = len(album.get("tracks") or [])
     hits.sort(key=lambda hit: (abs(int(hit[0].get("track_count") or 0) - count), TITLE_RANK[hit[1]]))
     best, best_release = None, None
@@ -478,7 +486,8 @@ class MusicBrainzAlbumReleaseProcessor:
         self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", classification="complete",
                                 observed_at=observed_at)
         self._size_new_series(observed_at)
-        return {"processed": True, "state": "succeeded", "job_id": job_id}
+        return {"processed": True, "state": "succeeded", "job_id": job_id,
+                "local_artist_id": job.get("local_artist_id")}
 
     def _add_discogs_sections(self, context: dict[str, object], outcome: dict[str, object]) -> None:
         """A certainly matched album titled "A / B" whose MusicBrainz release names no media

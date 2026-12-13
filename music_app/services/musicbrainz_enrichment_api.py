@@ -142,6 +142,21 @@ class MusicBrainzEnrichmentApiService:
         )
         return {"assigned": bool(assigned)}
 
+    # Artist matches made from album release credits, for a bulk review (one page, many at once).
+
+    def list_album_credit_matches(self, *, limit: int = 100, after_artist_id: int = 0) -> list[dict[str, object]]:
+        return self._repository.list_album_credit_matches(limit=limit, after_artist_id=after_artist_id)
+
+    def keep_album_credit_matches(self, *, local_artist_ids: list[int], actor_account_id: int,
+                                  request_ref: str) -> dict[str, list[int]]:
+        return {"kept": self._repository.keep_album_credit_matches(
+            local_artist_ids=local_artist_ids, actor_account_id=actor_account_id, observed_at=self._now(),
+            request_ref=request_ref)}
+
+    def undo_album_credit_matches(self, *, local_artist_ids: list[int]) -> dict[str, list[int]]:
+        return {"undone": self._repository.undo_album_credit_matches(
+            local_artist_ids=local_artist_ids, observed_at=self._now())}
+
     def _verified_artist(self, artist_reference: str) -> Mapping[str, object] | None:
         mbid = str(artist_reference or "").strip().removeprefix("https://musicbrainz.org/artist/").strip("/")
         lookup = self._client.lookup_artist(mbid)

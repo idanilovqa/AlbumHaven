@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from difflib import SequenceMatcher
+from itertools import permutations
 
 # Letters NFKD does not decompose, and the Cyrillic and Greek alphabets, folded
 # to Latin so "Cønstantine", "ЯRuGa" and "Μόρσο" compare with "Constantine",
@@ -437,6 +438,24 @@ SPECIAL_PURPOSE_ARTISTS = frozenset({
 _COLLABORATION = re.compile(
     r"\s(?:&|and|und|et|y|и|with|feat\.?|ft\.?|featuring|vs\.?|x|meets|\+|-|–)\s|,\s|/|;|×|\s·\s", re.IGNORECASE)
 _LEVEL_RANK = {"strong": 2, "agree": 1}
+
+
+def collaboration_participants(name: object) -> list[str]:
+    """The artists a collaboration name joins ("A & B", "A feat. B", "A/B"); none for one name."""
+    parts = [part.strip() for part in _COLLABORATION.split(str(name or "")) if part and part.strip()]
+    return parts if len(parts) > 1 else []
+
+
+def same_collaboration(local_name: object, name: object) -> bool:
+    """Whether two collaboration names join the same artists, each named fully or by part of
+    its name ("Lol Creme & Kevin Godley" and MusicBrainz's duo "Godley & Creme")."""
+    local, other = collaboration_participants(local_name), collaboration_participants(name)
+    if not local or len(local) != len(other) or len(local) > 6:
+        return False
+    words = [set(fold(part).split()) for part in local]
+    other_words = [set(fold(part).split()) for part in other]
+    return any(all(a and b and (a <= b or b <= a) for a, b in zip(words, order))
+               for order in permutations(other_words))
 
 
 def name_relation(local_name: object, candidate: dict[str, object]) -> str:

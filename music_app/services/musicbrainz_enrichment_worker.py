@@ -166,7 +166,7 @@ class MusicBrainzEnrichmentChain:
             self._lookups.advance(observed_at=self._now())
             result = self._albums.process_next(worker_id=worker_id, min_priority=MANUAL_LOOKUP_PRIORITY)
             if result.get("processed"):
-                return result
+                return self._after_albums(result)
         result = self._artists.process_next(worker_id=worker_id)
         if result.get("processed"):
             if result.get("state") == "succeeded" and result.get("local_artist_id"):
@@ -174,12 +174,21 @@ class MusicBrainzEnrichmentChain:
             return result
         result = self._albums.process_next(worker_id=worker_id)
         if result.get("processed"):
-            return result
+            return self._after_albums(result)
         for idle_step in (self._fallback, self._series):
             if idle_step is not None:
                 result = idle_step.process_next(worker_id=worker_id)
                 if result.get("processed"):
                     return result
+        return result
+
+    def _after_albums(self, result: dict[str, object]) -> dict[str, object]:
+        """Albums that all credit one MusicBrainz artist match their artist, whose albums are
+        then compared again under that match, as after any artist check."""
+        local_artist_id = result.get("local_artist_id")
+        if result.get("state") == "succeeded" and local_artist_id:
+            if self._artists.match_from_album_credits(local_artist_id=int(local_artist_id)):
+                self._albums.queue_artist(int(local_artist_id))
         return result
 
 

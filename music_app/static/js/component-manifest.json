@@ -1585,6 +1585,7 @@
     "js/runtime/musicbrainz-corrections.js": {
       "requires": [
         "js/button-component.js",
+        "js/navigation-tree.js",
         "js/runtime/album-artbox.js",
         "js/runtime/alert-components.js",
         "js/runtime/core-state-and-helpers.js",

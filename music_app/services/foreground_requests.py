@@ -152,6 +152,9 @@ class ForegroundRequestMiddleware:
             await self.app(scope, receive, send)
             return
         steps = {"arrived": perf_counter()}
+        from music_app.services import diag_stall_probe
+        diag_stall_probe.note_loop()
+        diag_key = diag_stall_probe.note_request(steps, scope)
         _started()
         counted = True
         handling = _handling_request.set(True)
@@ -160,6 +163,7 @@ class ForegroundRequestMiddleware:
         async def send_and_release(message):
             nonlocal counted
             if counted and message["type"] == "http.response.start":
+                steps["response_start"] = perf_counter()
                 counted = False
                 _finished()
                 _log_slow_request(scope, steps, message.get("status"))
@@ -168,6 +172,7 @@ class ForegroundRequestMiddleware:
         try:
             await self.app(scope, receive, send_and_release)
         finally:
+            diag_stall_probe.forget_request(diag_key)
             _request_steps.reset(timing)
             _handling_request.reset(handling)
             if counted:

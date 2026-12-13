@@ -316,6 +316,25 @@ if ($Gate -eq 'focused') {
         $groupProfile, $groupMode, $groupSeed = $targetGroups[$index].Name.Split('|')
         Invoke-MeasuredTargets ($targetGroups[$index].Group -join ',') $groupProfile "focused-$($index + 1)" $groupMode $groupSeed
     }
+    # DIAGNOSTIC ONLY (claude/diag-nav032-stall-probe): the Postgres server log's checkpoint and slow lines.
+    try {
+        Write-Host '::group::DIAG Postgres server log'
+        $service = Get-CimInstance Win32_Service | Where-Object { $_.Name -like 'postgresql-x64-*' } | Select-Object -First 1
+        Write-Host "service: $($service.Name) $($service.PathName)"
+        $dataDir = if ($service.PathName -match '-D\s+"([^"]+)"') { $Matches[1] } elseif ($env:PGDATA) { $env:PGDATA } else { '' }
+        Write-Host "data dir: $dataDir"
+        foreach ($name in @('log', 'pg_log')) {
+            $logDir = Join-Path $dataDir $name
+            if (Test-Path -LiteralPath $logDir) {
+                Get-ChildItem -LiteralPath $logDir | Sort-Object LastWriteTime | ForEach-Object {
+                    Write-Host "== $($_.FullName) $($_.Length)"
+                    Get-Content -LiteralPath $_.FullName | Select-String -Pattern 'checkpoint|duration|lock|slow|WARNING|ERROR|FATAL|autovacuum' | Select-Object -Last 400 | ForEach-Object { Write-Host $_.Line }
+                }
+            }
+        }
+        $conf = Join-Path $dataDir 'postgresql.auto.conf'
+        Get-ChildItem -LiteralPath $dataDir -Filter 'postgresql*.conf' | ForEach-Object { Write-Host "== $($_.Name)"; Get-Content -LiteralPath $_.FullName | Where-Object { $_ -match '^\s*[a-z_]+\s*=' } | ForEach-Object { Write-Host $_ } }
+    } catch { Write-Host "DIAG log read failed: $($_.Exception.Message)" } finally { Write-Host '::endgroup::' }
     Complete-Gate
 }
 

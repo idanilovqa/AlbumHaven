@@ -12,14 +12,17 @@ listed in tests/ci/functional-known-polluters.json:
 - app.playback_claims: the handover hub remembers a released holder per account and library for 15 s
   (playback_handover.PlaybackHandoverHub.remember_release).
 
-A restore writes only the worker account's rows that differ from the capture: it deletes the rows the
-test added or changed and inserts the captured rows that are no longer there as they were. Rows of any
-other account are never read or written. The functional write guard stays the judge: a row the restore
-does not put back byte for byte still shows as a write.
+A restore writes only the worker account's rows that differ from the capture, matched by primary key:
+it deletes the rows the test added, inserts the captured rows it removed, and updates the rows it
+changed in place. Listen history is restored only while the account has no Last.fm session (the retry
+worker's queue). Rows of any other account are never read or written. The functional write guard
+stays the judge: a row the restore does not put back byte for byte, such as the peaks of an image loop
+the test deleted, still shows as a write.
 
 CLI (the fixture's child process): ``--mode=capture --table=<name>...`` prints the capture as JSON;
-``--mode=restore`` reads that capture, unchanged, on stdin and prints the rows it deleted and inserted
-per table. The database URL comes from ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL and is never printed.
+``--mode=restore`` reads that capture, unchanged, on stdin and prints the rows it deleted, inserted
+and updated per table. The database URL comes from ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL and is
+never printed.
 """
 
 from __future__ import annotations
@@ -38,7 +41,13 @@ TABLES = (
     "app.user_client_layout_preferences",
     "app.user_appearance_preferences",
     "app.playback_last_played",
+    "app.saved_loops",
+    "app.saved_loop_orders",
+    "integration.listen_history",
 )
+# The Last.fm retry worker keeps a per-account queue of the listens it still has to send, so listen
+# history is restored only while the account has no Last.fm session.
+SESSIONLESS_TABLES = frozenset({"integration.listen_history"})
 
 
 def _identifier(table: str) -> sql.Identifier:
@@ -73,9 +82,25 @@ def capture(connection: Any, tables: list[str]) -> str:
     return f'{{"account_id": {account_id}, "rows": {{{", ".join(rows)}}}}}'
 
 
+def _columns(connection: Any, table: str) -> tuple[list[str], list[str], list[str]]:
+    """The table's writable columns, its primary key and its identity columns, from the catalog."""
+    rows = _cursor(connection).execute("""
+        select attribute.attname, coalesce(attribute.attnum = any(index.indkey), false), attribute.attidentity <> ''
+        from pg_attribute attribute
+        left join pg_index index on index.indrelid = attribute.attrelid and index.indisprimary
+        where attribute.attrelid = %s::regclass and attribute.attnum > 0 and not attribute.attisdropped
+          and attribute.attgenerated = ''
+        order by attribute.attnum""", (table,)).fetchall()
+    return [row[0] for row in rows], [row[0] for row in rows if row[1]], [row[0] for row in rows if row[2]]
+
+
 def restore(connection: Any, snapshot: str) -> dict[str, dict[str, int]]:
-    """Deletes the worker account's rows whose text is not in the capture, then inserts the captured rows
-    no longer there. Rows compare by their text, as the write guard fingerprints them."""
+    """Writes back the worker account's rows that differ from the capture, matched by primary key: rows
+    absent from the capture are deleted, captured rows no longer there are inserted with their own
+    identity values, and changed rows are updated in place (so rows that reference them, such as a
+    loop's peaks, survive). Rows compare by their text, as the write guard fingerprints them. Identity
+    sequences are left alone; a capture holding a value above its sequence is refused, so later inserts
+    cannot collide with a restored row."""
     document = json.loads(snapshot)
     account_id = int(document["account_id"])
     if worker_account(connection) != account_id:
@@ -84,24 +109,50 @@ def restore(connection: Any, snapshot: str) -> dict[str, dict[str, int]]:
     with connection.transaction():
         for table in document["rows"]:
             identifier = _identifier(table)
+            if table in SESSIONLESS_TABLES and _cursor(connection).execute(
+                    "select exists (select 1 from integration.lastfm_sessions where account_id = %s)",
+                    (account_id,)).fetchone()[0]:
+                raise RuntimeError(f"{table} cannot be restored under a Last.fm session")
+            columns, key, identities = _columns(connection, table)
             cursor = _cursor(connection)
             captured = sql.SQL(
-                "select captured from jsonb_populate_recordset(null::{}, (%s::jsonb -> 'rows' -> %s)) captured"
-            ).format(identifier)
-            foreign = cursor.execute(sql.SQL("select count(*) from ({}) rows where (rows.captured).account_id <> %s")
-                                     .format(captured), (snapshot, table, account_id)).fetchone()[0]
+                "jsonb_populate_recordset(null::{}, (%s::jsonb -> 'rows' -> %s)) captured").format(identifier)
+            source = (snapshot, table)
+            foreign = cursor.execute(sql.SQL("select count(*) from {} where captured.account_id <> %s")
+                                     .format(captured), (*source, account_id)).fetchone()[0]
             if foreign:
                 raise RuntimeError(f"the capture of {table} holds another account's row")
+            for column in identities:
+                above = cursor.execute(sql.SQL(
+                    "select coalesce(max(captured.{column}) > coalesce("
+                    "pg_sequence_last_value(pg_get_serial_sequence(%s, %s)::regclass), 0), false) from {captured}"
+                ).format(column=sql.Identifier(column), captured=captured), (table, column, *source)).fetchone()[0]
+                if above:
+                    raise RuntimeError(f"the capture of {table} holds {column} values its sequence never issued")
+            same_key = sql.SQL(" and ").join(
+                sql.SQL("saved.{column} = captured.{column}").format(column=sql.Identifier(column)) for column in key)
             deleted = cursor.execute(sql.SQL(
                 "delete from {table} saved where saved.account_id = %s "
-                "and saved::text <> all(array(select (rows.captured)::text from ({captured}) rows))"
-            ).format(table=identifier, captured=captured), (account_id, snapshot, table)).rowcount
+                "and not exists (select 1 from {captured} where {same_key})"
+            ).format(table=identifier, captured=captured, same_key=same_key), (account_id, *source)).rowcount
+            names = sql.SQL(", ").join(sql.Identifier(column) for column in columns)
+            selected = sql.SQL(", ").join(sql.SQL("captured.{}").format(sql.Identifier(column)) for column in columns)
+            # Inserted before the updates, so a changed row can point at a restored one again (a loop cut
+            # from a loop the case deleted); one statement inserts a loop and the loop it was cut from
+            # together, since foreign keys are checked at the statement's end.
             inserted = cursor.execute(sql.SQL(
-                "insert into {table} select (rows.captured).* from ({captured}) rows "
-                "where not exists (select 1 from {table} saved where saved.account_id = %s "
-                "and saved::text = (rows.captured)::text)"
-            ).format(table=identifier, captured=captured), (snapshot, table, account_id)).rowcount
-            counts[table] = {"deleted": deleted, "inserted": inserted}
+                "insert into {table} ({names}) overriding system value select {selected} from {captured} "
+                "where not exists (select 1 from {table} saved where {same_key})"
+            ).format(table=identifier, names=names, captured=captured, same_key=same_key, selected=selected),
+                source).rowcount
+            updated = cursor.execute(sql.SQL(
+                "update {table} saved set {assignments} from {captured} "
+                "where saved.account_id = %s and {same_key} and saved::text <> captured::text"
+            ).format(table=identifier, captured=captured, same_key=same_key, assignments=sql.SQL(", ").join(
+                sql.SQL("{column} = captured.{column}").format(column=sql.Identifier(column))
+                for column in columns if column not in key
+            )), (*source, account_id)).rowcount
+            counts[table] = {"deleted": deleted, "updated": updated, "inserted": inserted}
     return counts
 
 

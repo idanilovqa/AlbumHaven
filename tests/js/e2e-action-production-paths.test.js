@@ -4438,6 +4438,7 @@ test('gallery album scroll uses directional wheel input when an attached virtual
       intersects: false,
       offscreen: true,
       scrollDirection: 1,
+      gallery: { scrollTop: 120, maxScrollTop: 1800 },
     },
     {
       attached: true,
@@ -4558,6 +4559,7 @@ test('gallery target viewport snapshot measures attached card and stable gallery
     width: 600,
     height: 500,
   });
+  Object.assign(gallery, { scrollTop: 240, clientHeight: 500, scrollHeight: 1800 });
   const card = new FakeElement({
     left: 40,
     top: 80,
@@ -4597,6 +4599,7 @@ test('gallery target viewport snapshot measures attached card and stable gallery
         intersects: true,
         offscreen: false,
         scrollDirection: 0,
+        gallery: { scrollTop: 240, maxScrollTop: 1300 },
       },
     );
     assert.equal(evaluateAllCalls, 1);
@@ -4660,6 +4663,7 @@ test('gallery album scroll accepts a target that intersects after the final atta
         intersects: false,
         offscreen: true,
         scrollDirection: -1,
+        gallery: { scrollTop: 1000, maxScrollTop: 100000 },
       };
     }
     return {
@@ -4839,6 +4843,47 @@ test('gallery album scroll stops after exhausting the measured scroll boundary',
   assert.equal(scrollTop, 1350);
 });
 
+test('gallery album scroll judges the boundary on the geometry the target was measured against', async () => {
+  // FTC-ARTIST-FAMILY-019: the target was measured above the viewport before the virtual grid reset the
+  // new artist's gallery to the top; a scroll read after the reset said "at the top" and the helper
+  // failed after 0 scroll actions instead of following the target.
+  const moduleUrl = pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/galleryActions.js')).href;
+  const { GalleryActions } = await import(moduleUrl);
+  const wheelDeltas = [];
+  const movementWaits = [];
+  const viewportStates = [
+    { attached: true, detached: false, intersects: false, offscreen: true, scrollDirection: -1,
+      gallery: { scrollTop: 750, maxScrollTop: 750 } },
+    { attached: true, detached: false, intersects: false, offscreen: true, scrollDirection: 1,
+      gallery: { scrollTop: 0, maxScrollTop: 750 } },
+    { attached: true, detached: false, intersects: false, offscreen: true, scrollDirection: 1,
+      gallery: { scrollTop: 0, maxScrollTop: 750 } },
+    { attached: true, detached: false, intersects: true, offscreen: false, scrollDirection: 0,
+      gallery: { scrollTop: 450, maxScrollTop: 750 } },
+  ];
+  let scrollTop = 0;
+  const actions = new GalleryActions({
+    async waitForGalleryScrollMovement(previousScrollTop, direction) {
+      movementWaits.push([previousScrollTop, direction]);
+    },
+    sectionByArtistHeading() {
+      return { getByRole: () => ({ first: () => ({ async count() { return 1; } }) }) };
+    },
+  });
+  actions.readGalleryScrollState = async () => ({ scrollTop, clientHeight: 600, maxScrollTop: 750 });
+  actions.scrollGalleryBy = async (deltaY) => {
+    wheelDeltas.push(deltaY);
+    scrollTop = Math.max(0, Math.min(750, scrollTop + deltaY));
+  };
+  actions.readAlbumGalleryViewportState = async () => viewportStates.shift();
+
+  await actions.scrollToAlbumUnderHeading('Control Signal Partner', 'Control Partner Solo');
+
+  assert.equal(viewportStates.length, 0);
+  assert.deepEqual(wheelDeltas, [-450, 450]);
+  assert.deepEqual(movementWaits, [[0, -1], [0, 1]]);
+});
+
 test('gallery album scroll fails after bounded attempts while an attached target stays non-intersecting', async () => {
   const moduleUrl = pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/galleryActions.js')).href;
   const { GalleryActions } = await import(moduleUrl);
@@ -4868,6 +4913,7 @@ test('gallery album scroll fails after bounded attempts while an attached target
       intersects: false,
       offscreen: true,
       scrollDirection: 1,
+      gallery: { scrollTop: 120, maxScrollTop: 1800 },
     };
   };
 

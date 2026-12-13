@@ -1422,9 +1422,11 @@ export class GalleryActions {
         if (lastViewportState.attached) {
           const targetDirection = Number(lastViewportState.scrollDirection || direction) < 0 ? -1 : 1;
           const scrollState = await this.readGalleryScrollState();
+          // The boundary comes from the target's own snapshot; the wheel starts from the fresh position.
+          const targetGallery = lastViewportState.gallery;
           const reachedBoundary = targetDirection > 0
-            ? scrollState.scrollTop >= scrollState.maxScrollTop - 2
-            : scrollState.scrollTop <= 2;
+            ? targetGallery.scrollTop >= targetGallery.maxScrollTop - 2
+            : targetGallery.scrollTop <= 2;
           if (reachedBoundary) {
             if (await reconcileBoundary(targetDirection, scrollState)) continue;
             break;

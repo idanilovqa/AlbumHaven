@@ -1254,6 +1254,13 @@ export class GalleryPage extends BasePage {
         if (!(galleryBounds.width > 0 && galleryBounds.height > 0)) {
           throw new Error('Expected the gallery scroll surface to be visible.');
         }
+        // The gallery geometry the card was measured against. The virtual grid moves its scroll position in a
+        // later frame after a render (row measurement, then the reset to the top or the anchor restore), so a
+        // scroll position read separately can belong to another layout than the card's direction.
+        const gallery = {
+          scrollTop: galleryScroll.scrollTop,
+          maxScrollTop: Math.max(0, galleryScroll.scrollHeight - galleryScroll.clientHeight),
+        };
         if (!(cardBounds.width > 0 && cardBounds.height > 0)) {
           return {
             attached: true,
@@ -1261,6 +1268,7 @@ export class GalleryPage extends BasePage {
             intersects: false,
             offscreen: true,
             scrollDirection: 0,
+            gallery,
           };
         }
         const intersects = detailsAction
@@ -1288,6 +1296,7 @@ export class GalleryPage extends BasePage {
           intersects,
           offscreen: !intersects,
           scrollDirection,
+          gallery,
         };
       },
       { galleryScrollSelector: this.galleryScrollSelector, detailsAction, titleSelector },

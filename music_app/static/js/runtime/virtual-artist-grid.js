@@ -2113,6 +2113,7 @@ class VirtualArtistGrid {
     section.blockHeights = Array.isArray(previousSection.blockHeights) ? previousSection.blockHeights.slice() : [];
     section.blockMeasureKeys = Array.isArray(previousSection.blockMeasureKeys) ? previousSection.blockMeasureKeys.slice() : [];
     section.measuredBlockKeys = Array.isArray(previousSection.measuredBlockKeys) ? previousSection.measuredBlockKeys.slice() : [];
+    section.carriedBlockKeys = Array.isArray(previousSection.carriedBlockKeys) ? previousSection.carriedBlockKeys.slice() : [];
   }
 
   // A root gallery continuation replaces the trailing sections showing
@@ -2410,15 +2411,12 @@ class VirtualArtistGrid {
   layoutArtistSection(section, { rowGeometryKey, mobileGeometry, displayMode, estimatedRowHeight }) {
     // Measurements only survive while the card geometry stays the same.
     // In particular, picture-only rows are square from their first render.
-    if (section.rowGeometryKey !== rowGeometryKey) {
-      section.blockHeights = [];
-      section.blockMeasureKeys = [];
-      section.measuredBlockKeys = [];
-    }
+    if (section.rowGeometryKey !== rowGeometryKey) this.carryOrDropRowMeasurements(section, rowGeometryKey, displayMode);
     section.rowGeometryKey = rowGeometryKey;
     const blocks = this.getBlocksForSection(section);
     const previousMeasureKeys = Array.isArray(section.blockMeasureKeys) ? section.blockMeasureKeys : [];
     const previousMeasuredKeys = Array.isArray(section.measuredBlockKeys) ? section.measuredBlockKeys : [];
+    const previousCarriedKeys = Array.isArray(section.carriedBlockKeys) ? section.carriedBlockKeys : [];
     const nextMeasureKeys = blocks.map((block) => this.getBlockMeasureKey(block));
     section.blocksData = blocks;
     const previousBlockHeights = Array.isArray(section.blockHeights)
@@ -2432,7 +2430,7 @@ class VirtualArtistGrid {
       if (block.kind === 'subheading') return this.subsectionLabelHeight;
       const measureKey = nextMeasureKeys[index];
       const hasMeasuredHeight = previousMeasureKeys[index] === measureKey
-        && previousMeasuredKeys[index] === measureKey
+        && (previousMeasuredKeys[index] === measureKey || previousCarriedKeys[index] === measureKey)
         && Number(previousBlockHeights[index]) > 0;
       return hasMeasuredHeight ? Number(previousBlockHeights[index]) : sectionEstimatedRowHeight;
     });
@@ -2440,8 +2438,42 @@ class VirtualArtistGrid {
     section.measuredBlockKeys = nextMeasureKeys.map((key, index) => (
       previousMeasureKeys[index] === key ? String(previousMeasuredKeys[index] || '') : ''
     ));
+    section.carriedBlockKeys = nextMeasureKeys.map((key, index) => (
+      previousMeasureKeys[index] === key ? String(previousCarriedKeys[index] || '') : ''
+    ));
     this.layoutSectionBlocks(section);
     this.sectionByKey.set(section.sectionKey, section);
+  }
+
+  // A width change that keeps the mode and the columns changes every card by the same width, and so every row by
+  // that difference in its square artwork. The rows keep their measured heights moved by it, to be measured again
+  // when drawn. Falling back to the estimate instead laid out every row above a deep gallery again, and a one-pixel
+  // resize moved it 40 artists back (FTC-GALLERY-NAV-036). List rows, and other geometry changes, are measured anew.
+  carryOrDropRowMeasurements(section, rowGeometryKey, displayMode) {
+    const [previousMode, previousColumns, previousTrack] = String(section.rowGeometryKey || '').split(':');
+    const [, columns, track] = String(rowGeometryKey).split(':');
+    const heightChange = Number(track) - Number(previousTrack);
+    if (displayMode === 'list' || previousMode !== displayMode || previousColumns !== columns
+      || !Number.isFinite(heightChange) || !Array.isArray(section.blockHeights)) {
+      section.blockHeights = [];
+      section.blockMeasureKeys = [];
+      section.measuredBlockKeys = [];
+      section.carriedBlockKeys = [];
+      return;
+    }
+    const measureKeys = Array.isArray(section.blockMeasureKeys) ? section.blockMeasureKeys : [];
+    const known = (index) => {
+      const key = String(measureKeys[index] || '');
+      return key.startsWith('row:') && (section.measuredBlockKeys?.[index] === key || section.carriedBlockKeys?.[index] === key)
+        ? key : '';
+    };
+    section.carriedBlockKeys = measureKeys.map((_key, index) => known(index));
+    section.blockHeights = section.blockHeights.map((height, index) => (
+      section.carriedBlockKeys[index] ? Number(height) + heightChange : height
+    ));
+    section.measuredBlockKeys = measureKeys.map((key, index) => (
+      String(key || '').startsWith('row:') ? '' : String(section.measuredBlockKeys?.[index] || '')
+    ));
   }
 
   layoutSectionBlocks(section) {
@@ -2474,6 +2506,7 @@ class VirtualArtistGrid {
       section.blockHeights = section.blockHeights.map((height, index) => {
         const measureKey = String(section.blockMeasureKeys?.[index] || '');
         return measureKey.startsWith('row:') && section.measuredBlockKeys?.[index] !== measureKey
+          && section.carriedBlockKeys?.[index] !== measureKey
           ? measuredRowHeight
           : height;
       });
@@ -2695,7 +2728,7 @@ class VirtualArtistGrid {
         return;
       }
       if (deferredResizeOptions) {
-        this.onResize(deferredResizeOptions);
+        this.onResize({ ...deferredResizeOptions, reflowAnchor: deferredReflowAnchor });
         this.stabilizeReflowAnchor(deferredReflowAnchor);
         return;
       }
@@ -2736,8 +2769,8 @@ class VirtualArtistGrid {
     const anchor = preservedAnchor === undefined
       ? this.captureScrollAnchor()
       : preservedAnchor;
-    if (resizeOptions) this.onResize(resizeOptions);
-    this.onResize({ artistTreeSettlement: true });
+    if (resizeOptions) this.onResize({ ...resizeOptions, reflowAnchor: anchor });
+    this.onResize({ artistTreeSettlement: true, reflowAnchor: anchor });
     this.stabilizeReflowAnchor(anchor);
     this.dropScrollAnchorVisualPhase();
     const kept = this._artistTreeFoldAnchor;
@@ -2942,6 +2975,9 @@ class VirtualArtistGrid {
     }
     this._deferredResizeOptions = null;
     if (isArtistTreeTransitioning() && !options.artistTreeSettlement) return;
+    // The card at the top of the gallery keeps its place through the new layout, unless the caller passes the
+    // anchor it restores itself afterwards (`reflowAnchor`).
+    const anchor = 'reflowAnchor' in options ? null : this.captureScrollAnchor();
     this.lastKey = '';
     const before = { layoutWidthBefore: this._layoutWidth, columnsBefore: this.columns, cardTrackWidthBefore: this.cardTrackWidth };
     if (this.recalculate(options) === false) return;
@@ -2950,6 +2986,7 @@ class VirtualArtistGrid {
     });
     this.render(true);
     this.scheduleMeasureRows(true);
+    this.stabilizeReflowAnchor(anchor);
   }
 
   render(force = false, options = {}) {

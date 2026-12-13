@@ -108,6 +108,7 @@ class PolicyEvaluator:
         )
         if (
             context.action.startswith("system.preview_storage.")
+            or context.action.startswith("system.library_watch_recovery.")
             or context.action == "system.android_sandbox_rebuild"
         ) and not actor.is_bootstrap_owner:
             return False, "bootstrap_only"

@@ -114,6 +114,11 @@ test('shared row escapes labels and preserves selected links and counts', () => 
   assert.doesNotMatch(markup, /role="treeitem"/);
 });
 
+test('shared separator renders accessible palette-owned navigation markup', () => {
+  const markup = harness().renderSeparator({ label: 'Loose <Tracks>' });
+  assert.equal(markup, '<div class="navigation-tree-separator" role="separator" aria-label="Loose &lt;Tracks&gt;"></div>');
+});
+
 test('panel rows retain descriptive metadata without an artwork column',()=>{
   const html=harness().renderItem({variant:'panel',action:true,label:'Loop created',subtitle:'Album Haven',year:'Sep 9, 10:42'});
   assert.match(html,/utility-list-item-meta[^>]*>[\s\S]*utility-list-item-subtitle[^>]*>Album Haven<\/span>[\s\S]*utility-list-item-year[^>]*>Sep 9, 10:42<\/span>/);
@@ -283,16 +288,34 @@ test('retained navigation metadata keeps subtitle and year structure through upd
 
 test('an artist row shows its secondary label dimmed after the escaped label (approved J3)', () => {
   const tree = harness();
-  const html = tree.renderItem({ label: '天門', secondaryLabel: '(Tenmon <b>)', key: 'artist:天門', count: 5 });
-  assert.match(html, /<span class="navigation-tree-label artist-name-label">天門 <span class="navigation-tree-label-secondary">\(Tenmon &lt;b&gt;\)<\/span><\/span>/);
-  assert.doesNotMatch(tree.renderItem({ label: 'Angra', key: 'artist:Angra' }), /navigation-tree-label-secondary/);
+  const html = tree.renderItem({ label: '星門', secondaryLabel: '(Seimon <b>)', key: 'artist:星門', count: 5 });
+  assert.match(html, /<span class="navigation-tree-label artist-name-label">星門 <span class="navigation-tree-label-secondary">\(Seimon &lt;b&gt;\)<\/span><\/span>/);
+  assert.doesNotMatch(tree.renderItem({ label: 'Avlen', key: 'artist:Avlen' }), /navigation-tree-label-secondary/);
 });
 
-test('1D-1: a row with a romanized name stays one line at its normal height, cut with an ellipsis; other rows still wrap', () => {
+test('1D-1: a row with a romanized name stays one line at its normal height, cut with an ellipsis', () => {
   const css = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/navigation-tree.css'), 'utf8');
   assert.match(css, /\.artist-link \.navigation-tree-label:has\(> \.navigation-tree-label-secondary\) \{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis; \}/);
-  // Negative: the plain artist label keeps the shared wrapping rule (base.css), untouched here.
+  // The plain artist label keeps the shared rule (base.css), untouched here: since the owner's 2026-11-18 rule every
+  // tree row keeps one line and truncates.
   const base = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/base.css'), 'utf8');
-  assert.match(base, /\.artist-link \.artist-name-label \{[^}]*white-space: normal;/);
+  assert.match(base, /\.artist-link \.artist-name-label \{[^}]*white-space: nowrap;/);
   assert.doesNotMatch(css, /\.artist-name-label \{[^}]*nowrap/);
+});
+
+test('a disabled row cannot be opened and the empty answer is a compact status (owner 2026-11-21)', () => {
+  const tree = harness();
+  const button = tree.renderItem({ label: 'All Loose Tracks', key: 'all', action: true, variant: 'panel', count: 0, disabled: true });
+  assert.match(button, /<button [^>]*disabled="disabled"/);
+  const link = tree.renderItem({ label: 'All artists', key: 'all-artists', href: '/?surface=albums', disabled: true });
+  assert.match(link, /aria-disabled="true"/);
+  assert.match(link, /tabindex="-1"/);
+  assert.doesNotMatch(link, /href=/);
+  assert.doesNotMatch(tree.renderItem({ label: 'All artists', key: 'a', href: '/' }), /disabled/);
+  assert.equal(tree.renderEmpty({ text: 'No <match>' }), '<p class="navigation-tree-empty" role="status">No &lt;match&gt;</p>');
+  const css = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/navigation-tree.css'), 'utf8');
+  assert.match(css, /\.navigation-tree-item:disabled, \.navigation-tree-item\[aria-disabled="true"\] \{[^}]*pointer-events: none/);
+  assert.match(css, /\.navigation-tree-empty \{ margin: 0; padding: 8px 13px;/);
+  // Owner 2026-11-22: 'In the tree "no match found" should be center-aligned'.
+  assert.match(css, /\.navigation-tree-empty \{[^}]*text-align: center;/);
 });

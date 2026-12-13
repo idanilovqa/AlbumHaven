@@ -15,8 +15,29 @@ from music_app.services.library_event_coordinator import (
     CoordinatorProblem,
     TargetedMove,
     TargetedReconciliationRequest,
+    merge_file_count_changes,
 )
 from music_app.services.runtime_shutdown import create_daemon_executor
+
+
+class LibraryRootUnavailableError(OSError):
+    """A catch-up could not access one configured library root."""
+
+    def __init__(self, root_id: str) -> None:
+        self.root_id = str(root_id or "").strip()
+        super().__init__(f"Library watcher catch-up root is unavailable: {self.root_id}")
+
+
+class LibraryCatchUpRootsFailedError(RuntimeError):
+    """A whole-root catch-up tried every root of its batch; these failed, the rest recovered."""
+
+    def __init__(self, *, failed: frozenset[str], unavailable: frozenset[str]) -> None:
+        self.failed = frozenset(failed)
+        self.unavailable = frozenset(unavailable)
+        super().__init__(
+            f"Library watcher catch-up failed for roots {sorted(self.failed)};"
+            f" unavailable: {sorted(self.unavailable)}"
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +115,23 @@ class TargetedReconciliationScheduler:
                     self._record_problems("overflow", overflow_roots)
         if dispatch is not None:
             self._dispatch_request(dispatch)
+        return True
+
+    def request_catch_up(self, root_ids: frozenset[str]) -> bool:
+        """Admit already-recorded watcher failures to the serial recovery lane."""
+        roots = {str(root_id).strip() for root_id in root_ids if str(root_id).strip()}
+        dispatch = False
+        with self._lock:
+            if self._stopped or not roots:
+                return False
+            self._failed_catch_up_roots.difference_update(roots)
+            self._catch_up_roots.update(roots)
+            if not self._active:
+                self._active = True
+                self._idle.clear()
+                dispatch = True
+        if dispatch:
+            self._advance()
         return True
 
     def wait_for_idle(self, *, timeout: float | None = None) -> bool:
@@ -175,20 +213,38 @@ class TargetedReconciliationScheduler:
     def _complete_catch_up(self, completed: Future, batch: _CatchUpBatch) -> None:
         try:
             completed.result()
-        except Exception:
+        except LibraryCatchUpRootsFailedError as error:
+            # Each root's own outcome: only the roots that failed stay marked (sandbox1, 2026-12-07).
+            self._logger.exception("Library watcher catch-up failed.")
+            failed = error.failed & batch.root_ids
+            unavailable = error.unavailable & batch.root_ids
+            with self._lock:
+                self._failed_catch_up_roots.update(failed | unavailable)
+            self._record_problems("root_unavailable", unavailable)
+            self._record_problems("reconciliation_failed", failed)
+            self._clear_recovered_roots(batch.root_ids - failed - unavailable)
+        except Exception as error:
             self._logger.exception("Library watcher catch-up failed.")
             with self._lock:
                 self._failed_catch_up_roots.update(batch.root_ids)
-            self._record_problems("reconciliation_failed", batch.root_ids)
-        else:
-            try:
-                self._clear_recovered(batch.root_ids)
-            except Exception:
-                self._logger.exception("Unable to clear recovered library watcher health.")
-                with self._lock:
-                    self._failed_catch_up_roots.update(batch.root_ids)
+            if isinstance(error, LibraryRootUnavailableError) and error.root_id in batch.root_ids:
+                self._record_problems("root_unavailable", frozenset({error.root_id}))
+            else:
                 self._record_problems("reconciliation_failed", batch.root_ids)
+        else:
+            self._clear_recovered_roots(batch.root_ids)
         self._advance()
+
+    def _clear_recovered_roots(self, root_ids: frozenset[str]) -> None:
+        if not root_ids:
+            return
+        try:
+            self._clear_recovered(root_ids)
+        except Exception:
+            self._logger.exception("Unable to clear recovered library watcher health.")
+            with self._lock:
+                self._failed_catch_up_roots.update(root_ids)
+            self._record_problems("reconciliation_failed", root_ids)
 
     def _advance(self) -> None:
         request: TargetedReconciliationRequest | None = None
@@ -265,6 +321,7 @@ def _merge_requests(
         deleted_subtrees=earlier.deleted_subtrees | later.deleted_subtrees,
         moves=tuple(moves.values()),
         preserved_subtrees=earlier.preserved_subtrees | later.preserved_subtrees,
+        file_count_changes=merge_file_count_changes(earlier.file_count_changes, later.file_count_changes),
     )
 
 

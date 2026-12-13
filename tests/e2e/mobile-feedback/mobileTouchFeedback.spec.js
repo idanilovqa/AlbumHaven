@@ -1,5 +1,6 @@
 import { test, expect } from '../fixtures/mobileFeedbackTest.js';
 import { MobileTouchFeedbackPage } from '../poms/mobileTouchFeedbackPage.js';
+import { waitForSettledMotion } from '../helpers/settledMotion.js';
 
 for (const palette of ['black', 'parchment-pine']) {
   test(`phone touch boundaries, shared drawers and compact footer in ${palette}`, async ({ page, app, snapshot }) => {
@@ -28,6 +29,8 @@ for (const palette of ['black', 'parchment-pine']) {
     await phone.notificationOpen.click();
     await expect(phone.notificationPanel).toBeVisible();
     await expect(phone.notificationActions).toHaveCount(2);
+    // The drawer is visible from the first frame of its slide; measure it at rest.
+    await waitForSettledMotion(phone.notificationPanel);
     for (const action of await phone.notificationActions.all()) {
       const bounds = await action.boundingBox();
       expect(bounds.width).toBe(40); expect(bounds.height).toBe(40);
@@ -76,6 +79,17 @@ for (const [width, palette] of [[390, 'black'], [320, 'parchment-pine']]) {
     await phone.searchButton.tap();
     await expect(phone.searchInput).toBeFocused();
     await expect(phone.searchInput).toHaveValue('Sixteen Horizons');
+    for (let reopen = 0; reopen < 3; reopen += 1) {
+      await phone.searchInput.press('Home');
+      await phone.searchInput.press('Escape');
+      await phone.expectSearchCollapsed('Sixteen Horizons');
+      await phone.searchButton.tap();
+      await expect(phone.searchInput).toBeFocused();
+      await phone.searchInput.press('!');
+      await expect(phone.searchInput).toHaveValue('Sixteen Horizons!');
+      await phone.searchInput.press('Backspace');
+      await expect(phone.searchInput).toHaveValue('Sixteen Horizons');
+    }
     await phone.expectExpandedSearchLeavesSettings();
     await snapshot(`117-search-reserves-settings-${width}`);
     await phone.settingsButton.tap();
@@ -125,7 +139,7 @@ for (const palette of ['black', 'parchment-pine']) {
     await expect(phone.familyPanel).not.toBeVisible();
     await phone.browseArtist('Northlight & The Lumen Trio');
     await expect(phone.galleryContextName).toHaveText('Northlight & The Lumen Trio family');
-    await phone.expectGalleryTextColumn(false);
+    await phone.expectGalleryTextColumn();
     await snapshot(`121-long-artist-text-column-${palette}`);
   });
 }

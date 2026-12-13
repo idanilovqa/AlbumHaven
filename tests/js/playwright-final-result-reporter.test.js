@@ -4,6 +4,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 const PlaywrightFinalResultReporter = require('../../scripts/playwright-final-result-reporter.cjs');
 const { FINAL_RESULT_MARKER } = PlaywrightFinalResultReporter;
@@ -15,7 +16,7 @@ function parseReporterPayloads(output) {
     .map((line) => JSON.parse(line.slice(FINAL_RESULT_MARKER.length).trim()));
 }
 
-function runBrowserlessPlaywrightProbe(specSource) {
+function runBrowserlessPlaywrightProbe(specSource, { retries = 0, failOnFlakyTests = false, timeoutMs = 10000 } = {}) {
   const repoRoot = path.resolve(__dirname, '..', '..');
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-playwright-reporter-probe-'));
   const reporterPath = path.join(repoRoot, 'scripts', 'playwright-final-result-reporter.cjs');
@@ -28,7 +29,8 @@ function runBrowserlessPlaywrightProbe(specSource) {
       testDir: ${JSON.stringify(tempRoot)},
       testMatch: 'probe.spec.mjs',
       workers: 1,
-      retries: 0,
+      retries: ${retries},
+      failOnFlakyTests: ${failOnFlakyTests},
       reporter: [[${JSON.stringify(reporterPath)}, { nonce: 'browserless-probe' }]],
     };
   `, 'utf8');
@@ -41,7 +43,7 @@ function runBrowserlessPlaywrightProbe(specSource) {
     ], {
       cwd: repoRoot,
       encoding: 'utf8',
-      timeout: 10000,
+      timeout: timeoutMs,
       windowsHide: true,
     });
   } finally {
@@ -216,6 +218,36 @@ test('final result reporter keeps only the terminal retry outcome for each test'
     skipped: 0,
     errors: 0,
   });
+});
+
+test('a pass on retry fails every result phase when failOnFlakyTests is set', () => {
+  const run = (failOnFlakyTests) => {
+    const writes = [];
+    const reporter = new PlaywrightFinalResultReporter({ nonce: 'n', stdout: { write: (text) => writes.push(String(text)) } });
+    const flakyTest = { id: 'flaky', retries: 1, expectedStatus: 'passed' };
+    reporter.onBegin({ failOnFlakyTests }, { allTests: () => [flakyTest] });
+    reporter.onTestEnd(flakyTest, { status: 'failed', retry: 0 });
+    reporter.onTestEnd(flakyTest, { status: 'passed', retry: 1 });
+    return parseReporterPayloads(writes.join(''));
+  };
+  assert.deepEqual(run(true).map(({ phase, status, failed }) => [phase, status, failed]), [['tests-complete', 'failed', 1]]);
+  assert.deepEqual(run(false).map(({ phase, status, failed }) => [phase, status, failed]), [['tests-complete', 'passed', 0]]);
+});
+
+test('browserless Playwright with one retry and failOnFlakyTests exits nonzero for a pass on retry', () => {
+  const playwrightTestUrl = pathToFileURL(path.resolve(__dirname, '..', '..', 'node_modules', '@playwright', 'test', 'index.mjs')).href;
+  const result = runBrowserlessPlaywrightProbe(`
+    import { test } from ${JSON.stringify(playwrightTestUrl)};
+    test('passes only on retry', ({}, testInfo) => {
+      if (testInfo.retry === 0) throw new Error('first attempt fails');
+    });
+  `, { retries: 1, failOnFlakyTests: true, timeoutMs: 60000 });
+  assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(
+    parseReporterPayloads(result.stdout).map(({ phase, status }) => [phase, status]),
+    [['tests-complete', 'failed'], ['run-final', 'failed']],
+    result.stdout + result.stderr,
+  );
 });
 
 test('final result reporter follows Playwright expectedStatus semantics for test.fail', () => {

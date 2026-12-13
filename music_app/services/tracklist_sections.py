@@ -1,9 +1,9 @@
 """Tracklist sub-sections from the matched release (MusicBrainz Delivery 2, S8).
 
-A sub-section is a named part of one disc, such as "Where Dead Angels Lie" for tracks 9-13 of
-Dissection's one-disc "Storm of the Light's Bane / Where Dead Angels Lie" (owner 2026-11-08).
+A sub-section is a named part of one disc, such as "Bonus EP" for tracks 9-13 of
+a one-disc "Album / Bonus EP".
 It is not a CD: a name that starts a local disc names that disc, never a section, and a name
-like "CD 2" never becomes one (owner 2026-11-15, after the Alien mix-up).
+like "CD 2" never becomes one (two discs are no sections).
 
 Sources, in order, never tags:
 1. MusicBrainz medium titles, when several media of the release make up one local disc.
@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta
 
-# Discogs unavailable (owner 2026-11-16): hourly for a day, then daily, never after a week.
+# Discogs unavailable: hourly for a day, then daily, never after a week.
 _HOURLY_FOR = timedelta(hours=24)
 _RETRIES_END_AFTER = timedelta(days=7)
 
@@ -54,7 +54,7 @@ def _sections(discs: list[list[dict[str, object]]], remote: list[list[str | None
 
 
 def musicbrainz_names_media(release: dict[str, object] | None) -> bool:
-    """MusicBrainz names a section or a CD: then Discogs is not asked (owner 2026-11-08)."""
+    """MusicBrainz names a section or a CD: then Discogs is not asked."""
     return any(str(medium.get("title") or "").strip()
                for medium in (release or {}).get("media") or [] if isinstance(medium, dict))
 
@@ -76,7 +76,7 @@ def musicbrainz_sections(discs: list[list[dict[str, object]]],
 
 
 def wants_discogs_sections(title: object, release: dict[str, object] | None) -> bool:
-    """A title with " / " suggests two albums on one disc (owner 2026-11-08)."""
+    """A title with " / " suggests two albums on one disc."""
     return " / " in str(title or "") and not musicbrainz_names_media(release)
 
 

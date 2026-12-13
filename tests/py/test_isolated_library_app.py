@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import ast
 import hashlib
 import http.client
@@ -8,8 +7,8 @@ import io
 import json
 import math
 import os
+import shutil
 from pathlib import Path, PurePosixPath, PureWindowsPath
-import struct
 import sys
 import threading
 import time
@@ -31,14 +30,25 @@ from music_app.services.cover_provider_matching import album_name_in_alt
 from music_app.services.library import build_albums_from_file_cache
 from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_enrichment import resolve_artist
+from music_app.services.playback_encoded import open_encoded_stream
 from music_app.services.playback_pcm import (
-    PcmDecoderProcess,
     PcmOpenCommand,
     read_native_sample_rate,
 )
+from tests.py.encoded_playback_testing import client_samples
 
 
 LAUNCHER_PATH = Path("tests/e2e/support/isolatedLibraryApp.py")
+_REAL_ARTWORK_CACHE_ROOT = isolatedLibraryApp._fixture_artwork_cache_root
+
+
+@pytest.fixture(autouse=True)
+def _test_owned_artwork_cache(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        isolatedLibraryApp,
+        "_fixture_artwork_cache_root",
+        lambda: tmp_path / "test-artwork-cache",
+    )
 
 
 def _stub_joseph_cover(monkeypatch) -> None:
@@ -154,6 +164,28 @@ def test_functional_core_preloaded_fixture_accepts_exact_media_directory(
     assert isolatedLibraryApp.configure_preloaded_fixture() == media_root.resolve()
 
 
+@pytest.mark.parametrize(
+    "fixture_profile", ["functional-core", "synthetic-large-library", "utility-problematic-files"],
+)
+@pytest.mark.parametrize("requested, catch_up", [(None, "off"), ("on", "on")])
+def test_preloaded_fixtures_run_without_the_change_catch_up_unless_a_restart_asks_for_it(
+    tmp_path, monkeypatch, fixture_profile, requested, catch_up
+):
+    # Their database rows differ from their files on purpose; a whole-root catch-up would overwrite them.
+    fixture_root = tmp_path / "fixture"
+    (fixture_root / "media").mkdir(parents=True)
+    monkeypatch.setenv("ALBUM_HAVEN_FIXTURE_PROFILE", fixture_profile)
+    monkeypatch.setenv("ALBUM_HAVEN_FIXTURE_ROOT", str(fixture_root))
+    monkeypatch.setenv("ALBUM_HAVEN_MEDIA_ROOT", str(fixture_root / "media"))
+    monkeypatch.delenv("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", raising=False)
+    if requested:
+        monkeypatch.setenv("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", requested)
+
+    isolatedLibraryApp.configure_preloaded_fixture()
+
+    assert os.environ.get("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP") == catch_up
+
+
 def test_preloaded_fixture_persists_its_exact_media_root(tmp_path, monkeypatch):
     from music_app.services import library_roots
 
@@ -230,6 +262,40 @@ def test_preloaded_fixture_persists_its_exact_media_root(tmp_path, monkeypatch):
     assert len(executed) == 1
     assert "library_root_identity" in executed[0][0]
     assert executed[0][1] == {"root_identity": "current-root-identity"}
+    # The identity is written only where it differs, so a settled start leaves the row alone.
+    assert "is distinct from %(root_identity)s" in executed[0][0]
+
+
+def test_preloaded_fixture_does_not_resave_a_root_an_earlier_start_persisted(tmp_path, monkeypatch):
+    from music_app.services import library_roots
+
+    media_root = (tmp_path / "fixture" / "media").resolve()
+    saved = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, sql, params=None):
+            return SimpleNamespace(fetchone=lambda: (1,))
+
+    monkeypatch.setattr(library_roots, "save_library_root_settings", lambda config, payload: saved.append(payload))
+    monkeypatch.setattr(
+        library_roots,
+        "load_library_root_settings",
+        lambda _config: {"main_library_roots": [
+            {"id": "functional-core-root", "path": str(media_root), "layout_mode": "artist"},
+        ]},
+    )
+    monkeypatch.setattr(library_roots, "library_root_cache_identity", lambda _config: "current-root-identity")
+    monkeypatch.setattr(isolatedLibraryApp, "rebase_preloaded_fixture_paths", lambda *_args: None)
+    isolatedLibraryApp.persist_preloaded_fixture_library_root(
+        "postgresql://fixture", media_root, connect=lambda _database_url: Connection(),
+    )
+    assert saved == []
 
 
 def test_preloaded_fixture_rebases_persisted_track_and_cover_paths(tmp_path):
@@ -277,21 +343,18 @@ def test_preloaded_fixture_rebases_persisted_track_and_cover_paths(tmp_path):
         assert params["new_root"] == str(new_root)
 
 
-def test_functional_core_seeds_only_the_normal_negative_cover_cache(tmp_path):
-    cache_path = tmp_path / "app-data" / "cover-search-cache.json"
-    coverless_rows = [
-        ("Fixture Artist", f"Naturally Coverless {index:02d}", 2026, "")
-        for index in range(1, 13)
-    ] + [
-        ("Mastodon", "Crack The Skye Fixture 07", 2009, ""),
-        ("Mastodon", "Crack The Skye Fixture 08", 2009, ""),
-    ]
+def _seed_functional_cover_cache(coverless_rows, existing=None, **options):
+    """Runs the seed against a recording connection: the inventory read, the cache entries already
+    there (`existing`), then the cover cache rows it upserts."""
     statements: list[str] = []
+    written: dict[str, dict] = {}
 
     class Result:
-        @staticmethod
-        def fetchall():
-            return coverless_rows
+        def __init__(self, rows=None):
+            self.rows = coverless_rows if rows is None else rows
+
+        def fetchall(self):
+            return self.rows
 
     class Connection:
         def __enter__(self):
@@ -301,220 +364,133 @@ def test_functional_core_seeds_only_the_normal_negative_cover_cache(tmp_path):
             return False
 
         @staticmethod
-        def execute(statement):
+        def execute(statement, params=None):
             statements.append(statement)
+            if statement.lstrip().startswith("select cache_key"):
+                return Result([(key, (existing or {})[key]) for key in params[0] if key in (existing or {})])
+            if params:
+                # The upsert's keys, payloads and expiries.
+                keys, payloads, _expiries = params
+                written.update(zip(keys, (getattr(payload, "obj", payload) for payload in payloads)))
             return Result()
 
     seeded = isolatedLibraryApp.seed_functional_cover_search_cache(
-        "postgresql://fixture",
-        cache_path,
-        connect=lambda _url: Connection(),
-        updated_at=1234.5,
+        "postgresql://fixture", connect=lambda _url: Connection(), **options,
+    )
+    return seeded, statements, written
+
+
+def test_a_start_leaves_fresh_seeded_misses_and_rewrites_stale_or_real_answers():
+    keys = [f"fixture artist::naturally coverless {index:02d}::::2026" for index in range(1, 13)]
+    now = 100_000.0
+    fresh = {key: {"updated_at": now - 60, "missing": True} for key in keys}
+    seeded, statements, written = _seed_functional_cover_cache(_BASELINE_COVERLESS_ROWS, existing=fresh, updated_at=now)
+    assert seeded == 12 and written == {}
+    assert not any("insert into" in statement for statement in statements)
+
+    mixed = {
+        **fresh,
+        keys[0]: {"updated_at": now - isolatedLibraryApp.FUNCTIONAL_COVER_MISS_FRESH_SECONDS, "missing": True},
+        keys[1]: {"updated_at": now - 60, "missing": True, "candidates": []},
+    }
+    del mixed[keys[2]]
+    _seeded, _statements, written = _seed_functional_cover_cache(_BASELINE_COVERLESS_ROWS, existing=mixed, updated_at=now)
+    assert set(written) == set(keys[:3])
+    assert all(entry == {"updated_at": now, "missing": True} for entry in written.values())
+
+
+_BASELINE_COVERLESS_ROWS = [
+    ("Fixture Artist", f"Naturally Coverless {index:02d}", 2026, "")
+    for index in range(1, 13)
+]
+_PROVIDER_SCENARIO_ROWS = [
+    ("Mastodon", "Crack The Skye Fixture 07", 2009, ""),
+    ("Mastodon", "Crack The Skye Fixture 08", 2009, ""),
+]
+
+
+def test_functional_core_seeds_only_the_normal_negative_cover_cache():
+    seeded, statements, written = _seed_functional_cover_cache(
+        _BASELINE_COVERLESS_ROWS + _PROVIDER_SCENARIO_ROWS, updated_at=1234.5,
     )
 
-    payload = json.loads(cache_path.read_text(encoding="utf-8"))
     assert seeded == 12
-    assert len(statements) == 1
+    assert len(statements) == 3
     assert statements[0].lstrip().casefold().startswith("select")
     assert not any(token in statements[0].casefold() for token in ("update ", "insert ", "delete "))
-    assert len(payload["queries"]) == 12
-    assert "mastodon::crack the skye fixture 07::::2009" not in payload["queries"]
-    assert "mastodon::crack the skye fixture 08::::2009" not in payload["queries"]
+    assert statements[1].lstrip().startswith("select cache_key")
+    assert "insert into library.cover_provider_cache_entries" in statements[2]
+    assert len(written) == 12
+    assert all(entry == {"updated_at": 1234.5, "missing": True} for entry in written.values())
+    assert "mastodon::crack the skye fixture 07::::2009" not in written
+    assert "mastodon::crack the skye fixture 08::::2009" not in written
 
 
-def test_functional_core_cover_cache_accepts_shared_wave_growth(tmp_path):
-    cache_path = tmp_path / "app-data" / "cover-search-cache.json"
-    coverless_rows = [
-        ("Fixture Artist", f"Naturally Coverless {index:02d}", 2026, "")
-        for index in range(1, 13)
-    ] + [
-        ("New Destination Artist", "New Coverless Album", 2026, ""),
-        ("Mastodon", "Crack The Skye Fixture 07", 2009, ""),
-        ("Mastodon", "Crack The Skye Fixture 08", 2009, ""),
-    ]
-
-    class Result:
-        @staticmethod
-        def fetchall():
-            return coverless_rows
-
-    class Connection:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        @staticmethod
-        def execute(_statement):
-            return Result()
-
-    seeded = isolatedLibraryApp.seed_functional_cover_search_cache(
-        "postgresql://fixture",
-        cache_path,
-        connect=lambda _url: Connection(),
+def test_functional_core_cover_cache_accepts_shared_wave_growth():
+    seeded, _statements, written = _seed_functional_cover_cache(
+        _BASELINE_COVERLESS_ROWS + [("New Destination Artist", "New Coverless Album", 2026, "")]
+        + _PROVIDER_SCENARIO_ROWS,
         updated_at=1234.5,
     )
 
-    payload = json.loads(cache_path.read_text(encoding="utf-8"))
     assert seeded == 13
-    assert len(payload["queries"]) == 13
-    assert "new destination artist::new coverless album::::2026" in payload["queries"]
-    assert "mastodon::crack the skye fixture 07::::2009" not in payload["queries"]
-    assert "mastodon::crack the skye fixture 08::::2009" not in payload["queries"]
+    assert len(written) == 13
+    assert "new destination artist::new coverless album::::2026" in written
+    assert "mastodon::crack the skye fixture 07::::2009" not in written
+    assert "mastodon::crack the skye fixture 08::::2009" not in written
 
 
-def test_functional_core_cover_cache_includes_provider_scenarios_for_non_album_rescan(tmp_path):
-    cache_path = tmp_path / "app-data" / "cover-search-cache.json"
-    coverless_rows = [
-        ("Fixture Artist", f"Naturally Coverless {index:02d}", 2026, "")
-        for index in range(1, 13)
-    ] + [
-        ("Mastodon", "Crack The Skye Fixture 07", 2009, ""),
-        ("Mastodon", "Crack The Skye Fixture 08", 2009, ""),
-    ]
-
-    class Result:
-        @staticmethod
-        def fetchall():
-            return coverless_rows
-
-    class Connection:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        @staticmethod
-        def execute(_statement):
-            return Result()
-
-    seeded = isolatedLibraryApp.seed_functional_cover_search_cache(
-        "postgresql://fixture",
-        cache_path,
-        connect=lambda _url: Connection(),
-        updated_at=1234.5,
-        preserve_provider_scenarios=False,
+def test_functional_core_cover_cache_includes_provider_scenarios_for_non_album_rescan():
+    seeded, _statements, written = _seed_functional_cover_cache(
+        _BASELINE_COVERLESS_ROWS + _PROVIDER_SCENARIO_ROWS, updated_at=1234.5, preserve_provider_scenarios=False,
     )
 
-    payload = json.loads(cache_path.read_text(encoding="utf-8"))
     assert seeded == 14
-    assert "mastodon::crack the skye fixture 07::::2009" in payload["queries"]
-    assert "mastodon::crack the skye fixture 08::::2009" in payload["queries"]
+    assert "mastodon::crack the skye fixture 07::::2009" in written
+    assert "mastodon::crack the skye fixture 08::::2009" in written
 
 
-def test_functional_core_cover_cache_seeds_scan_tag_year_variants(tmp_path):
-    cache_path = tmp_path / "app-data" / "cover-search-cache.json"
-    coverless_rows = [
-        ("Fixture Artist", f"Naturally Coverless {index:02d}", 2026, "")
-        for index in range(1, 13)
-    ] + [
-        ("ДДТ", "Студийные записи", 1990, ""),
-        ("ДДТ", "Студийные записи", 1999, ""),
-    ]
-    statements: list[str] = []
-
-    class Result:
-        @staticmethod
-        def fetchall():
-            return coverless_rows
-
-    class Connection:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        @staticmethod
-        def execute(statement):
-            statements.append(statement)
-            return Result()
-
-    isolatedLibraryApp.seed_functional_cover_search_cache(
-        "postgresql://fixture",
-        cache_path,
-        connect=lambda _url: Connection(),
-        updated_at=1234.5,
-        preserve_provider_scenarios=False,
-    )
-
-    payload = json.loads(cache_path.read_text(encoding="utf-8"))
-    statement = statements[0].casefold()
+def test_functional_core_cover_cache_seeds_scan_tag_year_variants():
     from music_app.services.cover_provider_cache import cover_query_key
 
+    _seeded, statements, written = _seed_functional_cover_cache(
+        _BASELINE_COVERLESS_ROWS + [("ДДТ", "Студийные записи", 1990, ""), ("ДДТ", "Студийные записи", 1999, "")],
+        updated_at=1234.5, preserve_provider_scenarios=False,
+    )
+
+    statement = statements[0].casefold()
     assert "library.local_track_files" in statement
     assert "scan_cache" in statement
     assert "file_entry" in statement
-    assert cover_query_key("ДДТ", "Студийные записи", None, 1990) in payload["queries"]
-    assert cover_query_key("ДДТ", "Студийные записи", None, 1999) in payload["queries"]
+    assert cover_query_key("ДДТ", "Студийные записи", None, 1990) in written
+    assert cover_query_key("ДДТ", "Студийные записи", None, 1999) in written
 
 
-def test_functional_core_cover_cache_rejects_missing_baseline_rows(tmp_path):
-    cache_path = tmp_path / "app-data" / "cover-search-cache.json"
-    coverless_rows = [
-        ("Fixture Artist", f"Naturally Coverless {index:02d}", 2026, "")
-        for index in range(1, 12)
-    ]
-
-    class Result:
-        @staticmethod
-        def fetchall():
-            return coverless_rows
-
-    class Connection:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        @staticmethod
-        def execute(_statement):
-            return Result()
-
+def test_functional_core_cover_cache_rejects_missing_baseline_rows():
     with pytest.raises(RuntimeError, match="at least 12 naturally coverless"):
-        isolatedLibraryApp.seed_functional_cover_search_cache(
-            "postgresql://fixture",
-            cache_path,
-            connect=lambda _url: Connection(),
-        )
+        _seed_functional_cover_cache(_BASELINE_COVERLESS_ROWS[:11])
 
 
 def decode_sample_probe(path: Path, *, frame_count: int = 256) -> dict[str, object]:
-    async def scenario() -> dict[str, object]:
-        decoder = await PcmDecoderProcess.start(
-            PcmOpenCommand(
-                generation=1,
-                stream_id=1,
-                role="current",
-                path=path,
-                start_frame=0,
-                sample_rate=read_native_sample_rate(path),
-                provisional_duration_seconds=60.0,
-            )
-        )
-        decoder.grant_credit(frame_count)
-        pcm = bytearray()
-        try:
-            while len(pcm) < frame_count * 8:
-                chunk = await decoder.read_credited_frames(
-                    max_frames=frame_count - (len(pcm) // 8)
-                )
-                if chunk.frame_count == 0:
-                    break
-                pcm.extend(chunk.pcm)
-        finally:
-            await decoder.cancel()
-        samples = struct.unpack(f"<{len(pcm) // 4}f", pcm)
-        return {
-            "frame_count": len(samples) // 2,
-            "samples": samples,
-            "peak": max((abs(sample) for sample in samples), default=0.0),
-        }
-
-    result = asyncio.run(scenario())
+    command = PcmOpenCommand(
+        generation=1,
+        stream_id=1,
+        role="current",
+        path=path,
+        start_frame=0,
+        sample_rate=read_native_sample_rate(path),
+        provisional_duration_seconds=60.0,
+        end_frame=frame_count,
+    )
+    _stream, decoded = client_samples(
+        open_encoded_stream(command, codecs=frozenset({"flac"}), quality="original")
+    )
+    samples = tuple(decoded)
+    result = {
+        "frame_count": len(samples) // 2,
+        "samples": samples,
+        "peak": max((abs(sample) for sample in samples), default=0.0),
+    }
     assert result["frame_count"] == frame_count
     assert all(math.isfinite(sample) for sample in result["samples"])
     assert result["peak"] > 0.001
@@ -612,7 +588,7 @@ def test_provider_storage_policy_seed_gates_the_owned_performance_album(
         def execute(self, sql, params):
             recorded["sql"] = " ".join(str(sql).split())
             recorded["params"] = params
-            return SimpleNamespace(rowcount=1)
+            return SimpleNamespace(fetchone=lambda: (1,))
 
     monkeypatch.setitem(
         sys.modules,
@@ -627,13 +603,16 @@ def test_provider_storage_policy_seed_gates_the_owned_performance_album(
         fixture_profile=fixture_profile,
     )
 
-    candidates = json.loads(recorded["params"][0])
+    params = recorded["params"]
+    candidates = json.loads(params["candidates"])
     assert {
         (candidate["artist"], candidate["album"], candidate["year"])
         for candidate in candidates
     } == {expected_target}
-    assert recorded["params"][1] == candidates[0]["id"]
-    assert recorded["params"][2:] == expected_target
+    assert params["best"] == candidates[0]["id"]
+    assert (params["artist"], params["album"], params["year"]) == expected_target
+    # An unchanged snapshot is not rewritten (P9-CI-033).
+    assert "is distinct from ( excluded.candidates, excluded.best_candidate_id" in recorded["sql"]
 
 
 def test_provider_storage_policy_seed_targets_only_the_synthetic_fixture_album(monkeypatch):
@@ -649,7 +628,7 @@ def test_provider_storage_policy_seed_targets_only_the_synthetic_fixture_album(m
         def execute(self, sql, params):
             recorded["sql"] = " ".join(str(sql).split())
             recorded["params"] = params
-            return SimpleNamespace(rowcount=1)
+            return SimpleNamespace(fetchone=lambda: (1,))
 
     monkeypatch.setitem(
         sys.modules,
@@ -664,12 +643,13 @@ def test_provider_storage_policy_seed_targets_only_the_synthetic_fixture_album(m
         fixture_profile="synthetic-large-library",
     )
 
-    assert recorded["params"][2:] == (
+    params = recorded["params"]
+    assert (params["artist"], params["album"], params["year"]) == (
         isolatedLibraryApp.DDT_STUDIO_RECORDS_FIXTURE_ARTIST,
         isolatedLibraryApp.DDT_REMIXES_FIXTURE_ALBUM,
         isolatedLibraryApp.DDT_REMIXES_FIXTURE_YEAR,
     )
-    candidates = json.loads(recorded["params"][0])
+    candidates = json.loads(params["candidates"])
     assert {
         (candidate["artist"], candidate["album"], candidate["year"])
         for candidate in candidates
@@ -795,7 +775,7 @@ def test_isolated_library_launcher_is_setup_only_and_runs_the_production_asgi_ap
 def test_ci_runtime_installs_uvicorn_websocket_transport():
     requirements = {
         line.strip().casefold()
-        for line in Path("requirements.txt").read_text(encoding="utf-8").splitlines()
+        for line in Path("requirements-runtime.txt").read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     }
     assert "websockets" in requirements
@@ -984,11 +964,8 @@ def _preserve_isolated_environment(monkeypatch):
     environment_keys = {
         "MUSIC_DIR",
         "MUSIC_APP_DATA_DIR",
-        "MUSIC_CACHE_PATH",
-        "MUSIC_COVER_CACHE_PATH",
         "MUSIC_BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS",
         "MUSIC_BULK_COVER_JOB_WORKERS",
-        "MUSIC_LIBRARY_ROOTS_PATH",
         "ALBUM_HAVEN_APP_DATABASE_URL",
         "ALBUM_HAVEN_PERSISTENCE_DEFAULT",
         "ALBUM_HAVEN_COVER_PROVIDER_GROUPS",
@@ -1038,11 +1015,8 @@ def test_isolated_environment_uses_inert_filesystem_paths_and_postgres_selectors
 
     assert library_root == tmp_path / "media"
     assert Path(isolatedLibraryApp.os.environ["MUSIC_APP_DATA_DIR"]) == tmp_path / "app-data"
-    assert Path(isolatedLibraryApp.os.environ["MUSIC_CACHE_PATH"]).name == "inert-library-cache.json"
-    assert Path(isolatedLibraryApp.os.environ["MUSIC_COVER_CACHE_PATH"]).name == "inert-cover-cache.json"
     assert isolatedLibraryApp.os.environ["MUSIC_BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS"] == "0"
     assert isolatedLibraryApp.os.environ["MUSIC_BULK_COVER_JOB_WORKERS"] == "4"
-    assert Path(isolatedLibraryApp.os.environ["MUSIC_LIBRARY_ROOTS_PATH"]).name == "inert-library-roots.json"
     assert isolatedLibraryApp.os.environ["ALBUM_HAVEN_APP_DATABASE_URL"] == runtime_url
     assert isolatedLibraryApp.os.environ["ALBUM_HAVEN_COVER_PROVIDER_GROUPS"] == (
         "music_services,manual_urls,discogs,cover_art_archive"
@@ -1715,6 +1689,14 @@ def test_cleanup_only_reaps_stale_owner_resets_tables_and_releases_without_start
 
     monkeypatch.setattr(isolatedLibraryApp, "reset_application_tables", reset)
 
+    def end_exited_app_sessions(database_urls):
+        owner = json.loads((lock_path / "owner.json").read_text(encoding="utf-8"))
+        assert owner["token"] != "stale", "the stopped app's sessions end once the cleanup owns the lock"
+        events.append(f"sessions.end:{','.join(database_urls)}")
+        return []
+
+    monkeypatch.setattr(isolatedLibraryApp, "end_sessions_of_exited_isolated_apps", end_exited_app_sessions)
+
     def unexpected(name):
         def fail(*_args, **_kwargs):
             raise AssertionError(f"cleanup-only unexpectedly called {name}")
@@ -1738,7 +1720,7 @@ def test_cleanup_only_reaps_stale_owner_resets_tables_and_releases_without_start
     else:
         isolatedLibraryApp.main()
 
-    assert events == ["database.reset:setup"]
+    assert events == ["sessions.end:setup,runtime", "database.reset:setup"]
     assert not lock_path.exists()
 
 
@@ -1768,15 +1750,27 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
             _port,
             _cover_specs,
             *,
-            cover_cache_path=None,
+            cover_cache_database_url=None,
             derivative_root=None,
         ):
-            assert cover_cache_path == Path(os.environ["MUSIC_COVER_CACHE_PATH"])
+            assert cover_cache_database_url == "setup"
             assert derivative_root == temp_root / "provider-artwork"
             events.append("provider.create")
 
         def start(self):
             events.append("provider.start")
+
+        def gate_pasted_cover_saves(self):
+            events.append("provider.gate-pasted-cover-saves")
+
+        def gate_problematic_complete_list(self):
+            events.append("provider.gate-problematic-complete-list")
+
+        def gate_cover_lookup_gallery(self):
+            events.append("provider.gate-cover-lookup-gallery")
+
+        def defer_library_loose_tracks_answers(self):
+            events.append("provider.defer-library-loose-tracks-answers")
 
         def stop(self):
             events.append("provider.stop")
@@ -1845,6 +1839,16 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
         "seed_fixture_lastfm_timezone",
         lambda: events.append("lastfm.timezone.seed"),
     )
+    monkeypatch.setattr(
+        isolatedLibraryApp,
+        "seed_cover_lookup_local_inventory",
+        lambda *_args: events.append("cover-inventory.seed"),
+    )
+    monkeypatch.setattr(
+        isolatedPostgres,
+        "prepare_app_to_serve",
+        lambda _app, _deploy_step="complete": events.append("app.prepare-to-serve"),
+    )
     monkeypatch.setattr(isolatedLibraryApp, "ProviderFixtureService", RecordingProvider)
     monkeypatch.setattr(isolatedLibraryApp, "_runtime_config", lambda: {})
     monkeypatch.setattr(
@@ -1887,9 +1891,15 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
             "database.persist",
             "rating-track.materialize",
             "lastfm.timezone.seed",
+            "cover-inventory.seed",
             "provider-candidates.persist",
             "provider.create",
             "provider.start",
+            "provider.gate-pasted-cover-saves",
+            "app.prepare-to-serve",
+            "provider.gate-problematic-complete-list",
+            "provider.gate-cover-lookup-gallery",
+            "provider.defer-library-loose-tracks-answers",
             "server.run",
             "provider.stop",
             "database.reset",
@@ -1972,16 +1982,28 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
             _port,
             cover_specs,
             *,
-            cover_cache_path=None,
+            cover_cache_database_url=None,
             derivative_root=None,
         ):
-            assert cover_cache_path == Path(os.environ["MUSIC_COVER_CACHE_PATH"])
+            assert cover_cache_database_url == "setup"
             assert derivative_root == temp_root / "provider-artwork"
             events.append("provider.create")
             provider_specs.extend(dict(spec) for spec in cover_specs)
 
         def start(self):
             events.append("provider.start")
+
+        def gate_pasted_cover_saves(self):
+            events.append("provider.gate-pasted-cover-saves")
+
+        def gate_problematic_complete_list(self):
+            events.append("provider.gate-problematic-complete-list")
+
+        def gate_cover_lookup_gallery(self):
+            events.append("provider.gate-cover-lookup-gallery")
+
+        def defer_library_loose_tracks_answers(self):
+            events.append("provider.defer-library-loose-tracks-answers")
 
         def stop(self):
             events.append("provider.stop")
@@ -2065,6 +2087,16 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
         "seed_fixture_lastfm_timezone",
         lambda: events.append("lastfm.timezone.seed"),
     )
+    monkeypatch.setattr(
+        isolatedLibraryApp,
+        "seed_cover_lookup_local_inventory",
+        lambda *_args: events.append("cover-inventory.seed"),
+    )
+    monkeypatch.setattr(
+        isolatedPostgres,
+        "prepare_app_to_serve",
+        lambda _app, _deploy_step="complete": events.append("app.prepare-to-serve"),
+    )
     monkeypatch.setattr(isolatedLibraryApp, "ProviderFixtureService", RecordingProvider)
     monkeypatch.setattr(isolatedLibraryApp, "_runtime_config", lambda: {})
     monkeypatch.setattr(
@@ -2116,6 +2148,11 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
             "provider-candidates.persist",
             "provider.create",
             "provider.start",
+            "provider.gate-pasted-cover-saves",
+            "app.prepare-to-serve",
+            "provider.gate-problematic-complete-list",
+            "provider.gate-cover-lookup-gallery",
+            "provider.defer-library-loose-tracks-answers",
             "server.run",
             "provider.stop",
             "lock.release",
@@ -2130,9 +2167,15 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
             "database.persist",
             "rating-track.materialize",
             "lastfm.timezone.seed",
+            "cover-inventory.seed",
             "provider-candidates.persist",
             "provider.create",
             "provider.start",
+            "provider.gate-pasted-cover-saves",
+            "app.prepare-to-serve",
+            "provider.gate-problematic-complete-list",
+            "provider.gate-cover-lookup-gallery",
+            "provider.defer-library-loose-tracks-answers",
             "server.run",
             "provider.stop",
             "lock.release",
@@ -2151,7 +2194,7 @@ def test_provider_storage_policy_candidates_ignore_source_spec_identity(monkeypa
 
         def execute(self, sql, params):
             recorded_calls.append((str(sql), params))
-            return SimpleNamespace(rowcount=1)
+            return SimpleNamespace(fetchone=lambda: (1,))
 
     monkeypatch.setitem(
         sys.modules,
@@ -2173,10 +2216,10 @@ def test_provider_storage_policy_candidates_ignore_source_spec_identity(monkeypa
 
     _sql, params = recorded_calls[0]
     expected_identity = ("Mastodon", "Crack The Skye", 2009)
-    assert params[-3:] == expected_identity
+    assert (params["artist"], params["album"], params["year"]) == expected_identity
     assert {
         (candidate["artist"], candidate["album"], candidate["year"])
-        for candidate in json.loads(params[0])
+        for candidate in json.loads(params["candidates"])
     } == {expected_identity}
 
 
@@ -2402,6 +2445,18 @@ def test_isolated_fixture_generation_builds_40_artists_400_albums_and_7200_track
     assert loop_source.read_bytes() == b"loop"
     assert len({entry["album_artist"] for entry in file_cache.values()}) == 40
     assert len({(entry["album_artist"], entry["album"]) for entry in file_cache.values()}) == 400
+    # FTC Problematic Files sidebar scrolling needs every sidebar fixture album to carry
+    # the shared problematic title, beside the navigation target's own album.
+    sidebar_fixture_albums = {
+        f"Comfortably Numb Sidebar Fixture {number:02d}"
+        for number in range(1, isolatedLibraryApp.PROBLEMATIC_TRACK_SIDEBAR_FIXTURE_COUNT + 1)
+    }
+    assert {
+        entry["album"]
+        for entry in file_cache.values()
+        if entry["title"] == isolatedLibraryApp.PROBLEMATIC_TRACK_TITLE
+        and entry["album"] in sidebar_fixture_albums
+    } == sidebar_fixture_albums
     benchmark_fixture_entries = {
         (
             entry["album_artist"],
@@ -3258,7 +3313,7 @@ def test_isolated_fixture_postgres_inventory_is_current_and_needs_no_metadata_re
     class PersistedFixtureAdapter:
         backend = PERSISTENCE_BACKEND_POSTGRES
 
-        def load_snapshot(self, _cache_path, _root_identity):
+        def load_snapshot(self, _root_identity):
             return persisted_file_cache, 123.0, {}, 0.0, None
 
     monkeypatch.setattr(
@@ -3283,7 +3338,6 @@ def test_isolated_fixture_postgres_inventory_is_current_and_needs_no_metadata_re
     hydrated = hydrate_library_state_from_disk(
         library_state,
         {
-            "CACHE_PATH": tmp_path / "inert-library-cache.json",
             "IMAGE_EXTENSIONS": {".jpg"},
         },
         ensure_relations=False,
@@ -4799,14 +4853,29 @@ def test_provider_fixture_defaults_to_no_results_until_provider_scenarios_opt_in
         service.stop()
 
 
-def test_provider_fixture_mode_change_invalidates_the_scenario_cover_cache(tmp_path):
+def test_provider_fixture_mode_change_invalidates_the_scenario_cover_cache(tmp_path, monkeypatch):
     cover_path = tmp_path / "fixture.jpg"
     cover_path.write_bytes(b"fixture-image")
     other_art_path = tmp_path / "fixture-other-art.jpg"
     other_art_path.write_bytes(b"fixture-other-art-image")
-    cover_cache_path = tmp_path / "app-data" / "inert-cover-cache.json"
-    cover_cache_path.parent.mkdir(parents=True)
-    cover_cache_path.write_text('{"stale": true}', encoding="utf-8")
+    statements: list[tuple[str, str]] = []
+
+    class Connection:
+        def __init__(self, url):
+            self.url = url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, statement):
+            statements.append((self.url, statement))
+
+    import psycopg
+
+    monkeypatch.setattr(psycopg, "connect", Connection)
     service = isolatedLibraryApp.ProviderFixtureService(
         0,
         [{
@@ -4819,13 +4888,18 @@ def test_provider_fixture_mode_change_invalidates_the_scenario_cover_cache(tmp_p
             "width": 1200,
             "height": 1200,
         }],
-        cover_cache_path=cover_cache_path,
+        cover_cache_database_url="postgresql://fixture-setup",
     )
 
     service.start()
     try:
         service._server.set_cover_lookup_mode("automatic-scan")
-        assert not cover_cache_path.exists()
+        # Every provider answer goes, except the "nothing found" a case recorded to keep its rescans on its own albums.
+        assert statements == [(
+            "postgresql://fixture-setup",
+            "delete from library.cover_provider_cache_entries"
+            " where (payload->>'e2e_rescan_scope') is distinct from 'true'",
+        )]
     finally:
         service.stop()
 
@@ -4963,6 +5037,20 @@ def test_provider_fixture_automatic_coverless_primes_fixture09_without_improving
         assert watcher_payload
         with Image.open(io.BytesIO(watcher_payload)) as watcher_image:
             assert watcher_image.size == (2000, 2000)
+
+        # FTC-COVERS-018: the new album the watcher finds has its own first acceptable candidate.
+        first_acceptable_specs = handler._matching_specs(
+            "Watcher First Acceptable Artist Watcher First Acceptable Album"
+        )
+        assert [spec["cover_id"] for spec in first_acceptable_specs] == [
+            "watcher-first-acceptable-primary",
+        ]
+        first_acceptable_payload = service._server.apple_artwork_payload(
+            "watcher-first-acceptable-primary"
+        )
+        assert first_acceptable_payload
+        with Image.open(io.BytesIO(first_acceptable_payload)) as first_acceptable_image:
+            assert first_acceptable_image.size == (1800, 1800)
 
         fixture09_specs = handler._matching_specs(
             "Mastodon Crack The Skye Fixture 09",
@@ -5739,6 +5827,51 @@ def test_provider_artwork_spec_is_materialized_to_declared_dimensions(tmp_path):
         assert prepared_image.size == (120, 80)
 
 
+def test_provider_artwork_cache_outlives_the_run_owned_temp_folder(monkeypatch, tmp_path):
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path / "job"))
+    assert _REAL_ARTWORK_CACHE_ROOT() == tmp_path / "job" / "album-haven-e2e-artwork-cache"
+    monkeypatch.delenv("RUNNER_TEMP")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user"))
+    assert _REAL_ARTWORK_CACHE_ROOT() == (
+        tmp_path / "user" / "Temp" / "album-haven-e2e-artwork-cache"
+    )
+
+
+def test_provider_artwork_renders_once_and_each_attempt_owns_its_copy(tmp_path, monkeypatch):
+    from PIL import Image
+
+    source_path = tmp_path / "provider-source.jpg"
+    Image.new("RGB", (96, 64), (24, 48, 72)).save(source_path, format="JPEG")
+    source_spec = {
+        "cover_id": "shared-provider-cover",
+        "staged_path": str(source_path),
+        "width": 120,
+        "height": 80,
+    }
+    first = isolatedLibraryApp._prepare_provider_artwork_spec(
+        source_spec,
+        derivative_root=tmp_path / "attempt-1",
+    )
+    renders = []
+    original_open = Image.open
+    monkeypatch.setattr(Image, "open", lambda *a, **k: renders.append(a) or original_open(*a, **k))
+    second = isolatedLibraryApp._prepare_provider_artwork_spec(
+        source_spec,
+        derivative_root=tmp_path / "attempt-2",
+    )
+
+    first_path = Path(first["staged_path"])
+    second_path = Path(second["staged_path"])
+    assert renders == []
+    assert first_path.parent == tmp_path / "attempt-1"
+    assert second_path.parent == tmp_path / "attempt-2"
+    assert first_path.read_bytes() == second_path.read_bytes()
+    shutil.rmtree(tmp_path / "attempt-1")
+    with original_open(second_path) as prepared_image:
+        assert prepared_image.size == (120, 80)
+    assert [path.suffix for path in (tmp_path / "test-artwork-cache").iterdir()] == [".jpg"]
+
+
 def test_provider_fixture_prepares_generated_apple_artwork_before_start(
     tmp_path,
     monkeypatch,
@@ -5999,9 +6132,6 @@ def test_production_runtime_configuration_requires_all_postgres_seams_and_isolat
     config = {
         "MUSIC_DIR": tmp_path / "media",
         "DATA_DIR": tmp_path / "app-data",
-        "CACHE_PATH": tmp_path / "app-data" / "inert-library-cache.json",
-        "COVER_CACHE_PATH": tmp_path / "app-data" / "inert-cover-cache.json",
-        "LIBRARY_ROOTS_PATH": tmp_path / "app-data" / "inert-library-roots.json",
         "COVER_PROVIDER_GROUPS": frozenset({"music_services", "manual_urls", "discogs", "cover_art_archive"}),
         "ENABLED_MUSIC_SERVICES": frozenset({"apple"}),
         "LASTFM_API_KEY": isolatedLibraryApp.LASTFM_FAKE_API_KEY,
@@ -6021,7 +6151,7 @@ def test_production_runtime_configuration_rejects_file_persistence(monkeypatch, 
     )
     config = {
         key: tmp_path / key.lower()
-        for key in ("MUSIC_DIR", "DATA_DIR", "CACHE_PATH", "COVER_CACHE_PATH", "LIBRARY_ROOTS_PATH")
+        for key in ("MUSIC_DIR", "DATA_DIR")
     }
     config["COVER_PROVIDER_GROUPS"] = frozenset({"music_services", "manual_urls", "discogs", "cover_art_archive"})
     config["ENABLED_MUSIC_SERVICES"] = frozenset({"apple"})
@@ -6037,7 +6167,7 @@ def test_production_runtime_configuration_rejects_non_fixture_music_services(mon
     )
     config = {
         key: tmp_path / key.lower()
-        for key in ("MUSIC_DIR", "DATA_DIR", "CACHE_PATH", "COVER_CACHE_PATH", "LIBRARY_ROOTS_PATH")
+        for key in ("MUSIC_DIR", "DATA_DIR")
     }
     config["COVER_PROVIDER_GROUPS"] = frozenset({"music_services", "manual_urls", "discogs", "cover_art_archive"})
     config["ENABLED_MUSIC_SERVICES"] = frozenset({"apple", "deezer"})
@@ -6055,3 +6185,187 @@ def test_provider_port_resolves_from_base_url_or_port_environment():
         None,
         {"PLAYWRIGHT_PROVIDER_PORT": "4321"},
     ) == 4321
+
+
+def test_deploy_step_without_loose_tracks_prepares_problematic_files_only(monkeypatch):
+    """The deploy step skipped or interrupted after its Problematic Files part (FTC-LOOSE-PREP-001P): the app then
+    starts on the Loose Tracks store as it finds it; the complete step still runs the operator's script."""
+    import types
+
+    from music_app.services import library_browse_postgres, problematic_index
+    from scripts import prepare_duplicate_results
+    from tests.e2e.support import isolatedPostgres
+
+    calls = []
+    monkeypatch.setattr(library_browse_postgres, "PostgresLibraryBrowseRepository", lambda config: ("repo", config))
+    monkeypatch.setattr(problematic_index, "prepare_for_serving", lambda repository: calls.append(("pf", repository)))
+    monkeypatch.setattr(prepare_duplicate_results, "main",
+                        lambda argv, repository_factory: calls.append(("deploy", repository_factory())) or 0)
+    app = types.SimpleNamespace(state=types.SimpleNamespace(config={"k": "v"}))
+
+    isolatedPostgres.prepare_app_to_serve(app, "without-loose-tracks")
+    isolatedPostgres.prepare_app_to_serve(app)
+    assert calls == [("pf", ("repo", {"k": "v"})), ("deploy", ("repo", {"k": "v"}))]
+    with pytest.raises(ValueError):
+        isolatedPostgres.prepare_app_to_serve(app, "skip-everything")
+
+
+@pytest.mark.parametrize("published, writes", [
+    ({"available": True, "complete": True, "error": None, "candidates": [{"path": "cover.jpg"}]}, []),
+    ({"available": True, "complete": True, "error": None, "candidates": []}, ["context", "publish-context", "publish"]),
+    (None, ["context", "publish-context", "publish"]),
+])
+def test_cover_inventory_seed_republishes_only_what_changed(tmp_path, monkeypatch, published, writes):
+    import psycopg
+    from music_app.services import cover_workflow, local_cover_inventory
+
+    root = tmp_path / "Mastodon" / "Crack The Skye"
+    done = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, *_args):
+            return [("track.mp3",)]
+
+    class Repository:
+        def __init__(self, _config):
+            pass
+
+        def get(self, _root):
+            return published
+
+        def root_for_tracks(self, _paths):
+            return root
+
+        def request_context(self, *_args, **_kwargs):
+            done.append("context")
+
+        def publish_context(self, *_args, **_kwargs):
+            done.append("publish-context")
+
+        def publish(self, *_args, **_kwargs):
+            done.append("publish")
+
+    monkeypatch.setattr(psycopg, "connect", lambda _url: Connection())
+    monkeypatch.setattr(cover_workflow, "resolve_album_root_from_track_paths", lambda _config, _paths: root)
+    monkeypatch.setattr(local_cover_inventory, "LocalCoverInventoryRepository", Repository)
+    monkeypatch.setattr(local_cover_inventory, "discover_local_cover_inventory", lambda *_args: [{"path": "cover.jpg"}])
+    monkeypatch.setattr(isolatedLibraryApp, "_pending_relation_marks", lambda _url: False)
+    isolatedLibraryApp.seed_cover_lookup_local_inventory("postgresql://fixture", tmp_path)
+    assert done == writes
+
+
+@pytest.mark.parametrize("pending, drains", [
+    # ready: nothing pending before, the publish marks the album -> the seed drains its own mark.
+    ([False, True, False], 1),
+    # the publish marked nothing -> no drain.
+    ([False, False], 0),
+    # missing/deploy: the fixture's own marks are pending -> kept for the app's first start.
+    ([True], 0),
+])
+def test_cover_inventory_seed_drains_only_the_relation_marks_it_made(tmp_path, monkeypatch, pending, drains):
+    import psycopg
+    from music_app.services import cover_workflow, local_cover_inventory, scoped_relation_projection
+
+    root = tmp_path / "Mastodon" / "Crack The Skye"
+    replays = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, *_args):
+            return [("track.mp3",)]
+
+    class Repository:
+        def __init__(self, _config):
+            pass
+
+        def get(self, _root):
+            return None
+
+        def root_for_tracks(self, _paths):
+            return root
+
+        def request_context(self, *_args, **_kwargs):
+            pass
+
+        publish_context = publish = request_context
+
+    answers = iter(pending)
+    monkeypatch.setattr(psycopg, "connect", lambda _url: Connection())
+    monkeypatch.setattr(cover_workflow, "resolve_album_root_from_track_paths", lambda _config, _paths: root)
+    monkeypatch.setattr(local_cover_inventory, "LocalCoverInventoryRepository", Repository)
+    monkeypatch.setattr(local_cover_inventory, "discover_local_cover_inventory", lambda *_args: [{"path": "cover.jpg"}])
+    monkeypatch.setattr(isolatedLibraryApp, "_pending_relation_marks", lambda _url: next(answers))
+    monkeypatch.setattr(scoped_relation_projection, "ensure_pending_relation_projection_ready",
+                        lambda config, **options: replays.append((config, options)))
+    isolatedLibraryApp.seed_cover_lookup_local_inventory("postgresql://fixture", tmp_path)
+    assert replays == [({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://fixture"}, {"keyed_only": True})] * drains
+    assert next(answers, "consumed") == "consumed"
+
+
+def test_cover_inventory_seed_fails_when_its_replay_leaves_marks(tmp_path, monkeypatch):
+    import psycopg
+    from music_app.services import cover_workflow, local_cover_inventory, scoped_relation_projection
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, *_args):
+            return [("track.mp3",)]
+
+    class Repository:
+        def __init__(self, _config):
+            pass
+
+        def get(self, _root):
+            return None
+
+        def root_for_tracks(self, _paths):
+            return tmp_path
+
+        def request_context(self, *_args, **_kwargs):
+            pass
+
+        publish_context = publish = request_context
+
+    answers = iter([False, True, True])
+    monkeypatch.setattr(psycopg, "connect", lambda _url: Connection())
+    monkeypatch.setattr(cover_workflow, "resolve_album_root_from_track_paths", lambda _config, _paths: tmp_path)
+    monkeypatch.setattr(local_cover_inventory, "LocalCoverInventoryRepository", Repository)
+    monkeypatch.setattr(local_cover_inventory, "discover_local_cover_inventory", lambda *_args: [])
+    monkeypatch.setattr(isolatedLibraryApp, "_pending_relation_marks", lambda _url: next(answers))
+    monkeypatch.setattr(scoped_relation_projection, "ensure_pending_relation_projection_ready", lambda config, **options: None)
+    with pytest.raises(RuntimeError, match="left pending relation marks"):
+        isolatedLibraryApp.seed_cover_lookup_local_inventory("postgresql://fixture", tmp_path)
+
+
+def test_provider_storage_policy_seed_fails_unless_it_resolves_one_album(monkeypatch):
+    class FakeConnection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, _sql, _params):
+            return SimpleNamespace(fetchone=lambda: (0,))
+
+    monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=lambda _url: FakeConnection()))
+    with pytest.raises(RuntimeError, match="resolved 0"):
+        isolatedLibraryApp.persist_provider_storage_policy_candidates(
+            "postgresql://fixture", 4175, {"cover_id": "c"}, fixture_profile="functional-core",
+        )

@@ -3,6 +3,7 @@ import {
   expectPostgresBrowse,
   expectStartupProjectionRebuilt,
 } from '../helpers/artistAliasParityHelpers.js';
+import { withTrackPaths } from '../helpers/trackReferences.js';
 
 const COMPILATION_LEAD = 'Compilation Signal Lead';
 const COMPILATION_GUEST = 'Compilation Signal Guest';
@@ -20,7 +21,7 @@ const SOUNDTRACK_GUEST = 'Soundtrack Signal Guest';
 const SOUNDTRACK_OWNER = 'Sia / Soundtrack Signal Guest';
 const SOUNDTRACK_LEAD_SOLO = 'Sia Soundtrack Solo';
 
-test('FTC-TAGS-027 loads every disc when expanding an indexed album folder', { tag: '@area:tag-edit' }, async ({
+test('FTC-TAGS-027 opens an indexed two-disc album with both discs loaded and no folder action', { tag: '@area:tag-edit' }, async ({
   galleryActions,
   page,
   searchToolbarActions,
@@ -38,28 +39,95 @@ test('FTC-TAGS-027 loads every disc when expanding an indexed album folder', { t
   });
 
   await stepLogger.step('Resolve the album root and retain files from both discs', async () => {
-    const responsePromise = page.waitForResponse((response) => (
-      response.request().method() === 'POST'
-      && response.url().endsWith('/utilities/tag-editor/folder-files')
-    ));
-    await tagEditorActions.loadAllFilesFromFolder({ expectedTrackCount: 18 });
-    const payload = await (await responsePromise).json();
-
-    const paths = await tagEditorActions.readTrackPaths();
+    // Every file of both discs is already in the editor, so the folder action stays hidden (INT-011).
+    await tagEditorActions.expectFolderFullyLoaded();
+    // Rows name their files by reference; each is compared as the fixture file it names.
+    const references = await tagEditorActions.readTrackPaths();
+    const paths = await withTrackPaths(references);
     expect(paths.some((path) => /[\\/]Disc 1[\\/]/u.test(path))).toBe(true);
-    expect(paths.some((path) => /[\\/]Disc 2[\\/]/u.test(path))).toBe(true);
-    expect(payload.folder_path).toMatch(
-      /[\\/]Non-Compilation Cross-Credits$/u,
-    );
+    const secondDiscIndex = paths.findIndex((path) => /[\\/]Disc 2[\\/]/u.test(path));
+    expect(secondDiscIndex).toBeGreaterThanOrEqual(0);
+    // REC-005 (owner, 11-08): each row prints the disc number from its tags. This fixture tags both disc folders
+    // as disc 1, so the Disc 2 file is proven by its own row, and every row reads "CD 1".
+    const secondDiscRow = tagEditorActions.tagEditor.trackListRowByPath(references[secondDiscIndex]);
+    await secondDiscRow.scrollIntoViewIfNeeded();
+    await expect(secondDiscRow).toBeVisible();
+    await expect(tagEditorActions.tagEditor.trackFolderLabel(secondDiscRow)).toHaveText('CD 1');
+    const labels = await tagEditorActions.tagEditor.trackListFolderLabels.allTextContents();
+    expect(labels).toHaveLength(paths.length);
+    expect([...new Set(labels.map((label) => label.trim()))]).toEqual(['CD 1']);
   });
+});
+
+test('FTC-TAGS-028 adds the missing sibling disc without losing selection or unsaved edits', { tag: '@area:tag-edit' }, async ({
+  galleryActions, searchToolbarActions, stepLogger, tagEditorActions,
+}) => {
+  const tagEditor = tagEditorActions.tagEditor;
+  const mainAlbum = 'Folder Expansion Main Album';
+  const firstMainFile = '01 - Main 01.mp3';
+  const firstFestivalFile = '01 - Festival 01.mp3';
+  const unsavedTitle = 'Pending main-disc title';
+  try {
+    await stepLogger.step('Open the separately indexed 14-track main disc and edit one title', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      await searchToolbarActions.search(mainAlbum, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(mainAlbum);
+      await galleryActions.waitForAlbumVisible(mainAlbum);
+      await galleryActions.openAlbumTagEditorFromContextMenu(mainAlbum);
+      await tagEditorActions.waitForOpen({ expectedTrackCount: 14 });
+      await tagEditorActions.selectTrackByFilename(firstMainFile);
+      await tagEditorActions.setTrackName(unsavedTitle);
+      await tagEditorActions.expectSelectedTrackFilenames([firstMainFile]);
+    });
+    await stepLogger.step('Expand to 28 visible rows while preserving selection, pending title and disc order', async () => {
+      await tagEditorActions.loadAllFilesFromFolder({ expectedTrackCount: 28 });
+      await expect(tagEditor.subtitle).toContainText('28 files in editor - 1 selected');
+      await tagEditorActions.expectSelectedTrackFilenames([firstMainFile]);
+      await expect(tagEditor.trackNameInput).toHaveValue(unsavedTitle);
+      await expect(tagEditor.albumNameInput).toHaveValue(mainAlbum);
+      await expect(tagEditor.discNumberInput).toHaveValue('1');
+      // Rows name their files by reference; each is compared as the fixture file it names.
+      const paths = await withTrackPaths(await tagEditorActions.readTrackPaths());
+      expect(paths.map((path) => path.split(/[\\/]/u).slice(-2).join('/'))).toEqual([
+        ...Array.from({ length: 14 }, (_, index) => {
+          const number = String(index + 1).padStart(2, '0');
+          return `CD 1 - Main/${number} - Main ${number}.mp3`;
+        }),
+        ...Array.from({ length: 14 }, (_, index) => {
+          const number = String(index + 1).padStart(2, '0');
+          return `CD 2 - Festival/${number} - Festival ${number}.mp3`;
+        }),
+      ]);
+      await tagEditorActions.selectTrackByFilename(firstFestivalFile);
+      await expect(tagEditor.albumNameInput).toHaveValue('Folder Expansion Festival Album');
+      await expect(tagEditor.albumArtistInput).toHaveValue('Various Artists');
+      await expect(tagEditor.trackNameInput).toHaveValue('Festival 01');
+      await expect(tagEditor.discNumberInput).toHaveValue('2');
+      await expect(tagEditor.trackNumberInput).toHaveValue('1');
+      await tagEditorActions.selectTrackByFilename(firstMainFile);
+      await expect(tagEditor.trackNameInput).toHaveValue(unsavedTitle);
+    });
+    await stepLogger.step('Cancel and reopen the original 14-track album with unchanged saved tags', async () => {
+      await tagEditorActions.close();
+      await galleryActions.openAlbumTagEditorFromContextMenu(mainAlbum);
+      await tagEditorActions.waitForOpen({ expectedTrackCount: 14 });
+      await tagEditorActions.selectTrackByFilename(firstMainFile);
+      await expect(tagEditor.trackNameInput).toHaveValue('Main 01');
+      await expect(tagEditor.albumNameInput).toHaveValue(mainAlbum);
+    });
+  } finally {
+    await tagEditorActions.closeIfOpen();
+  }
 });
 
 test('FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 preserve featured credits and exclude guest and Interview albums from family galleries', { tag: '@area:gallery-search' }, async ({
   artistFamilyActions, artistPageSettingsActions, galleryActions, navigationPanelActions, page,
   searchToolbarActions, stepLogger, tagEditorActions, trackModalActions,
 }) => {
-  const filenames = ['01 - Track 1.mp3', '02 - Track 2.mp3', '03 - Track 3.mp3'];
-  const editedArtists = [CONTROL_OWNER, `${CONTROL_LEAD}, ${CONTROL_PARTNER}`, 'Independent Credit Voice'];
+  const filenames = ['01 - Track 1.mp3', '02 - Track 2.mp3', '03 - Track 3.mp3', '04 - Track 4.mp3'];
+  const editedArtists = [CONTROL_OWNER, `${CONTROL_LEAD}, ${CONTROL_PARTNER}`, 'Independent Credit Voice', `${CONTROL_LEAD} feat. 25 / 17`];
+  const expectedSecondaryArtists = [`feat. ${CONTROL_PARTNER}`, editedArtists[1], editedArtists[2], 'feat. 25/17'];
   let originalCredits = [];
   let saveMayHaveStarted = false;
   let exceptionSaveMayHaveStarted = false;
@@ -68,9 +136,9 @@ test('FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 pres
   const partnerScope = { primaryArtist: CONTROL_LEAD, memberArtist: CONTROL_PARTNER,
     ownedAlbum: CONTROL_PARTNER_SOLO, excludedAlbum: CONTROL_LEAD_SOLO, galleryActions, navigationPanelActions };
   try {
-    await stepLogger.step('Edit three owned generated credits through the shared tag editor', async () => {
+    await stepLogger.step('Edit four owned generated credits through the shared tag editor', async () => {
       await galleryActions.openSearchedAlbumDetails(ownedAlbum);
-      originalCredits = await trackModalActions.readTrackCredits(3);
+      originalCredits = await trackModalActions.readTrackCredits(4);
       await trackModalActions.openTagEditor();
       await tagEditorActions.waitForOpen({ expectedTrackCount: 18 });
       for (let index = 0; index < filenames.length; index += 1) {
@@ -87,9 +155,9 @@ test('FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 pres
       await searchToolbarActions.waitForQuery(CONTROL_LEAD_SOLO);
       await galleryActions.selectAlbumDetailsByIdentity({ artist: CONTROL_LEAD, album: CONTROL_LEAD_SOLO, year: '2026' });
       await trackModalActions.waitForInteractiveSummary();
-      expect(await trackModalActions.readTrackCredits(3)).toEqual(originalCredits.map((credit, index) => ({
+      expect(await trackModalActions.readTrackCredits(4)).toEqual(originalCredits.map((credit, index) => ({
         ...credit, rawArtist: editedArtists[index],
-        secondaryArtist: index === 0 ? `feat. ${CONTROL_PARTNER}` : editedArtists[index],
+        secondaryArtist: expectedSecondaryArtists[index],
       })));
       await trackModalActions.close();
     });
@@ -117,12 +185,14 @@ test('FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 pres
       await trackModalActions.openTagEditor();
       await tagEditorActions.waitForOpen({ expectedTrackCount: 18 });
       await tagEditorActions.selectAllTracks();
-      await tagEditorActions.setException('Interview');
+      // Owner rule (2026-11-29): an exception and a non-empty Album tag never coexist. Marking every track
+      // Interview asks first and clears their Album tags, so the album itself leaves the library's albums.
+      await tagEditorActions.setException('Interview', { albumRule: 'confirm' });
       exceptionSaveMayHaveStarted = true;
       await tagEditorActions.applyAndWaitForSavedFiles();
       await trackModalActions.closeIfOpen();
     });
-    await stepLogger.step('Exclude Interview albums from the nonempty root gallery', async () => {
+    await stepLogger.step('Exclude the album made Interview tracks from the nonempty root gallery', async () => {
       await searchToolbarActions.clearSearch({ submitWithEnter: true });
       await searchToolbarActions.waitForQuery('');
       await navigationPanelActions.clickAllArtists({ expectArtistQueryCleared: true });
@@ -133,7 +203,7 @@ test('FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 pres
         artist: CONTROL_LEAD, album: CONTROL_LEAD_SOLO, query: '',
       });
     });
-    await stepLogger.step('Exclude Interview albums from the settled family across reload and retained artist search', async () => {
+    await stepLogger.step('Exclude the album made Interview tracks from the settled family across reload and retained artist search', async () => {
       await artistFamilyActions.expectInterviewAlbumExcludedFromFamily({
         primaryArtist: CONTROL_PARTNER, excludedArtist: CONTROL_LEAD, excludedAlbum: CONTROL_LEAD_SOLO,
         controls: [[CONTROL_PARTNER, CONTROL_PARTNER_SOLO], [CONTROL_PARTNER, CONTROL_SHARED_ALBUM]],
@@ -154,7 +224,7 @@ test('FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 pres
         galleryActions, navigationPanelActions, searchToolbarActions,
       });
     });
-    await stepLogger.step('Retain all eighteen Interview tracks in Loose Tracks and restore their exceptions through the editor', async () => {
+    await stepLogger.step('Retain all eighteen Interview tracks in Loose Tracks and restore their Album through the editor', async () => {
       await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(CONTROL_LEAD)}`);
       await galleryActions.waitForGalleryReady();
       await navigationPanelActions.waitForSidebarSelection(CONTROL_LEAD);
@@ -164,7 +234,9 @@ test('FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 pres
       await tagEditorActions.waitForOpen({ expectedTrackCount: 18 });
       await tagEditorActions.selectAllTracks();
       expect((await tagEditorActions.readSummary()).exceptionType).toBe('Interview');
-      await tagEditorActions.clearException();
+      await tagEditorActions.expectAlbumName('');
+      // Setting the Album back makes them the album's again and removes the Interview exception (owner rule).
+      await tagEditorActions.setAlbumName(CONTROL_LEAD_SOLO, { exceptionRule: 'confirm' });
       await tagEditorActions.applyAndWaitForSavedFiles();
       exceptionSaveMayHaveStarted = false;
     });
@@ -175,13 +247,17 @@ test('FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 pres
           ...ownedAlbum, artistPageSettingsActions, tagEditorActions, expectedTrackCount: 18,
         });
         await tagEditorActions.selectAllTracks();
-        await tagEditorActions.clearException();
-        await tagEditorActions.applyAndWaitForSavedFiles();
+        if ((await tagEditorActions.readSummary()).exceptionType === 'Interview') {
+          await tagEditorActions.setAlbumName(CONTROL_LEAD_SOLO, { exceptionRule: 'confirm' });
+          await tagEditorActions.applyAndWaitForSavedFiles();
+        } else {
+          await tagEditorActions.close();
+        }
         exceptionSaveMayHaveStarted = false;
       });
     }
     if (saveMayHaveStarted) {
-      await stepLogger.step('Restore and verify all three owned Artist values through the UI', async () => {
+      await stepLogger.step('Restore and verify all four owned Artist values through the UI', async () => {
         await galleryActions.openSearchedAlbumDetails(ownedAlbum);
         await trackModalActions.openTagEditor();
         await tagEditorActions.waitForOpen({ expectedTrackCount: 18 });
@@ -196,7 +272,7 @@ test('FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 pres
         await searchToolbarActions.waitForQuery(CONTROL_LEAD_SOLO);
         await galleryActions.selectAlbumDetailsByIdentity({ artist: CONTROL_LEAD, album: CONTROL_LEAD_SOLO, year: '2026' });
         await trackModalActions.waitForInteractiveSummary();
-        expect(await trackModalActions.readTrackCredits(3)).toEqual(originalCredits);
+        expect(await trackModalActions.readTrackCredits(4)).toEqual(originalCredits);
         await trackModalActions.close();
         await searchToolbarActions.clearSearch({ submitWithEnter: true });
         await searchToolbarActions.waitForQuery('');
@@ -320,18 +396,18 @@ test('FTC-ARTIST-FAMILY-015 excludes compilation track credits from family relat
   });
 
   await stepLogger.step('Keep an album-title search visible under its selected featured performer', async () => {
-    await searchToolbarActions.search(CONTROL_SHARED_ALBUM, { submitWithEnter: true });
-    await searchToolbarActions.waitForQuery(CONTROL_SHARED_ALBUM);
-    await navigationPanelActions.selectSidebarArtistByName(CONTROL_PARTNER);
-    await navigationPanelActions.waitForSidebarSelection(CONTROL_PARTNER);
-    await galleryActions.waitForAlbumVisibleUnderHeading(CONTROL_PARTNER, CONTROL_SHARED_ALBUM);
+    await searchToolbarActions.search('Tribute To Harley-Davidson', { submitWithEnter: true });
+    await searchToolbarActions.waitForQuery('Tribute To Harley-Davidson');
+    await navigationPanelActions.selectSidebarArtistByName('U.D.O.');
+    await navigationPanelActions.waitForSidebarSelection('U.D.O.');
+    await galleryActions.waitForAlbumVisibleUnderHeading('U.D.O.', 'Tribute To Harley-Davidson');
 
     const subsectionTitle = await galleryActions.readAlbumSubsectionTitle(
-      CONTROL_PARTNER,
-      CONTROL_SHARED_ALBUM,
+      'U.D.O.',
+      'Tribute To Harley-Davidson',
     );
     expect(subsectionTitle).toBe('Featured On');
-    expect(await galleryActions.readAlbumNamesByHeading(CONTROL_PARTNER)).toEqual([CONTROL_SHARED_ALBUM]);
+    expect(await galleryActions.readAlbumNamesByHeading('U.D.O.')).toEqual(['Tribute To Harley-Davidson']);
   });
 });
 

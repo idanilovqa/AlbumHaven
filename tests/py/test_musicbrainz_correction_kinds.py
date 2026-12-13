@@ -1,5 +1,5 @@
 """Kinds of MusicBrainz data corrections, auto vs review, the guard and track pairing
-(Delivery 2, S4; owner 2026-11-16, "Data Correction flow")."""
+(Delivery 2, S4)."""
 from __future__ import annotations
 
 import pytest
@@ -23,10 +23,10 @@ from music_app.services.musicbrainz_correction_kinds import (
     ("title", "Siberian Divide (Feat. Cedric Bixler-Zavala)", "Siberian Divide", "edition_suffix"),
     ("title", "The Mirror", "Only for the Night", "track_title"),
     ("album", "Blasphemy/Purity", "Blasphemy", "album_title"),
-    ("artist", "PFM", "Premiata Forneria Marconi", "track_artist_renamed"),
-    ("artist", "Jeff Loomis", "Jeff Loomis & Ron Jarzombek", "track_artist_joined"),
+    ("artist", "PFM", "Pellory Furnace March", "track_artist_renamed"),
+    ("artist", "Jory Lennox", "Jory Lennox & Rhys Jarrow", "track_artist_joined"),
     ("album_artist", "The Dixie Dregs", "The Dregs", "album_artist_renamed"),
-    ("album_artist", "Aksak Maboul", "Marc Hollander & Aksak Maboul", "album_artist_joined"),
+    ("album_artist", "Aldak Merrow", "Milo Hollis & Aldak Merrow", "album_artist_joined"),
 ])
 def test_each_kind(field, current, proposed, kind):
     assert classify(field, current, proposed) == kind
@@ -51,18 +51,18 @@ ORDER_EXACT = {"match_quality": "order_exact", "pairing": {}}
 
 
 @pytest.mark.parametrize("local,remote", [
-    ("Don't Despair", "Don’t Despair"),
+    ("Don't Dwindle", "Don’t Dwindle"),
     ('The "Crazy" Ones', "The “Crazy” Ones"),
     ("Track - One", "Track – One"),
-    ("Carry On", "Carry On"),
+    ("Carry Over", "Carry Over"),
 ])
 def test_curly_punctuation_and_identical_text_are_not_differences(local, remote):
     assert compare_album(_album([local], [remote], pairing=ORDER_EXACT))["rows"] == []
 
 
 def test_trivial_rows_apply_automatically_on_an_ordinary_album():
-    result = compare_album(_album(["carry on", "Nova Era", "Spread Your Fire"],
-                                  ["Carry On", "Nova Era", "Spread Your Fire"], pairing=ORDER_EXACT))
+    result = compare_album(_album(["carry over", "Nova Elm", "Spread Your Fire"],
+                                  ["Carry Over", "Nova Elm", "Spread Your Fire"], pairing=ORDER_EXACT))
 
     assert result["review_whole"] is False
     assert [(row["kind"], row["mode"]) for row in result["rows"]] == [("case", "auto")]
@@ -106,32 +106,32 @@ def test_a_reordered_album_pairs_tracks_by_the_stored_pairing_not_by_position():
 
 
 def test_without_a_stored_pairing_tracks_pair_by_position_only_where_titles_agree():
-    result = compare_album(_album(["carry on", "The Mirror"], ["Carry On", "Only for the Night"], pairing=None))
+    result = compare_album(_album(["carry over", "The Mirror"], ["Carry Over", "Only for the Night"], pairing=None))
 
     assert [(row["track_number"], row["kind"]) for row in result["rows"]] == [(1, "case")]
 
 
-# Classical albums (owner 2026-11-17, batch 2 case 7): "Composer first if Music Brainz shows
-# composer first", with the same review rules as any album; no special composer handling.
-DVORAK_CREDIT = [{"name": "Antonín Dvořák", "join_phrase": "; "}, {"name": "Inna Poroshina"}]
+# Classical albums keep MusicBrainz's credit order, composer first where it is, with the same
+# review rules as any album; no special composer handling.
+DRERAK_CREDIT = [{"name": "Aurelín Dreřák", "join_phrase": "; "}, {"name": "Ilsa Porrel"}]
 
 
 def _classical(local_artist):
     return {"title": "Piano Works", "artist_name": local_artist, "release_title": "Piano Works",
-            "release_credit": "Antonín Dvořák; Inna Poroshina", "pairing": ORDER_EXACT,
+            "release_credit": "Aurelín Dreřák; Ilsa Porrel", "pairing": ORDER_EXACT,
             "media": [{"position": 1, "tracks": [{"position": 1, "title": "Humoresque",
-                                                  "artist_credit": DVORAK_CREDIT}]}],
+                                                  "artist_credit": DRERAK_CREDIT}]}],
             "tracks": [{"disc_number": 1, "track_number": 1, "title": "Humoresque", "artist": local_artist}]}
 
 
-@pytest.mark.parametrize("local_artist", ["Inna Poroshina", "Inna Poroshina; Antonín Dvořák"])
+@pytest.mark.parametrize("local_artist", ["Ilsa Porrel", "Ilsa Porrel; Aurelín Dreřák"])
 def test_a_composer_first_credit_is_proposed_as_musicbrainz_orders_it_and_waits_for_the_owner(local_artist):
     rows = compare_album(_classical(local_artist))["rows"]
     assert {(row["field"], row["proposed_value"], row["kind"], row["mode"]) for row in rows} == {
-        ("album_artist", "Antonín Dvořák; Inna Poroshina", "album_artist_joined", "review"),
-        ("artist", "Antonín Dvořák; Inna Poroshina", "track_artist_joined", "review"),
+        ("album_artist", "Aurelín Dreřák; Ilsa Porrel", "album_artist_joined", "review"),
+        ("artist", "Aurelín Dreřák; Ilsa Porrel", "track_artist_joined", "review"),
     }
 
 
 def test_a_classical_album_already_credited_as_musicbrainz_does_has_no_correction():
-    assert compare_album(_classical("Antonín Dvořák; Inna Poroshina"))["rows"] == []
+    assert compare_album(_classical("Aurelín Dreřák; Ilsa Porrel"))["rows"] == []

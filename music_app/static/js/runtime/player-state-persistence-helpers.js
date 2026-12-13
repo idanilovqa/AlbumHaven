@@ -1,25 +1,35 @@
+function getPersistedCueSegmentRef(track) {
+  const path = String(track?.path || '');
+  // A player saved before CUE identities were kept still names its CUE track by a `cue:` path.
+  return String(track?.cueSegmentRef || track?.cue_segment_ref || (path.startsWith('cue:') ? path : ''));
+}
+
+// The one shape of a saved track: the current one, each queued one, and each read back.
+function buildPersistedPlayerTrack(track) {
+  const cueSegmentRef = getPersistedCueSegmentRef(track);
+  return {
+    src: String(track.src || ''),
+    path: String(track.path || ''),
+    ...(cueSegmentRef ? { cueSegmentRef } : {}),
+    title: String(track.title || ''),
+    artist: String(track.artist || ''),
+    ...(track.albumArtist ? { albumArtist: String(track.albumArtist) } : {}),
+    album: String(track.album || ''),
+    ...(track.year ? { year: String(track.year) } : {}),
+    coverRef: String(track.coverRef || ''),
+    ...(Number(track.durationSeconds) > 0
+      ? { durationSeconds: Number(track.durationSeconds) }
+      : {}),
+  };
+}
+
 function buildPersistedPlaybackQueue(currentTrackPath) {
   const queue = state.player.playbackQueue;
   if (!queue || !Array.isArray(queue.tracks) || !queue.tracks.length) return null;
   const normalizedCurrentTrackPath = String(currentTrackPath || '');
   const queueTracks = queue.tracks
-    .map((track) => {
-      if (!track?.src || !track?.path) return null;
-      return {
-        src: String(track.src || ''),
-        path: String(track.path || ''),
-        title: String(track.title || ''),
-        artist: String(track.artist || ''),
-        ...(track.albumArtist ? { albumArtist: String(track.albumArtist) } : {}),
-        album: String(track.album || ''),
-        ...(track.year ? { year: String(track.year) } : {}),
-        coverRef: String(track.coverRef || ''),
-        ...(Number(track.durationSeconds) > 0
-          ? { durationSeconds: Number(track.durationSeconds) }
-          : {}),
-      };
-    })
-    .filter(Boolean);
+    .filter((track) => track?.src && track?.path)
+    .map(buildPersistedPlayerTrack);
   if (!queueTracks.length) return null;
   const currentIndex = queueTracks.findIndex((track) => String(track.path || '') === normalizedCurrentTrackPath);
   if (currentIndex < 0) return null;
@@ -55,19 +65,7 @@ function buildPersistedPlayerState(options = {}) {
     ? playbackDuration
     : (currentDuration > 0 ? currentDuration : 0);
   return {
-    track: {
-      src,
-      path: String(current.path || ''),
-      title: String(current.title || ''),
-      artist: String(current.artist || ''),
-      ...(current.albumArtist ? { albumArtist: String(current.albumArtist) } : {}),
-      album: String(current.album || ''),
-      ...(current.year ? { year: String(current.year) } : {}),
-      coverRef: String(current.coverRef || ''),
-      ...(durationSeconds > 0
-        ? { durationSeconds }
-        : {}),
-    },
+    track: buildPersistedPlayerTrack({ ...current, src, durationSeconds }),
     playbackQueue: buildPersistedPlaybackQueue(current.path),
     currentTime: Math.max(0, Math.round((Number(playback.currentTime) || 0) * 100) / 100),
     paused,
@@ -82,23 +80,12 @@ function buildPersistedPlayerState(options = {}) {
 function restorePersistedPlaybackQueue(parsedState, currentTrackPath) {
   const tracks = Array.isArray(parsedState?.playbackQueue?.tracks)
     ? parsedState.playbackQueue.tracks
-      .map((track) => {
-        if (!track?.src || !track?.path) return null;
-        return {
-          src: String(track.src || ''),
-          path: String(track.path || ''),
-          title: String(track.title || ''),
-          artist: String(track.artist || ''),
-          ...(track.albumArtist ? { albumArtist: String(track.albumArtist) } : {}),
-          album: String(track.album || ''),
-          ...(track.year ? { year: String(track.year) } : {}),
-          coverRef: String(track.coverRef || ''),
-          ...(Number(track.durationSeconds) > 0
-            ? { durationSeconds: Number(track.durationSeconds) }
-            : {}),
-        };
-      })
-      .filter(Boolean)
+      .filter((track) => track?.src && track?.path)
+      .map((track) => ({
+        ...buildPersistedPlayerTrack(track),
+        ...(track.trackId ? { trackId: String(track.trackId) } : {}),
+        ...(track.fileFormat ? { fileFormat: String(track.fileFormat) } : {}),
+      }))
     : [];
   if (!tracks.length) return false;
   const normalizedCurrentTrackPath = String(currentTrackPath || '');
@@ -186,12 +173,35 @@ let playerUnloadWasPlaying = null;
 let playerUnloadStatePersisted = false;
 let playerUnloadPlaybackSnapshot = null;
 
+// What this tab played when its page left, for that tab's next page alone: the saved state above is every
+// tab's, and a tab resumes only what that same tab was playing.
+const PLAYER_TAB_STATE_STORAGE_KEY = 'albumhaven.playerTabState.v1';
+
+function takeTabPlayerState() {
+  if (typeof getSessionStorageItem !== 'function') return null;
+  const raw = getSessionStorageItem(PLAYER_TAB_STATE_STORAGE_KEY);
+  if (typeof removeSessionStorageItem === 'function') removeSessionStorageItem(PLAYER_TAB_STATE_STORAGE_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch (_error) {
+    return null;
+  }
+}
+
 function resetPlayerUnloadPersistence() {
+  // Back from the page cache this page goes on itself.
+  if (typeof removeSessionStorageItem === 'function') removeSessionStorageItem(PLAYER_TAB_STATE_STORAGE_KEY);
   const playbackSnapshot = playerUnloadPlaybackSnapshot;
   playerUnloadWasPlaying = null;
   playerUnloadStatePersisted = false;
   playerUnloadPlaybackSnapshot = null;
   return playbackSnapshot;
+}
+
+// The signed-in account the saved player belongs to; '' where the page names none.
+function pagePlaybackAccount() {
+  return typeof pageAccountKey === 'function' ? pageAccountKey() : '';
 }
 
 function persistPlayerState(force = false, options = {}) {
@@ -204,9 +214,17 @@ function persistPlayerState(force = false, options = {}) {
       state.player.lastPersistedSnapshot = '';
       return;
     }
-    snapshot = JSON.stringify(payload);
+    // The device keeps resume tokens, never paths (player-saved-tokens.js); until the current song's
+    // token arrives the last saved player stays.
+    const record = typeof playerStateForDevice === 'function' ? playerStateForDevice(payload) : payload;
+    if (!record) return;
+    const account = pagePlaybackAccount();
+    snapshot = JSON.stringify(account ? { ...record, account } : record);
     if (!force && snapshot === state.player.lastPersistedSnapshot) return;
     setLocalStorageItem(PLAYER_STATE_STORAGE_KEY, snapshot);
+    if (options.allowAfterUnload && typeof setSessionStorageItem === 'function') {
+      setSessionStorageItem(PLAYER_TAB_STATE_STORAGE_KEY, snapshot);
+    }
     state.player.lastPersistedSnapshot = snapshot;
   } catch (_error) {
     // Ignore storage errors so playback never breaks.
@@ -220,7 +238,9 @@ function persistPlayerStateForUnload(reason) {
   if (playerUnloadWasPlaying === null) {
     playerUnloadWasPlaying = Boolean(state.player.lastKnownWasPlaying);
   }
-  // Let the lease expire: an unload release could overtake the final beacon.
+  // A playing page releases by its final beacon alone, which a release could overtake; one that is not
+  // playing releases now, as no lease frees it. The next page of this tab knows the claim either way.
+  if (typeof keepPlaybackClaimForThisTab === 'function') keepPlaybackClaimForThisTab();
   flushListenSessionOnUnload(reason, playbackSnapshot);
   persistPlayerState(true, {
     preservePlayingState: true,
@@ -236,20 +256,64 @@ function restorePlayerState() {
     && !window.AlbumHavenCapabilities.allows('library.media.read')) return;
   if (state.player.restoredFromStorage) return;
   state.player.restoredFromStorage = true;
-  const raw = getLocalStorageItem(PLAYER_STATE_STORAGE_KEY);
-  if (!raw) return;
-  let parsed = null;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (_error) {
+  const tabState = takeTabPlayerState();
+  const resumesThisTab = Boolean(tabState)
+    && typeof canThisTabResumePlayback === 'function' && canThisTabResumePlayback();
+  let parsed = resumesThisTab ? tabState : null;
+  if (!parsed) {
+    const raw = getLocalStorageItem(PLAYER_STATE_STORAGE_KEY);
+    if (!raw) return;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (_error) {
+      return;
+    }
+  }
+  // Another account's player, or one saved before players named their account, is never shown.
+  if ((parsed?.account || '') !== pagePlaybackAccount()) {
+    if (!resumesThisTab) removeLocalStorageItem(PLAYER_STATE_STORAGE_KEY);
     return;
   }
+  if (typeof playerStateFromDevice !== 'function') {
+    restoreSavedPlayer(parsed, resumesThisTab, null);
+    return;
+  }
+  // Registered before the paths are asked for: a playing tab goes on at the page's pageshow, which
+  // may come before the server answers.
+  const pageShown = typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+    ? new Promise(resolve => window.addEventListener('pageshow', resolve, { once: true }))
+    : null;
+  const restoreFromDevice = () => playerStateFromDevice(parsed).then((inMemory) => {
+    // A record that names paths, another key's tokens, or a song no longer in the library.
+    if (!inMemory) {
+      removeLocalStorageItem(PLAYER_STATE_STORAGE_KEY);
+      return;
+    }
+    // A song chosen meanwhile wins over the saved one.
+    if (state.player.current) return;
+    restoreSavedPlayer(inMemory, resumesThisTab, pageShown);
+  }, () => {
+    // No answer: the saved player comes back once the server does.
+    if (typeof onServerReachableAgain !== 'function') return;
+    const stop = onServerReachableAgain(() => {
+      stop();
+      void restoreFromDevice();
+    });
+  });
+  void restoreFromDevice();
+}
+
+// [pageShown] resolves at the page's pageshow when the player was restored after it was registered.
+function restoreSavedPlayer(parsed, resumesThisTab, pageShown) {
   const track = parsed?.track;
   if (!track || !track.src) return;
+  const cueSegmentRef = getPersistedCueSegmentRef(track);
+  if (cueSegmentRef) track.cueSegmentRef = cueSegmentRef;
   const selectionToken = typeof playerTrackSelectionToken === 'number' ? playerTrackSelectionToken : null;
-  const savedPaused = typeof parsed.paused === 'boolean'
+  // Only this tab's own playing goes on by itself: anything else opens paused and claims nothing.
+  const savedPaused = !resumesThisTab || (typeof parsed.paused === 'boolean'
     ? parsed.paused
-    : !Boolean(parsed.wasPlaying);
+    : !Boolean(parsed.wasPlaying));
   const ownershipResult = !savedPaused
     && (typeof canRestoreActivePlayback !== 'function' || canRestoreActivePlayback(parsed));
   const restore = async () => {
@@ -305,9 +369,16 @@ function restorePlayerState() {
       updatePlayerUi();
       persistPlayerState(true);
     };
+    const selectionChanged = () => Boolean((selectionToken !== null && selectionToken !== playerTrackSelectionToken)
+      || (state.player.current && state.player.current.path !== track.path));
     const startWithOwnership = (allowed) => {
-      if ((selectionToken !== null && selectionToken !== playerTrackSelectionToken)
-        || (state.player.current && state.player.current.path !== track.path)) return null;
+      if (selectionChanged()) return null;
+      if (typeof cueTrackNeedsPlaybackRef === 'function' && cueTrackNeedsPlaybackRef(track)) {
+        return attachCuePlaybackRef(track).then(() => (selectionChanged() ? null : startRestoredStream(allowed)));
+      }
+      return startRestoredStream(allowed);
+    };
+    const startRestoredStream = (allowed) => {
       canResumePlayback = Boolean(allowed)
         && (typeof isActivePlaybackOwner !== 'function' || isActivePlaybackOwner());
       return startStreamingTrack(track, {
@@ -319,9 +390,12 @@ function restorePlayerState() {
       } : {}),
       });
     };
+    if (typeof restTrackWaveform === 'function') restTrackWaveform(track.path);
     const startRestoredRole = () => ownershipResult && typeof ownershipResult.then === 'function'
       ? ownershipResult.then(startWithOwnership) : startWithOwnership(ownershipResult);
-    const restoredRolePromise = !savedPaused
+    const restoredRolePromise = !savedPaused && pageShown
+      ? pageShown.then(startRestoredRole)
+      : !savedPaused
       && typeof window !== 'undefined'
       && typeof window.addEventListener === 'function'
       ? new Promise((resolve, reject) => {

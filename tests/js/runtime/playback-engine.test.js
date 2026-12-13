@@ -9,7 +9,7 @@ const contractSource = fs.readFileSync(path.join(runtimeDir, 'playback-engine.js
 
 const OPERATIONS = {
   pause: ['pauseStreamingPlayback', []],
-  resume: ['resumeStreamingPlayback', [7, 'started', 'role']],
+  resume: ['resumeStreamingPlayback', [7, 'started', 'role', 'first-sound']],
   seek: ['seekStreamingPlayback', [42]],
   continuity: ['scheduleStreamingContinuity', ['track', { kind: 'long-loop' }]],
   setLoop: ['setStreamingLoop', [true, 1, 2]],
@@ -51,7 +51,7 @@ test('outside native playback every player call reaches the browser engine with 
     'pauseBrowserStreaming', 'resumeBrowserStreaming', 'seekBrowserStreaming', 'scheduleBrowserStreamingContinuity',
     'setBrowserStreamingLoop', 'stopBrowserStreaming', 'getBrowserStreamingSnapshot', 'failBrowserStreaming',
   ]);
-  assert.deepEqual(calls[1], ['resumeBrowserStreaming', 7, 'started', 'role']);
+  assert.deepEqual(calls[1], ['resumeBrowserStreaming', 7, 'started', 'role', 'first-sound']);
   assert.deepEqual(calls[4], ['setBrowserStreamingLoop', true, 1, 2]);
   const engine = context.currentPlaybackEngine();
   assert.equal(engine.holdsOwnClaim, false);
@@ -90,7 +90,7 @@ test('a start waits for the bridge only inside the APK, then runs on the negotia
   const native = loadContract({ shell: true, route: Promise.resolve(true) });
   await native.context.startStreamingTrack('track', { startSeconds: 3, autoplay: false, extra: 1 });
   // The options object is made inside the contract's context, so it is compared as data.
-  assert.equal(JSON.stringify(native.calls), JSON.stringify([['startAndroidNativePlaybackTrack', 'track', { startSeconds: 3, autoplay: false }]]));
+  assert.equal(JSON.stringify(native.calls), JSON.stringify([['startAndroidNativePlaybackTrack', 'track', { startSeconds: 3, autoplay: false, takeover: false }]]));
   assert.equal(native.context.playbackEngineHandshake(), 'connectAndroidBridge');
 
   const refused = loadContract({ shell: true, route: Promise.resolve(false) });
@@ -105,4 +105,23 @@ test('only the contract and the two engines know which platform plays', () => {
     .filter(name => name.endsWith('.js') && !engines.has(name))
     .filter(name => platformCalls.test(fs.readFileSync(path.join(runtimeDir, name), 'utf8')));
   assert.deepEqual(offenders, []);
+});
+
+test("a queued CUE track's continuity opens by a segment reference asked for first, never by its cue: path", async () => {
+  // Owner 2026-12-05 "Can't play cue": the next CUE track's continuity opened as `path: "cue:..."`, which names no
+  // file; the server closed the socket and the playing CUE track stopped at 0:00.
+  const { context, calls } = loadContract();
+  context.cueTrackNeedsPlaybackRef = track => !track.playbackRef;
+  context.attachCuePlaybackRef = async (track) => { calls.push(['refs', track.path]); track.playbackRef = 'segment-ref'; };
+  const next = { path: 'cue:2', cueSegmentRef: 'cue:2' };
+
+  await context.scheduleStreamingContinuity(next, { kind: 'queued-next' });
+
+  assert.deepEqual(calls.map(([name]) => name), ['refs', 'scheduleBrowserStreamingContinuity']);
+  assert.equal(calls[1][1].playbackRef, 'segment-ref', 'the continuity names the segment by its reference');
+  calls.length = 0;
+  context.attachCuePlaybackRef = async () => { throw new Error('Playback reference is unavailable.'); };
+  assert.equal(await context.scheduleStreamingContinuity({ path: 'cue:3', cueSegmentRef: 'cue:3' }), null,
+    'no reference, no continuity: the track asks again when it is played');
+  assert.deepEqual(calls, []);
 });

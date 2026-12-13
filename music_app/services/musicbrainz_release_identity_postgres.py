@@ -34,7 +34,7 @@ _STALE_AFTER = "30 days"
 
 # An artist the matcher left without an identity (a collaboration, a performer credited with
 # a composer, a display name such as "Various Artists"): its albums are found by their
-# release credits instead. Split artists' undecided albums and owner decisions are left alone.
+# release credits instead. Split artists' undecided albums and manual decisions are left alone.
 _CREDITED_ONLY_SQL = "(matches.decision_source = 'automatic' and matches.state in ('manual_review', 'ambiguous', 'not_found'))"
 # An artist whose albums are compared: an accepted match, per-album identities or credits.
 _ARTIST_WITH_IDENTITY_SQL = """
@@ -448,8 +448,8 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
 
     def set_series_owner_kind(self, *, mbid: str, owner_kind: str | None,
                               observed_at: datetime) -> dict[str, object] | None:
-        """The owner marks a series as Series or Featured In from the Series tree (owner
-        2026-11-17, 5B); ``None`` returns it to the MusicBrainz default. A hidden series is not
+        """A series is marked as Series or Featured In from the Series tree
+        (5B); ``None`` returns it to the MusicBrainz default. A hidden series is not
         in the tree and stays as it is: ``None`` then, as for an unknown series."""
         if owner_kind not in {"series", "featured_in", None}:
             raise ValueError("Unknown series kind.")

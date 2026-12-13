@@ -44,6 +44,7 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
     try {
 
       await galleryActions.goto();
+      await utilityProblematicFilesActions.waitForIndexReady();
 
       const {
         coldProblematicApiMs,
@@ -81,37 +82,13 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
         }, 'Expected the cold Problematic Files API response body to contain valid JSON.').not.toThrow();
         expectPostgresLibraryBrowseTelemetry(coldPayload);
         expect(Array.isArray(coldPayload.items), 'Expected the cold Problematic Files payload to expose summary items.').toBe(true);
-        expect(coldPayload.projection_cache_status, 'Expected the timed API request to be SQL-bounded.').toBe('bounded');
+        expect(coldPayload.projection_cache_status, 'Expected the timed API request to read the persisted index.').toBe('indexed');
         expect(coldPayload.complete).toBe(false);
         expect(coldPayload.items).toHaveLength(50);
-        const completeResponseBody = await networkEvidence.completeSummaryResponse.text();
-        const completePayload = JSON.parse(completeResponseBody);
-        const completeResponseBytes = new TextEncoder().encode(completeResponseBody).byteLength;
-        const completeResponseMs = await readCompletedResponseDurationMs(networkEvidence.completeSummaryResponse);
-        await utilityProblematicFilesLocalReport.recordTimingCheckpoint({
-          key: 'problematic-files-complete-api',
-          label: 'Complete Problematic Files response fully received',
-          timingMs: completeResponseMs,
-          details: { responseBytes: completeResponseBytes, itemCount: completePayload.items.length },
-        });
-        utilityProblematicFilesLocalReport.recordTextCheckpoint({
-          key: 'problematic-files-complete-response-bytes',
-          label: 'Complete Problematic Files response body size',
-          valueText: `${completeResponseBytes} bytes`,
-        });
-        const payloadBudget = UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK.expectations
-          .find((expectation) => expectation.key === 'problematicResponseBytes');
-        expect(completeResponseBytes, 'The approved full-fixture payload budget also applies beyond the first page')
-          .toBeLessThanOrEqual(payloadBudget.maxAllowed);
         assertCompactProblematicSummary(coldPayload);
-        assertCompactProblematicSummary(completePayload);
-        expect(networkEvidence.summaryRequestCount, 'One bounded summary and one complete summary only').toBe(2);
-        expect(
-          evaluateProblematicFilesDatasetContract(
-            completePayload,
-            UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK.datasetContract,
-          ),
-        ).toEqual([]);
+        // The list is paged (owner, BUGFIX-14 / PF-FIRST-PAGE-LATEST): opening reads its first page and never
+        // the complete list. The dataset contract is checked on the pages the list loads as it scrolls.
+        expect(networkEvidence.summaryRequestCount, 'One first page only').toBe(1);
         const coldFirstSummaryItem = coldPayload.items[0];
         const coldInitialDetail = coldPayload.initial_detail;
         expect(coldFirstSummaryItem, 'Expected the cold Problematic Files payload to remain populated.').toBeTruthy();
@@ -173,9 +150,9 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
         );
         const timingMs = networkEvidence.readyMs;
         firstVisibleMs = networkEvidence.firstVisibleMs;
-        problematicFilesPayload = await networkEvidence.completeSummaryResponse.json();
+        problematicFilesPayload = await networkEvidence.summaryResponse.json();
         assertCompactProblematicSummary(problematicFilesPayload);
-        expect(networkEvidence.summaryRequestCount, 'Warm opening must not duplicate summary requests').toBe(2);
+        expect(networkEvidence.summaryRequestCount, 'Warm opening must not duplicate summary requests').toBe(1);
         initialDetailRequestCount = networkEvidence.detailRequestCount;
         await utilityProblematicFilesLocalReport.recordTimingCheckpoint({
           key: 'problematic-files-ready',
@@ -208,13 +185,7 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
       const initialSummary = await stepLogger.step('Verify the core Problematic Files layout and first detail state', async () => {
         expect(problematicFilesPayload, 'Expected a live Problematic Files response during the visible Settings flow.').toBeTruthy();
         expectPostgresLibraryBrowseTelemetry(problematicFilesPayload);
-        expect(problematicFilesPayload.projection_cache_status).toBe('hit');
-        expect(
-          evaluateProblematicFilesDatasetContract(
-            problematicFilesPayload,
-            UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK.datasetContract,
-          ),
-        ).toEqual([]);
+        expect(problematicFilesPayload.projection_cache_status).toBe('indexed');
         const firstSummaryItem = problematicFilesPayload.items[0];
         const initialDetail = problematicFilesPayload.initial_detail;
         expect(firstSummaryItem, 'Expected the live Postgres Problematic Files payload to stay populated.').toBeTruthy();
@@ -360,6 +331,46 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
         expect(restoredItems.length, 'Expected Problematic Files rows to remain visible after the problem-type review.').toBeGreaterThan(0);
       });
 
+      // Owner (2026-11-24): problem filters narrow the list only. An open entry shows every problem it has,
+      // album labels and per-track rows, whatever the filters, and changing a filter never changes it.
+      await stepLogger.step('Keep every problem of an open entry visible while problem filters change', async () => {
+        const readDetail = async () => {
+          const summary = await utilityProblematicFilesActions.readSelectedDetailSummary();
+          const trackRows = await utilityProblematicFilesActions.readDetectedTrackRows();
+          return {
+            title: summary.title,
+            labels: [...summary.problemReasons].sort(),
+            trackRows: trackRows.map(row => `${row.path}::${[...row.reasons].sort().join('|')}`).sort(),
+            filteredMessages: await utilityProblematicFilesActions.utilityProblematicFilesTab.noTrackProblems
+              .filter({ hasText: 'match the selected filters' }).count(),
+          };
+        };
+        const items = await utilityProblematicFilesActions.readVisibleListItems();
+        let target = null;
+        for (let index = 0; index < Math.min(items.length, 25) && !target; index += 1) {
+          await utilityProblematicFilesActions.selectListItemByIndex(index);
+          const detail = await readDetail();
+          const filters = [...new Set(detail.labels)].filter(reason => problemTypes.includes(reason));
+          if (filters.length >= 2) target = { key: items[index].key, detail, filters };
+        }
+        expect(target, 'Expected an entry with at least two filterable problem types.').not.toBeNull();
+        const selectTarget = async () => {
+          const index = (await utilityProblematicFilesActions.readVisibleListItems())
+            .findIndex(item => item.key === target.key);
+          expect(index, `Expected ${target.detail.title} to stay listed under its own problem type.`).toBeGreaterThanOrEqual(0);
+          await utilityProblematicFilesActions.selectListItemByIndex(index);
+        };
+        const [first, second] = target.filters;
+        await utilityProblematicFilesActions.applySingleProblemFilter(first);
+        await selectTarget();
+        expect(await readDetail(), `"${first}" filters the list, not ${target.detail.title}'s detail.`).toEqual(target.detail);
+        await utilityProblematicFilesActions.clearProblemFilter(first);
+        await utilityProblematicFilesActions.applySingleProblemFilter(second);
+        expect(await readDetail(), `Switching the filter to "${second}" leaves the open detail unchanged.`).toEqual(target.detail);
+        await utilityProblematicFilesActions.clearProblemFilter(second);
+        expect(await readDetail(), 'Clearing the filter leaves the open detail unchanged.').toEqual(target.detail);
+      });
+
       const finalMemory = await stepLogger.step('Sample idle memory after the full Problematic Files review cycle', async () => (
         utilityProblematicFilesLocalReport.recordPeakMemoryCheckpoint({
           key: 'problematic-files-final-memory',
@@ -387,6 +398,28 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
           timingMs,
         });
         return timingMs;
+      });
+
+      await stepLogger.step('Scroll the paged list to its end and verify the whole generated dataset', async () => {
+        const listed = await utilityProblematicFilesActions.scrollListToEnd();
+        expect(listed, 'Every page of the list loads as it scrolls').toBe(706);
+        const merged = await capture.summary();
+        const pagedResponseBytes = await capture.summaryBytes();
+        utilityProblematicFilesLocalReport.recordTextCheckpoint({
+          key: 'problematic-files-paged-response-bytes',
+          label: 'Problematic Files pages response body size (whole list)',
+          valueText: `${pagedResponseBytes} bytes`,
+        });
+        const payloadBudget = UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK.expectations
+          .find((expectation) => expectation.key === 'problematicResponseBytes');
+        expect(pagedResponseBytes, 'The approved full-fixture payload budget also applies to the pages of the whole list')
+          .toBeLessThanOrEqual(payloadBudget.maxAllowed);
+        expect(
+          evaluateProblematicFilesDatasetContract(
+            { items: merged, count: merged.length, initial_detail: problematicFilesPayload.initial_detail },
+            UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK.datasetContract,
+          ),
+        ).toEqual([]);
       });
 
       const problematicMountedRowCount = await stepLogger.step('Verify the 706-row list is virtualized', async () => {

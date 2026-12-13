@@ -83,17 +83,33 @@ def test_the_edits_queue_names_its_next_run_and_the_hourly_run_writes_nothing_ye
     assert service.submit_due_bulk_corrections() == 0
 
 
-def test_problematic_files_invalidation_refreshes_stored_corrections_in_the_background(monkeypatch):
-    from music_app.services import library_browse_postgres, musicbrainz_corrections_postgres as store
+def test_tag_edits_refresh_stored_corrections_in_the_background(monkeypatch):
+    from music_app.services import (
+        library_browse_postgres,
+        musicbrainz_corrections_postgres as store,
+        problematic_index,
+        state,
+    )
 
     scheduled = []
     monkeypatch.setattr(store, "schedule_correction_refresh", scheduled.append)
+    monkeypatch.setattr(problematic_index, "queue_maintenance", lambda repository: None)
+    monkeypatch.setattr(library_browse_postgres, "invalidate_postgres_utility_projection_cache", lambda **_: None)
+    for name in ("queue_journaled_relation_drain", "invalidate_problematic_albums_payload_cache",
+                 "invalidate_utility_rules_payload_cache", "invalidate_postgres_utility_projection_cache"):
+        monkeypatch.setattr(state, name, lambda *args, **kwargs: None)
+    monkeypatch.setattr(state, "library_browse_postgres_is_effective", lambda config: False)
 
-    library_browse_postgres.invalidate_postgres_utility_projection_cache(database_url="postgresql://s4", kinds=("rules",))
-    library_browse_postgres.invalidate_postgres_utility_projection_cache(
-        database_url="postgresql://s4", kinds=("problematic-files",))
+    # A watcher or tag edit with its track paths, and one without them.
+    library_browse_postgres.refresh_postgres_utility_projections_after_edit(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://s4"}, track_paths=["a.flac"])
+    state.invalidate_targeted_library_projections(
+        {}, {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://s4-other"}, revision=1, affected_album_keys=())
+    # Without a database there is nothing to refresh.
+    library_browse_postgres.refresh_postgres_utility_projections_after_edit({}, track_paths=["a.flac"])
+    state.invalidate_targeted_library_projections({}, {}, revision=2, affected_album_keys=())
 
-    assert scheduled == ["postgresql://s4"]
+    assert scheduled == ["postgresql://s4", "postgresql://s4-other"]
 
 
 def test_background_refreshes_run_only_where_enabled_and_fold_requests_into_one_more_run(monkeypatch):
@@ -156,9 +172,9 @@ class _Connection:
 def test_cards_get_display_fields_only_where_the_corrected_value_differs():
     from music_app.services.musicbrainz_correction_display import project_correction_display
 
-    connection = _Connection([{"album_key": "a", "corrected_title": "Hostilities", "corrected_album_artist": None},
+    connection = _Connection([{"album_key": "a", "corrected_title": "Harmonists", "corrected_album_artist": None},
                               {"album_key": "b", "corrected_title": "Same", "corrected_album_artist": "Band"}])
-    payload = {"groups": [{"albums": [{"key": "a", "name": "Hostlities", "album_artist": "Band"},
+    payload = {"groups": [{"albums": [{"key": "a", "name": "Harmnists", "album_artist": "Band"},
                                       {"key": "b", "name": "Same", "album_artist": "band"},
                                       {"key": "c", "name": "Other", "album_artist": "Band"}]}]}
 
@@ -166,7 +182,7 @@ def test_cards_get_display_fields_only_where_the_corrected_value_differs():
                                connect=lambda _url: connection)
 
     a, b, c = payload["groups"][0]["albums"]
-    assert (a["name"], a["display_title"]) == ("Hostlities", "Hostilities") and "display_artist" not in a
+    assert (a["name"], a["display_title"]) == ("Harmnists", "Harmonists") and "display_artist" not in a
     assert "display_title" not in b and b["display_artist"] == "Band"
     assert set(c) == {"key", "name", "album_artist"}, "an untouched album carries no extra bytes"
     assert connection.queries == [{"album_keys": ["a", "b", "c"]}], "one read per response"

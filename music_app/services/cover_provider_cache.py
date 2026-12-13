@@ -1,22 +1,23 @@
 from __future__ import annotations
 
-import json
 import logging
-import os
 import re
-import tempfile
 import threading
 import time
 import unicodedata
-from pathlib import Path
+from collections.abc import Iterable
+
+from psycopg.types.json import Jsonb
 
 from config import Config
+from music_app.services.postgres_connections import leased_connection
 
 _LOGGER = logging.getLogger(__name__)
 
 _NEGATIVE_CACHE_TTL_SECONDS = 60 * 60 * 24 * 30
 _BULK_NEGATIVE_CACHE_TTL_SECONDS = 60 * 60 * 12
 _CAA_RESULTS_CACHE_TTL_SECONDS = 60 * 60 * 6
+_CAA_RESULTS_KEY_PREFIX = "caa-results::"
 
 _MUSICBRAINZ_RELEASE_DISK_CACHE_LOCK = threading.Lock()
 _CAA_RESULTS_CACHE_LOCK = threading.Lock()
@@ -70,78 +71,240 @@ _SEARCH_SYMBOL_WORDS = {
 
 
 class CoverSearchCache:
-    def __init__(self, cache_path: Path):
-        self.cache_path = cache_path
-        self._payload = self._read()
-        self._dirty = False
+    """Cover provider answers, one `library.cover_provider_cache_entries` row per query key (migration 0293).
+
+    `get` reads one row by its primary key; `set` stages an answer and `save` upserts only the staged keys, so
+    no lookup or save loads or rewrites the whole cache. Without a database URL, or in a browse-only app
+    (`writable=False`), new answers live in this process only: nothing is written to a file or the database."""
+
+    def __init__(self, database_url: str | None = None, *, connect=None, writable: bool = True):
+        self.database_url = str(database_url or "").strip()
+        self.writable = writable
+        self._connect = connect or leased_connection
+        self._staged: dict[str, dict[str, object]] = {}
         self._lock = threading.Lock()
-
-    def _log_permission_error(self, action: str, exc: PermissionError) -> None:
-        _LOGGER.warning(
-            "Cover search cache %s skipped path=%r error=%r",
-            action,
-            str(self.cache_path),
-            exc,
-        )
-
-    def _read(self) -> dict[str, dict[str, object]]:
-        try:
-            if not self.cache_path.exists():
-                return {"queries": {}}
-            payload = json.loads(self.cache_path.read_text(encoding="utf-8"))
-            if isinstance(payload, dict) and isinstance(payload.get("queries"), dict):
-                return payload
-        except PermissionError as exc:
-            self._log_permission_error("read", exc)
-        except Exception:
-            pass
-        return {"queries": {}}
 
     def get(self, key: str) -> dict[str, object] | None:
         with self._lock:
-            queries = self._payload.get("queries")
-            if not isinstance(queries, dict):
-                return None
-            entry = queries.get(key)
-            return dict(entry) if isinstance(entry, dict) else None
+            staged = self._staged.get(key)
+        if staged is not None:
+            return dict(staged)
+        if not self.database_url:
+            return None
+        try:
+            with self._connect(self.database_url) as connection:
+                row = connection.execute(_SELECT_ENTRY_SQL, (key,)).fetchone()
+        except Exception:
+            _LOGGER.warning("Cover provider cache read failed key=%r", key, exc_info=True)
+            return None
+        payload = _row_payload(row)
+        return dict(payload) if isinstance(payload, dict) else None
+
+    def get_many(self, keys: Iterable[str]) -> dict[str, dict[str, object]]:
+        """The answers for many keys in one query (staged answers win)."""
+        wanted = list(dict.fromkeys(str(key) for key in keys))
+        with self._lock:
+            found = {key: dict(self._staged[key]) for key in wanted if key in self._staged}
+        missing = [key for key in wanted if key not in found]
+        if not missing or not self.database_url:
+            return found
+        try:
+            with self._connect(self.database_url) as connection:
+                rows = connection.execute(_SELECT_ENTRIES_SQL, (missing,)).fetchall()
+        except Exception:
+            _LOGGER.warning("Cover provider cache batch read failed keys=%d", len(missing), exc_info=True)
+            return found
+        for row in rows:
+            key, payload = (row["cache_key"], row["payload"]) if isinstance(row, dict) else row
+            if isinstance(payload, dict):
+                found[str(key)] = dict(payload)
+        return found
 
     def set(self, key: str, value: dict[str, object]) -> None:
         with self._lock:
-            queries = self._payload.setdefault("queries", {})
-            if isinstance(queries, dict):
-                queries[key] = dict(value)
-                self._dirty = True
+            self._staged.pop(key, None)
+            self._staged[key] = dict(value)
+            # Answers that are never written (browse-only, no database, failed saves) stay bounded.
+            while len(self._staged) > _STAGED_ENTRY_LIMIT:
+                del self._staged[next(iter(self._staged))]
 
     def save(self) -> None:
+        if not self.database_url or not self.writable:
+            return
         with self._lock:
-            if not self._dirty:
-                return
-            temporary_path: Path | None = None
+            staged = dict(self._staged)
+        if not staged:
+            return
+        keys = list(staged)
+        try:
+            with self._connect(self.database_url) as connection:
+                connection.execute(_UPSERT_ENTRIES_SQL, (
+                    keys,
+                    [Jsonb(staged[key]) for key in keys],
+                    [_entry_expires_at(key, staged[key]) for key in keys],
+                ))
+        except Exception:
+            _LOGGER.warning("Cover provider cache write failed entries=%d", len(staged), exc_info=True)
+            return
+        with self._lock:
+            for key, value in staged.items():
+                if self._staged.get(key) == value:
+                    del self._staged[key]
+
+
+_UNEXPIRED = "(expires_at is null or expires_at > now())"
+_SELECT_ENTRY_SQL = f"select payload from library.cover_provider_cache_entries where cache_key = %s and {_UNEXPIRED}"
+_SELECT_ENTRIES_SQL = (
+    f"select cache_key, payload from library.cover_provider_cache_entries where cache_key = any(%s) and {_UNEXPIRED}"
+)
+_UPSERT_ENTRIES_SQL = """
+    insert into library.cover_provider_cache_entries (cache_key, payload, updated_at, expires_at)
+    select entry.cache_key, entry.payload, now(), to_timestamp(entry.expires_at)
+    from unnest(%s::text[], %s::jsonb[], %s::float8[]) as entry(cache_key, payload, expires_at)
+    on conflict (cache_key) do update
+      set payload = excluded.payload, updated_at = excluded.updated_at, expires_at = excluded.expires_at
+"""
+
+
+def _entry_expires_at(key: str, payload: dict[str, object]) -> float | None:
+    """When an answer stops being used, as a Unix time; None for answers kept until replaced.
+
+    Cover Art Archive results last 6 hours. A "not found" answer lasts 30 days, the longest any reader
+    trusts it (a bulk run trusts it for only 12 hours, and still applies that limit itself). Migration
+    0340 backfilled existing rows with the same rule."""
+    if key.startswith(_CAA_RESULTS_KEY_PREFIX):
+        ttl = _CAA_RESULTS_CACHE_TTL_SECONDS
+    elif payload.get("missing") is True:
+        ttl = _NEGATIVE_CACHE_TTL_SECONDS
+    else:
+        return None
+    updated_at = payload.get("updated_at")
+    # Readers ignore an answer without a time, so it expires at once.
+    started = float(updated_at) if isinstance(updated_at, (int, float)) and not isinstance(updated_at, bool) else 0.0
+    return started + ttl
+
+
+def _row_payload(row: object) -> object:
+    if row is None:
+        return None
+    if isinstance(row, dict):
+        return row.get("payload")
+    return row[0]
+
+
+def cover_cache_writable(config) -> bool:
+    """A browse-only app reads provider answers but never writes them (the shared-database writer rule)."""
+    return config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True
+
+
+_STAGED_ENTRY_LIMIT = 4096
+_PROCESS_CACHES: dict[tuple[str, bool], CoverSearchCache] = {}
+_PROCESS_CACHES_LOCK = threading.Lock()
+
+
+def cover_search_cache_for(config) -> CoverSearchCache:
+    """This process's cache for the app database and writer role. Cover batches share it, so an answer not
+    yet written, or never written in a browse-only app, still spares the next batch a provider search."""
+    key = (str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip(), cover_cache_writable(config))
+    with _PROCESS_CACHES_LOCK:
+        cache = _PROCESS_CACHES.get(key)
+        if cache is None:
+            cache = _PROCESS_CACHES[key] = CoverSearchCache(key[0], writable=key[1])
+        return cache
+
+
+_SHARED_CACHE_CONFIG: dict[str, object] = {"ALBUM_HAVEN_APP_DATABASE_URL": Config.ALBUM_HAVEN_APP_DATABASE_URL}
+
+
+def configure_shared_cover_search_cache(config) -> None:
+    """Points the provider helpers' default cache at this app's database and writer role."""
+    global _SHARED_CACHE_CONFIG
+    _SHARED_CACHE_CONFIG = {
+        key: config.get(key) for key in ("ALBUM_HAVEN_APP_DATABASE_URL", "SHARED_LIBRARY_BROWSE_ONLY")
+    }
+
+
+def _shared_cover_search_cache() -> CoverSearchCache:
+    return cover_search_cache_for(_SHARED_CACHE_CONFIG)
+
+
+# At most this many expired rows are deleted per transaction, and this many transactions per pass.
+_PRUNE_BATCH_SIZE = 500
+_PRUNE_BATCHES_PER_PASS = 20
+_PRUNE_INTERVAL_SECONDS = 60 * 60
+# The partial index on expires_at (migration 0340) finds expired rows without reading live ones.
+_PRUNE_EXPIRED_SQL = """
+    delete from library.cover_provider_cache_entries
+    where cache_key in (
+      select cache_key from library.cover_provider_cache_entries
+      where expires_at is not null and expires_at <= now()
+      order by expires_at
+      limit %s
+      for update skip locked
+    )
+    and expires_at <= now()
+"""
+
+
+def prune_expired_cover_provider_cache_entries(database_url: str, *, connect=None, stop_requested=None) -> int:
+    """One prune pass: deletes expired answers, one transaction per batch, until a batch comes back short
+    or the pass has run its batches. Returns the number of rows deleted."""
+    connector = connect or leased_connection
+    deleted = 0
+    for _ in range(_PRUNE_BATCHES_PER_PASS):
+        if stop_requested is not None and stop_requested.is_set():
+            break
+        with connector(database_url) as connection:
+            batch = connection.execute(_PRUNE_EXPIRED_SQL, (_PRUNE_BATCH_SIZE,)).rowcount
+        deleted += max(batch, 0)
+        if batch < _PRUNE_BATCH_SIZE:
+            break
+    return deleted
+
+
+class CoverProviderCachePruner:
+    """Deletes expired cover provider answers once per interval on its own thread.
+
+    Only a writable app with a database prunes; a browse-only app never deletes shared rows."""
+
+    def __init__(self, config, *, logger=None, connect=None, interval_seconds: float = _PRUNE_INTERVAL_SECONDS):
+        self._database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+        self._writable = cover_cache_writable(config)
+        self._logger = logger or _LOGGER
+        self._connect = connect
+        self._interval_seconds = interval_seconds
+        self._stop_requested = threading.Event()
+        self._worker: threading.Thread | None = None
+
+    def start(self) -> None:
+        if not self._database_url or not self._writable or self._worker is not None:
+            return
+        self._worker = threading.Thread(
+            target=self._prune_on_interval, name="albumhaven-cover-provider-cache-prune", daemon=True,
+        )
+        self._worker.start()
+
+    def _prune_on_interval(self) -> None:
+        # The first pass waits one interval, so it never competes with startup.
+        while not self._stop_requested.wait(self._interval_seconds):
             try:
-                self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-                with tempfile.NamedTemporaryFile(
-                    mode="w", encoding="utf-8", dir=self.cache_path.parent,
-                    prefix=f".{self.cache_path.name}.", suffix=".tmp", delete=False,
-                ) as temporary_file:
-                    temporary_path = Path(temporary_file.name)
-                    temporary_file.write(json.dumps(self._payload, indent=2))
-                    temporary_file.flush()
-                    os.fsync(temporary_file.fileno())
-                os.replace(temporary_path, self.cache_path)
-                temporary_path = None
-            except PermissionError as exc:
-                self._log_permission_error("write", exc)
-                return
-            finally:
-                if temporary_path is not None:
-                    try:
-                        temporary_path.unlink(missing_ok=True)
-                    except PermissionError as exc:
-                        self._log_permission_error("cleanup", exc)
-            self._dirty = False
+                deleted = prune_expired_cover_provider_cache_entries(
+                    self._database_url, connect=self._connect, stop_requested=self._stop_requested,
+                )
+            except Exception:
+                self._logger.warning("Cover provider cache prune failed.", exc_info=True)
+                continue
+            if deleted:
+                self._logger.info("Cover provider cache pruned expired entries=%d", deleted)
 
-
-_MUSICBRAINZ_RELEASE_DISK_CACHE = CoverSearchCache(Config.COVER_CACHE_PATH)
+    def stop(self, *, timeout_seconds: float = 30.0) -> None:
+        self._stop_requested.set()
+        worker = self._worker
+        if worker is None:
+            return
+        worker.join(timeout_seconds)
+        if worker.is_alive():
+            raise TimeoutError(f"Cover provider cache prune did not stop within {timeout_seconds:g} seconds.")
 
 
 def _replace_search_symbols(value: str) -> str:
@@ -197,7 +360,7 @@ def _get_musicbrainz_release_disk_cache(
     *,
     cache: CoverSearchCache | None = None,
 ) -> list[dict] | None:
-    disk_cache = cache or _MUSICBRAINZ_RELEASE_DISK_CACHE
+    disk_cache = cache or _shared_cover_search_cache()
     with _MUSICBRAINZ_RELEASE_DISK_CACHE_LOCK:
         cached = disk_cache.get(_musicbrainz_release_disk_cache_key(cache_key))
     releases = cached.get("releases") if isinstance(cached, dict) else None
@@ -215,7 +378,7 @@ def _set_musicbrainz_release_disk_cache(
     sanitized_releases = [dict(item) for item in releases if isinstance(item, dict)]
     if not sanitized_releases:
         return
-    disk_cache = cache or _MUSICBRAINZ_RELEASE_DISK_CACHE
+    disk_cache = cache or _shared_cover_search_cache()
     with _MUSICBRAINZ_RELEASE_DISK_CACHE_LOCK:
         disk_cache.set(
             _musicbrainz_release_disk_cache_key(cache_key),
@@ -228,7 +391,7 @@ def _set_musicbrainz_release_disk_cache(
 
 
 def _caa_results_disk_cache_key(cache_key: str) -> str:
-    return f"caa-results::{cache_key}"
+    return f"{_CAA_RESULTS_KEY_PREFIX}{cache_key}"
 
 
 def _get_caa_results_disk_cache(
@@ -236,7 +399,7 @@ def _get_caa_results_disk_cache(
     *,
     cache: CoverSearchCache | None = None,
 ) -> list[dict] | None:
-    disk_cache = cache or _MUSICBRAINZ_RELEASE_DISK_CACHE
+    disk_cache = cache or _shared_cover_search_cache()
     with _CAA_RESULTS_CACHE_LOCK:
         cached = disk_cache.get(_caa_results_disk_cache_key(cache_key))
     if not isinstance(cached, dict):
@@ -259,7 +422,7 @@ def _set_caa_results_disk_cache(
     sanitized_candidates = [dict(item) for item in candidates if isinstance(item, dict)]
     if not sanitized_candidates:
         return
-    disk_cache = cache or _MUSICBRAINZ_RELEASE_DISK_CACHE
+    disk_cache = cache or _shared_cover_search_cache()
     with _CAA_RESULTS_CACHE_LOCK:
         disk_cache.set(
             _caa_results_disk_cache_key(cache_key),

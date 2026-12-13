@@ -13,11 +13,13 @@ const mobileCss = fs.readFileSync(
     path.join(__dirname, '../../../music_app/static/css/mobile-layout.css'),
     'utf8',
 );
-function card(overrides = {}) {
+function card(overrides = {}, { mobile = false } = {}) {
   const context = vm.createContext({
     escapeHtml: (value) => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;'),
     galleryMainPlural: (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`,
+    usesMobilePageLayout: () => mobile,
   });
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'alert-components.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'gallery-main-components.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'gallery-card-component.js'), 'utf8'), context);
   return context.buildGalleryCardHtml({
@@ -32,7 +34,7 @@ test('mixed-source cards retain Main, Hoard and New Arrivals categories for inde
   assert.match(html, /aria-label="Hoard"/);
   assert.match(html, /aria-label="New Arrivals"/);
   assert.match(html, /<svg\b/);
-  const sourceOverlay = html.match(/<div class="gallery-card__source-overlay">([\s\S]*?)<\/div>/)?.[1] || '';
+  const sourceOverlay = html.match(/<div class="gallery-card__source-overlay"[^>]*>([\s\S]*?)<\/div>/)?.[1] || '';
   assert.doesNotMatch(sourceOverlay, /gallery-card__source-actions/);
   assert.ok(
     html.indexOf('gallery-card__source-actions') > html.indexOf('gallery-card__source-overlay'),
@@ -54,18 +56,12 @@ test('mobile gallery source actions share the duration row without enlarging the
     mobileCss,
     /@media \(max-width: 900px\)[\s\S]*?\[data-gallery-display="covers"\][\s\S]*?gallery-card__source-actions[\s\S]*?display: none/,
   );
-  assert.match(
-    mobileCss,
-    /@media \(max-width: 900px\)[\s\S]*?gallery-source-action span[\s\S]*?display: none/,
-  );
   assert.match(html, /gallery-card__status-group[\s\S]*?gallery-card__source-actions[\s\S]*?track-count[\s\S]*?album-length/);
   assert.match(mobileCss, /\.album-card \.gallery-card__source-actions \{[\s\S]*?position: static;/);
   assert.match(mobileCss, /\.album-card \.gallery-card__status-group \{[\s\S]*?grid-column: 1;[\s\S]*?grid-row: 3;/);
-  assert.match(
-    mobileCss,
-    /@media \(max-width: 900px\)[\s\S]*?\.album-card \.gallery-source-action \{[\s\S]*?min-height: 20px;[\s\S]*?min-width: 20px;[\s\S]*?border: 0;[\s\S]*?background: transparent;/,
-  );
-  assert.match(mobileCss, /\.album-card \.gallery-source-action svg \{ width: 13px; height: 13px; \}/);
+  // Owner (round 12): on a phone the markers are the Album Details SmallAlert badge; no page restyles them.
+  assert.match(card({}, { mobile: true }), /class="small-alert small-alert--info small-alert--tone-hoard small-alert--badge gallery-source-action gallery-source-action--hoard"/);
+  assert.doesNotMatch(mobileCss, /\.gallery-source-action(?: svg| span)? \{[^}]*(?:min-height|width|border|background|padding)/);
   assert.match(
     mobileCss,
     /@container \(max-width: 150px\)[\s\S]*?gallery-card__status-group[\s\S]*?display: contents;[\s\S]*?rating-row[\s\S]*?grid-row: 3;[\s\S]*?gallery-card__source-actions[\s\S]*?grid-row: 4;[\s\S]*?album-length[\s\S]*?grid-column: 2 \/ -1;[\s\S]*?grid-row: 4;/,

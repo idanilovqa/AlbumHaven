@@ -1,6 +1,6 @@
 """English country names for the ISO 3166-1 alpha-2 codes MusicBrainz stores for an artist's
-area, plus MusicBrainz's own codes for regions and former countries. Display only (owner
-2026-11-17, "Same-name split labels": "Amarok (ES)" shows as "Amarok (Spain)"); a code with
+area, plus MusicBrainz's own codes for regions and former countries. Display only
+("Name (ES)" shows as "Name (Spain)"); a code with
 no name here shows as the code. A static map: no download, no dependency.
 """
 from __future__ import annotations

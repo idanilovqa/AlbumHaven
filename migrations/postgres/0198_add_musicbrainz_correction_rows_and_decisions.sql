@@ -1,5 +1,5 @@
 -- depends on: 0197_add_musicbrainz_edition_track_order.sql
--- MusicBrainz Delivery 2, S4 rebuild (owner, 2026-11-16, "Data Correction flow"). Additive only.
+-- MusicBrainz Delivery 2, S4 rebuild. Additive only.
 --
 -- Each difference between an album's tags and its certain release is stored as a row with its
 -- kind. Trivial kinds (case, spacing, punctuation, accents, small edits) apply automatically;
@@ -55,8 +55,8 @@ alter table library.local_album_musicbrainz_corrections
   add column if not exists review_count integer not null default 0 check (review_count >= 0),
   add column if not exists review_whole boolean not null default false;
 
--- Applied corrections beside the tag-derived values (owner 2026-11-16: "Corrected values should
--- be still written into the db as some additional fields, and indexed"). Null while nothing is
+-- Applied corrections beside the tag-derived values, stored in their own indexed fields.
+-- Null while nothing is
 -- applied; search matches both these and the tags. Album keys, sorting and tags are untouched.
 alter table library.local_albums
   add column if not exists corrected_title text,

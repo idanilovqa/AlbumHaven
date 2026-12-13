@@ -4,6 +4,7 @@ import asyncio
 from contextlib import AsyncExitStack
 from dataclasses import replace
 import json
+from urllib.parse import urlencode
 import math
 from pathlib import Path
 import struct
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from music_app.routes import playback_stream_asgi
+from music_app.services.playback_encoded import EncodedStream
 from music_app.services.playback_pcm import PcmChunk, PcmStreamMetadata
 from tests.py.asgi_testing import create_test_asgi_app
 from tests.py.asgi_testing import decode_json
@@ -19,61 +21,37 @@ from tests.py.asgi_testing import run_asgi_request
 from tests.py.asgi_websocket_testing import websocket_session
 
 
-class DecoderDouble:
-    def __init__(self, command) -> None:
-        self.command = command
-        self.metadata = PcmStreamMetadata(
-            generation=command.generation,
-            stream_id=command.stream_id,
-            role=command.role,
-            sample_rate=command.sample_rate,
-            channels=2,
-            provisional_total_frames=round(
-                command.provisional_duration_seconds * command.sample_rate
-            ),
-            requested_start_frame=command.start_frame,
-            timeline_start_frame=command.start_frame,
-        )
-        self.outstanding_credit_frames = 0
-        self.emitted_frames = 0
+class DecoderDouble(EncodedStream):
+    """An encoded stream read one byte at a time, each byte its stream id; a file name says how it
+    fails, and `size` ends it after that many bytes."""
+
+    def __init__(self, command, *, size: int | None = None) -> None:
+        end_frame = command.end_frame or round(command.provisional_duration_seconds * command.sample_rate)
+        super().__init__(command, codec="flac", skip_frames=0, total_frames=end_frame - command.start_frame)
+        self.size = size
+        self.sent_bytes = 0
         self.cancel_calls = 0
         self.read_calls = 0
         self.delivery_roles: list[str | None] = []
         self.finish_calls = 0
 
-    def grant_credit(self, frame_count: int) -> None:
-        self.outstanding_credit_frames += frame_count
-
-    async def read_credited_frames(
-        self,
-        *,
-        max_frames: int,
-        delivery_role: str | None = None,
-    ) -> PcmChunk:
+    async def read_credited_frames(self, *, max_frames: int, delivery_role: str | None = None) -> PcmChunk:
         self.read_calls += 1
         self.delivery_roles.append(delivery_role)
+        return await super().read_credited_frames(max_frames=max_frames, delivery_role=delivery_role)
+
+    async def _read(self, byte_count: int) -> bytes:
         if "decoder-truncated-diagnostic" in self.command.path.name:
             raise RuntimeError("ffmpeg exited with code 1: input packet was truncated")
         if "decoder-failed" in self.command.path.name:
             raise RuntimeError("ffmpeg exited with code 1: decoder fixture failed")
-        if "truncated-pcm" in self.command.path.name:
-            raise RuntimeError("ffmpeg returned truncated partial PCM frame")
-        frame_count = min(max_frames, self.outstanding_credit_frames, 1)
-        self.outstanding_credit_frames -= frame_count
-        self.emitted_frames += frame_count
-        amplitude = min(0.9, max(0.01, self.command.stream_id / 100))
-        return PcmChunk(
-            frame_count=frame_count,
-            pcm=struct.pack("<ff", amplitude, -amplitude) * frame_count,
-        )
+        count = min(byte_count, 1, *(() if self.size is None else (self.size - self.sent_bytes,)))
+        self.sent_bytes += count
+        return bytes([self.command.stream_id % 256]) * count
 
     async def finish(self) -> PcmStreamMetadata:
         self.finish_calls += 1
-        self.metadata = replace(
-            self.metadata,
-            authoritative_total_frames=self.metadata.timeline_start_frame + self.emitted_frames,
-        )
-        return self.metadata
+        return await super().finish()
 
     async def cancel(self) -> None:
         self.cancel_calls += 1
@@ -152,7 +130,7 @@ def playback_app(tmp_path, monkeypatch, request):
     )
     monkeypatch.setattr(
         "music_app.services.postgres_connections.prewarm_connection_pool",
-        lambda _database_url: None,
+        lambda _database_url, **_kwargs: None,
     )
     app = create_test_asgi_app(tmp_path, monkeypatch)
     app.state.config["ALBUM_HAVEN_APP_DATABASE_URL"] = (
@@ -169,10 +147,22 @@ def media_path(playback_app) -> Path:
     return path.resolve()
 
 
+def opening_with(start):
+    """The route's stream opener, answered by a double's `start(command)`."""
+
+    async def open_stream(command, *, codecs, quality, encoders=None, decoded_lengths=None):
+        return await start(command)
+
+    return open_stream
+
+
 @pytest.fixture
 def decoder_factory(monkeypatch) -> DecoderFactoryDouble:
     factory = DecoderFactoryDouble()
-    monkeypatch.setattr(playback_stream_asgi.PcmDecoderProcess, "start", factory.start)
+    # These tests count every credited byte, so a stream starts with none; the route's own first
+    # grant has its test (`..._grants_an_opened_stream_its_initial_credit`).
+    monkeypatch.setattr(playback_stream_asgi, "INITIAL_ENCODED_CREDIT_BYTES", 0)
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", opening_with(factory.start))
     return factory
 
 
@@ -271,10 +261,12 @@ def test_pcm_socket_uses_managed_account_playback_permission(
         ("missing-capability", 4403),
     ],
 )
+@pytest.mark.parametrize("control", ["open", "refresh-only probe"])
 def test_pcm_socket_revalidates_durable_authority_before_each_open(
     playback_app,
     media_path,
     decoder_factory,
+    control,
     revoked_actor,
     expected_close_code,
 ):
@@ -312,11 +304,111 @@ def test_pcm_socket_revalidates_durable_authority_before_each_open(
         async with websocket_session(playback_app, "/playback/pcm") as socket:
             assert socket.accepted is True
             resolver.revoked = True
-            await socket.send_json(open_command(media_path))
+            await socket.send_json(
+                open_command(media_path)
+                if control == "open"
+                else {"type": "probe", "requestId": 1, "path": str(media_path), "authorityOnly": True}
+            )
             assert await socket.receive_close() == expected_close_code
 
     asyncio.run(scenario())
     assert decoder_factory.instances == []
+
+
+def test_pcm_socket_opens_an_mp3_from_its_head_while_a_frame_scan_of_it_runs(
+    playback_app,
+    monkeypatch,
+):
+    """A press on an MP3 whose frames a queue's preparation is still scanning starts at once: the
+    open reads the file's head, never every frame, and never waits for that scan."""
+    import threading
+
+    from music_app.services import mp3_stream_map as maps
+
+    path = _generated_mp3(playback_app)
+
+    def no_scan(_path):
+        raise AssertionError("an open from the head never scans every frame")
+
+    maps.forget_stream_maps()
+    monkeypatch.setattr(maps, "read_mp3_stream_map", no_scan)
+    key = maps._stat_key(path)
+    running_scan = threading.Lock()
+    running_scan.acquire()
+    maps._scans[key] = running_scan
+
+    async def scenario():
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json(open_command(path, sampleRate=44_100, durationSeconds=4, codecs=["mp3"]))
+            return await asyncio.wait_for(socket.receive_json(), 5)
+
+    try:
+        metadata = asyncio.run(scenario())
+    finally:
+        maps._scans.pop(key, None)
+        running_scan.release()
+        maps.forget_stream_maps()
+    assert (metadata["type"], metadata["codec"]) == ("metadata", "mp3")
+
+
+# Owner decision (2026-12-08): raw, uncompressed audio is never sent, under any circumstances.
+@pytest.mark.parametrize("codecs", [None, [], ["mp3"], ["flac"], ["opus"]])
+def test_pcm_socket_answers_a_file_it_cannot_encode_with_a_decoder_error_never_raw_audio(
+    playback_app, media_path, codecs,
+):
+    async def scenario():
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json(open_command(media_path, **({} if codecs is None else {"codecs": codecs})))
+            return await asyncio.wait_for(socket.receive_json(), 10)
+
+    event = asyncio.run(scenario())
+    assert (event["type"], event["code"]) == ("error", "decoder_failed")
+
+
+def test_pcm_socket_opens_never_reread_the_library_root_settings(
+    playback_app,
+    media_path,
+    decoder_factory,
+    monkeypatch,
+):
+    import threading
+
+    from music_app.services import library_roots
+
+    store_type = library_roots.PostgresLibraryRootSettingsStore
+    # Each read names its thread, so a failure says which work read the roots.
+    loads: list[str] = []
+    original_load = store_type.load_settings
+
+    def counted_load(self, *args, **kwargs):
+        loads.append(f"store on {threading.current_thread().name}")
+        return original_load(self, *args, **kwargs)
+
+    monkeypatch.setattr(store_type, "load_settings", counted_load)
+    # The test runtime stubs the roots reader; a start must use neither it nor the store.
+    stubbed_roots = library_roots.get_library_roots
+
+    def counted_roots(config):
+        loads.append(f"roots on {threading.current_thread().name}")
+        return stubbed_roots(config)
+
+    monkeypatch.setattr(library_roots, "get_library_roots", counted_roots)
+
+    async def scenario():
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json(open_command(media_path))
+            assert (await socket.receive_json())["type"] == "metadata"
+            loads_after_first_open = len(loads)
+            await socket.send_json(open_command(media_path, generation=2, streamId=2))
+            assert (await socket.receive_json())["type"] == "metadata"
+            await socket.send_json({"type": "probe", "requestId": 1, "path": str(media_path)})
+            await socket.receive_json()
+            return loads_after_first_open
+
+    loads_after_first_open = asyncio.run(scenario())
+    assert loads_after_first_open <= 1, loads
+    assert len(loads) == loads_after_first_open, loads
+    assert len(decoder_factory.instances) == 2
 
 
 def test_waveform_route_resolves_configured_media_path_and_returns_compact_fixed_bins(
@@ -329,7 +421,7 @@ def test_waveform_route_resolves_configured_media_path_and_returns_compact_fixed
         def __init__(self) -> None:
             self.calls: list[tuple[Path, int]] = []
 
-        async def run(self, path: Path, *, bins: int) -> WaveformPeaks:
+        async def run(self, path: Path, *, bins: int, current: bool = False) -> WaveformPeaks:
             self.calls.append((path, bins))
             return WaveformPeaks(
                 left=tuple(index / 280 for index in range(280)),
@@ -360,6 +452,236 @@ def test_waveform_route_resolves_configured_media_path_and_returns_compact_fixed
     assert int(headers["content-length"]) == len(body)
 
 
+def test_waveform_route_resolves_a_bounded_playback_reference(
+    playback_app,
+    media_path,
+    monkeypatch,
+):
+    from music_app.services.waveform_peaks import WaveformPeaks
+
+    resolved = []
+
+    class ReferenceServiceDouble:
+        def __init__(self, _config):
+            pass
+
+        def resolve_segment(self, _actor, _token):
+            raise playback_stream_asgi.PlaybackContractError(403)
+
+        def resolve(self, actor, token):
+            resolved.append((actor, token))
+            return media_path
+
+    class RegistryDouble:
+        async def run(self, path: Path, *, bins: int, current: bool = False) -> WaveformPeaks:
+            assert path == media_path
+            return WaveformPeaks(
+                left=(0.25,) * bins,
+                right=(0.5,) * bins,
+                sample_count=bins,
+            )
+
+    playback_app.state.waveform_peaks_registry = RegistryDouble()
+    monkeypatch.setattr(
+        playback_stream_asgi,
+        "PlaybackReferenceService",
+        ReferenceServiceDouble,
+    )
+
+    status, _headers, body = run_asgi_request(
+        playback_app,
+        "GET",
+        "/playback/waveform",
+        query={"playbackRef": "opaque-playback-ref"},
+    )
+
+    assert status == 200
+    assert resolved[0][1] == "opaque-playback-ref"
+    assert decode_json(body)["sampleCount"] == 280
+
+
+def test_waveform_route_propagates_cue_segment_bounds_without_whole_file_cache(
+    playback_app,
+    media_path,
+    monkeypatch,
+):
+    from music_app.services.waveform_peaks import WaveformPeaks
+
+    class ReferenceServiceDouble:
+        def __init__(self, _config):
+            pass
+
+        def resolve_segment(self, _actor, token):
+            assert token == "opaque-segment"
+            return {
+                "source_path": media_path,
+                "start_frame": 44_100,
+                "end_frame": 132_300,
+                "sample_rate": 44_100,
+                "revision_sha256": "a" * 64,
+                "track_id": 41,
+            }
+
+        def resolve(self, *_args):
+            raise AssertionError("CUE waveform fell back to whole-file resolution")
+
+    class RegistryDouble:
+        async def get_cached(self, *_args, **_kwargs):
+            raise AssertionError("CUE segment reused the whole-file cache")
+
+        async def run(self, path: Path, *, bins: int, current: bool = False, **segment):
+            assert path == media_path
+            assert bins == 280
+            assert segment == {
+                "start_frame": 44_100,
+                "end_frame": 132_300,
+                "sample_rate": 44_100,
+            }
+            return WaveformPeaks(left=(0.25,) * bins, right=(0.5,) * bins, sample_count=bins)
+
+    playback_app.state.waveform_peaks_registry = RegistryDouble()
+    monkeypatch.setattr(playback_stream_asgi, "PlaybackReferenceService", ReferenceServiceDouble)
+
+    status, _headers, body = run_asgi_request(
+        playback_app,
+        "GET",
+        "/playback/waveform",
+        query={"playbackRef": "opaque-segment"},
+    )
+
+    assert status == 200
+    assert decode_json(body)["sampleCount"] == 280
+
+
+def test_a_restored_cue_track_waveform_named_by_its_cue_key_is_built_for_its_segment(
+    playback_app,
+    media_path,
+    monkeypatch,
+):
+    # Owner, Sandbox1 2026-12-07: after a reload the restored CUE track's bar stayed empty. A restored player
+    # holds no playback reference, so it names the track by its `cue:` key, and that was resolved as a file
+    # path, which names no file (404).
+    from music_app.services.waveform_peaks import WaveformPeaks
+
+    track_key = "cue:" + "3f" * 32
+
+    class ReferenceServiceDouble:
+        def __init__(self, _config):
+            pass
+
+        def resolve_cue_track_segment(self, _actor, key):
+            assert key == track_key
+            return {"source_path": media_path, "start_frame": 44_100, "end_frame": 132_300, "sample_rate": 44_100}
+
+    calls = []
+
+    class RegistryDouble:
+        async def run(self, path: Path, *, bins: int, current: bool = False, **segment):
+            calls.append((path, bins, current, segment))
+            return WaveformPeaks(left=(0.25,) * bins, right=(0.5,) * bins, sample_count=bins)
+
+    playback_app.state.waveform_peaks_registry = RegistryDouble()
+    monkeypatch.setattr(playback_stream_asgi, "PlaybackReferenceService", ReferenceServiceDouble)
+
+    status, _headers, body = run_asgi_request(
+        playback_app,
+        "GET",
+        "/playback/waveform",
+        query={"path": track_key, "bins": "720", "priority": "current", "progressive": "1", "client_id": "c"},
+    )
+
+    assert status == 200
+    assert decode_json(body)["sampleCount"] == 720
+    assert calls == [(media_path, 720, True, {"start_frame": 44_100, "end_frame": 132_300, "sample_rate": 44_100})]
+
+
+def test_playing_cue_segment_waveform_is_built_for_its_bounds_at_playback_priority(
+    playback_app,
+    media_path,
+    monkeypatch,
+):
+    from music_app.services.waveform_peaks import WaveformPeaks
+
+    class ReferenceServiceDouble:
+        def __init__(self, _config):
+            pass
+
+        def resolve_segment(self, _actor, _token):
+            return {
+                "source_path": media_path,
+                "start_frame": 44_100,
+                "end_frame": 132_300,
+                "sample_rate": 44_100,
+                "revision_sha256": "a" * 64,
+                "track_id": 41,
+            }
+
+    calls = []
+
+    class RegistryDouble:
+        async def run(self, path: Path, *, bins: int, current: bool = False, **segment):
+            calls.append((path, bins, current, segment))
+            return WaveformPeaks(left=(0.25,) * bins, right=(0.5,) * bins, sample_count=bins)
+
+    async def whole_file_progressive(*_args, **_kwargs):
+        raise AssertionError("a CUE segment's waveform was built progressively from the whole file")
+
+    playback_app.state.waveform_peaks_registry = RegistryDouble()
+    monkeypatch.setattr(playback_stream_asgi, "PlaybackReferenceService", ReferenceServiceDouble)
+    monkeypatch.setattr(playback_stream_asgi, "_progressive_waveform_response", whole_file_progressive)
+
+    status, _headers, body = run_asgi_request(
+        playback_app,
+        "GET",
+        "/playback/waveform",
+        query={"playbackRef": "opaque-segment", "bins": "720", "priority": "current", "progressive": "1"},
+    )
+
+    assert status == 200
+    assert decode_json(body)["sampleCount"] == 720
+    assert calls == [(
+        media_path,
+        720,
+        True,
+        {"start_frame": 44_100, "end_frame": 132_300, "sample_rate": 44_100},
+    )]
+@pytest.mark.parametrize(
+    ("priority", "expected_current"),
+    [("current", True), ("", False), ("prefetch", False), ("CURRENT", False)],
+)
+def test_waveform_route_marks_only_the_playing_song_request_as_current(
+    playback_app,
+    media_path,
+    priority,
+    expected_current,
+):
+    from music_app.services.waveform_peaks import WaveformPeaks
+
+    class RegistryDouble:
+        def __init__(self) -> None:
+            self.calls: list[tuple[Path, int, bool]] = []
+
+        async def run(self, path: Path, *, bins: int, current: bool = False) -> WaveformPeaks:
+            self.calls.append((path, bins, current))
+            return WaveformPeaks(left=(0.25,) * bins, right=(0.5,) * bins, sample_count=bins)
+
+    registry = RegistryDouble()
+    playback_app.state.waveform_peaks_registry = registry
+    query = {"path": str(media_path), "bins": "720"}
+    if priority:
+        query["priority"] = priority
+
+    status, _headers, _body = run_asgi_request(
+        playback_app,
+        "GET",
+        "/playback/waveform",
+        query=query,
+    )
+
+    assert status == 200
+    assert registry.calls == [(media_path, 720, expected_current)]
+
+
 def test_waveform_route_allows_the_bounded_higher_detail_player_density(
     playback_app,
     media_path,
@@ -370,7 +692,7 @@ def test_waveform_route_allows_the_bounded_higher_detail_player_density(
         def __init__(self) -> None:
             self.calls: list[tuple[Path, int]] = []
 
-        async def run(self, path: Path, *, bins: int) -> WaveformPeaks:
+        async def run(self, path: Path, *, bins: int, current: bool = False) -> WaveformPeaks:
             self.calls.append((path, bins))
             return WaveformPeaks(
                 left=(0.25,) * bins,
@@ -414,7 +736,7 @@ def test_waveform_route_resolves_saved_loop_id_through_media_authority_and_bound
         def __init__(self) -> None:
             self.calls: list[tuple[Path, int]] = []
 
-        async def run(self, path: Path, *, bins: int) -> WaveformPeaks:
+        async def run(self, path: Path, *, bins: int, current: bool = False) -> WaveformPeaks:
             self.calls.append((path, bins))
             return WaveformPeaks(
                 left=(0.25,) * bins,
@@ -534,7 +856,7 @@ def test_waveform_route_persists_generated_saved_loop_peaks_when_file_is_unchang
             return True
 
     class RegistryDouble:
-        async def run(self, path, *, bins):
+        async def run(self, path, *, bins, current=False):
             assert path == saved_loop_path and bins == 280
             return generated
 
@@ -580,7 +902,7 @@ def test_waveform_route_treats_saved_loop_cache_failure_as_rebuildable(
             raise RuntimeError("cache write unavailable")
 
     class RegistryDouble:
-        async def run(self, path, *, bins):
+        async def run(self, path, *, bins, current=False):
             assert path == saved_loop_path and bins == 280
             return WaveformPeaks(left=(0.1,) * bins, right=(0.2,) * bins, sample_count=bins)
 
@@ -662,7 +984,7 @@ def test_waveform_route_skips_cache_write_when_saved_loop_disappears_after_build
         async def get_cached(self, *_args, **_kwargs):
             return None
 
-        async def run(self, _path, *, bins):
+        async def run(self, _path, *, bins, current=False):
             return WaveformPeaks(
                 left=(0.2,) * bins,
                 right=(0.4,) * bins,
@@ -742,8 +1064,37 @@ def test_waveform_route_rejects_simultaneous_path_and_loop_id_before_resolution(
     )
 
     assert status == 400
-    assert decode_json(body) == {"error": "Provide either path or loop_id, not both"}
+    assert decode_json(body) == {"error": "Provide one of path, track or loop_id"}
     assert resolver_calls == []
+
+
+def test_waveform_route_finds_a_track_by_its_reference_and_refuses_an_unknown_one(playback_app, media_path):
+    from music_app.services.waveform_peaks import WaveformPeaks
+    from tests.py.asgi_testing import name_track_file
+
+    class RegistryDouble:
+        def __init__(self) -> None:
+            self.calls: list[Path] = []
+
+        async def run(self, path: Path, *, bins: int, current: bool = False) -> WaveformPeaks:
+            self.calls.append(path)
+            return WaveformPeaks(left=(0.5,) * bins, right=(0.5,) * bins, sample_count=bins)
+
+    registry = RegistryDouble()
+    playback_app.state.waveform_peaks_registry = registry
+    reference = name_track_file(playback_app, media_path)
+    foreign = name_track_file(playback_app, media_path, library_id=2)
+
+    status, _headers, _body = run_asgi_request(playback_app, "GET", "/playback/waveform", query={"track": reference})
+    unknown = [run_asgi_request(playback_app, "GET", "/playback/waveform", query={"track": value})[0]
+               for value in (foreign, "TrackReference00000404", "../../../../etc/passwd")]
+    both = run_asgi_request(playback_app, "GET", "/playback/waveform",
+                            query={"track": reference, "path": str(media_path)})[0]
+
+    assert status == 200
+    assert registry.calls == [media_path]
+    assert unknown == [404, 404, 404]
+    assert both == 400
 
 
 @pytest.mark.parametrize("loop_id", ["missing-loop", "../outside"])
@@ -757,7 +1108,7 @@ def test_waveform_route_rejects_missing_or_invalid_saved_loop_id_without_startin
         def __init__(self) -> None:
             self.run_calls = 0
 
-        async def run(self, _path: Path, *, bins: int):
+        async def run(self, _path: Path, *, bins: int, current: bool = False):
             self.run_calls += 1
             raise AssertionError(f"unexpected peak job for {bins} bins")
 
@@ -804,7 +1155,7 @@ def test_waveform_route_cache_only_probe_returns_hit_or_204_without_starting_job
             self.calls.append((path, bins))
             return cached if len(self.calls) == 1 else None
 
-        async def run(self, _path: Path, *, bins: int):
+        async def run(self, _path: Path, *, bins: int, current: bool = False):
             raise AssertionError(f"cache-only probe must not start peak job for {bins} bins")
 
     registry = RegistryDouble()
@@ -857,7 +1208,7 @@ def test_waveform_route_only_literal_one_selects_cache_only_mode(
         async def get_cached(self, _path: Path, *, bins: int):
             raise AssertionError(f"cachedOnly={cached_only} must not probe cache for {bins} bins")
 
-        async def run(self, path: Path, *, bins: int) -> WaveformPeaks:
+        async def run(self, path: Path, *, bins: int, current: bool = False) -> WaveformPeaks:
             self.run_calls.append((path, bins))
             return expected
 
@@ -891,7 +1242,7 @@ def test_waveform_route_accepts_media_from_additional_library_categories(
     calls = []
 
     class RegistryDouble:
-        async def run(self, path, *, bins):
+        async def run(self, path, *, bins, current=False):
             calls.append(path)
             return WaveformPeaks(left=(0.25,) * bins, right=(0.5,) * bins, sample_count=bins)
 
@@ -912,7 +1263,7 @@ def test_waveform_route_rejects_unconfigured_or_missing_media_without_starting_j
         def __init__(self) -> None:
             self.run_calls = 0
 
-        async def run(self, _path: Path, *, bins: int):
+        async def run(self, _path: Path, *, bins: int, current: bool = False):
             self.run_calls += 1
             raise AssertionError(f"unexpected peak job for {bins} bins")
 
@@ -955,7 +1306,7 @@ def test_waveform_route_returns_429_when_application_wide_peak_job_is_occupied(
     from music_app.services.waveform_peaks import WaveformPeaksBusyError
 
     class BusyRegistryDouble:
-        async def run(self, _path: Path, *, bins: int):
+        async def run(self, _path: Path, *, bins: int, current: bool = False):
             assert bins == 280
             raise WaveformPeaksBusyError("waveform peak job already active")
 
@@ -987,7 +1338,7 @@ def test_waveform_route_cache_only_probe_returns_429_when_registry_is_shutting_d
             assert bins == 280
             raise WaveformPeaksBusyError("waveform peak job already active")
 
-        async def run(self, _path: Path, *, bins: int):
+        async def run(self, _path: Path, *, bins: int, current: bool = False):
             self.run_calls += 1
             raise AssertionError(f"cache-only probe must not start peak job for {bins} bins")
 
@@ -1012,25 +1363,22 @@ def test_waveform_busy_response_does_not_wait_for_disconnect_monitor_cancellatio
 ):
     from music_app.services.waveform_peaks import WaveformPeaksBusyError
 
-    class BusyRegistryDouble:
-        def __init__(self, monitor_started: asyncio.Event):
-            self.monitor_started = monitor_started
-
-        async def run(self, _path: Path, *, bins: int):
-            assert bins == 280
-            # Raise only once the disconnect monitor is blocked in receive();
-            # otherwise the handler can cancel it before it ever starts.
-            await self.monitor_started.wait()
-            raise WaveformPeaksBusyError("waveform peak job already active")
-
     async def scenario() -> None:
         monitor_started = asyncio.Event()
-        playback_app.state.waveform_peaks_registry = BusyRegistryDouble(monitor_started)
         monitor_cancelled = asyncio.Event()
         release_monitor = asyncio.Event()
         response_started = asyncio.Event()
         messages: list[dict[str, object]] = []
         request_delivered = False
+
+        class BusyRegistryDouble:
+            async def run(self, _path: Path, *, bins: int, current: bool = False):
+                assert bins == 280
+                # Reach the cancellation scenario before returning the busy result.
+                await monitor_started.wait()
+                raise WaveformPeaksBusyError("waveform peak job already active")
+
+        playback_app.state.waveform_peaks_registry = BusyRegistryDouble()
 
         async def receive() -> dict[str, object]:
             nonlocal request_delivered
@@ -1106,7 +1454,7 @@ def test_waveform_disconnect_waits_for_exact_peak_cleanup_before_returning_204(
         messages: list[dict[str, object]] = []
 
         class CleanupGatedRegistryDouble:
-            async def run(self, _path: Path, *, bins: int):
+            async def run(self, _path: Path, *, bins: int, current: bool = False):
                 assert bins == 280
                 started.set()
                 try:
@@ -1174,7 +1522,7 @@ def test_waveform_http_disconnect_cancels_active_job_releases_slot_and_admits_ne
         ffmpeg_cancelled = asyncio.Event()
         calls = 0
 
-        async def builder(_path: Path, *, bins: int, cancel_event: asyncio.Event):
+        async def builder(_path: Path, *, bins: int, cancel_event: asyncio.Event, current: bool = False):
             nonlocal calls
             calls += 1
             assert bins == 280
@@ -1268,32 +1616,29 @@ async def open_stream(socket, media_path: Path, **changes) -> dict[str, object]:
     return event
 
 
-def assert_pcm_message(
+def assert_encoded_message(
     payload: bytes,
     *,
     generation: int,
     stream_id: int,
     role: str,
     sequence: int,
-    frame_count: int,
-) -> tuple[float, ...]:
+    byte_count: int,
+) -> bytes:
     assert payload[:4] == b"AHPC"
-    assert len(payload) == 24 + (frame_count * 8)
+    assert len(payload) == 24 + byte_count
     role_code = 0 if role == "current" else 1
     assert struct.unpack(">BBHIIII", payload[4:24]) == (
-        1,
+        2,
         role_code,
         0,
         generation,
         stream_id,
         sequence,
-        frame_count,
+        byte_count,
     )
-    samples = struct.unpack(f"<{frame_count * 2}f", payload[24:])
-    assert len(samples) == frame_count * 2
-    assert all(math.isfinite(sample) for sample in samples)
-    assert any(abs(sample) > 0 for sample in samples)
-    return samples
+    assert payload[24:] == bytes([stream_id % 256]) * byte_count, "the bytes of this stream"
+    return payload[24:]
 
 
 def test_pcm_socket_opens_same_origin_authorized_current_role_with_exact_metadata(
@@ -1323,10 +1668,287 @@ def test_pcm_socket_opens_same_origin_authorized_current_role_with_exact_metadat
                 "provisionalTotalFrames": 120_000,
                 "requestedStartFrame": 240,
                 "timelineStartFrame": 240,
+                "codec": "flac",
+                "skipFrames": 0,
+                "totalFrames": 120_000 - 240,
+                "initialCreditBytes": 0,
             }
 
         assert len(decoder_factory.instances) == 1
         assert decoder_factory.instances[0].cancel_calls == 1
+
+    asyncio.run(scenario())
+
+
+def test_pcm_socket_grants_an_opened_stream_its_initial_credit(playback_app, media_path, monkeypatch):
+    # The client sends no credit before its first bytes: the server grants the stream's first credit.
+    opened: list[DecoderDouble] = []
+
+    async def start(command):
+        opened.append(DecoderDouble(command, size=3))
+        opened[-1].total_frames = 3
+        return opened[-1]
+
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", opening_with(start))
+
+    async def scenario() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            metadata = await open_stream(socket, media_path, generation=3, streamId=9)
+            assert metadata["initialCreditBytes"] == playback_stream_asgi.INITIAL_ENCODED_CREDIT_BYTES
+            for sequence in range(3):
+                assert_encoded_message(
+                    await socket.receive_bytes(),
+                    generation=3, stream_id=9, role="current", sequence=sequence, byte_count=1,
+                )
+            assert await socket.receive_json() == {
+                "type": "eos",
+                "generation": 3,
+                "streamId": 9,
+                "role": "current",
+                "emittedFrames": 3,
+                "authoritativeTotalFrames": 3,
+            }
+
+    asyncio.run(scenario())
+    assert opened[0].outstanding_credit_frames == playback_stream_asgi.INITIAL_ENCODED_CREDIT_BYTES - 3
+
+
+def test_pcm_socket_opens_cue_segment_with_relative_seek_and_exclusive_end(
+    playback_app,
+    media_path,
+    decoder_factory,
+    monkeypatch,
+):
+    segment = {
+        "source_path": media_path,
+        "start_frame": 44_100,
+        "end_frame": 132_300,
+        "sample_rate": 44_100,
+        "revision_sha256": "a" * 64,
+        "track_id": 41,
+    }
+    reference_calls = []
+
+    class SegmentReferenceService:
+        def __init__(self, _config):
+            pass
+
+        def resolve_segment(self, _actor, playback_ref):
+            assert playback_ref == "opaque-segment"
+            reference_calls.append("segment")
+            return segment
+
+        def resolve(self, _actor, playback_ref):
+            assert playback_ref == "opaque-segment"
+            reference_calls.append("file")
+            return media_path
+
+    encoded_codecs = []
+
+    async def no_encoded_segment(command, *, codecs, quality, encoders=None, decoded_lengths=None):
+        encoded_codecs.append((codecs, quality))
+        return await decoder_factory.start(command)
+
+    monkeypatch.setattr(playback_stream_asgi, "PlaybackReferenceService", SegmentReferenceService)
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", no_encoded_segment)
+
+    async def scenario() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            command = open_command(
+                media_path,
+                playbackRef="opaque-segment",
+                startFrame=22_050,
+                sampleRate=44_100,
+                durationSeconds=99,
+                codecs=["mp3"],
+                quality="320",
+            )
+            command.pop("path")
+            await socket.send_json(command)
+
+            assert await socket.receive_json() == {
+                "type": "metadata",
+                "generation": 1,
+                "streamId": 1,
+                "role": "current",
+                "sampleRate": 44_100,
+                "channels": 2,
+                "provisionalTotalFrames": 88_200,
+                "requestedStartFrame": 22_050,
+                "timelineStartFrame": 22_050,
+                "codec": "flac",
+                "skipFrames": 0,
+                "totalFrames": 88_200 - 22_050,
+                "initialCreditBytes": 0,
+            }
+
+        decoder_command = decoder_factory.instances[0].command
+        assert decoder_command.path == media_path
+        assert decoder_command.sample_rate == 44_100
+        assert decoder_command.start_frame == 66_150
+        assert decoder_command.end_frame == 132_300
+        assert decoder_command.provisional_duration_seconds == 2
+        assert encoded_codecs == [(frozenset({"mp3"}), "320")], "a CUE track streams compressed, as any track"
+        assert reference_calls == ["segment"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("native, requested, quality, expected", [
+    (44_100, 48_000, "original", None),
+    (96_000, 96_000, "320", None),
+    (96_000, 48_000, "320", (48_000, 144_000)),
+])
+def test_cue_segment_uses_the_rate_the_player_can_accept(
+    playback_app, media_path, decoder_factory, monkeypatch, native, requested, quality, expected,
+):
+    source = media_path.with_suffix(".flac")
+    source.write_bytes(b"decoder-boundary-fixture")
+
+    class SegmentReferenceService:
+        def __init__(self, _config):
+            pass
+
+        def resolve_segment(self, _actor, _playback_ref):
+            return {
+                "source_path": source, "start_frame": native, "end_frame": native * 3, "sample_rate": native,
+                "revision_sha256": "a" * 64, "track_id": 41,
+            }
+
+    commands = []
+
+    async def no_encoded_segment(command, *, codecs, quality, encoders=None, decoded_lengths=None):
+        commands.append(command)
+        return await decoder_factory.start(command)
+
+    monkeypatch.setattr(playback_stream_asgi, "PlaybackReferenceService", SegmentReferenceService)
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", no_encoded_segment)
+
+    async def scenario() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            command = open_command(
+                source, playbackRef="opaque-segment", startFrame=0, sampleRate=requested,
+                codecs=["mp3", "flac"], quality=quality,
+            )
+            command.pop("path")
+            await socket.send_json(command)
+            answer = await socket.receive_json()
+            if expected is None:
+                # The player refuses metadata at another rate, so it is told which rate to reopen at.
+                assert (answer["type"], answer["sampleRate"]) == ("rate-mismatch", native)
+                assert commands == []
+            else:
+                assert (answer["type"], answer["sampleRate"], answer["timelineStartFrame"]) == ("metadata", requested, 0)
+                assert (commands[0].start_frame, commands[0].end_frame) == expected
+
+    asyncio.run(scenario())
+
+
+def test_pcm_socket_rejects_seek_at_cue_segment_end(
+    playback_app,
+    media_path,
+    decoder_factory,
+    monkeypatch,
+):
+    class SegmentReferenceService:
+        def __init__(self, _config):
+            pass
+
+        def resolve_segment(self, _actor, _playback_ref):
+            return {
+                "source_path": media_path,
+                "start_frame": 44_100,
+                "end_frame": 132_300,
+                "sample_rate": 44_100,
+                "revision_sha256": "a" * 64,
+                "track_id": 41,
+            }
+
+    monkeypatch.setattr(playback_stream_asgi, "PlaybackReferenceService", SegmentReferenceService)
+
+    async def scenario() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            command = open_command(
+                media_path,
+                playbackRef="opaque-segment",
+                startFrame=88_200,
+                sampleRate=44_100,
+            )
+            command.pop("path")
+            await socket.send_json(command)
+            assert await socket.receive_close() == 4400
+
+        assert decoder_factory.instances == []
+
+    asyncio.run(scenario())
+
+
+def test_cue_segment_eos_uses_track_relative_authoritative_total(
+    playback_app,
+    media_path,
+    decoder_factory,
+    monkeypatch,
+):
+    class SegmentReferenceService:
+        def __init__(self, _config):
+            pass
+
+        def resolve_segment(self, _actor, _playback_ref):
+            return {
+                "source_path": media_path,
+                "start_frame": 10,
+                "end_frame": 12,
+                "sample_rate": 44_100,
+                "revision_sha256": "a" * 64,
+                "track_id": 41,
+            }
+
+    monkeypatch.setattr(playback_stream_asgi, "PlaybackReferenceService", SegmentReferenceService)
+
+    async def scenario() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            command = open_command(
+                media_path,
+                playbackRef="opaque-segment",
+                startFrame=1,
+                sampleRate=44_100,
+            )
+            command.pop("path")
+            await socket.send_json(command)
+            assert (await socket.receive_json())["timelineStartFrame"] == 1
+
+            decoder = decoder_factory.instances[0]
+            decoder.total_frames = 1
+            chunks = iter((
+                PcmChunk(frame_count=1, pcm=bytes([1])),
+                PcmChunk(frame_count=0, pcm=b""),
+            ))
+
+            async def read_to_segment_end(*, max_frames, delivery_role=None):
+                chunk = next(chunks)
+                decoder.outstanding_credit_frames -= chunk.frame_count
+                return chunk
+
+            decoder.read_credited_frames = read_to_segment_end
+            await socket.send_json(
+                {"type": "credit", "generation": 1, "streamId": 1, "frames": 2}
+            )
+            assert_encoded_message(
+                await socket.receive_bytes(),
+                generation=1,
+                stream_id=1,
+                role="current",
+                sequence=0,
+                byte_count=1,
+            )
+            assert await socket.receive_json() == {
+                "type": "eos",
+                "generation": 1,
+                "streamId": 1,
+                "role": "current",
+                "emittedFrames": 1,
+                "authoritativeTotalFrames": 2,
+            }
 
     asyncio.run(scenario())
 
@@ -1487,7 +2109,7 @@ def test_pcm_socket_rejects_credit_beyond_per_message_capacity_with_4408(
                     "type": "credit",
                     "generation": 1,
                     "streamId": 1,
-                    "frames": playback_stream_asgi.MAX_CREDIT_FRAMES_PER_MESSAGE + 1,
+                    "frames": EncodedStream.max_outstanding_credit + 1,
                 }
             )
             assert await socket.receive_close() == 4408
@@ -1504,6 +2126,10 @@ def test_pcm_socket_reports_the_native_sample_rate_of_a_probed_track(
         "music_app.routes.playback_stream_asgi.read_native_sample_rate",
         lambda path: 44_100 if path == media_path else 0,
     )
+    monkeypatch.setattr(
+        "music_app.routes.playback_stream_asgi.read_native_codec",
+        lambda path: "pcm_s16le" if path == media_path else "",
+    )
 
     async def scenario() -> None:
         async with websocket_session(playback_app, "/playback/pcm") as socket:
@@ -1516,6 +2142,8 @@ def test_pcm_socket_reports_the_native_sample_rate_of_a_probed_track(
                 "sampleRate": 44_100,
                 "fallbackSampleRate": 44_100,
                 "sizeBytes": media_path.stat().st_size,
+                # The client streams the file's own audio only when it decodes this codec.
+                "codec": "pcm_s16le",
             }
 
     asyncio.run(scenario())
@@ -1548,6 +2176,57 @@ def test_pcm_socket_rejects_malformed_codec_lists_with_4400(
     asyncio.run(scenario())
 
 
+# Owner decision (2026-12-08): every format steps down original → 320k → 192k → 128k MP3.
+@pytest.mark.parametrize("quality, accepted", [
+    ("original", True), ("320", True), ("192", True), ("128", True),
+    ("256", False), ("64", False), (128, False), ("", False),
+])
+def test_pcm_socket_accepts_only_the_quality_ladder(
+    playback_app, media_path, decoder_factory, monkeypatch, quality, accepted,
+):
+    qualities = []
+
+    async def no_encoded_stream(command, *, codecs, quality, encoders=None, decoded_lengths=None):
+        qualities.append(quality)
+        return await decoder_factory.start(command)
+
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", no_encoded_stream)
+
+    async def scenario() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json(open_command(media_path, codecs=["mp3", "flac"], quality=quality))
+            if accepted:
+                assert (await socket.receive_json())["type"] == "metadata"
+                assert qualities == [quality]
+            else:
+                assert await socket.receive_close() == 4400
+
+    asyncio.run(scenario())
+
+
+def test_pcm_socket_passes_on_every_codec_a_client_may_decode(
+    playback_app, media_path, decoder_factory, monkeypatch,
+):
+    # Owner decisions (2026-12-08, 2026-12-09): a client lists the codecs it decodes; OGG, Opus, AAC,
+    # WavPack and TTA travel as their own audio to one that lists them.
+    offered = []
+
+    async def no_encoded_stream(command, *, codecs, quality, encoders=None, decoded_lengths=None):
+        offered.append(codecs)
+        return await decoder_factory.start(command)
+
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", no_encoded_stream)
+
+    async def scenario() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            codecs = ["mp3", "flac", "opus", "vorbis", "aac", "wavpack", "tta"]
+            await socket.send_json(open_command(media_path, codecs=codecs))
+            assert (await socket.receive_json())["type"] == "metadata"
+            assert offered == [frozenset(codecs)]
+
+    asyncio.run(scenario())
+
+
 def test_pcm_socket_refuses_a_wrong_rate_without_closing_the_connection(
     playback_app,
     media_path,
@@ -1556,7 +2235,7 @@ def test_pcm_socket_refuses_a_wrong_rate_without_closing_the_connection(
     async def refuse(_command):
         raise playback_stream_asgi.SampleRateMismatch(96_000)
 
-    monkeypatch.setattr(playback_stream_asgi.PcmDecoderProcess, "start", refuse)
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", opening_with(refuse))
 
     async def scenario() -> None:
         async with websocket_session(playback_app, "/playback/pcm") as socket:
@@ -1690,13 +2369,13 @@ def test_pcm_socket_drains_one_bounded_credit_across_partial_decoder_chunks(
             )
 
             for sequence in range(3):
-                assert_pcm_message(
+                assert_encoded_message(
                     await socket.receive_bytes(),
                     generation=1,
                     stream_id=1,
                     role="current",
                     sequence=sequence,
-                    frame_count=1,
+                    byte_count=1,
                 )
             assert decoder.read_calls == 3
             assert decoder.outstanding_credit_frames == 0
@@ -1738,13 +2417,13 @@ def test_pcm_socket_processes_replacement_while_partial_credit_drain_is_waiting(
             await socket.send_json(
                 {"type": "credit", "generation": 1, "streamId": 1, "frames": 3}
             )
-            assert_pcm_message(
+            assert_encoded_message(
                 await socket.receive_bytes(),
                 generation=1,
                 stream_id=1,
                 role="current",
                 sequence=0,
-                frame_count=1,
+                byte_count=1,
             )
 
             await socket.send_json(
@@ -1767,9 +2446,209 @@ def test_pcm_socket_processes_replacement_while_partial_credit_drain_is_waiting(
                 "provisionalTotalFrames": 2_880_000,
                 "requestedStartFrame": 0,
                 "timelineStartFrame": 0,
+                "codec": "flac",
+                "skipFrames": 0,
+                "totalFrames": 2_880_000,
+                "initialCreditBytes": 0,
             }
             assert decoder.cancel_calls == 1
             release_cancel.set()
+
+    asyncio.run(scenario())
+
+
+def _hold_opens_of(decoder_factory, monkeypatch, name: str) -> list[asyncio.Event]:
+    """Decoder starts for [name] wait until the returned event, created in the test's loop, is set."""
+    release: list[asyncio.Event] = []
+    start = decoder_factory.start
+
+    async def held_start(command):
+        decoder = await start(command)
+        if command.path.name == name:
+            await release[0].wait()
+        return decoder
+
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", opening_with(held_start))
+    return release
+
+
+# With the CPU at 100%, a switch right after a song started first closed the next
+# track's open, still pending on the server, and its own open waited for that stale one
+# (1.8-2.3 s). The control loop no longer awaits an open: a close cancels it.
+def test_pcm_socket_answers_a_switch_without_waiting_for_the_open_it_closes(
+    playback_app,
+    media_path,
+    decoder_factory,
+    monkeypatch,
+):
+    stale_path = media_path.with_name("stale.wav")
+    stale_path.write_bytes(b"decoder-boundary-fixture")
+    release = _hold_opens_of(decoder_factory, monkeypatch, stale_path.name)
+
+    async def scenario() -> None:
+        release.append(asyncio.Event())
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await open_stream(socket, media_path)
+            await socket.send_json(open_command(stale_path, streamId=2, role="continuity"))
+            await socket.send_json(
+                {"type": "close", "generation": 1, "streamId": 2, "reason": "replaced"}
+            )
+            await socket.send_json(open_command(media_path, streamId=3, role="continuity"))
+            metadata = await asyncio.wait_for(socket.receive_json(), timeout=5)
+            assert (metadata["type"], metadata["streamId"]) == ("metadata", 3)
+            # Nothing of the cancelled open follows: the next message answers a later control.
+            await socket.send_json(
+                {"type": "credit", "generation": 1, "streamId": 3, "frames": 1}
+            )
+            assert_encoded_message(
+                await asyncio.wait_for(socket.receive_bytes(), timeout=5),
+                generation=1, stream_id=3, role="continuity", sequence=0, byte_count=1,
+            )
+            # The stale decoder, once started, is cancelled and its open sends nothing.
+            release[0].set()
+            for _ in range(50):
+                await asyncio.sleep(0.01)
+            await socket.send_json(
+                {"type": "credit", "generation": 1, "streamId": 1, "frames": 1}
+            )
+            assert_encoded_message(
+                await asyncio.wait_for(socket.receive_bytes(), timeout=5),
+                generation=1, stream_id=1, role="current", sequence=0, byte_count=1,
+            )
+
+    asyncio.run(scenario())
+    # Closed before or after its decoder started: a started one is cancelled, never left running.
+    stale = [decoder for decoder in decoder_factory.instances if decoder.command.stream_id == 2]
+    assert all(decoder.cancel_calls == 1 for decoder in stale)
+
+
+def test_pcm_socket_bounds_the_opens_it_runs_beside_its_control_loop(
+    playback_app,
+    media_path,
+    decoder_factory,
+    monkeypatch,
+):
+    import threading
+
+    held_path = media_path.with_name("held.wav")
+    held_path.write_bytes(b"decoder-boundary-fixture")
+    release = threading.Event()
+    resolve = playback_stream_asgi._resolve_socket_media_path
+
+    def held_resolve(config, raw_path):
+        if raw_path.endswith(held_path.name):
+            release.wait(10)
+        return resolve(config, raw_path)
+
+    monkeypatch.setattr(playback_stream_asgi, "_resolve_socket_media_path", held_resolve)
+    limit = playback_stream_asgi.MAX_PENDING_CONTROLS_PER_CONNECTION
+
+    async def scenario() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await open_stream(socket, media_path)
+            for stream_id in range(2, 2 + limit):
+                await socket.send_json(open_command(held_path, streamId=stream_id, role="continuity"))
+                await socket.send_json(
+                    {"type": "close", "generation": 1, "streamId": stream_id, "reason": "replaced"}
+                )
+            await socket.send_json(open_command(held_path, streamId=2 + limit, role="continuity"))
+            await socket.send_json(
+                {"type": "credit", "generation": 1, "streamId": 1, "frames": 1}
+            )
+            async def first_audio() -> bytes:
+                # Released, the pending open may answer its metadata before the credited audio.
+                while True:
+                    message = await socket.receive_message()
+                    if message.get("bytes") is not None:
+                        return message["bytes"]
+
+            answer = asyncio.ensure_future(first_audio())
+            done, _pending = await asyncio.wait({answer}, timeout=0.5)
+            assert not done, "past the bound, the credit waits for a pending open to finish"
+            release.set()
+            assert_encoded_message(
+                await asyncio.wait_for(answer, timeout=5),
+                generation=1, stream_id=1, role="current", sequence=0, byte_count=1,
+            )
+
+    asyncio.run(scenario())
+
+
+def test_pcm_socket_feeds_the_playing_song_while_another_open_is_pending(
+    playback_app,
+    media_path,
+    decoder_factory,
+    monkeypatch,
+):
+    pending_path = media_path.with_name("pending.wav")
+    pending_path.write_bytes(b"decoder-boundary-fixture")
+    release = _hold_opens_of(decoder_factory, monkeypatch, pending_path.name)
+
+    async def scenario() -> None:
+        release.append(asyncio.Event())
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await open_stream(socket, media_path)
+            await socket.send_json(open_command(pending_path, streamId=2, role="continuity"))
+            await socket.send_json(
+                {"type": "credit", "generation": 1, "streamId": 1, "frames": 1}
+            )
+            assert_encoded_message(
+                await asyncio.wait_for(socket.receive_bytes(), timeout=5),
+                generation=1, stream_id=1, role="current", sequence=0, byte_count=1,
+            )
+            release[0].set()
+
+    asyncio.run(scenario())
+
+
+def test_pcm_socket_refreshes_authority_for_a_prepared_track_without_reading_its_rate(
+    playback_app,
+    media_path,
+    monkeypatch,
+):
+    rate_reads = []
+    monkeypatch.setattr(
+        playback_stream_asgi,
+        "read_native_sample_rate",
+        lambda path: rate_reads.append(path) or 44_100,
+    )
+    refreshes = []
+    authorize = playback_stream_asgi._PlaybackPcmConnection._authorize_media_read
+
+    async def counted_authorize(connection):
+        refreshes.append(1)
+        return await authorize(connection)
+
+    monkeypatch.setattr(
+        playback_stream_asgi._PlaybackPcmConnection, "_authorize_media_read", counted_authorize
+    )
+
+    async def scenario() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json(
+                {"type": "probe", "requestId": 9, "path": str(media_path), "authorityOnly": True}
+            )
+            assert await socket.receive_json() == {"type": "probe-result", "requestId": 9}
+
+    asyncio.run(scenario())
+    assert refreshes == [1]
+    # A press on a decoded track must not wait for an ffmpeg rate read.
+    assert rate_reads == []
+
+
+def test_pcm_socket_refresh_only_probe_still_refuses_media_outside_the_library(
+    playback_app,
+    tmp_path,
+):
+    outside = tmp_path / "outside.wav"
+    outside.write_bytes(b"decoder-boundary-fixture")
+
+    async def scenario() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json(
+                {"type": "probe", "requestId": 9, "path": str(outside), "authorityOnly": True}
+            )
+            assert await socket.receive_close() == 4404
 
     asyncio.run(scenario())
 
@@ -1870,13 +2749,13 @@ def test_pcm_socket_promotes_stable_continuity_decoder_and_acknowledges_before_r
             await socket.send_json(
                 {"type": "credit", "generation": 7, "streamId": 42, "frames": 1}
             )
-            assert_pcm_message(
+            assert_encoded_message(
                 await socket.receive_bytes(),
                 generation=7,
                 stream_id=42,
                 role="current",
                 sequence=0,
-                frame_count=1,
+                byte_count=1,
             )
             assert continuity_decoder.delivery_roles == ["current"]
 
@@ -1902,6 +2781,7 @@ def test_pcm_promotion_ack_does_not_wait_for_outgoing_credit_task_cleanup(playba
             self.cancel_calls += 1
 
     class RecordingWebSocketDouble:
+        query_params: dict[str, str] = {}
         def __init__(self) -> None:
             self.app = playback_app
             self.events: list[dict[str, object]] = []
@@ -2027,6 +2907,7 @@ def test_pcm_promotion_drops_outgoing_read_that_completes_after_retirement(
             self.cancel_calls += 1
 
     class RecordingWebSocketDouble:
+        query_params: dict[str, str] = {}
         def __init__(self) -> None:
             self.app = playback_app
             self.events: list[dict[str, object] | bytes] = []
@@ -2183,9 +3064,10 @@ def test_pcm_socket_ignores_late_credit_after_current_eos_before_promoting_conti
                 role="continuity",
             )
             current_decoder = decoder_factory.instances[0]
+            current_decoder.total_frames = 1
             current_chunks = iter(
                 [
-                    PcmChunk(frame_count=1, pcm=struct.pack("<ff", 0.41, -0.41)),
+                    PcmChunk(frame_count=1, pcm=bytes([41])),
                     PcmChunk(frame_count=0, pcm=b""),
                 ]
             )
@@ -2198,7 +3080,6 @@ def test_pcm_socket_ignores_late_credit_after_current_eos_before_promoting_conti
                 chunk = next(current_chunks)
                 assert chunk.frame_count <= max_frames
                 current_decoder.outstanding_credit_frames -= chunk.frame_count
-                current_decoder.emitted_frames += chunk.frame_count
                 return chunk
 
             current_decoder.read_credited_frames = read_finite_current
@@ -2206,13 +3087,13 @@ def test_pcm_socket_ignores_late_credit_after_current_eos_before_promoting_conti
             await socket.send_json(
                 {"type": "credit", "generation": 7, "streamId": 41, "frames": 1}
             )
-            assert_pcm_message(
+            assert_encoded_message(
                 await socket.receive_bytes(),
                 generation=7,
                 stream_id=41,
                 role="current",
                 sequence=0,
-                frame_count=1,
+                byte_count=1,
             )
             await socket.send_json(
                 {"type": "credit", "generation": 7, "streamId": 41, "frames": 1}
@@ -2266,7 +3147,7 @@ def test_pcm_socket_promotes_an_exact_completed_continuity_head_for_whole_track_
             continuity_decoder = decoder_factory.instances[1]
             continuity_chunks = iter(
                 [
-                    PcmChunk(frame_count=1, pcm=struct.pack("<ff", 0.42, -0.42)),
+                    PcmChunk(frame_count=1, pcm=bytes([42])),
                     PcmChunk(frame_count=0, pcm=b""),
                 ]
             )
@@ -2279,20 +3160,19 @@ def test_pcm_socket_promotes_an_exact_completed_continuity_head_for_whole_track_
                 chunk = next(continuity_chunks)
                 assert chunk.frame_count <= max_frames
                 continuity_decoder.outstanding_credit_frames -= chunk.frame_count
-                continuity_decoder.emitted_frames += chunk.frame_count
                 return chunk
 
             continuity_decoder.read_credited_frames = read_finite_continuity
             await socket.send_json(
                 {"type": "credit", "generation": 7, "streamId": 42, "frames": 1}
             )
-            assert_pcm_message(
+            assert_encoded_message(
                 await socket.receive_bytes(),
                 generation=7,
                 stream_id=42,
                 role="continuity",
                 sequence=0,
-                frame_count=1,
+                byte_count=1,
             )
             await socket.send_json(
                 {"type": "credit", "generation": 7, "streamId": 42, "frames": 1}
@@ -2349,6 +3229,7 @@ def test_pcm_socket_accepts_exact_late_close_after_continuity_eos_and_opens_new_
                 role="continuity",
             )
             continuity_decoder = decoder_factory.instances[1]
+            continuity_decoder.total_frames = 0
 
             async def read_continuity_eos(
                 *, max_frames: int, delivery_role: str | None = None
@@ -2403,13 +3284,13 @@ def test_pcm_socket_accepts_exact_late_close_after_continuity_eos_and_opens_new_
             await socket.send_json(
                 {"type": "credit", "generation": 2, "streamId": 4, "frames": 1}
             )
-            assert_pcm_message(
+            assert_encoded_message(
                 await socket.receive_bytes(),
                 generation=2,
                 stream_id=4,
                 role="current",
                 sequence=0,
-                frame_count=1,
+                byte_count=1,
             )
 
     asyncio.run(scenario())
@@ -2437,6 +3318,7 @@ def test_pcm_socket_rejects_nonmatching_close_after_continuity_eos_with_4400(
                 role="continuity",
             )
             continuity_decoder = decoder_factory.instances[0]
+            continuity_decoder.total_frames = 0
 
             async def read_continuity_eos(
                 *, max_frames: int, delivery_role: str | None = None
@@ -2506,7 +3388,6 @@ def test_opening_new_generation_replaces_both_old_roles_without_closing_socket(
     [
         ("decoder-failed.wav", "decoder_failed"),
         ("decoder-truncated-diagnostic.wav", "decoder_failed"),
-        ("truncated-pcm.wav", "truncated_pcm"),
     ],
 )
 def test_decoder_failure_is_stream_scoped_and_socket_accepts_new_generation(
@@ -2554,8 +3435,9 @@ def test_pcm_socket_serializes_current_and_continuity_websocket_sends():
             await self.ready.wait()
 
     class CreditedDecoderDouble:
-        def __init__(self, read_barrier: ReadBarrier) -> None:
+        def __init__(self, read_barrier: ReadBarrier, stream_id: int) -> None:
             self.read_barrier = read_barrier
+            self.stream_id = stream_id
             self.outstanding_credit_frames = 1
             self.emitted_frames = 0
             self.cancel_calls = 0
@@ -2571,13 +3453,13 @@ def test_pcm_socket_serializes_current_and_continuity_websocket_sends():
             await self.read_barrier.arrive()
             self.outstanding_credit_frames = 0
             self.emitted_frames = 1
-            amplitude = 0.25 if self.outstanding_credit_frames else 0.5
-            return PcmChunk(frame_count=1, pcm=struct.pack("<ff", amplitude, -amplitude))
+            return PcmChunk(frame_count=1, pcm=bytes([self.stream_id]))
 
         async def cancel(self) -> None:
             self.cancel_calls += 1
 
     class ConcurrentSendRejectingWebSocketDouble:
+        query_params: dict[str, str] = {}
         def __init__(self) -> None:
             self.send_in_progress = False
             self.overlapping_send_count = 0
@@ -2608,13 +3490,13 @@ def test_pcm_socket_serializes_current_and_continuity_websocket_sends():
         assert connection is not None
         read_barrier = ReadBarrier()
         current = playback_stream_asgi._PlaybackStream(
-            decoder=CreditedDecoderDouble(read_barrier),
+            decoder=CreditedDecoderDouble(read_barrier, 1),
             generation=1,
             stream_id=1,
             role="current",
         )
         continuity = playback_stream_asgi._PlaybackStream(
-            decoder=CreditedDecoderDouble(read_barrier),
+            decoder=CreditedDecoderDouble(read_barrier, 2),
             generation=1,
             stream_id=2,
             role="continuity",
@@ -2639,21 +3521,21 @@ def test_pcm_socket_serializes_current_and_continuity_websocket_sends():
                 struct.unpack(">BBHIIII", payload[4:24])[4]: payload
                 for payload in websocket.pcm_payloads
             }
-            assert_pcm_message(
+            assert_encoded_message(
                 payloads_by_stream[1],
                 generation=1,
                 stream_id=1,
                 role="current",
                 sequence=0,
-                frame_count=1,
+                byte_count=1,
             )
-            assert_pcm_message(
+            assert_encoded_message(
                 payloads_by_stream[2],
                 generation=1,
                 stream_id=2,
                 role="continuity",
                 sequence=0,
-                frame_count=1,
+                byte_count=1,
             )
             assert [
                 event for event in websocket.json_events if event.get("type") == "error"
@@ -2687,6 +3569,7 @@ def test_pcm_credit_drain_yields_without_timer_delay_amplification(monkeypatch):
             return PcmChunk(frame_count=1, pcm=struct.pack("<ff", 0.25, -0.25))
 
     class ImmediatelyWritableWebSocketDouble:
+        query_params: dict[str, str] = {}
         def __init__(self) -> None:
             self.send_count = 0
 
@@ -2758,6 +3641,7 @@ def test_disconnect_while_decoder_open_is_pending_does_not_raise_on_metadata_sen
     monkeypatch,
 ):
     class DisconnectingDuringOpenWebSocketDouble:
+        query_params: dict[str, str] = {}
         def __init__(self) -> None:
             self.app = playback_app
             self.client_closed = False
@@ -2774,6 +3658,8 @@ def test_disconnect_while_decoder_open_is_pending_does_not_raise_on_metadata_sen
                     "type": "websocket.receive",
                     "text": json.dumps(open_command(media_path)),
                 }
+            # The open runs beside the control loop: the client leaves once it is under way.
+            await self.open_under_way.wait()
             return {"type": "websocket.disconnect", "code": 1000}
 
         async def send_json(self, _event: dict[str, object]) -> None:
@@ -2792,9 +3678,10 @@ def test_disconnect_while_decoder_open_is_pending_does_not_raise_on_metadata_sen
             await allow_start.wait()
             return decoder
 
-        monkeypatch.setattr(playback_stream_asgi.PcmDecoderProcess, "start", blocked_start)
+        monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", opening_with(blocked_start))
         registry = playback_stream_asgi.PlaybackPcmRegistry()
         websocket = DisconnectingDuringOpenWebSocketDouble()
+        websocket.open_under_way = start_entered
         connection = await registry.acquire_connection(websocket)
         assert connection is not None
 
@@ -2819,6 +3706,7 @@ def test_unrelated_metadata_send_runtime_error_still_propagates(
     decoder_factory,
 ):
     class FailingMetadataWebSocketDouble:
+        query_params: dict[str, str] = {}
         def __init__(self) -> None:
             self.app = playback_app
             configure_authenticated_request_double(self)
@@ -2870,6 +3758,7 @@ def test_disconnect_during_stream_send_does_not_emit_decoder_error_and_releases_
     expected_finish_calls,
 ):
     class DisconnectingPcmWebSocketDouble:
+        query_params: dict[str, str] = {}
         def __init__(self) -> None:
             self.app = playback_app
             self.controls = [
@@ -2877,18 +3766,24 @@ def test_disconnect_during_stream_send_does_not_emit_decoder_error_and_releases_
                 {"type": "credit", "generation": 1, "streamId": 1, "frames": 1},
             ]
             self.decoder_error_send_calls = 0
+            self.metadata_sent = asyncio.Event()
             configure_authenticated_request_double(self)
 
         async def accept(self) -> None:
             pass
 
         async def receive(self) -> dict[str, object]:
+            if len(self.controls) == 1:
+                # Clients credit a stream once its metadata arrived; the open runs beside the loop.
+                await self.metadata_sent.wait()
             return {
                 "type": "websocket.receive",
                 "text": json.dumps(self.controls.pop(0)),
             }
 
         async def send_json(self, event: dict[str, object]) -> None:
+            if event.get("type") == "metadata":
+                self.metadata_sent.set()
             if event.get("type") == "error":
                 self.decoder_error_send_calls += 1
                 raise RuntimeError("Cannot call send once a close message has been sent")
@@ -2910,12 +3805,13 @@ def test_disconnect_during_stream_send_does_not_emit_decoder_error_and_releases_
                 assert delivery_role == command.role
                 decoder.read_calls += 1
                 decoder.outstanding_credit_frames = 0
+                decoder.total_frames = 0
                 return PcmChunk(frame_count=0, pcm=b"")
 
             decoder.read_credited_frames = read_clean_eos
         return decoder
 
-    monkeypatch.setattr(playback_stream_asgi.PcmDecoderProcess, "start", start_decoder)
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", opening_with(start_decoder))
 
     async def scenario() -> None:
         registry = playback_stream_asgi.PlaybackPcmRegistry()
@@ -2941,9 +3837,10 @@ def test_lifespan_shutdown_closes_live_socket_with_1001_and_leaves_zero_decoders
     decoder_factory,
     monkeypatch,
 ):
-    from tests.py.runtime_testing import stub_targeted_reconciliation_repository
+    from tests.py.runtime_testing import stub_migrated_empty_library, stub_targeted_reconciliation_repository
 
     stub_targeted_reconciliation_repository(monkeypatch)
+    stub_migrated_empty_library(monkeypatch)
 
     async def scenario() -> None:
         manager = websocket_session(playback_app, "/playback/pcm")
@@ -2957,8 +3854,13 @@ def test_lifespan_shutdown_closes_live_socket_with_1001_and_leaves_zero_decoders
             assert decoder_factory.instances[0].cancel_calls == 1
             assert playback_app.state.playback_pcm_registry.active_connection_count == 0
             assert playback_app.state.playback_pcm_registry.active_decoder_count == 0
+            # The app's database for MP3 maps goes with it: a later app in this process (another test's)
+            # never reads or writes maps through it (it once made the seek-table contracts connect).
+            assert mp3_stream_map._store is None
         finally:
             await manager.__aexit__(None, None, None)
+
+    from music_app.services import mp3_stream_map
 
     asyncio.run(scenario())
 
@@ -2982,6 +3884,7 @@ def test_decoder_start_that_finishes_after_shutdown_is_cancelled_without_registr
                 self.shutdown_finished.set()
 
     class RecordingWebSocketDouble:
+        query_params: dict[str, str] = {}
         def __init__(self) -> None:
             self.app = playback_app
             self.events: list[dict[str, object]] = []
@@ -3005,13 +3908,13 @@ def test_decoder_start_that_finishes_after_shutdown_is_cancelled_without_registr
             await allow_start.wait()
             return decoder
 
-        monkeypatch.setattr(playback_stream_asgi.PcmDecoderProcess, "start", blocked_start)
+        monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", opening_with(blocked_start))
         registry = ObservedRegistry()
         websocket = RecordingWebSocketDouble()
         connection = await registry.acquire_connection(websocket)
         assert connection is not None
 
-        open_task = asyncio.create_task(connection._open(open_command(media_path)))
+        open_task = connection._start_open(open_command(media_path))
         await start_entered.wait()
         shutdown_task = asyncio.create_task(registry.shutdown())
         await registry.shutdown_started.wait()
@@ -3034,6 +3937,7 @@ def test_decoder_start_that_finishes_after_shutdown_is_cancelled_without_registr
 
 def test_connection_accept_failure_releases_admitted_registry_slot():
     class AcceptFailureWebSocketDouble:
+        query_params: dict[str, str] = {}
         async def accept(self) -> None:
             raise RuntimeError("accept failed")
 
@@ -3065,6 +3969,7 @@ def test_registry_shutdown_waits_for_racing_reject_cleanup_when_close_raises():
                 self.shutdown_finished.set()
 
     class BlockingRejectWebSocketDouble:
+        query_params: dict[str, str] = {}
         def __init__(self) -> None:
             self.close_entered = asyncio.Event()
             self.allow_close = asyncio.Event()
@@ -3120,6 +4025,7 @@ def test_registry_shutdown_waits_for_racing_reject_cleanup_when_close_raises():
 @pytest.mark.parametrize("private_detail", ["", r"C:\private\music\track.flac Bearer secret-playback-token"])
 def test_registry_shutdown_raises_cleanup_failures_after_releasing_healthy_resources(private_detail, caplog):
     class ShutdownWebSocketDouble:
+        query_params: dict[str, str] = {}
         async def close(self, *, code: int) -> None:
             assert code == 1001
             raise RuntimeError("socket close failed")
@@ -3182,6 +4088,7 @@ def test_registry_shutdown_raises_cleanup_failures_after_releasing_healthy_resou
 
 def test_registry_shutdown_reports_cancelled_decoder_and_releases_healthy_resources():
     class ShutdownWebSocketDouble:
+        query_params: dict[str, str] = {}
         def __init__(self) -> None:
             self.close_calls = 0
 
@@ -3243,6 +4150,7 @@ def test_registry_shutdown_reports_cancelled_decoder_and_releases_healthy_resour
 
 def test_registry_shutdown_reports_cancelled_connection_shutdown_task():
     class ShutdownWebSocketDouble:
+        query_params: dict[str, str] = {}
         pass
 
     async def scenario() -> None:
@@ -3343,6 +4251,32 @@ def test_a_keepalive_keeps_the_socket_and_any_other_field_is_refused(playback_ap
     assert asyncio.run(scenario()) == 4400
 
 
+def test_a_client_that_asks_hears_a_heartbeat_however_long_answers_take(playback_app, media_path):
+    async def scenario() -> list[str]:
+        heard = []
+        async with websocket_session(playback_app, "/playback/pcm?heartbeat=100") as socket:
+            for _ in range(2):
+                heard.append((await asyncio.wait_for(socket.receive_json(), 2))["type"])
+            await socket.send_json({"type": "probe", "requestId": 1, "path": str(media_path)})
+            while (event := await asyncio.wait_for(socket.receive_json(), 2))["type"] == "heartbeat":
+                pass
+            heard.append(event["type"])
+        return heard
+
+    assert asyncio.run(scenario()) == ["heartbeat", "heartbeat", "probe-result"]
+
+
+def test_no_heartbeat_unless_asked_or_outside_its_bounds(playback_app, media_path):
+    async def scenario(path: str) -> str:
+        async with websocket_session(playback_app, path) as socket:
+            await asyncio.sleep(0.3)
+            await socket.send_json({"type": "probe", "requestId": 1, "path": str(media_path)})
+            return (await asyncio.wait_for(socket.receive_json(), 2))["type"]
+
+    for path in ("/playback/pcm", "/playback/pcm?heartbeat=50", "/playback/pcm?heartbeat=x"):
+        assert asyncio.run(scenario(path)) == "probe-result", path
+
+
 def test_a_seek_table_request_must_be_a_boolean(playback_app, media_path, decoder_factory):
     async def scenario() -> int:
         async with websocket_session(playback_app, "/playback/pcm") as socket:
@@ -3350,3 +4284,348 @@ def test_a_seek_table_request_must_be_a_boolean(playback_app, media_path, decode
             return await socket.receive_close()
 
     assert asyncio.run(scenario()) == 4400
+
+
+def test_waveform_route_streams_the_playing_song_waveform_as_it_builds(
+    playback_app,
+    media_path,
+):
+    from music_app.services.waveform_peaks import WaveformPeaks
+
+    class RegistryDouble:
+        def __init__(self) -> None:
+            self.calls: list[tuple[Path, int, bool]] = []
+
+        async def run(self, path, *, bins, current=False, on_progress=None, client=None):
+            self.calls.append((path, bins, current))
+            await asyncio.sleep(0)
+            on_progress(WaveformPeaks(left=(0.25,) * bins, right=(0.0,) * bins, sample_count=bins))
+            await asyncio.sleep(0.05)
+            on_progress(WaveformPeaks(left=(0.5,) * bins, right=(0.0,) * bins, sample_count=bins))
+            await asyncio.sleep(0.05)
+            return WaveformPeaks(left=(0.75,) * bins, right=(0.5,) * bins, sample_count=bins)
+
+    registry = RegistryDouble()
+    playback_app.state.waveform_peaks_registry = registry
+    messages: list[dict[str, object]] = []
+    requested = False
+
+    async def receive() -> dict[str, object]:
+        nonlocal requested
+        if requested:
+            # The browser stays connected while the waveform streams.
+            await asyncio.Event().wait()
+        requested = True
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: dict[str, object]) -> None:
+        messages.append(message)
+
+    query = urlencode(
+        {"path": str(media_path), "bins": "720", "priority": "current", "progressive": "1"}
+    )
+    asyncio.run(
+        playback_app(
+            {
+                "type": "http",
+                "asgi": {"version": "3.0"},
+                "http_version": "1.1",
+                "method": "GET",
+                "scheme": "http",
+                "path": "/playback/waveform",
+                "raw_path": b"/playback/waveform",
+                "query_string": query.encode("ascii"),
+                "headers": [(b"host", b"testserver")],
+                "client": ("testclient", 50000),
+                "server": ("testserver", 80),
+            },
+            receive,
+            send,
+        )
+    )
+
+    start = next(message for message in messages if message["type"] == "http.response.start")
+    headers = {key.decode("latin1"): value.decode("latin1") for key, value in start["headers"]}
+    body = b"".join(
+        message.get("body", b"") for message in messages if message["type"] == "http.response.body"
+    )
+    assert start["status"] == 200
+    assert headers["content-type"] == "application/x-ndjson"
+    lines = [json.loads(line) for line in body.decode("utf-8").splitlines()]
+    assert [line["complete"] for line in lines] == [False, False, True]
+    assert [line["left"][0] for line in lines] == [0.25, 0.5, 0.75]
+    assert all(line["sampleCount"] == 720 and len(line["right"]) == 720 for line in lines)
+    assert registry.calls == [(media_path, 720, True)]
+
+
+def test_waveform_route_knows_the_asking_account_and_playback_client(playback_app, media_path):
+    from music_app.services.waveform_peaks import WaveformPeaks
+
+    asked = []
+
+    class RegistryDouble:
+        async def run(self, path, *, bins, current=False, on_progress=None, client=None):
+            asked.append(client)
+            return WaveformPeaks(left=(0.5,) * bins, right=(0.5,) * bins, sample_count=bins)
+
+    playback_app.state.waveform_peaks_registry = RegistryDouble()
+    client_id = "4f7c0b62-2b55-4e0e-9a43-3f0c6f1d2a10"
+    for extra in ({"client_id": client_id}, {"client_id": "x" * 500}):
+        status, _headers, _body = run_asgi_request(
+            playback_app,
+            "GET",
+            "/playback/waveform",
+            query={"path": str(media_path), "bins": "720", "priority": "current", "progressive": "1", **extra},
+        )
+        assert status == 200
+
+    (account_id, named), (_same_account, oversized) = asked
+    assert account_id is not None
+    assert named == client_id
+    assert len(oversized) <= 64
+
+
+def test_waveform_progressive_request_left_before_any_progress_frees_its_build(
+    playback_app,
+    media_path,
+):
+    """A press cancels the previous song's request, often before its build has shown anything."""
+    from music_app.services.waveform_peaks import WaveformPeaksRegistry
+
+    async def scenario() -> None:
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def builder(path: Path, *, bins: int, cancel_event: asyncio.Event, current: bool = False):
+            if path.name == "pressed.mp3":
+                return "peaks"
+            started.set()
+            await cancel_event.wait()
+            stopped.set()
+            raise asyncio.CancelledError()
+
+        registry = WaveformPeaksRegistry(builder=builder)
+        playback_app.state.waveform_peaks_registry = registry
+        incoming: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+        await incoming.put({"type": "http.request", "body": b"", "more_body": False})
+        messages: list[dict[str, object]] = []
+
+        async def send(message: dict[str, object]) -> None:
+            messages.append(message)
+
+        query = urlencode({"path": str(media_path), "bins": "720", "priority": "current", "progressive": "1"})
+        left = asyncio.create_task(
+            playback_app(
+                {
+                    "type": "http",
+                    "asgi": {"version": "3.0"},
+                    "http_version": "1.1",
+                    "method": "GET",
+                    "scheme": "http",
+                    "path": "/playback/waveform",
+                    "raw_path": b"/playback/waveform",
+                    "query_string": query.encode("ascii"),
+                    "headers": [(b"host", b"testserver")],
+                    "client": ("testclient", 50000),
+                    "server": ("testserver", 80),
+                },
+                incoming.get,
+                send,
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=2)
+        try:
+            await incoming.put({"type": "http.disconnect"})
+            await asyncio.wait_for(left, timeout=1)
+            assert stopped.is_set() is False  # a seek may still rejoin it
+
+            # The same account and player press another song.
+            pressed = registry.run(Path("pressed.mp3"), bins=720, current=True, client=(1, ""))
+            assert await pressed == "peaks"
+            await asyncio.wait_for(stopped.wait(), timeout=1)
+        finally:
+            left.cancel()
+            await asyncio.gather(left, return_exceptions=True)
+            await registry.shutdown()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected_status"),
+    [("cached", 200), ("busy", 429)],
+)
+def test_waveform_route_answers_a_finished_playing_song_build_without_streaming(
+    playback_app,
+    media_path,
+    outcome,
+    expected_status,
+):
+    from music_app.services.waveform_peaks import WaveformPeaks, WaveformPeaksBusyError
+
+    class RegistryDouble:
+        async def run(self, path, *, bins, current=False, on_progress=None, client=None):
+            if outcome == "busy":
+                raise WaveformPeaksBusyError("waveform peak job already active")
+            return WaveformPeaks(left=(0.75,) * bins, right=(0.5,) * bins, sample_count=bins)
+
+    playback_app.state.waveform_peaks_registry = RegistryDouble()
+
+    status, headers, body = run_asgi_request(
+        playback_app,
+        "GET",
+        "/playback/waveform",
+        query={"path": str(media_path), "bins": "720", "priority": "current", "progressive": "1"},
+    )
+
+    assert status == expected_status
+    assert headers["content-type"] == "application/json"
+    payload = decode_json(body)
+    if outcome == "cached":
+        assert payload == {"left": [0.75] * 720, "right": [0.5] * 720, "sampleCount": 720}
+    else:
+        assert payload == {"error": "waveform peak job already active"}
+
+
+def test_pcm_socket_opens_and_probes_a_track_by_its_reference_and_refuses_unknown_ones(
+    playback_app,
+    media_path,
+    decoder_factory,
+    monkeypatch,
+):
+    from tests.py.asgi_testing import name_track_file
+
+    monkeypatch.setattr(
+        "music_app.routes.playback_stream_asgi.read_native_sample_rate",
+        lambda path: 44_100 if path == media_path else 0,
+    )
+    reference = name_track_file(playback_app, media_path)
+    foreign = name_track_file(playback_app, media_path, library_id=2)
+    by_reference = {key: value for key, value in open_command(media_path).items() if key != "path"}
+
+    async def opened() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json({"type": "probe", "requestId": 7, "track": reference})
+            assert (await socket.receive_json())["sampleRate"] == 44_100
+            await socket.send_json({**by_reference, "track": reference})
+            assert (await socket.receive_json())["type"] == "metadata"
+
+    async def refused(control: dict[str, object], code: int) -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json(control)
+            assert await socket.receive_close() == code
+
+    asyncio.run(opened())
+    assert [decoder.command.path for decoder in decoder_factory.instances] == [media_path]
+    asyncio.run(refused({**by_reference, "track": foreign}, 4404))
+    asyncio.run(refused({"type": "probe", "requestId": 8, "track": "TrackReference00000404"}, 4404))
+    asyncio.run(refused({"type": "probe", "requestId": 9, "track": "../outside.wav"}, 4400))
+    asyncio.run(refused({**by_reference, "track": "../outside.wav"}, 4400))
+    asyncio.run(refused({"type": "probe", "requestId": 10, "track": reference, "path": str(media_path)}, 4400))
+    asyncio.run(refused({**by_reference, "track": reference, "path": str(media_path)}, 4400))
+
+
+def test_pcm_socket_first_after_start_up_plays_a_members_track_by_the_references_it_received(
+    playback_app,
+    media_path,
+    decoder_factory,
+    monkeypatch,
+):
+    """COL-07: a Listener (no library.paths.read) names its track by the `track` reference it received; it
+    resolves through the store's database on a cold start (empty caches), only for the Listener's own library.
+    The HTTP boundary never sees socket frames: `_control_media_path` resolves them."""
+    from music_app.services.current_actor import ActorState, CapabilityGrant, CurrentActor, LibraryRelationship
+    from music_app.services.track_references import TrackReferenceStore
+    from tests.py.asgi_testing import configure_test_bootstrap_actor
+
+    class ListenerResolver:
+        def resolve(self, _token):
+            return CurrentActor(
+                state=ActorState.ACTIVE, account_id=41, session_id=73, username_display="Listener",
+                current_library_id=1, library_relationships=(LibraryRelationship(1, "member", False),),
+                capability_grants=(CapabilityGrant("library.media.read", "library", 1),),
+            )
+
+    monkeypatch.setattr(
+        "music_app.routes.playback_stream_asgi.read_native_sample_rate",
+        lambda path: 44_100 if path == media_path else 0,
+    )
+    reference, foreign = "TrackReference00000001", "TrackReference00000002"
+    rows = [{"library_id": 1, "private_path": str(media_path), "reference": reference},
+            {"library_id": 2, "private_path": str(media_path), "reference": foreign}]
+    leases = []
+
+    class Database:
+        def __call__(self, _url, **_kwargs):
+            leases.append(1)
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, _sql, params):
+            found = [row for row in rows if row["reference"] in params[0]]
+            return SimpleNamespace(fetchall=lambda: found)
+
+    playback_app.state.current_actor_resolver = ListenerResolver()
+    configure_test_bootstrap_actor(playback_app)
+    playback_app.state.track_reference_store = TrackReferenceStore(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, connect=Database())
+    by_reference = {key: value for key, value in open_command(media_path).items() if key != "path"}
+
+    async def played() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json({"type": "probe", "requestId": 7, "track": reference})
+            assert (await socket.receive_json())["sampleRate"] == 44_100
+            await socket.send_json({**by_reference, "track": reference})
+            assert (await socket.receive_json())["type"] == "metadata"
+
+    async def refused(control: dict[str, object]) -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json(control)
+            assert await socket.receive_close() == 4404
+
+    asyncio.run(played())
+    assert [decoder.command.path for decoder in decoder_factory.instances] == [media_path]
+    assert len(leases) == 1, "the cold store asked the database once, then answered from memory"
+    asyncio.run(refused({**by_reference, "track": foreign}))
+    asyncio.run(refused({"type": "probe", "requestId": 8, "track": "TrackReference00000404"}))
+
+
+def test_pcm_socket_refuses_a_track_reference_when_the_actor_switched_library_while_it_resolved(
+    playback_app,
+    media_path,
+    decoder_factory,
+):
+    from music_app.services.current_actor import ActorState, CapabilityGrant, CurrentActor, LibraryRelationship
+    from tests.py.asgi_testing import name_track_file
+
+    class SwitchingResolver:
+        library_id = 1
+
+        def resolve(self, _token):
+            return CurrentActor(
+                state=ActorState.ACTIVE, account_id=41, session_id=73, username_display="Listener",
+                current_library_id=self.library_id,
+                library_relationships=(LibraryRelationship(1, "member", False), LibraryRelationship(2, "member", False)),
+                capability_grants=(CapabilityGrant("library.media.read", "library", 1),
+                                   CapabilityGrant("library.media.read", "library", 2)),
+            )
+
+    resolver = SwitchingResolver()
+    playback_app.state.current_actor_resolver = resolver
+    reference = name_track_file(playback_app, media_path)
+    by_reference = {key: value for key, value in open_command(media_path).items() if key != "path"}
+
+    async def scenario():
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            # The socket's actor names library 1's track; the open's refresh finds library 2.
+            resolver.library_id = 2
+            await socket.send_json({**by_reference, "track": reference})
+            assert await socket.receive_close() == 4404
+
+    asyncio.run(scenario())
+    assert decoder_factory.instances == []

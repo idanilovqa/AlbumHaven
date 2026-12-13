@@ -1,5 +1,4 @@
-"""PostgreSQL authority for MusicBrainz data corrections (Delivery 2, S4; owner 2026-11-16,
-"Data Correction flow").
+"""PostgreSQL authority for MusicBrainz data corrections (Delivery 2, S4).
 
 Each certainly matched album is compared with its edition (the release decision) in Python
 (musicbrainz_correction_kinds) and every difference is stored as a row with its kind and mode:
@@ -7,7 +6,7 @@ trivial kinds apply automatically, the rest wait for the owner. A tag signature 
 recompare only albums that changed; refreshes run when a release decision is recorded and in
 the background after Problematic Files is invalidated (tag edits, rescans, watcher). The
 owner's undo, skip and approval decisions are kept by the exact change, so a refresh never
-reapplies an undone change. "Applied" is display only until PR 53 writes tags; nothing here
+reapplies an undone change. "Applied" is display only until Bulk Correction (needs PR 65) writes tags; nothing here
 writes media tags.
 """
 from __future__ import annotations
@@ -19,7 +18,12 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from typing import Any
 
-from music_app.services.musicbrainz_correction_kinds import ARTIST_KINDS, REVIEW_KINDS, compare_album
+from music_app.services.musicbrainz_correction_kinds import (
+    ARTIST_KINDS,
+    REVIEW_KINDS,
+    compare_album,
+    credited_album_artist,
+)
 from music_app.services.musicbrainz_enrichment_postgres import (
     _active_library_cte,
     _aware_utc,
@@ -28,7 +32,6 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _row_mapping,
     _transaction,
 )
-from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_release_identity_postgres import parse_track_pairing
 
 # The review group of albums the guard (or an ambiguous pairing) sends to review whole.
@@ -400,7 +403,7 @@ def compare_stored_album(row: Mapping[str, object]) -> dict[str, object]:
     return compare_album({
         "title": row.get("title"), "artist_name": row.get("artist_name"),
         "release_title": row.get("release_title"),
-        "release_credit": credit_text(_json(row.get("artist_credit")) or []) or None,
+        "release_credit": credited_album_artist(_json(row.get("artist_credit")) or []) or None,
         "media": _json(row.get("media")) or [], "tracks": _json(row.get("tracks")) or [],
         "disc_position": row.get("disc_position"), "pairing": parse_track_pairing(row),
     })

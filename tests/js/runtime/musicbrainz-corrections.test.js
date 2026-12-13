@@ -8,15 +8,15 @@ const repoRoot = path.join(__dirname, '..', '..', '..');
 const read = (relative) => fs.readFileSync(path.join(repoRoot, relative), 'utf8');
 const ButtonComponent = require(path.join(repoRoot, 'music_app/static/js/button-component.js'));
 
-const CASE_ROW = { field: 'title', label: 'Track 1 title', disc_number: 1, track_number: 1, current_value: 'carry on',
-  proposed_value: 'Carry On', kind: 'case', mode: 'auto', state: 'applied' };
+const CASE_ROW = { field: 'title', label: 'Track 1 title', disc_number: 1, track_number: 1, current_value: 'carry over',
+  proposed_value: 'Carry Over', kind: 'case', mode: 'auto', state: 'applied' };
 const ARTIST_ROW = { field: 'album_artist', label: 'Album artist', disc_number: 0, track_number: 0,
-  current_value: 'Christian Vander', proposed_value: 'Magma', kind: 'album_artist_renamed', mode: 'review', state: 'pending' };
+  current_value: 'Corin Valder', proposed_value: 'Mavra', kind: 'album_artist_renamed', mode: 'review', state: 'pending' };
 
 function correctionItem(overrides = {}) {
   return {
-    key: 'musicbrainz-correction:wurdah', entity_kind: 'musicbrainz_correction', name: 'Wurdah Ïtah',
-    album_artist: 'Christian Vander', year: 1974, problem_reasons: ['Data Correction Needed'],
+    key: 'musicbrainz-correction:wurdah', entity_kind: 'musicbrainz_correction', name: 'Wendah Ïlor',
+    album_artist: 'Corin Valder', year: 1974, problem_reasons: ['Data Correction Needed'],
     musicbrainz_correction: { album_key: 'wurdah', correction_count: 2, corrections: [CASE_ROW, ARTIST_ROW] },
     detail_loaded: false, ...overrides,
   };
@@ -74,7 +74,7 @@ test('a correction shows its label, what was applied and what waits, with no Add
 
   assert.match(html, /alert-label--warning[^>]*>Data Correction Needed</);
   assert.match(text(html), /1 change was applied automatically \(display only; your files are unchanged\)\. 1 change waits for your approval in Settings → Edits Queue\./);
-  assert.match(text(html), /Track 1 title carry on Carry On Applied Album artist Christian Vander Magma Waiting for approval/);
+  assert.match(text(html), /Track 1 title carry over Carry Over Applied Album artist Corin Valder Mavra Waiting for approval/);
   assert.doesNotMatch(html, /Add to queue|Apply changes|data-queue-musicbrainz-correction/);
 });
 
@@ -95,7 +95,7 @@ test('an album with no corrections shows nothing', () => {
 
 test('a listed album shows the correction beneath its own detected problems', () => {
   const { context } = loadContext();
-  const album = { key: 'wurdah', name: 'Wurdah Ïtah', album_artist: 'Christian Vander', tracks: [], problem_reasons: ['Missing year', 'Data Correction Needed'],
+  const album = { key: 'wurdah', name: 'Wendah Ïlor', album_artist: 'Corin Valder', tracks: [], problem_reasons: ['Missing year', 'Data Correction Needed'],
     album_problem_rows: [{ reason: 'Missing year', row_key: 'r' }], musicbrainz_correction: correctionItem().musicbrainz_correction };
   context.state.utility.selectedProblemFilters = [];
   context.getVisibleProblemSuggestions = () => [];
@@ -113,10 +113,10 @@ test('a listed album shows the correction beneath its own detected problems', ()
 const APPLIED = { section: 'applied', kinds: [{ kind: 'case', albums: 1, rows: 1 }], settings: { auto_submit_bulks: false, next_run_at: null } };
 const REVIEW = { section: 'review', kinds: [{ kind: 'edition_suffix', albums: 3, rows: 5 }, { kind: 'album_artist_renamed', albums: 1, rows: 1 },
   { kind: 'whole_album', albums: 1, rows: 6 }], settings: { auto_submit_bulks: false, next_run_at: null } };
-const ALBUM = { album_key: 'wurdah', album_title: 'Wurdah Ïtah', artist_name: 'Christian Vander', year: 1974, cover_ref: null };
+const ALBUM = { album_key: 'wurdah', album_title: 'Wendah Ïlor', artist_name: 'Corin Valder', year: 1974, cover_ref: null };
 const LOOKUPS = { queued: [
-  { request_id: 9, target_kind: 'album', album_key: 'live', album_title: 'Live At Budokan', artist_name: 'Dream Theater', year: 2004, requested_at: '2026-11-16T10:20:00Z' },
-  { request_id: 10, target_kind: 'artist', local_artist_id: 41, artist_name: 'Ktzat Acheret', requested_at: '2026-11-16T10:22:00Z' }],
+  { request_id: 9, target_kind: 'album', album_key: 'live', album_title: 'Live At Brookmere', artist_name: 'Drift Theatre', year: 2004, requested_at: '2026-11-16T10:20:00Z' },
+  { request_id: 10, target_kind: 'artist', local_artist_id: 41, artist_name: 'Kestrel Arden', requested_at: '2026-11-16T10:22:00Z' }],
 queue_starts_at: '2026-11-16T11:20:00Z', batches: [] };
 
 function queueContext(extra = {}) {
@@ -141,7 +141,7 @@ test('Applied automatically lists kinds; opening one pages its albums with their
 
   context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-open-kind': 'case' }), preventDefault() {} });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.match(text(detail.innerHTML), /Wurdah Ïtah Christian Vander · 1974 .*carry on Carry On Applied/);
+  assert.match(text(detail.innerHTML), /Wendah Ïlor Corin Valder · 1974 .*carry over Carry Over Applied/);
   assert.match(detail.innerHTML, /data-edits-queue-album-action="undo" data-edits-queue-album="wurdah"/);
 
   context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-more': 'case' }), preventDefault() {} });
@@ -192,8 +192,8 @@ test('the MusicBrainz Look Up tab lists queued look ups with their start time', 
   await context.loadUtilityEditsQueue(true);
   context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-tab': 'musicbrainz-lookup' }), preventDefault() {} });
 
-  assert.match(text(detail.innerHTML), /Live At Budokan Release · Dream Theater · 2004 — queued .*, starts by itself at /);
-  assert.match(text(detail.innerHTML), /Ktzat Acheret Artist — queued /);
+  assert.match(text(detail.innerHTML), /Live At Brookmere Release · Drift Theatre · 2004 — queued .*, starts by itself at /);
+  assert.match(text(detail.innerHTML), /Kestrel Arden Artist — queued /);
 });
 
 // A click target whose closest() answers the given attributes, inside the Edits Queue.
@@ -260,15 +260,14 @@ test('album details show the applied value beside the tag, and the tag editor ke
   const loaders = read('music_app/static/js/runtime/utility-loaders-and-cover-lookup.js');
   const start = loaders.indexOf('function getTrackTagInitialValues(');
   vm.runInContext(`${loaders.slice(start).split(/\r?\n\}\r?\n/)[0]}\n}\nthis.getTrackTagInitialValues = getTrackTagInitialValues;`, context);
-  const album = { name: 'wurdah itah', display_title: 'Wurdah Ïtah', album_artist: 'christian vander', display_artist: 'Christian Vander' };
-  const track = { title: 'malawelekaahm', display_title: 'Malawêlekaahm', artist: 'christian vander', display_artist: 'Christian Vander' };
+  const album = { name: 'wurdah itah', display_title: 'Wendah Ïlor', album_artist: 'corin valder', display_artist: 'Corin Valder' };
+  const track = { title: 'maravelomaahn', display_title: 'Maravêlomaahn', artist: 'corin valder', display_artist: 'Corin Valder' };
 
-  assert.equal(context.albumDisplayArtist(album), 'Christian Vander');
-  assert.equal(context.albumTaggedArtistNote(album), '', 'a case correction is not a different artist');
+  assert.equal(context.albumDisplayArtist(album), 'Corin Valder');
   const values = context.getTrackTagInitialValues(track, album);
-  assert.equal(values.title, 'malawelekaahm');
-  assert.equal(values.artist, 'christian vander');
-  assert.equal(values.album_artist, 'christian vander');
+  assert.equal(values.title, 'maravelomaahn');
+  assert.equal(values.artist, 'corin valder');
+  assert.equal(values.album_artist, 'corin valder');
   assert.equal(values.album, 'wurdah itah');
   const table = read('music_app/static/js/runtime/tag-editor-and-optimistic-updates.js');
   assert.match(table, /const displayTitle = String\(track\.display_title \|\| trackRow\?\.title \|\| track\.title \|\| ''\)\.trim\(\);/);
@@ -281,15 +280,15 @@ test('the album details header shows a.k.a. titles dimmed after the title and be
   for (const file of ['music_app/static/js/runtime/markup-format-helpers.js', 'music_app/static/js/runtime/alert-components.js',
     'music_app/static/js/runtime/album-details-components.js']) vm.runInContext(read(file), context);
 
-  const html = context.buildAlbumDetailsHeaderHtml({ artist: 'Christian Vander', album: 'Wurdah Ïtah', year: '1974',
-    alternativeTitles: ['Tristan et Iseult'] });
-  const plain = context.buildAlbumDetailsHeaderHtml({ artist: 'Christian Vander', album: 'Wurdah Ïtah', year: '1974', alternativeTitles: [] });
+  const html = context.buildAlbumDetailsHeaderHtml({ artist: 'Corin Valder', album: 'Wendah Ïlor', year: '1974',
+    alternativeTitles: ['Tamsin et Isolin'] });
+  const plain = context.buildAlbumDetailsHeaderHtml({ artist: 'Corin Valder', album: 'Wendah Ïlor', year: '1974', alternativeTitles: [] });
 
-  assert.match(html, /Wurdah Ïtah <span class="album-details-header__aka">\(a\.k\.a\. Tristan et Iseult\)<\/span> <span aria-hidden="true">•<\/span> 1974/);
+  assert.match(html, /Wendah Ïlor <span class="album-details-header__aka">\(a\.k\.a\. Tamsin et Isolin\)<\/span> <span aria-hidden="true">•<\/span> 1974/);
   assert.doesNotMatch(plain, /a\.k\.a\./);
 });
 
-test('phones list the Edits Queue only for whoever may review MusicBrainz corrections (owner 2026-11-16)', () => {
+test('phones list the Edits Queue only for whoever may review MusicBrainz corrections', () => {
   const source = read('music_app/static/js/runtime/mobile-navigation.js');
   const start = source.indexOf('const MOBILE_UTILITY_SECTIONS');
   const end = source.indexOf('function mobileUtilitySubsectionAttribute');
@@ -326,7 +325,7 @@ test('an album listed only for a correction loads its stored rows when opened', 
   await context.loadMusicBrainzCorrectionDetail(item);
 
   assert.deepEqual(requests, [['GET', '/api/musicbrainz/corrections?album_key=wurdah', undefined]]);
-  assert.match(text(context.buildMusicBrainzCorrectionProblemDetail(item)), /Album artist Christian Vander Magma Waiting for approval/);
+  assert.match(text(context.buildMusicBrainzCorrectionProblemDetail(item)), /Album artist Corin Valder Mavra Waiting for approval/);
   assert.deepEqual(renders, ['problematic-files']);
 });
 

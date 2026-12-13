@@ -31,9 +31,9 @@ ROUTES = [
     ("/api/musicbrainz/lookups/{request_id}", "DELETE", "catalogue.enrichment.request"),
 ]
 CORRECTION = {"field": "album_artist", "label": "Album artist", "disc_number": 0, "track_number": 0,
-              "current_value": "Christian Vander", "proposed_value": "Magma", "kind": "album_artist_renamed",
+              "current_value": "Corin Valder", "proposed_value": "Mavra", "kind": "album_artist_renamed",
               "mode": "review", "state": "pending"}
-ALBUM = {"album_key": "wurdah", "album_title": "Wurdah Ïtah", "artist_name": "Christian Vander", "year": 1974,
+ALBUM = {"album_key": "wurdah", "album_title": "Wendah Ïlor", "artist_name": "Corin Valder", "year": 1974,
          "cover_path": "covers/wurdah.jpg", "track_count": 12, "file_types": ["FLAC"], "release_mbid": RELEASE, "queued_at": None,
          "corrections": [dict(CORRECTION)]}
 
@@ -261,9 +261,9 @@ SECRET = {**ALBUM, "album_key": "secret", "album_title": "The Secret", "artist_n
 
 
 def _page():
-    return {"items": [{"key": "wurdah::year::1974", "name": "Wurdah Ïtah", "problem_reasons": ["Missing year"],
+    return {"items": [{"key": "wurdah::year::1974", "name": "Wendah Ïlor", "problem_reasons": ["Missing year"],
                        "detail_loaded": False},
-                      {"key": "musicbrainz-artist:7", "entity_kind": "artist", "name": "Axxis"}], "count": 2,
+                      {"key": "musicbrainz-artist:7", "entity_kind": "artist", "name": "Avvis"}], "count": 2,
             "initial_detail": {"key": "wurdah::year::1974", "problem_reasons": ["Missing year"]}}
 
 

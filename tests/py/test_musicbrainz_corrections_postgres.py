@@ -50,17 +50,17 @@ def _corrections(monkeypatch):
     setup_url, _repository, ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute(
-            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Angels Cry', %s)",
+            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cry', %s)",
             (GROUP, NOW))
         # The first track differs by a typographic apostrophe (no difference) and by case (applied
         # automatically); the second track's artist credit waits for the owner.
         connection.execute("update library.local_tracks set title = 'don''t despair' where track_key = 'rel-cry-1'")
-        _store_release(connection, RELEASE, "Angels Cry", _credit("Angra"),
-                       [_medium(1, ("Don’t Despair", "Angra"), ("Song 2", "Angra", "Andre Matos"))])
+        _store_release(connection, RELEASE, "Amber Cry", _credit("Avlen"),
+                       [_medium(1, ("Don’t Dwindle", "Avlen"), ("Song 2", "Avlen", "Arlo Merren"))])
         _decide(connection, "rel-cry")
         # One disc of a box set: local disc 1 is the release's second medium.
-        _store_release(connection, BOX, "Holy Land Box", _credit("Angra"),
-                       [_medium(1, ("Wrong", "Angra")), _medium(2, ("Song 1", "Angra"), ("Song 2", "Angra"))])
+        _store_release(connection, BOX, "Hazel Lane Box", _credit("Avlen"),
+                       [_medium(1, ("Wrong", "Avlen")), _medium(2, ("Song 1", "Avlen"), ("Song 2", "Avlen"))])
         _decide(connection, "rel-holy", release=BOX, disc_position=2)
         # A release group alone proposes nothing.
         _decide(connection, "rel-else", state="release_group")
@@ -80,9 +80,9 @@ def test_refresh_stores_each_difference_with_its_kind_and_mode(monkeypatch):
     assert repository.refresh(observed_at=NOW) == 2
 
     assert _rows(repository, "rel-cry") == [
-        ("title", "don't despair", "Don’t Despair", "case", "auto", "applied"),
-        ("artist", "Angra", "Angra & Andre Matos", "track_artist_joined", "review", "pending")]
-    assert _rows(repository, "rel-holy") == [("album", "Holy Land", "Holy Land Box", "album_title", "review", "pending")]
+        ("title", "don't dwindle", "Don’t Dwindle", "case", "auto", "applied"),
+        ("artist", "Avlen", "Avlen & Arlo Merren", "track_artist_joined", "review", "pending")]
+    assert _rows(repository, "rel-holy") == [("album", "Hazel Lane", "Hazel Lane Box", "album_title", "review", "pending")]
     summaries = {row["album_key"]: row for row in repository.list_summaries()["items"]}
     assert (summaries["rel-cry"]["auto_count"], summaries["rel-cry"]["review_count"]) == (1, 1)
     assert repository.refresh(observed_at=NOW) == 0, "nothing changed: nothing is compared again"
@@ -102,7 +102,7 @@ def test_undo_is_remembered_and_a_refresh_never_reapplies_it(monkeypatch):
     assert _rows(repository, "rel-cry")[0][-1] == "undone"
     with isolatedPostgres._connect(setup_url) as connection:
         tracks = connection.execute("select title from library.local_tracks where track_key = 'rel-cry-1'").fetchall()
-    assert [row["title"] for row in tracks] == ["don't despair"], "nothing writes tags"
+    assert [row["title"] for row in tracks] == ["don't dwindle"], "nothing writes tags"
 
 
 def test_skip_is_remembered_approval_applies_and_artist_kinds_are_never_approved_as_a_kind(monkeypatch):
@@ -124,9 +124,9 @@ def test_skip_is_remembered_approval_applies_and_artist_kinds_are_never_approved
 def test_the_guard_sends_an_album_to_review_whole_and_ambiguous_pairing_compares_no_tracks(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
-        # Dream Evil's shape: half the titles change substantially.
+        # Drift Ember's shape: half the titles change substantially.
         connection.execute("update library.local_tracks set title = 'The Mirror' where track_key = 'rel-holy-1'")
-        connection.execute("update library.local_albums set title = 'angels cry' where album_key = 'rel-cry'")
+        connection.execute("update library.local_albums set title = 'amber cry' where album_key = 'rel-cry'")
         connection.execute("update library.local_album_musicbrainz_releases set match_quality = 'ambiguous',"
                            " track_order_differs = true where album_key = 'rel-cry'")
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
@@ -136,7 +136,7 @@ def test_the_guard_sends_an_album_to_review_whole_and_ambiguous_pairing_compares
     assert summaries["rel-holy"]["review_whole"] is True and summaries["rel-holy"]["auto_count"] == 0
     assert {row[4] for row in _rows(repository, "rel-holy")} == {"review"}
     assert summaries["rel-cry"]["review_whole"] is True
-    assert _rows(repository, "rel-cry") == [("album", "angels cry", "Angels Cry", "case", "review", "pending")]
+    assert _rows(repository, "rel-cry") == [("album", "amber cry", "Amber Cry", "case", "review", "pending")]
     assert "whole_album" in {group["kind"] for group in service.edits_queue(section="review")["kinds"]}
 
 
@@ -152,15 +152,15 @@ def test_without_substantial_title_changes_the_guard_stays_off_and_trivial_rows_
 def test_album_details_show_applied_values_beside_the_unchanged_tags(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
     repository.refresh(observed_at=NOW)
-    album = {"name": "Angels Cry", "album_artist": "Angra",
-             "tracks": [{"disc_number": 1, "track_number": 1, "title": "don't despair", "artist": "Angra"},
-                        {"disc_number": 1, "track_number": 2, "title": "Song 2", "artist": "Angra"}]}
+    album = {"name": "Amber Cry", "album_artist": "Avlen",
+             "tracks": [{"disc_number": 1, "track_number": 1, "title": "don't dwindle", "artist": "Avlen"},
+                        {"disc_number": 1, "track_number": 2, "title": "Song 2", "artist": "Avlen"}]}
     with isolatedPostgres._connect(setup_url) as connection:
         album_id = connection.execute("select id from library.local_albums where album_key = 'rel-cry'").fetchone()["id"]
         apply_correction_display(connection, album, album_id=album_id)
 
     first, second = album["tracks"]
-    assert (first["title"], first["display_title"]) == ("don't despair", "Don’t Despair")
+    assert (first["title"], first["display_title"]) == ("don't dwindle", "Don’t Dwindle")
     assert "display_title" not in second and "display_artist" not in second, "waiting changes are not shown"
     assert "display_title" not in album and "display_artist" not in album, "no field when nothing differs"
 
@@ -211,7 +211,7 @@ def test_opening_the_problematic_files_list_never_runs_the_comparison(monkeypatc
                             library_relationships=(SimpleNamespace(library_id=1, is_primary_owner=True),))
     request = SimpleNamespace(state=SimpleNamespace(current_actor=actor), app=SimpleNamespace(state=SimpleNamespace(
         musicbrainz_correction_service=MusicBrainzCorrectionService(recording), config={})))
-    payload = {"items": [{"key": "rel-cry", "name": "Angels Cry", "problem_reasons": []},
+    payload = {"items": [{"key": "rel-cry", "name": "Amber Cry", "problem_reasons": []},
                          {"key": "rel-none", "name": "Nothing", "problem_reasons": []}], "count": 2}
 
     project_correction_problems_into_problematic_files(request, payload)
@@ -254,17 +254,17 @@ def test_search_finds_an_applied_correction_and_after_undo_only_the_tag(monkeypa
         connection.execute("insert into library.local_track_files (track_id, private_path, metadata)"
                            " select id, 'C:/Music/' || track_key || '.flac', '{}'::jsonb from library.local_tracks")
         # A small edit (a typo) applies automatically.
-        connection.execute("update library.local_tracks set title = 'Hostlities' where track_key = 'rel-cry-1'")
+        connection.execute("update library.local_tracks set title = 'Harmnists' where track_key = 'rel-cry-1'")
         connection.execute("update integration.musicbrainz_releases set media = %s where mbid = %s", (json.dumps(
-            [_medium(1, ("Hostilities", "Angra"), ("Song 2", "Angra"))]), RELEASE))
+            [_medium(1, ("Harmonists", "Avlen"), ("Song 2", "Avlen"))]), RELEASE))
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
 
     with isolatedPostgres._connect(setup_url) as connection:
         stored = connection.execute("select title, corrected_title from library.local_tracks"
                                     " where track_key = 'rel-cry-1'").fetchone()
-    assert (stored["title"], stored["corrected_title"]) == ("Hostlities", "Hostilities"), "the tag value stays"
-    assert "rel-cry" in _search(setup_url, "Hostilities") and "rel-cry" in _search(setup_url, "Hostlities")
+    assert (stored["title"], stored["corrected_title"]) == ("Harmnists", "Harmonists"), "the tag value stays"
+    assert "rel-cry" in _search(setup_url, "Harmonists") and "rel-cry" in _search(setup_url, "Harmnists")
     assert changed and "rel-cry" in changed[-1], "search, gallery and Problematic Files caches are invalidated"
 
     service.undo_album(album_key="rel-cry", actor_account_id=None)
@@ -272,6 +272,6 @@ def test_search_finds_an_applied_correction_and_after_undo_only_the_tag(monkeypa
     with isolatedPostgres._connect(setup_url) as connection:
         assert connection.execute("select corrected_title from library.local_tracks"
                                   " where track_key = 'rel-cry-1'").fetchone()["corrected_title"] is None
-    assert "rel-cry" not in _search(setup_url, "Hostilities")
-    assert "rel-cry" in _search(setup_url, "Hostlities")
+    assert "rel-cry" not in _search(setup_url, "Harmonists")
+    assert "rel-cry" in _search(setup_url, "Harmnists")
     assert "rel-cry" in changed[-1]

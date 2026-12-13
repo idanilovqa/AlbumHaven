@@ -5,7 +5,11 @@ const {
   PERFORMANCE_THRESHOLD_STATUS,
   classifyPerformanceThreshold,
 } = thresholdClassification;
-const { resolvePerformanceContractName, resolveTimingBudget } = performanceTimesContract;
+const {
+  listRequiredPerformanceTimingMetricIds,
+  resolvePerformanceContractName,
+  resolveTimingBudget,
+} = performanceTimesContract;
 
 export const MIN_PERFORMANCE_GRACE_MS = 200;
 export const MAX_PERFORMANCE_GRACE_MS = 400;
@@ -54,18 +58,63 @@ export function defineTimingBudget({ metricId, targetMaximum, graceMs, hardCeili
   });
 }
 
+// Strict continuity mode (owner, 2026-12-09): only for frame-level continuity limits, such as how long
+// the playback position may stand still or how long a track boundary may show buffering. The limit is
+// the target and the hard ceiling at once: no grace band, and anything over it is a hard fail. Its
+// metric id names the surface and `continuity` (`<surface>.continuity.<measure>Ms`), so it can never
+// stand in for a page-ready or response budget from the performance-times contract, which keep their
+// 200-400 ms grace through defineTimingBudget.
+export const STRICT_CONTINUITY_MODE = 'strict-continuity';
+const STRICT_CONTINUITY_METRIC_ID = /^[a-z][a-z0-9-]*\.continuity\.[a-z][A-Za-z0-9]*Ms$/;
+
+function strictContinuityBudget({ metricId, targetMaximum }) {
+  const target = Number(targetMaximum);
+  if (!STRICT_CONTINUITY_METRIC_ID.test(String(metricId || ''))) {
+    throw new RangeError(
+      `A strict continuity budget needs a "<surface>.continuity.<measure>Ms" metric id, received ${metricId}.`,
+    );
+  }
+  if (listRequiredPerformanceTimingMetricIds().includes(metricId)) {
+    throw new RangeError(`${metricId} is a performance-times budget and keeps its grace; it cannot be strict.`);
+  }
+  if (!Number.isFinite(target) || target < 0) {
+    throw new TypeError(`Timing target must be a finite non-negative number, received ${targetMaximum}.`);
+  }
+  return Object.freeze({
+    metricId,
+    mode: STRICT_CONTINUITY_MODE,
+    targetMaximum: target,
+    graceMs: 0,
+    hardCeiling: target,
+  });
+}
+
+export function defineStrictContinuityBudget(contract = {}) {
+  for (const key of ['graceMs', 'hardCeiling', 'mode']) {
+    if (Object.hasOwn(contract, key)) {
+      throw new RangeError(`A strict continuity budget takes no ${key}: its target is its hard ceiling.`);
+    }
+  }
+  return strictContinuityBudget(contract);
+}
+
 export function evaluateTimingBudget(actualMs, contract) {
   const actualMissing = actualMs === null
     || actualMs === undefined
     || (typeof actualMs === 'string' && actualMs.trim() === '');
   const actual = actualMissing ? Number.NaN : Number(actualMs);
-  const budget = defineTimingBudget(contract);
+  const strict = contract?.mode === STRICT_CONTINUITY_MODE;
+  if (strict && (contract.graceMs !== 0 || contract.hardCeiling !== contract.targetMaximum)) {
+    throw new RangeError('A strict continuity budget has no grace; build it with defineStrictContinuityBudget.');
+  }
+  const budget = strict ? strictContinuityBudget(contract) : defineTimingBudget(contract);
   const classification = classifyPerformanceThreshold({
     metricId: contract?.metricId,
     units: 'ms',
     actual,
     targetMaximum: budget.targetMaximum,
-    graceMs: budget.graceMs,
+    // Strict mode declares no grace, so the classifier's only bands are target met and hard fail.
+    graceMs: strict ? undefined : budget.graceMs,
     hardCeiling: budget.hardCeiling,
   });
   const status = classification.performanceStatus;
@@ -85,6 +134,11 @@ export function formatTimingBudgetOutcome(label, outcome) {
   const actualText = Number.isFinite(outcome.actualMs)
     ? `${Math.round(outcome.actualMs)} ms`
     : 'an invalid timing value';
+  if (outcome.mode === STRICT_CONTINUITY_MODE) {
+    return outcome.status === TIMING_BUDGET_STATUS.TARGET_MET
+      ? `TARGET MET: ${label} took ${actualText}, at or below the ${outcome.targetMaximum} ms strict limit (no grace).`
+      : `HARD FAIL: ${label} took ${actualText}, above the ${outcome.targetMaximum} ms strict limit (no grace).`;
+  }
   if (outcome.status === TIMING_BUDGET_STATUS.TARGET_MET) {
     return `TARGET MET: ${label} took ${actualText}, at or below the ${outcome.targetMaximum} ms target (hard ceiling ${outcome.hardCeiling} ms).`;
   }

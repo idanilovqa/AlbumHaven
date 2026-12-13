@@ -1,10 +1,10 @@
 """What kind of change each MusicBrainz data correction is, and which apply without a click
-(MusicBrainz Delivery 2, S4; owner 2026-11-16, "Data Correction flow").
+(MusicBrainz Delivery 2, S4).
 
 Pure functions: an album's tags and its certain release go in, classified difference rows come
-out. The classifier follows the read-only breakdown of sandbox6 (mbd2-s4-correction-kinds),
+out. The classifier takes the
 first kind that fits, top to bottom. Curly against straight quotes, apostrophes and dashes are
-not differences at all (owner: "Keep ignoring").
+not differences at all.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ KINDS = (
     "track_title", "album_title", "track_artist_renamed", "track_artist_joined", "album_artist_renamed",
     "album_artist_joined",
 )
-# Applied without a click (display only until PR 53 writes tags).
+# Applied without a click (display only until Bulk Correction, which needs PR 65, writes tags).
 AUTO_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit"})
 # Wait for the owner; artist kinds only ever per album, never per kind or all at once.
 ARTIST_KINDS = frozenset({"track_artist_renamed", "track_artist_joined", "album_artist_renamed",
@@ -82,6 +82,10 @@ def classify(field: str, current: object, proposed: object) -> str:
         return "spacing"
     if _spaced(a).casefold() == _spaced(b).casefold():
         return "case_spacing"
+    if not _letters(a) and not _letters(b):
+        # Symbols alone ("!!!", "???") have no letters to agree on: another name, for review.
+        return {"album": "album_title", "title": "track_title", "album_artist": "album_artist_renamed",
+                "artist": "track_artist_renamed"}[field]
     if _letters(a) == _letters(b):
         return "punctuation"
     if _letters(_unaccented(a)) == _letters(_unaccented(b)):
@@ -95,6 +99,14 @@ def classify(field: str, current: object, proposed: object) -> str:
         return "track_title" if field == "title" else "album_title"
     prefix = "track_artist" if field == "artist" else "album_artist"
     return f"{prefix}_joined" if (_JOINED.search(a) or _JOINED.search(b)) else f"{prefix}_renamed"
+
+
+def credited_album_artist(credit: list[dict[str, object]]) -> str:
+    """The album artist of a release's credit: as credited, but the artist's main name where
+    only case, accents, spacing, punctuation or typography differs."""
+    credited = credit_text(credit)
+    main = str(credit[0].get("artist_name") or "").strip() if len(credit) == 1 else ""
+    return main if main and classify("album_artist", credited, main) in AUTO_KINDS else credited
 
 
 def _differs(current: object, proposed: object) -> bool:

@@ -91,11 +91,21 @@ def _cover_library(root: Path, *, covered: int, missing: int) -> dict[str, dict[
     return file_cache
 
 
+def _fresh_cover_cache() -> None:
+    """Each cardinality starts with an empty provider cache."""
+    from music_app.services import cover_provider_cache
+
+    cover_provider_cache._PROCESS_CACHES.clear()
+
+
 @pytest.fixture
 def cover_state(tmp_path, monkeypatch):
     from music_app.services import cover_refresh_provider
     from music_app.services import state as state_service
 
+    from music_app.services import cover_provider_cache
+
+    monkeypatch.setattr(cover_provider_cache, "_PROCESS_CACHES", {})
     app = create_test_asgi_app(tmp_path, monkeypatch)
     executor = _CapturingExecutor()
     monkeypatch.setattr(state_service, "_COVER_EXECUTOR", executor)
@@ -192,7 +202,7 @@ def test_unsuccessful_cover_batch_contract_coalesces_triggers_and_converges_at_p
         planning_passes[0] = 0
         library_state = app.state.library_state
         # Each cardinality starts with an empty provider cache.
-        config["COVER_CACHE_PATH"] = tmp_path / f"cover-cache-{trigger_count}.json"
+        _fresh_cover_cache()
         library_state.update({
             "file_cache": _cover_library(tmp_path / f"library-{trigger_count}", covered=4, missing=_MISSING_COVER_ALBUMS),
             "covers_in_progress": False, "scan_in_progress": False,
@@ -295,7 +305,7 @@ def test_background_cover_refresh_contract_coalesces_triggers_and_converges_at_p
         planning_passes[0] = 0
         library_state = app.state.library_state
         # Each cardinality starts with an empty provider cache.
-        config["COVER_CACHE_PATH"] = tmp_path / f"cover-cache-{trigger_count}.json"
+        _fresh_cover_cache()
         file_cache = _cover_library(tmp_path / f"library-{trigger_count}", covered=4, missing=_MISSING_COVER_ALBUMS)
         library_state.update({
             "file_cache": file_cache, "albums": build_albums_from_file_cache(file_cache),
@@ -307,6 +317,78 @@ def test_background_cover_refresh_contract_coalesces_triggers_and_converges_at_p
         return OperationCounts(builder_calls=planning_passes[0], queue_claims=len(searches))
 
     measure_scale_pair(run=run, **_registered(interaction_id))
+
+
+def test_scan_cover_lookup_contract_reads_only_the_albums_the_index_names_at_production_album_count(
+    cover_state, tmp_path, monkeypatch,
+):
+    """Owner (2026-11-29, 2026-12-04): a rescan's one cover lookup searches the albums with missing or poor art.
+    They come from the indexed read, each album planned from its own rows; the published library is never walked,
+    whatever its size."""
+    from music_app.services import state as state_service
+    from music_app.services.library import build_albums_from_file_cache
+
+    app, executor, searches = cover_state
+    config, logger = app.state.config, app.state.logger
+
+    class CountingAlbums(list):
+        counts = OperationCounts()
+
+        def __iter__(self):
+            for album in super().__iter__():
+                self.counts.candidate_rows += 1
+                yield album
+
+    def run(album_count: int) -> OperationCounts:
+        searches.clear()
+        counts = OperationCounts()
+        _fresh_cover_cache()
+        # Two albums of a library of `album_count` have no cover; the index names exactly those.
+        poor = _cover_library(tmp_path / f"poor-{album_count}", covered=0, missing=2)
+        poor_albums = build_albums_from_file_cache(poor)
+        library = {
+            path: {"path": path, "title": "One", "album": "Album", "album_artist": f"Other {index:05d}"}
+            for index in range(album_count - 2)
+            for path in (f"/music/Other {index:05d}/Album/01.mp3",)
+        }
+
+        class Repository:
+            def __init__(self, _config):
+                pass
+
+            def albums_with_poor_art_page(self, *, minimum_edge, after, limit):
+                page = [((0, index), album.key, {str(track.path) for track in album.tracks})
+                        for index, album in enumerate(poor_albums) if (0, index) > after][:limit]
+                counts.returned_rows += sum(len(paths) for _position, _key, paths in page)
+                return page
+
+            def build_track_file_entries_by_paths(self, track_paths):
+                assert set(track_paths) <= set(poor), "only an album with poor art is read"
+                counts.returned_rows += len(track_paths)
+                return {path: dict(poor[path]) for path in track_paths}
+
+        monkeypatch.setattr(state_service, "PostgresLibraryBrowseRepository", Repository)
+        library_state = app.state.library_state
+        file_cache = _CountingFileCache({**library, **poor})
+        albums = CountingAlbums(build_albums_from_file_cache({**library, **poor}))
+        file_cache.counts = albums.counts = counts
+        library_state.update({
+            "file_cache": file_cache, "albums": albums, "covers_in_progress": False, "scan_in_progress": True,
+            "scan_generation": 7, "user_requested_cover_retry": True,
+        })
+        # A user-started rescan starts its lookup with it; the scan then ends and closes it.
+        state_service._start_scan_cover_lookup(library_state, config, logger, 7)
+        library_state["scan_in_progress"] = False
+        state_service.close_scan_cover_lookup(library_state)
+        assert len(executor.submitted) == 1
+        executor.run_all()
+        assert len(searches) == 2, "each album with poor art is searched once"
+        counts.queue_claims = len(searches)
+        return counts
+
+    measure_scale_pair(
+        run=run, **_registered("py:services/state.py#_run_scan_cover_lookup"),
+    )
 
 
 def test_watcher_cover_refresh_drain_contract_reads_only_the_queued_album_at_production_album_count(
@@ -329,7 +411,7 @@ def test_watcher_cover_refresh_drain_contract_reads_only_the_queued_album_at_pro
     def run(album_count: int) -> OperationCounts:
         searches.clear()
         counts = OperationCounts()
-        config["COVER_CACHE_PATH"] = tmp_path / f"cover-cache-{album_count}.json"
+        _fresh_cover_cache()
         # The watcher added one album without a cover to a library of `album_count` albums.
         added = _cover_library(tmp_path / f"added-{album_count}", covered=0, missing=1)
         library = {
@@ -366,10 +448,10 @@ def test_watcher_cover_refresh_drain_contract_reads_only_the_queued_album_at_pro
         state_service.queue_watcher_cover_refresh_for_track_paths_for_state(library_state, config, logger, set(added))
         assert len(executor.submitted) == 1
         executor.run_all()
-        # A provider miss is retried up to the watcher's attempt cap, each
-        # attempt reading only the queued album; the negative cache keeps it to
-        # one provider search, and the queue drains.
-        assert counts.returned_rows == 2 * state_service._WATCHER_COVER_REFRESH_MAX_ATTEMPTS
+        # A provider miss is retried once, each attempt reading only the queued
+        # album: the retry finds the remembered miss, so it neither searches nor
+        # queues the album again, and the queue drains before the attempt cap.
+        assert counts.returned_rows == 2 * 2 < 2 * state_service._WATCHER_COVER_REFRESH_MAX_ATTEMPTS
         assert len(searches) == 1
         assert not library_state["_watcher_cover_refresh_pending_track_paths"]
         counts.queue_claims = len(searches)
@@ -378,6 +460,139 @@ def test_watcher_cover_refresh_drain_contract_reads_only_the_queued_album_at_pro
     measure_scale_pair(
         run=run, **_registered("py:services/state.py#_drain_watcher_cover_refresh_queue"),
     )
+
+
+_SCAN_ADDED_ALBUMS = 3
+
+
+@pytest.mark.parametrize("trigger", [
+    "scan", "root-change-scan", "settings-save-scan", "watcher-during-scan", "watcher-during-scan-that-also-adds",
+])
+def test_scan_added_album_cover_lookup_searches_only_the_added_albums_at_two_library_sizes(
+    cover_state, tmp_path, monkeypatch, trigger,
+):
+    """Owner (relayed 2026-11-22): albums a scan or the watcher adds get the automatic cover lookup, never
+    the whole library. At 20 and 14,000 albums, three added coverless albums are queued, read and searched,
+    and no other album: the same counts at both sizes. Case 65 (6.5): a queued root-change scan, a Library
+    Settings save's scan, and a watcher addition that meets a running scan never reach the whole-library
+    manual cover refresh."""
+    from music_app.services import cover_provider_cache, library_settings, scan_state
+    from music_app.services import state as state_service
+    from music_app.services.library import album_to_dict, build_albums_from_file_cache
+
+    def no_manual_refresh(**_kwargs):
+        pytest.fail("no whole-library manual cover refresh")
+
+    app, executor, searches = cover_state
+    config, logger = app.state.config, app.state.logger
+
+    def run(album_count: int) -> OperationCounts:
+        searches.clear()
+        counts = OperationCounts()
+        # Each library size starts with an empty provider cache, so its own searches are counted.
+        monkeypatch.setattr(cover_provider_cache, "_PROCESS_CACHES", {})
+        added = _cover_library(tmp_path / f"added-{album_count}", covered=0, missing=_SCAN_ADDED_ALBUMS)
+        existing = {
+            path: {"path": path, "title": "One", "album": "Album", "album_artist": f"Library Artist {index:05d}"}
+            for index in range(album_count - _SCAN_ADDED_ALBUMS)
+            for path in (f"/music/Library Artist {index:05d}/Album/01.mp3",)
+        }
+        existing_albums = build_albums_from_file_cache(existing)
+        added_albums = build_albums_from_file_cache(added)
+
+        class Repository:
+            """The Postgres browse repository answers keyed reads for the queued paths only."""
+
+            def __init__(self, _config):
+                pass
+
+            def build_album_payloads_by_track_paths(self, track_paths):
+                assert set(track_paths) <= set(added)
+                counts.returned_rows += 1
+                return [
+                    album_to_dict(album) for album in added_albums
+                    if any(str(track.path) in track_paths for track in album.tracks)
+                ]
+
+            def build_track_file_entries_by_paths(self, track_paths):
+                assert set(track_paths) <= set(added)
+                counts.returned_rows += len(track_paths)
+                return {path: dict(added[path]) for path in track_paths}
+
+            def albums_with_poor_art_page(self, *, minimum_edge, after, limit):
+                return []  # the other albums' art is fine, or they wait out a recent "nothing found"
+
+        monkeypatch.setattr(state_service, "PostgresLibraryBrowseRepository", Repository)
+        library_state = app.state.library_state
+        library_state.update({
+            "file_cache": {**existing, **added}, "albums": [*existing_albums, *added_albums],
+            "covers_in_progress": False, "scan_in_progress": False, "pending_cover_refresh_after_scan": False,
+        })
+
+        def finish_scan(previous_album_keys):
+            # The scan started its one cover lookup (owner, 2026-12-04); its end hands the added albums to it.
+            state_service._start_scan_cover_lookup(library_state, config, logger, None)
+            library_state["scan_in_progress"] = False
+            scan_state.finalize_post_scan_actions(
+                library_state,
+                config=config,
+                logger=logger,
+                previous_album_keys=previous_album_keys,
+                start_manual_cover_refresh=no_manual_refresh,
+                start_background_cover_refresh=lambda: pytest.fail("no library-wide cover crawl"),
+                finish_scan_cover_lookup=lambda albums: state_service.close_scan_cover_lookup(library_state, albums),
+            )
+
+        existing_keys = {album.key for album in existing_albums}
+        if trigger.startswith("watcher-during-scan"):
+            # The watcher found the albums while a scan was running. In the second case that scan also counts
+            # them as added: both paths queue them, and each album is still searched exactly once.
+            scan_also_adds = trigger.endswith("also-adds")
+            library_state["scan_in_progress"] = True
+            state_service.queue_watcher_cover_refresh_for_track_paths_for_state(
+                library_state, config, logger, set(added),
+                affected_album_keys=tuple(album.key for album in added_albums),
+            )
+            executor.run_all()
+            assert searches == [], "no lookup while the scan runs"
+            enqueued = library_state["_watcher_cover_refresh_enqueue_token"]
+            monkeypatch.setattr(state_service, "refresh_library_for_state", lambda *_args, **_options: finish_scan(
+                existing_keys if scan_also_adds else existing_keys | {album.key for album in added_albums},
+            ))
+            monkeypatch.setattr(state_service, "_start_queued_root_change_scan", lambda *_args: None)
+            state_service._refresh_library_worker(library_state, config, logger, False)
+            # The scan skips albums the watcher already queued, so an in-flight lookup is never queued twice.
+            assert library_state["_watcher_cover_refresh_enqueue_token"] == enqueued
+        else:
+            if trigger == "root-change-scan":
+                library_state[scan_state.QUEUED_ROOT_CHANGE_KEY] = "roots-after"
+                monkeypatch.setattr(state_service, "_SCAN_EXECUTOR", _CapturingExecutor())
+                assert state_service.start_background_refresh_for_state(
+                    library_state, config, logger, force=True, scan_mode="library_settings_update",
+                )
+            elif trigger == "settings-save-scan":
+                # The save changes the roots, so it starts a scan of its own.
+                started_scans = []
+                library_settings.save_library_settings_and_start_refresh(
+                    config, {"main_library_roots": [{"path": "roots-after"}]}, library_state=library_state,
+                    start_background_refresh=lambda **kwargs: started_scans.append(kwargs) or True,
+                    build_status_payload=lambda: {},
+                    save_root_settings=lambda _config, payload: payload,
+                    load_root_settings=lambda _config: {"main_library_roots": [{"path": "roots-before"}]},
+                )
+                assert started_scans == [{"force": True, "scan_mode": "library_settings_update"}]
+            finish_scan(existing_keys)
+        executor.run_all()
+        assert sorted(album for _artist, album in searches) == sorted(album.name for album in added_albums), (
+            "each added album is searched exactly once, and no other album"
+        )
+        assert not library_state.get("_watcher_cover_refresh_pending_track_paths"), "nothing is left queued"
+        counts.queue_claims = len(searches)
+        return counts
+
+    small, large = run(20), run(14_000)
+    assert small.queue_claims == large.queue_claims == _SCAN_ADDED_ALBUMS
+    assert small.returned_rows == large.returned_rows, "keyed reads stay the same as the library grows"
 
 
 @pytest.mark.parametrize("interaction_id", [
@@ -417,7 +632,7 @@ def test_fetch_cover_refresh_contract_reads_and_republishes_only_the_selected_al
 
     def run(album_count: int) -> OperationCounts:
         searches.clear()
-        config["COVER_CACHE_PATH"] = tmp_path / f"cover-cache-{album_count}.json"
+        _fresh_cover_cache()
         library = {
             path: {"path": path, "title": "One", "album": "Album", "album_artist": f"Artist {index:05d}"}
             for index in range(album_count - 1)
@@ -568,7 +783,7 @@ def test_fetch_cover_keeps_a_missing_cover_selection_and_writes_nothing_at_produ
         counts = OperationCounts()
         database = _with_counting_cover_database(app, monkeypatch, counts)
         _with_library_roots(monkeypatch, tmp_path / f"selected-{album_count}")
-        config["COVER_CACHE_PATH"] = tmp_path / f"cover-cache-{album_count}.json"
+        _fresh_cover_cache()
         library = {
             path: {"path": path, "title": "One", "album": "Album", "album_artist": f"Other {index:05d}"}
             for index in range(album_count - 1)
@@ -615,7 +830,7 @@ def test_unsuccessful_cover_batch_keeps_each_missing_cover_selection_and_writes_
         counts = OperationCounts()
         database = _with_counting_cover_database(app, monkeypatch, counts)
         _with_library_roots(monkeypatch, tmp_path / f"library-{album_count}")
-        config["COVER_CACHE_PATH"] = tmp_path / f"cover-cache-{album_count}.json"
+        _fresh_cover_cache()
         file_cache = _missing_cover_albums(tmp_path / f"library-{album_count}", album_count)
         saved = {path: dict(entry) for path, entry in file_cache.items()}
         library_state = app.state.library_state
@@ -659,7 +874,7 @@ def test_unsuccessful_cover_batch_skips_an_offline_library_root_without_searchin
         database = _with_counting_cover_database(app, monkeypatch, counts)
         offline_root = tmp_path / f"offline-{album_count}"
         _with_library_roots(monkeypatch, offline_root)
-        config["COVER_CACHE_PATH"] = tmp_path / f"cover-cache-{album_count}.json"
+        _fresh_cover_cache()
         # The albums were indexed while the share was online; it is gone now.
         file_cache = _missing_cover_albums(offline_root, album_count)
         for entry in file_cache.values():

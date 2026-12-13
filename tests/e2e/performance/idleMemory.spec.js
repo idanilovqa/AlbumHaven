@@ -6,8 +6,9 @@ import {
   observeProductionAppLiveness,
   sampleIdleMemory,
 } from '../helpers/index.js';
+import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
-test.setTimeout(240000);
+test.setTimeout(performanceTestTimeout(240000));
 
 test('FTC-OPS-019 production app stays responsive throughout a sustained status and view observation window', async ({
   galleryActions,

@@ -16,8 +16,8 @@ const BROWSER_PLAYBACK_ENGINE = Object.freeze({
   adopt: () => null,
   start: (track, options) => startBrowserStreamingTrack(track, options),
   pause: () => pauseBrowserStreaming(),
-  resume: (expectedStartRequestId, onPlaybackStarted, expectedCurrentRole) =>
-    resumeBrowserStreaming(expectedStartRequestId, onPlaybackStarted, expectedCurrentRole),
+  resume: (expectedStartRequestId, onPlaybackStarted, expectedCurrentRole, onFirstSound) =>
+    resumeBrowserStreaming(expectedStartRequestId, onPlaybackStarted, expectedCurrentRole, onFirstSound),
   seek: seconds => seekBrowserStreaming(seconds),
   continuity: (track, options) => scheduleBrowserStreamingContinuity(track, options),
   setLoop: (active, startSeconds, endSeconds) => setBrowserStreamingLoop(active, startSeconds, endSeconds),
@@ -31,10 +31,11 @@ const ANDROID_NATIVE_PLAYBACK_ENGINE = Object.freeze({
   holdsOwnClaim: true,
   recordsListens: true,
   claimClientId: () => getAndroidNativePlaybackClientId(),
+  takesOver: () => hasAndroidCapability(ANDROID_NATIVE_TAKEOVER_CAPABILITY),
   ownsPlayback: () => isAndroidNativePlaybackOwner(),
   adopt: persistedState => attachAndroidNativePlayback(persistedState),
-  start: (track, { startSeconds = 0, autoplay = true } = {}) =>
-    startAndroidNativePlaybackTrack(track, { startSeconds, autoplay }),
+  start: (track, { startSeconds = 0, autoplay = true, takeover = false } = {}) =>
+    startAndroidNativePlaybackTrack(track, { startSeconds, autoplay, takeover }),
   pause: () => pauseAndroidNativePlayback(),
   resume: (_expectedStartRequestId, onPlaybackStarted) => resumeAndroidNativePlayback(onPlaybackStarted),
   seek: seconds => seekAndroidNativePlayback(seconds),
@@ -77,15 +78,24 @@ function pauseStreamingPlayback() {
   return currentPlaybackEngine().pause();
 }
 
-function resumeStreamingPlayback(expectedStartRequestId = null, onPlaybackStarted = null, expectedCurrentRole = null) {
-  return currentPlaybackEngine().resume(expectedStartRequestId, onPlaybackStarted, expectedCurrentRole);
+// [onFirstSound]: the browser engine calls it once, on the resumed song's first audible frame.
+function resumeStreamingPlayback(
+  expectedStartRequestId = null, onPlaybackStarted = null, expectedCurrentRole = null, onFirstSound = null,
+) {
+  return currentPlaybackEngine().resume(expectedStartRequestId, onPlaybackStarted, expectedCurrentRole, onFirstSound);
 }
 
 function seekStreamingPlayback(seconds) {
   return currentPlaybackEngine().seek(seconds);
 }
 
+// A CUE track's `cue:` path names no file: a queued one gets its segment reference before its continuity
+// opens (opened by the path, the server closed the socket and the playing CUE track stopped). Without a
+// reference there is no continuity; the track asks again when it is played.
 function scheduleStreamingContinuity(track, options = {}) {
+  if (typeof cueTrackNeedsPlaybackRef === 'function' && cueTrackNeedsPlaybackRef(track)) {
+    return attachCuePlaybackRef(track).then(() => currentPlaybackEngine().continuity(track, options), () => null);
+  }
   return currentPlaybackEngine().continuity(track, options);
 }
 

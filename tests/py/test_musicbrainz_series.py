@@ -1,6 +1,6 @@
 """MusicBrainz series (Delivery 2, S6): one test per rule, each with its negative case,
 replayed from answers recorded once from the local mirror
-(``delivery-2-series-mirror.json``). The owner's example is the Colossus Projects series."""
+(``delivery-2-series-mirror.json``). A recorded series is the example."""
 from __future__ import annotations
 
 import json
@@ -73,7 +73,7 @@ def test_only_a_forward_part_of_relation_to_a_series_counts():
     assert _with_relation(**{"target-type": "url"}) == []
 
 
-# Series or Featured In (owner 2026-11-15): a series' size on MusicBrainz -------------------
+# Series or Featured In: a series' size on MusicBrainz -------------------
 
 def _streaming_client(body_for, *, chunk_size=4096):
     """A client whose series count streams ``body_for(url)`` (an iterable of chunks) through
@@ -200,7 +200,7 @@ def test_a_failed_count_is_a_provider_failure_not_a_size():
     assert found["classification"] != "complete" and "series" not in found
 
 
-# One series count serves every album of it; a failed count rests (owner 2026-11-16) -------
+# One series count serves every album of it; a failed count rests -------
 
 class _SeriesRepository:
     def __init__(self, due):
@@ -237,7 +237,7 @@ def test_one_series_count_serves_every_album_and_a_failure_rests_the_rest():
     assert repository.stored == [("a", 22), ("b", None)]
 
 
-# The list-like name backstop in migration 0193 (owner 2026-11-15), read from the migration
+# The list-like name backstop in migration 0193, read from the migration
 # itself so there is one source; PostgreSQL's word bounds \\m and \\M are Python's \\b.
 
 def _list_name_pattern():
@@ -275,7 +275,7 @@ def test_a_band_series_or_a_lookalike_word_is_not(name):
     assert not _list_name_pattern().search(name)
 
 
-# The owner's kind (owner 2026-11-17, 5B): Series, Featured In or the MusicBrainz default ------
+# The manual kind (5B): Series, Featured In or the MusicBrainz default ------
 
 MARKED_AT = datetime(2026, 11, 17, tzinfo=timezone.utc)
 

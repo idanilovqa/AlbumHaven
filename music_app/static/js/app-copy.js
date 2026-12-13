@@ -1,31 +1,67 @@
-// The page side of the Android app's copy (instant return; the worker is app-copy-worker.js).
+// The page side of the copy kept on the device (instant return; the worker is app-copy-worker.js).
 // Deferred on the app page, so it runs after the document and capability-ui.js, before app.js.
-// Only inside an Android shell that offers `app.copy.v1` does it register the worker; the
-// runtime's bridge client calls adoptShell after its handshake.
+// Inside the Android app it registers the worker only when the shell offers `app.copy.v1` (the
+// runtime's bridge client calls adoptShell after its handshake), and saves the view whenever the app
+// leaves the screen. In a browser over HTTPS or localhost it registers the server-first worker as soon
+// as the page runs, saves a page it did not load once the worker runs, and saves the view when a
+// tab is hidden only if it changed or ten minutes passed, since every save makes the server render
+// the page.
 //
 // A page the worker answered from its copy is marked `content="cache"`. It asks the server which
 // account is signed in: another account, or none, deletes the copy and loads the page again; no
-// answer makes the copy read-only, with its notice and every write hidden, until one comes. Each
-// answer lets the runtime bring the view up to date in place (onServerAnswer).
+// answer makes the copy read-only, with every write hidden, until one comes. Its notice shows only
+// when the server cannot be reached: the device offline ("Offline"), or, online, a check that fails
+// to connect, a gateway failure, or no answer for NO_ANSWER_MS twice in a row ("Server unavailable";
+// owner, 2026-12-06). Never for a slow answer or the server's own 5xx. Each answer lets the runtime
+// bring the view up to date in place (onServerAnswer). In every tab, however it started, the notice
+// also follows the runtime's reachability (setServerUnreachable).
 (function appCopy(root) {
   'use strict';
 
   const WORKER_URL = '/app-copy-worker.js';
   const ACCOUNT_URL = '/app-copy/account';
-  const RETRY_DELAYS_MS = [3000, 10000, 30000];
+  const WEB_WORKER_URL = `${WORKER_URL}?mode=web`;
+  // While the server cannot be reached, it is asked again every few seconds, each check given up
+  // after NO_ANSWER_MS, the runtime's one threshold for no answer (pending-projection-fetch.js), so a
+  // tunnel holding the request never stalls the return.
+  const RETRY_DELAY_MS = 2500;
+  const NO_ANSWER_MS = 10000;
+  const WEB_SAVE_INTERVAL_MS = 10 * 60 * 1000;
+  // How long the server must stay unreachable before the line shows: a brief network drop, which
+  // playback and loading ride out, never flashes it.
+  const OFFLINE_NOTICE_GRACE_MS = 10000;
+  // A gateway answering for a server it got no answer from (502, its own 503 page, 504, 520-530);
+  // the app's own 503 is JSON. As isGatewayFailure in pending-projection-fetch.js.
+  const isGatewayFailure = (response) => {
+    if (response.status === 503) return /^text\//i.test(response.headers?.get?.('Content-Type') || '');
+    return response.status === 502 || response.status === 504 || (response.status >= 520 && response.status <= 530);
+  };
 
   function createAppCopyClient({
     document, window, navigator, location, fetch, setTimeout, clearTimeout, capabilities, MessageChannel,
+    now = Date.now,
   }) {
     const marker = document.querySelector('meta[name="album-haven-app-copy"]');
     const startedFromCopy = marker?.getAttribute('content') === 'cache';
     const copyAccount = marker?.getAttribute('data-account') || '';
+    // The copy of another address stands in for this one, which was never kept (app-copy-worker.js).
+    const viewMissing = startedFromCopy && marker.getAttribute('data-view-missing') === '1';
+    // The server gave no answer at all within the worker's wait, so it is unreachable already.
+    const unanswered = startedFromCopy && marker.getAttribute('data-unanswered') === '1';
     const answerListeners = [];
     let shell = null;
     let readOnly = false;
+    // The runtime's one reachability state: a failed request or probe, a silent playback socket, or
+    // the device going offline.
+    let serverUnreachable = false;
+    let noticeTimer = 0;
+    // The last account check got no answer at all within NO_ANSWER_MS: one more confirms it.
+    let lastCheckSilent = false;
     let answered = false;
-    let retries = 0;
     let retryTimer = 0;
+    // A browser's last save; a page the worker loaded from the server is already kept.
+    let lastSave = marker?.getAttribute('content') === 'network' && navigator.serviceWorker?.controller
+      ? { url: location.href, at: now() } : null;
 
     // The worker's answer to [message], or no copy when no worker runs.
     async function ask(message) {
@@ -65,28 +101,77 @@
       location.reload();
     }
 
+    // The notice, shown only while the server cannot be reached, never for a slow answer, and worded
+    // for why: the device offline, or the server unavailable to a device that is online (the template
+    // gives both wordings as data-offline-* and data-server-*).
+    function showNotice(on) {
+      const notice = document.getElementById('app-copy-offline-notice');
+      if (!notice) return;
+      if (on) wordNotice(notice);
+      notice.hidden = !on;
+    }
+
+    function wordNotice(notice = document.getElementById('app-copy-offline-notice')) {
+      if (!notice?.setAttribute) return;
+      const reason = navigator.onLine === false ? 'offline' : 'server';
+      notice.setAttribute('data-reason', reason);
+      for (const length of ['full', 'short']) {
+        const text = notice.querySelector(`.app-bar-offline__${length} .offline-notice__text`);
+        const words = notice.getAttribute(`data-${reason}-${length}`);
+        if (text && words) text.textContent = words;
+      }
+    }
+
+    // The server is unreachable or answers again, in any tab: the line follows. A short drop never
+    // shows it: only a server still unreachable after OFFLINE_NOTICE_GRACE_MS does, and an answer
+    // takes it away at once. A page started from the copy keeps it, and stays read-only, until its
+    // own account check is answered.
+    function setServerUnreachable(on) {
+      if (serverUnreachable === on) return;
+      serverUnreachable = on;
+      clearTimeout(noticeTimer);
+      noticeTimer = 0;
+      if (on) {
+        noticeTimer = setTimeout(() => {
+          noticeTimer = 0;
+          if (serverUnreachable) showNotice(true);
+        }, OFFLINE_NOTICE_GRACE_MS);
+      } else if (!startedFromCopy || answered) showNotice(false);
+    }
+
     function setReadOnly(on) {
+      if (!on) showNotice(false);
       if (readOnly === on) return;
       readOnly = on;
-      const notice = document.getElementById('app-copy-offline-notice');
-      if (notice) notice.hidden = !on;
       capabilities()?.setReadOnly?.(on);
     }
 
     async function confirmAccount() {
       clearTimeout(retryTimer);
+      const controller = new AbortController();
+      let timedOut = false;
+      const giveUp = setTimeout(() => { timedOut = true; controller.abort(); }, NO_ANSWER_MS);
       let response;
+      let unreachable = false;
       try {
         response = await fetch(ACCOUNT_URL, {
           credentials: 'same-origin', cache: 'no-store', redirect: 'manual', headers: { Accept: 'application/json' },
+          signal: controller.signal,
         });
+        unreachable = isGatewayFailure(response);
       } catch (_error) {
         response = null;
+        // No answer for NO_ANSWER_MS counts once the next check gets none either.
+        unreachable = !timedOut || lastCheckSilent;
+      } finally {
+        clearTimeout(giveUp);
       }
+      lastCheckSilent = timedOut;
       if (!response || response.status >= 500) {
+        // Unconfirmed, the copy stays read-only and asks again; only an unreachable server shows the line.
         setReadOnly(true);
-        retryTimer = setTimeout(confirmAccount, RETRY_DELAYS_MS[Math.min(retries, RETRY_DELAYS_MS.length - 1)]);
-        retries += 1;
+        if (unreachable || navigator.onLine === false) showNotice(true);
+        retryTimer = setTimeout(confirmAccount, RETRY_DELAY_MS);
         return;
       }
       const account = response.ok ? (await response.json().catch(() => null))?.account : null;
@@ -94,7 +179,6 @@
         await leaveCopy();
         return;
       }
-      retries = 0;
       answered = true;
       setReadOnly(false);
       answerListeners.forEach(listener => listener());
@@ -126,13 +210,47 @@
       if (startedFromCopy && answered) listener();
     }
 
+    function startInBrowser() {
+      if (capabilities()?.isAndroidShell?.() || !window.isSecureContext || !navigator.serviceWorker) return false;
+      // Registered at once, not on `load`: a busy device fires `load` only after every image, and a
+      // connection lost before then left nothing kept. A page the worker did not load (the first
+      // visit) is saved as soon as the worker runs, also before the tab is ever hidden.
+      void navigator.serviceWorker.register(WEB_WORKER_URL, { scope: '/', updateViaCache: 'none' })
+        .then(() => navigator.serviceWorker.ready)
+        .then(saveInBrowser)
+        .catch(() => {});
+      return true;
+    }
+    const inBrowser = startInBrowser();
+
+    function saveInBrowser() {
+      if (readOnly || (lastSave?.url === location.href && now() - lastSave.at < WEB_SAVE_INTERVAL_MS)) return;
+      lastSave = { url: location.href, at: now() };
+      void ask({ type: 'save', url: location.href });
+    }
+
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden' && shell && !readOnly) void tell({ type: 'save', url: location.href });
+      if (document.visibilityState !== 'hidden') return;
+      if (inBrowser) saveInBrowser();
+      else if (shell && !readOnly) void tell({ type: 'save', url: location.href });
     });
-    window.addEventListener('online', () => { if (readOnly) void confirmAccount(); });
+    if (inBrowser) window.addEventListener('pagehide', saveInBrowser);
+    window.addEventListener('online', () => {
+      wordNotice();
+      if (readOnly) void confirmAccount();
+    });
+    window.addEventListener('offline', () => wordNotice());
+    // A browser shows its copy only when the server could not answer, so the copy starts read-only.
+    // The notice waits for the account check unless the device itself is offline or the server
+    // already gave no answer for the worker's whole wait.
+    if (startedFromCopy && inBrowser) {
+      setReadOnly(true);
+      if (navigator.onLine === false || unanswered) showNotice(true);
+    }
     if (startedFromCopy) void confirmAccount();
 
-    return { startedFromCopy, isReadOnly: () => readOnly, adoptShell, forget, onServerAnswer };
+    return { startedFromCopy, viewMissing, isReadOnly: () => readOnly, adoptShell, forget, onServerAnswer,
+      setServerUnreachable };
   }
 
   if (typeof module === 'object' && module.exports) module.exports = { createAppCopyClient };

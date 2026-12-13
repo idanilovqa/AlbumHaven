@@ -9,14 +9,17 @@ test('desktop album-card hover and focus preserve exact card geometry', () => {
     '../../music_app/static/css/runtime/non-album-and-player.css',
   ), 'utf8');
   const cardRule = css.match(/\.album-card\s*\{([^}]*)\}/)?.[1] || '';
-  const interactionRule = css.match(
-    /\.album-card:hover,\s*\.album-card:focus-within\s*\{([^}]*)\}/,
-  )?.[1] || '';
+  const interactionRules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+    .filter(([, selectorList]) => {
+      const selectors = selectorList.split(',').map((selector) => selector.trim());
+      return selectors.includes('.album-card:hover') && selectors.includes('.album-card:has(:focus-visible)');
+    })
+    .map(([, , body]) => body);
 
   assert.ok(cardRule, 'album-card rule must exist');
-  assert.ok(interactionRule, 'album-card hover/focus rule must exist');
+  assert.equal(interactionRules.length, 1, 'exactly one album-card hover/focus rule must exist');
   assert.doesNotMatch(cardRule, /transition:[^;]*\btransform\b/);
-  assert.doesNotMatch(interactionRule, /\btransform\s*:/);
+  assert.doesNotMatch(interactionRules[0], /\btransform\s*:/);
 });
 
 test('artist jump placement requires exact row alignment and an uncut first card', () => {
@@ -243,6 +246,28 @@ test('response-overlap wheel ownership times out while a browser input step is s
     activeInput.completion,
     /Gallery response boundary was not observed within 10ms/,
   );
+});
+
+test('response-overlap wheel input is sent together with its frame wait, not after it', async () => {
+  const { keepWheelActiveUntilResponseBoundary } = await import(
+    '../e2e/poms/galleryRegressions.js'
+  );
+  const never = new Promise(() => {});
+  let frameWaits = 0;
+  let wheelCount = 0;
+  const activeInput = keepWheelActiveUntilResponseBoundary(
+    { waitForAnimationFrame: () => { frameWaits += 1; return never; } },
+    { mouse: { wheel: () => { wheelCount += 1; return never; } } },
+    never,
+    () => {},
+    { timeoutMs: 1000 },
+  );
+
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(wheelCount, 1);
+  assert.equal(frameWaits, 1, 'a busy page must already hold the wheel while its frame is pending');
+  activeInput.stop();
+  assert.equal(await activeInput.completion, undefined);
 });
 
 test('response-overlap wheel ownership stops idempotently during a stalled animation frame', async () => {
@@ -509,4 +534,30 @@ test('CDP response timestamps normalize both seconds and milliseconds to epoch m
   assert.equal(normalizeCdpResponseEpoch(1792153107482), 1792153107482);
   assert.equal(normalizeCdpResponseEpoch(0), null);
   assert.equal(normalizeCdpResponseEpoch(Number.NaN), null);
+});
+
+test('deferred-update boundary keeps the event it saw after the bounded diagnostic log drops it', async () => {
+  const source = fs.readFileSync(path.resolve(
+    __dirname,
+    '../e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js',
+  ), 'utf8');
+  const boundarySource = source.slice(
+    source.indexOf('function deferredUpdateBoundary'),
+    source.indexOf('async function waitForDeferredGroupUpdate'),
+  );
+  const observed = { type: 'group-update-deferred', sequence: 8, epoch: 1200 };
+  let reads = 0;
+  // The grid keeps 24 events, so busy rendering drops the update right after it is first seen.
+  const readDeferredGroupUpdate = async () => (++reads === 1 ? observed : null);
+  const deferredUpdateBoundary = new Function(
+    'readDeferredGroupUpdate', 'RESPONSE_BOUNDARY_TIMEOUT_MS',
+    `${boundarySource}; return deferredUpdateBoundary;`,
+  )(readDeferredGroupUpdate, 1000);
+
+  assert.deepEqual(
+    await deferredUpdateBoundary({}, 7, Promise.resolve(1100)),
+    { responseAt: 1100, deferredEvent: observed },
+  );
+  const desktopScenarios = source.slice(source.indexOf("test.describe('desktop Cards'"));
+  assert.doesNotMatch(desktopScenarios, /waitForDeferredGroupUpdate\(/);
 });

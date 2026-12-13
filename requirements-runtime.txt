@@ -1,0 +1,23 @@
+jinja2
+markupsafe
+fastapi==0.115.6
+uvicorn
+websockets
+mutagen
+pillow
+imageio-ffmpeg==0.8.2
+ytmusicapi
+psycopg[binary,pool]
+# 3.3.4 opens a connection only to reach a pool's minimum; postgres_connections relies on that.
+psycopg-pool>=3.3.4
+zstandard
+argon2-cffi
+aiosmtplib
+cryptography>=42
+watchdog>=4.0,<7
+cutlet==0.5.2
+fugashi==1.5.2
+unidic-lite==1.0.8
+jaconv==0.5.0
+mojimoji==0.0.13
+pypinyin==0.55.0

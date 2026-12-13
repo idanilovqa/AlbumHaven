@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { pageHoldsPlaybackClaim } from '../helpers/gaplessPlaybackHelpers.js';
 
 function parseDisplayedPlayerTime(label) {
   const currentLabel = String(label || '').split('/')[0].trim();
@@ -231,38 +232,70 @@ export class GlobalPlayerActions {
     await expect.poll(() => this.readCurrentPlaybackSummary(), { timeout: options.timeout || 10000 }).toEqual(expected);
   }
 
-  async expectOwnershipBlocked({ artist, album, title }) {
+  /**
+   * Mockup playback-elsewhere-status v003: "Playing in another tab" centred over
+   * the whole dimmed player, the other device's song still there underneath, and Play lifted above
+   * the dimming, enabled and pressable.
+   */
+  async expectPlayingElsewhereOverlay({ artist, album, title }) {
     const player = this.globalPlayer;
-    await expect(player.time).toHaveText('Playing in another tab');
+    await expect(player.elsewhereOverlay).toBeVisible();
+    await expect(player.elsewhereOverlay).toHaveText('Playing in another tab');
+    await expect(player.time).toBeHidden();
     await expect(player.title).toContainText(artist);
     await expect(player.title).toContainText(title);
     await expect(player.albumLink).toHaveText(album);
-    await expect(player.title).toBeVisible();
-    await expect(player.albumLink).toBeVisible();
-    await expect(player.playButton).toBeDisabled();
     await expect(player.timeline).toBeDisabled();
-    await expect(player.playButton).toHaveAttribute('aria-label', 'Playback locked in another tab');
     await expect(player.timelineWrap).not.toHaveClass(/\bis-idle\b/u);
     expect(['none', 'normal']).toContain(await player.readIdleOverlayContent());
-    // The disabled treatment and status must not obscure the mirrored metadata.
-    await expect(player.playButton).not.toHaveCSS('opacity', '1');
-    await expect(player.playButton).not.toHaveCSS('cursor', 'pointer');
-    const [textBounds, status] = await Promise.all([
-      player.readOwnershipMetadataTextBounds(), player.time.boundingBox(),
-    ]);
-    expect(status).not.toBeNull();
-    for (const { selector, text, clip, metadata } of textBounds) {
-      expect(text.right - text.left, `${selector} text width`).toBeGreaterThan(0);
-      expect(text.bottom - text.top, `${selector} text height`).toBeGreaterThan(0);
-      for (const owner of [clip, metadata]) {
-        expect(text.left, `${selector} left clipping`).toBeGreaterThanOrEqual(owner.left - 1);
-        expect(text.right, `${selector} right clipping`).toBeLessThanOrEqual(owner.right + 1);
-      }
-      expect(text.right <= status.x + 1
-        || status.x + status.width <= text.left + 1
-        || text.bottom <= status.y + 1
-        || status.y + status.height <= text.top + 1, `${selector} does not overlap status`).toBe(true);
+    await expect(player.playButton).toBeEnabled();
+    await expect(player.playButton).toHaveAttribute('aria-label', 'Play here');
+    await expect(player.playButton).toHaveCSS('opacity', '1');
+    await expect(player.playButton).toHaveCSS('cursor', 'pointer');
+    const geometry = await player.readElsewhereOverlayGeometry();
+    expect(geometry.labelText).toBe('Playing in another tab');
+    for (const side of ['left', 'right', 'top', 'bottom']) {
+      expect(Math.abs(geometry.overlay[side] - geometry.player[side]), `overlay ${side} edge`).toBeLessThanOrEqual(1);
     }
+    const centre = edges => [(edges.left + edges.right) / 2, (edges.top + edges.bottom) / 2];
+    const [labelX, labelY] = centre(geometry.label);
+    const [playerX, playerY] = centre(geometry.player);
+    expect(Math.abs(labelX - playerX), 'label centred across the player').toBeLessThanOrEqual(2);
+    expect(Math.abs(labelY - playerY), 'label centred down the player').toBeLessThanOrEqual(2);
+    expect(geometry.overlayBackground).toContain('radial-gradient');
+    expect(geometry.playReceivesPress, 'Play sits above the dimming').toBe(true);
+    expect(geometry.titleCoveredByOverlay, 'the rest of the player is dimmed under the overlay').toBe(true);
+  }
+
+  /**
+   * Owner 2026-12-09: a song whose file was removed. The player's own message (the overlay label that also
+   * says "Playing in another tab") reads "Playback unavailable for this track" over the song, no waveform box
+   * or time shows, Play is disabled, and no playback toast stands in for the message.
+   */
+  async expectUnplayableTrackMessage({ title }) {
+    const player = this.globalPlayer;
+    await expect(player.elsewhereOverlay).toBeVisible();
+    await expect(player.elsewhereOverlay).toHaveText('Playback unavailable for this track');
+    await expect(player.title).toContainText(title);
+    await expect(player.timelineWrap).toBeHidden();
+    await expect(player.waveformCanvas).toBeHidden();
+    await expect(player.time).toBeHidden();
+    await expect(player.playButton).toBeVisible();
+    await expect(player.playButton).toBeDisabled();
+    await expect(player.playButton).toHaveCSS('opacity', '0.38');
+    await expect(player.playbackErrorToasts).toHaveCount(0);
+  }
+
+  /** A playable song after an unplayable one: its waveform box shows again and Play is enabled. */
+  async expectPlayableTrackRestored({ path, title }) {
+    const player = this.globalPlayer;
+    await this.waitForCurrentTrack({ path, trackTitle: title });
+    await expect(player.elsewhereOverlay).toBeHidden();
+    await expect(player.title).toContainText(title);
+    await expect(player.timelineWrap).toBeVisible();
+    await expect(player.waveformCanvas).toBeVisible({ timeout: 30000 });
+    await expect(player.playButton).toBeEnabled();
+    await expect(player.playbackErrorToasts).toHaveCount(0);
   }
 
   async pauseAndReadListenCheckpoint() {
@@ -288,6 +321,23 @@ export class GlobalPlayerActions {
     return { request: checkpoint.request().postDataJSON(), entry: result.entry };
   }
 
+  // Offline, Pause shows Play at once, and its listen checkpoint cannot be answered: it fails once sent, after the
+  // page has kept the listen. A reload sent before that lets the checkpoint go out during the page's unload, which
+  // Chromium's offline emulation does not hold back (FTC-PLAYBACK-LASTFM-018, run 47671112641).
+  async pauseOfflineAndWaitForUnsentListenCheckpoint() {
+    const player = this.globalPlayer;
+    await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+    const checkpoint = player.page.waitForEvent('requestfailed', (request) => (
+      request.method() === 'POST'
+      && new URL(request.url()).pathname === '/playback/session/complete'
+      && request.postDataJSON()?.finalized === true
+      && request.postDataJSON()?.completion_reason === 'paused'
+    ));
+    await player.playButton.click();
+    await expect(player.playButton).toHaveAttribute('aria-label', 'Play', { timeout: 500 });
+    expect((await checkpoint).failure()?.errorText).toBe('net::ERR_INTERNET_DISCONNECTED');
+  }
+
   async waitForFullTrackTiming(options = {}) {
     await expect.poll(
       async () => (await this.globalPlayer.readPlaybackTiming()).duration,
@@ -303,6 +353,11 @@ export class GlobalPlayerActions {
     const after = await this.readCurrentPlaybackSummary();
     expect(after).toEqual(before);
     return { before, after };
+  }
+
+  // The player's art returns to where the current track lives (its album, or the Loose Tracks it was played from).
+  async openCurrentTrackSourceFromArt() {
+    await this.globalPlayer.coverButton.click();
   }
 
   async readDisplayedCurrentTimeSeconds() {
@@ -387,20 +442,23 @@ export class GlobalPlayerActions {
     };
   }
 
+  // A Play the server had not answered yet plays without a claim, so its pause has none to give back.
   async pauseToReleasePlaybackClaim() {
     const player = this.globalPlayer;
     if (player.page.isClosed() || !await player.playButton.isVisible()
         || await player.playButton.getAttribute('aria-label') !== 'Pause') return;
-    const released = player.page.waitForResponse(response => (
+    const released = await pageHoldsPlaybackClaim(player.page) && player.page.waitForResponse(response => (
       response.request().method() === 'DELETE' && new URL(response.url()).pathname === '/playback/state'
     ));
     await this.togglePlaybackWithSpace({ paused: true });
-    expect((await released).ok()).toBe(true);
+    if (released) expect((await released).ok()).toBe(true);
   }
 
   async togglePlaybackWithSpace(expectedState, options = {}) {
     await this.globalPlayer.timeline.focus();
     await expect(this.globalPlayer.timeline).toBeFocused();
+    // A timed press marks its start here, after focus and just before the key.
+    if (typeof options.beforePress === 'function') await options.beforePress();
     await this.globalPlayer.timeline.press('Space');
     await this.waitForPlaybackState(expectedState, options);
     return this.readCurrentPlaybackSummary();
@@ -414,6 +472,19 @@ export class GlobalPlayerActions {
   async waitForRenderedWaveform(options = {}) {
     const selector = this.globalPlayer.waveformCanvasSelector;
     const expectedPath = String(options.path || '');
+    try {
+      await this.waitForRenderedWaveformCondition(selector, expectedPath, options);
+    } catch (error) {
+      const shown = await this.globalPlayer.readWaveformState();
+      throw new Error(
+        `No waveform was drawn for ${JSON.stringify(expectedPath)}; the player shows ${JSON.stringify(shown)}.`,
+        { cause: error },
+      );
+    }
+    return this.globalPlayer.readRenderedWaveformCheckpoint();
+  }
+
+  async waitForRenderedWaveformCondition(selector, expectedPath, options) {
     await this.globalPlayer.waitForPageCondition(({ canvasSelector, path }) => {
       const canvas = document.querySelector(canvasSelector);
       const compactPeaks = state.player?.waveform?.compactPeaks;
@@ -436,7 +507,6 @@ export class GlobalPlayerActions {
       }
       return false;
     }, { timeout: options.timeout || 60000 }, { canvasSelector: selector, path: expectedPath });
-    return this.globalPlayer.readRenderedWaveformCheckpoint();
   }
 
   async waitForWaveformPlayheadAt(seconds, options = {}) {

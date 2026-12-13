@@ -35,6 +35,8 @@ ACTION_SELECTORS = MappingProxyType({
         "[data-apply-problem-suggestions]",
     ),
     "library.inventory.manage": ("[data-remove-missing-album]",),
+    # Readable file paths in track tables are owner-only; the server also omits loose-track display paths.
+    "library.paths.read": ('.album-track-table [data-cdt-column="path"]',),
     "library.files.move": (
         "[data-move-problematic-album]",
         '[data-album-card-action="move_to_library"]', '[data-album-card-action="move_to_hoard"]',
@@ -45,10 +47,11 @@ ACTION_SELECTORS = MappingProxyType({
         '[data-album-card-action="open-explorer"]',
     ),
     "library.versions.manage": (
-        '[data-album-card-action="mark-version"]', '[data-album-card-action="unmark-version"]',
+        '[data-album-card-action="mark-version"]',
         "#version-picker-modal", '[data-save-version-picker="1"]',
     ),
     "library.logs.read": ("[data-open-log-history-alert]",),
+    "library.relations.retry": ("[data-retry-relation-catch-up]",),
     "library.loops.create": ("[data-playback-control-loop-actions]",),
     "library.loops.delete": ("[data-delete-saved-loop]",),
     "library.loops.reorder": ("[data-move-utility-loop]",),
@@ -82,10 +85,27 @@ def project_capability_ui(request) -> dict[str, object]:
     allowed = allowed_actions_for_request(
         request, UI_ACTIONS, target_account_id=actor.account_id,
     ).as_payload()
-    return build_capability_ui(allowed, client_surface_from_request(request))
+    return build_capability_ui(
+        allowed,
+        client_surface_from_request(request),
+        current_library_owner=is_current_library_owner(actor),
+    )
 
 
-def build_capability_ui(allowed: dict[str, bool], client_surface: str) -> dict[str, object]:
+def is_current_library_owner(actor: object) -> bool:
+    library_id = getattr(actor, "current_library_id", None)
+    return library_id is not None and any(
+        relationship.library_id == library_id and relationship.is_primary_owner
+        for relationship in getattr(actor, "library_relationships", ())
+    )
+
+
+def build_capability_ui(
+    allowed: dict[str, bool],
+    client_surface: str,
+    *,
+    current_library_owner: bool = False,
+) -> dict[str, object]:
     """Build presentation from exact policy decisions, never from role labels."""
     denied_selectors = [
         selector
@@ -103,7 +123,7 @@ def build_capability_ui(allowed: dict[str, bool], client_surface: str) -> dict[s
         f'[data-required-action="{action}"]' for action in UI_ACTIONS
         if not allowed.get(action, False)
     )
-    # The Android app's offline copy (app-copy.js) hides these while the server is unreachable:
+    # The device copy (app-copy.js) hides these while the server is unreachable:
     # every permitted action that is not a read.
     read_only_selectors = [
         selector
@@ -118,6 +138,7 @@ def build_capability_ui(allowed: dict[str, bool], client_surface: str) -> dict[s
     return {
         "allowed_actions": allowed,
         "client_surface": client_surface,
+        "current_library_owner": current_library_owner is True,
         "cover_provider_groups": list(PROVIDER_LOOKUP_GROUPS),
         "denied_selectors": denied_selectors,
         "read_only_selectors": read_only_selectors,

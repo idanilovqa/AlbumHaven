@@ -30,6 +30,9 @@ const managedScanApp = process.env.PLAYWRIGHT_MANAGED_SCAN_APP === '1';
 const jsonOutputFile = String(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE || '').trim();
 
 module.exports = defineConfig({
+  // On a GitHub pull request the default git diff capture shallow-fetches the base commit
+  // into this checkout, cutting the history later merge-base steps read.
+  captureGitInfo: { diff: false },
   testDir: path.join(__dirname, 'tests', 'e2e', 'scanPerformance'),
   outputDir: path.join(__dirname, 'test-results', 'playwright-artifacts', 'scan-performance'),
   snapshotPathTemplate: `{testDir}/{testFileDir}/{testFileName}-snapshots/${selectedBrowser}/{arg}-{platform}{ext}`,

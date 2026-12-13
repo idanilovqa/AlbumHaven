@@ -1,5 +1,5 @@
 -- depends on: 0195_add_tracklist_sections.sql
--- MusicBrainz Delivery 2: track order against the matched edition (owner 2026-11-16).
+-- MusicBrainz Delivery 2: track order against the matched edition.
 -- Additive only. release_mbid already names the edition (the release whose track order best
 -- matches the local files); these columns say how the local tracks pair with it. Display and
 -- correction data only: nothing here writes media tags or reorders files.

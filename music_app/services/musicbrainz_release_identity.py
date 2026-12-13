@@ -54,7 +54,7 @@ from music_app.services.tracklist_sections import (
 
 # 2: release groups and releases are looked up with the series they are part of (S6), so
 # decisions stored before that are made again. 3: tracklist sub-sections (S8). 4: the edition
-# whose track order matches the local files, and the track pairing (owner 2026-11-16).
+# whose track order matches the local files, and the track pairing.
 RELEASE_MATCHER_VERSION = 4
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
@@ -187,7 +187,7 @@ def _ask_once(asked: dict[tuple[str, str], object], mirror: _Mirror, method: str
 def _choose_edition(album: dict[str, object], result: dict[str, object], release: dict[str, object],
                     mirror: _Mirror, releases: dict[str, dict[str, object]],
                     asked: dict[tuple[str, str], object]) -> dict[str, object]:
-    """The edition whose track order best matches the local files (owner 2026-11-16): the
+    """The edition whose track order best matches the local files: the
     certainly matched release unless another release of its group is certain too and keeps
     the local order better; then the existing choice. Only same-length editions' tracklists
     are fetched, and only when the first choice is not in the local order. One disc of a
@@ -223,8 +223,8 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
 
 def _resolve_by_credit(albums: list[dict[str, object]], local_name: str, mirror: _Mirror) -> dict[str, object]:
     """Albums of a local artist with no MusicBrainz identity of its own: a collaboration
-    ("Anderson/Wakeman"), a performer MusicBrainz credits with a composer ("Inna Poroshina"
-    beside Dvořák) or a display name ("Various Artists"). Each album is searched by its
+    ("North/South"), a performer MusicBrainz credits with a composer ("Ada North"
+    beside Ben South) or a display name ("Various Artists"). Each album is searched by its
     title, the credited name first, then the title alone, as the artist matcher searches,
     and is compared with the closest releases' tracks. A certain release's artist credit
     then names the album's artists, in MusicBrainz's order; the local name never does."""
@@ -246,7 +246,7 @@ def _credited_release(album: dict[str, object], local_name: str,
         if found is None:
             return _unresolved(album, "budget_exhausted"), None
         for release in found.get("releases") or []:
-            # A credited name may lead the title, as a composer does ("Dvořák: Complete Piano Works").
+            # A credited name may lead the title, as a composer does ("Ben South: Piano Works").
             credited = tuple(name for name in (local_name, *(part.get(key) for part in release.get("credits") or []
                                                              for key in ("name", "artist_name"))) if name)
             agreements = {title_agreement(album["title"], title, credited)
@@ -324,8 +324,7 @@ def _disc_agrees(local_tracks: list[dict[str, object]], medium: dict[str, object
 
 def main_disc_count(local_discs: list[list[dict[str, object]]], *, original: dict[str, object] | None,
                     matched: dict[str, object] | None, fewest_discs: int | None = None) -> dict[str, object] | None:
-    """How many of the local album's discs, in order, are the main album (owner 2026-11-08,
-    2026-11-16).
+    """How many of the local album's discs, in order, are the main album.
 
     ``local_discs`` holds each local disc's tracks in disc order. Evidence order:
     0. the fewest audio discs any release of the group has: a one-disc version makes every
@@ -356,7 +355,7 @@ def main_disc_count(local_discs: list[list[dict[str, object]]], *, original: dic
 
 
 # A track artist the tag lost: only question marks or replacement characters ("??" in
-# Latin-1 for 天門), or empty.
+# Latin-1 for 夜明), or empty.
 _LOST_TEXT = re.compile(r"^[\s?�]*$")
 
 
@@ -367,7 +366,7 @@ def credit_text(credit: list[dict[str, object]]) -> str:
 
 
 def release_type_label(primary_type: object, secondary_types: object) -> str | None:
-    """The release type album details show (owner 2026-11-15): an Album with secondary types
+    """The release type album details show: an Album with secondary types
     is only those ("Live", "Compilation"), a plain Album is "Album", and any other primary type
     stays first ("EP • Live", "Single"). None without types, so the local tag keeps showing."""
     primary = str(primary_type or "").strip()
@@ -381,8 +380,8 @@ def display_track_artists(local_tracks: list[dict[str, object]], release: dict[s
                           pairing: list[dict[str, object]] | None = None) -> list[dict[str, object]]:
     """Track artists to show instead of unreadable tags, from the certainly matched release.
 
-    A reordered album's local track takes the release track its stored ``pairing`` names
-    (owner 2026-11-16); without a pairing, the release track at its own disc and position,
+    A reordered album's local track takes the release track its stored ``pairing`` names;
+    without a pairing, the release track at its own disc and position,
     only when the titles agree. Readable local artists are never replaced. Display only:
     tags change through an approved correction."""
     by_position = {(int(medium.get("position") or 1), int(track.get("position") or 0)): track
@@ -521,7 +520,7 @@ class MusicBrainzAlbumReleaseProcessor:
         return searched["album"]["track_sections"] if searched["classification"] == "found" else []
 
     def _retry_discogs_sections(self, observed_at) -> dict[str, object]:
-        """One " / " album whose Discogs check is due again (owner 2026-11-16)."""
+        """One " / " album whose Discogs check is due again."""
         due = self._repository.claim_section_retry(now=observed_at) if self._discogs is not None else None
         if not due:
             return {"processed": False, "state": "idle"}
@@ -532,7 +531,7 @@ class MusicBrainzAlbumReleaseProcessor:
         return {"processed": True, "state": "succeeded"}
 
     def _store_transliteration(self, observed_at) -> dict[str, object]:
-        """One certain release whose Latin tracklist is due (S7, owner 2026-11-17): its
+        """One certain release whose Latin tracklist is due (S7): its
         "transl-tracklisting" link, then the linked pseudo-release's tracklist, each asked
         once per release and reused for 30 days. A release none of whose local track or album
         titles needs a Latin form is stored as having none without asking; an album title alone
@@ -558,8 +557,8 @@ class MusicBrainzAlbumReleaseProcessor:
         return {"processed": True, "state": "succeeded"}
 
     def _size_new_series(self, observed_at) -> None:
-        """A list or an award names far more albums than a real album series (owner
-        2026-11-15; 50 or more is "Featured In"). A series its type and name leave undecided
+        """A list or an award names far more albums than a real album series
+        (50 or more is "Featured In"). A series its type and name leave undecided
         is counted at most once per 30 days, up to the cutoff, however many albums share it;
         a failed count waits a day. An album's own series never needs this lookup."""
         for mbid in self._repository.unsized_series(limit=_SERIES_SIZED_PER_JOB, now=observed_at):

@@ -11,6 +11,25 @@
   const BOUNDARY_CONTENT_SECONDS = 0.010;
   const BOUNDARY_ABSOLUTE_MAX_DBFS = -40;
   const BOUNDARY_MIN_CONTENT_DELTA_DB = 20;
+  // Told to fall silent, it fades out over three render quanta (about 8 ms) instead of cutting the
+  // waveform, which clicks.
+  const SILENCE_FADE_FRAMES = 384;
+
+  // What one render quantum consumed from up to two streams, kept in place: the audio thread renders
+  // ~375 quanta a second and must not allocate per frame. Per-frame arrays and per-quantum closures
+  // here made the browser report a steady ~17 output underruns a second (Sandbox1, 2026-12-08).
+  function addConsumedSample(evidence, sample) {
+    if (!Number.isFinite(sample)) return;
+    evidence.finiteSamples += 1;
+    const magnitude = Math.abs(sample);
+    if (magnitude > 0) evidence.nonZeroSamples += 1;
+    if (magnitude > evidence.peakSample) evidence.peakSample = magnitude;
+    if (evidence.samples.length < 32) evidence.samples.push(sample);
+  }
+
+  function newConsumedEvidence() {
+    return { finiteSamples: 0, nonZeroSamples: 0, peakSample: 0, samples: [] };
+  }
 
   function isIntegerBetween(value, minimum, maximum = MAX_GENERATION) {
     return Number.isInteger(value) && value >= minimum && value <= maximum;
@@ -30,6 +49,8 @@
       emittedFrames: 0,
       authoritativeTotalFrames: 0,
       firstFrameReported: false,
+      // The engine already buffered this stream's start, so it plays without the startup cushion.
+      primed: false,
       boundaryTailDecided: false,
     };
   }
@@ -45,6 +66,7 @@
     ring.emittedFrames = 0;
     ring.authoritativeTotalFrames = 0;
     ring.firstFrameReported = false;
+    ring.primed = false;
     ring.boundaryTailDecided = false;
   }
 
@@ -114,13 +136,19 @@
   }
 
   class GaplessPlaybackProcessor extends AudioWorkletProcessor {
-    constructor() {
+    constructor(options) {
       super();
       this.generation = 0;
       this.sampleRate = 0;
       this.configured = false;
       this.current = createRing(1);
       this.continuity = createRing(1);
+      // Streams this generation's current ring played and left: the engine learns of a cutover by
+      // message, so their next chunks may still arrive, and are dropped.
+      this.retiredStreamIds = new Set();
+      // The stream a cutover last made current: chunks the engine sent it as continuity before it
+      // learned of the cutover still arrive, and continue the current ring.
+      this.promotedStreamId = null;
       this.renderedFrames = 0;
       this.timelineFrame = 0;
       this.playing = false;
@@ -136,6 +164,8 @@
       this.boundaryIncomingLeft = new Float32Array(MAX_BOUNDARY_CAPTURE_FRAMES);
       this.boundaryIncomingRight = new Float32Array(MAX_BOUNDARY_CAPTURE_FRAMES);
       this.retainedLoopSamples = new Float32Array(CHANNELS);
+      // Reused by every quantum (`recordConsumedSample`).
+      this.consumedQuantum = {};
       this.loopActive = false;
       this.shortLoopActive = false;
       this.retainedLoopStreamId = null;
@@ -149,12 +179,42 @@
       this.pendingSeek = null;
       this.pendingBufferedSeek = null;
       this.expectContinuity = false;
+      this.continuityTimelineStartFrame = 0;
       this.consecutiveAlbumContinuity = false;
+      // The player fails closed: nothing sounds without a grant still inside the time
+      // allowed without the server. Kept here, so no frozen page or sleeping computer outlasts it.
+      this.awaitsPermission = options?.processorOptions?.awaitsPermission === true;
+      this.soundUntilWallMs = 0;
+      this.soundFramesLeft = 0;
+      // A fade to silence in progress: the frames it has left, and how many asked to hear when it ends.
+      this.silenceFadeFrames = 0;
+      this.silenceAnswers = 0;
+      // Asked to say when this many more frames were rendered: what sounded before has left the output.
+      this.drains = [];
       this.port.onmessage = ({ data }) => this.handleCommand(data);
+    }
+
+    // By the wall clock, which a computer's sleep cannot stop, and by the audio clock, which setting the
+    // wall clock back cannot extend.
+    permitSound(message) {
+      const untilMs = Number(message.untilMs) || 0;
+      const forMs = Math.min(Number(message.forMs) || 0, untilMs - Date.now());
+      this.soundUntilWallMs = untilMs;
+      this.soundFramesLeft = Math.max(0, Math.floor((forMs * sampleRate) / 1000));
+    }
+
+    // Time passes in every quantum, playing or not.
+    maySound(frames) {
+      if (!this.awaitsPermission) return true;
+      if (this.soundFramesLeft <= 0) return false;
+      this.soundFramesLeft -= frames;
+      return Date.now() < this.soundUntilWallMs;
     }
 
     reset(generation, timelineStartFrame = 0) {
       this.generation = generation;
+      this.retiredStreamIds.clear();
+      this.promotedStreamId = null;
       clearRing(this.current);
       clearRing(this.continuity);
       this.renderedFrames = timelineStartFrame;
@@ -177,6 +237,7 @@
       this.pendingSeek = null;
       this.pendingBufferedSeek = null;
       this.expectContinuity = false;
+      this.continuityTimelineStartFrame = 0;
       this.consecutiveAlbumContinuity = false;
     }
 
@@ -190,10 +251,34 @@
         this.seekReset(message);
         return;
       }
+      if (message.type === 'may-sound') {
+        this.permitSound(message);
+        return;
+      }
+      if (message.type === 'silence-port') {
+        // A Worker's port: it reaches the audio thread while the page's own thread is busy.
+        this.silencePort = message.port;
+        this.silencePort.onmessage = () => this.fadeToSilence(false);
+        return;
+      }
+      if (message.type === 'silence') {
+        // Whatever the generation: it fades out, then renders zeros. Every position rendered before the
+        // answer was posted before it, so the page then knows the last frame it sent out.
+        this.fadeToSilence(true);
+        return;
+      }
+      if (message.type === 'drain') {
+        if (isIntegerBetween(message.frames, 0)) this.drains.push({ requestId: message.requestId, frames: message.frames });
+        return;
+      }
       if (!this.configured || message.generation !== this.generation) return;
       if (message.type === 'enqueue') this.enqueue(message);
       else if (message.type === 'eos') this.markEos(message);
-      else if (message.type === 'play') this.playing = true;
+      else if (message.type === 'play') {
+        // A start after a silence it still fades into: the silence was answered, and this plays.
+        if (this.silenceFadeFrames) this.endSilenceFade();
+        this.playing = true;
+      }
       else if (message.type === 'pause') {
         this.playing = false;
         if (this.pendingBufferedSeek) {
@@ -208,6 +293,10 @@
       else if (message.type === 'reserve-buffered-seek') this.reserveBufferedSeek(message);
       else if (message.type === 'expect-continuity') {
         this.expectContinuity = message.active === true;
+        // A stream spliced into the same track continues its timeline; a new track starts at zero.
+        this.continuityTimelineStartFrame = isIntegerBetween(message.timelineStartFrame, 0, Number.MAX_SAFE_INTEGER)
+          ? message.timelineStartFrame
+          : 0;
         this.consecutiveAlbumContinuity = this.expectContinuity
           && message.consecutiveAlbumBoundary === true;
       }
@@ -249,6 +338,14 @@
       this.current.streamId = message.streamId;
     }
 
+    // The ring a message for [role] fills. Continuity naming the stream a cutover already promoted
+    // belongs to the current ring.
+    ringForMessage(role, streamId) {
+      if (role === 'continuity' && streamId !== null && streamId === this.promotedStreamId
+          && streamId === this.current.streamId) return this.current;
+      return this.ringForRole(role);
+    }
+
     ringForRole(role) {
       if (role === 'current') return this.current;
       if (role === 'continuity') return this.continuity;
@@ -256,7 +353,8 @@
     }
 
     enqueue(message) {
-      const ring = this.ringForRole(message.role);
+      if (this.retiredStreamIds.has(message.streamId)) return;
+      const ring = this.ringForMessage(message.role, message.streamId);
       let rejection = '';
       if (!ring) rejection = 'unknown-role';
       else if (!isIntegerBetween(message.streamId, 1)) rejection = 'invalid-stream';
@@ -276,7 +374,7 @@
         });
         return;
       }
-      const other = message.role === 'current' ? this.continuity : this.current;
+      const other = ring === this.current ? this.continuity : this.current;
       if ((ring.streamId !== null && ring.streamId !== message.streamId)
           || (other.streamId !== null && other.streamId === message.streamId)
           || message.sequence !== ring.nextSequence) {
@@ -312,7 +410,8 @@
     }
 
     markEos(message) {
-      const ring = this.ringForRole(message.role);
+      if (this.retiredStreamIds.has(message.streamId)) return;
+      const ring = this.ringForMessage(message.role, message.streamId);
       const validEmittedFrames = isIntegerBetween(
         message.emittedFrames,
         0,
@@ -410,7 +509,8 @@
           || this.continuity.streamId !== message.streamId
           || this.continuity.bufferedFrames <= 0) return;
       this.pendingSeek = { ...this.pendingSeek, streamId: message.streamId,
-        timelineStartFrame: message.timelineStartFrame, ready: true };
+        timelineStartFrame: message.timelineStartFrame, ready: true,
+        primed: message.primed === true };
     }
 
     reserveSeek(message) {
@@ -605,9 +705,11 @@
 
     promoteContinuity() {
       const oldCurrent = this.current;
+      if (oldCurrent.streamId !== null) this.retiredStreamIds.add(oldCurrent.streamId);
       this.current = this.continuity;
       this.continuity = oldCurrent;
       clearRing(this.continuity);
+      this.promotedStreamId = this.current.streamId;
       this.outgoingCaptureCount = 0;
       this.outgoingCaptureWrite = 0;
     }
@@ -626,6 +728,7 @@
       this.boundaryIncomingLeft[0] = this.continuity.samples[incomingSource];
       this.boundaryIncomingRight[0] = this.continuity.samples[incomingSource + 1];
       this.promoteContinuity();
+      this.current.primed = pending.primed === true;
       this.timelineFrame = pending.timelineStartFrame;
       this.pendingSeek = null;
       this.port.postMessage({
@@ -649,6 +752,14 @@
           },
         },
       });
+      if (this.rebuffering && this.playing && this.current.primed) {
+        // A switched-to song is already filled to its head: the old song running dry is not its wait.
+        this.rebuffering = false;
+        this.port.postMessage({
+          type: 'buffering-end', generation: this.generation, streamId: this.current.streamId,
+          role: 'current', timelineFrame: this.timelineFrame,
+        });
+      }
       return true;
     }
 
@@ -738,7 +849,79 @@
       this.outgoingCaptureWrite = 0;
     }
 
-    process(_inputs, outputs) {
+    fadeToSilence(answer) {
+      if (answer) this.silenceAnswers += 1;
+      if (!this.playing) this.endSilenceFade();
+      else if (!this.silenceFadeFrames) this.silenceFadeFrames = SILENCE_FADE_FRAMES;
+    }
+
+    endSilenceFade() {
+      this.playing = false;
+      this.silenceFadeFrames = 0;
+      for (; this.silenceAnswers > 0; this.silenceAnswers -= 1) this.port.postMessage({ type: 'silenced' });
+    }
+
+    recordConsumedSample(ring, streamId, role, leftSample, rightSample, audible = false) {
+      const consumed = this.consumedQuantum;
+      if (!consumed.firstRing) {
+        consumed.firstRing = ring;
+        consumed.firstStreamId = streamId;
+        consumed.firstRole = role;
+        consumed.firstFrames = 1;
+        consumed.firstAudible = audible;
+        consumed.firstEvidence = newConsumedEvidence();
+        addConsumedSample(consumed.firstEvidence, leftSample);
+        addConsumedSample(consumed.firstEvidence, rightSample);
+        return;
+      }
+      if (ring === consumed.firstRing && streamId === consumed.firstStreamId) {
+        consumed.firstFrames += 1;
+        consumed.firstAudible ||= audible;
+        addConsumedSample(consumed.firstEvidence, leftSample);
+        addConsumedSample(consumed.firstEvidence, rightSample);
+        return;
+      }
+      if (!consumed.secondRing) {
+        consumed.secondRing = ring;
+        consumed.secondStreamId = streamId;
+        consumed.secondEvidence = newConsumedEvidence();
+      }
+      consumed.secondFrames += 1;
+      consumed.secondAudible ||= audible;
+      addConsumedSample(consumed.secondEvidence, leftSample);
+      addConsumedSample(consumed.secondEvidence, rightSample);
+    }
+
+    process(inputs, outputs) {
+      const keepAlive = this.renderQuantum(inputs, outputs);
+      const output = outputs[0];
+      if (!output || output.length < 2) return keepAlive;
+      const [left, right] = output;
+      if (this.silenceFadeFrames > 0) {
+        // Paused or stopped meanwhile, it already rendered zeros.
+        if (!this.playing) this.endSilenceFade();
+        else {
+          for (let frame = 0; frame < left.length; frame += 1) {
+            const gain = Math.max(0, this.silenceFadeFrames - frame - 1) / SILENCE_FADE_FRAMES;
+            left[frame] *= gain;
+            right[frame] *= gain;
+          }
+          this.silenceFadeFrames -= left.length;
+          if (this.silenceFadeFrames <= 0) this.endSilenceFade();
+        }
+      }
+      if (this.drains.length) {
+        this.drains = this.drains.filter((drain) => {
+          drain.frames -= left.length;
+          if (drain.frames > 0) return true;
+          this.port.postMessage({ type: 'drained', requestId: drain.requestId });
+          return false;
+        });
+      }
+      return keepAlive;
+    }
+
+    renderQuantum(_inputs, outputs) {
       const output = outputs[0];
       if (!output || output.length < 2) return true;
       const left = output[0];
@@ -747,8 +930,10 @@
       right.fill(0);
       this.commitPreparedSeek();
       this.commitBufferedSeek(left.length);
-      if (!this.playing || !this.configured) return true;
-      if (!this.current.firstFrameReported && !this.current.eos
+      const maySound = this.maySound(left.length);
+      // Held, it consumes nothing: it goes on from this frame.
+      if (!maySound || !this.playing || !this.configured) return true;
+      if (!this.current.firstFrameReported && !this.current.primed && !this.current.eos
           && this.current.bufferedFrames < this.startupBufferFrames) return true;
       if (this.rebuffering) {
         const refillReady = this.current.bufferedFrames >= this.startupBufferFrames
@@ -766,63 +951,20 @@
           timelineFrame: this.timelineFrame,
         });
       }
-      let firstConsumedRing = null;
-      let firstConsumedStreamId = null;
-      let firstConsumedRole = 'current';
-      let firstConsumedFrames = 0;
-      let firstConsumedAudible = false;
-      let firstConsumedEvidence = null;
-      let secondConsumedRing = null;
-      let secondConsumedStreamId = null;
-      let secondConsumedFrames = 0;
-      let secondConsumedAudible = false;
-      let secondConsumedEvidence = null;
+      const consumed = this.consumedQuantum;
+      consumed.firstRing = null;
+      consumed.firstStreamId = null;
+      consumed.firstRole = 'current';
+      consumed.firstFrames = 0;
+      consumed.firstAudible = false;
+      consumed.firstEvidence = null;
+      consumed.secondRing = null;
+      consumed.secondStreamId = null;
+      consumed.secondFrames = 0;
+      consumed.secondAudible = false;
+      consumed.secondEvidence = null;
       let pendingPlaybackNotification = null;
       let pendingBufferingStart = false;
-      const appendConsumedEvidence = (evidence, leftSample, rightSample) => {
-        const result = evidence || {
-          finiteSamples: 0, nonZeroSamples: 0, peakSample: 0, samples: [],
-        };
-        for (const sample of [leftSample, rightSample]) {
-          if (!Number.isFinite(sample)) continue;
-          result.finiteSamples += 1;
-          const magnitude = Math.abs(sample);
-          if (magnitude > 0) result.nonZeroSamples += 1;
-          result.peakSample = Math.max(result.peakSample, magnitude);
-          if (result.samples.length < 32) result.samples.push(sample);
-        }
-        return result;
-      };
-      const recordConsumedSample = (
-        ring, streamId, role, leftSample, rightSample, audible = false,
-      ) => {
-        if (!firstConsumedRing) {
-          firstConsumedRing = ring;
-          firstConsumedStreamId = streamId;
-          firstConsumedRole = role;
-          firstConsumedFrames = 1;
-          firstConsumedAudible = audible;
-          firstConsumedEvidence = appendConsumedEvidence(null, leftSample, rightSample);
-          return;
-        }
-        if (ring === firstConsumedRing && streamId === firstConsumedStreamId) {
-          firstConsumedFrames += 1;
-          firstConsumedAudible ||= audible;
-          firstConsumedEvidence = appendConsumedEvidence(
-            firstConsumedEvidence, leftSample, rightSample,
-          );
-          return;
-        }
-        if (!secondConsumedRing) {
-          secondConsumedRing = ring;
-          secondConsumedStreamId = streamId;
-        }
-        secondConsumedFrames += 1;
-        secondConsumedAudible ||= audible;
-        secondConsumedEvidence = appendConsumedEvidence(
-          secondConsumedEvidence, leftSample, rightSample,
-        );
-      };
       let boundaryPending = false;
       let boundaryOutgoingStreamId = null;
       let boundaryIncomingStreamId = null;
@@ -883,7 +1025,7 @@
           const loopRight = this.retainedLoopSamples[retainedSource + 1];
           left[outputFrame] = loopLeft;
           right[outputFrame] = loopRight;
-          recordConsumedSample(
+          this.recordConsumedSample(
             this.current,
             this.retainedLoopStreamId,
             'continuity',
@@ -921,7 +1063,8 @@
             this.promoteContinuity();
             this.expectContinuity = false;
             this.consecutiveAlbumContinuity = false;
-            this.timelineFrame = 0;
+            this.timelineFrame = this.continuityTimelineStartFrame;
+            this.continuityTimelineStartFrame = 0;
             if (consecutiveAlbum) this.trimConsecutiveAlbumHead();
             continue;
           }
@@ -934,7 +1077,7 @@
             const loopRight = this.retainedLoopSamples[retainedSource + 1];
             left[outputFrame] = loopLeft;
             right[outputFrame] = loopRight;
-            recordConsumedSample(
+            this.recordConsumedSample(
               this.current,
               this.retainedLoopStreamId,
               'continuity',
@@ -1014,7 +1157,7 @@
         const leftSample = left[outputFrame];
         const rightSample = right[outputFrame];
         const isBoundaryIncoming = boundaryPending && ring.streamId === boundaryIncomingStreamId;
-        recordConsumedSample(
+        this.recordConsumedSample(
           ring,
           ring.streamId,
           isBoundaryIncoming ? 'continuity' : 'current',
@@ -1031,28 +1174,28 @@
         outputFrame += 1;
       }
 
-      if (firstConsumedRing) {
+      if (consumed.firstRing) {
         this.port.postMessage({
           type: 'consumed',
           generation: this.generation,
-          streamId: firstConsumedStreamId,
-          role: firstConsumedRole,
-          frames: firstConsumedFrames,
-          bufferedFrames: firstConsumedRing.bufferedFrames,
-          audible: firstConsumedAudible,
-          ...firstConsumedEvidence,
+          streamId: consumed.firstStreamId,
+          role: consumed.firstRole,
+          frames: consumed.firstFrames,
+          bufferedFrames: consumed.firstRing.bufferedFrames,
+          audible: consumed.firstAudible,
+          ...consumed.firstEvidence,
         });
       }
-      if (secondConsumedRing) {
+      if (consumed.secondRing) {
         this.port.postMessage({
           type: 'consumed',
           generation: this.generation,
-          streamId: secondConsumedStreamId,
+          streamId: consumed.secondStreamId,
           role: 'continuity',
-          frames: secondConsumedFrames,
-          bufferedFrames: secondConsumedRing.bufferedFrames,
-          audible: secondConsumedAudible,
-          ...secondConsumedEvidence,
+          frames: consumed.secondFrames,
+          bufferedFrames: consumed.secondRing.bufferedFrames,
+          audible: consumed.secondAudible,
+          ...consumed.secondEvidence,
         });
       }
       if (boundaryPending && boundaryIncomingCount > 0) {
@@ -1093,6 +1236,7 @@
           generation: this.generation,
           streamId: this.current.streamId,
           timelineFrame: this.timelineFrame,
+          contextTime: currentTime,
         });
       }
       this.renderedFrames += left.length;

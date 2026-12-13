@@ -69,7 +69,7 @@
       if (error) {
         error.querySelector('.on-page-alert__message').textContent = 'This page could not be loaded. Please try again.';
         const content = host.hidden && library
-          ? library.querySelector('#shell-main-surface') : outlet;
+          ? library.querySelector('#shell-main-surface') : outlet.querySelector('.settings-main') || outlet;
         content?.prepend(error);
         if (content) content.scrollTop = 0;
         error.hidden = false;
@@ -134,7 +134,7 @@
       window.NavigationTree.setSelection(nav, section);
     };
 
-    async function navigate(value, { historyMode = 'push', method = 'GET', body, leaveConfirmed = false, hierarchy = false } = {}) {
+    async function navigate(value, { historyMode = 'push', method = 'GET', body, leaveConfirmed = false, hierarchy = false, home = false } = {}) {
       const url = urlFor(value);
       const posting = method === 'POST' && url && isAccountPost(url.pathname);
       const returning = library && url && (url.href === libraryUrl || url.pathname === '/');
@@ -159,7 +159,15 @@
         library.hidden = false;
         document.title = libraryTitle;
         updateHistory(libraryUrl, historyMode, libraryHistoryState);
-        if (hierarchy && typeof window.AlbumHavenReturnToGallery === 'function') {
+        // Home (the app logo) is the library's own Home action: search cleared and the
+        // tree reset, never the view Settings was opened from.
+        const libraryHome = home ? document.querySelector('a[data-library-home="1"]') : null;
+        if (libraryHome) {
+          libraryHome.click();
+          libraryUrl = window.location.href;
+          libraryHistoryState = window.history.state;
+          libraryTitle = document.title;
+        } else if (hierarchy && typeof window.AlbumHavenReturnToGallery === 'function') {
           window.AlbumHavenReturnToGallery();
           libraryUrl = window.location.href;
           libraryHistoryState = window.history.state;
@@ -177,8 +185,7 @@
         if (ownSequence !== sequence || destroyed) return false;
         const destination = urlFor(response.url || url.href);
         if (response.status === 401 || (destination?.pathname === '/login' && response.redirected)) {
-          window.AlbumHavenAppearance?.instance?.clearSession();
-          window.location.assign('/login');
+          if (!window.AlbumHavenAppearance?.instance?.sessionExpired?.()) window.location.assign('/login');
           return false;
         }
         if (!destination || (!isSettingsPath(destination.pathname) && !(posting && isAccountPost(destination.pathname)))) throw new Error('Unexpected route');
@@ -206,7 +213,6 @@
         if (library) library.hidden = true;
         document.title = parsed.title;
         updateHistory(displayedUrl.href, posting ? 'replace' : historyMode);
-        outlet.scrollTop = 0;
         mountContent();
         const heading = outlet.querySelector('h1');
         heading?.setAttribute('tabindex', '-1');
@@ -236,7 +242,10 @@
       const url = urlFor(link.href);
       if (!url || (!isSettingsPath(url.pathname) && !(library && !host.hidden && url.pathname === '/'))) return;
       event.preventDefault();
-      void navigate(url.href, { hierarchy: link.hasAttribute('data-settings-parent') || url.pathname === '/' });
+      void navigate(url.href, {
+        hierarchy: link.hasAttribute('data-settings-parent') || url.pathname === '/',
+        home: link.classList.contains('app-bar-brand'),
+      });
     };
     const onSubmit = (event) => {
       const form = event.target;

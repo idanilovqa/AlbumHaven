@@ -278,7 +278,7 @@ def _audio_tracks(medium: JsonDict) -> list[JsonDict]:
 
 def _artist_credit(value: object) -> list[JsonDict]:
     """An artist credit as MusicBrainz orders it: each credited name, its artist and the
-    join phrase after it ("Alan Menken" " & " "Howard Ashman"), its spaces kept."""
+    join phrase after it ("Ada North" " & " "Ben South"), its spaces kept."""
     return [
         {"name": _text(credit.get("name")), "artist_mbid": _valid_mbid(credit["artist"].get("id")),
          "artist_name": _text(credit["artist"].get("name")),
@@ -288,7 +288,7 @@ def _artist_credit(value: object) -> list[JsonDict]:
     ] if isinstance(value, list) else []
 
 
-# A series of this many members or more is "Featured In" (owner 2026-11-15): the exact
+# A series of this many members or more is "Featured In": the exact
 # size beyond it never matters, so a series is counted only up to it.
 SERIES_SIZE_CUTOFF = 50
 # Each release group or release a series lists, as its lookup writes the relationship.
@@ -297,7 +297,7 @@ _SERIES_MEMBER = re.compile(rb'"target-type"\s*:\s*"release(?:_group)?"')
 
 def _series_parts(relations: object) -> list[JsonDict]:
     """The MusicBrainz series a release or release group is "part of", with its number when
-    MusicBrainz gives one ("Colossus Projects", "Release group series", number "18")."""
+    MusicBrainz gives one ("Example Series", "Release group series", number "18")."""
     parts: dict[str, JsonDict] = {}
     for relation in relations if isinstance(relations, list) else []:
         if not isinstance(relation, dict) or relation.get("target-type") != "series" \
@@ -373,8 +373,8 @@ def _candidate(payload: object) -> JsonDict | None:
 
 
 def _artist_area(payload: Mapping[str, object]) -> JsonDict:
-    """The area MusicBrainz gives an artist (a country, region or city such as "Chico"), with its
-    MBID; where it names no country, a split name's label shows it (owner 2026-11-17, 0257)."""
+    """The area MusicBrainz gives an artist (a country, region or city such as "Springfield"), with its
+    MBID; where it names no country, a split name's label shows it (0257)."""
     area = payload.get("area") if isinstance(payload.get("area"), Mapping) else {}
     name = _text(area.get("name"))[:256]
     return {"area_mbid": _valid_mbid(area.get("id")) if name else None, "area_name": name or None}
@@ -515,8 +515,8 @@ class MusicBrainzClient:
 
     def search_recordings(self, title: object, artist_mbids: list[object], *, limit: int = 25) -> JsonDict:
         """Recordings titled like a local track and credited to one of ``artist_mbids``, with
-        each one's credited artists and the releases it is on (a split name's undecided album,
-        owner 2026-11-18)."""
+        each one's credited artists and the releases it is on (for a split name's
+        undecided album)."""
         query_title = _text(title)
         artists = [mbid for mbid in (_valid_mbid(value) for value in artist_mbids) if mbid]
         if not query_title or not artists:
@@ -733,7 +733,7 @@ class MusicBrainzClient:
     def original_release_id(self, release_group_mbid: object) -> JsonDict:
         """The release group's original release: the earliest dated official release
         (undated and unofficial ones only when nothing else exists), and the fewest audio
-        discs any of its releases has (owner 2026-11-16: that many discs are the main album;
+        discs any of its releases has (that many discs are the main album;
         None when MusicBrainz lists no media)."""
         group = _valid_mbid(release_group_mbid)
         if not group:

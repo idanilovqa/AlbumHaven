@@ -21,6 +21,20 @@ to the same functional-shard runner used by CI, and removes its state afterward.
   variable is unset, the command uses the current user's standard application-data
   path at `postgresql\pgpass.conf`.
 
+- `ALBUM_HAVEN_TEST_POSTGRES_PORT` names the port of a throwaway PostgreSQL
+  cluster. Outside GitHub Actions the runner refuses 5432, the installed
+  server's port, which can serve real data, and never starts or changes a
+  Windows service. The cluster must already be running and must be the data
+  directory of the configured service; otherwise run the hosted gates.
+
+Test-only pacing for the gallery catch-up after a restore (migration 0344), so an end-to-end case can watch its
+progress. Never set them in production; unset, the catch-up runs at its defaults (250 albums per batch, no pause):
+
+- `ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_ALBUMS`: albums per batch, clamped to 1–250.
+- `ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_PAUSE_MS`: milliseconds between batches, clamped to 0–2000.
+
+The app reads them once when a catch-up starts and logs once that they are in effect.
+
 The runner connects through `localhost`. Do not replace it with `127.0.0.1`:
 pgpass host matching is exact, and the supported local entry is scoped to
 `localhost`.
@@ -79,10 +93,15 @@ alone does not prove a hang.
 Run one complete shard:
 
 ```powershell
-npm run test:e2e:functional:local -- -Shard gallery-search-visual-1
+npm run test:e2e:functional:local -- -Shard functional-1
 ```
 
-Run all four functional shards sequentially:
+Shards are named `functional-1` to `functional-N` by the measured assignment in
+`tests/ci/functional-shards.json`; each case also names its `suite`
+(`gallery-search-visual`, `cover-providers`, `metadata-mutations`,
+`playback-utilities`), which the regression gates select by.
+
+Run every functional shard sequentially:
 
 ```powershell
 npm run test:e2e:functional:local -- -All
@@ -96,7 +115,7 @@ or Python executable without changing the supported setup path:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-functional-e2e-local.ps1 `
-  -Shard gallery-search-visual-1 `
+  -Shard functional-1 `
   -FixtureDistribution $env:ALBUM_HAVEN_TEST_DATA_DIST `
   -PythonPath $env:PLAYWRIGHT_PYTHON
 ```
@@ -136,5 +155,6 @@ low-level multi-config Playwright command; use the `:local` command when running
 the approved fixture-backed shard contract on a developer machine.
 
 If setup fails before Playwright starts, verify the fixture release, PostgreSQL
-18 service, Python dependency environment, and the `localhost:5432` postgres
-entry in `PGPASSFILE`. No interactive password prompt should be required.
+18 service, Python dependency environment, and the throwaway cluster's
+`localhost:<port>` postgres entry in `PGPASSFILE`. No interactive password
+prompt should be required.

@@ -4,15 +4,14 @@ import pytest
 
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import (
-    _dedicated_database_urls_or_skip, _drop_application_schemas,
+    _dedicated_database_urls_or_skip,
 )
 
 
 @pytest.fixture
 def appearance_database(monkeypatch):
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     try:
         with isolatedPostgres._connect(setup_url) as connection:
             owner = connection.execute("select account_id from app.bootstrap_owners where owner_key = 'local-bootstrap-owner'").fetchone()["account_id"]

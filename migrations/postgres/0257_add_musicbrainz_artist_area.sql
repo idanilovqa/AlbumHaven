@@ -1,8 +1,8 @@
 -- depends on: 0171_create_musicbrainz_artist_enrichment.sql
--- MusicBrainz Delivery 2, item 3 (owner 2026-11-17): "For those bands put a location identifier
--- that is available from MusicBrainz". Where MusicBrainz names no country for an artist but
--- gives an area (a city or region such as "Chico"), a same-name split label shows the area:
--- "Amarok (Chico)". Additive only; filled by the normal lookups and re-checks, never blanked by
+-- MusicBrainz Delivery 2, item 3: a same-name band is labelled with the
+-- location MusicBrainz gives. Where MusicBrainz names no country for an artist but
+-- gives an area (a city or region such as "Springfield"), a same-name split label shows the area:
+-- "Twin Name (Springfield)". Additive only; filled by the normal lookups and re-checks, never blanked by
 -- a lookup that brings none.
 alter table integration.musicbrainz_artists
   add column if not exists area_mbid uuid,

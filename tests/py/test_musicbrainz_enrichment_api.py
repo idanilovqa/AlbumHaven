@@ -163,8 +163,12 @@ def test_review_rows_carry_the_canonical_gallery_artist_for_alias_combined_group
 def test_canonical_gallery_artist_names_use_the_root_gallery_alias_map(monkeypatch):
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
+    from contextlib import nullcontext
+
     repository = PostgresLibraryBrowseRepository.__new__(PostgresLibraryBrowseRepository)
-    monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda **_kwargs: {
+    # The names' aliases are read by key on a browse lease (owner, 12-04).
+    monkeypatch.setattr(repository, "_browse_connection_context", lambda: nullcontext(None), raising=False)
+    monkeypatch.setattr(repository, "_load_keyed_alias_maps", lambda _query="", **_kwargs: {
         "alias_to_canonical": {"Kipelov": "Кипелов", "kipelov band": "Кипелов"},
     }, raising=False)
 

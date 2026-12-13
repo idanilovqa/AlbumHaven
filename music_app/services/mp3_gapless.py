@@ -9,6 +9,7 @@ import math
 from pathlib import Path
 import shutil
 
+from music_app.services.child_process import start_child_process
 from music_app.services.ffmpeg_runtime import hidden_subprocess_creation_flags
 
 
@@ -102,6 +103,12 @@ def read_mp3_gapless_info(
             frame = source.read(4096)
     except OSError:
         return None
+    return parse_mp3_gapless_info(frame, size - offset, any_encoder=any_encoder)
+
+
+def parse_mp3_gapless_info(frame: bytes, audio_bytes: int, *, any_encoder: bool = False) -> Mp3GaplessInfo | None:
+    """The boundaries in a file's header frame (`frame`, its first 4096 audio bytes), the audio
+    after it being `audio_bytes` long; see `read_mp3_gapless_info`."""
     header = parse_mp3_frame_header(frame, 0)
     if header is None:
         return None
@@ -124,11 +131,11 @@ def read_mp3_gapless_info(
             return None
     elif encoder.lower() != b"lame" or encoder == b"LAME":
         return None
-    if not count or count > (size - offset) // 24:
+    if not count or count > audio_bytes // 24:
         return None
     if flags & 2:
         declared_bytes = int.from_bytes(frame[marker + 12:marker + 16], "big")
-        if declared_bytes < frame_size or declared_bytes > size - offset:
+        if declared_bytes < frame_size or declared_bytes > audio_bytes:
             return None
     packed = int.from_bytes(frame[tag + 21:tag + 24], "big")
     info = Mp3GaplessInfo(rate, count * (1152 if version == 3 else 576), packed >> 12, packed & 4095)
@@ -171,11 +178,10 @@ async def ignored_mp3_gapless_info(
     info = await asyncio.to_thread(read_mp3_gapless_info, path)
     if info is None:
         return None
-    process = await asyncio.create_subprocess_exec(
+    process = await start_child_process(
         executable, "-hide_banner", "-loglevel", "error", "-nostdin", "-i", str(path),
         "-map", "0:a:0", "-c:a", "copy", "-frames:a", "1", "-f", "framecrc", "pipe:1",
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-        stdin=asyncio.subprocess.DEVNULL, creationflags=hidden_subprocess_creation_flags(),
+        creationflags=hidden_subprocess_creation_flags(),
     )
     async def collect():
         try:

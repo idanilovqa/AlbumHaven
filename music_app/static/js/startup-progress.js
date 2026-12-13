@@ -2,17 +2,163 @@
   const root = document.querySelector('[data-startup-progress]');
   if (!root) return;
   const bar = root.querySelector('[role="progressbar"]');
+  const meter = root.querySelector('[data-startup-meter]');
   const percentLabel = root.querySelector('[data-startup-percent]');
   const error = root.querySelector('[data-startup-error]');
   const previousInert = new Map();
+  // A load always starts with only the bar (owner 2026-12-05): a failure message kept by an earlier load, or by
+  // a saved copy of the page, never shows beside a running bar.
+  const showOnlyTheBar = () => {
+    if (error) error.hidden = true;
+    if (meter) meter.hidden = false;
+  };
+  showOnlyTheBar();
+  // A load that keeps progressing, or whose server keeps answering however slowly, shows only the bar
+  // (owner 2026-12-06: "no reload or unable to read library messages when progress bar is normally
+  // loading"). The message and Reload show only under the app's reachability rule
+  // (pending-projection-fetch.js): the device offline, or the server refused, a gateway failure, or no
+  // answer for NO_ANSWER_MS confirmed by a second check. A failed step on an answering server is asked
+  // again, after a wait that grows to RETRY_MAX_MS; a step with no progress for NO_ANSWER_MS checks the
+  // server the same way. Once the server answers again, the failed step is asked again.
+  const NO_ANSWER_MS = 10000;
+  const CONFIRM_CHECK_MS = 2000;
+  const CONFIRM_GAP_MS = 750;
+  const RETRY_FIRST_MS = 2000;
+  const RETRY_MAX_MS = 30000;
+  // A report that the app's code failed to run is believed only once the load then makes no progress
+  // for two liveness windows, each ending with the server answering (owner 2026-12-09: a load that goes
+  // on, and a server restarting, never show "Unable to load the library").
+  const BROKEN_STALL_MS = 2 * NO_ANSWER_MS;
+  const messages = {
+    offline: "You're offline. Can't load the library, check your network or try again later",
+    server: "Server unavailable. Can't reach the server to load the library, try again later",
+    broken: 'Unable to load the library. Reload and try again.',
+  };
+  // Timers come from the page (absent in a bare script host, where nothing is scheduled).
+  const setTimer = (task, ms) => (typeof window.setTimeout === 'function' ? window.setTimeout(task, ms) : 0);
+  const clearTimer = (id) => { if (id && typeof window.clearTimeout === 'function') window.clearTimeout(id); };
+  const reloadPage = () => window.location.reload();
+  const isOffline = () => window.navigator?.onLine === false;
+  const wait = ms => new Promise((resolve) => { if (!setTimer(resolve, ms)) resolve(); });
+  const checkServer = async (limitMs) => {
+    if (isOffline()) return 'down';
+    if (typeof window.fetch !== 'function') return 'reachable';
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    let timedOut = false;
+    const giveUp = setTimer(() => { timedOut = true; controller?.abort(); }, limitMs);
+    try {
+      const response = await window.fetch('/health', {
+        cache: 'no-store', headers: { Accept: 'application/json' }, signal: controller?.signal,
+      });
+      const status = response?.status;
+      const gateway = status === 502 || status === 504 || (status >= 520 && status <= 530)
+        || (status === 503 && /^text\//i.test(response.headers?.get?.('Content-Type') || ''));
+      return gateway ? 'down' : 'reachable';
+    } catch (_error) {
+      return timedOut ? 'silent' : 'down';
+    } finally {
+      clearTimer(giveUp);
+    }
+  };
+  const serverUnreachable = async () => {
+    for (let check = 0; check < 2; check += 1) {
+      if (check > 0) await wait(CONFIRM_GAP_MS);
+      if (await checkServer(check === 0 ? NO_ANSWER_MS : CONFIRM_CHECK_MS) === 'reachable') return false;
+    }
+    return true;
+  };
+  // failure: '' while only the bar shows, else the key of the message showing.
+  let failure = '';
+  let pendingRetry = null;
+  let retryDelayMs = 0;
+  let retryTimer = 0;
+  let livenessTimer = 0;
+  let lastProgressAt = 0;
+  let checking = false;
+  let brokenReported = false;
+  // Offline and Server unavailable resume by themselves once the server answers, so only a broken
+  // load offers Reload.
+  const showFailure = (kind) => {
+    failure = kind;
+    const message = root.querySelector('[data-startup-error-message]');
+    if (message) message.textContent = messages[kind];
+    const reload = root.querySelector('[data-startup-retry]');
+    reload.hidden = kind !== 'broken';
+    error.hidden = false;
+    meter.hidden = true;
+    if (kind === 'broken') reload.focus();
+  };
+  const runRetry = () => {
+    clearTimer(retryTimer);
+    retryTimer = 0;
+    const retry = pendingRetry;
+    pendingRetry = null;
+    if (completed) return;
+    lastProgressAt = Date.now();
+    if (retry) retry();
+    else reloadPage();
+  };
+  const recover = () => {
+    if (!failure || failure === 'broken' || completed) return;
+    failure = '';
+    showOnlyTheBar();
+    retryDelayMs = 0;
+    runRetry();
+  };
+  // Decides what a failed step, or a step with no progress, means: offline or a confirmed unreachable
+  // server shows its message; an answering server keeps the bar and asks the step again.
+  const judge = async () => {
+    if (checking || completed) return;
+    if (isOffline()) { showFailure('offline'); return; }
+    checking = true;
+    let unreachable = false;
+    try {
+      unreachable = await serverUnreachable();
+    } finally {
+      checking = false;
+    }
+    if (completed) return;
+    if (isOffline()) showFailure('offline');
+    else if (unreachable) showFailure('server');
+    else if (failure) recover();
+    else if (brokenReported) {
+      if (Date.now() - lastProgressAt >= BROKEN_STALL_MS) showFailure('broken');
+    } else if (pendingRetry && !retryTimer) {
+      retryDelayMs = Math.min(RETRY_MAX_MS, retryDelayMs ? retryDelayMs * 2 : RETRY_FIRST_MS);
+      retryTimer = setTimer(runRetry, retryDelayMs);
+    }
+  };
+  const watchLiveness = () => {
+    clearTimer(livenessTimer);
+    livenessTimer = 0;
+    if (completed || root.hidden) return;
+    livenessTimer = setTimer(() => {
+      livenessTimer = 0;
+      if (completed || root.hidden) return;
+      if (failure || Date.now() - lastProgressAt >= NO_ANSWER_MS) {
+        void judge().finally(watchLiveness);
+      } else {
+        watchLiveness();
+      }
+    }, NO_ANSWER_MS);
+  };
+  window.addEventListener('online', () => { if (failure === 'offline') recover(); });
   let completed = false;
   let percent = 0;
   let targetPercent = 0;
   let animationFrame = 0;
-  let animationStartedAt = 0;
+  let animationStartedAt = null;
   let animationStartPercent = 0;
+  let driftStartedAt = null;
+  let completionRenderedAt = null;
+  let lastFrameTime = 0;
   const animationDurationMs = 700;
+  const driftIntervalMs = 500;
+  const completionHoldMs = 200;
   const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+  // A page the device copy answered (instant return, app-copy-worker.js) is the saved app shown at
+  // once: it finishes without the bar's closing ease, as reduced motion does.
+  const fromDeviceCopy = document.querySelector('meta[name="album-haven-app-copy"]')?.getAttribute?.('content') === 'cache';
   const markFirstVisibleFeedback = () => {
     const queue = Array.isArray(window.__ALBUM_HAVEN_STARTUP_MARKS__)
       ? window.__ALBUM_HAVEN_STARTUP_MARKS__
@@ -25,10 +171,14 @@
     });
     window.__ALBUM_HAVEN_STARTUP_MARKS__ = queue;
   };
-  const hide = () => {
-    root.hidden = true;
+  const releasePage = () => {
     previousInert.forEach((value, element) => { element.inert = value; });
     previousInert.clear();
+  };
+  const hide = () => {
+    root.hidden = true;
+    delete root.dataset.startupFinishing;
+    releasePage();
   };
   const render = value => {
     percent = value;
@@ -40,25 +190,48 @@
   const finishHide = () => window.requestAnimationFrame(() => window.requestAnimationFrame(hide));
   const animate = timestamp => {
     animationFrame = 0;
-    const frameTime = Number.isFinite(timestamp)
-      ? timestamp
-      : (animationStartedAt || 0) + animationDurationMs;
-    if (!animationStartedAt) animationStartedAt = frameTime;
+    const frameTime = Number.isFinite(timestamp) ? timestamp : lastFrameTime + animationDurationMs;
+    lastFrameTime = frameTime;
+    if (animationStartedAt === null) animationStartedAt = frameTime;
     if (percent < targetPercent) {
       const elapsed = Math.min(1, (frameTime - animationStartedAt) / animationDurationMs);
       const eased = 1 - ((1 - elapsed) ** 3);
       render(animationStartPercent + ((targetPercent - animationStartPercent) * eased));
     }
-    if (percent < targetPercent) animationFrame = window.requestAnimationFrame(animate);
-    else if (completed && percent === 100) finishHide();
+    if (!completed && targetPercent >= 50 && targetPercent < 95) {
+      if (driftStartedAt === null) driftStartedAt = frameTime;
+      const increments = Math.floor((frameTime - driftStartedAt) / driftIntervalMs);
+      if (increments > 0) {
+        targetPercent = Math.min(95, targetPercent + increments);
+        animationStartPercent = percent;
+        animationStartedAt = frameTime;
+        driftStartedAt += increments * driftIntervalMs;
+      }
+    }
+    if (percent < targetPercent || (!completed && targetPercent < 95)) {
+      animationFrame = window.requestAnimationFrame(animate);
+    } else if (completed && percent === 100) {
+      if (completionRenderedAt === null) completionRenderedAt = frameTime;
+      if (frameTime - completionRenderedAt < completionHoldMs) {
+        animationFrame = window.requestAnimationFrame(animate);
+      } else {
+        finishHide();
+      }
+    }
   };
   const show = value => {
     const next = Math.max(0, Math.min(100, Math.round(Number(value) || 0)));
     if (completed || next < targetPercent) return;
     targetPercent = next;
     animationStartPercent = percent;
-    animationStartedAt = 0;
+    animationStartedAt = null;
+    driftStartedAt = null;
     root.hidden = false;
+    failure = '';
+    brokenReported = false;
+    showOnlyTheBar();
+    lastProgressAt = Date.now();
+    if (!livenessTimer) watchLiveness();
     markFirstVisibleFeedback();
     for (const element of document.body.children) {
       if (element === root) continue;
@@ -76,38 +249,85 @@
     finish() {
       if (completed) return;
       completed = true;
+      failure = '';
+      brokenReported = false;
+      showOnlyTheBar();
+      clearTimer(retryTimer);
+      clearTimer(livenessTimer);
+      retryTimer = 0;
+      livenessTimer = 0;
+      pendingRetry = null;
       targetPercent = 100;
-      if (animationFrame) window.cancelAnimationFrame(animationFrame);
-      animationFrame = 0;
-      render(100);
-      finishHide();
+      animationStartPercent = percent;
+      animationStartedAt = null;
+      driftStartedAt = null;
+      completionRenderedAt = null;
+      lastFrameTime = 0;
+      // The app is ready: the page takes input now; the bar finishes on top without blocking it.
+      root.dataset.startupFinishing = '';
+      releasePage();
+      if (reducedMotion || fromDeviceCopy) {
+        if (animationFrame) window.cancelAnimationFrame(animationFrame);
+        animationFrame = 0;
+        render(100);
+        finishHide();
+      } else if (!animationFrame) {
+        animationFrame = window.requestAnimationFrame(animate);
+      }
     },
-    fail() {
-      if (completed || root.hidden) return;
-      completed = true;
-      error.hidden = false;
-      bar.hidden = true;
-      root.querySelector('[data-startup-retry]').focus();
+    // A loading step failed. `retry` asks it again (default: reload the page); `serverUnreachable` says
+    // the step's own request already confirmed the server unreachable; `broken` reports that the app's
+    // code may not have run: only the bar shows until the load stalls for BROKEN_STALL_MS on an
+    // answering server, and any later progress clears it. Returns once the outcome is decided.
+    fail({ retry = null, serverUnreachable: confirmed = false, broken = false } = {}) {
+      if (completed || root.hidden) return Promise.resolve();
+      if (broken) {
+        brokenReported = true;
+        if (!livenessTimer) watchLiveness();
+        return Promise.resolve();
+      }
+      if (typeof retry === 'function') pendingRetry = retry;
+      if (isOffline()) {
+        showFailure('offline');
+        return Promise.resolve();
+      }
+      if (confirmed) {
+        showFailure('server');
+        return Promise.resolve();
+      }
+      return judge();
     },
     reset() {
       completed = false; targetPercent = 0;
+      failure = ''; pendingRetry = null; retryDelayMs = 0; brokenReported = false;
+      clearTimer(retryTimer);
+      clearTimer(livenessTimer);
+      retryTimer = 0;
+      livenessTimer = 0;
       if (animationFrame) window.cancelAnimationFrame(animationFrame);
       animationFrame = 0;
-      animationStartedAt = 0;
+      animationStartedAt = null;
       animationStartPercent = 0;
-      render(0); error.hidden = true; bar.hidden = false; hide();
+      driftStartedAt = null;
+      completionRenderedAt = null;
+      lastFrameTime = 0;
+      render(0); error.hidden = true; meter.hidden = false; hide();
     },
   };
-  root.querySelector('[data-startup-retry]').addEventListener('click', () => window.location.reload());
+  root.querySelector('[data-startup-retry]').addEventListener('click', reloadPage);
+  // The app's script not arriving is a failed step (asked again by reloading); any other script error
+  // is not a loading failure and leaves the bar running (owner 2026-12-06).
   document.addEventListener('error', event => {
     if (event.target?.tagName === 'SCRIPT' && /(?:runtime-bundle|app)\.js(?:[?]|$)/.test(event.target.src || '')) {
-      window.AlbumHavenStartupProgress.fail();
+      void window.AlbumHavenStartupProgress.fail();
     }
   }, true);
-  window.addEventListener('error', () => window.AlbumHavenStartupProgress.fail());
-  // Signed-in pages continue from the 25% sign-in stage instead of restarting at 0.
-  if (root.dataset.startupProgress === '50') {
-    render(25);
-    show(50);
+  // The server paints the document's starting stage (sign-in 0, app 50), so the
+  // first frame already shows it and progress only moves forward from there.
+  const initialPercent = Number(root.dataset.startupProgress) || 0;
+  if (initialPercent > 0) {
+    targetPercent = initialPercent;
+    render(initialPercent);
+    show(initialPercent);
   }
 })();

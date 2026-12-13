@@ -37,6 +37,7 @@ export async function deliverSavedNotificationThroughStatus(tagEditor, expectedM
     scan = new ScanPageActions(new ScanPage(tagEditor.page));
     await expect(tagEditor.overlay).toBeHidden({ timeout });
     await expect(tagEditor.confirmOverlay).toBeHidden({ timeout });
+    await tagEditor.waitForPostSaveViewRequestFinished({ timeout });
     previous = await tagEditor.readLibraryReturnState();
     if (autoDismisses && !presentations) {
       presentations = await tagEditor.recordRepairAlertPresentations({ surfaceSelector: '#library-loader' });

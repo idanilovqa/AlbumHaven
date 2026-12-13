@@ -1,4 +1,4 @@
-"""English country names for split same-name labels (owner 2026-11-17, display only)."""
+"""English country names for split same-name labels (display only)."""
 import json
 
 from music_app.services.country_names import COUNTRY_NAMES, country_name, country_names_sql_literal

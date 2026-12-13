@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip, _drop_application_schemas
+from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip
 from music_app.services.auth_audit_postgres import PostgresSecurityAuditRepository
 from music_app.services.auth_passwords import PasswordCredential
 from music_app.services.auth_tokens import issue_opaque_token
@@ -17,8 +17,7 @@ from music_app.services.auth_tokens import issue_opaque_token
 @pytest.fixture
 def auth_lock_inventory(monkeypatch):
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     now = datetime.now(timezone.utc)
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url,
         "public_base_url": "https://music.example.test", "invitation_token_seconds": 86400,

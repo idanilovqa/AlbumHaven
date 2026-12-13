@@ -51,7 +51,8 @@ def build_move_availability_payload(
     if _album_has_invalid_year(album):
         blocked_reasons.append("Missing or invalid year metadata blocks move planning.")
     duplicate_sources = get_album_duplicate_sources(album)
-    if duplicate_sources:
+    # Copies one folder holds (FLAC and MP3 side by side) move with that folder.
+    if len({source["folder_path"] for source in duplicate_sources}) > 1:
         blocked_reasons.append("Duplicate-source albums must be narrowed to one source folder before moving.")
     if source_folder is None and not duplicate_sources:
         blocked_reasons.append("Album tracks do not resolve to one concrete source folder.")

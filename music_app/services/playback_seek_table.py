@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 import re
 
-from music_app.services.mp3_stream_map import Mp3ByteWindow, Mp3StreamMap
+from music_app.services.mp3_stream_map import Mp3ByteWindow, Mp3StreamMap, mp3_stream_map
 
 
 # Tables stay small enough to send with every stream from its first frame.
@@ -69,15 +69,25 @@ def mp3_seek_table(stream_map: Mp3StreamMap, window: Mp3ByteWindow) -> SeekTable
     """The table of an MP3 stream sent from ``window``: every stride-th frame from its first."""
     offsets = stream_map.frame_offsets
     first = next(index for index, offset in enumerate(offsets) if offset == window.start_byte)
-    frames = range(first, len(offsets), _stride(len(offsets) - first))
+    last = bisect.bisect_left(offsets, window.end_byte, first)  # a CUE segment's window ends inside the file
+    frames = range(first, last, _stride(last - first))
     spf = stream_map.samples_per_frame
     return SeekTable(
         prefix_bytes=0,
         preroll_frames=MP3_PREROLL_FRAMES * spf,
         offsets=tuple(offsets[frame] - window.start_byte for frame in frames)
         + (window.end_byte - window.start_byte,),
-        samples=tuple((frame - first) * spf for frame in frames) + ((len(offsets) - first) * spf,),
+        samples=tuple((frame - first) * spf for frame in frames) + ((last - first) * spf,),
     )
+
+
+def scanned_mp3_seek_table(path: Path, start_frame: int, window: Mp3ByteWindow) -> SeekTable | None:
+    """The table of an MP3 stream opened from its head: its frames mapped now (or read where they
+    were kept), and none when that map disagrees with the window already sent."""
+    stream_map = mp3_stream_map(path)
+    if stream_map is None or stream_map.window(start_frame) != window:
+        return None
+    return mp3_seek_table(stream_map, window)
 
 
 def _crc8(data: bytes) -> int:
@@ -213,3 +223,27 @@ def lookup(
         skip_frames=kept - table.samples[entry],
         total_frames=initial_total - offset_in_stream,
     )
+
+
+def whole_through(
+    table: SeekTable,
+    *,
+    initial_skip: int,
+    initial_total: int,
+    stream_start: int,
+    received_bytes: int,
+) -> int | None:
+    """The reference splice frame: the track frame up to which ``received_bytes`` decode whole.
+
+    A full seek stride short of the last received seek point, so a decoder's output surely passes
+    it; None when no such frame lies inside the stream. A client whose stream lost its server plays
+    on to this frame and a new stream from it takes over there.
+    """
+    last = bisect.bisect_right(table.offsets, received_bytes) - 1
+    spare = last - 1
+    if spare < 0:
+        return None
+    kept = table.samples[spare] - initial_skip
+    if kept <= 0:
+        return None
+    return stream_start + min(kept, initial_total)

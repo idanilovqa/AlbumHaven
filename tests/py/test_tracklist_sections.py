@@ -1,7 +1,6 @@
 """Tracklist sub-sections (MusicBrainz Delivery 2, S8): one test per rule, with negatives.
 
-Owner case: Dissection, "Storm of the Light's Bane / Where Dead Angels Lie", one local disc of
-13 tracks; tracks 9-13 sit under the Discogs heading "Where Dead Angels Lie". Providers are
+One local disc of 13 tracks, of which tracks 9-13 sit under a Discogs heading. Providers are
 replayed from a hand-built fixture; nothing calls MusicBrainz or Discogs.
 """
 from __future__ import annotations
@@ -189,7 +188,7 @@ def test_dissection_resolves_end_to_end_through_the_musicbrainz_discogs_link(mon
     assert discogs_calls == ["/releases/663181"]
 
 
-# The sandbox6 match: release 458ab977 has one untitled medium and no Discogs link.
+# The matched release has one untitled medium and no Discogs link.
 SANDBOX_RELEASE = "458ab977-dfbb-4d44-bbf0-9bdcb426dc19"
 CURLY_TITLE = DISSECTION_TITLE.replace("'", "’")
 
@@ -283,7 +282,7 @@ def test_album_details_name_the_heading_on_each_track_row_only():
     assert _apply_track_sections({"track_rows": [{"track_number": 9}]}, [])["track_rows"] == [{"track_number": 9}]
 
 
-# Discogs unavailable: hourly retries (owner 2026-11-16) ----------------------------------
+# Discogs unavailable: hourly retries ----------------------------------
 
 FAILED = datetime(2026, 11, 16, 12, 0, tzinfo=timezone.utc)
 

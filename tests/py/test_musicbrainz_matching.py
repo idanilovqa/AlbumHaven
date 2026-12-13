@@ -451,19 +451,19 @@ def test_titles_sharing_only_generic_words_never_agree_partially():
     assert title_agreement("Keys to the Paradise", "Keys to the Palace") == "partial"
 
 
-# J3 (owner 2026-11-15): romanized artist names shown in parentheses beside original-script names.
+# J3: romanized artist names shown in parentheses beside original-script names.
 def _artist(canonical, sort_name=None, aliases=()):
     return {"canonical_name": canonical, "sort_name": sort_name or canonical, "aliases": list(aliases)}
 
 
 def test_a_primary_latin_alias_romanizes_a_japanese_name_english_first():
     from music_app.services.musicbrainz_matching import romanized_name
-    artist = _artist("久石譲", "Hisaishi, Joe", [
-        {"name": "Hisaishi Jō", "locale": "ja-latn", "primary": True},
-        {"name": "Joe Hisaishi", "locale": "en", "primary": True},
+    artist = _artist("早見航", "Hayami, Joe", [
+        {"name": "Hayami Jō", "locale": "ja-latn", "primary": True},
+        {"name": "Jon Hayami", "locale": "en", "primary": True},
         {"name": "ひさいし じょう", "locale": "ja", "primary": False},
     ])
-    assert romanized_name("久石 譲", artist) == "Joe Hisaishi"
+    assert romanized_name("早見 航", artist) == "Jon Hayami"
 
 
 def test_a_latin_canonical_name_romanizes_when_no_alias_does():
@@ -473,24 +473,24 @@ def test_a_latin_canonical_name_romanizes_when_no_alias_does():
 
 def test_a_latin_sort_name_romanizes_last_and_reads_first_name_first():
     from music_app.services.musicbrainz_matching import romanized_name
-    assert romanized_name("天門", _artist("天門", "Tenmon")) == "Tenmon"
+    assert romanized_name("星門", _artist("星門", "Seimon")) == "Seimon"
     assert romanized_name("平沢進", _artist("平沢進", "Hirasawa, Susumu")) == "Susumu Hirasawa"
 
 
 def test_search_hints_never_romanize():
     from music_app.services.musicbrainz_matching import romanized_name
-    hint = {"name": "Tenmonn", "locale": None, "primary": False, "kind": "Search hint"}
-    assert romanized_name("天門", _artist("天門", "天門", [hint])) is None
+    hint = {"name": "Seimonn", "locale": None, "primary": False, "kind": "Search hint"}
+    assert romanized_name("星門", _artist("星門", "星門", [hint])) is None
 
 
 def test_latin_and_cyrillic_names_get_no_romanized_name():
     from music_app.services.musicbrainz_matching import romanized_name
-    assert romanized_name("Angra", _artist("Angra")) is None
+    assert romanized_name("Avlen", _artist("Avlen")) is None
     # Cyrillic names get the hover form only (J1, redesigned), never the parentheses.
     assert romanized_name("Кипелов", _artist("Кипелов", "Kipelov")) is None
     # Nothing Latin to show.
-    assert romanized_name("天門", _artist("天門", "天門")) is None
-    assert romanized_name("天門", None) is None
+    assert romanized_name("星門", _artist("星門", "星門")) is None
+    assert romanized_name("星門", None) is None
     # The name already carries its Latin form.
     assert romanized_name("ナイトメア Nightmare", _artist("ナイトメア", aliases=[{"name": "Nightmare", "locale": "en", "primary": True}])) is None
 
@@ -515,7 +515,7 @@ def _year_rule_evidence(local, remote):
 
 
 def test_a_wrong_tag_year_never_vetoes_a_full_tracklist_match():
-    """Owner 2026-11-21 (Millenium: tagged 1998, MusicBrainz 1995, 9 of 9 tracks)."""
+    """A wrong tag year with every track matching is still a match."""
     full = _year_rule_evidence(_year_rule_album(1998, _MILLENIUM_TITLES), _year_rule_release("1995", [title.lower() for title in _MILLENIUM_TITLES]))
     assert "year" not in full["signals"] and {"track_list", "track_count"} <= full["signals"]
     assert full["level"] == "strong"

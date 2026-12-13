@@ -3,10 +3,13 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { PERFORMANCE_SHARDS } = require('./resolve-ci-shard.cjs');
 const { validatePerformanceChangeImpact } = require('./performance-change-impact.cjs');
+const { quarantineProblems } = require('./performance-quarantine.cjs');
+const { pipelineTriggerErrors } = require('./pipeline-change-class.cjs');
+const sharedAppBatch = require('../performance-shared-app-batch.cjs');
 
-const EXPECTED_TARGET_COUNT = 29;
-const EXPECTED_CASE_COUNT = 61;
-const PERFORMANCE_ARTIFACT_SLOT_COUNT = 17;
+const EXPECTED_TARGET_COUNT = 34;
+const EXPECTED_CASE_COUNT = 73;
+const PERFORMANCE_ARTIFACT_SLOT_COUNT = 19;
 const MATRIX_FIELDS = ['shard', 'fixtureProfile', 'fixtureMode', 'harness', 'basePort', 'targets'];
 const CALIBRATION_POLICY = Object.freeze({
   evidenceMode: 'retained-cohorts',
@@ -24,14 +27,22 @@ const CALIBRATION_POLICY = Object.freeze({
   exceptionsRequireOwnerApproval: true,
 });
 const SHARD_DEFINITIONS = Object.freeze([
-  { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,artist-family,search-all-artists,utility-rules,selected-artist,edit-tags-post-edit,cover-lookup,album-title-search,track-title-search,search-browse,root-album-browse,artist-tree-scroll-navigation,app-open-all-artists,notification-history,rules-focused,paired-search-calibration' },
+  { shard: 'synthetic-production-library-3', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-tree-scroll-navigation' },
+  { shard: 'synthetic-production-library-2', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'edit-tags-post-edit,search-all-artists,artist-family,notification-history,search-during-scan' },
+  { shard: 'synthetic-production-library-1', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'selected-artist,cover-lookup,search-browse,edit-tags-split-merge,loose-tracks-open' },
+  { shard: 'synthetic-production-library-4', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'edit-tags-api-consecutive,cold-start' },
+  { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
+  { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
+  { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,app-open-all-artists,root-album-browse,paired-search-calibration,utility-rules,album-title-search,track-title-search,gallery-source-switch' },
   { shard: 'utility-problematic-files', fixtureProfile: 'utility-problematic-files', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4253', targets: 'utility-problematic-files,problematic-files-focused' },
   { shard: 'playback-media', fixtureProfile: 'playback-media', fixtureMode: 'generated-isolated', harness: 'managed-app', basePort: '4213', targets: 'playback-start,gapless-playback' },
-  { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
-  { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
 ]);
 const FIXTURE_DOWNLOAD_PROFILES = Object.freeze({
   'synthetic-large-library': 'synthetic-large-library',
+  'synthetic-production-library-1': 'synthetic-large-library',
+  'synthetic-production-library-2': 'synthetic-large-library',
+  'synthetic-production-library-3': 'synthetic-large-library',
+  'synthetic-production-library-4': 'synthetic-large-library',
   'utility-problematic-files': 'utility-problematic-files',
   'playback-media': 'synthetic-large-library',
   'scan-library': 'synthetic-large-library',
@@ -109,11 +120,19 @@ function validateRegistry(errors, contract, runnerModule, testDataMatrix) {
   for (const target of targets) {
     if (target.workers !== 1) errors.push(`performance target ${target.name} must use one worker`);
     if (!target.defaultMember) errors.push(`performance target ${target.name} must be a default member`);
-    if (target.calibrationState === 'uncalibrated' && target.blocking !== false) {
-      errors.push(`uncalibrated performance target ${target.name} must remain nonblocking`);
+    const runnerScale = runnerModule?.PERFORMANCE_TARGETS?.[target.name]?.env?.ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET;
+    if (target.fixtureScale !== runnerScale) {
+      errors.push(`performance target ${target.name} fixtureScale disagrees with its runner scale preset`);
     }
+    // Owner-approved (2026-11-29): every performance target blocks the pipeline on a hard-fail.
+    if (target.blocking !== true) errors.push(`performance target ${target.name} must be blocking`);
   }
   const runnerTargets = runnerModule?.PERFORMANCE_TARGETS || {}; if (JSON.stringify(Object.keys(runnerTargets).filter((name) => names.includes(name))) !== JSON.stringify(names)) errors.push('performance runner registry disagrees with reviewed target contract'); const defaultNames = runnerModule?._private?.listDefaultPerformanceTargets?.().map((target) => target.aliasNames?.[0] || target.specPath) || []; if (JSON.stringify(defaultNames.filter((name) => names.includes(name))) !== JSON.stringify(names)) errors.push('performance runner default group disagrees with reviewed target contract'); const ownedKeys = cases.map(caseKey);
+  for (const entry of cases) {
+    if (entry.quarantine !== undefined) {
+      for (const problem of quarantineProblems(entry.quarantine)) errors.push(`performance case ${caseKey(entry)} ${problem}`);
+    }
+  }
   if (new Set(ownedKeys).size !== ownedKeys.length) errors.push('duplicate performance case ownership');
   const matrixKeys = new Set((testDataMatrix || []).map(caseKey));
   for (const key of ownedKeys) if (!matrixKeys.has(key)) errors.push(`performance case is missing from the test-data matrix: ${key}`);
@@ -121,7 +140,7 @@ function validateRegistry(errors, contract, runnerModule, testDataMatrix) {
 
 function validateShardRows(errors, rawRows, contract) {
   const rows = rawRows.map((row) => Object.fromEntries(MATRIX_FIELDS.map((field) => [field, row[field]])));
-  if (rows.length !== SHARD_DEFINITIONS.length) errors.push('performance matrix must contain exactly five profile runners');
+  if (rows.length !== SHARD_DEFINITIONS.length) errors.push(`performance matrix must contain exactly ${SHARD_DEFINITIONS.length} profile runners`);
   if (JSON.stringify(rows) !== JSON.stringify(expectedRows())) errors.push('performance shard rows disagree with the reviewed compatible allocation');
   const targetsByName = new Map((contract.targets || []).map((target) => [target.name, target]));
   const owned = [];
@@ -141,6 +160,10 @@ function validateShardRows(errors, rawRows, contract) {
       if (target.fixtureProfile !== row.fixtureProfile || target.fixtureMode !== row.fixtureMode || !compatibleHarness) {
         errors.push(`performance shard ${row.shard} contains incompatible fixture or harness target ${name}`);
       }
+      const expectedScale = row.shard.startsWith('synthetic-production-library-') ? 'production-calibration' : undefined;
+      if (target.fixtureScale !== expectedScale) {
+        errors.push(`performance shard ${row.shard} contains target ${name} for the wrong library size`);
+      }
     }
     for (let slot = names.length + 1; slot <= PERFORMANCE_ARTIFACT_SLOT_COUNT; slot += 1) {
       if (row[`target${slot}`] !== 'none') errors.push(`performance shard ${row.shard} must fill unused artifact slots with none`);
@@ -149,7 +172,7 @@ function validateShardRows(errors, rawRows, contract) {
   const registered = (contract.targets || []).map((target) => target.name);
   if (owned.length !== registered.length || new Set(owned).size !== registered.length
     || registered.some((name) => !owned.includes(name))) {
-    errors.push('all 29 performance targets must be owned exactly once across five profile runners');
+    errors.push(`all ${EXPECTED_TARGET_COUNT} performance targets must be owned exactly once across ${SHARD_DEFINITIONS.length} profile runners`);
   }
 }
 
@@ -170,7 +193,6 @@ function validateWorkflowContract(workflow, contract, runnerModule, testDataMatr
     [/name:\s*["']E2E Performance: \$\{\{\s*matrix\.shard\s*\}\}["']/, 'visible shard job name'],
     [/runs-on:\s*windows-2025/, 'Windows 2025 runner'],
     [/fail-fast:\s*false/, 'fail-fast false'],
-    [/max-parallel:\s*4/, 'maximum parallel four'],
     [/github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository/, 'same-repository guard'],
     [/run-performance-shard\.ps1/, 'sequential shard runner'],
     [/Targets\s*=\s*["']\$\{\{\s*steps\.shard\.outputs\.targets\s*\}\}["']/, 'resolved shard targets'],
@@ -180,11 +202,19 @@ function validateWorkflowContract(workflow, contract, runnerModule, testDataMatr
   ];
   for (const [pattern, label] of patterns) if (!pattern.test(job)) errors.push(`performance workflow is missing ${label}`);
   if (/continue-on-error:/.test(job)) errors.push('performance process failures must not be hidden');
+  // Every performance job takes a runner at once, however many the plan has (owner, 2026-12-08).
+  if (/max-parallel:/.test(job)) errors.push('performance jobs must not be throttled by max-parallel');
   const trustedCheckout = namedWorkflowStep(job, 'Checkout trusted fixture downloader');
   const fixtureFetch = namedWorkflowStep(job, 'Fetch immutable performance fixture');
   if (/\n\s+if:/.test(trustedCheckout) || /\n\s+if:/.test(fixtureFetch)) errors.push('trusted fixture seed must be fetched for every performance shard');
-  if (!/github\.event\.pull_request\.base\.sha/.test(job) || !/path:\s*album-haven-trusted-ci/.test(job)) errors.push('performance shards must use a trusted base checkout');
+  if (!/TRUSTED_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha \|\| github\.event\.merge_group\.base_sha \|\| github\.event\.before\s*\}\}/.test(trustedCheckout)
+    || !/TRUSTED_ROOT:\s*\$\{\{\s*github\.workspace\s*\}\}\\album-haven-trusted-ci\s/.test(trustedCheckout)
+    || /secrets\./.test(trustedCheckout)) errors.push('performance shards must use a trusted base checkout');
   if (!/-Profile\s+\$\{\{\s*matrix\.shard\s*==\s*'utility-problematic-files'\s*&&\s*'utility-problematic-files'\s*\|\|\s*'synthetic-large-library'\s*\}\}/.test(fixtureFetch)) errors.push('performance fixture fetch must use the static reviewed download-profile mapping');
+  if (!/-Release\s+\$\{\{\s*startsWith\(matrix\.shard,\s*'synthetic-production-library-'\)\s*&&\s*'fixtures-v1\.0\.30-production-calibration'\s*\|\|\s*'fixtures-v1\.0\.30'\s*\}\}/.test(fixtureFetch)
+    || !/-ManifestSha256\s+\$\{\{\s*startsWith\(matrix\.shard,\s*'synthetic-production-library-'\)\s*&&\s*'[0-9A-F]{64}'\s*\|\|\s*'[0-9A-F]{64}'\s*\}\}/.test(fixtureFetch)) {
+    errors.push('performance fixture fetch must pin the reviewed release for each shard library size');
+  }
   if (!/generated-isolated[\s\S]*ALBUM_HAVEN_APPROVED_COVER_ROOT[\s\S]*ALBUM_HAVEN_FIXTURE_ROOT[\s\S]*ALBUM_HAVEN_MEDIA_ROOT/.test(job)) errors.push('generated shards must isolate a verified released cover seed from runtime fixture roots');
   if (job.indexOf('Fetch immutable performance fixture') > job.indexOf('Install Node dependencies')
     || job.indexOf('Fetch immutable performance fixture') > job.indexOf('Resolve performance shard configuration')
@@ -200,9 +230,7 @@ function validateWorkflowContract(workflow, contract, runnerModule, testDataMatr
     if (!diagnosticsPattern.test(job)) errors.push(`performance diagnostics artifact slot ${slot} is missing`);
     if (!foundationPattern.test(job)) errors.push(`performance foundation artifact slot ${slot} is missing`);
   }
-  if (/^\s{2}(?:push|schedule|workflow_dispatch|pull_request_target):/m.test(workflow)) {
-    errors.push('PR gates workflow must remain pull-request-only');
-  }
+  errors.push(...pipelineTriggerErrors(workflow));
   return errors;
 }
 
@@ -215,25 +243,27 @@ function parseListOutput(output, config) {
   return cases;
 }
 
+// `playwright test --list` for one config, optionally narrowed to spec paths and a grep.
+function listPlaywrightCases(repoRoot, spawnSyncFn, config, selection = []) {
+  const cliPath = path.join(repoRoot, 'node_modules', '@playwright', 'test', 'cli.js');
+  const result = spawnSyncFn(process.execPath, [cliPath, 'test', '--list', '--reporter=line', `--config=${config}`, ...selection], {
+    cwd: repoRoot,
+    env: { ...process.env, ALBUM_HAVEN_PLAYWRIGHT_INVENTORY_DISCOVERY: '1', PLAYWRIGHT_MANAGED_APP: '1' },
+    encoding: 'utf8',
+    stdio: 'pipe',
+    windowsHide: true,
+  });
+  if (result.error || result.signal || result.status !== 0) {
+    const detail = String(result.stderr || result.stdout || result.error?.message || '').trim();
+    throw new Error(`Playwright performance discovery failed for ${[config, ...selection].join(' ')}${detail ? `: ${detail}` : ''}`);
+  }
+  return parseListOutput(result.stdout, config);
+}
+
 function discoverPerformanceCases(contract, options = {}) {
   const repoRoot = path.resolve(options.repoRoot || path.join(__dirname, '..', '..'));
-  const spawnSyncFn = options.spawnSyncFn || spawnSync;
   const configs = [...new Set((contract.targets || []).flatMap((target) => (target.cases || []).map((ownedCase) => ownedCase.config)))];
-  const cliPath = path.join(repoRoot, 'node_modules', '@playwright', 'test', 'cli.js');
-  return configs.flatMap((config) => {
-    const result = spawnSyncFn(process.execPath, [cliPath, 'test', '--list', '--reporter=line', `--config=${config}`], {
-      cwd: repoRoot,
-      env: { ...process.env, ALBUM_HAVEN_PLAYWRIGHT_INVENTORY_DISCOVERY: '1', PLAYWRIGHT_MANAGED_APP: '1' },
-      encoding: 'utf8',
-      stdio: 'pipe',
-      windowsHide: true,
-    });
-    if (result.error || result.signal || result.status !== 0) {
-      const detail = String(result.stderr || result.stdout || result.error?.message || '').trim();
-      throw new Error(`Playwright performance discovery failed for ${config}${detail ? `: ${detail}` : ''}`);
-    }
-    return parseListOutput(result.stdout, config);
-  });
+  return configs.flatMap((config) => listPlaywrightCases(repoRoot, options.spawnSyncFn || spawnSync, config));
 }
 
 function validateDiscoveredCases(contract, discoveredCases) {
@@ -246,6 +276,27 @@ function validateDiscoveredCases(contract, discoveredCases) {
   const discoveredSet = new Set(discoveredKeys);
   for (const key of discoveredSet) if (!ownedSet.has(key)) errors.push(`unowned discovered performance case: ${key}`);
   for (const key of ownedSet) if (!discoveredSet.has(key)) errors.push(`undiscovered owned performance case: ${key}`);
+  return errors;
+}
+
+// A shared-app batch must run exactly its members' own cases, in the order they run one at a time.
+function validateSharedAppBatchSelections(runnerModule, options = {}) {
+  const repoRoot = path.resolve(options.repoRoot || path.join(__dirname, '..', '..'));
+  const spawnSyncFn = options.spawnSyncFn || spawnSync;
+  const errors = [];
+  for (const [batch, names] of Object.entries(sharedAppBatch.SHARED_APP_BATCHES)) {
+    const targets = names.map((name) => runnerModule.PERFORMANCE_TARGETS[name]);
+    const runnerArgs = runnerModule._private.buildTargetRunnerArgs(targets[0], {});
+    const config = runnerArgs[runnerArgs.indexOf('-c') + 1];
+    const listKeys = (specPaths, grep) => listPlaywrightCases(
+      repoRoot, spawnSyncFn, config, [...specPaths, ...(grep ? [`--grep=${grep}`] : [])],
+    ).map(caseKey);
+    const batched = listKeys(sharedAppBatch.sharedAppBatchSpecPaths(targets), sharedAppBatch.sharedAppBatchGrep(targets));
+    const alone = targets.flatMap((target) => listKeys([target.specPath], target.grep));
+    if (batched.length === 0 || JSON.stringify(batched) !== JSON.stringify(alone)) {
+      errors.push(`shared-app batch ${batch} selects ${batched.length} cases, not its members' ${alone.length} cases in order`);
+    }
+  }
   return errors;
 }
 
@@ -269,6 +320,7 @@ module.exports = {
   parseStaticPerformanceMatrix,
   performanceJobSource,
   validateDiscoveredCases,
+  validateSharedAppBatchSelections,
   validateWorkflowContract,
 };
 
@@ -281,12 +333,15 @@ if (require.main === module) {
       inputs.changeImpact,
       inputs.contract.targets.map(({ name }) => name),
     ));
-    if (process.argv.includes('--list')) errors.push(...validateDiscoveredCases(inputs.contract, discoverPerformanceCases(inputs.contract, { repoRoot })));
+    if (process.argv.includes('--list')) {
+      errors.push(...validateDiscoveredCases(inputs.contract, discoverPerformanceCases(inputs.contract, { repoRoot })));
+      errors.push(...validateSharedAppBatchSelections(inputs.runnerModule, { repoRoot }));
+    }
     if (errors.length > 0) {
       for (const error of errors) process.stderr.write(`${error}\n`);
       process.exitCode = 1;
     } else {
-      process.stdout.write(`performance matrix: 5 profile runners, ${EXPECTED_TARGET_COUNT} targets, ${EXPECTED_CASE_COUNT} cases\n`);
+      process.stdout.write(`performance matrix: ${SHARD_DEFINITIONS.length} profile runners, ${EXPECTED_TARGET_COUNT} targets, ${EXPECTED_CASE_COUNT} cases\n`);
     }
   } catch (error) {
     process.stderr.write(`${error?.message || error}\n`);

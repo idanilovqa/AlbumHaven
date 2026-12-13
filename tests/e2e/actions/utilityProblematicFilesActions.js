@@ -817,26 +817,69 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   // The answered search found nothing: the list and the detail both say "Nothing found." ("Searching..." or
   // "Loading more results…" is a search still running, never its answer; BUGFIX-13).
   async waitForNoSearchResults(searchTerm, options = {}) {
-    await this.utilityProblematicFilesTab.waitForPageCondition((expected) => {
-      if (typeof state === 'undefined') return false;
-      if ((state.utility?.searchQuery || '') !== expected.term) return false;
-      if (state.utility?.problematicServerSearchPendingQuery) return false;
-      const text = (selector) => Array.from(document.querySelectorAll(selector))
-        .map((element) => String(element.textContent || '').trim());
-      const listTexts = text(expected.listEmptyStateSelector);
-      const detailTexts = text(expected.detailEmptyStateSelector);
-      return document.querySelectorAll(expected.listItemSelector).length === 0
-        && listTexts.length === 1 && listTexts[0] === expected.nothingFound
-        && detailTexts.length === 1 && detailTexts[0] === expected.nothingFound;
-    }, {
-      timeout: options.timeout || 60000,
-    }, {
+    const expected = {
       term: searchTerm,
       nothingFound: this.utilityProblematicFilesTab.nothingFoundText,
       listItemSelector: this.utilityProblematicFilesTab.listItemSelector,
       listEmptyStateSelector: this.utilityProblematicFilesTab.listEmptyStateSelector,
       detailEmptyStateSelector: this.utilityProblematicFilesTab.detailEmptyStateSelector,
-    });
+    };
+    // Every clause the answer needs, by name: a timeout reports the ones still false.
+    const readClauses = (value) => {
+      if (typeof state === 'undefined') return { runtimeLoaded: false };
+      const text = (selector) => Array.from(document.querySelectorAll(selector))
+        .map((element) => String(element.textContent || '').trim());
+      const listTexts = text(value.listEmptyStateSelector);
+      const detailTexts = text(value.detailEmptyStateSelector);
+      return {
+        runtimeLoaded: true,
+        searchQuery: (state.utility?.searchQuery || '') === value.term,
+        searchAnswered: !state.utility?.problematicServerSearchPendingQuery,
+        noListedAlbum: document.querySelectorAll(value.listItemSelector).length === 0,
+        listSaysNothingFound: listTexts.length === 1 && listTexts[0] === value.nothingFound,
+        detailSaysNothingFound: detailTexts.length === 1 && detailTexts[0] === value.nothingFound,
+      };
+    };
+    const page = this.utilityProblematicFilesTab.page;
+    const clausesExpression = `(${readClauses})(${JSON.stringify(expected)})`;
+    try {
+      await this.utilityProblematicFilesTab.waitForPageCondition(
+        `Object.values(${clausesExpression}).every(Boolean)`,
+        { timeout: options.timeout || 60000 },
+      );
+    } catch (error) {
+      // What the page held when the answer did not come (FTC-UTIL-PROBLEMS-001).
+      // parity-check: allow-read-only-measurement-evaluate -- read which checks of the answer are still false
+      const clauses = await page.evaluate(clausesExpression).catch((clauseError) => ({ unavailable: String(clauseError) }));
+      // parity-check: allow-read-only-measurement-evaluate -- read the search state after the wait timed out
+      const snapshot = await page.evaluate((value) => {
+        const utility = typeof state === 'undefined' ? null : state.utility;
+        const keys = (items) => Array.from(items || [], (item) => [item?.key, item?.pending === true]);
+        return {
+          state: utility && {
+            activeTab: utility.activeTab,
+            searchQuery: utility.searchQuery,
+            loaded: utility.loaded,
+            loading: utility.loading,
+            pendingQuery: utility.problematicServerSearchPendingQuery,
+            settledQuery: utility.problematicServerSearchSettledQuery,
+            cachedQueries: Object.keys(utility.problematicServerSearchCache || {}),
+            summaryToken: utility.problematicSummaryRequestToken,
+            searchToken: utility.problematicServerSearchRequestToken,
+            pageItems: keys(utility.problematicFiles),
+            searchItems: keys(utility.problematicServerSearchItems),
+            settledSaves: Array.from(utility.problematicSettledSaves || [], (save) => [save.originalKey, save.hold || null]),
+          },
+          listedKeys: Array.from(document.querySelectorAll(value.listItemSelector),
+            (element) => element.getAttribute('data-problematic-album-key')),
+          listText: String(document.querySelector(value.listEmptyStateSelector)?.textContent || '').trim(),
+          detailText: String(document.querySelector(value.detailEmptyStateSelector)?.textContent || '').trim(),
+        };
+      }, expected).catch((snapshotError) => ({ unavailable: String(snapshotError) }));
+      error.message = `${error.message}\nProblematic Files search clauses: ${JSON.stringify(clauses)}`
+        + `\nProblematic Files search state: ${JSON.stringify(snapshot)}`;
+      throw error;
+    }
     await expect(this.utilityProblematicFilesTab.listEmptyState).toHaveText(this.utilityProblematicFilesTab.nothingFoundText);
   }
 

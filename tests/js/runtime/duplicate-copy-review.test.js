@@ -225,12 +225,11 @@ function loadAlbumComposition() {
   return { c, els, renderedTracks };
 }
 
-test('actual Album Details appends safe review for redacted paths without replacing ordinary tracks', () => {
+test('actual Album Details never shows the duplicate copies review table; it belongs to Problematic Files', () => {
   const { c, els, renderedTracks } = loadAlbumComposition();
   const input = { ...album(), key: 'release', duplicate_sources: [], tracks: [{ track_ref: 'ordinary-ref', title: 'Ordinary' }] };
-  const expected = c.buildDuplicateCopyReviewHtml(input, 'album-duplicate-review');
   c.renderTrackModalRelease(input);
-  assert.equal(els.list.innerHTML, '<div data-existing-tracks>Existing playback tracks</div>' + expected);
+  assert.equal(els.list.innerHTML, '<div data-existing-tracks>Existing playback tracks</div>');
   assert.equal(renderedTracks.length, 1);
   assert.equal(renderedTracks[0], input.tracks);
   assert.equal(input.tracks[0].track_ref, 'ordinary-ref');

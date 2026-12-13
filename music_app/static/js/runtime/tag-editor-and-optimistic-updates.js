@@ -3116,10 +3116,8 @@ function renderTrackModalRelease(album) {
     }
   }
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(album);
-  const duplicateReview = !albumMissing && duplicateSources.length < 2 && album.duplicate_copy_review?.length > 1
-    ? buildDuplicateCopyReviewHtml(album, 'album-duplicate-review')
-    : '';
-  els.list.innerHTML = albumMissing ? '' : buildTrackListHtml(tracks, album, totalLength) + duplicateReview;
+  // Duplicate copies show as the alert and copy tabs only; their review table lives in Problematic Files (owner 2026-12-13).
+  els.list.innerHTML = albumMissing ? '' : buildTrackListHtml(tracks, album, totalLength);
   if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(els.list);
   if (!albumMissing && typeof requestSearchHighlights === 'function') {
     refreshAlbumTrackSearchHighlights(els.list, tracks, album);

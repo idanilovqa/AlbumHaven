@@ -83,6 +83,7 @@
       "js/runtime/optimistic-artist-tree.js",
       "js/runtime/musicbrainz-lookups.js",
       "js/runtime/musicbrainz-corrections.js",
+      "js/runtime/musicbrainz-tag-warnings.js",
       "js/runtime/tag-editor-and-optimistic-updates.js",
       "js/runtime/player-saved-tokens.js",
       "js/runtime/player-state-persistence-helpers.js",
@@ -1598,6 +1599,10 @@
         "js/runtime/utility-renderers-and-actions.js",
         "js/runtime/virtual-artist-grid.js"
       ],
+      "hostReads": []
+    },
+    "js/runtime/musicbrainz-tag-warnings.js": {
+      "requires": [],
       "hostReads": []
     },
     "js/runtime/tag-editor-and-optimistic-updates.js": {

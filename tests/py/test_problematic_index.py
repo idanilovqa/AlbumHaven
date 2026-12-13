@@ -408,17 +408,19 @@ def test_loose_tracks_problem_icon_names_the_track_reasons_its_group_still_lists
     assert all("track_problem_reasons" not in item for item in page)
 
 
-def test_a_first_page_reads_the_index_revision_before_its_items(monkeypatch):
-    """FTC-UTIL-PROBLEMS-014: read before the page, an evaluation committing after it moves the revision /status
-    reports, so the open list reads again; read after it, that evaluation could hide behind the revision."""
+def test_a_first_page_names_its_index_revision_in_its_own_statement(monkeypatch):
+    """FTC-UTIL-PROBLEMS-014: the first page names the index revision it was read at, in the page's own statement
+    (one snapshot with its items, no statement added to the route's budget); an empty page still names it."""
     from contextlib import contextmanager
 
     statements = []
+    answers = [[{"item": None, "pending": False, "reason_types": [], "index_revision": 1765500000000001}]]
 
     class Browse:
         def execute(self, sql, params=None):
-            statements.append("revision" if sql is problematic_index._REVISION_SQL else "page")
-            return SimpleNamespace(fetchone=lambda: {"revision": "1765500000000001"}, fetchall=lambda: [])
+            statements.append((sql, dict(params or {})))
+            rows = answers[0]
+            return SimpleNamespace(fetchone=lambda: rows[0], fetchall=lambda: rows)
 
     @contextmanager
     def browse_lease():
@@ -429,10 +431,14 @@ def test_a_first_page_reads_the_index_revision_before_its_items(monkeypatch):
     repository = SimpleNamespace(_browse_connection_context=browse_lease)
 
     assert problematic_index.read_first_page(repository, limit=50) == ([], [], "1765500000000001")
-    assert statements == ["revision", "page"]
+    assert [sql for sql, _params in statements] == [problematic_index._READ_PAGE_SQL], "one statement, as before"
+    assert statements[0][1]["with_reason_types"] is True
+    assert "problematic_index_state" in problematic_index._READ_PAGE_SQL
     statements.clear()
+    answers[0] = [{"item": None, "pending": False, "reason_types": None, "index_revision": None}]
     assert problematic_index.read_page(repository, limit=50, after=None) == []
-    assert statements == ["page"], "a later page does not read the revision"
+    assert [sql for sql, _params in statements] == [problematic_index._READ_PAGE_SQL]
+    assert statements[0][1]["with_reason_types"] is False, "a later page does not read the revision"
 
 
 def test_the_status_index_revision_is_one_keyed_read_and_none_without_an_index(monkeypatch):

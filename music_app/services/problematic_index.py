@@ -1313,6 +1313,12 @@ _PAGE_FILTER = """
           and (cardinality(%(reasons)s::text[]) = 0 or exists (
             select 1 from jsonb_array_elements_text(coalesce(items.item -> 'problem_reasons', '[]'::jsonb)) reason
             where """ + _FILTER_REASON_SQL.format(reason="reason") + """ = any(%(reasons)s::text[])))"""
+# The index's revision: moved by every evaluation and backfill (``_write``, ``_backfill``); one keyed read.
+_REVISION_OF = """
+    select (extract(epoch from updated_at) * 1000000)::bigint::text as revision from library.problematic_index_state
+    where library_id = ({library}) and status = 'ready'
+"""
+_REVISION_SQL = _REVISION_OF.format(library=_LIBRARY_SQL)
 _READ_PAGE_SQL = f"""
     with library_scope as materialized (select ({_LIBRARY_SQL}) as library_id),
     page as (
@@ -1348,8 +1354,13 @@ _READ_PAGE_SQL = f"""
              cross join lateral jsonb_array_elements_text(coalesce(items.item -> 'problem_reasons', '[]'::jsonb)) reason
              where items.library_id = (select library_id from library_scope)
                and (items.root_id is null or roots.is_active is true)
-           ) end as reason_types
-    from page
+           ) end as reason_types,
+           -- And the index revision, in this statement's snapshot: an evaluation committing after it moves the
+           -- revision /status then reports (FTC-UTIL-PROBLEMS-014).
+           case when %(with_reason_types)s then ({_REVISION_OF.format(library="select library_id from library_scope")})
+             end as index_revision
+    -- An empty page is still one row (its item null), so it still names the revision.
+    from (select) anchor left join page on true
     order by sort_name, sort_artist, sort_year, sort_key
     limit %(limit)s"""
 
@@ -1364,12 +1375,6 @@ def read_page(repository: Any, *, limit: int | None, after: tuple[str, str, str,
     """
     read = _read(repository, limit=limit, after=after, needle=needle, reasons=reasons, with_reason_types=False)
     return None if read is None else read[0]
-
-
-_REVISION_SQL = f"""
-    select (extract(epoch from updated_at) * 1000000)::bigint::text as revision from library.problematic_index_state
-    where library_id = ({_LIBRARY_SQL}) and status = 'ready'
-"""
 
 
 def revision(repository: Any) -> str | None:
@@ -1400,11 +1405,6 @@ def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str
     if not refresh(repository):
         return None
     with repository._browse_connection_context() as connection:
-        # Read before the page: an evaluation that commits after it moves the revision /status then reports.
-        read_at = None
-        if with_reason_types:
-            row = connection.execute(_REVISION_SQL).fetchone()
-            read_at = None if row is None else str(_value(row, "revision"))
         rows = connection.execute(
             _READ_PAGE_SQL,
             {"after": list(after) if after is not None else None, "needle": needle,
@@ -1420,7 +1420,9 @@ def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str
             if (item := _value(row, "item")) is not None
         ]
         reason_types = sorted(str(reason) for reason in (_value(rows[0], "reason_types") or []) if reason) if rows else []
-        return _with_pending_ignores(repository, connection, items), reason_types, read_at
+        read_at = _value(rows[0], "index_revision") if rows else None
+        return (_with_pending_ignores(repository, connection, items), reason_types,
+                None if read_at is None else str(read_at))
 
 
 def _with_pending_ignores(repository: Any, connection: Any, items: list[dict[str, object]]) -> list[dict[str, object]]:

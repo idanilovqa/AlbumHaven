@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.29 - 2026-12-13
+
+- MusicBrainz matching no longer gives up on every queued artist when the local MusicBrainz copy is briefly unreachable. After such a moment the app skips the local copy for a few minutes; jobs that ran in that window were marked as permanently failed on their first try. They now count as a temporary outage and are retried.
+
 ## 0.12.28 - 2026-12-13
 
 - Tests only, no change to the app: the check that an album rename reads the same amount at 2,001 and 6,001 albums no longer fails at random. The test now cleans up (vacuums) its seeded albums itself, as Postgres's background cleanup would. Before, that background cleanup ran at an unpredictable moment, before one measured save and not the other, so the two saves were measured against differently prepared tables. The 25-row limit is unchanged.

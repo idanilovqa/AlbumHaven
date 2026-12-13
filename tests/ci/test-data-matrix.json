@@ -107251,7 +107251,7 @@
     "expectedContracts": [
       "a-one-pixel-resize-after-a-deep-wheel-scroll-keeps-the-top-card-in-place"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -107266,7 +107266,7 @@
     "expectedContracts": [
       "a-one-pixel-resize-during-a-deep-wheel-scroll-keeps-the-top-card-in-place"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",

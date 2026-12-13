@@ -1,4 +1,5 @@
 from __future__ import annotations
+import io
 from pathlib import Path
 import re
 try:
@@ -247,6 +248,18 @@ def _full_tag_aliases(tags: dict[str, object]) -> dict[str, object]:
         if normalized_values:
             aliases[target_key] = normalized_values
     return aliases
+
+
+def preload_tag_formats() -> None:
+    """Load the format modules mutagen.File imports on its first call (0.2-0.4 s on a cold start).
+
+    The start-up warm-up runs this so the first save after a start never pays it (FTC-TAGS-032P). An
+    empty buffer matches no format, so both lookups the save path makes import everything and read nothing.
+    """
+    if MutagenFile is None:
+        return
+    for easy in (True, False):
+        MutagenFile(io.BytesIO(), easy=easy)
 
 
 def read_tags(path: Path) -> dict[str, object]:

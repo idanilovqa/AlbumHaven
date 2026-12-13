@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.38 - 2026-12-13
+
+- Tests only, no change to the app: the check that the full-size cover view keeps a usable preview and recovers through Retry (FTC-COVERS-030) no longer inspects the picture a moment too early. After Retry, the app keeps the small preview on screen while it loads the full-size cover out of sight, then swaps it in. The test used to read the picture as soon as the download finished, so it sometimes caught the preview at the instant of the swap, and the browser reported "The source image cannot be decoded". It now waits until the full-size cover is the one on screen before it checks it. Every check is unchanged.
+
 ## 0.12.30 - 2026-12-13
 
 - Tests only, no change to the app: the phone check that the Admin page opens within 1 second (FTC-SETTINGS-NAV-002) no longer starts its clock while the "Just a sec" start-up screen is still on screen. It used to tap Settings and Admin as soon as Home existed under that screen, so the time it reported included the end of start-up, and once, when start-up ran long, it reported 1.6 seconds. It now waits until the start-up screen is gone, as the owner does, before it taps. The 1 second target and 1.4 second limit are unchanged.

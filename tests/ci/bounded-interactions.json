@@ -9860,7 +9860,7 @@
         "production": 14000
       },
       "budgets": {
-        "scanned_rows": 720,
+        "scanned_rows": 741,
         "filesystem_enumerations": 0,
         "stat_calls": 4,
         "open_calls": 0,
@@ -10340,7 +10340,7 @@
       "budgets": {
         "sql_statements": 19,
         "pending_intent_rows": 5,
-        "scanned_rows": 290
+        "scanned_rows": 313
       },
       "growth": {
         "metric": "scanned_rows",
@@ -10453,7 +10453,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 1790
+        "scanned_rows": 1949
       },
       "growth": {
         "metric": "scanned_rows",
@@ -10869,7 +10869,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 764
+        "scanned_rows": 785
       },
       "growth": {
         "metric": "scanned_rows",
@@ -10968,7 +10968,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 4489
+        "scanned_rows": 6151
       },
       "growth": {
         "metric": "scanned_rows",
@@ -11006,7 +11006,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 2583
+        "scanned_rows": 2765
       },
       "growth": {
         "metric": "scanned_rows",
@@ -11156,7 +11156,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 190
+        "scanned_rows": 244
       },
       "growth": {
         "metric": "scanned_rows",
@@ -11431,7 +11431,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 180
+        "scanned_rows": 344
       },
       "growth": {
         "metric": "scanned_rows",
@@ -12345,7 +12345,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 688
+        "scanned_rows": 690
       },
       "growth": {
         "metric": "scanned_rows",

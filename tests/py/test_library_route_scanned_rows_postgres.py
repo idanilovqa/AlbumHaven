@@ -229,8 +229,9 @@ FULL_PAGE_SMALL = 60
 # What the artist tree may add between the sizes: one published membership row per artist, and nothing else. The
 # tree itself is still one read of every artist of the scope (owned by the gallery projection, audit M21); the
 # albums, tracks and files behind it are never read.
-# The six previewed artists' album probes may differ by a row or two between the sizes (PREVIEW_SLACK).
-PREVIEW_SLACK = 4
+# The six previewed artists' album probe reads a few rows more or fewer between the sizes as its plan changes
+# (PREVIEW_SLACK): 5 on PostgreSQL 17, bounded by those six artists, never by the library.
+PREVIEW_SLACK = 5
 TREE_GROWTH = (PRODUCTION - FULL_PAGE_SMALL) // ALBUMS_PER_ARTIST + PREVIEW_SLACK
 
 

@@ -964,10 +964,15 @@ def _patch_entry_contract(connection, library_id, views, affected_names, *, comp
         where library_id=%s and low_value_keys && %s::text[]""", (library_id, changed_low_keys)).fetchall() if changed_low_keys else []
     entries = _view_entries(views)
     affected_names.update(name for entry in entries for name in entry['artist_names'])
-    # Two deletes, one per GIN index, for the reason _entries_naming_sql gives.
-    for column, keys in (('artist_names', affected_names), ('connection_keys', entry_connections)):
-        connection.execute(f"""delete from {_entry_table(compatibility)}
-            where library_id=%s and {column} && %s::text[]""", (library_id, sorted(keys)))
+    # One delete whose rows each GIN index finds on its own branch, for the reason _entries_naming_sql gives.
+    table = _entry_table(compatibility)
+    connection.execute(f"""with doomed as (
+          select section,entry_key from {table} where library_id=%(library_id)s and artist_names && %(names)s::text[]
+          union
+          select section,entry_key from {table} where library_id=%(library_id)s and connection_keys && %(connections)s::text[])
+        delete from {table} entry using doomed where entry.library_id=%(library_id)s
+          and entry.section=doomed.section and entry.entry_key=doomed.entry_key""",
+        {'library_id': library_id, 'names': sorted(affected_names), 'connections': sorted(entry_connections)})
     _upsert_entries(connection, library_id, entries, compatibility=compatibility)
     previous_entries.extend(_refresh_low_value_family_references(connection, library_id, views, canonical_low_names, compatibility=compatibility))
     _upsert_entries(connection, library_id, _view_entries(views), compatibility=compatibility)

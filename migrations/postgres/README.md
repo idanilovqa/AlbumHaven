@@ -608,6 +608,15 @@ with the square of the loose files. Such a mark now takes the row lock the
 update took and returns. The migration changes no rows. Rollback: reapply
 0188's function body.
 
+Migration `0378_index_casefold_sensitive_track_files.sql` adds a partial index
+of the track files whose album or album-artist text holds a character that
+PostgreSQL 17's lower() and casefold() treat differently. The duplicate
+candidate read takes those files on 17 only, and without an index it walked
+every track file on each album-details or Edit Tags folder read. The predicate
+is that read's filter verbatim, so the read scans only the indexed files. Delete
+it with the PostgreSQL 17 arm (P9-CI-024). The migration changes no rows.
+Rollback: drop the index.
+
 Migration `0171_create_musicbrainz_artist_enrichment.sql` uses a reserved number:
 `0099` through `0170` are already taken by unmerged branches or recorded in the
 production ledger, so it skips them instead of colliding. It adds the bounded

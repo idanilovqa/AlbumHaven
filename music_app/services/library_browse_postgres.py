@@ -4371,9 +4371,6 @@ class PostgresLibraryBrowseRepository:
     def alias_to_canonical_for_names(self, artist_names: Iterable[object]) -> dict[str, object]:
         """The relation aliases of ``artist_names`` (with their families), read by key (owner, 12-04)."""
         with self._browse_connection_context() as connection:
-            # Keyed by name: a small library's statistics would scan whole tables instead. The lease's
-            # transaction ends with this read, and the setting with it.
-            connection.execute("SET LOCAL enable_seqscan = off")
             relation_alias_maps = self._load_keyed_alias_maps(connection=connection)
             include_alias_names(relation_alias_maps, artist_names)
         return dict(relation_alias_maps.get("alias_to_canonical") or {})
@@ -4512,12 +4509,12 @@ class PostgresLibraryBrowseRepository:
 
     def _load_album_rows_by_track_paths(self, track_paths: set[str]) -> list[object]:
         # Cover Look Up runs this on every open; a fresh connection cost 150-350 ms, the query under 2 ms.
-        # Keyed by path: a small library's statistics would scan whole tables instead.
         with self._browse_connection_context() as connection:
-            return read_without_sequential_scans(connection, lambda: list(connection.execute(
+            cursor = connection.execute(
                 _album_rows_by_track_paths_sql(),
                 {"track_paths": sorted(track_paths)},
-            ).fetchall()), reset=False)
+            )
+            return list(cursor.fetchall())
 
     def _load_problematic_file_rows(
         self,

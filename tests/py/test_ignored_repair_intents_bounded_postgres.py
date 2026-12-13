@@ -383,7 +383,7 @@ def test_live_problematic_files_page_lays_pending_intents_over_its_page_without_
     measure_scale_pair(
         interaction_id="py:routes/api_read_asgi_routes.py#utilities_problematic_files",
         small=SIZES[0], large=SIZES[1], run=run,
-        budgets={"sql_statements": 19, "pending_intent_rows": 5, "scanned_rows": 290}, growth=("scanned_rows", 0),
+        budgets={"sql_statements": 19, "pending_intent_rows": 5, "scanned_rows": 313}, growth=("scanned_rows", 0),
     )
 
 

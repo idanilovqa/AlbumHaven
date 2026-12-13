@@ -9,6 +9,7 @@ from typing import Any
 
 from music_app.services.musicbrainz_album_credit_match import credited_artist
 from music_app.services.musicbrainz_evidence import (
+    has_non_latin_letters,
     name_relation,
     same_collaboration,
     SPECIAL_PURPOSE_ARTISTS,
@@ -1079,9 +1080,10 @@ def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror)
             or not album.get("tracks") or evidence["remote"].get("tracks"):
         return False
     current, best, tried = evidence, None, []
+    non_latin = has_non_latin_letters(album.get("title"), *(track.get("title") for track in album["tracks"]))
     while True:
         tracks = mirror.call("release_group_tracks", current["group"]["id"], track_count=len(album["tracks"]),
-                             exclude=tuple(tried))
+                             exclude=tuple(tried), non_latin=non_latin)
         if tracks is None:
             break
         if tracks.get("tracks"):

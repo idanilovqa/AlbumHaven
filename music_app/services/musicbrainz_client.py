@@ -574,7 +574,7 @@ class MusicBrainzClient:
         group = _valid_mbid(release_group_id)
         if not group:
             return {"classification": "invalid_request", "tracks": []}
-        query = urllib.parse.urlencode({"release-group": group, "inc": "media", "fmt": "json", "limit": 25})
+        query = urllib.parse.urlencode({"release-group": group, "inc": "media", "fmt": "json", "limit": 100})
         payload, transport = self.get_json(f"{self.base_url}/release?{query}", self.user_agent)
         if not isinstance(payload, dict):
             return {"classification": _transport_classification(transport), "tracks": [], "transport": transport}
@@ -616,7 +616,7 @@ class MusicBrainzClient:
         group = _valid_mbid(release_group_id)
         if not group:
             return {"classification": "invalid_request"}
-        query = urllib.parse.urlencode({"release-group": group, "inc": "media", "fmt": "json", "limit": 25})
+        query = urllib.parse.urlencode({"release-group": group, "inc": "media", "fmt": "json", "limit": 100})
         payload, transport = self.get_json(f"{self.base_url}/release?{query}", self.user_agent)
         if not isinstance(payload, dict):
             return {"classification": _transport_classification(transport), "transport": transport}

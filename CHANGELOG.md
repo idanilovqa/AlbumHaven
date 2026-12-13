@@ -4,6 +4,10 @@
 
 - Tests only, no change to the app: the Cover Look Up test FTC-COVERS-028 no longer misses a reopen that appears at once. Its frame recorders now wait for one more painted frame before they stop, so a screen drawn from cached results is still checked.
 
+## 0.12.15 - 2026-12-12
+
+- Tests only, no change to the app: the Artist Family test (FTC-ARTIST-FAMILY-019) no longer gives up on a visible album right after opening an artist. The gallery scroll helper now decides whether the gallery is already at its top or bottom from the same layout it measured the album in. It used to check a later one, after the gallery had jumped back to the top.
+
 ## 0.12.14 - 2026-12-12
 
 - Tests only, no change to the app: the long loop test (FTC-UTIL-LOOPS-021) measures the bottom player and the saved-loop buttons only after their animations end, and it deletes the loops it saved even when it fails, so a retry starts from an empty Loops tab.

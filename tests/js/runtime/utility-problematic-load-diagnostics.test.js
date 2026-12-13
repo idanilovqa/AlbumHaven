@@ -3213,6 +3213,52 @@ test('pending tag save settles before preview navigation uses refreshed canonica
   }
 });
 
+// FTC-TAGS-020 (12-13, runs 49075972246 and 49076496242): a track moved by a split is opened from its new
+// album while the save runs. The save's own refresh reads the list right after the commit, while the index
+// still serves the source album's row from before the move (`pending`, still listing the moved track).
+test('a list read before the index evaluated a split keeps the moved track on its opened album', async () => {
+  const h = createTargetNavigationHarness();
+  const moved = '/synthetic/source/moved.flac';
+  const remaining = '/synthetic/source/remaining.flac';
+  const source = { key: 'source', name: 'Source', detail_loaded: false,
+    track_paths: [moved, remaining], problematic_track_paths: [moved, remaining] };
+  const split = { key: 'source5', name: 'Source5', detail_loaded: false,
+    track_paths: [moved], problematic_track_paths: [moved] };
+  const save = createDeferred();
+  h.context.fetch = async (url) => {
+    h.requests.push(String(url));
+    const key = new URL(String(url), 'http://synthetic.test').searchParams.get('album_key');
+    if (key) {
+      return h.response({ ...(key === split.key ? split : source), detail_loaded: true,
+        tracks: [{ path: moved, title: 'Moved' }], repair_preview_rows: [], track_problem_rows: [] });
+    }
+    // The row the save changed, as the index held it before evaluating the change.
+    return h.response({ complete: true, has_more: false, items: [{ ...source, pending: true }] });
+  };
+  Object.assign(h.context.state.utility, {
+    loaded: true,
+    problematicFilesComplete: true,
+    problematicFiles: [source],
+    pendingProblematicSaveTasks: {
+      edit: { promise: save.promise, acceptedPromise: Promise.resolve(), trackPaths: [moved], optimisticAlbums: [split] },
+    },
+  });
+
+  const navigation = h.context.openUtilityModalForTrack(moved);
+  assert.equal(h.context.state.utility.selectedProblematicKey, split.key);
+  // The save completed: its refresh commits the read.
+  await h.context.loadProblematicFiles(true, { render: false });
+  assert.equal(h.context.state.utility.selectedProblematicKey, split.key);
+  assert.ok(h.context.state.utility.problematicFiles.some((item) => item.key === split.key),
+    'a read from before the save evaluated cannot drop the album the save moved the track to');
+  save.resolve();
+  await navigation;
+
+  assert.equal(h.context.state.utility.selectedProblematicKey, split.key,
+    'the pending row of the source album does not take the moved track back');
+  assert.ok(h.opens.every((open) => open.key === split.key), JSON.stringify(h.opens));
+});
+
 test('full summary continuation retains an in-flight target detail when summary content is unchanged', async () => {
   const h = createTargetNavigationHarness();
   const detailResponse = createDeferred();

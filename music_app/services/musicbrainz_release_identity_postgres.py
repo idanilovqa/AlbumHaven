@@ -424,6 +424,46 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         notify_searchable_values_changed(self._database_url, album_keys)
         return len(album_keys)
 
+    def repair_original_years(self, *, limit: int = 500, observed_at: datetime) -> dict[str, object] | None:
+        """One keyed batch of the one-time original-year repair (0289): the library's automatic
+        album decisions recomputed under the current year rule from the stored release groups
+        and releases, with their original-year proposals, whose change marks the album for the
+        corrections refresh. The batch and its cursor commit together. Its progress, or None
+        once the completion marker is set."""
+        observed = _aware_utc(observed_at)
+        params = {"limit": max(1, min(int(limit), 1000)), "observed_at": observed}
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                connection.execute(_START_YEAR_REPAIR, params)
+                state = _row_mapping(connection.execute(_CLAIM_YEAR_REPAIR, params).fetchone())
+                if not state or state.get("completed_at") is not None:
+                    return None
+                rows = [_row_mapping(row) for row in connection.execute(
+                    _YEAR_REPAIR_BATCH, {**params, "library_id": state["library_id"],
+                                         "after": state.get("after_album_key")}).fetchall()]
+                changed = []
+                for row in rows:
+                    years = album_years(
+                        {"first_release_date": row.get("first_release_date"), "title": row.get("group_title"),
+                         "secondary_types": row.get("secondary_types") or []} if row.get("first_release_date") else None,
+                        {"date": row.get("release_date"), "title": row.get("release_title"),
+                         "disambiguation": row.get("release_disambiguation")} if row.get("release_title") else None,
+                        album_title=row.get("album_title"), tag_year=row.get("tag_year"))
+                    if years != (row.get("original_year"), row.get("edition_year"), row.get("edition_kind")):
+                        changed.append({"library_id": row["library_id"], "album_key": row["album_key"],
+                                        "album_id": row["album_id"], "original_year": years[0],
+                                        "edition_year": years[1], "edition_kind": years[2]})
+                if changed:
+                    connection.execute(_STORE_REPAIRED_YEARS, {"rows": json.dumps(changed)})
+                    connection.execute(_REPLACE_YEAR_PROPOSALS, {
+                        "album_ids": [row["album_id"] for row in changed], "observed_at": observed})
+                progress = _row_mapping(connection.execute(_ADVANCE_YEAR_REPAIR, {
+                    "library_id": state["library_id"], "checked": len(rows), "repaired": len(changed),
+                    "after": rows[-1]["album_key"] if rows else state.get("after_album_key"),
+                    "completed": len(rows) < params["limit"], "observed_at": observed}).fetchone())
+        return {"checked": int(progress["checked_decisions"]), "total": int(progress["total_decisions"]),
+                "repaired": int(progress["repaired_decisions"]), "completed": progress["completed_at"] is not None}
+
     def unsized_series(self, *, limit: int, now: datetime) -> list[str]:
         """Series whose size can still decide their kind, never counted or last counted more
         than 30 days ago, and not failed in the last day; never counted first. A series its
@@ -588,6 +628,65 @@ _MANUAL_YEAR_SOURCES = """
     left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
     where albums.id = any(%(album_ids)s::bigint[]) and decision.decision_source = 'manual'
 """
+
+# The one-time original-year repair (0289). Its row is started once, counting the library's
+# automatic album decisions; a completed row is the marker that it never runs again.
+_START_YEAR_REPAIR = _active_library_cte() + """
+    insert into library.musicbrainz_original_year_repair (library_id, total_decisions, started_at)
+    select active_library.library_id,
+           (select count(*) from library.local_album_musicbrainz_releases decision
+            where decision.library_id = active_library.library_id and decision.decision_source = 'automatic'),
+           %(observed_at)s
+    from active_library
+    where not exists (select 1 from library.musicbrainz_original_year_repair repair
+                      where repair.library_id = active_library.library_id)
+    on conflict (library_id) do nothing
+"""
+
+# The repair's row, locked: one batch at a time, whichever worker runs it.
+_CLAIM_YEAR_REPAIR = _active_library_cte() + """
+    select repair.library_id, repair.after_album_key, repair.completed_at
+    from library.musicbrainz_original_year_repair repair
+    join active_library on active_library.library_id = repair.library_id
+    for update of repair
+"""
+
+# The next keyed batch of automatic decisions, with what the year rule reads.
+_YEAR_REPAIR_BATCH = """
+    select decision.library_id, decision.album_key, albums.id as album_id, albums.title as album_title,
+           albums.release_year as tag_year, decision.original_year, decision.edition_year, decision.edition_kind,
+           groups.title as group_title, groups.secondary_types, groups.first_release_date,
+           releases.title as release_title, releases.release_date, releases.disambiguation as release_disambiguation
+    from library.local_album_musicbrainz_releases decision
+    join library.local_albums albums
+      on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+    left join integration.musicbrainz_release_groups groups on groups.mbid = decision.release_group_mbid
+    left join integration.musicbrainz_releases releases
+      on releases.mbid = decision.release_mbid and decision.state = 'release'
+    where decision.library_id = %(library_id)s and decision.decision_source = 'automatic'
+      and (%(after)s::text is null or decision.album_key > %(after)s::text)
+    order by decision.album_key
+    limit %(limit)s
+    for update of decision
+"""
+
+_STORE_REPAIRED_YEARS = """
+    update library.local_album_musicbrainz_releases decision
+    set original_year = rows.original_year, edition_year = rows.edition_year, edition_kind = rows.edition_kind
+    from jsonb_to_recordset(%(rows)s::jsonb) as rows(
+      library_id bigint, album_key text, original_year smallint, edition_year smallint, edition_kind text)
+    where decision.library_id = rows.library_id and decision.album_key = rows.album_key
+      and decision.decision_source = 'automatic'
+"""
+
+_ADVANCE_YEAR_REPAIR = """
+    update library.musicbrainz_original_year_repair
+    set checked_decisions = checked_decisions + %(checked)s, repaired_decisions = repaired_decisions + %(repaired)s,
+        after_album_key = %(after)s, completed_at = case when %(completed)s then %(observed_at)s end
+    where library_id = %(library_id)s
+    returning total_decisions, checked_decisions, repaired_decisions, completed_at
+"""
+
 
 # Years only: a manual decision's state, release ids and source are never touched here.
 _STORE_MANUAL_YEARS = """

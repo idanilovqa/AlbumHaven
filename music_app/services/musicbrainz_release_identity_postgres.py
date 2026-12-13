@@ -639,13 +639,14 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
 
 
 def _decided_differently_now(row: Mapping[str, object]) -> bool:
-    """An automatic release decision the matcher now makes from evidence it never stored: an
-    album in another script than Latin matched to a Pseudo-Release or to a Latin-script release
-    (the original script comes first), or a disc matched without its tracks compared."""
-    if row.get("state") != "release":
-        return False
+    """An automatic decision the matcher now makes from evidence it never stored: a disc of a
+    larger release matched without its tracks compared, or an album in another script than
+    Latin matched to a Pseudo-Release or to a Latin-script release (the original script comes
+    first)."""
     if row.get("disc_position") and not {"track_list", "durations"} & set(row.get("signals") or []):
         return True
+    if row.get("state") != "release":
+        return False
     if not has_non_latin_letters(row.get("album_title"), *(row.get("track_titles") or [])):
         return False
     remote = [row.get("release_title"), *(track.get("title") for medium in row.get("release_media") or []

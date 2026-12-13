@@ -94,6 +94,19 @@ test('an aggregate write without any owned folder write is a violation', () => {
   assert.equal(found[0].reason, 'aggregate-without-owned-change');
 });
 
+// The guard charges a library-row update that only bumps inventory_mutation_revision as an aggregate
+// (functional_write_guard.py aggregateUpdates); any other changed path keeps it global.
+test('a revision-only library update passes beside an owned write and fails without one; a rescan\'s stays global', () => {
+  const owned = write('library.local_tracks', 'update', { folders: ['cases/a-copy/CD 1'], match: 'all' });
+  const revisionOnly = write('library.libraries', 'update', { kind: 'aggregate' });
+  assert.deepEqual(violations([owned, revisionOnly]), []);
+  assert.deepEqual(violations([revisionOnly]).map((entry) => [entry.table, entry.reason]),
+    [['library.libraries', 'aggregate-without-owned-change']]);
+  const revisionAndLastScan = write('library.libraries', 'update', { kind: 'global' });
+  assert.deepEqual(violations([owned, revisionAndLastScan]).map((entry) => [entry.table, entry.reason]),
+    [['library.libraries', 'global']]);
+});
+
 test('the shared allowlist passes its tables and operations only', () => {
   const found = violations([
     write('app.account_sessions', 'update', { account: 'worker' }),

@@ -368,6 +368,9 @@ test('correction-only albums are not fetched until the Data Correction Needed fi
     'the filter is offered from the count alone');
 });
 
+const pagedKeys = (context) => context.getAllProblematicItems()
+  .filter((item) => item.entity_kind === 'musicbrainz_correction').map((item) => item.key);
+
 test('choosing the filter fetches page 1 only, and an already listed album keeps its own row', async () => {
   const { context, requests } = pagingContext();
   context.state.utility.selectedProblemFilters = ['Data Correction Needed'];
@@ -377,28 +380,45 @@ test('choosing the filter fetches page 1 only, and an already listed album keeps
   await vm.runInContext('musicBrainzCorrectionPages.loading', context);
 
   assert.deepEqual(requests.map(([, url]) => url), ['/api/musicbrainz/corrections/albums?offset=0&limit=100']);
-  const keys = context.state.utility.problematicFiles.map((item) => item.key);
-  assert.equal(keys.length, 100, 'album a1 is listed already: 99 new rows beside it');
+  const keys = pagedKeys(context);
+  assert.equal(keys.length, 99, 'album a1 is listed already: 99 new rows beside it');
   assert.equal(keys.filter((key) => key.endsWith(':a1')).length, 0);
+  assert.deepEqual(context.state.utility.problematicFiles.map((item) => item.key), ['a1'], 'the paged list stays its own');
 });
 
-test('page 1 waits for the complete list, so the bounded first page never costs a second page 1', async () => {
+test('correction-only rows page in while the paged Problematic Files list is still incomplete', async () => {
   const { context, requests } = pagingContext();
   context.state.utility.selectedProblemFilters = ['Data Correction Needed'];
   context.state.utility.problematicFilesComplete = false;
+  context.state.utility.problematicHasMore = true;
 
   context.syncMusicBrainzCorrectionRows();
-  context.loadMoreMusicBrainzCorrectionRows(1, 1);
   await vm.runInContext('musicBrainzCorrectionPages.loading', context);
-  assert.deepEqual(requests, [], 'nothing is fetched beside the bounded first page');
 
-  // The complete list replaces the bounded page; only now does page 1 load, once.
-  context.state.utility.problematicFiles = [...context.state.utility.problematicFiles];
-  context.state.utility.problematicFilesComplete = true;
-  context.syncMusicBrainzCorrectionRows();
-  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
-  context.syncMusicBrainzCorrectionRows();
   assert.deepEqual(requests.map(([, url]) => url), ['/api/musicbrainz/corrections/albums?offset=0&limit=100']);
+  assert.equal(pagedKeys(context).length, 99);
+});
+
+test('a page of the list, appended or restarted, keeps the correction rows and fetches nothing again', async () => {
+  const { context, requests } = pagingContext();
+  context.state.utility.selectedProblemFilters = ['Data Correction Needed'];
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+
+  // The next list page brings album a2 with its own labelled row: it is listed once.
+  context.state.utility.problematicFiles = [...context.state.utility.problematicFiles,
+    { key: 'a2', name: 'Album 2', problem_reasons: ['Data Correction Needed'], musicbrainz_correction: { album_key: 'a2' } }];
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  assert.equal(pagedKeys(context).length, 98);
+  assert.equal(context.getAllProblematicItems().filter((item) => item.key.endsWith('a2')).length, 1);
+
+  // A restarted cursor replaces the list's rows; the correction rows stay.
+  context.state.utility.problematicFiles = [{ key: 'b', name: 'B', problem_reasons: [] }];
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  assert.equal(pagedKeys(context).length, 100);
+  assert.equal(requests.length, 1);
 });
 
 test('scrolling near the end fetches the next page, and not before', async () => {
@@ -414,21 +434,25 @@ test('scrolling near the end fetches the next page, and not before', async () =>
   context.loadMoreMusicBrainzCorrectionRows(85, 100);
   await vm.runInContext('musicBrainzCorrectionPages.loading', context);
   assert.deepEqual(requests.map(([, url]) => url).at(-1), '/api/musicbrainz/corrections/albums?offset=100&limit=100');
-  assert.equal(context.state.utility.problematicFiles.length, 200);
+  assert.equal(pagedKeys(context).length, 199);
 });
 
-test('a reloaded list without the paged rows starts again from page 1', async () => {
+test('a reloaded list starts again from page 1 and replaces the rows it had', async () => {
   const { context, requests } = pagingContext();
   context.state.utility.selectedProblemFilters = ['Data Correction Needed'];
   context.syncMusicBrainzCorrectionRows();
   await vm.runInContext('musicBrainzCorrectionPages.loading', context);
-
-  context.state.utility.problematicFiles = [{ key: 'b', name: 'B', problem_reasons: [] }];
-  context.syncMusicBrainzCorrectionRows();
+  context.loadMoreMusicBrainzCorrectionRows(85, 100);
   await vm.runInContext('musicBrainzCorrectionPages.loading', context);
 
-  assert.deepEqual(requests.map(([, url]) => url), [
-    '/api/musicbrainz/corrections/albums?offset=0&limit=100', '/api/musicbrainz/corrections/albums?offset=0&limit=100']);
+  context.state.utility.problematicSummaryRequestToken = Number(context.state.utility.problematicSummaryRequestToken || 0) + 1;
+  context.syncMusicBrainzCorrectionRows();
+  assert.equal(pagedKeys(context).length, 199, 'the rows stay until page 1 answers');
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+
+  assert.deepEqual(requests.map(([, url]) => url), ['/api/musicbrainz/corrections/albums?offset=0&limit=100',
+    '/api/musicbrainz/corrections/albums?offset=100&limit=100', '/api/musicbrainz/corrections/albums?offset=0&limit=100']);
+  assert.equal(pagedKeys(context).length, 99);
 });
 
 test('the virtual list reports each rendered range so the next page can follow', () => {

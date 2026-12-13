@@ -130,7 +130,7 @@ async function loadSeriesTree(page) {
     'render-markup-helpers.js', 'modal-and-overlay-helpers.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
   }
-  for (const css of ['css/runtime/base-layout.css', 'css/navigation-tree.css', 'css/app-chrome.css', 'css/modals.css']) {
+  for (const css of ['css/runtime/base-layout.css', 'css/navigation-tree.css', 'css/app-chrome.css']) {
     await page.addStyleTag({ path: path.join(staticRoot, css) });
   }
   const render = (collapsed) => page.evaluate(({ tree, groups }) => {

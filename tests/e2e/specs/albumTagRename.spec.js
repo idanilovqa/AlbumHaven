@@ -1263,7 +1263,7 @@ test('FTC-TAGS-009 restores tracks from distinct temporary albums without duplic
 
 // A save from an editor opened before a track moved writes the files still
 // in the album and leaves the moved file untouched; when every edited file moved, nothing is written.
-test('FTC-TAGS-028 Edit Tags writes only the files still in the album', { tag: '@area:tag-edit' }, async ({
+test('FTC-TAGS-071 Edit Tags writes only the files still in the album', { tag: '@area:tag-edit' }, async ({
   freshBrowserSession,
   galleryActions,
   stepLogger,

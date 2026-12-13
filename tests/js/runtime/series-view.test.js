@@ -25,6 +25,7 @@ function load(files) {
   vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'button-component.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'navigation-tree.js'), 'utf8'), context);
   context.NavigationTree = context.window.NavigationTree;
+  context.ButtonComponent = context.window.ButtonComponent;
   for (const file of files) vm.runInContext(fs.readFileSync(runtime(file), 'utf8'), context, { filename: file });
   return context;
 }
@@ -105,7 +106,7 @@ test('2 and 4B: the Series tree uses the artist tree items, each with its count,
   const html = viewHelpers().buildSeriesSidebarHtml({ selected_series: CENDREL, series_sidebar: TREE }, {});
   const item = treeTags(html).find((tag) => tag.includes(`data-sidebar-series="${CENDREL}"`));
   assert.match(item, /class="artist-link active navigation-tree-item is-selected"/);
-  assert.match(item, new RegExp(`href="/\\?surface=albums&amp;series=${CENDREL}"`));
+  assert.match(item, new RegExp(`href="/albums\\?series=${CENDREL}"`));
   assert.match(item, /data-nav="1"/);
   assert.match(html, /Cendrel Projects<\/span><span class="navigation-tree-count artist-count">10<\/span>/);
   assert.equal(treeTags(html).filter((tag) => tag.includes('is-selected')).length, 1);
@@ -201,7 +202,7 @@ test('3A: a Featured In series is a selectable tree item that opens its gallery'
   const html = viewHelpers().buildSeriesSidebarHtml({ selected_series: FEATURED, series_sidebar: TREE }, {});
   const item = treeTags(html).find((tag) => tag.includes(`data-sidebar-series="${FEATURED}"`));
   assert.match(item, /class="artist-link active navigation-tree-item is-selected"/);
-  assert.match(item, new RegExp(`href="/\\?surface=albums&amp;series=${FEATURED}" data-nav="1"`));
+  assert.match(item, new RegExp(`href="/albums\\?series=${FEATURED}" data-nav="1"`));
 });
 
 function seriesKindSaver(response) {
@@ -248,6 +249,7 @@ test('the Series view is part of the page and data URLs only without a search or
   const { buildUrl, buildApiUrl, parseUrlStateFromUrl } = viewHelpers();
   assert.equal(parseUrlStateFromUrl(`/?surface=albums&series=${CENDREL}`, 'http://localhost').selected_series, CENDREL);
   assert.equal(parseUrlStateFromUrl('/?surface=albums', 'http://localhost').selected_series, '');
+  assert.equal(parseUrlStateFromUrl(`/albums?series=${CENDREL}`, 'http://localhost').selected_series, CENDREL);
   const view = { surface: { active: 'albums' }, selected_series: CENDREL };
   assert.equal(new URL(buildUrl(view), 'http://localhost').searchParams.get('series'), CENDREL);
   const api = new URL(buildApiUrl(view), 'http://localhost');

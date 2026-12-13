@@ -196,4 +196,4 @@ def test_the_gallery_snapshot_gives_each_label_its_own_tree_row_and_group():
 def test_the_stored_gallery_projection_is_rebuilt_for_the_split():
     from music_app.services.gallery_projection_postgres import BUILDER_VERSION
 
-    assert BUILDER_VERSION == "root-gallery-v5"
+    assert BUILDER_VERSION == "root-gallery-v6"

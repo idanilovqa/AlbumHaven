@@ -551,7 +551,7 @@ test('Gallery country pills show the full country name, not the ISO code', () =>
 
 test('the Artist info panel shows the artist pills main shows: its country, then up to three genres', () => {
   // FTC-MBID-003 (MBD1-13): the header split moved genres out of the country pill builder, and the panel,
-  // still built from it alone, lost every genre pill ("Genre unavailable" included).
+  // still built from it alone, lost every genre pill. The "Genre unavailable" placeholder is never a pill.
   const context = { console };
   vm.createContext(context);
   vm.runInContext(read('music_app/static/js/runtime/markup-format-helpers.js'), context);
@@ -561,8 +561,8 @@ test('the Artist info panel shows the artist pills main shows: its country, then
   const genre = (name) => `<span class="ui-metadata-pill ui-metadata-pill--genre">${name}</span>`;
 
   assert.equal(typeof panel, 'function', 'the panel has its own pill builder');
-  assert.equal(panel({ country: 'FI', genres: ['Genre unavailable'] }),
-    `${country('Finland')}<span class="ui-metadata-pill ui-metadata-pill--genre ui-metadata-pill--genre-unavailable">Genre unavailable</span>`);
+  assert.equal(panel({ country: 'FI', genres: ['Genre unavailable'] }), country('Finland'), 'no pill for no genre');
+  assert.doesNotMatch(panel({ country: 'FI', genres: ['Genre unavailable', 'rock'] }), /unavailable/i);
   assert.equal(panel({ country: 'AT', genres: ['black metal', ' doom metal ', '', 'folk metal', 'pagan metal'] }),
     `${country('Austria')}${genre('black metal')}${genre('doom metal')}${genre('folk metal')}`,
     'real genres, trimmed, at most three, as main shows them');

@@ -695,6 +695,8 @@ test('artist info transfers between the gallery header and visible family separa
     },
     window: { addEventListener() {}, innerHeight: 800, innerWidth: 1000 },
     requestAnimationFrame: callback => { frames.push(callback); return frames.length; },
+    // The gallery start loads the romanized artist names; none are stored here.
+    fetch: async () => ({ ok: true, json: async () => ({ names: {} }) }),
   });
   context.ensureGalleryMainState = () => ({});
   context.observeArtistFamilyPanelBounds = () => null;
@@ -1033,7 +1035,7 @@ test('GalleryBar shows no genre pill or text for an artist with no genre and nev
     assert.doesNotMatch(noGenre, /ui-metadata-pill--genre|Genre unavailable|unavailable/i, JSON.stringify(genres));
     assert.match(noGenre, /ui-metadata-pill--country">Finland</, 'the country pill still shows');
   }
-  const withGenre = context.buildGalleryArtistMetadataHtml({ genres: ['Genre unavailable', 'power metal'] });
+  const withGenre = context.galleryArtistGenrePillsHtml({ genres: ['Genre unavailable', 'power metal'] }).join('');
   assert.equal(withGenre, '<span class="ui-metadata-pill ui-metadata-pill--genre">power metal</span>');
 
   const family = buildGalleryBarHtml({

@@ -519,3 +519,57 @@ def test_a_main_name_row_stored_before_the_credited_name_rule_is_dropped_on_the_
     repository.refresh(observed_at=NOW)
 
     assert "album_artist" not in {row[0] for row in _rows(repository, "rel-cedar")}
+
+
+def test_0286_marks_and_the_refresh_withdraw_what_rules_4_no_longer_propose_and_keep_what_was_approved(monkeypatch):
+    # Stored under rules 3: a later original year applied automatically, and a special purpose title the
+    # owner approved. After 0286 and one refresh, the automatic year is withdrawn and the tag shows again;
+    # the approved title stays. Invented names.
+    from pathlib import Path
+
+    from music_app.services import musicbrainz_correction_kinds as kinds
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set release_year = 1969 where album_key = 'rel-else'")
+        _propose(connection, "rel-else", "year", "1969", "1983", "original_year")
+        connection.execute("update library.local_tracks set title = 'Untitled' where track_key = 'rel-cedar-1'")
+        connection.execute("update integration.musicbrainz_releases set media = %s where mbid = %s", (json.dumps(
+            [_medium(1, ("[untitled]", "Amberline"), ("Song 2", "Amberline", "Guest Singer"))]), RELEASE))
+    with monkeypatch.context() as old_rules:
+        old_rules.setattr(kinds, "is_proposable", lambda *_args: True)
+        repository.refresh(observed_at=NOW)
+    assert ("year", "1969", "1983", "original_year", "auto", "applied") in _rows(repository, "rel-else")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field, disc_number,"
+            " track_number, current_value, proposed_value, decision, decided_at) select library_id, album_key, 'title',"
+            " 1, 1, 'Untitled', '[untitled]', 'approved', %s from library.local_albums where album_key = 'rel-cedar'", (NOW,))
+        album_ids = [row["id"] for row in connection.execute(
+            "select id from library.local_albums where album_key in ('rel-else', 'rel-cedar')").fetchall()]
+        old_signatures = store._SIGNATURES_SQL.replace(f"'rules-{store.COMPARE_RULES_VERSION}'", "'rules-3'")
+        for signed in connection.execute(old_signatures, {"album_ids": album_ids}).fetchall():
+            connection.execute("update library.local_album_musicbrainz_corrections corrections set signature = %s"
+                               " from library.local_albums albums where albums.id = %s"
+                               " and corrections.library_id = albums.library_id and corrections.album_key = albums.album_key",
+                               (signed["signature"], signed["album_id"]))
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute((Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+                            / "0286_mark_musicbrainz_corrections_for_proposable_values.sql").read_text(encoding="utf-8"))
+        marked = {row["album_key"] for row in connection.execute(
+            "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+            " join library.local_albums albums on albums.id = marks.album_id").fetchall()}
+    assert marked == {"rel-else", "rel-cedar"}, "only albums holding a value rules 4 no longer propose"
+
+    assert repository.refresh(observed_at=NOW) == 2
+
+    assert _rows(repository, "rel-else") == [], "the automatic later year is withdrawn"
+    assert ("title", "Untitled", "[untitled]", "placeholder", "auto", "approved") in _rows(repository, "rel-cedar")
+    with isolatedPostgres._connect(setup_url) as connection:
+        years = connection.execute("select release_year, corrected_release_year from library.local_albums"
+                                   " where album_key = 'rel-else'").fetchone()
+        title = connection.execute("select corrected_title from library.local_tracks"
+                                   " where track_key = 'rel-cedar-1'").fetchone()["corrected_title"]
+    assert (years["release_year"], years["corrected_release_year"]) == (1969, None), "the tag year shows again"
+    assert title == "[untitled]", "an approved change stays shown"

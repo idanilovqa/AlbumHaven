@@ -134,8 +134,14 @@ def test_a_bonus_title_before_a_main_disc_is_no_answer():
 
 def test_local_discs_group_by_disc_number_in_track_order():
     tracks = [{"title": "b", "disc_number": 2, "track_number": 1}, {"title": "a2", "disc_number": 1, "track_number": 2},
-              {"title": "a1", "disc_number": None, "track_number": 1}]
+              {"title": "a1", "disc_number": 1, "track_number": 1}]
     assert [[track["title"] for track in disc] for disc in local_discs(tracks)] == [["a1", "a2"], ["b"]]
+
+
+def test_an_untagged_track_beside_tagged_discs_is_never_folded_into_disc_1():
+    tracks = [{"title": "b", "disc_number": 2, "track_number": 1}, {"title": "a1", "disc_number": 1, "track_number": 1},
+              {"title": "x1", "disc_number": None, "track_number": 1}]
+    assert [[track["title"] for track in disc] for disc in local_discs(tracks)] == [["a1"], ["b"], ["x1"]]
 
 
 # Display track artists --------------------------------------------------------------------

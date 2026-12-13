@@ -29,6 +29,8 @@ from collections.abc import Iterable, Mapping
 from functools import lru_cache
 from typing import Any
 
+from music_app.services.tracklist_sections import local_disc_number, local_medium, untagged_disc
+
 # Unicode blocks, so the decision never depends on a locale or a library version.
 _LATIN = ((0x0041, 0x005A), (0x0061, 0x007A), (0x00AA, 0x00AA), (0x00BA, 0x00BA), (0x00C0, 0x02AF),
           (0x1D00, 0x1DBF), (0x1E00, 0x1EFF), (0x2C60, 0x2C7F), (0xA720, 0xA7FF), (0xAB30, 0xAB6F),
@@ -199,9 +201,12 @@ def _musicbrainz_titles(tracks: list[Mapping[str, object]], stored: Mapping[str,
     pairing = stored.get("pairing") or {}
     first_medium = int(stored.get("disc_position") or 1)
     titles = {}
+    disc_numbers = [track.get("disc_number") for track in tracks]
+    untagged = untagged_disc(disc_numbers)
     for track in tracks:
-        local = (int(track.get("disc_number") or 1), int(track.get("track_number") or 0))
-        position = pairing.get(local) if quality == "reordered" else (first_medium + local[0] - 1, local[1])
+        local = (local_disc_number(track.get("disc_number"), untagged), int(track.get("track_number") or 0))
+        position = pairing.get(local) if quality == "reordered" else (
+            first_medium + local_medium(local[0], disc_numbers), local[1])
         if remote.get(position):
             titles[local] = remote[position]
     return titles
@@ -227,8 +232,9 @@ def track_transliterations(tracks: Iterable[Mapping[str, object]], *, stored: Ma
     musicbrainz = _musicbrainz_titles(tracks, stored)
     reading = _album_reading(stored)
     shown = {}
+    untagged = untagged_disc(track.get("disc_number") for track in tracks)
     for track in wanted:
-        local = (int(track.get("disc_number") or 1), int(track.get("track_number") or 0))
+        local = (local_disc_number(track.get("disc_number"), untagged), int(track.get("track_number") or 0))
         latin = musicbrainz.get(local)
         if not latin or needs_transliteration(latin):
             latin = fallback_transliteration(track.get("title"), reading=reading)
@@ -276,8 +282,9 @@ def apply_track_transliterations(connection: Any, album: dict[str, object] | Non
     if not album_id or not any(needs_transliteration(row.get("title")) for row in rows):
         return album
     shown = track_transliterations(rows, stored=stored_transliteration(connection, album_id))
+    untagged = untagged_disc(row.get("disc_number") for row in rows)
     for row in rows:
-        latin = shown.get((int(row.get("disc_number") or 1), int(row.get("track_number") or 0)))
+        latin = shown.get((local_disc_number(row.get("disc_number"), untagged), int(row.get("track_number") or 0)))
         if latin:
             row["title_transliteration"] = latin
     return album
@@ -367,11 +374,13 @@ def refresh_latin_titles(connection: Any, *, library_ids: list[int], limit: int)
             "select id, disc_number, track_number, title from library.local_tracks where album_id = %(album_id)s",
             {"album_id": album["album_id"]}).fetchall()]
         shown = track_transliterations(tracks, stored=stored_transliteration(connection, album["album_id"]))
+        untagged = untagged_disc(track.get("disc_number") for track in tracks)
         rows = []
         for track in tracks:
             if not _BEYOND_LATIN_RE.search(str(track.get("title") or "")):
                 continue
-            latin = shown.get((int(track.get("disc_number") or 1), int(track.get("track_number") or 0))) \
+            latin = shown.get((local_disc_number(track.get("disc_number"), untagged),
+                               int(track.get("track_number") or 0))) \
                 if needs_transliteration(track.get("title")) else None
             key = latin_search_key(latin) or None
             rows.append({"track_id": track["id"], "title": str(track.get("title") or ""),

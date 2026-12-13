@@ -174,8 +174,10 @@ def test_a_waiting_change_is_shown_at_once_and_skip_clears_it(monkeypatch):
 
     def shown():
         with isolatedPostgres._connect(setup_url) as connection:
-            return connection.execute("select artist, corrected_artist from library.local_tracks"
-                                      " where track_key = 'rel-cedar-2'").fetchone()
+            return connection.execute(
+                "select artists.name as artist, tracks.corrected_artist from library.local_tracks tracks"
+                " join library.local_artists artists on artists.id = tracks.artist_id"
+                " where tracks.track_key = 'rel-cedar-2'").fetchone()
 
     assert (shown()["artist"], shown()["corrected_artist"]) == ("Amberline", "Amberline & Guest Singer")
     assert _rows(repository, "rel-cedar")[1][-1] == "pending", "shown, still waiting for approval"
@@ -204,8 +206,12 @@ def test_only_albums_with_a_change_waiting_for_approval_need_a_correction(monkey
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         # The artist credit is already in the tags: only the automatic case change is left.
-        connection.execute("update library.local_tracks set artist = 'Amberline & Guest Singer'"
-                           " where track_key = 'rel-cedar-2'")
+        guest_id = connection.execute(
+            "insert into library.local_artists (library_id, artist_key, name, metadata)"
+            " select library_id, 'rel-amber-guest', 'Amberline & Guest Singer', '{}'::jsonb"
+            " from library.local_tracks where track_key = 'rel-cedar-2' returning id").fetchone()["id"]
+        connection.execute("update library.local_tracks set artist_id = %s where track_key = 'rel-cedar-2'",
+                           (guest_id,))
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
 
@@ -377,6 +383,96 @@ def test_the_matcher_kinds_and_disc_fields_can_be_stored(monkeypatch):
         # Disc fields have no display field yet: they never break album details.
         apply_correction_display(connection, album, album_id=album_id)
     assert album["tracks"][0]["display_artist"] == "2"
+
+
+def test_an_original_year_is_stored_shown_at_once_and_kept_beside_the_tag_year(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field,"
+            " disc_number, track_number, current_value, proposed_value, kind, mode)"
+            " select library_id, album_key, 'year', 0, 0, '1994', '1977', 'original_year', 'auto'"
+            " from library.local_albums where album_key = 'rel-harbor'")
+        changed = repository._store_derived(connection, ["rel-harbor"])
+        stored = connection.execute("select release_year, corrected_release_year from library.local_albums"
+                                    " where album_key = 'rel-harbor'").fetchone()
+        album_id = connection.execute("select id from library.local_albums where album_key = 'rel-harbor'").fetchone()["id"]
+        album = {"name": "Harbor Field", "album_artist": "Amberline", "year": 1994, "display_year": "1994", "tracks": []}
+        apply_correction_display(connection, album, album_id=album_id)
+
+    assert changed == ("rel-harbor",), "a changed year publishes its album like any corrected value"
+    assert stored["corrected_release_year"] == 1977 and stored["release_year"] != 1977, "the tag year is unchanged"
+    assert (album["year"], album["display_year"]) == (1994, "1977")
+
+
+def test_a_matcher_proposal_marks_its_album_and_the_refresh_stores_it(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_album_musicbrainz_proposals (library_id, album_key, field, current_value,"
+            " proposed_value, kind, observed_at)"
+            " select library_id, album_key, 'year', '', '1977', 'original_year', %s from library.local_albums"
+            " where album_key = 'rel-cedar'", (NOW,))
+
+    assert repository.refresh(observed_at=NOW) == 1, "the proposal marked its album, and only it"
+
+    assert ("year", "", "1977", "original_year", "auto", "applied") in _rows(repository, "rel-cedar")
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_release_year from library.local_albums"
+                                  " where album_key = 'rel-cedar'").fetchone()["corrected_release_year"] == 1977
+        connection.execute("delete from library.local_album_musicbrainz_proposals where album_key = 'rel-cedar'")
+    assert repository.refresh(observed_at=NOW) == 1
+    assert not [row for row in _rows(repository, "rel-cedar") if row[0] == "year"], "a withdrawn proposal goes"
+
+
+def _propose(connection, album_key, field, current, proposed, kind, track=0):
+    connection.execute(
+        "insert into library.local_album_musicbrainz_proposals (library_id, album_key, field, disc_number,"
+        " track_number, current_value, proposed_value, kind, observed_at)"
+        " select library_id, album_key, %s, %s, %s, %s, %s, %s, %s from library.local_albums where album_key = %s",
+        (field, 1 if track else 0, track, current, proposed, kind, NOW, album_key))
+
+
+def test_a_release_group_match_gets_its_original_year_and_nothing_else(monkeypatch):
+    # The original year depends on the release group alone; every other field needs the release.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    assert _rows(repository, "rel-else") == []
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set release_year = 1994 where album_key = 'rel-else'")
+        _propose(connection, "rel-else", "year", "1994", "1977", "original_year")
+        _propose(connection, "rel-else", "title", "Track 01", "Opening", "sequence_title", track=1)
+
+    repository.refresh(observed_at=NOW)
+
+    assert _rows(repository, "rel-else") == [("year", "1994", "1977", "original_year", "auto", "applied")]
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_release_year from library.local_albums"
+                                  " where album_key = 'rel-else'").fetchone()["corrected_release_year"] == 1977
+
+
+def test_a_release_group_year_row_goes_once_the_tag_year_matches(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set release_year = 1994 where album_key = 'rel-else'")
+        _propose(connection, "rel-else", "year", "1994", "1977", "original_year")
+    repository.refresh(observed_at=NOW)
+    assert _rows(repository, "rel-else") != []
+    with isolatedPostgres._connect(setup_url) as connection:
+        # The tags now carry the original year; the matcher's next pass withdraws its proposal.
+        connection.execute("update library.local_albums set release_year = 1977 where album_key = 'rel-else'")
+        connection.execute("delete from library.local_album_musicbrainz_proposals where album_key = 'rel-else'")
+
+    repository.refresh(observed_at=NOW)
+
+    assert _rows(repository, "rel-else") == []
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_release_year from library.local_albums"
+                                  " where album_key = 'rel-else'").fetchone()["corrected_release_year"] is None
+        assert connection.execute("select count(*) as n from library.local_album_musicbrainz_corrections"
+                                  " where album_key = 'rel-else'").fetchone()["n"] == 0
 
 
 def test_a_main_name_row_stored_before_the_credited_name_rule_is_dropped_on_the_next_refresh(monkeypatch):

@@ -3,7 +3,8 @@ applied or waiting for approval, at once; approval decides only the write.
 
 Where a shown correction reaches a payload: album details and its track table, and gallery
 cards, get ``display_title`` and ``display_artist`` beside the unchanged tag fields, only where
-they differ. Album keys, sorting and the tag editor keep the real tags; search matches both
+they differ, and an album's original year as its shown ``display_year`` (``year`` stays the tag).
+Album keys, sorting and the tag editor keep the real tags; search matches both
 (the corrected values are stored and indexed beside the tags, 0198).
 
 An album also keeps the name its release credits it to, shown as ``display_artist`` unless a
@@ -62,7 +63,8 @@ def apply_correction_display(connection: Any, album: MutableMapping[str, object]
     shown = album_display_rows(connection, album_id=album_id)
     if not shown:
         return
-    album_fields = {"album": ("name", "display_title"), "album_artist": ("album_artist", "display_artist")}
+    album_fields = {"album": ("name", "display_title"), "album_artist": ("album_artist", "display_artist"),
+                    "year": ("display_year", "display_year")}
     tracks = {}
     for track in album.get("tracks") or []:
         if isinstance(track, MutableMapping):
@@ -71,7 +73,7 @@ def apply_correction_display(connection: Any, album: MutableMapping[str, object]
         field, proposed = correction["field"], correction["proposed_value"]
         if field in album_fields:
             tag_field, display_field = album_fields[field]
-            if album.get(tag_field) != proposed:
+            if str(album.get(tag_field) or "") != proposed:
                 album[display_field] = proposed
             continue
         if field not in _TRACK_FIELDS:
@@ -82,8 +84,8 @@ def apply_correction_display(connection: Any, album: MutableMapping[str, object]
 
 
 _PAYLOAD_SQL = """
-    select albums.album_key, albums.corrected_title, albums.corrected_album_artist, latin.latin as title_latin,
-           releases.artist_credit
+    select albums.album_key, albums.corrected_title, albums.corrected_album_artist, albums.corrected_release_year,
+           latin.latin as title_latin, releases.artist_credit
     from library.local_albums albums
     left join library.local_album_musicbrainz_releases decision
       on decision.library_id = albums.library_id and decision.album_key = albums.album_key and decision.state = 'release'
@@ -94,15 +96,16 @@ _PAYLOAD_SQL = """
       on latin.album_id = albums.id and latin.source_title = albums.title and latin.latin is not null
     where albums.album_key = any(%(album_keys)s::text[])
       and (albums.corrected_title is not null or albums.corrected_album_artist is not null
+           or albums.corrected_release_year is not null
            or latin.album_id is not null or releases.mbid is not null);
 """
 
 
 def project_correction_display(config: Mapping[str, object], payload: object, *, connect=None) -> object:
-    """Gallery cards: each album in a view payload gets ``display_title`` and ``display_artist``
-    from its stored corrected values, only when they differ from the tag (album keys, sorting
-    and the tag fields are unchanged), and ``title_latin`` when its tag title shows and has a
-    stored Latin form. One indexed read per response; a failure changes nothing."""
+    """Gallery cards: each album in a view payload gets ``display_title``, ``display_artist`` and
+    ``display_year`` from its stored corrected values, only when they differ from what it shows
+    (album keys, sorting and the tag fields are unchanged), and ``title_latin`` when its tag title
+    shows and has a stored Latin form. One indexed read per response; a failure changes nothing."""
     albums: list[MutableMapping[str, object]] = []
 
     def visit(value: object) -> None:
@@ -136,4 +139,7 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
         shown = row.get("corrected_album_artist") or credited_artist_name(row.get("artist_credit"))
         if shown and shown != album.get("album_artist"):
             album["display_artist"] = shown
+        year = row.get("corrected_release_year")
+        if year and str(year) != str(album.get("display_year") or album.get("year") or ""):
+            album["display_year"] = str(year)
     return payload

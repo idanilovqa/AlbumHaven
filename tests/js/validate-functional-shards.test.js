@@ -641,11 +641,13 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
   const invocationCount = 62;
   assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 64);
-    // The build, the started image's freeze, a restore before every invocation and the final one, and the verify.
-    assert.equal(checkpointCalls.length, invocationCount + 4);
+    // The build, the started image's playback caches and freeze, a restore before every invocation, the started
+    // image's restore and its cache check, the final restore, and the verify.
+    assert.equal(checkpointCalls.length, invocationCount + 7);
     assert.deepEqual(
       checkpointCalls.map((call) => call.args.find((arg) => arg.startsWith('--mode='))),
-      ['--mode=build', '--mode=freeze', ...Array(invocationCount + 1).fill('--mode=restore'), '--mode=verify'],
+      ['--mode=build', '--mode=prepare', '--mode=freeze', ...Array(invocationCount + 1).fill('--mode=restore'),
+        '--mode=playback-caches', '--mode=restore', '--mode=verify'],
     );
     assert.ok(checkpointCalls.every((call) => (
       call.args[0].endsWith(path.join('scripts', 'ci', 'functional-golden-image.py'))
@@ -1319,8 +1321,9 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
     assert.deepEqual(
       checkpointCalls.map((call) => call.args.find((arg) => arg.startsWith('--mode='))),
       // The readers run on the started image: one settled start freezes it, then one restore per
-      // invocation plus one, as on every started-image shard.
-      ['--mode=build', '--mode=freeze', '--mode=restore', '--mode=restore', '--mode=verify'],
+      // invocation, the playback cache check on a restored started image, and the final restore.
+      ['--mode=build', '--mode=prepare', '--mode=freeze', '--mode=restore', '--mode=restore',
+        '--mode=playback-caches', '--mode=restore', '--mode=verify'],
     );
     assert.equal(playwrightCalls.length, 1);
     assert.deepEqual(
@@ -1465,9 +1468,9 @@ validatorTest('a case that asserts the first start keeps the unsettled ready ima
   const { result, calls } = runImageVariantShard(validator, { firstStartCases: new Set(['reads baseline B']) });
   assert.deepEqual(result, { exitCode: 0, signal: null });
   assert.deepEqual(imageSequence(calls), [
-    '--mode=build', '--mode=freeze',
+    '--mode=build', '--mode=prepare', '--mode=freeze',
     '--mode=restore:--variant=missing', '--mode=restore:--variant=ready', '--mode=restore:--variant=started',
-    '--mode=restore:--variant=ready', '--mode=verify',
+    '--mode=restore:--variant=started', '--mode=playback-caches', '--mode=restore:--variant=ready', '--mode=verify',
   ]);
 });
 
@@ -1538,9 +1541,10 @@ validatorTest('start-up rebuild cases start on the missing-projection image and 
   });
   assert.deepEqual(sequence, [
     'image:--mode=build',
-    // One settled start on ready, frozen as started with the media it wrote; this proving shard then
-    // makes a second start that must write nothing, and puts the started media back.
+    // One settled start on ready, its playback caches built, frozen as started with the media it wrote;
+    // this proving shard then makes a second start that must write nothing, and puts the started media back.
     'settle:1',
+    'image:--mode=prepare',
     'media:--mode=capture',
     'image:--mode=freeze',
     'settle:1',
@@ -1558,16 +1562,25 @@ validatorTest('start-up rebuild cases start on the missing-projection image and 
     'image:--mode=restore:--variant=started',
     'mutates baseline A',
     'media:--mode=restore:started',
+    // The started image's playback caches still match their files after every restore of the shard.
+    'image:--mode=restore:--variant=started',
+    'image:--mode=playback-caches',
     'media:--mode=restore',
     'image:--mode=restore:--variant=ready',
     'media:--mode=verify',
     'image:--mode=verify',
   ]);
   const imageCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
-  assert.ok(imageCalls.filter((call) => !call.args.includes('--mode=build'))
+  // The playback cache preparation and check work on the job database alone: no image key, no cloner.
+  const imageModeCalls = imageCalls.filter((call) => (
+    !call.args.includes('--mode=prepare') && !call.args.includes('--mode=playback-caches')));
+  assert.ok(imageModeCalls.filter((call) => !call.args.includes('--mode=build'))
     .every((call) => call.args.includes(`--expected-key=${GOLDEN_IMAGE_KEY}`)));
-  assert.ok(imageCalls.filter((call) => !call.args.includes('--mode=verify'))
+  assert.ok(imageModeCalls.filter((call) => !call.args.includes('--mode=verify'))
     .every((call) => call.args.includes('--cloner-url=postgresql://album_haven_cloner_f_789@localhost/postgres')));
+  assert.deepEqual(imageCalls.filter((call) => call.args.includes('--mode=prepare'))
+    .map((call) => call.args.filter((arg) => arg.startsWith('--') && !arg.startsWith('--database-url='))),
+  [['--mode=prepare', '--preparation=playback']]);
   for (const call of calls.filter((candidate) => !candidate.args[0].endsWith('functional-golden-image.py'))) {
     assert.equal(call.options.env.DATABASE_IMAGE_CLONER_URL, undefined, 'only the image tool may hold the cloner login');
     assert.ok(!call.args.some((arg) => arg.includes('album_haven_cloner_')));

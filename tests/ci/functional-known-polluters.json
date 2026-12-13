@@ -38,14 +38,6 @@
       ]
     },
     {
-      "case": "FTC-ALBUM-DETAILS-020 preserves search, hover, playback, and reduced-motion states",
-      "fix": "f",
-      "violations": [
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
-      ]
-    },
-    {
       "case": "FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 preserve featured credits and exclude guest and Interview albums from family galleries",
       "fix": "e",
       "violations": [
@@ -87,9 +79,7 @@
       "violations": [
         "library.local_albums:unowned-folder",
         "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "library.local_cover_inventory_contexts:unowned-folder"
       ]
     },
     {
@@ -317,14 +307,6 @@
       ]
     },
     {
-      "case": "FTC-ALBUM-DETAILS-044 on a phone the tapped track looks exactly like an idle track once playback moves on",
-      "fix": "f",
-      "violations": [
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
-      ]
-    },
-    {
       "case": "FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings",
       "fix": "b",
       "violations": [
@@ -390,14 +372,6 @@
       "fix": "d",
       "violations": [
         "app.user_client_layout_preferences:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-ARTIST-TREE-001 folding reflows the virtual gallery without losing browse or player state",
-      "fix": "f",
-      "violations": [
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
       ]
     },
     {
@@ -1021,14 +995,6 @@
       ]
     },
     {
-      "case": "FTC-GALLERY-032 hydrates version tracks and preserves table playback, selection and fixed modal identity",
-      "fix": "f",
-      "violations": [
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
-      ]
-    },
-    {
       "case": "FTC-GALLERY-033 acknowledges warning alerts without hiding Scan health and resurfaces new warnings",
       "fix": "e",
       "violations": [
@@ -1336,9 +1302,7 @@
       "violations": [
         "library.local_albums:unowned-folder",
         "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "library.local_cover_inventory_contexts:unowned-folder"
       ]
     },
     {
@@ -1361,9 +1325,7 @@
       "violations": [
         "library.local_albums:unowned-folder",
         "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "library.local_cover_inventory_contexts:unowned-folder"
       ]
     },
     {
@@ -1773,9 +1735,7 @@
       "violations": [
         "library.local_albums:unowned-folder",
         "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "library.local_cover_inventory_contexts:unowned-folder"
       ]
     },
     {
@@ -2032,9 +1992,7 @@
       "case": "FTC-PLAYBACK-LASTFM-013 production UI connects and scrobbles through the signed Last.fm provider path",
       "fix": "f",
       "violations": [
-        "integration.listen_history:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "integration.listen_history:unowned-folder"
       ]
     },
     {
@@ -2049,9 +2007,7 @@
       "case": "FTC-PLAYBACK-LASTFM-017 pending scrobbles report failure in Logs and submit after recovery",
       "fix": "f",
       "violations": [
-        "integration.listen_history:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "integration.listen_history:unowned-folder"
       ]
     },
     {
@@ -2066,9 +2022,7 @@
       "case": "FTC-PLAYBACK-LASTFM-018 a listen paused and reloaded offline is saved and scrobbled once with its start time when the network returns, and the plays and listening time refresh with Scrobbled",
       "fix": "f",
       "violations": [
-        "integration.listen_history:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "integration.listen_history:unowned-folder"
       ]
     },
     {
@@ -2113,42 +2067,14 @@
       "case": "FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the other browser was sounding, right after a seek, after next, after previous, during a switch and while paused, under full CPU load, with never both browsers sounding at once and without a glitch",
       "fix": "f",
       "violations": [
-        "integration.listen_history:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "integration.listen_history:unowned-folder"
       ]
     },
     {
       "case": "FTC-PLAYBACK-TAKEOVER-007 right after a browser pauses, one press on a song in another browser plays it at once while the paused one stays silent, and Play after Pause asks the server before it sounds",
       "fix": "f",
       "violations": [
-        "integration.listen_history:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYBACK-TAKEOVER-008 a paused tab that closes holds nothing: one press in another browser right after plays within 2 s",
-      "fix": "f",
-      "violations": [
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYBACK-TAKEOVER-009 after a playing browser's process is killed, a press elsewhere while its claim was granted under 3 s ago sounds nothing and shows it playing elsewhere, and one press once that grant is 3 s old plays at once and never stops",
-      "fix": "f",
-      "violations": [
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYBACK-TAKEOVER-010 in two tabs of one browser, Play here continues the other tab's song at its place, the other tab falls silent, and a reload of the playing tab continues the song",
-      "fix": "f",
-      "violations": [
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "integration.listen_history:unowned-folder"
       ]
     },
     {
@@ -2162,25 +2088,7 @@
       "case": "FTC-PLAYBACK-TAKEOVER-011 Play here on a song the other browser played to its end starts it from 0:00, and on a song whose closed browser would be past its end continues where it was last heard",
       "fix": "f",
       "violations": [
-        "integration.listen_history:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-010 keeps player artwork decoded and limits its full-art view to the active album",
-      "fix": "f",
-      "violations": [
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-012 reopens a Various Artists album from player artwork after playing a credited track",
-      "fix": "f",
-      "violations": [
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "integration.listen_history:unowned-folder"
       ]
     },
     {
@@ -2191,53 +2099,11 @@
       ]
     },
     {
-      "case": "FTC-PLAYER-014 Space preserves native overlay actions and range playback across Album Details, notifications, and Settings",
-      "fix": "f",
-      "violations": [
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-015 player artwork reopens the playing album after selecting an unrelated search result",
-      "fix": "f",
-      "violations": [
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
-      ]
-    },
-    {
       "case": "FTC-PLAYER-017 / FTC-UTIL-LOOPS-024 loop creation expires through the shared production session controller",
       "fix": "f",
       "violations": [
         "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-017 / FTC-UTIL-LOOPS-024 page reload exits bottom-player loop edit mode",
-      "fix": "f",
-      "violations": [
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-017 / FTC-UTIL-LOOPS-024 returning to a suspended tab reconciles an overdue loop edit lease",
-      "fix": "f",
-      "violations": [
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-017 loop-edit reload restores the active playhead",
-      "fix": "f",
-      "violations": [
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "app.saved_loops:unowned-folder"
       ]
     },
     {
@@ -2246,13 +2112,6 @@
       "violations": [
         "app.user_appearance_preferences:worker-account",
         "app.user_client_layout_preferences:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-017 paused reload restores the current waveform",
-      "fix": "f",
-      "violations": [
-        "library.local_track_waveform_peaks:unowned-folder"
       ]
     },
     {
@@ -2260,9 +2119,7 @@
       "fix": "f",
       "violations": [
         "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "app.saved_loops:unowned-folder"
       ]
     },
     {
@@ -2277,9 +2134,7 @@
       "case": "FTC-PLAYER-019 / FTC-PLAYER-020 / FTC-PLAYER-021 / FTC-PLAYER-022 switches expanded, docked, and floating player views without sharing runner state",
       "fix": "f",
       "violations": [
-        "integration.listen_history:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "integration.listen_history:unowned-folder"
       ]
     },
     {
@@ -2483,9 +2338,7 @@
       "violations": [
         "library.local_albums:unowned-folder",
         "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "library.local_cover_inventory_contexts:unowned-folder"
       ]
     },
     {
@@ -2508,9 +2361,7 @@
       "violations": [
         "library.local_albums:unowned-folder",
         "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "library.local_cover_inventory_contexts:unowned-folder"
       ]
     },
     {
@@ -2533,9 +2384,7 @@
       "violations": [
         "library.local_albums:unowned-folder",
         "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "library.local_cover_inventory_contexts:unowned-folder"
       ]
     },
     {
@@ -2558,9 +2407,7 @@
       "violations": [
         "library.local_albums:unowned-folder",
         "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "library.local_cover_inventory_contexts:unowned-folder"
       ]
     },
     {
@@ -2923,9 +2770,7 @@
       "fix": "f",
       "violations": [
         "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "app.saved_loops:unowned-folder"
       ]
     },
     {
@@ -3311,9 +3156,7 @@
       "violations": [
         "library.local_albums:unowned-folder",
         "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "library.local_cover_inventory_contexts:unowned-folder"
       ]
     },
     {
@@ -4387,9 +4230,7 @@
       "fix": "f",
       "violations": [
         "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "app.saved_loops:unowned-folder"
       ]
     },
     {
@@ -4397,9 +4238,7 @@
       "fix": "f",
       "violations": [
         "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "app.saved_loops:unowned-folder"
       ]
     },
     {
@@ -4407,9 +4246,7 @@
       "fix": "f",
       "violations": [
         "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "app.saved_loops:unowned-folder"
       ]
     },
     {
@@ -4425,9 +4262,7 @@
       "fix": "f",
       "violations": [
         "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder",
-        "library.local_track_waveform_peaks:unowned-folder",
-        "library.mp3_stream_maps:unowned-folder"
+        "app.saved_loops:unowned-folder"
       ]
     },
     {

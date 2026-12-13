@@ -308,6 +308,106 @@ def clone_database(cloner: Any, *, source: str, target: str, owner: str) -> None
 
 PREPARATIONS = {"deploy": "prepare_deploy_state", "ready": "prepare_relation_projection"}
 
+# The shared base albums functional cases play on the started image (P9-CI-033 fix f). Their tracks' playback
+# caches (MP3 frame maps, waveform peaks at both sizes the player asks for) are built into the started image
+# by the app's own playback writers, so a case that plays one reads them and writes nothing. A case that asserts
+# a cache built from nothing starts on the ready image, which holds none (functional-first-start-cases.json).
+PLAYBACK_CACHE_FOLDERS = (
+    "Album Haven Last.fm Fixture/Signed Scrobble Journey",
+    "Playback Start Signals/Length And Repetition",
+    "Progressive Projects/Morse Family/Neal Morse/Joseph_ Part One - The Dreamer",
+    "Various Artists/Featured Signal Collection",
+    "Various Artists/Ordinary Numeric Disc Control",
+    "Various Artists/Rarity Outtakes Archive",
+)
+PLAYBACK_CACHE_BINS = (280, 720)
+
+
+def prepare_playback_caches(database_url: str, folders: tuple[str, ...] = PLAYBACK_CACHE_FOLDERS) -> dict[str, int]:
+    """Builds the playback caches of the folders' tracks the way playback does: the files resolved as playback
+    resolves them, the frame maps through prepare_mp3_stream_maps, the peaks through the waveform registry with
+    the app's cache repository. Runs in a process of its own (prepare_in_child)."""
+    import asyncio
+
+    if str(REPOSITORY_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPOSITORY_ROOT))
+    from music_app.services.library_roots import resolve_configured_media_path
+    from music_app.services.mp3_stream_map import configure_stream_map_store, prepare_mp3_stream_maps
+    from music_app.services.waveform_peak_cache_postgres import PostgresWaveformPeakCacheRepository
+    from music_app.services.waveform_peaks import WaveformPeaksRegistry
+
+    started = time.perf_counter()
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        loader.validate_connected_identity(connection, database_url)
+        rows = connection.execute(
+            """select f.private_path, r.root_path, replace(f.relative_path, chr(92), '/') as relative_path
+               from library.local_track_files f
+               join library.library_roots r on r.id = f.library_root_id
+               where r.is_active is true and f.scan_cache_stale is false
+               order by f.private_path""",
+        ).fetchall()
+    paths: list[Path] = []
+    found: set[str] = set()
+    for private_path, root_path, relative_path in rows:
+        folder = next((folder for folder in folders if str(relative_path).startswith(f"{folder}/")), None)
+        if folder is None:
+            continue
+        resolved = resolve_configured_media_path({}, private_path, configured_root_paths=[Path(root_path)])
+        if resolved is None:
+            raise RuntimeError(f"a playback cache track does not resolve: {relative_path}")
+        paths.append(Path(resolved))
+        found.add(folder)
+    if missing := sorted(set(folders) - found):
+        raise RuntimeError(f"playback cache folders hold no playable track: {missing}")
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": database_url}
+    configure_stream_map_store(config)
+    prepare_mp3_stream_maps([path for path in paths if path.suffix.lower() == ".mp3"])
+    registry = WaveformPeaksRegistry(cache_repository=PostgresWaveformPeakCacheRepository(config))
+
+    async def build_peaks() -> None:
+        try:
+            for path in paths:
+                for bins in PLAYBACK_CACHE_BINS:
+                    await registry.run(path, bins=bins)
+        finally:
+            await registry.shutdown()
+
+    asyncio.run(build_peaks())
+    return {"tracks": len(paths), "folders": len(found), "ms": round((time.perf_counter() - started) * 1000)}
+
+
+def stale_playback_caches(connection: Any) -> dict[str, Any]:
+    """The image's playback cache rows whose file no longer has the size and modified time they were built
+    for. Media restores keep both (restore-functional-media.cjs); a row that went stale would make the next
+    play rebuild it, charged to whichever case played it."""
+    if str(REPOSITORY_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPOSITORY_ROOT))
+    from music_app.services.library_roots import resolve_configured_media_path
+
+    rows = connection.execute(
+        """select 'mp3_stream_maps', m.media_path, null, m.size_bytes, m.mtime_ns from library.mp3_stream_maps m
+           union all
+           select 'local_track_waveform_peaks', f.private_path, r.root_path, w.file_size_bytes, w.modified_at_ns
+           from library.local_track_waveform_peaks w
+           join library.local_track_files f on f.id = w.track_file_id
+           join library.library_roots r on r.id = f.library_root_id""",
+    ).fetchall()
+    stale = []
+    for table, stored_path, root_path, size, mtime_ns in rows:
+        # A frame map keys its file by the path playback opened; a waveform row names the track file, which
+        # playback resolves against its library root.
+        media_path = stored_path if root_path is None else resolve_configured_media_path(
+            {}, stored_path, configured_root_paths=[Path(root_path)]) or stored_path
+        try:
+            stat = Path(media_path).stat()
+            current = (stat.st_size, stat.st_mtime_ns)
+        except OSError:
+            current = None
+        if current != (int(size), int(mtime_ns)):
+            stale.append({"table": table, "file": Path(media_path).name, "row": [int(size), int(mtime_ns)],
+                          "file_now": list(current) if current else None})
+    return {"golden_image": "playback-caches", "rows": len(rows), "stale_count": len(stale), "stale": stale[:20]}
+
 
 def prepare_in_child(preparation: str, database_url: str) -> None:
     """Runs a loader preparation in a process of its own. The app code it runs can leave pools, timers or
@@ -352,6 +452,21 @@ def report_pending_journal(connection: Any, variant: str) -> None:
         raise RuntimeError(f"the {variant} image would freeze with pending journal rows: {sorted(pending)}")
 
 
+PLAYBACK_CACHE_TABLES = ("library.mp3_stream_maps", "library.local_track_waveform_peaks")
+
+
+def refuse_cold_image_caches(connection: Any, variant: str) -> None:
+    """Only the started image holds prepared playback caches: the images before it keep the cold path the
+    first-start list's cold-cache cases assert (FTC-PLAYER-024, FTC-PLAYER-025)."""
+    if variant == "started":
+        return
+    held = [table for table in PLAYBACK_CACHE_TABLES if connection.execute(
+        sql.SQL("select exists (select 1 from {}.{})").format(*map(sql.Identifier, table.split("."))),
+    ).fetchone()[0]]
+    if held:
+        raise RuntimeError(f"the {variant} image would freeze with playback cache rows: {held}")
+
+
 def freeze_variant(
     *, database_url: str, cloner_url: str, key: str, variant: str, guard_root: Path | None,
     connect: Callable[..., Any] = psycopg.connect,
@@ -363,6 +478,7 @@ def freeze_variant(
     with connect(database_url, autocommit=True) as connection:
         record_identity(connection, key=key, variant=variant)
         report_pending_journal(connection, variant)
+        refuse_cold_image_caches(connection, variant)
         if guard_root is not None:
             # The settled start's probe explains, column by column, what a start changes in these two.
             fingerprint = write_guard.fingerprint(
@@ -546,7 +662,8 @@ def touched(*, database_url: str, connect: Callable[..., Any] = psycopg.connect)
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", required=True, choices=("build", "freeze", "restore", "verify", "touched", "writes", "prepare"))
+    parser.add_argument("--mode", required=True, choices=("build", "freeze", "restore", "verify", "touched", "writes", "prepare",
+                                                             "playback-caches"))
     parser.add_argument("--database-url", required=True)
     parser.add_argument("--cloner-url")
     parser.add_argument("--fixture-root")
@@ -554,7 +671,7 @@ def main() -> int:
     parser.add_argument("--profile", default=FUNCTIONAL_PROFILE)
     parser.add_argument("--with-deploy-variant", action="store_true")
     parser.add_argument("--expected-key")
-    parser.add_argument("--preparation", choices=sorted(PREPARATIONS))
+    parser.add_argument("--preparation", choices=sorted([*PREPARATIONS, "playback"]))
     parser.add_argument("--guard-root")
     parser.add_argument("--detail", action="store_true")
     args = parser.parse_args()
@@ -583,8 +700,17 @@ def main() -> int:
     elif args.mode == "prepare":
         if not args.preparation:
             parser.error("prepare requires --preparation")
-        getattr(loader, PREPARATIONS[args.preparation])(args.database_url)
-        result = {"golden_image": "prepared", "preparation": args.preparation}
+        prepared = (prepare_playback_caches(args.database_url) if args.preparation == "playback"
+                    else getattr(loader, PREPARATIONS[args.preparation])(args.database_url))
+        result = {"golden_image": "prepared", "preparation": args.preparation,
+                  **(prepared if isinstance(prepared, dict) else {})}
+    elif args.mode == "playback-caches":
+        with psycopg.connect(args.database_url, autocommit=True) as connection:
+            loader.validate_connected_identity(connection, args.database_url)
+            result = stale_playback_caches(connection)
+        if result["stale_count"] or not result["rows"]:
+            print(json.dumps(result), flush=True)
+            raise SystemExit("the started image's playback caches are missing or stale for their files")
     elif args.mode == "touched":
         result = touched(database_url=args.database_url)
     elif args.mode == "writes":

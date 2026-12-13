@@ -4450,10 +4450,23 @@ function forgetCoverLookupRemoteSave(taskId) {
   if (mutation) releaseCoverLookupMutation(mutation);
 }
 
-function buildCoverLookupMutationKey(album) {
+function coverLookupMutationAliases(album) {
   const albumId = Number(album?.album_id);
-  return Number.isSafeInteger(albumId) && albumId > 0
-    ? `album-id:${albumId}` : buildCoverLookupGalleryCacheKey(album);
+  return [
+    Number.isSafeInteger(albumId) && albumId > 0 ? `album-id:${albumId}` : '',
+    buildCoverLookupGalleryCacheKey(album),
+  ].filter(Boolean);
+}
+
+// One album reaches the lookup as different objects: a reopened lookup's album can lack the album_id the saving
+// lookup's album carried, while both name the same gallery. A pending queue answers to every name its mutations'
+// albums gave it, so a delete still waits for the save it follows (FTC-COVERS-028).
+function buildCoverLookupMutationKey(album) {
+  const aliases = coverLookupMutationAliases(album);
+  for (const [key, mutations] of coverLookupAlbumMutations) {
+    if (mutations.some((pending) => pending.aliases.some((alias) => aliases.includes(alias)))) return key;
+  }
+  return aliases[0] || '';
 }
 
 function getCoverLookupAlbumMutations(album) {
@@ -4567,7 +4580,9 @@ function beginCoverLookupMutation(mutation) {
     if (mutations.at(-1)?.choice === mutation.choice) return null;
   }
   const previous = mutations.at(-1) || null;
-  const begun = { ...mutation, key, baseAlbum, previous, sent: !previous, superseded: false };
+  const begun = {
+    ...mutation, key, aliases: coverLookupMutationAliases(mutation.album), baseAlbum, previous, sent: !previous, superseded: false,
+  };
   begun.done = new Promise((resolve) => { begun.release = resolve; });
   mutations.push(begun);
   coverLookupAlbumMutations.set(key, mutations);
@@ -4595,10 +4610,11 @@ function releaseCoverLookupMutation(mutation) {
 }
 
 async function finishCoverLookupMutation(mutation) {
+  // Asked while the queue still answers to every name of the album.
+  const showsAlbum = buildCoverLookupMutationKey(state.coverLookup.modal.album) === mutation.key;
   releaseCoverLookupMutation(mutation);
-  if (mutation.superseded) return;
-  const { key: mutationKey, session } = mutation;
-  if (buildCoverLookupMutationKey(state.coverLookup.modal.album) !== mutationKey) return;
+  if (mutation.superseded || !showsAlbum) return;
+  const { session } = mutation;
   state.coverLookup.modal.saving = false;
   syncCoverLookupSaveButton();
   const overlay = getCoverLookupModalElements().overlay;

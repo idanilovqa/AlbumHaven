@@ -556,6 +556,34 @@ for (const outcome of ['success', 'error']) {
   });
 }
 
+// FTC-COVERS-028 (CI run 49100545104): the lookup reopened during a held paste save named the album without the
+// album_id the saving lookup's album carried. The delete of the pending card did not wait for the save, the server
+// answered 404 for the unwritten cover.jpg, and the deleted card came back.
+for (const [saving, reopened] of [['album_id', 'key-only'], ['key-only', 'album_id']]) {
+  test(`a delete waits for a held paste save made from the ${saving} album when reopened as its ${reopened} copy`, async () => {
+    const h = harness();
+    h.context.getAlbumRequestKey = value => value?.album_ref || value?.key || '';
+    const named = { ...album('A'), key: 'artist::a' };
+    const variant = identity => (identity === 'album_id' ? { ...named, album_id: 9 } : clone(named));
+    await h.open(variant(saving));
+    const save = startChoice(h, 'pasted');
+    await h.open(variant(reopened));
+    const deletion = h.context.deleteLocalCoverFromLookup('/A/cover.jpg');
+    await nextTurn();
+    assert.deepEqual(h.requests.map(request => request.url), ['/utilities/cover-lookup/pasted-image-save'],
+      'the delete waits for the save it follows');
+    answerSave(h, 0, '/A/cover.jpg');
+    await save;
+    await nextTurn();
+    assert.deepEqual(h.requests.map(request => request.url),
+      ['/utilities/cover-lookup/pasted-image-save', '/utilities/cover-lookup/local-delete']);
+    await h.settle(1);
+    await deletion;
+    assert.equal(h.context.isCoverLookupMutationPending(variant(saving)), false);
+    assert.equal(h.context.isCoverLookupMutationPending(variant(reopened)), false);
+  });
+}
+
 for (const status of ['completed', 'failed']) {
   test(`a choice made during a remote save waits for its worker to be ${status}`, async () => {
     const h = harness();

@@ -313,7 +313,10 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
         .sort((left, right) => (left.entry?.responseEnd ?? Infinity) - (right.entry?.responseEnd ?? Infinity));
       const coverPaint = contentfulPaints?.filter((entry) => sources.includes(entry.url)).at(-1);
       return {
+        redirectEnd: at(nav?.redirectEnd), requestStart: at(nav?.requestStart),
         responseStart: at(nav?.responseStart), responseEnd: at(nav?.responseEnd),
+        // Recorded, not asserted: the server's own split of the document's time to its first byte (Server-Timing).
+        serverTiming: Object.fromEntries((nav?.serverTiming || []).map((entry) => [entry.name, at(entry.duration)])),
         domInteractive: at(nav?.domInteractive), domContentLoaded: at(nav?.domContentLoadedEventEnd),
         staticRequests: resources.filter((entry) => new URL(entry.name).pathname.startsWith('/static/')).length,
         lastStylesheetEnd: lastEnd((entry) => entry.initiatorType === 'link' && entry.name.includes('.css')),

@@ -14,6 +14,7 @@ from typing import AsyncIterator, NoReturn
 
 from music_app.services import foreground_requests
 from music_app.services.app_copy import APP_COPY_HEADER, mark_app_copy_data
+from music_app.services.document_request_timing import DocumentRequestTiming
 
 
 _POSTGRES_RELATION_WARMUP_DELAY_SECONDS = 5.0
@@ -630,6 +631,8 @@ def _configure_asgi_app(app, runtime) -> None:
     )
     # Around everything: background warm-up steps aside from a request's arrival until its response starts.
     app.add_middleware(foreground_requests.ForegroundRequestMiddleware)
+    # Outermost: an app-shell document's arrival-to-first-byte split (FTC-GALLERY-NAV-036 diagnostics).
+    app.add_middleware(DocumentRequestTiming)
     app.mount("/static", static_files, name="static")
     static_gzip_cache.warm_in_background(static_dir)
     app.include_router(auth_asgi_router)

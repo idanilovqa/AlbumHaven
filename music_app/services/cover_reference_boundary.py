@@ -33,6 +33,7 @@ from starlette.requests import Request
 from music_app.services.album_local_membership import DISC_FOLDER as _DISC_FOLDER
 from music_app.services.cover_references import CANDIDATE, COVER, REFERENCE_PATTERN, cover_library_id
 from music_app.services.current_actor_asgi import current_actor_from_request
+from music_app.services.document_request_timing import mark_document_timing
 from music_app.services.policy_asgi import allowed_actions_for_request
 
 # Server field -> (client field, reference kind). Lookup candidates are the only `candidate`s.
@@ -564,6 +565,7 @@ class CoverReferenceBoundary:
                 html = _header(headers, b"content-type").lower().startswith("text/html")
                 route = scope.get("path", "")
                 owner_surface = route.startswith(OWNER_SURFACE_ROUTES) or route in ALBUM_TRACK_ROUTES
+                mark_document_timing(scope, "rewrite_started")
                 try:
                     published = await run_in_threadpool(
                         _with_references, text, await library_id(), name_covers, name_tracks, allowed,
@@ -577,6 +579,7 @@ class CoverReferenceBoundary:
                     headers.append((b"content-type", b"application/json"))
                 body = published.encode("utf-8", errors="surrogateescape")
                 headers = _with_length(headers, len(body))
+                mark_document_timing(scope, "rewrite_finished")
             await send({**start, "status": status, "headers": headers})
             await send({"type": "http.response.body", "body": body, "more_body": False})
 

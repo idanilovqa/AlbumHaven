@@ -13765,6 +13765,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/document_request_timing.py#DocumentRequestTiming.__call__",
+      "action": "Time an app-shell document request from its arrival to its first byte (FTC-GALLERY-NAV-036 diagnostics): one Server-Timing header and one log line, no reads",
+      "entrypoints": [
+        "py:music_app/services/document_request_timing.py#DocumentRequestTiming.__call__:middleware:MIDDLEWARE asgi"
+      ],
+      "owners": [
+        "music_app/services/document_request_timing.py"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:services/compressed_static_files.py#StaticAssetFastPath.__call__",
       "action": "Answer a public /static/ read before the per-request application middleware, keeping the runtime-asset Cache-Control policy",
       "entrypoints": [

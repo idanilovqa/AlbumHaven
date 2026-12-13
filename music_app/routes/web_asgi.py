@@ -51,6 +51,7 @@ from music_app.services.playlist_read_seams import build_view_surface_payload, r
 from music_app.services.policy_asgi import allowed_actions_for_request
 from music_app.services.capability_artwork import render_browse_artwork
 from music_app.services.cover_references import CANDIDATE as CANDIDATE_COVER, cover_library_id, legacy_cover_path_is_named
+from music_app.services.document_request_timing import mark_document_timing
 from music_app.services.runtime_shutdown import create_daemon_executor
 from music_app.services.runtime_asset_versions import runtime_asset_version_cache
 from music_app.services.app_copy import (
@@ -1043,6 +1044,7 @@ def _with_saved_gallery_sources(query_args: Any, layout_context: dict[str, objec
 
 @router.get("/", response_class=HTMLResponse)
 async def index(request: Request) -> Response:
+    mark_document_timing(request.scope, "handler_started")
     if (
         request.url.path == "/"
         and str(request.query_params.get("surface") or "").strip().casefold() == "albums"
@@ -1052,6 +1054,7 @@ async def index(request: Request) -> Response:
             for key, value in request.query_params.multi_items()
             if key != "surface"
         ])
+        mark_document_timing(request.scope, "handler_returned")
         return RedirectResponse(
             f"/albums{f'?{canonical_query}' if canonical_query else ''}",
             status_code=307,
@@ -1187,6 +1190,7 @@ async def index(request: Request) -> Response:
         if initial_view_partial or startup_preview_mode != "empty_shell"
         else "shell_only",
     )
+    mark_document_timing(request.scope, "handler_returned")
     return response
 
 

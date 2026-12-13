@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.33 - 2026-12-13
+
+- Diagnostics only, nothing you see changes: when the server sends the main page (`/`, `/albums`, `/loose-tracks`), it now records where the time went before the first byte left. That is the time before the page code started (signing in and so on), the page code itself, the time after it (mostly swapping cover file paths for their opaque names), and the total. The split goes into a `Server-Timing` header and one log line, "Document request timing", for each such page. No extra database reads and no new background work. The FTC-GALLERY-NAV-036 gallery memory test records the split when it measures the first cover, but does not check it. The test sometimes waited 0.6 to 1.5 seconds for the page while the page code took under 0.1 second, and nothing so far showed where that time went. Budgets are unchanged.
+
 ## 0.12.22 - 2026-12-13
 
 - Problematic Files no longer jumps back to the old album when you open a track you just moved to another album while the save is still running. Right after a save, the list can still show the old album's entry from before the move, with the moved track still in it. The album you opened now stays listed and selected until the save is done, and an old entry like that no longer decides which album a track belongs to. This fixes the intermittent FTC-TAGS-020 failure ("Студийные записи5" showed "Студийные записи").

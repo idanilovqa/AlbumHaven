@@ -181,8 +181,12 @@ _STORE_SQL = """
         library_id bigint, album_key text, signature text, release_mbid uuid, correction_count integer,
         auto_count integer, review_count integer, review_whole boolean)
     ), cleared as (
+      -- The key arrays reach the album index; a join to the record set alone scans every row.
       delete from library.local_album_musicbrainz_correction_rows correction
-      using incoming where correction.library_id = incoming.library_id and correction.album_key = incoming.album_key
+      using incoming
+      where correction.library_id = any(%(library_ids)s::bigint[])
+        and correction.album_key = any(%(album_keys)s::text[])
+        and correction.library_id = incoming.library_id and correction.album_key = incoming.album_key
     ), summaries as (
       insert into library.local_album_musicbrainz_corrections (
         library_id, album_key, signature, release_mbid, correction_count, auto_count, review_count, review_whole,
@@ -675,7 +679,10 @@ class MusicBrainzCorrectionsPostgresRepository:
             rows.extend({**row, "library_id": signed["library_id"], "album_key": signed["album_key"]}
                         for row in result["rows"])
         if albums:
-            connection.execute(_STORE_SQL, {"albums": json.dumps(albums), "now": now})
+            connection.execute(_STORE_SQL, {
+                "albums": json.dumps(albums), "now": now,
+                "library_ids": sorted({album["library_id"] for album in albums}),
+                "album_keys": [album["album_key"] for album in albums]})
         if rows:
             connection.execute(_STORE_ROWS_SQL, {"rows": json.dumps(rows)})
         # Every given album, also one whose signature held: it may have lost its match or been renamed.

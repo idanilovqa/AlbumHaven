@@ -565,8 +565,10 @@ class MusicBrainzClient:
         return {"classification": "complete" if releases else "not_found", "releases": releases}
 
     def release_group_tracks(self, release_group_id: object, *, track_count: int = 0,
-                             exclude: tuple[str, ...] = ()) -> JsonDict:
-        """The tracks of the release in a release group closest to ``track_count``.
+                             exclude: tuple[str, ...] = (), non_latin: bool = False) -> JsonDict:
+        """The tracks of the release in a release group closest to ``track_count``: an
+        original before its pseudo-release (a transliteration), and for an album titled in a
+        non-Latin script (``non_latin``) a release in its script before a Latin edition.
 
         ``exclude`` skips releases already compared."""
         group = _valid_mbid(release_group_id)
@@ -586,7 +588,13 @@ class MusicBrainzClient:
         remaining = [release for release in releases if _valid_mbid(release.get("id")) not in exclude]
         if not remaining:
             return {"classification": "not_found", "tracks": []}
-        best = min(remaining, key=lambda release: (abs(count(release) - int(track_count or 0)), _text(release.get("date")) or "9999"))
+        def latin(release: JsonDict) -> bool:
+            representation = release.get("text-representation")
+            return isinstance(representation, dict) and _text(representation.get("script")) == "Latn"
+
+        best = min(remaining, key=lambda release: (
+            abs(count(release) - int(track_count or 0)), _text(release.get("status")) == "Pseudo-Release",
+            bool(non_latin) and latin(release), _text(release.get("date")) or "9999"))
         others = len(remaining) > 1
         release_id = _valid_mbid(best.get("id"))
         if not release_id:

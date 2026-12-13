@@ -451,6 +451,12 @@ _COLLABORATION = re.compile(
 _LEVEL_RANK = {"strong": 2, "agree": 1}
 
 
+def has_non_latin_letters(*texts: object) -> bool:
+    """Whether any text has a letter outside the Latin script ("Навигатор", "天門")."""
+    return any(character.isalpha() and not unicodedata.name(character, "").startswith("LATIN")
+               for text in texts for character in str(text or ""))
+
+
 def collaboration_participants(name: object) -> list[str]:
     """The artists a collaboration name joins ("A & B", "A feat. B", "A/B"); none for one name."""
     parts = [part.strip() for part in _COLLABORATION.split(str(name or "")) if part and part.strip()]

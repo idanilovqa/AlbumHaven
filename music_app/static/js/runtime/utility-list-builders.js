@@ -3819,17 +3819,28 @@ function getSelectedUtilityRule() {
   return (state.utility.rules || []).find((item) => item.key === state.utility.selectedRuleKey) || null;
 }
 
-function getProblematicAlbumForTrackPath(trackPath) {
+// The first album in list order that holds the track. A `pending` item is the index's row from before a change
+// it has not evaluated yet, so another album holding the track (where a save moved it) wins (FTC-TAGS-020).
+function findProblematicAlbumHoldingTrack(items, trackPath) {
   const normalized = String(trackPath || '');
-  return getAllProblematicItems().find((album) =>
-    (Array.isArray(album.problematic_track_paths) && album.problematic_track_paths.includes(normalized))
-    || (Array.isArray(album.track_paths) && album.track_paths.includes(normalized))
-  ) || null;
+  let pendingHolder = null;
+  for (const album of items || []) {
+    const holds = (Array.isArray(album?.problematic_track_paths) && album.problematic_track_paths.includes(normalized))
+      || (Array.isArray(album?.track_paths) && album.track_paths.includes(normalized));
+    if (!holds) continue;
+    if (album.pending !== true) return album;
+    pendingHolder ||= album;
+  }
+  return pendingHolder;
+}
+
+function getProblematicAlbumForTrackPath(trackPath) {
+  return findProblematicAlbumHoldingTrack(getAllProblematicItems(), trackPath);
 }
 
 // One pass for a whole track list: per-row lookups scanned every problematic
 // album, so a long Loose Tracks list multiplied into millions of comparisons.
-// Matches getProblematicAlbumForTrackPath: the first album in list order wins.
+// Matches getProblematicAlbumForTrackPath.
 function buildProblematicAlbumTrackPathIndex() {
   const index = new Map();
   for (const album of getAllProblematicItems()) {
@@ -3837,7 +3848,7 @@ function buildProblematicAlbumTrackPathIndex() {
       if (!Array.isArray(paths)) continue;
       for (const path of paths) {
         const key = String(path || '');
-        if (!index.has(key)) index.set(key, album);
+        if (!index.has(key) || (index.get(key).pending === true && album?.pending !== true)) index.set(key, album);
       }
     }
   }
@@ -3888,6 +3899,7 @@ async function openUtilityModalForTrack(trackPath) {
           detail_loading_deferred: optimisticAlbum.detail_loaded !== true,
         },
       ];
+      state.utility.pinnedProblematicKey = optimisticKey;
       state.utility.loaded = true;
       state.utility.loading = false;
       state.utility.selectedProblematicKey = optimisticKey;

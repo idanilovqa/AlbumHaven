@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.17 - 2026-12-12
+## 0.12.29 - 2026-12-13
 
 - Multi-root follow-on fixes from the Sandbox1 acceptance:
   - Search: reloading the page during a search keeps its results on screen and never opens Loose Tracks. While a search lists artists, the Artists tree buttons carry the search dot, drawn in the player's main colour in every theme. Every indicator dot on a button (search matches, info, the Problematic Files filter) is one shared ActionButton dot, the same size and place on every button.
@@ -14,7 +14,17 @@
   - Gallery: a resize that keeps the column count (even by one pixel) keeps a deep gallery on the card it shows.
   - Player: after a reload, the restored song waits for the browser's decoder check before it streams, so it never stops on an unplayable format.
   - Utility Loops: reopening the Loops tab right after a loop is saved shows the saved loops instead of staying on "Loading loops...".
+  - Gallery: the long-scroll memory test folds the Artist Tree first; slow requests (over 1 s to first byte) log where they waited.
+  - Player: Play here ends a press still waiting for its answer, so a song switched to during a takeover never sounds after it.
   - Saves: each track file's system identity is stored when it is indexed, and media writes hold Postgres reservations that check that identity before writing. A whole-root reservation holds a bounded number of locks.
+
+## 0.12.28 - 2026-12-13
+
+- Tests only, no change to the app: the check that an album rename reads the same amount at 2,001 and 6,001 albums no longer fails at random. The test now cleans up (vacuums) its seeded albums itself, as Postgres's background cleanup would. Before, that background cleanup ran at an unpredictable moment, before one measured save and not the other, so the two saves were measured against differently prepared tables. The 25-row limit is unchanged.
+
+## 0.12.22 - 2026-12-13
+
+- Problematic Files no longer jumps back to the old album when you open a track you just moved to another album while the save is still running. Right after a save, the list can still show the old album's entry from before the move, with the moved track still in it. The album you opened now stays listed and selected until the save is done, and an old entry like that no longer decides which album a track belongs to. This fixes the intermittent FTC-TAGS-020 failure ("Студийные записи5" showed "Студийные записи").
 
 ## 0.12.16 - 2026-12-12
 

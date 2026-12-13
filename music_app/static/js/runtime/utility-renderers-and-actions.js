@@ -209,13 +209,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
 
   if (selectedProblematicMissing) {
     const focusedTrackPath = String(state.utility.focusedTrackPath || '');
-    const focusedAlbum = focusedTrackPath
-      ? items.find((item) => (
-        (Array.isArray(item?.problematic_track_paths)
-          && item.problematic_track_paths.includes(focusedTrackPath))
-        || (Array.isArray(item?.track_paths) && item.track_paths.includes(focusedTrackPath))
-      )) || null
-      : null;
+    const focusedAlbum = focusedTrackPath ? findProblematicAlbumHoldingTrack(items, focusedTrackPath) : null;
     // The selected album left the list (owner, round 12): nothing is selected and the list stays where
     // it is. Only a freshly opened list selects its first album.
     if (!focusedAlbum && (state.utility.selectedProblematicKey || state.utility.problematicSelectionCleared)) {

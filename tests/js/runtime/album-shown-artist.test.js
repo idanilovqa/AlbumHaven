@@ -26,7 +26,7 @@ const plain = () => ({ key: 'winter', name: 'Winter Embers', year: '2012', album
 const escapeHtml = (value) => String(value ?? '');
 
 test('the phone page subtitle names the artist as the card does', () => {
-  const context = load('mobile-navigation.js', ['mobilePageDescriptor'], {
+  const context = load('mobile-navigation.js', ['mobilePageDescriptor', 'mobileHistoryAlbumKey'], {
     getAlbumRequestKey: (album) => album.key, state: { utility: {} },
   });
   for (const kind of ['album', 'cover-lookup']) {
@@ -36,14 +36,22 @@ test('the phone page subtitle names the artist as the card does', () => {
   }
 });
 
+// The split and version choosers render shared navigation-tree items: the artist is the item's subtitle.
+const navigationTreeItems = () => {
+  const items = [];
+  return { items, window: { NavigationTree: { renderItem: (item) => { items.push(item); return ''; } } } };
+};
+
 test('the Cover Look Up subtitle and split chooser name the artist as the card does; the search keeps the tag', () => {
+  const tree = navigationTreeItems();
   const context = load('cover-lookup-modal-and-drawer.js', [
-    'buildCoverLookupAlbumSubtitleHtml', 'buildCoverLookupCurrentReleaseLabel', 'buildCoverLookupSearchQuery',
-  ], { escapeHtml });
+    'buildCoverLookupAlbumSubtitleHtml', 'buildCoverLookupSplitReleaseItemsHtml', 'buildCoverLookupSearchQuery',
+  ], { escapeHtml, window: tree.window, buildUtilityAlbumArtbox: () => '' });
   assert.match(context.buildCoverLookupAlbumSubtitleHtml(credited()), />Quillmere Duo</);
   assert.match(context.buildCoverLookupAlbumSubtitleHtml(plain()), />Brackenfold Choir</);
-  assert.equal(context.buildCoverLookupCurrentReleaseLabel(credited()), 'Quillmere Duo · First Embers · 1999');
-  assert.equal(context.buildCoverLookupCurrentReleaseLabel(plain()), 'Brackenfold Choir · Winter Embers · 2012');
+  context.buildCoverLookupSplitReleaseItemsHtml([credited(), { ...plain(), edition: 'Deluxe' }]);
+  assert.deepEqual(tree.items.map((item) => [item.label, item.subtitle, item.year]),
+    [['First Embers', 'Quillmere Duo', '1999'], ['Winter Embers', 'Brackenfold Choir · Deluxe', '2012']]);
   assert.match(context.buildCoverLookupSearchQuery(credited()), /^Brackenfold Choir /);
 });
 
@@ -59,25 +67,14 @@ test('the Album Details loading title names the artist as the card does', () => 
   }
 });
 
-test('the version chooser names the artist as the card does', () => {
-  class HTMLElement {}
-  class HTMLButtonElement extends HTMLElement {}
-  for (const [album, artist] of [[credited(), 'Quillmere Duo'], [plain(), 'Brackenfold Choir']]) {
-    const description = new HTMLElement();
-    const found = {
-      '[data-version-picker-description]': description,
-      '[data-version-picker-list]': new HTMLElement(),
-      '[data-save-version-picker="1"]': new HTMLButtonElement(),
-    };
-    const context = load('modal-and-overlay-helpers.js', ['renderVersionPickerModal'], {
-      HTMLElement, HTMLButtonElement, escapeHtml,
-      state: { versionPicker: { album, selectedTargetKey: '' } },
-      ensureVersionPickerModal: () => ({ querySelector: (selector) => found[selector] }),
-      getVersionPickerCandidates: () => [],
-    });
-    try { context.renderVersionPickerModal(); } catch { /* only the description matters here */ }
-    assert.equal(description.textContent, `Choose which ${artist} album should own "${album.name}" as a version.`);
-  }
+test('the version chooser names each album\'s artist as the card does', () => {
+  const tree = navigationTreeItems();
+  const context = load('modal-and-overlay-helpers.js', ['buildVersionPickerListHtml'], {
+    window: tree.window, buildUtilityAlbumArtbox: () => '',
+  });
+  context.buildVersionPickerListHtml([credited(), plain()]);
+  assert.deepEqual(tree.items.map((item) => [item.label, item.subtitle]),
+    [['First Embers', 'Quillmere Duo'], ['Winter Embers', 'Brackenfold Choir']]);
 });
 
 function playerText({ mobile, album, track }) {

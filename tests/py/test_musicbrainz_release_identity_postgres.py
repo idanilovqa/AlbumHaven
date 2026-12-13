@@ -484,3 +484,45 @@ def test_placeholder_tags_reach_the_resolver_filled_from_file_names_and_flagged_
     with isolatedPostgres._connect(setup_url) as connection:
         assert connection.execute("select updated_at from library.local_album_filename_evidence"
                                   " where album_key = 'rel-untagged'").fetchone()["updated_at"] == stored["updated_at"]
+
+
+def test_an_albums_leftover_song_sets_are_stored_with_its_decision_and_cleared_by_an_empty_list(monkeypatch):
+    """LOCAL EXTRAS: record() writes each album's leftover sets in the album row's transaction; an
+    album outcome without the list leaves its stored sets alone, an empty list clears them."""
+    from music_app.services.album_local_extras import album_leftovers
+
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where id = %s",
+                                        (albums["cedar"],)).fetchone()["library_id"]
+        track_ids = [row["id"] for row in connection.execute(
+            "select id from library.local_tracks where album_id = %s order by id", (albums["cedar"],))]
+    state = {"leftovers": [{"folder": "Amber Cedar/Bonus", "outcome": "none", "track_ids": track_ids[1:],
+                            "signals": [], "diagnostic": None, "observed_at": NOW}]}
+
+    def outcome(context):
+        result = _outcome(context)
+        for album in result["albums"]:
+            if album["state"] == "release" and state["leftovers"] is not None:
+                album["leftovers"] = state["leftovers"]
+        return result
+
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: outcome(context))
+    clock = {"now": NOW}
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(),
+                                                 now=lambda: clock["now"])
+
+    def run():
+        repository.enqueue(reason="test", observed_at=clock["now"], local_artist_id=ids["amber"], force=True)
+        processor.process_next(worker_id="w")
+        clock["now"] += timedelta(minutes=1)
+        with isolatedPostgres._connect(setup_url) as connection:
+            return {key: [(row["folder"], row["outcome"], row["track_ids"]) for row in rows]
+                    for key, rows in album_leftovers(connection, library_id, ["rel-cedar", "rel-harbor"]).items()}
+
+    assert run() == {"rel-cedar": [("Amber Cedar/Bonus", "none", track_ids[1:])]}
+    state["leftovers"] = None  # not computed this time: the stored sets stay
+    assert run() == {"rel-cedar": [("Amber Cedar/Bonus", "none", track_ids[1:])]}
+    state["leftovers"] = []
+    assert run() == {}

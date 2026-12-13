@@ -25,6 +25,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _row_mapping,
     _transaction,
 )
+from music_app.services.album_local_extras import write_album_leftovers
 from music_app.services.filename_evidence import overlay_filename_evidence
 from music_app.services.filename_evidence_postgres import refresh_artist_filename_evidence
 from music_app.services.musicbrainz_evidence import has_non_latin_letters
@@ -219,6 +220,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                     "rows": json.dumps([_album_row(album, groups, releases, observed) for album in albums]),
                 }).fetchone()
                 album_ids = [album["local_album_id"] for album in albums if album.get("local_album_id")]
+                _store_leftovers(connection, albums)
                 _store_manual_years(connection, album_ids)
                 if album_ids:
                     connection.execute(_REPLACE_YEAR_PROPOSALS, {"album_ids": album_ids, "observed_at": observed})
@@ -676,6 +678,29 @@ def _decided_differently_now(row: Mapping[str, object]) -> bool:
     remote = [row.get("release_title"), *(track.get("title") for medium in row.get("release_media") or []
                                           for track in medium.get("tracks") or [])]
     return row.get("release_status") == "Pseudo-Release" or not has_non_latin_letters(*remote)
+
+
+def _store_leftovers(connection, albums: list[dict[str, object]]) -> tuple[str, ...]:
+    """Each album's song sets its release lacks (LOCAL EXTRAS, 0288), in the album rows'
+    transaction: an album outcome without ``leftovers`` keeps its stored sets, an empty list
+    clears them. Returns the album keys whose sets changed."""
+    given = {int(album["local_album_id"]): album["leftovers"] for album in albums
+             if album.get("local_album_id") and album.get("leftovers") is not None}
+    if not given:
+        return ()
+    by_library: dict[int, dict[str, object]] = {}
+    for row in connection.execute(_ALBUM_KEYS_BY_ID, {"album_ids": sorted(given)}).fetchall():
+        row = _row_mapping(row)
+        by_library.setdefault(int(row["library_id"]), {})[row["album_key"]] = given[int(row["id"])]
+    changed: list[str] = []
+    for library_id, leftovers in by_library.items():
+        changed.extend(write_album_leftovers(connection, library_id, leftovers))
+    return tuple(changed)
+
+
+_ALBUM_KEYS_BY_ID = """
+    select id, library_id, album_key from library.local_albums where id = any(%(album_ids)s::bigint[])
+"""
 
 
 def _enqueue_params(*, reason: str, observed_at: datetime, force: bool,

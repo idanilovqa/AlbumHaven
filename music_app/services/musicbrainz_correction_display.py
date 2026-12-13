@@ -1,6 +1,7 @@
-"""Applied MusicBrainz data corrections, shown in place of tag values (Delivery 2, S4, option A).
+"""MusicBrainz data corrections, shown in place of tag values (Delivery 2, S4): every change,
+applied or waiting for approval, at once; approval decides only the write.
 
-Where an applied correction reaches a payload: album details and its track table, and gallery
+Where a shown correction reaches a payload: album details and its track table, and gallery
 cards, get ``display_title`` and ``display_artist`` beside the unchanged tag fields, only where
 they differ. Album keys, sorting and the tag editor keep the real tags; search matches both
 (the corrected values are stored and indexed beside the tags, 0198).
@@ -52,27 +53,29 @@ def _apply_credited_artist(album: MutableMapping[str, object]) -> None:
 
 
 def apply_correction_display(connection: Any, album: MutableMapping[str, object], *, album_id: object) -> None:
-    """Add the credited name and the applied corrections of the album (by its row id) to its
+    """Add the credited name and the shown corrections of the album (by its row id) to its
     details payload. The credited name is added even when it equals the tag: details would
     otherwise show the main name of a tag that differs from it."""
     if not album_id:
         return
     _apply_credited_artist(album)
-    applied = album_display_rows(connection, album_id=album_id)
-    if not applied:
+    shown = album_display_rows(connection, album_id=album_id)
+    if not shown:
         return
     album_fields = {"album": ("name", "display_title"), "album_artist": ("album_artist", "display_artist")}
     tracks = {}
     for track in album.get("tracks") or []:
         if isinstance(track, MutableMapping):
             tracks[(_number(track.get("disc_number"), 1), _number(track.get("track_number")))] = track
-    for correction in applied:
+    for correction in shown:
         field, proposed = correction["field"], correction["proposed_value"]
         if field in album_fields:
             tag_field, display_field = album_fields[field]
             if album.get(tag_field) != proposed:
                 album[display_field] = proposed
             continue
+        if field not in _TRACK_FIELDS:
+            continue  # disc and track numbers have no display field
         track = tracks.get((_number(correction["disc_number"], 1), _number(correction["track_number"])))
         if track is not None and track.get(field) != proposed:
             track[_TRACK_FIELDS[field]] = proposed

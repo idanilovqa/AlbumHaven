@@ -37980,8 +37980,20 @@ function getCommittedProblematicList(name, sources) {
   return list;
 }
 
+// Albums listed only for a MusicBrainz correction page in beside the list (musicbrainz-corrections.js).
+// Without them the source is one shared empty array, so the committed lists stay cached.
+const NO_PROBLEMATIC_CORRECTION_ITEMS = Object.freeze([]);
+function problematicCorrectionItems() {
+  return typeof musicBrainzCorrectionListItems === 'function'
+    ? musicBrainzCorrectionListItems() : NO_PROBLEMATIC_CORRECTION_ITEMS;
+}
+
 function getProblematicBaseList() {
-  return getCommittedProblematicList('base', [state.utility.problematicFiles, state.utility.problematicArtistItems]);
+  return getCommittedProblematicList('base', [
+    state.utility.problematicFiles,
+    state.utility.problematicArtistItems,
+    problematicCorrectionItems(),
+  ]);
 }
 
 function getAllProblematicList() {
@@ -37989,6 +38001,7 @@ function getAllProblematicList() {
     state.utility.problematicFiles,
     state.utility.problematicArtistItems,
     state.utility.problematicServerSearchItems,
+    problematicCorrectionItems(),
   ]);
 }
 
@@ -56306,50 +56319,66 @@ function isMusicBrainzCorrectionRowShown(item, selectedFilters = state.utility.s
 
 // Albums listed only for a correction are not in the Problematic Files response; they come
 // in pages from /api/musicbrainz/corrections/albums once they are wanted, the next page as
-// the list scrolls near its end. A reloaded list (without them) starts again from page 1.
-// Paging waits for the complete Problematic Files list: its first bounded page is replaced
-// moments later, and rows appended to it would be dropped and fetched again.
+// the list scrolls near its end. They are a list source of their own, so a page, a restarted
+// cursor or a refresh of the paged Problematic Files list neither drops nor waits for them.
+// A reloaded list (a new summary request) reads page 1 again and replaces them when it answers.
 const MUSICBRAINZ_CORRECTION_PAGE_SIZE = 100;
 const MUSICBRAINZ_CORRECTION_PAGE_AHEAD = 20;
-const musicBrainzCorrectionPages = { keys: new Set(), nextOffset: 0, loading: null };
+const musicBrainzCorrectionPages = { items: [], nextOffset: 0, loading: null, token: 0, failed: null, shown: null };
 
 function syncMusicBrainzCorrectionRows() {
-  if (state.utility.problematicFilesComplete !== true) return;
   const pages = musicBrainzCorrectionPages;
-  const items = state.utility.problematicFiles || [];
-  if (pages.keys.size && !pages.loading && !items.some((item) => pages.keys.has(item?.key))) {
-    pages.keys = new Set();
+  const token = Number(state.utility.problematicSummaryRequestToken || 0);
+  if (pages.token !== token && !pages.loading) {
+    pages.token = token;
     pages.nextOffset = 0;
   }
-  if (pages.nextOffset === 0 && !pages.keys.size) void loadNextMusicBrainzCorrectionPage();
+  if (pages.nextOffset === 0) void loadNextMusicBrainzCorrectionPage();
 }
 
 function loadMoreMusicBrainzCorrectionRows(renderedEnd, count) {
   if (renderedEnd >= count - MUSICBRAINZ_CORRECTION_PAGE_AHEAD) void loadNextMusicBrainzCorrectionPage();
 }
 
+// The correction-only rows as a list source: an album the list already shows keeps its own
+// row, labelled. The same array is returned while its inputs are unchanged.
+function musicBrainzCorrectionListItems() {
+  const pages = musicBrainzCorrectionPages;
+  if (!pages.items.length) return pages.items;
+  const listed = state.utility.problematicFiles || [];
+  const found = state.utility.problematicServerSearchItems || [];
+  const shown = pages.shown;
+  if (shown && shown.items === pages.items && shown.listed === listed && shown.listedLength === listed.length
+      && shown.found === found && shown.foundLength === found.length) return shown.rows;
+  const keys = new Set([...listed, ...found].map((item) => item?.musicbrainz_correction?.album_key || '').filter(Boolean));
+  const rows = keys.size ? pages.items.filter((row) => !keys.has(row.musicbrainz_correction?.album_key)) : pages.items;
+  pages.shown = { items: pages.items, listed, listedLength: listed.length, found, foundLength: found.length, rows };
+  return rows;
+}
+
 function loadNextMusicBrainzCorrectionPage() {
   const pages = musicBrainzCorrectionPages;
-  if (pages.loading || pages.nextOffset === null || state.utility.problematicFilesComplete !== true
+  // A page that failed waits for the next reload; the render its failure causes never asks again.
+  if (pages.loading || pages.nextOffset === null || pages.failed === pages.token
       || !musicBrainzCorrectionRowsWanted() || !(Number(state.utility.musicBrainzCorrectionAlbumCount) > 0)) {
     return pages.loading || Promise.resolve(false);
   }
   const offset = pages.nextOffset;
+  const token = pages.token;
   pages.loading = fetch(`/api/musicbrainz/corrections/albums?offset=${offset}&limit=${MUSICBRAINZ_CORRECTION_PAGE_SIZE}`,
     { headers: { Accept: 'application/json' } })
     .then(async (response) => {
       const payload = await response.json().catch(() => ({}));
-      if (!response.ok || !Array.isArray(payload.items)) return false;
-      const items = state.utility.problematicFiles || [];
-      // An album already listed keeps its own row, labelled.
-      const listed = new Set(items.map((item) => item?.musicbrainz_correction?.album_key || '').filter(Boolean));
-      const rows = payload.items.filter((row) => !listed.has(row.musicbrainz_correction?.album_key));
-      rows.forEach((row) => pages.keys.add(row.key));
+      if (!response.ok || !Array.isArray(payload.items)) throw new Error('unavailable');
+      pages.failed = null;
+      pages.items = offset === 0 ? payload.items : [...pages.items, ...payload.items];
       pages.nextOffset = payload.next_offset ?? null;
-      state.utility.problematicFiles = [...items, ...rows];
       return true;
     })
-    .catch(() => false)
+    .catch(() => {
+      pages.failed = token;
+      return false;
+    })
     .finally(() => {
       pages.loading = null;
       if (state.utility.activeTab === 'problematic-files') renderProblematicFiles({ preserveProblematicTree: true });
@@ -56369,6 +56398,8 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   track_title: 'Track title: substantial change', album_title: 'Album title: substantial change',
   track_artist_renamed: 'Track artist: a different name', track_artist_joined: 'Track artist: featured or joined credit',
   album_artist_renamed: 'Album artist: a different name', album_artist_joined: 'Album artist: featured or joined credit',
+  leading_the: 'Artist: a leading "The"', placeholder: 'Placeholder filled in', sequence_title: 'Title from the track list',
+  disc_split: 'Disc of a split album', bonus_disc: 'Bonus disc of the edition',
   whole_album: 'Whole albums to review',
 });
 const MUSICBRAINZ_PER_ALBUM_ONLY = new Set(['track_artist_renamed', 'track_artist_joined', 'album_artist_renamed',
@@ -56515,7 +56546,7 @@ function buildEditsQueueKindHtml(section, group) {
       attributes: { 'data-edits-queue-approve-kind': group.kind } }) : '';
   const albums = open && page
     ? `<div class="version-picker-list">${page.albums.map((album) => buildEditsQueueAlbumHtml(album, section, group.kind)).join('')}</div>
-      ${page.nextOffset !== null ? ButtonComponent.renderButton({ label: 'Show more', disabled: editsQueue.busy,
+      ${page.nextAfter !== null ? ButtonComponent.renderButton({ label: 'Show more', disabled: editsQueue.busy,
     attributes: { 'data-edits-queue-more': group.kind } }) : ''}`
     : open ? '<div class="utility-empty-state">Loading…</div>' : '';
   return `<section class="edits-queue-kind" data-edits-queue-kind-group="${escapeHtml(group.kind)}">
@@ -56653,11 +56684,11 @@ const EDITS_QUEUE_PAGE_SIZE = 50;
 async function loadEditsQueueKindPage(kind, { more = false } = {}) {
   const key = `${editsQueue.section}:${kind}`;
   const previous = more ? editsQueue.pages[key] : null;
-  const offset = previous?.nextOffset ?? 0;
+  const after = previous?.nextAfter ? `&after=${encodeURIComponent(previous.nextAfter)}` : '';
   try {
-    const payload = await readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${editsQueue.section}&offset=${offset}&limit=${EDITS_QUEUE_PAGE_SIZE}`);
+    const payload = await readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${editsQueue.section}${after}&limit=${EDITS_QUEUE_PAGE_SIZE}`);
     editsQueue.pages[key] = { albums: [...(previous?.albums || []), ...(payload.albums || [])],
-      nextOffset: payload.next_offset ?? null };
+      nextAfter: payload.next_after ?? null };
   } catch (error) {
     showToast(error?.message || 'Unable to load these changes.', 'error', 3200);
   }

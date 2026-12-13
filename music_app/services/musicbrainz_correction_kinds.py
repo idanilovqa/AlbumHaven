@@ -2,9 +2,8 @@
 (MusicBrainz Delivery 2, S4).
 
 Pure functions: an album's tags and its certain release go in, classified difference rows come
-out. The classifier takes the
-first kind that fits, top to bottom. Curly against straight quotes, apostrophes and dashes are
-not differences at all.
+out. The classifier takes the first kind that fits, top to bottom. Curly against straight
+quotes, apostrophes and dashes are not differences at all.
 """
 from __future__ import annotations
 
@@ -18,10 +17,14 @@ from music_app.services.musicbrainz_track_order import same_track_title
 KINDS = (
     "case", "spacing", "case_spacing", "punctuation", "accents", "small_edit", "edition_suffix",
     "track_title", "album_title", "track_artist_renamed", "track_artist_joined", "album_artist_renamed",
-    "album_artist_joined",
+    "album_artist_joined", "leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc",
 )
-# Applied without a click (display only until Bulk Correction, which needs PR 65, writes tags).
-AUTO_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit"})
+# Spelling alone: all a credited album artist may give way to.
+_SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit"})
+# Confident changes, applied with no approval: spelling, a leading "The" in an artist name and a
+# placeholder filled from a certain match. The matcher's own kinds (a title from a numbered
+# sequence, a disc of a split release or a bonus disc of the edition) never come from classify().
+AUTO_KINDS = _SPELLING_KINDS | {"leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc"}
 # Wait for the owner; artist kinds only ever per album, never per kind or all at once.
 ARTIST_KINDS = frozenset({"track_artist_renamed", "track_artist_joined", "album_artist_renamed",
                           "album_artist_joined"})
@@ -34,6 +37,18 @@ _TYPOGRAPHIC = str.maketrans("’‘ʼ`´“”„–—‐‑",
                              "'''''\"\"\"----")
 _SUFFIX = re.compile(r"\s*([\(\[][^\)\]]*[\)\]]|\s-\s.*)$")
 _JOINED = re.compile(r"\b(feat\.?|ft\.?|featuring|with|vs\.?|x)\b|[&,;]| and ", re.IGNORECASE)
+_LEADING_THE = re.compile(r"^the\s+", re.IGNORECASE)
+_PLACEHOLDER_TITLE = re.compile(r"^(track\s*\d+|untitled)$")
+
+
+def _placeholder(field: str, value: str) -> bool:
+    """An empty tag, "Unknown Artist", or a "Track 01" or "Untitled" title."""
+    text = _spaced(value).casefold()
+    if not text:
+        return True
+    if field in ("artist", "album_artist"):
+        return text == "unknown artist"
+    return field == "title" and bool(_PLACEHOLDER_TITLE.match(text))
 
 
 def comparable(value: object) -> str:
@@ -51,6 +66,10 @@ def _letters(text: str) -> str:
 
 def unaccented(text: str) -> str:
     return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
+
+
+def _without_the(text: str) -> str:
+    return _letters(unaccented(_LEADING_THE.sub("", _spaced(text))))
 
 
 def _without_suffixes(text: str) -> str:
@@ -87,6 +106,8 @@ def edit_distance(left: str, right: str, *, limit: int) -> int:
 def classify(field: str, current: object, proposed: object) -> str:
     """The kind of one change; ``field`` is album, album_artist, title or artist."""
     a, b = comparable(current), comparable(proposed)
+    if _placeholder(field, a) and not _placeholder(field, b):
+        return "placeholder"
     if a.casefold() == b.casefold():
         return "case"
     if _spaced(a) == _spaced(b):
@@ -101,6 +122,8 @@ def classify(field: str, current: object, proposed: object) -> str:
         return "punctuation"
     if plain_letters(a) == plain_letters(b):
         return "accents"
+    if field in ("artist", "album_artist") and _without_the(a) == _without_the(b):
+        return "leading_the"
     if field in ("title", "album"):
         stripped = _without_suffixes(a)
         if stripped and stripped.casefold() == _without_suffixes(b).casefold():
@@ -113,11 +136,14 @@ def classify(field: str, current: object, proposed: object) -> str:
 
 
 def credited_album_artist(credit: list[dict[str, object]]) -> str:
-    """The album artist of a release's credit: as credited, but the artist's main name where
-    only case, accents, spacing, punctuation or typography differs."""
+    """The album artist of a release's credit: as credited, even where the artist's main name is
+    another, but that main name where only punctuation or typography differs. Empty without every
+    credited name: the main name never stands in for one (credit_text would use it)."""
+    if not all(part.get("name") for part in credit):
+        return ""
     credited = credit_text(credit)
     main = str(credit[0].get("artist_name") or "").strip() if len(credit) == 1 else ""
-    return main if main and classify("album_artist", credited, main) in AUTO_KINDS else credited
+    return main if main and classify("album_artist", credited, main) in _SPELLING_KINDS else credited
 
 
 def _differs(current: object, proposed: object) -> bool:
@@ -161,10 +187,14 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     Returns {"rows": [...], "review_whole": bool}."""
     rows: list[dict[str, object]] = []
     confirmed = album.get("exceptions") or frozenset()
+    seen_changes: set[tuple[object, ...]] = set()
 
     def add(field, disc, track, current, proposed):
-        # A Tag exception covers only the value the user confirmed.
-        if _differs(current, proposed) and (field, disc, track, str(current or "")) not in confirmed:
+        change = (field, disc, track, str(current or ""), str(proposed or "").strip())
+        # A Tag exception covers only the value the user confirmed. Copies with different titles
+        # can still share an artist change: it is one change.
+        if _differs(current, proposed) and change[:4] not in confirmed and change not in seen_changes:
+            seen_changes.add(change)
             rows.append({"field": field, "disc_number": disc, "track_number": track,
                          "current_value": str(current or ""), "proposed_value": str(proposed).strip(),
                          "kind": classify(field, current, proposed)})
@@ -172,10 +202,16 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     add("album", 0, 0, album.get("title"), album.get("release_title"))
     add("album_artist", 0, 0, album.get("artist_name"), album.get("release_credit"))
     quality = (album.get("pairing") or {}).get("match_quality")
-    pairs = paired_tracks(album)
+    # Copies of one song at one position are one track: the same change twice can't be decided
+    # (one decision per exact change) and would weigh twice in the guard.
+    pairs, copies = [], set()
+    for local, remote in paired_tracks(album):
+        copy = (int(local.get("disc_number") or 1), int(local.get("track_number") or 0), local.get("title"), local.get("artist"))
+        if copy not in copies:
+            copies.add(copy)
+            pairs.append((copy[0], copy[1], local, remote))
     compared_titles = len(pairs)
-    for local, remote in pairs:
-        disc, number = int(local.get("disc_number") or 1), int(local.get("track_number") or 0)
+    for disc, number, local, remote in pairs:
         add("title", disc, number, local.get("title"), remote.get("title"))
         add("artist", disc, number, local.get("artist"), credit_text(remote.get("artist_credit") or []))
     substantial = sum(1 for row in rows if row["field"] == "title" and row["kind"] == "track_title")

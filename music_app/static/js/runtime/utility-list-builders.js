@@ -3580,8 +3580,20 @@ function getCommittedProblematicList(name, sources) {
   return list;
 }
 
+// Albums listed only for a MusicBrainz correction page in beside the list (musicbrainz-corrections.js).
+// Without them the source is one shared empty array, so the committed lists stay cached.
+const NO_PROBLEMATIC_CORRECTION_ITEMS = Object.freeze([]);
+function problematicCorrectionItems() {
+  return typeof musicBrainzCorrectionListItems === 'function'
+    ? musicBrainzCorrectionListItems() : NO_PROBLEMATIC_CORRECTION_ITEMS;
+}
+
 function getProblematicBaseList() {
-  return getCommittedProblematicList('base', [state.utility.problematicFiles, state.utility.problematicArtistItems]);
+  return getCommittedProblematicList('base', [
+    state.utility.problematicFiles,
+    state.utility.problematicArtistItems,
+    problematicCorrectionItems(),
+  ]);
 }
 
 function getAllProblematicList() {
@@ -3589,6 +3601,7 @@ function getAllProblematicList() {
     state.utility.problematicFiles,
     state.utility.problematicArtistItems,
     state.utility.problematicServerSearchItems,
+    problematicCorrectionItems(),
   ]);
 }
 

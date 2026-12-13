@@ -17,7 +17,8 @@ from music_app.services.musicbrainz_correction_kinds import ARTIST_KINDS, REVIEW
 DATA_CORRECTION_LABEL = "Data Correction Needed"
 AUTO_SUBMIT_INTERVAL = timedelta(hours=1)
 SECTIONS = frozenset({"applied", "review"})
-_FIELD_LABELS = {"album": "Album title", "album_artist": "Album artist", "title": "title", "artist": "artist"}
+_FIELD_LABELS = {"album": "Album title", "album_artist": "Album artist", "title": "title", "artist": "artist",
+                 "disc_number": "disc number", "disc_total": "disc total", "track_number": "track number"}
 
 
 def label_rows(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
@@ -67,9 +68,10 @@ class MusicBrainzCorrectionService:
         return {"section": section, "kinds": self._repository.kinds(section=section),
                 "settings": self._settings_payload(self._repository.settings())}
 
-    def edits_queue_page(self, *, section: str, kind: str, offset: int, limit: int) -> list[dict[str, object]]:
+    def edits_queue_page(self, *, section: str, kind: str, after: tuple[str, str] | None,
+                         limit: int) -> list[dict[str, object]]:
         _section(section)
-        albums = self._repository.kind_page(section=section, kind=kind, offset=offset, limit=limit)
+        albums = self._repository.kind_page(section=section, kind=kind, after=after, limit=limit)
         return [{**album, "rows": label_rows(album["rows"])} for album in albums]
 
     def undo_album(self, *, album_key: str, actor_account_id: int | None) -> int:

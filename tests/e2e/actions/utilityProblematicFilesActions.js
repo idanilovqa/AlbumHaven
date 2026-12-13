@@ -849,7 +849,9 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       );
     } catch (error) {
       // What the page held when the answer did not come (FTC-UTIL-PROBLEMS-001).
+      // parity-check: allow-read-only-measurement-evaluate -- read which checks of the answer are still false
       const clauses = await page.evaluate(clausesExpression).catch((clauseError) => ({ unavailable: String(clauseError) }));
+      // parity-check: allow-read-only-measurement-evaluate -- read the search state after the wait timed out
       const snapshot = await page.evaluate((value) => {
         const utility = typeof state === 'undefined' ? null : state.utility;
         const keys = (items) => Array.from(items || [], (item) => [item?.key, item?.pending === true]);

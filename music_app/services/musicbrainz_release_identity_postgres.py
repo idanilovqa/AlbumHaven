@@ -236,8 +236,10 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                     "job_kind": JOB_KIND, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION,
                     "rows": json.dumps([_album_row(album, groups, releases, observed) for album in albums]),
                 }).fetchone()
-                _store_manual_years(connection, [album["local_album_id"] for album in albums
-                                                 if album.get("local_album_id")])
+                album_ids = [album["local_album_id"] for album in albums if album.get("local_album_id")]
+                _store_manual_years(connection, album_ids)
+                if album_ids:
+                    connection.execute(_REPLACE_YEAR_PROPOSALS, {"album_ids": album_ids, "observed_at": observed})
         # The decided albums' data corrections (S4), stored for Problematic Files.
         from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 
@@ -597,6 +599,47 @@ _STORE_MANUAL_YEARS = """
       and decision.decision_source = 'manual'
       and (decision.original_year, decision.edition_year, decision.edition_kind)
           is distinct from (rows.original_year, rows.edition_year, rows.edition_kind)
+"""
+
+
+# The batch's original-year proposals for Edits Queue: one where the tag year differs from the
+# decision's original year, none otherwise. Other fields' proposals are never touched here.
+_REPLACE_YEAR_PROPOSALS = """
+    with batch as (
+      select albums.library_id, albums.album_key, albums.release_year, decision.original_year,
+             decision.release_group_mbid, decision.release_mbid
+      from library.local_albums albums
+      join library.local_album_musicbrainz_releases decision
+        on decision.library_id = albums.library_id and decision.album_key = albums.album_key
+      where albums.id = any(%(album_ids)s::bigint[])
+    ), wanted as (
+      select library_id, album_key, coalesce(release_year::text, '') as current_value,
+             original_year::text as proposed_value, release_group_mbid, release_mbid
+      from batch
+      where original_year is not null and release_year is distinct from original_year
+    ), stale as (
+      delete from library.local_album_musicbrainz_proposals proposal
+      using batch
+      where proposal.library_id = batch.library_id and proposal.album_key = batch.album_key
+        and proposal.field = 'year'
+        and not exists (select 1 from wanted where wanted.library_id = proposal.library_id
+                                               and wanted.album_key = proposal.album_key)
+      returning 1
+    )
+    insert into library.local_album_musicbrainz_proposals (
+      library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind,
+      release_group_mbid, release_mbid, observed_at)
+    select library_id, album_key, 'year', 0, 0, current_value, proposed_value, 'original_year',
+           release_group_mbid, release_mbid, %(observed_at)s
+    from wanted
+    on conflict (library_id, album_key, field, disc_number, track_number) do update
+    set current_value = excluded.current_value, proposed_value = excluded.proposed_value, kind = excluded.kind,
+        release_group_mbid = excluded.release_group_mbid, release_mbid = excluded.release_mbid,
+        observed_at = excluded.observed_at
+    where (library.local_album_musicbrainz_proposals.current_value,
+           library.local_album_musicbrainz_proposals.proposed_value,
+           library.local_album_musicbrainz_proposals.kind)
+          is distinct from (excluded.current_value, excluded.proposed_value, excluded.kind)
 """
 
 

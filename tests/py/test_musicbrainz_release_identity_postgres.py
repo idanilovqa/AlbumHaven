@@ -214,6 +214,28 @@ def test_an_automatic_decision_stores_its_groups_first_year(monkeypatch):
     assert years["rel-harbor"] == (None, None)
 
 
+def test_a_wrong_tag_year_is_proposed_to_the_edits_queue_until_it_matches(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: _outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+
+    def match(release_year):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("update library.local_albums set release_year = %s where album_key = 'rel-cedar'",
+                               (release_year,))
+        repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
+        assert processor.process_next(worker_id="w")["state"] == "succeeded"
+        with isolatedPostgres._connect(setup_url) as connection:
+            return [(row["album_key"], row["field"], row["current_value"], row["proposed_value"], row["kind"])
+                    for row in connection.execute(
+                        "select album_key, field, current_value, proposed_value, kind"
+                        " from library.local_album_musicbrainz_proposals order by album_key")]
+
+    assert match(2011) == [("rel-cedar", "year", "2011", "1993", "original_year")]
+    assert match(1993) == []
+
+
 def test_a_provider_failure_retries_the_job_and_stores_nothing(monkeypatch):
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     from music_app.services import musicbrainz_release_identity as module

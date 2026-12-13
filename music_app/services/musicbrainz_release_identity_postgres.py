@@ -236,6 +236,8 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                     "job_kind": JOB_KIND, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION,
                     "rows": json.dumps([_album_row(album, groups, releases, observed) for album in albums]),
                 }).fetchone()
+                _store_manual_years(connection, [album["local_album_id"] for album in albums
+                                                 if album.get("local_album_id")])
         # The decided albums' data corrections (S4), stored for Problematic Files.
         from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 
@@ -551,6 +553,51 @@ def _album_row(album: dict[str, object], groups: dict[str, object], releases: di
             "track_pairing": (edition or {}).get("track_pairing") or [],
             "track_order_differs": bool((edition or {}).get("track_order_differs")),
             "original_year": original_year, "edition_year": edition_year, "edition_kind": edition_kind}
+
+
+def _store_manual_years(connection, album_ids: list[int]) -> None:
+    """An owner's manual decision keeps its choice; only its years are filled, from the
+    release group and release it names, so the original year shows on every album."""
+    if not album_ids:
+        return
+    rows = connection.execute(_MANUAL_YEAR_SOURCES, {"album_ids": album_ids}).fetchall()
+    years = []
+    for row in map(_row_mapping, rows):
+        original, edition, kind = album_years(
+            {"first_release_date": row.get("first_release_date")} if row.get("first_release_date") else None,
+            {"date": row.get("release_date"), "title": row.get("release_title"),
+             "disambiguation": row.get("release_disambiguation")} if row.get("release_title") else None,
+            album_title=row.get("album_title"), tag_year=row.get("tag_year"))
+        years.append({"library_id": row["library_id"], "album_key": row["album_key"], "original_year": original,
+                      "edition_year": edition, "edition_kind": kind})
+    if years:
+        connection.execute(_STORE_MANUAL_YEARS, {"rows": json.dumps(years)})
+
+
+_MANUAL_YEAR_SOURCES = """
+    select decision.library_id, decision.album_key, albums.title as album_title, albums.release_year as tag_year,
+           release_groups.first_release_date, releases.release_date, releases.title as release_title,
+           releases.disambiguation as release_disambiguation
+    from library.local_albums albums
+    join library.local_album_musicbrainz_releases decision
+      on decision.library_id = albums.library_id and decision.album_key = albums.album_key
+    left join integration.musicbrainz_release_groups release_groups
+      on release_groups.mbid = decision.release_group_mbid
+    left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
+    where albums.id = any(%(album_ids)s::bigint[]) and decision.decision_source = 'manual'
+"""
+
+# Years only: a manual decision's state, release ids and source are never touched here.
+_STORE_MANUAL_YEARS = """
+    update library.local_album_musicbrainz_releases decision
+    set original_year = rows.original_year, edition_year = rows.edition_year, edition_kind = rows.edition_kind
+    from jsonb_to_recordset(%(rows)s::jsonb) as rows(
+      library_id bigint, album_key text, original_year smallint, edition_year smallint, edition_kind text)
+    where decision.library_id = rows.library_id and decision.album_key = rows.album_key
+      and decision.decision_source = 'manual'
+      and (decision.original_year, decision.edition_year, decision.edition_kind)
+          is distinct from (rows.original_year, rows.edition_year, rows.edition_kind)
+"""
 
 
 _UPSERT_GROUP = """

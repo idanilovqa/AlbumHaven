@@ -115,3 +115,34 @@ def test_the_matchers_album_outcome_keeps_the_tag_year():
     from music_app.services.musicbrainz_release_identity import _unresolved
 
     assert _unresolved({"id": 3, "title": "Fixture Album", "year": 1990}, "title_only")["local_year"] == 1990
+
+
+def test_a_manual_decision_gets_only_its_years_written():
+    import json
+
+    from music_app.services import musicbrainz_release_identity_postgres as storage
+
+    class Connection:
+        def __init__(self):
+            self.calls = []
+
+        def execute(self, sql, params):
+            self.calls.append((sql, params))
+
+            class Rows:
+                def fetchall(self_inner):
+                    return [{"library_id": 1, "album_key": "a", "album_title": "Fixture Album (Remastered)",
+                             "tag_year": 2011, "first_release_date": "1977", "release_date": None,
+                             "release_title": None, "release_disambiguation": None}]
+            return Rows()
+
+    connection = Connection()
+    storage._store_manual_years(connection, [5])
+    (select_sql, select_params), (update_sql, update_params) = connection.calls
+    assert "decision.decision_source = 'manual'" in select_sql and select_params == {"album_ids": [5]}
+    assignments = " ".join(update_sql.split()).split(" set ", 1)[1].split(" from ", 1)[0]
+    assert assignments == ("original_year = rows.original_year, edition_year = rows.edition_year, "
+                           "edition_kind = rows.edition_kind")
+    assert "decision.decision_source = 'manual'" in update_sql
+    assert json.loads(update_params["rows"]) == [{"library_id": 1, "album_key": "a", "original_year": 1977,
+                                                  "edition_year": 2011, "edition_kind": "remaster"}]

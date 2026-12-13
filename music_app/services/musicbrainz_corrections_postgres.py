@@ -391,17 +391,22 @@ _SYNC_SQL = _active_library_cte() + f"""
     ), album_values as (
       select scope.id,
              max(applied.proposed_value) filter (where applied.field = 'album') as title,
-             max(applied.proposed_value) filter (where applied.field = 'album_artist') as album_artist
+             max(applied.proposed_value) filter (where applied.field = 'album_artist') as album_artist,
+             max(applied.proposed_value::integer)
+               filter (where applied.field = 'year' and applied.proposed_value ~ '^[0-9]{4}$') as release_year
       from scope
-      left join applied on applied.album_key = scope.album_key and applied.field in ('album', 'album_artist')
+      left join applied
+        on applied.album_key = scope.album_key and applied.field in ('album', 'album_artist', 'year')
       group by scope.id
     ), albums_changed as (
       update library.local_albums albums
-      set corrected_title = album_values.title, corrected_album_artist = album_values.album_artist
+      set corrected_title = album_values.title, corrected_album_artist = album_values.album_artist,
+          corrected_release_year = album_values.release_year
       from album_values
       where albums.id = album_values.id
         and (albums.corrected_title is distinct from album_values.title
-             or albums.corrected_album_artist is distinct from album_values.album_artist)
+             or albums.corrected_album_artist is distinct from album_values.album_artist
+             or albums.corrected_release_year is distinct from album_values.release_year)
       returning albums.album_key
     ), track_values as (
       select tracks.id, scope.album_key,

@@ -18,13 +18,16 @@ KINDS = (
     "case", "spacing", "case_spacing", "punctuation", "accents", "small_edit", "edition_suffix",
     "track_title", "album_title", "track_artist_renamed", "track_artist_joined", "album_artist_renamed",
     "album_artist_joined", "leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc",
+    "original_year",
 )
 # Spelling alone: all a credited album artist may give way to.
 _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit"})
 # Confident changes, applied with no approval: spelling, a leading "The" in an artist name and a
 # placeholder filled from a certain match. The matcher's own kinds (a title from a numbered
-# sequence, a disc of a split release or a bonus disc of the edition) never come from classify().
-AUTO_KINDS = _SPELLING_KINDS | {"leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc"}
+# sequence, a disc of a split release or a bonus disc of the edition) never come from classify();
+# nor does an album's original year, which only the matcher proposes.
+AUTO_KINDS = _SPELLING_KINDS | {"leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc",
+                                "original_year"}
 # Wait for the owner; artist kinds only ever per album, never per kind or all at once.
 ARTIST_KINDS = frozenset({"track_artist_renamed", "track_artist_joined", "album_artist_renamed",
                           "album_artist_joined"})
@@ -39,6 +42,13 @@ _SUFFIX = re.compile(r"\s*([\(\[][^\)\]]*[\)\]]|\s-\s.*)$")
 _JOINED = re.compile(r"\b(feat\.?|ft\.?|featuring|with|vs\.?|x)\b|[&,;]| and ", re.IGNORECASE)
 _LEADING_THE = re.compile(r"^the\s+", re.IGNORECASE)
 _PLACEHOLDER_TITLE = re.compile(r"^(track\s*\d+|untitled)$")
+_YEAR = re.compile(r"^\d{4}$")
+
+
+def is_year_change(current: object, proposed: object) -> bool:
+    """An original year: a 4-digit year replacing another, or filling a missing one."""
+    current, proposed = str(current or "").strip(), str(proposed or "").strip()
+    return bool(_YEAR.match(proposed)) and (current == "" or bool(_YEAR.match(current))) and current != proposed
 
 
 def _placeholder(field: str, value: str) -> bool:
@@ -104,7 +114,9 @@ def edit_distance(left: str, right: str, *, limit: int) -> int:
 
 
 def classify(field: str, current: object, proposed: object) -> str:
-    """The kind of one change; ``field`` is album, album_artist, title or artist."""
+    """The kind of one change; ``field`` is album, album_artist, title, artist or year."""
+    if field == "year":
+        return "original_year"
     a, b = comparable(current), comparable(proposed)
     if _placeholder(field, a) and not _placeholder(field, b):
         return "placeholder"

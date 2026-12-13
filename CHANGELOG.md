@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.21 - 2026-12-13
+
+- The first tag save after the app starts is no longer slower than the ones after it. That save used to load the readers for every audio format while it wrote the files; the app now loads them in its start-up warm-up. The consecutive-saves timing test FTC-TAGS-032P also waits for that warm-up to finish before its first save, so the first save is not measured against start-up work.
+
 ## 0.12.16 - 2026-12-12
 
 - Tests only, no change to the app: the Cover Look Up test FTC-COVERS-028 no longer misses a reopen that appears at once. Its frame recorders now wait for one more painted frame before they stop, so a screen drawn from cached results is still checked.

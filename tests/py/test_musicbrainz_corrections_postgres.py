@@ -379,6 +379,27 @@ def test_the_matcher_kinds_and_disc_fields_can_be_stored(monkeypatch):
     assert album["tracks"][0]["display_artist"] == "2"
 
 
+def test_an_original_year_is_stored_shown_at_once_and_kept_beside_the_tag_year(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field,"
+            " disc_number, track_number, current_value, proposed_value, kind, mode)"
+            " select library_id, album_key, 'year', 0, 0, '1994', '1977', 'original_year', 'auto'"
+            " from library.local_albums where album_key = 'rel-harbor'")
+        changed = repository._store_derived(connection, ["rel-harbor"])
+        stored = connection.execute("select release_year, corrected_release_year from library.local_albums"
+                                    " where album_key = 'rel-harbor'").fetchone()
+        album_id = connection.execute("select id from library.local_albums where album_key = 'rel-harbor'").fetchone()["id"]
+        album = {"name": "Harbor Field", "album_artist": "Amberline", "year": 1994, "display_year": "1994", "tracks": []}
+        apply_correction_display(connection, album, album_id=album_id)
+
+    assert changed == ("rel-harbor",), "a changed year publishes its album like any corrected value"
+    assert stored["corrected_release_year"] == 1977 and stored["release_year"] != 1977, "the tag year is unchanged"
+    assert (album["year"], album["display_year"]) == (1994, "1977")
+
+
 def test_a_main_name_row_stored_before_the_credited_name_rule_is_dropped_on_the_next_refresh(monkeypatch):
     # An album keeps its credited name, although its artist's main name is another. Invented names.
     from music_app.services import musicbrainz_corrections_postgres as store

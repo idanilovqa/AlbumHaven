@@ -44,9 +44,27 @@ def test_each_kind(field, current, proposed, kind):
     assert classify(field, current, proposed) == kind
 
 
+@pytest.mark.parametrize("current,proposed,valid", [
+    ("1994", "1977", True),
+    ("", "1977", True),  # a missing year filled from a confident match
+    ("1977", "1977", False),
+    ("1994", "77", False),
+    ("1994", "1977-05-01", False),
+    ("1994-05", "1977", False),
+    ("199x", "1977", False),
+    ("1994", "", False),
+])
+def test_an_original_year_is_a_four_digit_year_replacing_another_or_none(current, proposed, valid):
+    from music_app.services.musicbrainz_correction_kinds import is_year_change
+
+    assert is_year_change(current, proposed) is valid
+    if valid:
+        assert classify("year", current, proposed) == "original_year"
+
+
 def test_trivial_kinds_apply_automatically_and_the_rest_wait_for_the_owner():
     assert AUTO_KINDS == {"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit", "leading_the",
-                          "placeholder", "sequence_title", "disc_split", "bonus_disc"}
+                          "placeholder", "sequence_title", "disc_split", "bonus_disc", "original_year"}
     assert ARTIST_KINDS == {"track_artist_renamed", "track_artist_joined", "album_artist_renamed",
                             "album_artist_joined"}
 

@@ -841,6 +841,7 @@ function renderUtilityLoops() {
   if (els.problemFilterMenu) els.problemFilterMenu.hidden = true;
 
   if (state.utility.loopsLoading) {
+    if (typeof noteUtilityLoopsLoadingShown === 'function') noteUtilityLoopsLoadingShown();
     els.list.innerHTML = '<div class="utility-empty-state compact">Loading loops...</div>';
     els.detail.innerHTML = '<div class="utility-empty-state">Loading loops...</div>';
     return;

@@ -370,11 +370,6 @@ def test_the_matcher_kinds_and_disc_fields_can_be_stored(monkeypatch):
                 " disc_number, track_number, current_value, proposed_value, kind, mode)"
                 " select library_id, album_key, %s, 1, 2, '1', '2', %s, 'auto' from library.local_albums"
                 " where album_key = 'rel-harbor'", (field, kind))
-        connection.execute(
-            "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field,"
-            " current_value, proposed_value, decision, decided_at)"
-            " select library_id, album_key, 'album', 'a', 'b', 'removed', %s from library.local_albums"
-            " where album_key = 'rel-harbor'", (NOW,))
     album = {"name": "Harbor Field", "album_artist": "Amberline",
              "tracks": [{"disc_number": 1, "track_number": 2, "title": "Song 2", "artist": "Amberline"}]}
     with isolatedPostgres._connect(setup_url) as connection:

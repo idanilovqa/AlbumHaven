@@ -24,7 +24,13 @@ import java.util.concurrent.TimeUnit
 
 /** `PUT`/`DELETE /playback/state` as the `mobile` client surface. */
 class HttpPlaybackClaimApi(private val client: OkHttpClient, private val session: ShellSession) : PlaybackClaimApi {
-    override fun acquire(clientId: String, claimToken: String?, track: ClaimTrack): ClaimResponse {
+    override fun acquire(
+        clientId: String,
+        claimToken: String?,
+        track: ClaimTrack,
+        takeover: Boolean,
+        position: ClaimPosition?,
+    ): ClaimResponse {
         val body = JSONObject()
             .put("protocol", 1)
             .put("clientId", clientId)
@@ -40,6 +46,8 @@ class HttpPlaybackClaimApi(private val client: OkHttpClient, private val session
                     .put("album", track.album)
                     .put("artworkUrl", track.artworkUrl ?: JSONObject.NULL),
             )
+        if (takeover) body.put("takeover", true)
+        position?.let { body.put("position", JSONObject().put("ms", it.ms).put("durationMs", it.durationMs)) }
         return try {
             execute("PUT", body).use { response ->
                 when {
@@ -88,14 +96,19 @@ class HttpPlaybackClaimApi(private val client: OkHttpClient, private val session
 
 /**
  * Listen writes ([ListenSessions]) as the active native owner, which alone adds the claim
- * credentials, so the token never reaches the WebView.
+ * credentials, so the token never reaches the WebView; and replays of kept listens
+ * ([ListenReplay]), which carry their `listenOwner` instead of any claim.
  */
-class HttpListenEffectApi(client: OkHttpClient, private val session: ShellSession) : ListenEffectApi {
+class HttpListenEffectApi(client: OkHttpClient, private val session: ShellSession) : ListenEffectApi, ListenReplayApi {
     // The browser listen session aborts these writes after ten seconds.
     private val client = client.newBuilder().callTimeout(LISTEN_TIMEOUT_SECONDS, TimeUnit.SECONDS).build()
 
-    override fun post(effect: ListenEffect, clientId: String, claimToken: String, body: JSONObject): ListenEffectResult {
-        val payload = JSONObject(body.toString()).put("clientId", clientId).put("claimToken", claimToken)
+    override fun post(effect: ListenEffect, clientId: String, claimToken: String, body: JSONObject): ListenEffectResult =
+        send(effect, JSONObject(body.toString()).put("clientId", clientId).put("claimToken", claimToken))
+
+    override fun replay(body: JSONObject): ListenEffectResult = send(ListenEffect.COMPLETE, body)
+
+    private fun send(effect: ListenEffect, payload: JSONObject): ListenEffectResult {
         val request = session.authorize(Request.Builder(), withCsrf = true)
             .url("${session.origin()}/playback/session/${effect.wire}")
             .header("Cache-Control", "no-store")
@@ -139,6 +152,8 @@ class OkHttpConnectionWarmer(
     private val client: OkHttpClient,
     private val session: ShellSession,
     private val clientId: String,
+    /** Hears the answer's `listenOwner`, which stamps and selects the listens kept on the device. */
+    private val listenOwner: (String) -> Unit = {},
 ) : ConnectionWarmer {
     private val socketClient = client.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).build()
 
@@ -147,7 +162,7 @@ class OkHttpConnectionWarmer(
         if (socketConnection) get(socketClient)
     }
 
-    // The same ownership read the web polls, sent on OkHttp's own threads; its answer is not needed.
+    // The same ownership read the web polls, sent on OkHttp's own threads; only its listen owner is read.
     private fun get(target: OkHttpClient) {
         val request = session.authorize(Request.Builder(), withCsrf = false)
             .url("${session.origin()}/playback/state?client_id=$clientId")
@@ -156,7 +171,8 @@ class OkHttpConnectionWarmer(
         target.newCall(request).enqueue(object : Callback {
             override fun onResponse(call: Call, response: Response) {
                 // Reading the body to its end returns the connection to the pool.
-                response.use { it.body.bytes() }
+                val text = response.use { if (it.isSuccessful) it.body.string() else it.body.bytes().let { null } }
+                listenOwnerOf(text)?.let(listenOwner)
             }
 
             override fun onFailure(call: Call, e: IOException) {
@@ -164,21 +180,39 @@ class OkHttpConnectionWarmer(
             }
         })
     }
+
+    companion object {
+        private val LISTEN_OWNER = Regex("^[A-Za-z0-9_.=-]{1,1024}$")
+
+        /** The opaque `listenOwner` of a `GET /playback/state` answer; null when absent or malformed. */
+        fun listenOwnerOf(answer: String?): String? {
+            if (answer == null) return null
+            return try {
+                (JSONObject(answer).opt("listenOwner") as? String)?.takeIf(LISTEN_OWNER::matches)
+            } catch (_: JSONException) {
+                null
+            }
+        }
+    }
 }
 
 private const val PING_SECONDS = 25L
 
 /** `/playback/pcm` over OkHttp, authenticated like the page that selected the origin. */
-class OkHttpPcmTransportFactory(client: OkHttpClient, private val session: ShellSession) :
-    PcmTransportFactory {
+class OkHttpPcmTransportFactory(
+    client: OkHttpClient,
+    private val session: ShellSession,
+    /** Whom the socket plays for, so Play here on another device can ask it; empty asks nobody. */
+    private val clientId: String = "",
+) : PcmTransportFactory {
     // A paused socket carries no audio; proxies such as Cloudflare close a WebSocket idle for about
     // 100 seconds, which would cost a resume a reconnect and a refetch. Pings keep it open.
     private val client = client.newBuilder().pingInterval(PING_SECONDS, TimeUnit.SECONDS).build()
 
     override fun connect(listener: PcmTransportListener): PcmTransport {
-        // OkHttp upgrades an http(s) URL itself.
+        // OkHttp upgrades an http(s) URL itself. `yields=1`: paused, it answers whether nothing of it sounds.
         val request = session.authorize(Request.Builder(), withCsrf = false)
-            .url("${session.origin()}/playback/pcm")
+            .url("${session.origin()}/playback/pcm" + if (clientId.isEmpty()) "" else "?client_id=$clientId&yields=1")
             .build()
         val socket = client.newWebSocket(request, Adapter(listener))
         return object : PcmTransport {

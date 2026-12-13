@@ -1,14 +1,13 @@
 """Latin forms of track titles in other scripts (MusicBrainz Delivery 2, S7).
 
-Owner 2026-11-17 (1A): in the album details tracklist a title written in a script other than
-Latin always shows its Latin form after it, "桜花抄 • Oukashou"; a Latin title shows nothing.
-1E: "Cyrillic stays as it is", so a Cyrillic title never does either. Nor does a title that
-already reads in Latin (owner 2026-11-21, "Hide if title has Latin"): "Gianizm Ten (ジャイアニズム天)".
+In the album details tracklist a title written in a script other than Latin always shows its
+Latin form after it, "夜明け • Yoake"; a Latin title shows nothing. A Cyrillic title stays as it
+is. Nor does a title that already reads in Latin show one: "Yoake (夜明け)".
 
 The Latin form comes from MusicBrainz first: the Latin pseudo-release its "transl-tracklisting"
 relationship links to the album's matched release, fetched once per release by the album
 release lane and stored (0252). Without one, a title with kana falls back to cutlet, and one
-of ideographs only by the album's evidence (owner 2026-11-22, "Album, artist, then MB", 0270):
+of ideographs only by the album's evidence (0270):
 to cutlet when MusicBrainz says Japanese, another of the album's titles has kana or the artist
 is from Japan; else to pypinyin with tone marks ("exact pronunciation") when MusicBrainz says
 Chinese or the artist is from China, Taiwan, Hong Kong or Macao; with neither, to nothing.
@@ -87,7 +86,7 @@ def _bracketed(text: object) -> tuple[str, list[str]]:
 def _reads_in_latin(title: object, latin: object) -> bool:
     """The title already gives its reading: Latin words with the original in brackets after
     them ("Jinsei Game (人生ゲイム)"), or the original with that same Latin form in brackets
-    ("桜花抄 (Oukashou)"). Other Latin words are none: "Hello 世界", "桜花抄 (Live)", and a
+    ("夜明け (Yoake)"). Other Latin words are none: "Hello 世界", "夜明け (Live)", and a
     bracket opening with Latin ("(feat. 初音ミク)", "(Live at 武道館)")."""
     outside, groups = _bracketed(title)
     if not needs_transliteration(outside):

@@ -8,35 +8,48 @@ from dataclasses import dataclass
 import json
 import logging
 import math
+from pathlib import Path
 import subprocess
 import time
-from typing import Any
+from typing import Any, Callable, Coroutine
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.websockets import WebSocketDisconnect
 
 from music_app.routes.playback_control_asgi import playback_config
-from music_app.services.library_roots import resolve_configured_media_path
+from music_app.services import foreground_requests, playback_timing
+from music_app.services.library_roots import (
+    configured_library_root_paths_snapshot,
+    resolve_configured_media_path,
+)
 from music_app.services.loops import resolve_loop_media_path
+from music_app.services.playback_handover import PlaybackHandoverHub
 from music_app.services.playback_io import run_playback_io
-from music_app.services.playback_seek_table import flac_seek_table
+from music_app.services.playback_pcm_files import WarmEncoders
+from music_app.services.playback_seek_table import flac_seek_table, scanned_mp3_seek_table
 from music_app.services.playback_encoded import (
+    CODECS,
     INITIAL_ENCODED_CREDIT_BYTES,
+    QUALITIES,
+    DecodedLengths,
     EncodedStream,
     fallback_sample_rate,
     open_encoded_stream,
+    segment_sample_rate,
 )
 from music_app.services.playback_pcm import (
-    PcmDecoderProcess,
     PcmOpenCommand,
     PcmStreamMetadata,
     SampleRateMismatch,
     pack_encoded_frame,
-    pack_pcm_frame,
+    read_native_codec,
     read_native_sample_rate,
 )
 from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService
+from music_app.services.cover_references import REFERENCE_PATTERN, cover_library_id
+from music_app.services.track_references import track_path_for_actor
 from music_app.services.waveform_peaks import (
     WAVEFORM_ANALYZER_VERSION,
     WaveformPeaksBusyError,
@@ -47,12 +60,20 @@ from music_app.services.policy_asgi import require_action
 MAX_PLAYBACK_CONNECTIONS = 6
 MAX_PLAYBACK_DECODERS = 8
 MAX_DECODERS_PER_CONNECTION = 2
+# Opens and probes run beside the control loop, closed ones until they finish; past this many the
+# loop waits for one, so a client pressing faster than the server answers queues no unbounded work.
+MAX_PENDING_CONTROLS_PER_CONNECTION = 4
 MAX_CONTROL_MESSAGE_BYTES = 16_384
+# A client that asks (`/playback/pcm?heartbeat=<ms>`) hears from the server at least this often.
+MIN_HEARTBEAT_MS = 100
+MAX_HEARTBEAT_MS = 10_000
+_HANDOVER_ANSWER_KEYS = {"type", "requestId", "claimToken", "track", "position"}
+_HANDOVER_REQUEST_KEYS = {"type", "requestId"}
 MIN_PCM_SAMPLE_RATE = 8_000
 MAX_PCM_SAMPLE_RATE = 192_000
-MAX_CREDIT_FRAMES_PER_MESSAGE = MAX_PCM_SAMPLE_RATE
 MAX_TRACK_DURATION_SECONDS = 86_400
 MAX_TRACK_PATH_CHARACTERS = 32_768
+MAX_CLIENT_ID_CHARACTERS = 64
 PCM_STREAM_SEND_COOPERATIVE_PAUSE_SECONDS = 0
 PCM_SLOW_STEP_LOG_SECONDS = 1.0
 
@@ -69,6 +90,33 @@ _WEBSOCKET_POST_CLOSE_SEND_ERROR = (
 )
 
 _MAX_PROTOCOL_INTEGER = 2_147_483_647
+_MAX_EPOCH_MS = 2**53 - 1
+_START_REPORT_DURATIONS = {
+    "firstPressMs": "first_press_ms",
+    "openMs": "open_ms",
+    "metadataMs": "metadata_ms",
+    "firstBytesMs": "first_bytes_ms",
+    "decodedMs": "decoded_ms",
+    "audibleMs": "audible_ms",
+}
+_UNHEARD_OUTCOMES = {"replaced", "paused", "seek", "stopped", "waiting"}
+_UNHEARD_REPORT_DURATIONS = {
+    "firstPressMs": "first_press_ms",
+    "openMs": "open_ms",
+    "metadataMs": "metadata_ms",
+    "firstBytesMs": "first_bytes_ms",
+    "decodedMs": "decoded_ms",
+    "prepareMs": "prepare_ms",
+    "endedMs": "ended_ms",
+}
+_UNHEARD_REPORT_KEYS = {
+    "type", "outcome", "prepared", "pressedStreamId", "presses", "pressedAtEpochMs",
+    *_UNHEARD_REPORT_DURATIONS,
+}
+_START_REPORT_KEYS = {
+    "type", "generation", "audibleStreamId", "prepared", "presses", "pressedAtEpochMs",
+    *_START_REPORT_DURATIONS,
+}
 _NORMAL_SHUTDOWN_CODE = 1001
 
 router = APIRouter()
@@ -87,34 +135,93 @@ def _observe_cancelled_task(task: asyncio.Task[Any]) -> None:
         task.result()
 
 
+def _resolve_waveform_media_path(config: dict[str, object], raw_path: str) -> Path | None:
+    # The root snapshot spares each waveform request a settings read from a possibly busy database.
+    return resolve_configured_media_path(
+        config,
+        raw_path,
+        configured_root_paths=configured_library_root_paths_snapshot(config),
+    )
+
+
 @router.get("/playback/waveform")
 async def playback_waveform(
     request: Request,
     path: str = "",
+    playbackRef: str = "",
+    track: str = "",
     loop_id: str = "",
     cachedOnly: str = "",
     bins: int = 280,
+    priority: str = "",
+    progressive: str = "",
+    client_id: str = "",
 ) -> Response:
     if bins not in {280, 720}:
         return JSONResponse({"error": "Unsupported waveform sample count"}, status_code=400)
     requested_path = str(path or "").strip()
+    requested_reference = str(playbackRef or "").strip()
+    requested_track = str(track or "").strip()
     requested_loop_id = str(loop_id or "").strip()
-    if requested_path and requested_loop_id:
+    if sum(map(bool, (requested_path, requested_track, requested_loop_id))) > 1:
         return JSONResponse(
-            {"error": "Provide either path or loop_id, not both"},
+            {"error": "Provide one of path, track or loop_id"},
             status_code=400,
         )
+    if requested_reference and (requested_path or requested_track or requested_loop_id):
+        return JSONResponse(
+            {"error": "Provide only one waveform identity"},
+            status_code=400,
+        )
+    if requested_track:
+        requested_path = await asyncio.to_thread(
+            track_path_for_actor,
+            getattr(request.app.state, "track_reference_store", None),
+            getattr(request.state, "current_actor", None),
+            requested_track,
+        ) or ""
+        if not requested_path:
+            return JSONResponse({"error": "Media file not found"}, status_code=404)
     loop_scope = await saved_loop_scope(request) if requested_loop_id else None
-    resolved_path = (
-        await asyncio.to_thread(
+    segment: dict[str, int] = {}
+    if loop_scope is not None:
+        resolved_path = await asyncio.to_thread(
             resolve_loop_media_path,
             request.app.state.config,
             requested_loop_id,
             **loop_scope,
         )
-        if loop_scope is not None
-        else await asyncio.to_thread(resolve_configured_media_path, request.app.state.config, requested_path)
-    )
+    elif requested_reference or requested_path.startswith("cue:"):
+        try:
+            service = PlaybackReferenceService(playback_config(request))
+            try:
+                resolved_segment = await run_playback_io(
+                    # A restored player holds no reference for a CUE track: it names it by its `cue:` key.
+                    service.resolve_segment if requested_reference else service.resolve_cue_track_segment,
+                    request.state.current_actor,
+                    requested_reference or requested_path,
+                )
+            except PlaybackContractError:
+                if not requested_reference:
+                    raise
+                resolved_path = await run_playback_io(
+                    service.resolve,
+                    request.state.current_actor,
+                    requested_reference,
+                )
+            else:
+                resolved_path = resolved_segment["source_path"]
+                segment = {
+                    "start_frame": resolved_segment["start_frame"],
+                    "end_frame": resolved_segment["end_frame"],
+                    "sample_rate": resolved_segment["sample_rate"],
+                }
+        except PlaybackContractError:
+            resolved_path = None
+    else:
+        resolved_path = await asyncio.to_thread(
+            _resolve_waveform_media_path, request.app.state.config, requested_path
+        )
     if resolved_path is None:
         return JSONResponse({"error": "Media file not found"}, status_code=404)
 
@@ -146,16 +253,10 @@ async def playback_waveform(
             _LOGGER.warning("Saved-loop waveform cache read failed: %s", error)
         else:
             if peaks is not None:
-                return JSONResponse(
-                    {
-                        "left": list(peaks.left),
-                        "right": list(peaks.right),
-                        "sampleCount": peaks.sample_count,
-                    }
-                )
+                return JSONResponse(_peaks_payload(peaks))
 
     if cachedOnly == "1":
-        if loop_scope is not None:
+        if loop_scope is not None or segment:
             return Response(status_code=204)
         try:
             peaks = await request.app.state.waveform_peaks_registry.get_cached(
@@ -166,18 +267,22 @@ async def playback_waveform(
             return JSONResponse({"error": str(error)}, status_code=429)
         if peaks is None:
             return Response(status_code=204)
-        return JSONResponse(
-            {
-                "left": list(peaks.left),
-                "right": list(peaks.right),
-                "sampleCount": peaks.sample_count,
-            }
-        )
+        return JSONResponse(_peaks_payload(peaks))
+
+    # A CUE segment's peaks are built whole: the progressive build reads the whole file.
+    if priority == "current" and progressive == "1" and loop_scope is None and not segment:
+        # The account is the session's; the client id only tells that account's players apart.
+        actor = getattr(request.state, "current_actor", None)
+        client = (getattr(actor, "account_id", None), client_id[:MAX_CLIENT_ID_CHARACTERS])
+        return await _progressive_waveform_response(request, resolved_path, bins, client)
 
     peaks_task = asyncio.create_task(
         request.app.state.waveform_peaks_registry.run(
             resolved_path,
             bins=bins,
+            **segment,
+            # Only the playing song's request may preempt other builds; prefetch yields.
+            current=priority == "current",
         )
     )
     disconnect_task = asyncio.create_task(_wait_for_http_disconnect(request))
@@ -220,13 +325,96 @@ async def playback_waveform(
             except Exception as error:
                 _LOGGER.warning("Saved-loop waveform cache write failed: %s", error)
 
-    return JSONResponse(
-        {
-            "left": list(peaks.left),
-            "right": list(peaks.right),
-            "sampleCount": peaks.sample_count,
-        }
+    return JSONResponse(_peaks_payload(peaks))
+
+
+def _peaks_payload(peaks: Any, **extra: object) -> dict[str, object]:
+    return {
+        "left": list(peaks.left),
+        "right": list(peaks.right),
+        "sampleCount": peaks.sample_count,
+        **extra,
+    }
+
+
+async def _progressive_waveform_response(
+    request: Request, path: Path, bins: int, client: tuple[object, str]
+) -> Response:
+    """Answer the playing song's peaks, streaming the waveform built so far while it builds.
+
+    A cached or already finished build answers as plain JSON, and a busy one as 429, so
+    only a running build streams: NDJSON lines with `complete` false, then the final line.
+    """
+    latest: list[Any] = []
+    changed = asyncio.Event()
+
+    def on_progress(peaks: Any) -> None:
+        latest[:] = [peaks]
+        changed.set()
+
+    peaks_task = asyncio.create_task(
+        request.app.state.waveform_peaks_registry.run(
+            path,
+            bins=bins,
+            current=True,
+            on_progress=on_progress,
+            client=client,
+        )
     )
+
+    async def next_update() -> bool:
+        """Wait for progress or the end of the build; True once the build ended."""
+        changed_task = asyncio.create_task(changed.wait())
+        try:
+            await asyncio.wait({peaks_task, changed_task}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            changed_task.cancel()
+        changed.clear()
+        return peaks_task.done()
+
+    first_update = asyncio.create_task(next_update())
+    # Until the response streams nothing else notices that the caller left for another song.
+    disconnect_task = asyncio.create_task(_wait_for_http_disconnect(request))
+    try:
+        await asyncio.wait({first_update, disconnect_task}, return_when=asyncio.FIRST_COMPLETED)
+        if not first_update.done():
+            peaks_task.cancel()
+            first_update.cancel()
+            await asyncio.gather(peaks_task, first_update, return_exceptions=True)
+            return Response(status_code=204)
+        finished = first_update.result()
+    except BaseException:
+        peaks_task.cancel()
+        first_update.cancel()
+        await asyncio.gather(peaks_task, first_update, return_exceptions=True)
+        raise
+    finally:
+        disconnect_task.cancel()
+        disconnect_task.add_done_callback(_observe_cancelled_task)
+    if finished:
+        try:
+            return JSONResponse(_peaks_payload(peaks_task.result()))
+        except WaveformPeaksBusyError as error:
+            return JSONResponse({"error": str(error)}, status_code=429)
+
+    async def lines():
+        try:
+            while True:
+                if latest:
+                    yield (json.dumps(_peaks_payload(latest[0], complete=False)) + "\n").encode()
+                if await next_update():
+                    break
+            try:
+                final = _peaks_payload(peaks_task.result(), complete=True)
+            except WaveformPeaksBusyError as error:
+                final = {"error": str(error)}
+            yield (json.dumps(final) + "\n").encode()
+        finally:
+            # A disconnect closes the stream; the build then waits briefly to be rejoined.
+            peaks_task.cancel()
+            await asyncio.gather(peaks_task, return_exceptions=True)
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
 def _gathered_failures(results: list[object]) -> list[BaseException]:
@@ -271,29 +459,22 @@ def _same_origin(websocket: WebSocket) -> bool:
 
 
 def _metadata_event(
-    metadata: PcmStreamMetadata,
+    decoder: EncodedStream,
     *,
     role: str,
-    encoded: dict[str, object] | None = None,
+    timeline_origin: int = 0,
 ) -> dict[str, object]:
+    metadata = decoder.metadata
     return {
-        **(encoded or {}),
         "type": "metadata",
         "generation": metadata.generation,
         "streamId": metadata.stream_id,
         "role": role,
         "sampleRate": metadata.sample_rate,
         "channels": metadata.channels,
-        "provisionalTotalFrames": metadata.provisional_total_frames,
-        "requestedStartFrame": metadata.requested_start_frame,
-        "timelineStartFrame": metadata.timeline_start_frame,
-    }
-
-
-def _encoded_fields(decoder: object) -> dict[str, object] | None:
-    if not isinstance(decoder, EncodedStream):
-        return None
-    return {
+        "provisionalTotalFrames": metadata.provisional_total_frames - timeline_origin,
+        "requestedStartFrame": metadata.requested_start_frame - timeline_origin,
+        "timelineStartFrame": metadata.timeline_start_frame - timeline_origin,
         "codec": decoder.codec,
         "skipFrames": decoder.skip_frames,
         "totalFrames": decoder.total_frames,
@@ -301,12 +482,34 @@ def _encoded_fields(decoder: object) -> dict[str, object] | None:
     }
 
 
-def _decoder_name(decoder: object) -> str:
-    return f"encoded-{decoder.codec}" if isinstance(decoder, EncodedStream) else "ffmpeg-pcm"
+def _resolve_socket_media_path(config: dict[str, object], raw_path: str) -> Path | None:
+    """Resolves a client path against the roots snapshot root saves keep current, so a start
+    never reads the root settings from the database again."""
+    return resolve_configured_media_path(
+        config,
+        raw_path,
+        configured_root_paths=configured_library_root_paths_snapshot(config),
+    )
+
+
+def _decoder_name(decoder: EncodedStream) -> str:
+    return f"encoded-{decoder.codec}"
 
 
 def _elapsed_ms(started_at: float, at: float | None) -> str:
     return "-" if at is None else str(round((at - started_at) * 1000))
+
+
+@dataclass(slots=True, eq=False)
+class _OpenTicket:
+    """An open running beside the control loop; a close of its stream abandons it.
+
+    An abandoned open sends nothing more and cancels the decoder it started; it is not cancelled
+    itself, because a decoder start cut off midway could leave its process behind.
+    """
+
+    generation: int | None
+    abandoned: bool = False
 
 
 @dataclass(slots=True, eq=False)
@@ -353,12 +556,15 @@ class _OpenTiming:
 
 @dataclass(slots=True, eq=False)
 class _PlaybackStream:
-    decoder: PcmDecoderProcess
+    decoder: EncodedStream
     generation: int
     stream_id: int
     role: str
+    timeline_origin: int = 0
     sequence: int = 0
     credit_task: asyncio.Task[None] | None = None
+    # A seek table still being scanned; its stream's eos waits for it, so the table always comes first.
+    seek_table_task: asyncio.Task[None] | None = None
     timing: _OpenTiming | None = None
 
     def log_open_timing(self, outcome: str) -> None:
@@ -381,11 +587,18 @@ def _log_slow_stream_step(step: str, stream: _PlaybackStream, started_at: float)
 
 
 class PlaybackPcmRegistry:
-    def __init__(self) -> None:
+    def __init__(self, *, decoded_lengths: DecodedLengths | None = None) -> None:
+        self.handover = PlaybackHandoverHub()
+        # A WAV or AIFF press, and every CUE track of one, starts no process: its encoder already runs.
+        self.encoders = WarmEncoders()
+        self.decoded_lengths = decoded_lengths
         self._connections: set[_PlaybackPcmConnection] = set()
         self._active_decoder_count = 0
         self._lock = asyncio.Lock()
         self._shutting_down = False
+        # Timing only: sockets are numbered, and the loop is watched while any is open.
+        self._socket_count = 0
+        self._loop_watch: asyncio.Task[None] | None = None
 
     @property
     def active_connection_count(self) -> int:
@@ -401,11 +614,22 @@ class PlaybackPcmRegistry:
                 return None
             connection = _PlaybackPcmConnection(self, websocket)
             self._connections.add(connection)
+            # A player's socket opens before its first press, so the press finds the encoder started.
+            self.encoders.warm()
+            if playback_timing.ENABLED:
+                self._socket_count += 1
+                connection.timing_socket = self._socket_count
+                if self._loop_watch is None:
+                    self._loop_watch = asyncio.create_task(playback_timing.watch_event_loop())
             return connection
 
     async def release_connection(self, connection: _PlaybackPcmConnection) -> None:
+        self.handover.unregister(connection.send_event)
         async with self._lock:
             self._connections.discard(connection)
+            if self._loop_watch is not None and not self._connections:
+                self._loop_watch.cancel()
+                self._loop_watch = None
 
     async def acquire_decoder(self) -> bool:
         async with self._lock:
@@ -423,14 +647,31 @@ class PlaybackPcmRegistry:
         async with self._lock:
             self._shutting_down = True
             connections = list(self._connections)
+        # The warm encoders close alongside the connections, not before them: waiting first would let a
+        # stream start that finishes meanwhile register on a registry already shutting down.
         results = await asyncio.gather(
             *(connection.shutdown() for connection in connections),
+            self.encoders.close(),
             return_exceptions=True,
         )
         failures = _gathered_failures(results)
         if failures:
             details = "; ".join(_format_cleanup_failure(failure) for failure in failures)
             raise RuntimeError(f"playback registry shutdown failed: {details}")
+
+
+def _decoder_error_event(
+    *, generation: int, stream_id: int, role: str
+) -> dict[str, Any]:
+    return {
+        "type": "error",
+        "generation": generation,
+        "streamId": stream_id,
+        "role": role,
+        "code": "decoder_failed",
+        "message": "Audio decoder failed.",
+        "recoverable": False,
+    }
 
 
 class _PlaybackPcmConnection:
@@ -442,16 +683,36 @@ class _PlaybackPcmConnection:
         self._completed_streams_by_role: dict[str, tuple[int, int]] = {}
         self._cleanup_lock = asyncio.Lock()
         self._send_lock = asyncio.Lock()
-        self._pending_opens: set[asyncio.Task[object]] = set()
+        # Opens and probes run beside the control loop, so their authority refresh and file work
+        # never hold the controls after them: a switch's close and open, or the playing song's
+        # credits (measured with the CPU at 100%: a switch waited 1.8-2.3 s behind the open it
+        # closed). Shutdown still waits for them.
+        self._pending_controls: set[asyncio.Task[bool]] = set()
+        self._open_tickets: dict[int, _OpenTicket] = {}
+        self._control_failure: BaseException | None = None
         self._pending_credit_tasks: set[asyncio.Task[None]] = set()
         self._retire_tasks: set[asyncio.Task[None]] = set()
         self._transport_failed = asyncio.Event()
+        self._heartbeat_task: asyncio.Task[None] | None = None
+        self.timing_socket = 0
+        self._client_close_code: int | None = None
         self._closed = False
         self._finalized = False
+        # The connection's identity in the handover hub, and how the hub writes to it.
+        self.send_event = self._send_json
 
     async def _send_json(self, event: dict[str, Any]) -> None:
+        waiting_since = time.perf_counter()
         async with self._send_lock:
-            await self._send_json_unlocked(event)
+            await self._send_answer_unlocked(event, waiting_since)
+
+    async def _send_answer_unlocked(self, event: dict[str, Any], waiting_since: float) -> None:
+        timing = playback_timing.CONTROL.get()
+        if timing is not None:
+            timing.mark("send_lock_wait_ms", playback_timing.elapsed_ms(waiting_since))
+        await self._send_json_unlocked(event)
+        if timing is not None:
+            timing.mark("sent_at", playback_timing.epoch_ms())
 
     async def _send_json_unlocked(self, event: dict[str, Any]) -> None:
         try:
@@ -494,7 +755,10 @@ class _PlaybackPcmConnection:
                     "streamId": stream.stream_id,
                     "role": stream.role,
                     "emittedFrames": stream.decoder.emitted_frames,
-                    "authoritativeTotalFrames": metadata.authoritative_total_frames,
+                    "authoritativeTotalFrames": (
+                        metadata.authoritative_total_frames - stream.timeline_origin
+                        if metadata.authoritative_total_frames is not None else None
+                    ),
                 }
             )
             self._completed_streams_by_role[stream.role] = (
@@ -507,13 +771,48 @@ class _PlaybackPcmConnection:
         await self._registry.release_decoder()
         return True
 
+    def _requested_heartbeat_seconds(self) -> float | None:
+        requested = self._websocket.query_params.get("heartbeat", "")
+        milliseconds = _bounded_integer(
+            int(requested) if requested.isdecimal() else None,
+            minimum=MIN_HEARTBEAT_MS,
+            maximum=MAX_HEARTBEAT_MS,
+        )
+        return None if milliseconds is None else milliseconds / 1000
+
+    async def _beat(self, interval_seconds: float) -> None:
+        """Tells the client its connection lives, however long the server takes to answer.
+
+        A client cannot tell a connection that died without closing from a busy server by how long
+        its answers take, least of all with the CPU at 100%; it can by
+        hearing nothing at all.
+        """
+        with suppress(WebSocketDisconnect, OSError, RuntimeError):
+            while not self._closed:
+                due_at = time.perf_counter() + interval_seconds
+                await asyncio.sleep(interval_seconds)
+                if not self._closed:
+                    await self._send_json({"type": "heartbeat"})
+                    if playback_timing.ENABLED:
+                        late = time.perf_counter() - due_at
+                        if late > playback_timing.HEARTBEAT_LATE_SECONDS:
+                            playback_timing.log(
+                                "heartbeat-late", socket=self.timing_socket, late_ms=round(late * 1000)
+                            )
+
     async def run(self) -> None:
         try:
             await self._websocket.accept()
+            if playback_timing.ENABLED:
+                playback_timing.log("socket-accepted", socket=self.timing_socket, at=playback_timing.epoch_ms())
+            heartbeat_seconds = self._requested_heartbeat_seconds()
+            if heartbeat_seconds is not None:
+                self._heartbeat_task = asyncio.create_task(self._beat(heartbeat_seconds))
             while not self._closed:
                 message = await self._receive_or_transport_failure()
                 message_type = message.get("type")
                 if message_type == "websocket.disconnect":
+                    self._client_close_code = _bounded_integer(message.get("code"), minimum=0, maximum=4999)
                     break
                 if message_type != "websocket.receive":
                     await self.reject(CLOSE_INVALID_CONTROL)
@@ -539,6 +838,8 @@ class _PlaybackPcmConnection:
             pass
         finally:
             await self.cleanup()
+        if self._control_failure is not None:
+            raise self._control_failure
 
     async def _receive_or_transport_failure(self) -> dict[str, Any]:
         receive_task = asyncio.create_task(self._websocket.receive())
@@ -557,11 +858,23 @@ class _PlaybackPcmConnection:
         return receive_task.result()
 
     async def _handle_control(self, control: dict[str, Any]) -> bool:
+        # Anything it sends says its client is there: Play here waits for a slow holder's word.
+        self._registry.handover.spoke(self.send_event)
         command_type = control.get("type")
-        if command_type == "probe":
-            return await self._probe(control)
-        if command_type == "open":
-            return await self._open(control)
+        if command_type in ("probe", "open"):
+            raw_path = control.get("path")
+            if "track" not in control and isinstance(raw_path, str) and REFERENCE_PATTERN.fullmatch(raw_path):
+                # Pages name every track by its reference; one sent as `path` is read as `track`.
+                control = {key: value for key, value in control.items() if key != "path"} | {"track": raw_path}
+            if len(self._pending_controls) >= MAX_PENDING_CONTROLS_PER_CONNECTION:
+                await asyncio.wait(self._pending_controls, return_when=asyncio.FIRST_COMPLETED)
+            task = (
+                self._start_control(self._timed(control, self._probe(control)))
+                if command_type == "probe"
+                else self._start_open(control)
+            )
+            task.add_done_callback(self._control_finished)
+            return True
         if command_type == "credit":
             return await self._credit(control)
         if command_type == "promote":
@@ -574,9 +887,27 @@ class _PlaybackPcmConnection:
             return await self._log_decoder_fallback(control)
         if command_type == "output-report":
             return await self._log_audio_output(control)
+        if command_type == "start-report":
+            return await self._log_client_start(control)
+        if command_type == "unheard-report":
+            return await self._log_client_unheard(control)
         # A paused client's socket carries nothing; proxies close an idle WebSocket after about
         # 100 seconds, so clients that cannot send WebSocket pings send this instead.
         if command_type == "keepalive" and set(control) == {"type"}:
+            return True
+        # The holder's reply to Play here elsewhere. One that came too late, or for another ask, is dropped.
+        if command_type == "handover-answer" and set(control) == _HANDOVER_ANSWER_KEYS:
+            self._registry.handover.answer(self.send_event, control)
+            return True
+        if command_type == "handover-wanted" and set(control) == _HANDOVER_REQUEST_KEYS:
+            self._registry.handover.wanted(self.send_event, control["requestId"])
+            return True
+        if command_type == "handover-silent" and set(control) == _HANDOVER_REQUEST_KEYS:
+            self._registry.handover.silent(self.send_event, control["requestId"])
+            return True
+        # A holder asked to yield that plays, or is about to.
+        if command_type == "handover-declined" and set(control) == _HANDOVER_REQUEST_KEYS:
+            self._registry.handover.declined(self.send_event, control["requestId"])
             return True
         await self.reject(CLOSE_INVALID_CONTROL)
         return False
@@ -608,6 +939,80 @@ class _PlaybackPcmConnection:
             fields["underrunMs"],
             stats_available,
         )
+        return True
+
+    async def _log_client_start(self, control: dict[str, Any]) -> bool:
+        """A page's timed press. Numbers only, so a page cannot put text in the log."""
+        generation, stream_id, presses = (
+            _bounded_integer(control.get(name), minimum=1, maximum=_MAX_PROTOCOL_INTEGER)
+            for name in ("generation", "audibleStreamId", "presses")
+        )
+        pressed_at = _bounded_integer(control.get("pressedAtEpochMs"), minimum=0, maximum=_MAX_EPOCH_MS)
+        durations = {
+            key: _bounded_integer(control.get(name), minimum=0, maximum=_MAX_PROTOCOL_INTEGER)
+            for name, key in _START_REPORT_DURATIONS.items()
+        }
+        if (
+            set(control) != _START_REPORT_KEYS
+            or None in (generation, stream_id, presses, pressed_at)
+            or not isinstance(control.get("prepared"), bool)
+            or any(
+                durations[key] is None and control.get(name) is not None
+                for name, key in _START_REPORT_DURATIONS.items()
+            )
+        ):
+            await self.reject(CLOSE_INVALID_CONTROL)
+            return False
+        if playback_timing.ENABLED:
+            playback_timing.log(
+                "client-start",
+                socket=self.timing_socket,
+                kind="prepared" if control["prepared"] else "opened",
+                generation=generation,
+                stream=stream_id,
+                pressed_at=pressed_at,
+                presses=presses,
+                **durations,
+            )
+        return True
+
+    async def _log_client_unheard(self, control: dict[str, Any]) -> bool:
+        """A page's press that did not sound: numbers and one word from a fixed list."""
+        outcome, stream_id = control.get("outcome"), control.get("pressedStreamId")
+        presses = _bounded_integer(control.get("presses"), minimum=1, maximum=_MAX_PROTOCOL_INTEGER)
+        pressed_at = _bounded_integer(control.get("pressedAtEpochMs"), minimum=0, maximum=_MAX_EPOCH_MS)
+        durations = {
+            key: _bounded_integer(control.get(name), minimum=0, maximum=_MAX_PROTOCOL_INTEGER)
+            for name, key in _UNHEARD_REPORT_DURATIONS.items()
+        }
+        if (
+            set(control) != _UNHEARD_REPORT_KEYS
+            or not isinstance(outcome, str)
+            or outcome not in _UNHEARD_OUTCOMES
+            or not isinstance(control.get("prepared"), bool)
+            or None in (presses, pressed_at)
+            or (
+                stream_id is not None
+                and _bounded_integer(stream_id, minimum=1, maximum=_MAX_PROTOCOL_INTEGER) is None
+            )
+            or any(
+                durations[key] is None and control.get(name) is not None
+                for name, key in _UNHEARD_REPORT_DURATIONS.items()
+            )
+        ):
+            await self.reject(CLOSE_INVALID_CONTROL)
+            return False
+        if playback_timing.ENABLED:
+            playback_timing.log(
+                "client-unheard",
+                socket=self.timing_socket,
+                kind="prepared" if control["prepared"] else "opened",
+                outcome=outcome,
+                stream=stream_id,
+                pressed_at=pressed_at,
+                presses=presses,
+                **durations,
+            )
         return True
 
     async def _log_decoder_fallback(self, control: dict[str, Any]) -> bool:
@@ -661,26 +1066,46 @@ class _PlaybackPcmConnection:
         request_id = _bounded_integer(
             control.get("requestId"), minimum=1, maximum=_MAX_PROTOCOL_INTEGER
         )
-        raw_path = control.get("path")
-        if (
-            request_id is None
-            or not isinstance(raw_path, str)
-            or len(raw_path) > MAX_TRACK_PATH_CHARACTERS
-        ):
-            await self.reject(CLOSE_INVALID_CONTROL)
-            return False
-        resolved_path = (
-            resolve_configured_media_path(self._websocket.app.state.config, raw_path)
-            if raw_path
-            else None
-        )
+        if "playbackRef" in control:
+            if request_id is None or "path" in control or "track" in control:
+                await self.reject(CLOSE_INVALID_CONTROL)
+                return False
+            try:
+                service = PlaybackReferenceService(playback_config(self._websocket))
+                resolved_path = await run_playback_io(
+                    service.resolve,
+                    self._websocket.state.current_actor,
+                    control["playbackRef"],
+                )
+            except PlaybackContractError:
+                await self.reject(CLOSE_MEDIA_NOT_FOUND)
+                return False
+        else:
+            media_path = self._control_media_path(control)
+            if request_id is None or media_path is None:
+                await self.reject(CLOSE_INVALID_CONTROL)
+                return False
+
+            def resolve() -> Path | None:
+                raw_path = media_path()
+                return _resolve_socket_media_path(self._websocket.app.state.config, raw_path) if raw_path else None
+
+            resolved_path = await run_playback_io(playback_timing.timed_work("resolve", resolve))
         if resolved_path is None:
             await self.reject(CLOSE_MEDIA_NOT_FOUND)
             return False
+        if control.get("authorityOnly") is True:
+            # A press on an already decoded track: refreshed and resolved as an open, nothing read.
+            await self._send_json({"type": "probe-result", "requestId": request_id})
+            return True
         size_bytes = 0
+        codec = ""
         try:
             sample_rate = await run_playback_io(read_native_sample_rate, resolved_path)
-            size_bytes = await run_playback_io(lambda: resolved_path.stat().st_size)
+            # The rate's probe already read the codec, so this reads no more of the file.
+            size_bytes, codec = await run_playback_io(
+                lambda: (resolved_path.stat().st_size, read_native_codec(resolved_path))
+            )
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             _LOGGER.warning("Playback sample rate probe failed: %s", type(error).__name__)
             sample_rate = 0
@@ -691,21 +1116,130 @@ class _PlaybackPcmConnection:
                 "sampleRate": sample_rate,
                 "fallbackSampleRate": fallback_sample_rate(sample_rate),
                 "sizeBytes": size_bytes,
+                "codec": codec,
             }
         )
         return True
 
-    async def _open(self, control: dict[str, Any]) -> bool:
-        task = asyncio.create_task(self._open_tracked(control))
-        self._pending_opens.add(task)
-        try:
-            return await task
-        finally:
-            self._pending_opens.discard(task)
+    def _timed(
+        self, control: dict[str, Any], answer: Coroutine[Any, Any, bool]
+    ) -> Coroutine[Any, Any, bool]:
+        if not playback_timing.ENABLED:
+            return answer
+        is_open = control.get("type") == "open"
+        timing = playback_timing.ControlTiming(
+            self.timing_socket,
+            "open" if is_open else "refresh-probe" if control.get("authorityOnly") is True else "probe",
+            _bounded_integer(control.get("generation"), minimum=1, maximum=_MAX_PROTOCOL_INTEGER),
+            _bounded_integer(
+                control.get("streamId" if is_open else "requestId"), minimum=1, maximum=_MAX_PROTOCOL_INTEGER
+            ),
+            _bounded_integer(control.get("clientSentAtEpochMs"), minimum=0, maximum=_MAX_EPOCH_MS),
+        )
+        return playback_timing.timed_control(timing, answer)
 
-    async def _open_tracked(self, control: dict[str, Any]) -> bool:
+    def _start_control(self, work: Coroutine[Any, Any, bool]) -> asyncio.Task[bool]:
+        task = asyncio.create_task(work)
+        self._pending_controls.add(task)
+        task.add_done_callback(self._pending_controls.discard)
+        return task
+
+    def _start_open(self, control: dict[str, Any]) -> asyncio.Task[bool]:
+        generation = _bounded_integer(
+            control.get("generation"), minimum=1, maximum=_MAX_PROTOCOL_INTEGER
+        )
+        stream_id = _bounded_integer(
+            control.get("streamId"), minimum=1, maximum=_MAX_PROTOCOL_INTEGER
+        )
+        ticket = _OpenTicket(generation)
+        # A new generation replaces every stream of the old one, those still opening too.
+        for pending in self._open_tickets.values():
+            if pending.generation != generation:
+                pending.abandoned = True
+        if stream_id is not None and stream_id not in self._open_tickets:
+            self._open_tickets[stream_id] = ticket
+        task = self._start_control(self._timed(control, self._open_in_foreground(control, ticket)))
+        if self._open_tickets.get(stream_id) is ticket:
+            task.add_done_callback(lambda _task: self._forget_open_ticket(stream_id, ticket))
+        return task
+
+    async def _open_in_foreground(self, control: dict[str, Any], ticket: _OpenTicket) -> bool:
+        """An open counts as a request in flight until it is answered, so background work that steps aside
+        for requests (scans, warm-ups, cover look-ups) does so for a press too."""
+        with foreground_requests.foreground_request():
+            return await self._open_tracked(control, ticket)
+
+    def _forget_open_ticket(self, stream_id: int, ticket: _OpenTicket) -> None:
+        if self._open_tickets.get(stream_id) is ticket:
+            del self._open_tickets[stream_id]
+
+    def _control_finished(self, task: asyncio.Task[bool]) -> None:
+        """An open or a probe that fails ends the connection, as it did inside the control loop."""
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is None:
+            return
+        if not isinstance(error, WebSocketDisconnect) and self._control_failure is None:
+            self._control_failure = error
+        self._closed = True
+        self._transport_failed.set()
+
+    async def _send_open_event(self, ticket: _OpenTicket, event: dict[str, Any]) -> None:
+        """Sends an open's answer unless a close abandoned the open: nothing follows a close."""
+        waiting_since = time.perf_counter()
+        async with self._send_lock:
+            if not ticket.abandoned:
+                await self._send_answer_unlocked(event, waiting_since)
+
+    def _control_media_path(self, control: dict[str, Any]) -> Callable[[], str | None] | None:
+        """How to find the library path a control names, by `path` or by opaque `track` reference;
+        None for a malformed one. The returned call may read the database: run it off the loop."""
+        reference = control.get("track")
+        if "track" in control:
+            if "path" in control or not isinstance(reference, str) or not REFERENCE_PATTERN.fullmatch(reference):
+                return None
+            store = getattr(self._websocket.app.state, "track_reference_store", None)
+            actor = getattr(self._websocket.state, "current_actor", None)
+            return lambda: track_path_for_actor(store, actor, reference)
+        raw_path = control.get("path")
+        if not isinstance(raw_path, str) or len(raw_path) > MAX_TRACK_PATH_CHARACTERS:
+            return None
+        return lambda: raw_path
+
+    def _resolve_while_authorizing(
+        self, control: dict[str, Any]
+    ) -> asyncio.Future[Path | None] | None:
+        """Resolves an open's path while the actor refresh runs.
+
+        Under load each waits on the database or the disk; side by side, the open waits for the
+        slower one instead of both. The socket was authorized when it connected, and nothing is
+        sent before the refresh passes. (An MP3 open reads only its file's head, not every frame.)
+        """
+        media_path = self._control_media_path(control)
+        if media_path is None:
+            return None
+        config = self._websocket.app.state.config
+
+        def resolve() -> Path | None:
+            raw_path = media_path()
+            return _resolve_socket_media_path(config, raw_path) if raw_path else None
+
+        resolution = asyncio.ensure_future(run_playback_io(playback_timing.timed_work("resolve", resolve)))
+        self._pending_credit_tasks.add(resolution)
+        resolution.add_done_callback(self._pending_credit_tasks.discard)
+        # A rejected open never awaits its resolution; its failure must not go unretrieved.
+        resolution.add_done_callback(lambda done: done.cancelled() or done.exception())
+        return resolution
+
+    async def _open_tracked(self, control: dict[str, Any], ticket: _OpenTicket) -> bool:
         received_at = time.monotonic()
-        if self._closed or not await self._authorize_media_read():
+        if self._closed:
+            return False
+        resolution = self._resolve_while_authorizing(control)
+        # A reference is resolved for the library the socket's actor had; the refresh may change it.
+        resolved_for = cover_library_id(getattr(self._websocket.state, "current_actor", None))
+        if not await self._authorize_media_read():
             return False
         generation = _bounded_integer(
             control.get("generation"), minimum=1, maximum=_MAX_PROTOCOL_INTEGER
@@ -725,7 +1259,7 @@ class _PlaybackPcmConnection:
         duration = control.get("durationSeconds")
         raw_codecs = control.get("codecs", [])
         codecs_valid = isinstance(raw_codecs, list) and all(
-            codec in ("mp3", "flac") for codec in raw_codecs
+            codec in CODECS for codec in raw_codecs
         )
         quality = control.get("quality", "original")
         # Clients that seek inside received bytes ask for the stream's seek table.
@@ -733,7 +1267,7 @@ class _PlaybackPcmConnection:
         if (
             not isinstance(wants_seek_table, bool)
             or not codecs_valid
-            or quality not in ("original", "320")
+            or quality not in QUALITIES
             or generation is None
             or stream_id is None
             or start_frame is None
@@ -745,31 +1279,64 @@ class _PlaybackPcmConnection:
             or duration < 0
             or duration > MAX_TRACK_DURATION_SECONDS
         ):
-            return await self._reject_open(CLOSE_INVALID_CONTROL)
+            return await self._reject_open(ticket, CLOSE_INVALID_CONTROL)
 
         timing = _OpenTiming(generation, stream_id, role, received_at)
-        if "path" in control and "playbackRef" in control:
-            return await self._reject_open(CLOSE_INVALID_CONTROL)
+        segment = None
+        if sum(key in control for key in ("path", "track", "playbackRef")) > 1:
+            return await self._reject_open(ticket, CLOSE_INVALID_CONTROL)
         if "playbackRef" in control:
             try:
                 service = PlaybackReferenceService(playback_config(self._websocket))
-                resolved_path = await run_playback_io(service.resolve,
-                    self._websocket.state.current_actor, control["playbackRef"])
+                try:
+                    segment = await run_playback_io(
+                        service.resolve_segment,
+                        self._websocket.state.current_actor,
+                        control["playbackRef"],
+                    )
+                    resolved_path = segment["source_path"]
+                except PlaybackContractError:
+                    resolved_path = await run_playback_io(
+                        service.resolve,
+                        self._websocket.state.current_actor,
+                        control["playbackRef"],
+                    )
             except PlaybackContractError:
-                return await self._reject_open(CLOSE_MEDIA_NOT_FOUND)
+                return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
         else:
             raw_path = control.get("path")
-            if not isinstance(raw_path, str) or not raw_path:
-                return await self._reject_open(CLOSE_MEDIA_NOT_FOUND)
-            if len(raw_path) > MAX_TRACK_PATH_CHARACTERS:
-                return await self._reject_open(CLOSE_INVALID_CONTROL)
-            resolved_path = resolve_configured_media_path(
-                self._websocket.app.state.config,
-                raw_path,
-            )
+            malformed_track = "track" in control and resolution is None
+            if malformed_track or (isinstance(raw_path, str) and len(raw_path) > MAX_TRACK_PATH_CHARACTERS):
+                return await self._reject_open(ticket, CLOSE_INVALID_CONTROL)
+            if resolution is None:
+                return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
+            resolved_path = await resolution
+            if "track" in control and cover_library_id(self._websocket.state.current_actor) != resolved_for:
+                return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
         if resolved_path is None:
-            return await self._reject_open(CLOSE_MEDIA_NOT_FOUND)
+            return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
+        timeline_origin = 0
+        end_frame = None
+        if segment is not None:
+            native_rate = segment["sample_rate"]
+            segment_rate = segment_sample_rate(
+                resolved_path, native_rate, codecs=frozenset(raw_codecs), quality=quality
+            )
+            if sample_rate != segment_rate:
+                # The player refuses metadata at another rate: as for a whole file, it reopens at the right one.
+                timing.log("rate_mismatch")
+                await self._send_rate_mismatch(ticket, generation, stream_id, native_rate)
+                return True
+            timeline_origin = round(segment["start_frame"] * segment_rate / native_rate)
+            end_frame = round(segment["end_frame"] * segment_rate / native_rate)
+            segment_frames = end_frame - timeline_origin
+            if start_frame >= segment_frames:
+                return await self._reject_open(ticket, CLOSE_INVALID_CONTROL)
+            start_frame += timeline_origin
+            duration = segment_frames / segment_rate
         timing.resolved_at = time.monotonic()
+        if ticket.abandoned:
+            return True
 
         generations = {stream.generation for stream in self._streams_by_id.values()}
         generations.update(
@@ -783,11 +1350,11 @@ class _PlaybackPcmConnection:
         existing_by_id = self._streams_by_id.get(stream_id)
         existing_by_role = self._streams_by_role.get(role)
         if existing_by_id is not None or existing_by_role is not None:
-            return await self._reject_open(CLOSE_ROLE_CONFLICT)
+            return await self._reject_open(ticket, CLOSE_ROLE_CONFLICT)
         if len(self._streams_by_id) >= MAX_DECODERS_PER_CONNECTION:
-            return await self._reject_open(CLOSE_ADMISSION_EXHAUSTED)
+            return await self._reject_open(ticket, CLOSE_ADMISSION_EXHAUSTED)
         if not await self._registry.acquire_decoder():
-            return await self._reject_open(CLOSE_ADMISSION_EXHAUSTED)
+            return await self._reject_open(ticket, CLOSE_ADMISSION_EXHAUSTED)
 
         command = PcmOpenCommand(
             generation=generation,
@@ -797,13 +1364,18 @@ class _PlaybackPcmConnection:
             start_frame=start_frame,
             sample_rate=sample_rate,
             provisional_duration_seconds=float(duration),
+            end_frame=end_frame,
         )
         try:
+            # Owner decision (2026-12-08): raw audio is never sent; a file that cannot be encoded is a
+            # decoder error.
             decoder = await open_encoded_stream(
                 command,
                 codecs=frozenset(raw_codecs),
                 quality=quality,
-            ) or await PcmDecoderProcess.start(command)
+                encoders=self._registry.encoders,
+                decoded_lengths=self._registry.decoded_lengths,
+            )
         except BaseException as error:
             timing.decoder_started_at = time.monotonic()
             await self._registry.release_decoder()
@@ -813,31 +1385,28 @@ class _PlaybackPcmConnection:
                 return False
             timing.log("rate_mismatch" if isinstance(error, SampleRateMismatch) else "decoder_error")
             if isinstance(error, SampleRateMismatch):
-                await self._send_json(
-                    {
-                        "type": "rate-mismatch",
-                        "generation": generation,
-                        "streamId": stream_id,
-                        "sampleRate": error.native_rate,
-                        "fallbackSampleRate": fallback_sample_rate(error.native_rate),
-                    }
-                )
+                await self._send_rate_mismatch(ticket, generation, stream_id, error.native_rate)
                 return True
-            await self._send_decoder_error(
-                generation=generation,
-                stream_id=stream_id,
-                role=role,
-                error=error,
+            await self._send_open_event(
+                ticket,
+                _decoder_error_event(
+                    generation=generation, stream_id=stream_id, role=role
+                ),
             )
             return True
 
         timing.decoder_started_at = time.monotonic()
+        if ticket.abandoned:
+            await decoder.cancel()
+            await self._registry.release_decoder()
+            return True
         timing.decoder = _decoder_name(decoder)
         stream = _PlaybackStream(
             decoder=decoder,
             generation=generation,
             stream_id=stream_id,
             role=role,
+            timeline_origin=timeline_origin,
             timing=timing,
         )
         self._completed_streams_by_role.pop(role, None)
@@ -848,19 +1417,30 @@ class _PlaybackPcmConnection:
         self._streams_by_role[role] = stream
         if self._closed:
             return False
-        await self._send_json(
-            _metadata_event(decoder.metadata, role=role, encoded=_encoded_fields(decoder))
+        metadata = _metadata_event(
+            decoder,
+            role=role,
+            timeline_origin=timeline_origin,
         )
-        if isinstance(decoder, EncodedStream):
-            self._grant_credit(stream, INITIAL_ENCODED_CREDIT_BYTES)
-            if wants_seek_table:
-                self._send_seek_table(stream, decoder)
+        if playback_timing.ENABLED:
+            # Asks the page to report where its presses waited (`start-report`).
+            metadata["timing"] = True
+            # Apart from `timing`, which a server older than the unheard-press line also sends.
+            metadata["timingUnheard"] = True
+        await self._send_open_event(ticket, metadata)
+        if ticket.abandoned:
+            return True
+        self._grant_credit(stream, INITIAL_ENCODED_CREDIT_BYTES)
+        if wants_seek_table:
+            self._send_seek_table(stream, decoder)
         return True
 
     def _send_seek_table(self, stream: _PlaybackStream, decoder: EncodedStream) -> None:
-        """Sends the stream's seek table: at once for MP3, once its frames are scanned for FLAC."""
+        """Sends the stream's seek table: at once when its frames were mapped, else once they are."""
         async def send() -> None:
             table = decoder.seek_table
+            if table is None and decoder.mp3_layout is not None:
+                table = await asyncio.to_thread(scanned_mp3_seek_table, *decoder.mp3_layout)
             if table is None and decoder.flac_layout is not None:
                 table = await asyncio.to_thread(flac_seek_table, *decoder.flac_layout)
             if table is None or self._closed or self._streams_by_id.get(stream.stream_id) is not stream:
@@ -870,8 +1450,25 @@ class _PlaybackPcmConnection:
         task = asyncio.create_task(send())
         self._pending_credit_tasks.add(task)
         task.add_done_callback(self._pending_credit_tasks.discard)
+        stream.seek_table_task = task
 
-    async def _reject_open(self, code: int) -> bool:
+    async def _send_rate_mismatch(
+        self, ticket: _OpenTicket, generation: int, stream_id: int, native_rate: int
+    ) -> None:
+        await self._send_open_event(
+            ticket,
+            {
+                "type": "rate-mismatch",
+                "generation": generation,
+                "streamId": stream_id,
+                "sampleRate": native_rate,
+                "fallbackSampleRate": fallback_sample_rate(native_rate),
+            },
+        )
+
+    async def _reject_open(self, ticket: _OpenTicket, code: int) -> bool:
+        if ticket.abandoned:
+            return True
         if self._closed:
             return False
         await self.reject(code)
@@ -887,11 +1484,7 @@ class _PlaybackPcmConnection:
         if (generation, stream_id) in self._completed_streams_by_role.values():
             return True
         stream = self._streams_by_id.get(stream_id) if stream_id is not None else None
-        credit_limit = (
-            EncodedStream.max_outstanding_credit
-            if stream is not None and isinstance(stream.decoder, EncodedStream)
-            else MAX_CREDIT_FRAMES_PER_MESSAGE
-        )
+        credit_limit = EncodedStream.max_outstanding_credit
         frames = _bounded_integer(control.get("frames"), minimum=1, maximum=credit_limit)
         if generation is None or stream_id is None or frames is None:
             code = (
@@ -941,23 +1534,12 @@ class _PlaybackPcmConnection:
                 if chunk.frame_count:
                     if timing is not None:
                         timing.first_decoded_at = time.monotonic()
-                    payload = (
-                        pack_encoded_frame(
-                            generation=stream.generation,
-                            stream_id=stream.stream_id,
-                            role=stream.role,
-                            sequence=stream.sequence,
-                            payload=chunk.pcm,
-                        )
-                        if isinstance(stream.decoder, EncodedStream)
-                        else pack_pcm_frame(
-                            generation=stream.generation,
-                            stream_id=stream.stream_id,
-                            role=stream.role,
-                            sequence=stream.sequence,
-                            frame_count=chunk.frame_count,
-                            pcm=chunk.pcm,
-                        )
+                    payload = pack_encoded_frame(
+                        generation=stream.generation,
+                        stream_id=stream.stream_id,
+                        role=stream.role,
+                        sequence=stream.sequence,
+                        payload=chunk.pcm,
                     )
                     send_started_at = time.monotonic()
                     if not await self._send_stream_bytes(stream, payload):
@@ -970,6 +1552,8 @@ class _PlaybackPcmConnection:
                     await asyncio.sleep(PCM_STREAM_SEND_COOPERATIVE_PAUSE_SECONDS)
                     continue
 
+                if stream.seek_table_task is not None:
+                    await asyncio.wait({stream.seek_table_task})
                 metadata = await stream.decoder.finish()
                 stream.log_open_timing("eos")
                 try:
@@ -1063,6 +1647,13 @@ class _PlaybackPcmConnection:
         ):
             await self.reject(CLOSE_INVALID_CONTROL)
             return False
+        ticket = self._open_tickets.get(stream_id)
+        if ticket is not None and ticket.generation == generation:
+            ticket.abandoned = True
+            stream = self._streams_by_id.get(stream_id)
+            if stream is not None:
+                await self._retire_stream(stream)
+            return True
         stream = self._streams_by_id.get(stream_id)
         if stream is not None:
             if stream.generation != generation:
@@ -1088,23 +1679,8 @@ class _PlaybackPcmConnection:
         role: str,
         error: Exception,
     ) -> None:
-        message = str(error)
-        error_code = (
-            "truncated_pcm"
-            if message == "ffmpeg returned truncated partial PCM frame"
-            else "decoder_failed"
-        )
-        message = "FFmpeg returned truncated partial PCM frame" if error_code == "truncated_pcm" else "Audio decoder failed."
         await self._send_json(
-            {
-                "type": "error",
-                "generation": generation,
-                "streamId": stream_id,
-                "role": role,
-                "code": error_code,
-                "message": message,
-                "recoverable": False,
-            }
+            _decoder_error_event(generation=generation, stream_id=stream_id, role=role)
         )
 
     async def _remove_stream(self, stream: _PlaybackStream, *, cancel: bool = True) -> None:
@@ -1173,10 +1749,20 @@ class _PlaybackPcmConnection:
             if self._finalized:
                 return
             self._closed = True
+            if playback_timing.ENABLED:
+                playback_timing.log(
+                    "socket-closed",
+                    socket=self.timing_socket,
+                    code=close_code if close_code is not None else self._client_close_code,
+                    at=playback_timing.epoch_ms(),
+                )
             failures: list[BaseException] = []
+            if self._heartbeat_task is not None:
+                self._heartbeat_task.cancel()
+                await asyncio.gather(self._heartbeat_task, return_exceptions=True)
             try:
                 current = asyncio.current_task()
-                pending = [task for task in self._pending_opens if task is not current]
+                pending = [task for task in self._pending_controls if task is not current]
                 if pending:
                     results = await asyncio.gather(*pending, return_exceptions=True)
                     failures.extend(_gathered_failures(results))
@@ -1235,4 +1821,23 @@ async def playback_pcm_socket(websocket: WebSocket) -> None:
     if connection is None:
         await websocket.close(code=CLOSE_ADMISSION_EXHAUSTED)
         return
+    client_id = _socket_client_id(websocket)
+    account_id = getattr(getattr(websocket.state, "current_actor", None), "account_id", None)
+    if client_id and account_id is not None:
+        registry.handover.register(account_id, client_id, connection.send_event, yields=_socket_yields(websocket))
     await connection.run()
+
+
+def _socket_yields(websocket: WebSocket) -> bool:
+    """Whether the socket's client answers a yield (`?yields=1`): a paused holder asked whether nothing of it
+    sounds. An installed app of an older build never says so, and so is never asked."""
+    return getattr(websocket, "query_params", {}).get("yields", "") == "1"
+
+
+def _socket_client_id(websocket: WebSocket) -> str | None:
+    """The playback client a socket speaks for (`?client_id=`): who Play here elsewhere can ask."""
+    value = getattr(websocket, "query_params", {}).get("client_id", "")
+    try:
+        return value.lower() if str(UUID(value)) == value.lower() else None
+    except ValueError:
+        return None

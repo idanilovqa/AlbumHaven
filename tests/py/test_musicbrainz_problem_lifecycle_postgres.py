@@ -1008,7 +1008,7 @@ def test_a_split_artists_identities_store_their_country_and_a_recheck_without_on
 def test_identities_and_matched_artists_store_their_area_and_a_lookup_without_one_keeps_it(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """0257, owner 2026-11-17: where MusicBrainz names no country, the area it gives ("Chico")."""
+    """0257: where MusicBrainz names no country, the area it gives ("Crale")."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
     _library_id, artist_id = _seed_present_artist(setup_url, "amarok")
     with isolatedPostgres._connect(setup_url) as connection:
@@ -1016,7 +1016,7 @@ def test_identities_and_matched_artists_store_their_area_and_a_lookup_without_on
             "select id from library.local_albums where album_key = 'amarok-album'").fetchone()["id"]
     repository = MusicBrainzEnrichmentPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=lambda _url: isolatedPostgres._connect(runtime_url))
-    chico = "00000000-0000-4000-8000-0000000000c1"
+    crale = "00000000-0000-4000-8000-0000000000c1"
 
     def areas():
         with isolatedPostgres._connect(setup_url) as connection:
@@ -1032,19 +1032,19 @@ def test_identities_and_matched_artists_store_their_area_and_a_lookup_without_on
                               {"mbid": TRANCE, "canonical_name": "Amarok", **trance_area}],
             album_identities=[{"local_album_id": album, "artist_mbid": TRANCE}])
 
-    split({"area_name": "Chico", "area_mbid": chico})
-    assert areas() == {GERMAN: ("Spain", None), TRANCE: ("Chico", chico)}
+    split({"area_name": "Crale", "area_mbid": crale})
+    assert areas() == {GERMAN: ("Spain", None), TRANCE: ("Crale", crale)}
     # Negative: a re-check that brings no area keeps the stored one.
     split({})
-    assert areas()[TRANCE] == ("Chico", chico)
+    assert areas()[TRANCE] == ("Crale", crale)
     # A matched artist's lookup stores its area too, and one without an area never blanks it.
-    for area in ({"area_name": "Butte County", "area_mbid": chico}, {}):
+    for area in ({"area_name": "Crale County", "area_mbid": crale}, {}):
         repository.record_automatic_outcome(
             local_artist_id=artist_id, state="matched", confidence=1, observed_at=NOW,
             evidence_summary="MusicBrainz album evidence agreed.",
             artist={"mbid": TRANCE, "canonical_name": "Amarok", "artist_type": "Group", **area},
             album_identities=[{"local_album_id": album, "artist_mbid": TRANCE}])
-        assert areas()[TRANCE] == ("Butte County", chico)
+        assert areas()[TRANCE] == ("Crale County", crale)
 
 
 def test_albums_of_several_artists_store_their_identities_and_leave_problematic_files(monkeypatch: pytest.MonkeyPatch):
@@ -1158,7 +1158,7 @@ def test_a_person_and_their_same_named_band_split_per_album_and_a_stale_merge_is
 
 def test_a_split_name_s_context_carries_relative_folders_and_stores_recordings_and_folder_evidence(
         monkeypatch: pytest.MonkeyPatch):
-    """Owner 2026-11-18: a split name's undecided albums are matched by recordings, then by the
+    """A split name's undecided albums are matched by recordings, then by the
     folder they share with decided albums. The context names each album's stored identity, the
     folders come apart from it relative to their library root; the evidence keeps no absolute
     path, and an owner's choice stays."""
@@ -1244,8 +1244,8 @@ def test_a_split_name_s_context_carries_relative_folders_and_stores_recordings_a
 
 def test_a_split_label_change_marks_the_gallery_out_of_date_and_an_unchanged_recheck_does_not(
         monkeypatch: pytest.MonkeyPatch):
-    """0258, owner 2026-11-21 ("Fix first, then test"): the tree files a split name's proven albums
-    under labelled entries ("Amarok (Poland)"), so deciding an album, or a change to what its label
+    """0258: the tree files a split name's proven albums
+    under labelled entries ("Name (Country)"), so deciding an album, or a change to what its label
     is made of, must mark the gallery out of date; a re-check that changes nothing must not."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
     library_id, artist_id = _seed_present_artist(setup_url, "amarok")

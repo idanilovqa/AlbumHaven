@@ -1,4 +1,4 @@
-"""Album identity, not equivalent encodes, defines multi-root duplicates."""
+"""Album identity and overlapping tracks define multi-root duplicates across encodes."""
 
 from dataclasses import asdict
 from pathlib import Path
@@ -41,18 +41,18 @@ def _sources(*tracks):
     )
 
 
-@pytest.mark.parametrize("change", [
-    {"duration_seconds": 240},
-    {"title": "A different tagged title"},
-    {"edition": "Deluxe"},
-    {"artist": "Guest Performer"},
-    {"path": Path("hoard/copy/01.mp3")},
-])
-def test_duplicate_identity_ignores_track_and_encoding_differences(change):
+@pytest.mark.parametrize("change,expected_count", [
+    ({"duration_seconds": 240}, 2),
+    ({"title": "A different tagged title"}, 0),
+    ({"edition": "Deluxe"}, 2),
+    ({"artist": "Guest Performer"}, 2),
+    ({"path": Path("hoard/copy/01.mp3")}, 2),
+], ids=["change0", "change1", "change2", "change3", "change4"])
+def test_duplicate_identity_ignores_track_and_encoding_differences(change, expected_count):
     sources = _sources(_track("main/original"), _track("hoard/copy", **change))
 
-    assert len(sources) == 2
-    assert {source["track_count"] for source in sources} == {1}
+    assert len(sources) == expected_count
+    assert {source["track_count"] for source in sources} == ({1} if expected_count else set())
 
 
 def test_bonus_tracks_do_not_hide_duplicates_or_concatenate_source_queues():
@@ -121,6 +121,92 @@ def test_numeric_disc_folders_matching_disc_tags_are_one_physical_source():
     ) == []
 
 
+_DISC_PART_FOLDER_NAMES = ["Часть {}", "Part {}", "Teil {}", "CD {}", "Disc {}", "Диск {}", "{}"]
+
+
+def _part_folder_album(root, folder_name, track_counts=(9, 11, 9, 8)):
+    return [
+        _track(f"{root}/{folder_name.format(disc_number)}", number, disc_number=disc_number, title=f"Disc {disc_number} track {number}")
+        for disc_number, count in enumerate(track_counts, start=1)
+        for number in range(1, count + 1)
+    ]
+
+
+@pytest.mark.parametrize("folder_name", _DISC_PART_FOLDER_NAMES)
+def test_disc_part_folders_of_one_album_are_never_duplicate_copies(folder_name):
+    tracks = _part_folder_album("main/2009 - Album One", folder_name)
+    album = Album(key="artist one::album one", name="Album One", album_artist="Artist One", tracks=tracks)
+
+    contexts = _link_duplicate_album_sources([album], defer_source_payloads=True)
+
+    assert contexts[0]["has_duplicate_files"] is False
+    assert contexts[0]["materialize_sources"]() == []
+    assert _sources(*tracks) == []
+
+
+def test_containers_holding_different_discs_are_not_copies_even_in_unrecognized_folders():
+    assert _sources(
+        _track("main/release/first half", 1, disc_number=1),
+        _track("main/release/first half", 2, disc_number=1),
+        _track("hoard/release/second half", 1, disc_number=2),
+        _track("hoard/release/second half", 2, disc_number=2),
+    ) == []
+
+
+@pytest.mark.parametrize("folder_name", ["Часть {}", "Part {}", "Teil {}"])
+def test_real_copy_of_a_disc_part_album_is_still_one_duplicate_pair(folder_name):
+    original = _part_folder_album("main/2009 - Album One", folder_name, track_counts=(2, 3))
+    flat_copy = [
+        _track(
+            "hoard/Album One copy",
+            track.track_number,
+            disc_number=track.disc_number,
+            title=track.title,
+            path=Path("hoard/Album One copy") / f"{index:02d}.flac",
+        )
+        for index, track in enumerate(original, start=1)
+    ]
+
+    sources = _sources(*original, *flat_copy)
+
+    assert {source["folder_path"] for source in sources} == {
+        str(Path("main/2009 - Album One")),
+        str(Path("hoard/Album One copy")),
+    }
+    assert sorted(source["track_count"] for source in sources) == [5, 5]
+
+
+def test_disc_part_words_do_not_merge_folders_whose_disc_tags_disagree():
+    sources = _sources(
+        _track("main/release/Part 1", 1, disc_number=1),
+        _track("main/release/Part 2", 1, disc_number=1),
+    )
+
+    assert {source["folder_path"] for source in sources} == {
+        str(Path("main/release/Part 1")),
+        str(Path("main/release/Part 2")),
+    }
+
+
+def test_postgres_projection_keeps_disc_part_folders_out_of_duplicates():
+    from music_app.services.library_browse_postgres import _duplicate_sources_from_rows
+
+    rows = [
+        {
+            "album_key": "album",
+            "file_private_path": str(track.path),
+            "file_entry": asdict(track),
+            "duration_seconds": track.duration_seconds,
+        }
+        for track in _part_folder_album("main/2009 - Album One", "Часть {}")
+    ]
+
+    projection = _duplicate_sources_from_rows(rows)["album"]
+
+    assert projection["has_duplicate_files"] is False
+    assert projection["duplicate_sources"] == []
+
+
 def test_single_numeric_album_folders_do_not_collapse_from_matching_disc_tags():
     sources = _sources(
         _track("main/1", disc_number=1),
@@ -138,7 +224,7 @@ def test_numeric_disc_folders_do_not_collapse_with_mixed_disc_tags():
     sources = _sources(
         _track("main/original/1", 1, disc_number=1),
         _track("main/original/1", 2, disc_number=2),
-        _track("main/original/2", 1, disc_number=2),
+        _track("main/original/2", 2, disc_number=2),
     )
 
     assert {source["folder_path"] for source in sources} == {
@@ -196,6 +282,61 @@ def test_separate_tagged_releases_in_sibling_disc_folders_are_not_mixed_metadata
     assert rejected_local_album_paths(entries) == {}
 
 
+@pytest.mark.parametrize("copy_title,expected_sources", [("Track 1", 3), ("Extra", 2)])
+def test_separated_year_projection_includes_only_overlapping_track_sources(copy_title, expected_sources):
+    from music_app.services.library_browse_postgres import (
+        _duplicate_sources_from_rows, _duplicate_sources_for_projected_album,
+    )
+
+    rows = [
+        {
+            "album_key": key, "file_private_path": str(track.path),
+            "file_entry": asdict(track), "duration_seconds": track.duration_seconds,
+        }
+        for key, track in [
+            ("main", _track("main/original", edition="main")),
+            ("main", _track("main/copy-a", title=copy_title, year=2002)),
+            ("main", _track("main/copy-b", title=copy_title, year=2002)),
+            ("reissue", _track("arrivals/reissue", year=2002, edition="reissue")),
+        ]
+    ]
+    result = _duplicate_sources_from_rows(rows)["main"]
+    sources = _duplicate_sources_for_projected_album(
+        {"key": "main::year::2002", "_persisted_album_key": "main", "year": 2002}, result,
+    )
+    assert len(sources) == expected_sources
+    assert all(track["year"] == 2002 for source in sources for track in source["tracks"])
+
+
+@pytest.mark.parametrize("copy_title", ["Track 1", "Extra"])
+def test_catalogue_year_projection_links_matching_track_copies_symmetrically(copy_title):
+    from music_app.services.library_browse_postgres import _duplicate_sources_from_rows
+
+    copy = _track("arrivals/reissue-2001", title=copy_title)
+    tracks = [
+        ("main", _track("main/original", edition="main")),
+        ("deluxe", _track("hoard/deluxe", edition="deluxe")),
+        ("deluxe", _track("hoard/deluxe", 2, edition="deluxe")),
+        ("reissue", _track("arrivals/reissue", year=2002, edition="reissue")),
+        ("reissue", copy),
+    ]
+    results = _duplicate_sources_from_rows([
+        {
+            "album_key": key, "file_private_path": str(track.path),
+            "file_entry": asdict(track), "duration_seconds": track.duration_seconds,
+        }
+        for key, track in tracks
+    ])
+    for key in ("main", "reissue"):
+        found = {
+            track["path"] for source in results[key]["duplicate_sources"] for track in source["tracks"]
+        }
+        if copy_title == "Track 1":
+            assert {str(track.path) for _, track in tracks if track.year == 2001} <= found
+        else:
+            assert str(copy.path) not in found
+
+
 def test_multidisc_folders_remain_one_source_when_compared_with_flat_copy():
     entries = [
         {**asdict(_track("main/release/CD1", 1)), "library_root_id": 1},
@@ -207,11 +348,13 @@ def test_multidisc_folders_remain_one_source_when_compared_with_flat_copy():
     assert rejected_local_album_paths(entries) == {}
 
 
-def test_scoped_postgres_membership_checks_mixed_tags_within_each_disc_folder():
+def test_scoped_postgres_membership_labels_only_proven_copies_never_a_mixed_folder():
+    # The strict multi-album folder rule owns "Mixed album metadata in one folder" (2026-11-24); the membership
+    # twin labels a file only when it is a proven copy outside its album's folder.
     sql = local_album_membership_ctes_sql(scope_album_key=True)
 
-    assert "physical_folder" in sql
-    assert "mixed.physical_folder = files.physical_folder" in sql
+    assert "Duplicate track outside album folder" in sql
+    assert "Mixed album metadata in one folder" not in sql
 
 
 def test_multidisc_copy_keeps_all_discs_in_its_own_source():
@@ -313,6 +456,68 @@ def test_punctuation_and_diacritic_variants_do_not_create_a_second_card():
     assert len(albums) == 1
     assert albums[0].name == "Kivenpyörittäjä — Tales and Travels"
     assert len(get_album_duplicate_sources(albums[0])) == 2
+
+
+def test_case_and_diacritic_duplicate_keeps_both_nine_track_source_tags(tmp_path):
+    original_tag = "Non Al Denaro Non all'amore Nè Al Cielo"
+    variant_tag = "Non al denaro non all'amore né al cielo"
+    tracks = [
+        _track(
+            tmp_path / folder,
+            number,
+            album=album_tag,
+            title=f"Track {number}",
+        )
+        for folder, album_tag in (
+            ("original", original_tag),
+            ("tag-variant", variant_tag),
+        )
+        for number in range(1, 10)
+    ]
+    for track in tracks:
+        track.path.parent.mkdir(parents=True, exist_ok=True)
+        track.path.write_bytes(f"sentinel:{track.path.name}".encode())
+    original_file_state = {
+        path: (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in tmp_path.rglob("*.flac")
+    }
+    file_cache = {str(track.path): asdict(track) for track in tracks}
+    original_cache_tags = {
+        path: entry["album"]
+        for path, entry in file_cache.items()
+    }
+
+    albums = build_albums_from_file_cache(file_cache)
+
+    assert len(albums) == 1
+    sources = get_album_duplicate_sources(albums[0])
+    assert len(sources) == 2
+    assert [source["track_count"] for source in sources] == [9, 9]
+    assert [len(source["tracks"]) for source in sources] == [9, 9]
+    assert {
+        Path(source["folder_path"]): (
+            frozenset(Path(track["path"]) for track in source["tracks"]),
+            frozenset(track["album"] for track in source["tracks"]),
+        )
+        for source in sources
+    } == {
+        tmp_path / "original": (
+            frozenset((tmp_path / "original").glob("*.flac")),
+            frozenset({original_tag}),
+        ),
+        tmp_path / "tag-variant": (
+            frozenset((tmp_path / "tag-variant").glob("*.flac")),
+            frozenset({variant_tag}),
+        ),
+    }
+    assert {
+        path: entry["album"]
+        for path, entry in file_cache.items()
+    } == original_cache_tags
+    assert {
+        path: (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in tmp_path.rglob("*.flac")
+    } == original_file_state
 
 
 def test_incomplete_copy_uses_complete_source_for_card_and_keeps_both_sources():
@@ -575,6 +780,22 @@ def test_duplicate_source_paths_require_explicit_path_read_permission(monkeypatc
         assert payload["duplicate_source_count"] == 1
 
 
+@pytest.mark.parametrize("can_read_paths", [False, True])
+def test_loose_track_display_paths_require_path_read_permission(monkeypatch, can_read_paths):
+    from music_app.routes import api_read_asgi_routes as routes
+
+    monkeypatch.setattr(routes, "allowed_actions_for_request", lambda *args: SimpleNamespace(as_payload=lambda: {"library.paths.read": can_read_paths}))
+    payload = {
+        "non_album_tracks": [{"path": "D:/Music/A/one.flac", "display_path": "A/one.flac", "title": "One"}],
+        "library_non_album_tracks": [{"path": "D:/Music/B/two.flac", "display_path": "B/two.flac", "title": "Two"}],
+    }
+    routes._project_missing_album_actions_for_request(SimpleNamespace(), payload)
+    for key in ("non_album_tracks", "library_non_album_tracks"):
+        track = payload[key][0]
+        assert ("display_path" in track) is can_read_paths
+        assert track["title"] and track["path"], "playback identity and title stay intact"
+
+
 def test_partial_duplicate_group_preserves_all_own_source_categories():
     tracks = [
         _track("main/one", library_root_category="main_library_roots"),
@@ -747,3 +968,77 @@ def test_membership_ignores_unknown_scanned_exception_text():
     assert rejected_local_album_paths(entries) == {
         str(Path("hoard/subset/01.flac")): "Duplicate track outside album folder",
     }
+
+
+def _copy_folder_library(root=1):
+    """Three albums in their own folders; a copy folder holds some of their songs, and a real
+    multi-album folder holds two albums whose songs exist nowhere else."""
+    entries, copies, real = [], set(), set()
+    for album_index, album in enumerate(("Album One", "Album Two", "Album Three"), start=1):
+        for number in (1, 2, 3):
+            track = _track(f"main/{album}", number, album=album, title=f"{album} song {number}",
+                           duration_seconds=170 + album_index * 10 + number)
+            entries.append({**asdict(track), "library_root_id": root})
+        for number in (1, 2):
+            copy = _track("main/Copied songs", number, album=album, title=f"{album} song {number}",
+                          duration_seconds=170 + album_index * 10 + number,
+                          path=Path("main/Copied songs") / f"{album_index}-{number:02d}.flac")
+            entries.append({**asdict(copy), "library_root_id": root})
+            copies.add(str(copy.path))
+    for album in ("Soundtrack A", "Soundtrack B"):
+        for number in (1, 2):
+            track = _track("main/Soundtracks", number, album=album, title=f"{album} theme {number}",
+                           path=Path("main/Soundtracks") / f"{album[-1]}-{number:02d}.flac")
+            entries.append({**asdict(track), "library_root_id": root})
+            real.add(str(track.path))
+    return entries, copies, real
+
+
+def test_a_copy_folder_keeps_every_copy_as_a_duplicate_track():
+    """Owner (2026-11-24): songs copied into a folder of random tracks are duplicates of their album's
+    tracks. A folder holding several albums never turns a proven copy into a mixed-folder problem."""
+    entries, copies, real = _copy_folder_library()
+
+    rejected = rejected_local_album_paths(entries)
+
+    assert rejected == {path: "Duplicate track outside album folder" for path in copies}
+    assert not real & set(rejected), "a real multi-album folder's songs exist nowhere else"
+
+
+def test_loose_partial_copy_in_the_artist_folder_is_flagged_not_a_copy_of_the_album_folder():
+    """DUP-COUNT-01 (owner, 2026-12-06): ДДТ «Прекрасная Любовь» 2007 holds the full album in its folder
+    and ten of its tracks loose in the artist folder. Owner, 2026-12-09: a strict subset of an album's tracks
+    outside the album folder is not a copy; its files are only flagged "Duplicate track outside album folder".
+    The album is its folder's 15 tracks with no second copy, never 25 tracks."""
+    tags = {"artist": "ДДТ", "album_artist": "ДДТ", "album": "Прекрасная Любовь", "year": 2007}
+    album_folder = [_track("music/ДДТ/2007 - Прекрасная любовь", number, **tags) for number in range(1, 16)]
+    loose = [_track("music/ДДТ", number, **tags) for number in (1, 2, 5, 6, 8, 10, 11, 12, 13, 15)]
+    file_cache = {
+        str(track.path): {**asdict(track), "path": str(track.path), "library_root_id": "root-1"}
+        for track in (*album_folder, *loose)
+    }
+
+    assert rejected_local_album_paths(file_cache.values()) == {
+        str(track.path): "Duplicate track outside album folder" for track in loose
+    }
+    [album] = build_albums_from_file_cache(file_cache, set())
+    assert sorted(str(track.path) for track in album.tracks) == sorted(str(track.path) for track in album_folder)
+    assert get_album_duplicate_sources(album) == []
+
+
+@pytest.mark.parametrize("same_file", [True, False])
+def test_two_paths_of_one_stored_file_are_one_copy_not_a_duplicate(same_file):
+    """Design 2026-12-08, section 6: duplicate grouping keys on the stored file identity first."""
+    from music_app.services.library_browse_postgres import _duplicate_sources_from_rows
+
+    original, linked = _track("main/original", edition="main"), _track("hoard/linked", edition="linked")
+    rows = [
+        {
+            "album_key": key, "file_private_path": str(track.path), "file_entry": asdict(track),
+            "duration_seconds": track.duration_seconds, "file_volume_id": 7,
+            "file_object_id": 99 if same_file else object_id,
+        }
+        for key, track, object_id in [("main", original, 99), ("linked", linked, 100)]
+    ]
+    sources = _duplicate_sources_from_rows(rows).get("main", {}).get("duplicate_sources") or []
+    assert bool(sources) is not same_file

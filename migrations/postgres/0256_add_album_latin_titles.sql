@@ -1,7 +1,7 @@
 -- depends on: 0255_add_track_latin_titles_and_release_language.sql
--- MusicBrainz Delivery 2, S7 (owner 2026-11-17, approved b3-1d3). Additive only.
+-- MusicBrainz Delivery 2, S7 (b3-1d3). Additive only.
 --
--- Each album's shown Latin title ("Byousoku 5 senchimeetoru…"), made like a track's (0255):
+-- Each album's shown Latin title ("Yoake no uta…"), made like a track's (0255):
 -- romaji when the matched release's MusicBrainz language is Japanese or the title has kana,
 -- otherwise pinyin for ideographs; stored with a search key folded the way a query is, so
 -- plain queries find the album by it. Phone album rows show it under the title. A background

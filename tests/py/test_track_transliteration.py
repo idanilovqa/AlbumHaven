@@ -1,4 +1,4 @@
-"""Latin forms of track titles (MusicBrainz Delivery 2, S7; owner 2026-11-17, 1A and 1E), one
+"""Latin forms of track titles (MusicBrainz Delivery 2, S7), one
 test per rule with its negative case. MusicBrainz answers are replayed from responses recorded
 once from the local mirror (``delivery-2-transliteration-mirror.json``): 天門's "秒速5センチメートル",
 which links an English transliteration and an English translation. The fallback libraries are
@@ -94,7 +94,7 @@ def test_latin_cyrillic_digits_and_punctuation_need_none(title):
     assert not needs_transliteration(title)
 
 
-# A title that already reads in Latin (owner 2026-11-21, GIANIZM: "Hide if title has Latin") ---
+# A title that already reads in Latin shows no romanized form -----------------------------
 
 @pytest.mark.parametrize("title", [
     "Gianizm San (ジャイアニズム惨, Disaster)",
@@ -149,7 +149,7 @@ def test_a_release_linking_no_transliteration_has_none():
 
 
 def test_a_release_without_a_musicbrainz_language_gives_none():
-    """Owner 2026-11-17 ("Use MB language"): the recorded release with its language removed."""
+    """The recorded release with its language removed."""
     key = f"/release/{CASES['release_with_transliteration']}?inc=release-rels&fmt=json"
     release = {**_FIXTURE["responses"][key], "text-representation": {"script": "Jpan"}}
     client = MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test",
@@ -237,7 +237,7 @@ def test_without_musicbrainz_or_the_fallbacks_nothing_is_shown(no_fallbacks):
 
 
 def test_japanese_wins_chinese_needs_evidence_and_ideographs_alone_show_nothing(fallbacks):
-    """Owner 2026-11-22, "Album, artist, then MB": replaces the 11-17 fall back to pinyin."""
+    """Ideographs are read by the album's evidence, never by a fall back to pinyin."""
     for evidence in ("jpn", "kana", "JP", "kana jpn JP", "zho JP", "kana CN"):
         assert track_transliterations(_tracks(["天門"]), stored={"evidence": evidence}) == {(1, 1): "Tenmon"}
     for evidence in ("zho", "cmn", "yue", "CN", "TW", "HK", "MO"):
@@ -251,10 +251,10 @@ def test_japanese_wins_chinese_needs_evidence_and_ideographs_alone_show_nothing(
     assert fallback_transliteration("你好，世界", reading="chinese") == "Nǐ hǎo， shì jiè"
 
 
-# The owner's three cases, as stored on sandbox6's copy (albums 5297, 5300, 5302, 5315): the
-# artist, ナイトメア, is from Japan; all but the last album also have titles with kana.
+# Japanese titles that were read as Chinese, on albums with Japanese evidence: the
+# artist is from Japan, and most of the albums also have titles with kana.
 @pytest.mark.parametrize(("title", "evidence", "latin"), [
-    ("Kadan (華談)", "kana JP", None),  # It already reads in Latin: "Hide if title has Latin".
+    ("Sekai (世界)", "kana JP", None),  # It already reads in Latin, so no romanized form.
     ("Tokyo Shounen (東京傷年)", "kana JP", None),
     ("華談", "kana JP", "Ka Dan"),
     ("東京傷年", "kana JP", "Tokyoshou nen"),
@@ -274,7 +274,7 @@ def test_a_chinese_album_keeps_its_pinyin(fallbacks):
 
 
 def test_ideographs_on_an_album_with_neither_evidence_show_no_romanized_form(fallbacks):
-    """Album 406739 on sandbox6's copy: a French artist's English release, shown in pinyin before."""
+    """An English release by a French artist, with a title of ideographs."""
     assert track_transliterations(_tracks(["直線移動"]), stored={"evidence": ""}) == {}
 
 
@@ -287,7 +287,7 @@ def test_the_installed_libraries_give_the_approved_mockups_forms():
                                   stored=JAPANESE) == {
         (1, 1): "Ouka shou", (1, 2): "Omoide wa tooku no hibi", (1, 4): "Kanae no kimochi"}
     assert fallback_transliteration("天门", reading="chinese") == "Tiān mén"
-    # A sandbox6 title (2026-11-17): Latin letters cutlet does not know stay as written.
+    # Latin letters cutlet does not know stay as written.
     assert fallback_transliteration("Gianizm Tsū/Two (ジャイアニズム痛, Massacre)", reading="japanese") == (
         "Gianizm Tsū/Two (jaianizumutsuu, Massacre)")
     assert fallback_transliteration("Gianizm Shichi (ジャイアニズム叱, Scold)", reading="japanese") is None
@@ -314,7 +314,7 @@ def test_an_answer_still_not_in_latin_script_is_never_shown(fallbacks, monkeypat
     assert track_transliterations(_tracks(["Hello 世界"]), stored=unchanged) == {}
 
 
-# Search keys: a Latin form and a query fold alike (owner 2026-11-17, "exact pronunciation") --
+# Search keys: a Latin form and a query fold alike -------------------
 
 @pytest.mark.parametrize("query", ["tian men", "Tian Men", "tianmen", "TIĀN-MÉN", "Ｔｉａｎ ｍｅｎ"])
 def test_a_plain_query_folds_to_the_tone_marked_forms_key(query):

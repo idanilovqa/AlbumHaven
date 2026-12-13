@@ -43,6 +43,6 @@ def test_scoped_direct_source_uses_authorized_metadata_cover_not_client_path(mon
     monkeypatch.setattr(SavedLoopsPostgresAdapter,'resolve_scoped_source',resolve)
     result,error=resolve_loop_creation_source({'source_path':str(source),'start_seconds':0,'end_seconds':1,'cover_path':'C:/foreign/private/art.jpg'},
         config={},get_loop=lambda *_args:None,resolve_loop_media_path=lambda *_args:None,
-        normalize_music_file_path=lambda _path:source,file_cache={str(source):{'cover_path':owned_cover}},scope={'account_id':7,'library_id':9})
+        normalize_music_file_path=lambda _path:source,file_entry={str(source):{'cover_path':owned_cover}}.get,scope={'account_id':7,'library_id':9})
     assert error is None and calls==['authorized']
     assert result['cover_path']==owned_cover

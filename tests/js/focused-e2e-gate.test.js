@@ -22,6 +22,7 @@ test('focused gate validator accepts only successful selected job families', () 
       test_node_windows: 'skipped',
       test_python: 'skipped',
       e2e_production_parity: 'skipped',
+      e2e_mobile: 'skipped',
       e2e_functional: 'success',
       e2e_phase7_auth: 'skipped',
       e2e_phase7_admin: 'skipped',
@@ -49,6 +50,7 @@ test('focused gate fails closed for absent targets, failed targets, and unselect
       test_node_windows: 'skipped',
       test_python: 'skipped',
       e2e_production_parity: 'skipped',
+      e2e_mobile: 'skipped',
       e2e_functional: 'success',
       e2e_phase7_auth: 'skipped',
       e2e_phase7_admin: 'skipped',
@@ -91,7 +93,7 @@ test('workflow keeps focused verification non-authoritative and leaves promotion
   assert.doesNotMatch(focusedGate, /album-haven-reviewed-head/);
 
   const fullGate = workflow.slice(workflow.indexOf('  cloud_verification_gate:'));
-  assert.match(fullGate, /if: \$\{\{ !cancelled\(\) \}\}/);
+  assert.match(fullGate, /if: \$\{\{ !cancelled\(\) && needs\.review_scope\.result != 'skipped' \}\}/);
   assert.match(fullGate, /PIPELINE_MODE: \$\{\{ needs\.review_scope\.outputs\.pipeline_mode \}\}/);
   assert.match(fullGate, /album-haven-reviewed-head/);
 });

@@ -47,27 +47,45 @@ class RebuildError(Exception):
         self.code = code
 
 
+def _manifest_file(path: Path) -> bool:
+    """A regular file, not a symlink, within the size cap."""
+    try:
+        return not path.is_symlink() and path.is_file() and path.stat().st_size <= MAX_INDEX_BYTES
+    except OSError:
+        return False
+
+
 def index_path(environ=os.environ) -> Path | None:
     """The configured index file, or None when this server offers no sandbox builds."""
     value = str(environ.get(INDEX_ENV) or "").strip()
     if not value:
         return None
     path = Path(value)
-    try:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_INDEX_BYTES:
-            return None
-    except OSError:
+    return path if _manifest_file(path) else None
+
+
+def read_build_manifest(path: Path) -> dict | None:
+    """The build manifest at ``path`` as a JSON object, or None.
+
+    The one place the app parses a file: a manifest the deployment synchronizer writes and the app
+    only reads. It refuses symlinks and non-files and reads at most ``MAX_INDEX_BYTES``; the
+    structured-file-store guard (BI-16) allows a parse here only while this stays read-only and
+    bounded."""
+    if not _manifest_file(path):
         return None
-    return path
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(MAX_INDEX_BYTES + 1)
+        manifest = json.loads(data) if len(data) <= MAX_INDEX_BYTES else None
+    except (OSError, ValueError):
+        return None
+    return manifest if isinstance(manifest, dict) else None
 
 
 def index_entry(path: Path, sandbox: int) -> dict | None:
     """The index entry for ``sandbox`` whose rebuild inputs are well formed, or None."""
-    try:
-        index = json.loads(path.read_bytes()[: MAX_INDEX_BYTES + 1])
-    except (OSError, ValueError):
-        return None
-    entries = index.get("sandboxes") if isinstance(index, dict) and index.get("channel") == "sandbox" else None
+    index = read_build_manifest(path)
+    entries = index.get("sandboxes") if index is not None and index.get("channel") == "sandbox" else None
     for entry in entries if isinstance(entries, list) else ():
         if not isinstance(entry, dict) or entry.get("sandbox") != sandbox or type(entry.get("sandbox")) is not int:
             continue

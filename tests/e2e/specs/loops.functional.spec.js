@@ -2,6 +2,17 @@ import { existsSync, globSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { InteractionSurfaces, expectCombinedLoopWaveform, expectLoopPauseFirstClick, expectStableButtonHover } from '../poms/interactionSurfaces.js';
 import { expect, test } from '../support/baseFixtures.js';
+import { GlobalPlayerActions, SettingsModalAppBarActions, UtilityAppearanceActions, UtilityTabBarActions } from '../actions/index.js';
+import { GlobalPlayer, SettingsModalAppBar, UtilityAppearanceTab, UtilityTabBar } from '../poms/index.js';
+import { LoginPage } from '../phase7/poms/authPages.js';
+import { expectTimingBudget } from '../helpers/timingBudget.js';
+import { authenticatedPagePost } from '../helpers/authenticatedPageRequest.js';
+import { PERFORMANCE_AUTH_PASSWORD, PERFORMANCE_AUTH_USERNAME } from '../support/performanceAuthentication.js';
+import {
+  createLongPrefetchTrack,
+  removeLongPrefetchTrack,
+  startWaveformPrefetch,
+} from '../helpers/waveformPrefetchFixture.js';
 
 const CASE_ID = 'FTC-UTIL-LOOPS-021 / FTC-UTIL-LOOPS-023 / FTC-UTIL-LOOPS-024 / FTC-UTIL-LOOPS-026 / FTC-PLAYER-017 / FTC-PLAYER-011';
 const LOOP_ALBUM_TARGET = {
@@ -12,7 +23,33 @@ const LOOP_ALBUM_TARGET = {
 const LOOP_TRACK_TITLE = 'Fake Loop Source';
 const LOOP_PLAYER_TITLE = 'Album Haven Last.fm Fixture - Fake Loop Source /';
 const MEDIA_DURATION_TOLERANCE_SECONDS = 0.15;
+// The playing song's waveform appears about a second after its audio starts.
+const FIRST_SONG_WAVEFORM_BUDGET = Object.freeze({ targetMaximum: 1100, graceMs: 400 });
 const HANDLE_POSITION_TOLERANCE_SECONDS = 0.25;
+
+// The isolated app outlives a failed attempt, so its retry would open on the loops that attempt saved instead of the
+// empty Loops tab: delete every loop the test saved, whichever step it stopped at.
+const ownedLoopsTest = test.extend({
+  deleteOwnedLoops: [async ({ page }, use) => {
+    const loopIds = new Set();
+    const pending = [];
+    const recordCreatedLoop = (response) => {
+      if (response.request().method() !== 'POST' || new URL(response.url()).pathname !== '/loops/create') return;
+      pending.push(response.json().then(body => body?.loop?.id && loopIds.add(String(body.loop.id)), () => {}));
+    };
+    page.on('response', recordCreatedLoop);
+    await use();
+    page.off('response', recordCreatedLoop);
+    await Promise.all(pending);
+    for (const loopId of loopIds) {
+      const response = await authenticatedPagePost(page, '/loops/delete', { data: { loop_id: loopId } });
+      // 404: the test deleted it itself.
+      if (!response.ok() && response.status() !== 404) {
+        throw new Error(`Deleting owned loop ${loopId} failed with HTTP ${response.status()}.`);
+      }
+    }
+  }, { auto: true }],
+});
 
 function resolveOwnedLoopFixtureMedia(loopId) {
   const tempRoot = String(process.env.ALBUM_HAVEN_E2E_TEMP_ROOT || '').trim();
@@ -372,7 +409,7 @@ test('FTC-SETTINGS-L02 native panel drag persists order while another loop retai
   }
 });
 
-test(`${CASE_ID} fake-data bottom-player loop save and Utility Loops playback stay grouped under one track`, { tag: '@area:loops' }, async ({
+ownedLoopsTest(`${CASE_ID} fake-data bottom-player loop save and Utility Loops playback stay grouped under one track`, { tag: '@area:loops' }, async ({
   galleryActions,
   globalPlayerActions,
   playbackEvidence,
@@ -385,6 +422,7 @@ test(`${CASE_ID} fake-data bottom-player loop save and Utility Loops playback st
   utilityTabBarActions,
 }) => {
   const surfaces = new InteractionSurfaces(page);
+  const loopArtworkRequests = utilityLoopsActions.utilityLoopsTab.recordLoopArtworkRequests();
   let nestedLoopDurationSeconds = 0;
   let fullTrackDurationSeconds = 0;
   let warmupLoopId = '';
@@ -673,9 +711,11 @@ test(`${CASE_ID} fake-data bottom-player loop save and Utility Loops playback st
   });
 
   await stepLogger.step('Open Utility Loops and confirm the first loop plays back', async () => {
-    await settingsModalAppBarActions.openSettings();
-    await utilityTabBarActions.openTab('loops');
-    await utilityLoopsActions.waitForReady();
+    // Settings closed on the Loops tab, so this reopens it there.
+    await utilityLoopsActions.reopenAndWaitForReload(async () => {
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('loops');
+    });
     expect(await utilityLoopsActions.readSidebarExpansionSummary()).toEqual({
       groupCount: 1,
       expandedGroupCount: 0,
@@ -688,15 +728,14 @@ test(`${CASE_ID} fake-data bottom-player loop save and Utility Loops playback st
       childLoopCount: 1,
     });
     await settingsModalAppBarActions.closeSettings();
-    await settingsModalAppBarActions.openSettings();
-    await utilityLoopsActions.waitForReady();
+    await utilityLoopsActions.reopenAndWaitForReload(() => settingsModalAppBarActions.openSettings());
     expect(await utilityLoopsActions.readSidebarExpansionSummary()).toEqual({
       groupCount: 1,
       expandedGroupCount: 0,
       childLoopCount: 0,
     });
     await utilityLoopsActions.selectGroupByTitle(LOOP_TRACK_TITLE);
-    await utilityLoopsActions.verifySongArtworkAndYear(LOOP_TRACK_TITLE, LOOP_ALBUM_TARGET.year);
+    await utilityLoopsActions.verifySongArtworkAndYear(LOOP_TRACK_TITLE, LOOP_ALBUM_TARGET.year, loopArtworkRequests);
     await expectCombinedLoopWaveform(page);
     await expectStableButtonHover(page, surfaces.loopPlay);
     const detail = await utilityLoopsActions.readDetailSummary();
@@ -1297,4 +1336,121 @@ test('FTC-PLAYER-017 paused reload restores the current waveform', { tag: '@area
   expect(waveform.nonPlayheadPixels).toBeGreaterThan(0);
   expect(waveform.leftBins).toBe(720);
   expect(waveform.rightBins).toBe(720);
+});
+
+test.describe('a browser that has just signed in', () => {
+  test.use({ authenticateFreshBrowserSession: false });
+
+  test('FTC-PLAYER-025 the first song played right after sign-in draws its own waveform about a second after it starts', { tag: '@area:loops' }, async ({
+    freshBrowserSession,
+  }, testInfo) => {
+    test.setTimeout(180000);
+    const session = await freshBrowserSession.create();
+    const { page: signedInPage, galleryActions, trackModalActions } = session;
+    const globalPlayerActions = new GlobalPlayerActions(new GlobalPlayer(signedInPage, testInfo));
+    const settingsActions = new SettingsModalAppBarActions(new SettingsModalAppBar(signedInPage, testInfo));
+    const tabBarActions = new UtilityTabBarActions(new UtilityTabBar(signedInPage, testInfo));
+    const appearanceActions = new UtilityAppearanceActions(new UtilityAppearanceTab(signedInPage, testInfo));
+
+    const login = new LoginPage(signedInPage);
+    await login.open('/');
+    await login.signIn(PERFORMANCE_AUTH_USERNAME, PERFORMANCE_AUTH_PASSWORD);
+    await galleryActions.waitForGalleryReady();
+    // The seekbar style is a device preference, so this browser chooses the waveform itself.
+    await settingsActions.openSettings();
+    await tabBarActions.openTab('appearance');
+    await appearanceActions.waitForReady();
+    await appearanceActions.saveSeekbarMode('waveform');
+    await settingsActions.closeSettings();
+    await galleryActions.selectAlbumDetailsByIdentity(LOOP_ALBUM_TARGET);
+
+    const selectedTrack = await trackModalActions.playTrackByTitle(LOOP_TRACK_TITLE);
+    await globalPlayerActions.waitForCurrentTrack({
+      path: selectedTrack.path,
+      trackTitle: LOOP_TRACK_TITLE,
+      visibleTitle: LOOP_PLAYER_TITLE,
+    });
+    await trackModalActions.close();
+    const waveform = await globalPlayerActions.waitForRenderedWaveform({
+      path: selectedTrack.path,
+      timeout: 30000,
+    });
+
+    // The canvas shows this song's own peaks, not an empty or earlier waveform.
+    expect(waveform.path).toBe(selectedTrack.path);
+    expect(waveform.leftBins).toBe(720);
+    expect(waveform.rightBins).toBe(720);
+    expect(waveform.nonPlayheadPixels).toBeGreaterThan(0);
+    expect(waveform.leftPeaks.some((peak) => peak > 0)).toBe(true);
+    // It appears with playback: about a second after the first audio frame at most. Play asks the server
+    // before it sounds, so the waveform may also draw before the first frame, which is within the budget.
+    await expect.poll(async () => (await globalPlayerActions.globalPlayer.readRenderedWaveformCheckpoint()).firstFrameAtMs,
+      { timeout: 30000 }).toBeGreaterThan(0);
+    const { firstFrameAtMs } = await globalPlayerActions.globalPlayer.readRenderedWaveformCheckpoint();
+    const afterAudioMs = Math.max(0, waveform.renderedAtMs - firstFrameAtMs);
+    testInfo.annotations.push({ type: 'waveform after first audio frame (ms)', description: String(Math.round(afterAudioMs)) });
+    expectTimingBudget(expect, afterAudioMs, FIRST_SONG_WAVEFORM_BUDGET, 'First song waveform after its first audio frame');
+    await globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 0.02 });
+    await globalPlayerActions.pauseIfPlaying();
+  });
+});
+
+test('FTC-PLAYER-024 the playing song draws its waveform while a prefetch build runs and keeps it through a seek', { tag: '@area:loops' }, async ({
+  galleryActions,
+  globalPlayerActions,
+  page,
+  settingsModalAppBarActions,
+  trackModalActions,
+  utilityAppearanceActions,
+  utilityTabBarActions,
+}) => {
+  test.setTimeout(240000);
+  const longTrackPath = await createLongPrefetchTrack();
+  let prefetch = null;
+  try {
+    await galleryActions.goto();
+    await galleryActions.waitForGalleryReady();
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('appearance');
+    await utilityAppearanceActions.waitForReady();
+    await utilityAppearanceActions.saveSeekbarMode('waveform');
+    await settingsModalAppBarActions.closeSettings();
+    await galleryActions.selectAlbumDetailsByIdentity(LOOP_ALBUM_TARGET);
+
+    // A queued track's waveform starts building first, the way the player prefetches it.
+    prefetch = startWaveformPrefetch(page, longTrackPath);
+    const selectedTrack = await trackModalActions.playTrackByTitle(LOOP_TRACK_TITLE);
+    await globalPlayerActions.waitForCurrentTrack({
+      path: selectedTrack.path,
+      trackTitle: LOOP_TRACK_TITLE,
+      visibleTitle: LOOP_PLAYER_TITLE,
+    });
+    await trackModalActions.close();
+
+    const waveform = await globalPlayerActions.waitForRenderedWaveform({
+      path: selectedTrack.path,
+      timeout: 30000,
+    });
+    const prefetchStatusAtDraw = prefetch.status;
+
+    expect(waveform.path).toBe(selectedTrack.path);
+    expect(waveform.nonPlayheadPixels).toBeGreaterThan(0);
+    expect(waveform.leftBins).toBe(720);
+    expect(waveform.rightBins).toBe(720);
+    // The playing song never waits for the prefetch: that build is still running or it
+    // already yielded with a busy answer, and it never finished first.
+    expect([null, 429]).toContain(prefetchStatusAtDraw);
+
+    // A seek restarts playback of the same song; its waveform must stay drawn, not blank out.
+    await globalPlayerActions.seekToSeconds(7);
+    const afterSeek = await globalPlayerActions.globalPlayer.readRenderedWaveformCheckpoint();
+    expect(afterSeek.path).toBe(selectedTrack.path);
+    expect(afterSeek.leftBins).toBe(720);
+    expect(afterSeek.nonPlayheadPixels).toBeGreaterThan(0);
+    await globalPlayerActions.pauseIfPlaying();
+  } finally {
+    if (prefetch) await prefetch.done;
+    removeLongPrefetchTrack();
+  }
+  expect([200, 429]).toContain(prefetch.status);
 });

@@ -100,16 +100,14 @@ function createBrowserPlayer() {
   let role = null;
   let streamId = 0;
   const track = key => ({ ...fixture.tracks[key], src: `/track?fixture=${key}` });
-  const select = key => {
-    snapshot.duration = fixture.tracks[key].durationSeconds;
-    snapshot.currentTime = 0;
-    role = { role: 'current', track: context.state.player.current };
-  };
   const run = {
     select(step) {
       const previousPlaybackSnapshot = { currentTime: step.position, duration: step.duration };
+      // The engine has already started the incoming track, so its own snapshot names that one.
+      snapshot.duration = fixture.tracks[step.track].durationSeconds;
+      snapshot.currentTime = 0;
       context.setCurrentPlayerTrack(track(step.track), { previousPlaybackSnapshot, persist: false });
-      select(step.track);
+      role = { role: 'current', track: context.state.player.current };
     },
     begin(step) {
       snapshot.currentTime = step.position;

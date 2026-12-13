@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import shutil
@@ -10,7 +11,7 @@ import subprocess
 import pytest
 
 from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
-from music_app.services.mp3_stream_map import read_mp3_stream_map
+from music_app.services.mp3_stream_map import read_mp3_start_window, read_mp3_stream_map
 from music_app.services.playback_encoded import read_flac_layout
 from music_app.services.playback_seek_table import (
     FLAC_HEADER_BYTES,
@@ -19,6 +20,8 @@ from music_app.services.playback_seek_table import (
     lookup,
     mp3_seek_table,
     read_flac_seek_table,
+    scanned_mp3_seek_table,
+    whole_through,
 )
 
 
@@ -57,6 +60,108 @@ def test_a_local_mp3_seek_is_the_servers_own_window(ffmpeg, tmp_path):
         assert local.byte_offset == expected.start_byte - window.start_byte
         assert local.skip_frames == expected.skip_frames
         assert local.total_frames == expected.total_frames
+
+
+def _mp3_variants(ffmpeg: str, folder: Path) -> list[Path]:
+    """CBR (an Info frame), VBR (a Xing frame), and each with the trailers a tagger appends."""
+    cbr = _generate(ffmpeg, folder / "cbr.mp3", 30, "-ac", "2", "-c:a", "libmp3lame", "-b:a", "320k")
+    vbr = _generate(ffmpeg, folder / "vbr.mp3", 30, "-ac", "2", "-c:a", "libmp3lame", "-q:a", "0")
+    id3v1 = folder / "id3v1.mp3"
+    id3v1.write_bytes(vbr.read_bytes() + b"TAG" + b"\0" * 125)
+    ape = folder / "ape.mp3"
+    footer = b"APETAGEX" + (2000).to_bytes(4, "little") + (32).to_bytes(4, "little") + b"\0" * 16
+    ape.write_bytes(cbr.read_bytes() + footer)
+    return [cbr, vbr, id3v1, ape]
+
+
+def test_an_open_from_the_head_sends_exactly_the_full_maps_window(ffmpeg, tmp_path):
+    for path in _mp3_variants(ffmpeg, tmp_path):
+        stream_map = read_mp3_stream_map(path)
+        data = path.read_bytes()
+        early = MP3_PREROLL_FRAMES * stream_map.samples_per_frame - stream_map.first_sample
+        for start_frame in (0, 1, 1_000, early):
+            start = read_mp3_start_window(path, start_frame)
+            window = stream_map.window(start_frame)
+            assert (start.sample_rate, start.window, start.stream_map) == (stream_map.sample_rate, window, None), (
+                path.name, start_frame)
+            # The bytes the head read already holds are the window's own first bytes.
+            assert len(start.first_bytes) > 16_384
+            assert start.first_bytes == data[window.start_byte:window.start_byte + len(start.first_bytes)]
+        # A later start sends from a later frame, which only the frames' map knows.
+        assert read_mp3_start_window(path, early + stream_map.samples_per_frame) is None
+
+
+def test_an_open_from_the_head_reads_its_head_and_tail_once_each(ffmpeg, tmp_path, monkeypatch):
+    from music_app.services import mp3_stream_map as maps
+
+    path = _generate(ffmpeg, tmp_path / "long.mp3", 600, "-ac", "2", "-c:a", "libmp3lame", "-b:a", "320k")
+    read = []
+    original_open = Path.open
+
+    class Counted:
+        def __init__(self, source):
+            self._source = source
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._source.close()
+
+        def read(self, *args):
+            data = self._source.read(*args)
+            read.append(len(data))
+            return data
+
+        def __getattr__(self, name):
+            return getattr(self._source, name)
+
+    def no_scan(_path):
+        raise AssertionError("an open from the head never scans every frame")
+
+    maps.forget_stream_maps()
+    monkeypatch.setattr(Path, "open", lambda self, *args, **kwargs: Counted(original_open(self, *args, **kwargs)))
+    monkeypatch.setattr(maps, "read_mp3_stream_map", no_scan)
+    start = maps.mp3_stream_start(path)
+    maps.forget_stream_maps()
+
+    assert path.stat().st_size > 20_000_000
+    assert start is not None and start.stream_map is None and start.sample_rate == 44_100
+    # Two reads (each blocking call waits its turn for the GIL under load): 64 KiB, and the end.
+    assert len(read) == 2 and sum(read) <= 64 * 1024 + 136, read
+
+
+def test_a_head_that_cannot_prove_the_window_leaves_the_open_to_the_frame_map(ffmpeg, tmp_path):
+    cbr, vbr, *_ = _mp3_variants(ffmpeg, tmp_path)
+    truncated = tmp_path / "truncated.mp3"
+    truncated.write_bytes(vbr.read_bytes()[:-5_000])
+    joined = tmp_path / "joined.mp3"
+    joined.write_bytes(cbr.read_bytes() + vbr.read_bytes())
+    no_header = _generate(ffmpeg, tmp_path / "plain.mp3", 5, "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k",
+                          "-write_xing", "0")
+    for path in (truncated, joined, no_header):
+        assert read_mp3_start_window(path) is None, path.name
+    assert read_mp3_start_window(tmp_path / "missing.mp3") is None
+
+
+def test_a_stream_opened_from_its_head_gets_the_seek_table_of_its_frames(ffmpeg, tmp_path):
+    from music_app.services import mp3_stream_map as maps
+
+    path = _generate(ffmpeg, tmp_path / "a.mp3", 20, "-ac", "2", "-c:a", "libmp3lame", "-b:a", "192k")
+    maps.forget_stream_maps()
+    start = maps.mp3_stream_start(path)
+    try:
+        assert start.stream_map is None
+        table = scanned_mp3_seek_table(path, 0, start.window)
+        stream_map = read_mp3_stream_map(path)
+        assert table == mp3_seek_table(stream_map, stream_map.window(0))
+        # Once mapped, an open reads the map and its table comes with it.
+        again = maps.mp3_stream_start(path)
+        assert again.stream_map is not None and again.window == start.window
+        # A map that disagrees with the window already sent gives no table.
+        assert scanned_mp3_seek_table(path, 0, replace(start.window, end_byte=start.window.end_byte - 1)) is None
+    finally:
+        maps.forget_stream_maps()
 
 
 def test_a_long_tracks_table_stays_small_and_only_adds_preroll(ffmpeg, tmp_path):
@@ -105,7 +210,7 @@ def test_flac_entries_start_real_frames_after_the_streams_header(ffmpeg, tmp_pat
 
 def test_the_shared_client_vectors_are_the_reference_lookups_answers():
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    for section in (fixture, fixture["flac"]):
+    for section in (fixture, fixture["flac"], fixture["seekStream"]):
         raw = section["table"]
         table = SeekTable(raw["prefixBytes"], raw["prerollFrames"], tuple(raw["offsets"]), tuple(raw["samples"]))
         for case in section["cases"]:
@@ -135,18 +240,29 @@ def test_a_stream_open_waits_for_the_scan_already_running_instead_of_reading_the
         time.sleep(0.2)
         return None
 
-    module._cached_stream_map.cache_clear()
+    module.forget_stream_maps()
     monkeypatch.setattr(module, "read_mp3_stream_map", slow_read)
     threads = [threading.Thread(target=module.mp3_stream_map, args=(path,)) for _ in range(3)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    module._cached_stream_map.cache_clear()
+    module.forget_stream_maps()
 
     assert len(reads) == 1
     assert module._scans == {}
 
+
+def test_the_shared_splice_vectors_are_the_reference_whole_through_answers():
+    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    for section in (fixture, fixture["flac"], fixture["seekStream"]):
+        raw = section["table"]
+        table = SeekTable(raw["prefixBytes"], raw["prerollFrames"], tuple(raw["offsets"]), tuple(raw["samples"]))
+        assert section["wholeThroughCases"]
+        for case in section["wholeThroughCases"]:
+            frame = whole_through(table, initial_skip=section["initialSkip"], initial_total=section["initialTotal"],
+                                  stream_start=section["streamStart"], received_bytes=case["receivedBytes"])
+            assert frame == case["frame"], case
 
 
 def test_playback_refs_stream_preparation_contract_reads_only_the_issued_batch(tmp_path, monkeypatch):
@@ -182,6 +298,80 @@ def test_playback_refs_stream_preparation_contract_reads_only_the_issued_batch(t
         large=1_000,
         run=run,
         budgets={"filesystem_enumerations": 0, "stat_calls": batch_size, "open_calls": batch_size},
+        growth=("stat_calls", 0),
+    )
+    assert small == production
+
+
+def test_a_claim_naming_its_song_by_path_prepares_only_that_songs_stream(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from music_app.routes import playback_control_asgi
+    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+    from tests.py.filesystem_operation_counting import count_filesystem_and_media
+
+    class References:
+        """issue_batch over [library]: each named file is issued a reference and heard by on_media."""
+
+        library: dict[str, Path] = {}
+
+        def __init__(self, _config):
+            pass
+
+        def issue_batch(self, _actor, tracks, *, on_media=None):
+            issued = []
+            for track in tracks:
+                on_media(References.library[track["path"]])
+                issued.append({"clientKey": track["clientKey"], "playbackRef": "ref", "resumeToken": "resume"})
+            return {"tracks": issued, "expiresAt": "later"}
+
+    class Claims:
+        def __init__(self, _config):
+            pass
+
+        def acquire(self, _actor, **_claim):
+            return {"protocol": 1, "claimToken": "claim-token"}
+
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=object()),
+        app=SimpleNamespace(state=SimpleNamespace(config={}, auth_policy_config={})),
+    )
+    monkeypatch.setattr(playback_control_asgi, "PlaybackReferenceService", References)
+    monkeypatch.setattr(playback_control_asgi, "PostgresPlaybackClaims", Claims)
+
+    def run(library_tracks: int) -> OperationCounts:
+        folder = tmp_path / f"library-{library_tracks}"
+        folder.mkdir()
+        References.library = {}
+        for index in range(library_tracks):
+            path = folder / f"{index:05d}.mp3"
+            path.write_bytes(b"not an mp3 frame")
+            References.library[f"song-{index}"] = path
+        payload = {"protocol": 1, "state": "playing", "clientId": "client", "clientSurface": "private_web",
+                   "track": {"path": f"song-{library_tracks - 1}", "title": "Song"}}
+
+        async def payload_of(_request):
+            return payload
+
+        monkeypatch.setattr(playback_control_asgi, "playback_payload", payload_of)
+        counts = OperationCounts()
+
+        async def press() -> None:
+            response = await playback_control_asgi.acquire_playback(request)
+            assert response.status_code == 200
+            await asyncio.gather(*playback_control_asgi._preparing)
+
+        with count_filesystem_and_media(monkeypatch, counts):
+            asyncio.run(press())
+        return counts
+
+    small, production = measure_scale_pair(
+        interaction_id="py:routes/playback_control_asgi.py#acquire_playback",
+        small=20,
+        large=1_000,
+        run=run,
+        budgets={"filesystem_enumerations": 0, "stat_calls": 1, "open_calls": 1},
         growth=("stat_calls", 0),
     )
     assert small == production

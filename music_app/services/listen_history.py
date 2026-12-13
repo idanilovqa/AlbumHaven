@@ -50,6 +50,8 @@ def build_listen_history_status_counts(config: dict, *, account_id=None, library
     return {
         "listen_history_count": sum(1 for item in items if is_scrobbled_listen_history_entry(item)),
         "pending_scrobble_count": sum(1 for item in items if is_pending_scrobble_entry(item)),
+        "too_old_scrobble_count": sum(1 for item in items if isinstance(item, dict) and not item.get("scrobbled")
+                                      and item.get("scrobble_submission_state") == "too_old"),
     }
 
 
@@ -168,13 +170,17 @@ def listen_history_connection(config: dict):
 
 
 def build_measured_playback_statistics(config, *, account_id, library_id):
+    """Full plays are the finished listens Last.fm would count (the scrobble rule each listen was judged
+    by when it was stored), partial plays the other finished listens; listening time sums them all."""
     if any(type(value) is not int or value <= 0 for value in (account_id, library_id)):
         raise ValueError("Authenticated statistics scope is required")
     with _listen_history_adapter(config).connect() as connection:
-        row = connection.execute("""select count(*) as local_playcount,
+        row = connection.execute("""select
+            count(*) filter (where metadata->'source_payload'->>'scrobble_eligible' = 'true') as full_plays,
+            count(*) filter (where metadata->'source_payload'->>'scrobble_eligible' is distinct from 'true') as partial_plays,
             coalesce(sum(measured_listened_seconds),0) as total_listening_seconds
             from integration.listen_history where account_id=%s and library_id=%s
               and measurement_version='rendered-pcm-v1' and finalized=true""",
             (account_id, library_id)).fetchone()
-    return {"local_playcount": int(row["local_playcount"]),
+    return {"full_plays": int(row["full_plays"]), "partial_plays": int(row["partial_plays"]),
             "total_listening_seconds": float(row["total_listening_seconds"])}

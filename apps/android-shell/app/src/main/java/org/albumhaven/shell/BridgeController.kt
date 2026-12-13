@@ -94,7 +94,7 @@ class BridgeController(
         val unanswered = pageCommands.values.toList()
         pageCommands.clear()
         unanswered.forEach { (_, done) -> done(null) }
-        playback.documentDetached()
+        playback.documentDetached(this)
     }
 
     /**
@@ -245,7 +245,7 @@ class BridgeController(
         webProtocols = webMin..webMax
         eventSink = reply
         reply(BridgeCodec.success(message, selected, handshakePayload(selected)))
-        playback.documentAttached()
+        playback.documentAttached(this)
         host.onBridgeConnected()
     }
 

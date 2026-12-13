@@ -6,10 +6,15 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
+
 from music_app.services.musicbrainz_release_identity_postgres import MusicBrainzReleaseIdentityPostgresRepository
 from music_app.services.track_transliteration import apply_track_transliterations
 from tests.e2e.support import isolatedPostgres
+from tests.py.test_musicbrainz_artist_migration_postgres import leave_setup_database_migrated  # noqa: F401
 from tests.py.test_musicbrainz_series_postgres import NOW, _database
+
+pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
 
 GROUP = "00000000-0000-4000-8000-000000000252"
 JAPANESE = "b242128c-42fb-418d-afee-9f3980740fd2"
@@ -100,7 +105,7 @@ def test_a_release_musicbrainz_links_none_to_stores_none_and_shows_no_musicbrain
         assert (stored["media"], stored["evidence"]) == ([], "jpn")
 
 
-# Owner 2026-11-17: "Use MB language" and "exact pronunciation, but plain queries find them" -------
+# The release's language, and plain queries that find the exact pronunciation ----------------------
 
 def test_a_release_answered_before_its_language_was_stored_is_asked_once_more(monkeypatch):
     setup_url, repository, _albums = _seed(monkeypatch)
@@ -379,7 +384,7 @@ def test_the_release_language_answer_redoes_the_album_title_in_romaji(monkeypatc
     assert repository.refresh_latin_titles() == 0
 
 
-# Owner 2026-11-22, "Album, artist, then MB": the evidence, and a row redone when it arrives -----
+# The album's reading evidence, and a row redone when it arrives -----------------------------
 
 def test_the_artists_country_redoes_the_stored_readings_when_it_arrives_or_changes(monkeypatch):
     setup_url, repository, _albums = _seed(monkeypatch)

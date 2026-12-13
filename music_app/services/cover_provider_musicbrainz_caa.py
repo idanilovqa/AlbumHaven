@@ -364,15 +364,12 @@ def fetch_musicbrainz_bandcamp_context(
 
     if not artist_ids and not (callable(should_cancel) and should_cancel()):
         artist_text = " ".join(str(artist or "").split()).strip()
-        search_url = _provider_url(
-            Config.MUSICBRAINZ_BASE_URL,
-            "artist/?query=" + urllib.parse.quote(f'artist:"{artist_text}"') + "&fmt=json&limit=5",
-        )
-        search_payload = http_get_json(
-            search_url,
-            user_agent,
-            service="musicbrainz",
+        search_payload = _musicbrainz_payload_with_fallback(
+            path="artist/?query=" + urllib.parse.quote(f'artist:"{artist_text}"') + "&fmt=json&limit=5",
+            user_agent=user_agent,
             context=f"bandcamp-artist-search:{artist_text}",
+            http_get_json=http_get_json,
+            log_event=log_event,
             should_cancel=should_cancel,
         )
         artist_items = search_payload.get("artists") if isinstance(search_payload, dict) else []
@@ -419,15 +416,12 @@ def fetch_musicbrainz_bandcamp_context(
         for entity_id in entity_ids:
             if callable(should_cancel) and should_cancel():
                 break
-            detail_url = _provider_url(
-                Config.MUSICBRAINZ_BASE_URL,
-                f"{entity_type}/{urllib.parse.quote(entity_id)}?fmt=json&inc=url-rels",
-            )
-            payload = http_get_json(
-                detail_url,
-                user_agent,
-                service="musicbrainz",
+            payload = _musicbrainz_payload_with_fallback(
+                path=f"{entity_type}/{urllib.parse.quote(entity_id)}?fmt=json&inc=url-rels",
+                user_agent=user_agent,
                 context=f"bandcamp-{entity_type}-urls:{entity_id}",
+                http_get_json=http_get_json,
+                log_event=log_event,
                 should_cancel=should_cancel,
             )
             for url in _musicbrainz_bandcamp_relation_urls(payload):
@@ -955,6 +949,8 @@ def search_cover_art_archive_candidates(
                 "album": release_title,
                 "year": release_year,
                 "release_mbid": release_id,
+                # The release page the source badge links to, never the image.
+                "album_url": f"https://musicbrainz.org/release/{urllib.parse.quote(release_id, safe='')}",
                 "art_kind": art_kind,
                 "art_label": art_label,
                 "score": round(float(release_score or 0.0), 4),

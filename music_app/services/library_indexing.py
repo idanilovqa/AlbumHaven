@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import math
 import os
 import re
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from pathlib import Path
+from dataclasses import dataclass, replace
+from pathlib import Path, PureWindowsPath
+from typing import Mapping
 
+from music_app.services import foreground_requests
 from music_app.services.exception_overrides import apply_exception_override
 from music_app.services.covers import image_dimensions
 from music_app.services.cover_workflow import cover_revision_for_path
@@ -15,11 +19,19 @@ from music_app.services.library_hydration import find_cover_for_track_folder
 from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers
 from music_app.services.library import build_albums_from_file_cache
 from music_app.services.library_album_index import publish_library_albums
+from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS
 from music_app.services.library_roots import library_category_slug, root_definition_for_path
+from music_app.services.storage_devices import physical_disk_key
 from music_app.services.metadata import (
+    entry_awaits_cue_album_tags,
     file_metadata_schema_is_current,
     read_metadata_for_file,
+    schema_upgrade_requires_file_read,
+    stored_upgrade_changed_tags,
+    upgrade_stored_file_entry,
+    with_cue_album_fields,
 )
+from music_app.services.cue_program import CueProgram, decode_cue_text, parse_cue_program, resolve_cue_timeline
 
 
 _REMOTE_COVER_KEYS = (
@@ -43,8 +55,137 @@ _SCAN_ESTIMATE_MIN_ELAPSED_SECONDS = 3.0
 _SCAN_ESTIMATE_MIN_FILES = 12
 _SCAN_ESTIMATE_EMA_BLEND = 0.28
 _SCAN_FIRST_PARTIAL_ALBUM_PUBLISH_FILES = 250
+
+
+@dataclass(frozen=True, slots=True)
+class CueSourceCandidate:
+    source_kind: str
+    source_identity: str
+    source_bytes: bytes
+    revision_sha256: str
+    media_paths: tuple[Path, ...]
+    program: CueProgram
+    root_id: str = ""
+
+
+def _cue_media_paths(
+    program: CueProgram,
+    *,
+    source_directory: Path,
+    root: Path,
+    supported_extensions: set[str],
+) -> tuple[tuple[Path, ...], CueProgram]:
+    media_paths: list[Path] = []
+    problems = list(program.problems)
+    for source_ref in program.files:
+        raw_path = Path(source_ref)
+        if raw_path.is_absolute() or PureWindowsPath(source_ref).is_absolute():
+            problems.append("CUE FILE reference is absolute.")
+            continue
+        resolved = (source_directory / raw_path).resolve(strict=False)
+        try:
+            resolved.relative_to(root)
+        except ValueError:
+            problems.append("CUE FILE reference escapes the library root.")
+            continue
+        if resolved.suffix.casefold() not in supported_extensions:
+            problems.append("CUE FILE reference uses an unsupported audio format.")
+            continue
+        if not resolved.is_file():
+            problems.append("CUE FILE reference is missing.")
+            continue
+        if resolved not in media_paths:
+            media_paths.append(resolved)
+    return tuple(media_paths), replace(program, problems=tuple(dict.fromkeys(problems)))
+
+
+def discover_cue_sources(
+    root: Path,
+    candidate_paths: list[Path] | tuple[Path, ...],
+    *,
+    metadata_by_path: Mapping[str, Mapping[str, object]] | None = None,
+    supported_extensions: set[str] | None = None,
+    max_bytes: int = 1024 * 1024,
+    root_id: str = "",
+    root_is_resolved: bool = False,
+) -> tuple[CueSourceCandidate, ...]:
+    """Discover private external and embedded CUE programs under one root."""
+    resolved_root = Path(root) if root_is_resolved else Path(root).resolve(strict=False)
+    supported = {
+        str(extension).casefold()
+        for extension in (supported_extensions or LIBRARY_AUDIO_EXTENSIONS)
+    }
+    metadata = metadata_by_path or {}
+    byte_limit = max(0, int(max_bytes))
+    candidates: list[CueSourceCandidate] = []
+    seen_paths: set[Path] = set()
+    for path in sorted((Path(value) for value in candidate_paths), key=lambda value: str(value).casefold()):
+        resolved_path = path.resolve(strict=False)
+        if resolved_path in seen_paths:
+            continue
+        seen_paths.add(resolved_path)
+        try:
+            relative_path = resolved_path.relative_to(resolved_root)
+        except ValueError:
+            continue
+        sources: list[tuple[str, str, bytes, bool]] = []
+        if resolved_path.suffix.casefold() == ".cue" and resolved_path.is_file():
+            oversized = resolved_path.stat().st_size > byte_limit
+            if oversized:
+                source_bytes = b""
+            else:
+                with resolved_path.open("rb") as source:
+                    source_bytes = source.read(byte_limit + 1)
+                oversized = len(source_bytes) > byte_limit
+            sources.append(("external", relative_path.as_posix(), source_bytes, oversized))
+        entry = metadata.get(str(path)) or metadata.get(str(resolved_path)) or {}
+        embedded = entry.get("embedded_cue") if isinstance(entry, Mapping) else None
+        if isinstance(embedded, str) and embedded.strip():
+            source_bytes = embedded.encode("utf-8")
+            sources.append((
+                "embedded", f"{relative_path.as_posix()}#embedded-cue", source_bytes,
+                len(source_bytes) > byte_limit,
+            ))
+        for source_kind, source_identity, source_bytes, oversized in sources:
+            if oversized:
+                source_bytes = b""
+                program = parse_cue_program("", source_name=source_identity)
+                program = replace(program, problems=("CUE source exceeds the size limit.",))
+                media_paths: tuple[Path, ...] = ()
+            else:
+                program = parse_cue_program(decode_cue_text(source_bytes), source_name=source_identity)
+                media_paths, program = _cue_media_paths(
+                    program,
+                    source_directory=resolved_path.parent,
+                    root=resolved_root,
+                    supported_extensions=supported,
+                )
+                media_frames: dict[str, int] = {}
+                for source_ref in program.files:
+                    normalized_ref = source_ref.replace("\\", "/").casefold().lstrip("/")
+                    matching_paths = [
+                        media_path for media_path in media_paths
+                        if str(media_path).replace("\\", "/").casefold().endswith(f"/{normalized_ref}")
+                    ]
+                    if len(matching_paths) != 1:
+                        continue
+                    media_entry = metadata.get(str(matching_paths[0])) or {}
+                    duration = media_entry.get("duration_seconds") if isinstance(media_entry, Mapping) else None
+                    if isinstance(duration, (int, float)) and not isinstance(duration, bool) and math.isfinite(duration):
+                        media_frames[source_ref] = max(0, round(float(duration) * 75))
+                if media_frames:
+                    program = resolve_cue_timeline(program, media_frames=media_frames)
+            candidates.append(CueSourceCandidate(
+                source_kind=source_kind,
+                source_identity=source_identity,
+                source_bytes=source_bytes,
+                revision_sha256=program.revision_sha256,
+                media_paths=media_paths,
+                program=program,
+                root_id=str(root_id or ""),
+            ))
+    return tuple(sorted(candidates, key=lambda candidate: (candidate.source_identity.casefold(), candidate.source_kind)))
 _SCAN_PARTIAL_ALBUM_PUBLISH_INTERVAL_FILES = 1000
-_SCAN_METADATA_READ_WORKERS = 4
 _SCAN_METADATA_PREFETCH_ITEMS = 8
 _SCAN_COOPERATIVE_YIELD_INTERVAL_FILES = 5
 _SCAN_COOPERATIVE_YIELD_SECONDS = 0.001
@@ -104,11 +245,11 @@ def resolve_scan_stage_elapsed_seconds(
 
 
 def _cooperative_scan_yield(processed: int) -> None:
-    if (
-        processed > 0
-        and processed % _SCAN_COOPERATIVE_YIELD_INTERVAL_FILES == 0
-    ):
-        time.sleep(_SCAN_COOPERATIVE_YIELD_SECONDS)
+    """Every few files, hand the interpreter to request threads: a short sleep while a request is in flight, else
+    a bare switch. A timed sleep lasts about 1.5 ms on Windows: unconditional, it was 49 s of a 160k-file quick
+    scan with nobody browsing (measured 2026-12-02)."""
+    if processed > 0 and processed % _SCAN_COOPERATIVE_YIELD_INTERVAL_FILES == 0:
+        time.sleep(_SCAN_COOPERATIVE_YIELD_SECONDS if foreground_requests.busy() else 0)
 
 
 def _record_scan_file_error(
@@ -316,6 +457,14 @@ class ScanCancelled(RuntimeError):
     pass
 
 
+def _file_is_unchanged(existing: dict[str, object] | None, stat: os.stat_result) -> bool:
+    return (
+        existing is not None
+        and existing.get("mtime") == stat.st_mtime
+        and existing.get("size") == stat.st_size
+    )
+
+
 def _ordered_scan_metadata_entries(
     library_state: dict[str, object],
     all_file_stats: list[tuple[Path, os.stat_result]],
@@ -323,15 +472,29 @@ def _ordered_scan_metadata_entries(
     *,
     expected_scan_generation: int | None,
     record_file_error: Callable[..., None] | None = None,
+    disk_key_for: Callable[[Path], str] = lambda _path: "",
+    cue_sheet_folders: frozenset[str] = frozenset(),
 ) -> Iterator[
     tuple[Path, os.stat_result, dict[str, object] | None, dict[str, object], bool]
 ]:
-    """Read metadata concurrently while publishing scan results in discovery order."""
+    """Read metadata with one sequential reader per disk, yielding in the given order.
 
-    executor = ThreadPoolExecutor(
-        max_workers=_SCAN_METADATA_READ_WORKERS,
-        thread_name_prefix="albumhaven-scan-metadata",
-    )
+    Several readers on one spinning disk thrash its head between files; distinct
+    disks are read in parallel instead. An unchanged file is reused, except an
+    untagged one in a folder of ``cue_sheet_folders``: read beside its sheet, it
+    takes the sheet's album and artist (CUE-ARTIST-01).
+    """
+
+    executors: dict[str, ThreadPoolExecutor] = {}
+    cue_rereads: set[str] = set()
+
+    def executor_for(path: Path) -> ThreadPoolExecutor:
+        key = disk_key_for(path)
+        if key not in executors:
+            executors[key] = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="albumhaven-scan-metadata",
+            )
+        return executors[key]
     pending: deque[
         tuple[
             Path,
@@ -357,7 +520,7 @@ def _ordered_scan_metadata_entries(
         nonlocal next_item_index
         ensure_scan_is_current()
         while (
-            len(pending) < _SCAN_METADATA_PREFETCH_ITEMS
+            len(pending) < _SCAN_METADATA_PREFETCH_ITEMS * max(1, len(executors))
             and next_item_index < len(all_file_stats)
         ):
             path, stat = all_file_stats[next_item_index]
@@ -365,13 +528,18 @@ def _ordered_scan_metadata_entries(
             path_str = str(path)
             cached = previous.get(path_str)
             existing = dict(cached) if isinstance(cached, dict) else None
+            awaits_cue = (
+                existing is not None and str(path.parent) in cue_sheet_folders
+                and entry_awaits_cue_album_tags(existing)
+            )
+            if awaits_cue:
+                cue_rereads.add(path_str)
             if (
-                existing is not None
-                and existing.get("mtime") == stat.st_mtime
-                and existing.get("size") == stat.st_size
-                and file_metadata_schema_is_current(existing)
+                _file_is_unchanged(existing, stat) and not schema_upgrade_requires_file_read(existing)
+                and not awaits_cue
             ):
-                pending.append((path, stat, existing, dict(existing), None))
+                current = existing if file_metadata_schema_is_current(existing) else upgrade_stored_file_entry(existing)
+                pending.append((path, stat, existing, dict(current), None))
             else:
                 pending.append(
                     (
@@ -379,7 +547,7 @@ def _ordered_scan_metadata_entries(
                         stat,
                         existing,
                         None,
-                        executor.submit(read_metadata_for_file, path),
+                        executor_for(path).submit(read_metadata_for_file, path),
                     )
                 )
 
@@ -394,6 +562,12 @@ def _ordered_scan_metadata_entries(
             else:
                 try:
                     entry = dict(metadata_future.result())
+                    if _file_is_unchanged(existing, stat):
+                        # Only the fields newer reader versions added change, and those the CUE sheet gave.
+                        fresh = entry
+                        entry = upgrade_stored_file_entry(existing, fresh)
+                        if str(path) in cue_rereads:
+                            entry = with_cue_album_fields(entry, fresh)
                 except Exception as error:
                     _record_scan_file_error(
                         record_file_error,
@@ -410,23 +584,42 @@ def _ordered_scan_metadata_entries(
             for _path, _stat, _existing, _entry, future in pending:
                 if future is not None:
                     future.cancel()
-        executor.shutdown(
-            wait=True,
-            cancel_futures=not completed_normally,
-        )
+        for executor in executors.values():
+            executor.shutdown(wait=True, cancel_futures=not completed_normally)
+
+
+# A USB or network disk that resets mid-scan fails reads for a few seconds.
+# Retrying keeps one reset from dropping a whole subtree from publication;
+# permission and missing-path errors are permanent and are not retried.
+_TRANSIENT_DIRECTORY_RETRY_DELAYS_SECONDS = (1.0, 5.0, 15.0)
+_PERMANENT_DIRECTORY_ERRORS = (PermissionError, FileNotFoundError, NotADirectoryError)
+
+
+def _read_directory_entries(current: Path) -> list[os.DirEntry]:
+    for delay in (*_TRANSIENT_DIRECTORY_RETRY_DELAYS_SECONDS, None):
+        try:
+            with os.scandir(current) as iterator:
+                return sorted(list(iterator), key=lambda entry: entry.name.casefold())
+        except _PERMANENT_DIRECTORY_ERRORS:
+            raise
+        except OSError:
+            if delay is None:
+                raise
+            time.sleep(delay)
+    raise AssertionError("unreachable")
 
 
 def _iter_scandir_entries(
     root: Path,
     *,
     record_file_error: Callable[..., None] | None = None,
+    on_directory: Callable[[Path], None] | None = None,
 ):
     stack = [root]
     while stack:
         current = stack.pop()
         try:
-            with os.scandir(current) as iterator:
-                entries = sorted(list(iterator), key=lambda entry: entry.name.casefold())
+            entries = _read_directory_entries(current)
         except OSError as error:
             _record_scan_file_error(
                 record_file_error,
@@ -435,6 +628,8 @@ def _iter_scandir_entries(
                 error=error,
             )
             continue
+        if on_directory is not None:
+            on_directory(current)
         child_dirs: list[Path] = []
         for entry in entries:
             try:
@@ -460,10 +655,19 @@ def _discover_music_files_with_stats(
     supported_extensions: set[str],
     expected_scan_generation: int | None,
     record_file_error: Callable[..., None] | None = None,
+    image_extensions: set[str] | frozenset[str] = frozenset(),
+    root_definitions: list[dict[str, object]] | None = None,
+    change_check: object | None = None,
+    folder_readings: dict[str, object] | None = None,
 ) -> tuple[list[tuple[Path, os.stat_result]], int, int]:
+    """List the roots' music files; show ``change_check`` the times of folders and images it asks about.
+
+    ``folder_readings`` receives, per root, the audio and other files of every folder the walk listed
+    (``folder_file_counts``): the same listing, no extra filesystem call."""
     discovered_files: list[tuple[Path, os.stat_result]] = []
     discovered_album_folders: set[Path] = set()
     total_bytes = 0
+    cue_source_paths: list[Path] = []
 
     library_state["scan_phase"] = "discovering"
     library_state["scan_processed"] = 0
@@ -474,18 +678,51 @@ def _discover_music_files_with_stats(
     library_state["scan_album_folders_processed"] = 0
     library_state["scan_album_folders_total"] = 0
 
+    audio_extensions = {str(extension).casefold() for extension in supported_extensions}
     for root in roots:
+        since = None
+        if change_check is not None:
+            definition = root_definition_for_path(list(root_definitions or []), root) or {}
+            since = change_check.changed_since(str(definition.get("id") or ""))
+        reading = None
+        if folder_readings is not None:
+            from music_app.services.folder_file_counts import FolderReading, utc_now
+
+            reading = folder_readings[str(root)] = FolderReading()
+            reading_started = utc_now()
+
+        def on_directory(folder: Path, root=root, since=since, reading=reading) -> None:
+            if since is not None:
+                change_check.note(folder, root, since, folder.stat)
+            if reading is not None:
+                reading.counts[str(folder)] = (0, 0, utc_now())
+
         for entry in _iter_scandir_entries(
             root,
             record_file_error=record_file_error,
+            on_directory=None if since is None and reading is None else on_directory,
         ):
+            if reading is not None and entry.is_file(follow_symlinks=False):
+                folder = os.path.dirname(entry.path)
+                audio, other, at = reading.counts.get(folder) or (0, 0, utc_now())
+                if os.path.splitext(entry.name)[1].casefold() in audio_extensions:
+                    audio += 1
+                else:
+                    other += 1
+                reading.counts[folder] = (audio, other, at)
             if expected_scan_generation is not None:
                 current_generation = int(library_state.get("scan_generation") or 0)
                 scan_still_active = bool(library_state.get("scan_in_progress"))
                 if current_generation != expected_scan_generation or not scan_still_active:
                     raise ScanCancelled("Library indexing cancelled")
             path = Path(entry.path)
-            if path.suffix.lower() not in supported_extensions:
+            if path.suffix.casefold() == ".cue":
+                cue_source_paths.append(path)
+                continue
+            suffix = path.suffix.lower()
+            if suffix not in supported_extensions:
+                if since is not None and suffix in image_extensions:
+                    change_check.note(path, root, since, entry.stat)
                 continue
             try:
                 stat = entry.stat(follow_symlinks=False)
@@ -504,8 +741,111 @@ def _discover_music_files_with_stats(
             library_state["scan_current_path"] = str(path)
             library_state["scan_total_bytes"] = total_bytes
             library_state["scan_album_folders_total"] = len(discovered_album_folders)
+        if reading is not None:
+            reading.replaced[str(root)] = reading_started
 
+    library_state["_cue_source_paths"] = tuple(cue_source_paths)
     return discovered_files, len(discovered_album_folders), total_bytes
+
+
+EntriesReady = Callable[[str, dict[str, dict[str, dict[str, object]]], bool, frozenset[str]], None]
+
+
+class _AlbumFolderCompletion:
+    """Report each album folder once all of its files are read or reused.
+
+    Files of one album may sit in disc subfolders (Album/CD1, Album/CD2); they
+    share the album folder of _album_folder_for_track_path, so a multi-disc
+    album is reported once, whole. Each report carries every entry of the
+    folder plus the paths whose metadata was read or whose file changed, and a
+    root is reported complete exactly once, after its last folder.
+    """
+
+    def __init__(self, file_stats, root_id_for_folder: Callable[[Path], str], root_ids, on_ready: EntriesReady):
+        self._on_ready = on_ready
+        self._root_id_for_folder = root_id_for_folder
+        self._remaining_by_folder: dict[Path, int] = {}
+        self._remaining_by_root: dict[str, int] = {root_id: 0 for root_id in root_ids}
+        self._root_by_folder: dict[Path, str] = {}
+        for path, _stat in file_stats:
+            folder = _album_folder_for_track_path(path)
+            if folder not in self._root_by_folder:
+                root_id = root_id_for_folder(folder)
+                self._root_by_folder[folder] = root_id
+                # Roots count folders: one completes per finished folder.
+                self._remaining_by_root[root_id] = self._remaining_by_root.get(root_id, 0) + 1
+            self._remaining_by_folder[folder] = self._remaining_by_folder.get(folder, 0) + 1
+        self._entries_by_folder: dict[Path, dict[str, dict[str, object]]] = {}
+        self._changed_by_folder: dict[Path, set[str]] = {}
+
+    def record(self, path: Path, entry: dict[str, object], changed: bool) -> None:
+        folder = _album_folder_for_track_path(path)
+        self._entries_by_folder.setdefault(folder, {})[str(path)] = entry
+        if changed:
+            self._changed_by_folder.setdefault(folder, set()).add(str(path))
+        self._remaining_by_folder[folder] -= 1
+        if self._remaining_by_folder[folder]:
+            return
+        root_id = self._root_by_folder[folder]
+        self._remaining_by_root[root_id] -= 1
+        self._on_ready(
+            root_id,
+            {str(folder): self._entries_by_folder.pop(folder)},
+            self._remaining_by_root[root_id] == 0,
+            frozenset(self._changed_by_folder.pop(folder, ())),
+        )
+
+    def report_changed(self, entries: dict[str, dict[str, object]]) -> None:
+        """Entries a rule over the whole walk changed after their folders were reported (the folder cover rule),
+        each folder once with those files as its changed paths."""
+        by_folder: dict[Path, dict[str, dict[str, object]]] = {}
+        for path, entry in entries.items():
+            by_folder.setdefault(_album_folder_for_track_path(Path(path)), {})[path] = entry
+        for folder, folder_entries in by_folder.items():
+            self._on_ready(self._root_by_folder.get(folder, ""), {str(folder): folder_entries}, False,
+                           frozenset(folder_entries))
+
+    def finish(self) -> None:
+        # Roots that yielded no files still complete, so their absences publish.
+        roots_with_files = set(self._root_by_folder.values())
+        for root_id in self._remaining_by_root:
+            if root_id not in roots_with_files:
+                self._on_ready(root_id, {}, True, frozenset())
+
+
+def _root_disk_key_lookup(roots: list[Path]) -> Callable[[Path], str]:
+    """Map each file to the physical disk of its library root."""
+    prefixes = sorted(
+        ((os.path.normcase(str(root)).rstrip("\\/") + os.sep, physical_disk_key(root)) for root in roots),
+        key=lambda item: len(item[0]), reverse=True,
+    )
+
+    def disk_key_for(path: Path) -> str:
+        normalized = os.path.normcase(str(path))
+        for prefix, disk_key in prefixes:
+            if normalized.startswith(prefix):
+                return disk_key
+        return ""
+
+    return disk_key_for
+
+
+def _interleave_by_disk(
+    file_stats: list[tuple[Path, os.stat_result]], disk_key_for: Callable[[Path], str],
+) -> list[tuple[Path, os.stat_result]]:
+    """Alternate disks so each disk's reader has work; keep each disk's order."""
+    by_disk: dict[str, deque[tuple[Path, os.stat_result]]] = {}
+    for item in file_stats:
+        by_disk.setdefault(disk_key_for(item[0]), deque()).append(item)
+    if len(by_disk) < 2:
+        return file_stats
+    queues = list(by_disk.values())
+    interleaved: list[tuple[Path, os.stat_result]] = []
+    while queues:
+        queues = [queue for queue in queues if queue]
+        for queue in queues:
+            interleaved.append(queue.popleft())
+    return interleaved
 
 
 def _album_folder_for_track_path(path: Path) -> Path:
@@ -679,7 +1019,17 @@ def scan_library_file_cache(
     publication_state: dict[str, object] | None = None,
     publish_partial_snapshot: Callable[[], None] | None = None,
     record_file_error: Callable[..., None] | None = None,
+    on_entries_ready: EntriesReady | None = None,
+    folder_readings: dict[str, object] | None = None,
 ) -> tuple[dict[str, dict[str, object]], float]:
+    """Read every root's files; optionally report each completed album folder.
+
+    ``on_entries_ready(root_id, {album_folder: {path: entry}}, root_complete,
+    changed_paths)`` fires once per album folder after all of its files are
+    read or reused, and with ``root_complete`` once per root. The returned
+    cache stays authoritative: finalization still applies cross-folder cover
+    rules to it.
+    """
     publication_target = publication_state if publication_state is not None else library_state
     start_scan_stage(library_state, "discover")
     all_file_stats, album_folders_total, total_bytes = _discover_music_files_with_stats(
@@ -688,6 +1038,10 @@ def scan_library_file_cache(
         supported_extensions=supported_extensions,
         expected_scan_generation=expected_scan_generation,
         record_file_error=record_file_error,
+        image_extensions=image_extensions,
+        root_definitions=root_definitions,
+        change_check=publication_target.get("cover_inventory_check"),
+        folder_readings=folder_readings,
     )
     finish_scan_stage(library_state, "discover")
     start_scan_stage(library_state, "metadata")
@@ -737,12 +1091,27 @@ def scan_library_file_cache(
     )]
     configured_root_definitions = list(root_definitions or [])
 
+    def root_id_for(path: Path) -> str:
+        root = root_definition_for_path(configured_root_definitions, path)
+        return str((root or {}).get("id") or "")
+
+    folder_completion = (
+        _AlbumFolderCompletion(
+            all_file_stats, root_id_for,
+            {root_id for root_id in map(root_id_for, roots) if root_id},
+            on_entries_ready,
+        )
+        if on_entries_ready is not None else None
+    )
+    disk_key_for = _root_disk_key_lookup(roots)
     ordered_metadata_entries = _ordered_scan_metadata_entries(
         library_state,
-        all_file_stats,
+        _interleave_by_disk(all_file_stats, disk_key_for),
         previous,
         expected_scan_generation=expected_scan_generation,
         record_file_error=record_file_error,
+        disk_key_for=disk_key_for,
+        cue_sheet_folders=frozenset(str(sheet.parent) for sheet in library_state.get("_cue_source_paths", ())),
     )
     for index, (path, stat, existing, entry, metadata_was_read) in enumerate(
         ordered_metadata_entries,
@@ -750,6 +1119,12 @@ def scan_library_file_cache(
     ):
         path_str = str(path)
         track_folder = path.parent
+        # A reused file whose stored tags the file-free upgrade repaired publishes like a changed one (a quick
+        # scan writes only changed folders); a version-only upgrade does not.
+        changed = (
+            metadata_was_read or not _file_is_unchanged(existing, stat)
+            or (not file_metadata_schema_is_current(existing) and stored_upgrade_changed_tags(existing, entry))
+        )
         library_state["scan_current_path"] = path_str
         seen_album_folders.add(_album_folder_for_track_path(path))
         persisted_entry = (
@@ -808,6 +1183,8 @@ def scan_library_file_cache(
             for key in _LOCAL_COVER_SELECTION_KEYS:
                 entry[key] = cover_authority.get(key)
         updated_file_cache[path_str] = entry
+        if folder_completion is not None:
+            folder_completion.record(path, entry, changed=changed)
         library_state["scan_processed"] = index
         bytes_processed += int(stat.st_size or 0)
         _record_scan_progress_metrics(
@@ -835,6 +1212,11 @@ def scan_library_file_cache(
             if publish_partial_snapshot is not None:
                 publish_partial_snapshot()
 
+    cover_rule_changes = clear_ambiguous_folder_covers(updated_file_cache, cooperative=True)
+    if folder_completion is not None:
+        # A file the folder cover rule changed publishes like a changed file: a quick scan writes only these.
+        folder_completion.report_changed(cover_rule_changes)
+        folder_completion.finish()
     last_scan = time.time()
     library_state["scan_current_path"] = ""
     library_state["scan_elapsed_seconds"] = max(0.0, last_scan - started_at)
@@ -842,6 +1224,33 @@ def scan_library_file_cache(
     library_state["scan_bytes_processed"] = total_bytes
     library_state["scan_album_folders_processed"] = album_folders_total
     finish_scan_stage(library_state, "metadata")
-    clear_ambiguous_folder_covers(updated_file_cache)
+    cue_source_paths = tuple(library_state.pop("_cue_source_paths", ()))
+    cue_candidates: list[CueSourceCandidate] = []
+    for root in roots:
+        resolved_root = root.resolve(strict=False)
+        matched_root = root_definition_for_path(configured_root_definitions, resolved_root)
+        root_id = str(matched_root.get("id") or "") if isinstance(matched_root, dict) else ""
+
+        def belongs_to_root(candidate: Path) -> bool:
+            try:
+                candidate.resolve(strict=False).relative_to(resolved_root)
+            except ValueError:
+                return False
+            return True
+
+        root_paths = [
+            *[path for path in cue_source_paths if belongs_to_root(path)],
+            *[Path(path) for path in updated_file_cache if belongs_to_root(Path(path))],
+        ]
+        cue_candidates.extend(discover_cue_sources(
+            resolved_root,
+            root_paths,
+            metadata_by_path=updated_file_cache,
+            supported_extensions=supported_extensions,
+            root_id=root_id,
+            root_is_resolved=True,
+        ))
+    library_state["_cue_source_candidates"] = tuple(cue_candidates)
+    publication_target["_cue_source_candidates"] = tuple(cue_candidates)
     _publish_partial_scan_albums(publication_target, updated_file_cache)
     return updated_file_cache, last_scan

@@ -70,7 +70,7 @@ def test_apply_cover_path_wrapper_forwards_linked_remote_cover_fields(monkeypatc
         remote_cover_album_url="https://open.spotify.com/album/fixture",
         remote_cover_width=1400,
         remote_cover_height=1400,
-        config={"CACHE_PATH": "unused"},
+        config={"TESTING": True},
         logger=logger,
         library_state=library_state,
     )
@@ -86,13 +86,16 @@ def test_apply_cover_path_wrapper_forwards_linked_remote_cover_fields(monkeypatc
         "remote_cover_album_url": "https://open.spotify.com/album/fixture",
         "remote_cover_width": 1400,
         "remote_cover_height": 1400,
-        "config": {"CACHE_PATH": "unused"},
+        "config": {"TESTING": True},
         "logger": logger,
         "library_state": library_state,
         "cover_revision": None,
+        "selected_local_cover_source_path": None,
         "schedule_cache_update": True,
         "include_problematic_album": True,
         "manual_selection": True,
+        "local_cover_dimensions": None,
+        "selected_local_cover_source_path": None,
     }
 
 
@@ -131,7 +134,7 @@ def test_cover_selection_does_not_build_global_problematic_files_payload(
         api_cover_helpers.apply_cover_selection_for_tracks(
             {track_path},
             remote_cover_url="https://images.example/cover.jpg",
-            config={"CACHE_PATH": tmp_path / "cache.json"},
+            config={"TESTING": True},
             logger=object(),
             library_state=library_state,
             schedule_cache_update=False,
@@ -141,3 +144,22 @@ def test_cover_selection_does_not_build_global_problematic_files_payload(
     assert updated_albums == [{"key": "album-1"}]
     assert updated_problematic_album == {"key": "album-1"}
     assert detail_calls == ["album-1"]
+
+
+@pytest.mark.parametrize("selection, expected", [
+    ([{"kind": "local", "path": "album/cover.jpg"}], str(Path("album/cover.jpg"))),
+    ([], None),
+])
+def test_a_committed_ordered_selection_is_published_to_the_running_library(selection, expected):
+    # Runs the real service: a stub hid an argument it no longer accepts, so every changed save answered 503.
+    from music_app.routes.api_cover_helpers import publish_ordered_cover_selection_for_tracks
+
+    path = "album/01.flac"
+    library_state = {"file_cache": {path: {"cover_path": "album/old.jpg"}}, "albums": []}
+
+    revision = "a" * 64 if selection else None
+
+    publish_ordered_cover_selection_for_tracks(library_state, {path}, selection, cover_revision=revision)
+
+    assert library_state["file_cache"][path]["cover_path"] == expected
+    assert library_state["file_cache"][path].get("cover_revision") == revision

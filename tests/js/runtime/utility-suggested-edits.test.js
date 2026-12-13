@@ -229,7 +229,8 @@ test('P09 explicit selection never falls back to Apply All when its proposals ar
   const context = proposalContext();
   assert.equal(typeof context.getApplicableProblemSuggestions, 'function');
   context.state.utility.proposalSelections = { 'artist-1': true };
-  context.state.utility.selectedProblemFilters = ['Missing year'];
+  // A search hides proposals; problem filters narrow only the list (owner, 2026-11-24).
+  context.state.utility.searchQuery = '2010';
   assert.deepEqual(Array.from(context.getApplicableProblemSuggestions()), []);
   context.state.utility.proposalSelections['year-2'] = true;
   assert.deepEqual(Array.from(context.getApplicableProblemSuggestions(), item => item.id), ['year-2']);
@@ -270,8 +271,6 @@ function detailContext() {
   context.buildAlbumDisplayCoverUrl = () => '';
   context.buildAlbumLightboxCoverUrl = () => '';
   context.getAvailableAlbumMoveActions = () => [];
-  context.getFilenameFromPath = value => value.split('/').pop();
-  context.getFileTypeFromPath = () => 'FLAC';
   for (const helper of ['album-artbox', 'problematic-album-helpers', 'compact-data-table', 'alert-components']) {
     vm.runInContext(readRuntime(helper), context);
   }
@@ -319,7 +318,7 @@ for (const hasSuggestions of [true, false]) {
     if (!hasSuggestions) album.suggested_edits = [];
     const html = context.buildProblematicAlbumDetail(album);
     const headers = Array.from(html.matchAll(/role="columnheader"[^>]*>([^<]*)</g), match => match[1]);
-    assert.deepEqual(headers, ['Track / file', 'Problems', 'Suggested edits']);
+    assert.deepEqual(headers, ['Track / file', 'Problems', 'Current Value -> Suggested Value']);
     assert.doesNotMatch(html, /data-utility-section-toggle="suggested"|ALBUM-LEVEL PROBLEMS|TRACK-LEVEL PROBLEMS/);
     assert.equal((html.match(/role="table"/g) || []).length, 1);
   });
@@ -388,7 +387,7 @@ test('P09 confirmed stale Apply sends only selected visible proposals and retain
   const { context, requests } = confirmationContext();
   assert.equal(typeof context.openProblemSuggestionsConfirm, 'function');
   assert.equal(typeof context.confirmProblemSuggestions, 'function');
-  context.state.utility.selectedProblemFilters = ['Missing year'];
+  context.state.utility.searchQuery = '2008';
   context.state.utility.proposalSelections = { 'year-1': true, 'artist-1': true };
   context.openProblemSuggestionsConfirm();
   await context.confirmProblemSuggestions();
@@ -459,7 +458,7 @@ for (const status of ['committed', 'stale', 'failed_rolled_back', 'recovery_pend
     const { context, modal } = confirmationContext();
     const refreshes = [];
     context.state.utility.proposalSelections = { 'year-1': true, 'artist-1': true };
-    context.state.utility.selectedProblemFilters = ['Missing year'];
+    context.state.utility.searchQuery = '2008';
     context.loadProblematicFiles = async force => { refreshes.push(['collection', force]); return true; };
     context.loadProblematicAlbumDetail = async (key, force) => { refreshes.push(['detail', key, force]); return true; };
     context.fetch = async () => ({ ok: true, json: async () => ({ ok: true, save_task_status: 'completed', proposal_outcomes: status ? [{ id: 'year-1', status }] : [] }) });
@@ -530,3 +529,32 @@ for (const allowed of [true, false]) {
     assert.equal(/\bdisabled(?:\s|=|>)/u.test(selected), !allowed);
   });
 }
+
+test('Problematic Files detail uses the shared cover preview cache', () => {
+  const { context, album } = detailContext();
+  album.cover_path = 'family-preview';
+  context.buildAlbumDisplayCoverUrl = () => '/cover?path=family-preview';
+  context.buildAlbumLightboxCoverUrl = () => '/cover?path=family-full';
+
+  const html = context.buildProblematicAlbumDetail(album);
+
+  assert.match(html, /data-gallery-cover-src="\/cover\?path=family-preview"/);
+  assert.doesNotMatch(html, /<img[^>]+\ssrc=/);
+});
+
+test('Album not found sorts by title, then album artist, then year', () => {
+  const context = loadHelpers();
+  context.state.utility.selectedProblemFilters = ['Album not found'];
+  context.state.utility.problematicFiles = [
+    { key: 'smpte-transatlantic-2001', name: 'SMPTe', album_artist: 'Transatlantic', year: '2001', problem_reasons: ['Album not found'] },
+    { key: 'zeta', name: 'Zeta', album_artist: 'Artist', year: '1999', problem_reasons: ['Album not found'] },
+    { key: 'smpte-roine', name: 'SMPTe', album_artist: 'Roine Stolt', year: '2000', problem_reasons: ['Album not found'] },
+    { key: 'alpha', name: 'Alpha', album_artist: 'Artist', year: '2026', problem_reasons: ['Album not found'] },
+    { key: 'smpte-transatlantic-2000', name: 'SMPTe', album_artist: 'Transatlantic', year: '2000', problem_reasons: ['Album not found'] },
+  ];
+
+  assert.deepEqual(
+    Array.from(context.getFilteredProblematicAlbums(), album => album.key),
+    ['alpha', 'smpte-roine', 'smpte-transatlantic-2000', 'smpte-transatlantic-2001', 'zeta'],
+  );
+});

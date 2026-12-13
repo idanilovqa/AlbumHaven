@@ -1,7 +1,7 @@
 -- depends on: 0193_create_musicbrainz_series.sql
--- MusicBrainz Delivery 2, S6: a series' general information comes only from Wikipedia (owner
--- 2026-11-17: "Unless there's a Wikipedia link from which there could be shown a general info
--- about this series/list, nothing should be shown"). The link is found from the series'
+-- MusicBrainz Delivery 2, S6: a series' general information comes only from Wikipedia:
+-- without a Wikipedia link a series or list shows no general information.
+-- The link is found from the series'
 -- MusicBrainz URL relationships (a Wikipedia link, else Wikidata's English article, else
 -- another Wikipedia article); the article's introduction is fetched in the background, never
 -- by a page load. A series with no link has no row here and shows no information. Additive only.

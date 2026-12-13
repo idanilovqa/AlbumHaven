@@ -12,19 +12,19 @@ export class UtilityIntegrationsActions {
       if (typeof state === 'undefined' || state.utility?.activeTab !== 'integrations') return false;
       if (state.utility?.integrationsLoading) return false;
       return Boolean(document.querySelector(selectors.listItemSelector))
-        && Boolean(document.querySelector(selectors.ruleTitleSelector));
+        && Boolean(document.querySelector(selectors.detailTitleSelector));
     }, {
       timeout: options.timeout || 60000,
     }, {
       listItemSelector: this.utilityIntegrationsTab.listItemSelector,
-      ruleTitleSelector: this.utilityIntegrationsTab.mainBody.ruleTitleSelector,
+      detailTitleSelector: this.utilityIntegrationsTab.detailTitleSelector,
     });
   }
 
   async readSummary() {
     return {
       itemCount: await this.utilityIntegrationsTab.listItems.count(),
-      detailTitle: String(await this.utilityIntegrationsTab.mainBody.ruleTitle.textContent() || '').trim(),
+      detailTitle: String(await this.utilityIntegrationsTab.detailTitle.textContent() || '').trim(),
       hasLastfmForm: await this.utilityIntegrationsTab.lastfmForm.count() > 0,
       libraryRootInputCount: await this.utilityIntegrationsTab.libraryRootInputs.count(),
     };
@@ -185,12 +185,13 @@ export class UtilityIntegrationsActions {
     };
   }
 
-  async expectPlaybackStatistics(localPlaycount, totalListeningSeconds) {
+  async expectPlaybackStatistics({ fullPlays, partialPlays, totalListeningSeconds }) {
     const minutes = Math.floor(totalListeningSeconds / 60), hours = Math.floor(minutes / 60);
     const duration = `${hours ? `${hours} ${hours === 1 ? 'hour' : 'hours'} ` : ''}${minutes % 60} ${minutes % 60 === 1 ? 'minute' : 'minutes'}`;
     await this.utilityIntegrationsTab.scrobbling.click();
     await expect(this.utilityIntegrationsTab.playbackStatistics).toBeVisible();
-    await expect(this.utilityIntegrationsTab.localPlaycount).toHaveText(String(localPlaycount));
+    await expect(this.utilityIntegrationsTab.fullPlays).toHaveText(String(fullPlays));
+    await expect(this.utilityIntegrationsTab.partialPlays).toHaveText(String(partialPlays));
     await expect(this.utilityIntegrationsTab.totalListeningTime).toHaveText(duration);
   }
 

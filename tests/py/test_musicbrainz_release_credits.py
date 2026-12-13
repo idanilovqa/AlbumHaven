@@ -41,46 +41,46 @@ def _credit(credit: list[dict[str, object]]) -> list[tuple[object, object]]:
 # Rule 1: a collaboration's album takes its certain release's credit, in MusicBrainz's order.
 
 def test_a_collaboration_album_takes_each_participant_from_its_certain_release():
-    album, credit = _resolve("Alan Menken & Howard Ashman: The Little Mermaid")
+    album, credit = _resolve("Umil Leccac & Kupivg Updgah: The Kuftni Lerfior")
     assert album["state"] == "release"
-    assert _credit(credit) == [("Alan Menken", " & "), ("Howard Ashman", "")]
+    assert _credit(credit) == [("Umil Leccac", " & "), ("Kupivg Updgah", "")]
     assert all(part["artist_mbid"] for part in credit)
 
 
 def test_the_credit_follows_musicbrainz_not_the_local_name():
-    album, credit = _resolve("Al Di Meola feat Леонид Агутин: Cosmopolitan Life")
+    album, credit = _resolve("Um Go Leupu feat Деидун Екогил: Ticpikirigub Kugo")
     assert album["state"] == "release"
-    assert [part["name"] for part in credit] == ["Леонид Агутин", "Al Di Meola"]
+    assert [part["name"] for part in credit] == ["Деидун Екогил", "Um Go Leupu"]
 
 
 def test_a_collaboration_album_whose_tracks_differ_gets_no_credit():
-    album, credit = _resolve("Alan Menken & Howard Ashman: The Little Mermaid, other tracks")
+    album, credit = _resolve("Umil Leccac & Kupivg Updgah: The Kuftni Lerfior, other tracks")
     assert (album["state"], album["diagnostic"], credit) == ("unresolved", "tracks_differ", [])
 
 
 def test_a_join_phrase_keeps_its_spaces():
-    credit = _artist_credit([{"name": "Alan Menken", "joinphrase": " & ", "artist": {
-        "id": "0f8ae2f4-4b3a-4f33-8f0c-b5eae4a54e95", "name": "Alan Menken"}}])
+    credit = _artist_credit([{"name": "Umil Leccac", "joinphrase": " & ", "artist": {
+        "id": "00000000-0000-4000-8000-000000000041", "name": "Umil Leccac"}}])
     assert credit[0]["join_phrase"] == " & "
 
 
 # Rule 2: "Various Artists" is a display name; it is the credit only when MusicBrainz credits it.
 
 def test_various_artists_is_the_credit_when_musicbrainz_credits_it():
-    album, credit = _resolve("Various Artists: Elizabethtown")
+    album, credit = _resolve("Various Artists: Erowimebbbovp")
     assert album["state"] == "release"
     assert [part["artist_mbid"] for part in credit] == [VARIOUS_ARTISTS]
 
 
 def test_the_local_various_artists_name_alone_never_makes_the_credit():
-    album, credit = _resolve("Various Artists: Elizabethtown, other tracks")
+    album, credit = _resolve("Various Artists: Erowimebbbovp, other tracks")
     assert (album["state"], credit) == ("unresolved", [])
 
 
 def test_a_various_artists_album_musicbrainz_credits_to_a_band_takes_the_band():
-    album, credit = _resolve("Various Artists: Black Cat, White Cat")
+    album, credit = _resolve("Various Artists: Vvomr Tok, Nmecu Tok")
     assert album["state"] == "release"
-    assert [part["artist_name"] for part in credit] == ["Emir Kusturica & The No Smoking Orchestra"]
+    assert [part["artist_name"] for part in credit] == ["Evel Hammacipa & The No Bfuvevd Orchestra"]
     assert VARIOUS_ARTISTS not in {part["artist_mbid"] for part in credit}
 
 
@@ -88,14 +88,14 @@ def test_a_various_artists_album_musicbrainz_credits_to_a_band_takes_the_band():
 # order, the composer first (for now).
 
 def test_a_classical_album_keeps_the_composer_first_as_musicbrainz_credits_it():
-    album, credit = _resolve("George Frideric Handel; Academy of Ancient Music: Messiah")
+    album, credit = _resolve("Siufko Clalutes Kadhev; Ufoberu of Usweumk Lalik: Leswiot")
     assert album["state"] == "release"
-    assert credit[0]["artist_name"] == "George Frideric Handel"
-    assert [part["name"] for part in credit[1:3]] == ["Academy of Ancient Music", "Christ Church Cathedral Choir, Oxford"]
+    assert credit[0]["artist_name"] == "Siufko Clalutes Kadhev"
+    assert [part["name"] for part in credit[1:3]] == ["Ufoberu of Usweumk Lalik", "Tfbasd Tfuttr Tokkamgum Choir, Ivnatp"]
 
 
 def test_a_classical_album_whose_track_titles_are_worded_otherwise_gets_no_credit():
-    # Inna Poroshina's tags name the pieces differently ("Theme & Variations in A-flat major,
+    # Ocpa Visinpepi's tags name the pieces differently ("Theme & Variations in A-flat major,
     # Op.36", MusicBrainz "Theme and Variations, op. 36: Theme"); lengths alone never prove it.
-    album, credit = _resolve("Inna Poroshina: Dvořák: Complete Piano Works")
+    album, credit = _resolve("Ocpa Visinpepi: Gcab̌úh: Complete Piano Works")
     assert (album["state"], album["diagnostic"], credit) == ("unresolved", "tracks_differ", [])

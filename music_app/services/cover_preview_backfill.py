@@ -7,6 +7,7 @@ import threading
 import time
 from typing import Callable, Mapping
 
+from config import DataDirectory, data_directory
 from music_app.services.covers import (
     display_cover_variant_cache_root,
     display_variant_awaits_relocation,
@@ -107,12 +108,7 @@ class CoverPreviewBackfill:
         generated = 0
         listed: set[tuple[Path, str | None, Path]] = set()
         for source_path, cover_revision in self._load_cover_paths():
-            # Only a revisioned preview follows the storage policy; any other stays in app data.
-            storage_policy = (
-                self._config.get("_GENERATED_PREVIEW_STORAGE_POLICY")
-                if cover_revision or not self._data_dir
-                else None
-            )
+            storage_policy = self._config.get("_GENERATED_PREVIEW_STORAGE_POLICY")
             cache_root = display_cover_variant_cache_root(
                 source_path,
                 data_dir=self._data_dir,
@@ -187,7 +183,7 @@ class CoverPreviewBackfill:
             if self._data_dir and cover_revision:
                 preview_path = find_existing_cover_display_variant(
                     source_path,
-                    cache_root=Path(str(self._data_dir)) / "display-cover-cache",
+                    cache_root=data_directory(DataDirectory.DISPLAY_COVER_CACHE, data_dir=self._data_dir),
                     max_size=_DISPLAY_COVER_SIZE,
                     revision=cover_revision,
                 )

@@ -1,30 +1,99 @@
 from __future__ import annotations
 
+from collections import Counter
+
 from pathlib import Path
 
-from music_app.services.album_local_membership import rejected_local_album_paths
-from music_app.services.cover_provider_cache import cover_query_key
-from music_app.services.cover_refresh_provider import local_cover_requires_upgrade_check
+from music_app.services.album_local_membership import (
+    current_membership_label,
+    physical_album_folder,
+    rejected_local_album_paths,
+)
 from music_app.services.cover_refresh_policy import automatic_cover_repair_minimum_edge
+from music_app.services.covers import image_dimensions
+
+# Queue order: no cover, then tiny covers, then covers under the goal size.
+_TINY_COVER_EDGE = 500
+
+
+def _local_cover_edge(cover_path: Path, entry: dict[str, object], entry_cover_path: object) -> int:
+    """Shorter side of the folder's cover, from the stored scan size when it describes this file."""
+    if str(entry_cover_path or "").strip() == str(cover_path):
+        width, height = entry.get("local_cover_width"), entry.get("local_cover_height")
+        if type(width) is int and type(height) is int and width > 0 and height > 0:
+            return min(width, height)
+    if not cover_path.exists():
+        return 0
+    return min(image_dimensions(cover_path))
+
+
+def _queue_priority(job: dict[str, object]) -> tuple[int, int]:
+    edge = int(job.get("local_cover_edge") or 0)
+    if edge <= 0:
+        return 0, 0
+    return (1 if edge < _TINY_COVER_EDGE else 2), edge
+
+
+def _album_identity_resolver(file_cache, rejected_paths):
+    """The job of an entry without an album id.
+
+    It joins its folder's identified album of the same artist and album when there is exactly one. Otherwise entries
+    of the same artist and album are one job unless they state different editions or years.
+    """
+    album_ids, editions, years = {}, {}, {}
+    for raw_path, entry in file_cache.items():
+        if raw_path in rejected_paths or current_membership_label(entry.get("local_album_membership_problem")):
+            continue
+        try:
+            folder_key = str(Path(raw_path).parent)
+        except Exception:
+            continue  # the planner skips it too
+        tags = (
+            folder_key,
+            str(entry.get("album_artist") or entry.get("artist") or "").strip().casefold(),
+            str(entry.get("album") or "").strip().casefold(),
+        )
+        album_id = entry.get("album_id")
+        if isinstance(album_id, int) and album_id > 0:
+            album_ids.setdefault(tags, set()).add(album_id)
+            continue
+        if edition := str(entry.get("edition") or "").strip().casefold():
+            editions.setdefault(tags, set()).add(edition)
+        if isinstance(entry.get("year"), int):
+            years.setdefault(tags, set()).add(entry["year"])
+
+    def identity(folder_key, artist, album, edition, year):
+        tags = (folder_key, artist.casefold(), album.casefold())
+        identified = album_ids.get(tags, ())
+        if artist and album and len(identified) == 1:
+            return ("id", *identified)
+        edition = edition.casefold()
+        if not edition and len(stated := editions.get(tags, ())) == 1:
+            edition, = stated
+        if year is None and len(stated := years.get(tags, ())) == 1:
+            year, = stated
+        return ("tags", *tags[1:], edition, year)
+
+    return identity
 
 
 def build_cover_refresh_jobs(
     file_cache: dict[str, dict[str, object]],
     *,
     require_missing_cover: bool = False,
-    cover_cache=None,
     logger=None,
 ) -> list[dict[str, object]]:
-    jobs_by_folder: dict[str, dict[str, object]] = {}
+    jobs_by_folder: dict[tuple[object, ...], dict[str, object]] = {}
+    album_ids_by_folder: dict[str, set[int]] = {}
     skipped_folders: list[dict[str, object]] = []
-    cover_needs_fetch: dict[tuple[str, str | None, int], bool] = {}
-    query_keys: dict[tuple[str, str, str | None, int | None], str] = {}
+    cover_edges: dict[str, int] = {}
     rejected_paths = rejected_local_album_paths(
         {**entry, "path": raw_path} for raw_path, entry in file_cache.items()
     )
 
+    album_identity_for = _album_identity_resolver(file_cache, rejected_paths)
     for raw_path, entry in file_cache.items():
-        if raw_path in rejected_paths or entry.get("local_album_membership_problem"):
+        if raw_path in rejected_paths or current_membership_label(entry.get("local_album_membership_problem")):
             continue
         try:
             folder = Path(raw_path).parent
@@ -37,15 +106,24 @@ def build_cover_refresh_jobs(
             if isinstance(entry.get("album_id"), int) and entry["album_id"] > 0
             else None
         )
+        entry_artist = str(entry.get("album_artist") or entry.get("artist") or "").strip()
+        entry_album = str(entry.get("album") or "").strip()
+        entry_edition = str(entry.get("edition") or "").strip()
+        entry_year = entry.get("year") if isinstance(entry.get("year"), int) else None
+        album_identity = (
+            ("id", entry_album_id)
+            if entry_album_id is not None
+            else album_identity_for(folder_key, entry_artist, entry_album, entry_edition, entry_year)
+        )
         job = jobs_by_folder.setdefault(
-            folder_key,
+            (folder_key, *album_identity),
             {
                 "folder": folder,
                 "track_paths": [],
-                "artist": "",
-                "album": "",
-                "edition": "",
-                "year": None,
+                "artist": entry_artist,
+                "album": entry_album,
+                "edition": entry_edition,
+                "year": entry_year,
                 "album_id": entry_album_id,
                 "cover_selection_origin": None,
                 "cover_selection_provenance": None,
@@ -58,19 +136,18 @@ def build_cover_refresh_jobs(
                 ) if entry_album_id is not None else None,
                 "selected_cover_path_conflict": False,
                 "needs_cover_fetch": False,
+                "local_cover_edge": None,
             },
         )
         track_paths = job.get("track_paths")
         if isinstance(track_paths, list):
             track_paths.append(raw_path)
-        if not job.get("artist"):
-            job["artist"] = str(entry.get("album_artist") or entry.get("artist") or "").strip()
-        if not job.get("album"):
-            job["album"] = str(entry.get("album") or "").strip()
+        if entry_album_id is not None:
+            album_ids_by_folder.setdefault(folder_key, set()).add(entry_album_id)
         if not job.get("edition"):
-            job["edition"] = str(entry.get("edition") or "").strip()
-        if job.get("year") is None and isinstance(entry.get("year"), int):
-            job["year"] = entry.get("year")
+            job["edition"] = entry_edition
+        if job.get("year") is None:
+            job["year"] = entry_year
         if job.get("album_id") is None and entry_album_id is not None:
             for field in (
                 "selected_cover_path",
@@ -143,37 +220,47 @@ def build_cover_refresh_jobs(
                 job["needs_cover_fetch"] = False
                 continue
             job["needs_cover_fetch"] = True
+            job["local_cover_edge"] = 0
             continue
-        cache_key = None
-        if cover_cache is not None and job.get("artist") and job.get("album"):
-            identity = (
-                str(job.get("artist") or "").strip(),
-                str(job.get("album") or "").strip(),
-                str(job.get("edition") or "").strip() or None,
-                job.get("year") if isinstance(job.get("year"), int) else None,
-            )
-            if identity not in query_keys:
-                query_keys[identity] = cover_query_key(*identity)
-            cache_key = query_keys[identity]
-        decision_key = (cover_value, cache_key, minimum_edge)
-        if decision_key not in cover_needs_fetch:
-            cache_entry = cover_cache.get(cache_key) if cache_key is not None else None
-            cover_needs_fetch[decision_key] = (
-                local_cover_requires_upgrade_check(cover_path, cache_entry, minimum_edge=1200)
-                if job.get("cover_selection_provenance") == "explicit"
-                else local_cover_requires_upgrade_check(cover_path, cache_entry)
-            )
-        if cover_needs_fetch[decision_key]:
+        if cover_value not in cover_edges:
+            cover_edges[cover_value] = _local_cover_edge(cover_path, entry, entry_cover_path)
+        job["local_cover_edge"] = cover_edges[cover_value]
+        if cover_edges[cover_value] < minimum_edge:
             job["needs_cover_fetch"] = True
         elif job.get("selected_cover_path"):
             job["needs_cover_fetch"] = False
 
+    # A folder planned for several albums is shared; only a real multi-album folder (the owner's strict rule,
+    # 2026-11-24) lets its automatic recovery re-apply the folder's image to each album.
+    from music_app.services.multi_album_folders import strict_multi_album_folders
+
+    albums_per_folder = Counter(folder_key for folder_key, *_identity in jobs_by_folder)
+    strict_folders = (
+        strict_multi_album_folders({**entry, "path": path} for path, entry in file_cache.items())
+        if any(count > 1 for count in albums_per_folder.values()) else set()
+    )
     jobs: list[dict[str, object]] = []
-    for job in jobs_by_folder.values():
+    for (folder_key, *_identity), job in jobs_by_folder.items():
+        track_paths = job.get("track_paths") or []
+        job["shared_album_folder"] = albums_per_folder[folder_key] > 1
+        job["strict_album_folder"] = bool(track_paths) and physical_album_folder(track_paths[0]) in strict_folders
         job.pop("selected_cover_path_conflict", None)
         artist = str(job.get("artist") or "").strip()
         album = str(job.get("album") or "").strip()
         needs_cover_fetch = bool(job.get("needs_cover_fetch"))
+        if len(album_ids_by_folder.get(folder_key, ())) > 1:
+            # A loose-track folder holding songs of several albums has no single
+            # cover to look up. Each of those albums keeps its own real folder job.
+            skipped_folders.append(
+                {
+                    "folder": str(job.get("folder") or ""),
+                    "artist": artist,
+                    "album": album,
+                    "track_count": len(job.get("track_paths") or []),
+                    "reason": "mixed_album_folder",
+                }
+            )
+            continue
         if artist and album:
             selected_user_cover = (
                 job.get("cover_selection_origin") == "user"
@@ -210,4 +297,6 @@ def build_cover_refresh_jobs(
             len(skipped_folders),
             skipped_folders[:10],
         )
+    # Worst covers first; the sort is stable, so equal covers keep folder order.
+    jobs.sort(key=_queue_priority)
     return jobs

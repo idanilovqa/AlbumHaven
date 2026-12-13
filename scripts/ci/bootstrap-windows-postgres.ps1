@@ -21,6 +21,19 @@ $ErrorActionPreference = 'Stop'
 Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
 $allowedHosts = @('localhost', '127.0.0.1', '::1')
 $requiredExecutables = @('postgres.exe', 'psql.exe', 'pg_isready.exe')
+$onGithubActions = $env:GITHUB_ACTIONS -ceq 'true'
+
+function Write-SecretMask([string]$Secret) {
+    # A masking command only on GitHub Actions, which consumes it. Anywhere else it prints the secret.
+    if ($onGithubActions) { [Console]::Out.WriteLine("::add-mask::$Secret") }
+}
+
+function Assert-DisposableServer {
+    # Outside GitHub Actions 5432 is the installed server, which can be production's.
+    if (-not $onGithubActions -and $Port -eq 5432) {
+        throw 'The bootstrap refuses port 5432 outside GitHub Actions: pass the port of a throwaway cluster.'
+    }
+}
 
 function Assert-ContractInputs {
     $expectedServiceName = "postgresql-x64-$ExpectedMajorVersion"
@@ -48,16 +61,24 @@ function Get-Names {
         migrator = "album_haven_migrator_$DatabaseSuffix"
         app = "album_haven_app_$DatabaseSuffix"
         readonly = "album_haven_readonly_$DatabaseSuffix"
+        # Harness-only: clones the job's database from its golden test-data images
+        # (scripts/ci/functional-golden-image.py). Never exported to an app or test process.
+        cloner = "album_haven_cloner_$DatabaseSuffix"
     }
+    # Template databases the golden-image builder creates from the loaded fixture; teardown drops them.
+    $imageDatabases = @('started', 'ready', 'deploy', 'missing') | ForEach-Object { "${database}_img_$_" }
     if ($database -ceq 'album_haven_core' -or $database -cnotmatch '^album_haven_ci_[a-z0-9]+(?:_[a-z0-9]+)*$') {
         throw 'Generated database name is forbidden.'
     }
     foreach ($role in $roles.Values) {
-        if ($role.Length -gt 63 -or $role -cnotmatch '^album_haven_(?:migrator|app|readonly)_[a-z0-9]+(?:_[a-z0-9]+)*$') {
+        if ($role.Length -gt 63 -or $role -cnotmatch '^album_haven_(?:migrator|app|readonly|cloner)_[a-z0-9]+(?:_[a-z0-9]+)*$') {
             throw 'Generated role name is invalid.'
         }
     }
-    return [pscustomobject]@{ Database = $database; Roles = $roles }
+    foreach ($imageDatabase in $imageDatabases) {
+        if ($imageDatabase.Length -gt 63) { throw 'Generated image database name is too long.' }
+    }
+    return [pscustomobject]@{ Database = $database; Roles = $roles; ImageDatabases = $imageDatabases }
 }
 
 function Get-MigrationContract {
@@ -91,8 +112,8 @@ function Get-MigrationContract {
 }
 
 function Get-PasswordlessUrl([string]$Role, [string]$Database) {
-    $portText = if ($Port -eq 5432) { '' } else { ":$Port" }
-    return "postgresql://$Role@$HostName$portText/$Database"
+    # Always explicit: pytest refuses a URL without a port (tests/py/postgres_target_guard.py).
+    return "postgresql://$Role@$HostName`:$Port/$Database"
 }
 
 function Get-Contract {
@@ -101,6 +122,7 @@ function Get-Contract {
     $migratorUrl = Get-PasswordlessUrl $names.Roles.migrator $names.Database
     $appUrl = Get-PasswordlessUrl $names.Roles.app $names.Database
     $readonlyUrl = Get-PasswordlessUrl $names.Roles.readonly $names.Database
+    $clonerUrl = Get-PasswordlessUrl $names.Roles.cloner 'postgres'
     return [ordered]@{
         service = [ordered]@{
             name = $ServiceName
@@ -128,6 +150,10 @@ function Get-Contract {
                 allow = @('connect', 'temporary-table', 'schema-usage', 'select', 'insert', 'update', 'sequence-usage')
                 deny = @('create-schema', 'truncate', 'references', 'trigger', 'ops-write')
             }
+            cloner = [ordered]@{
+                allow = @('createdb', 'own-job-databases')
+                deny = @('superuser', 'createrole', 'replication', 'bypassrls')
+            }
             readonly = [ordered]@{
                 allow = @('connect', 'schema-usage', 'select')
                 deny = @('temporary-table', 'insert', 'update', 'delete', 'truncate', 'sequence-usage')
@@ -136,7 +162,8 @@ function Get-Contract {
         teardown = [ordered]@{
             terminateDatabase = $names.Database
             dropDatabase = $names.Database
-            dropRoles = @($names.Roles.app, $names.Roles.readonly, $names.Roles.migrator)
+            dropImageDatabases = $names.ImageDatabases
+            dropRoles = @($names.Roles.app, $names.Roles.readonly, $names.Roles.cloner, $names.Roles.migrator)
             stateRequired = $true
             rejectUnownedTargets = $true
         }
@@ -152,9 +179,13 @@ function Get-Contract {
             DATABASE_MIGRATOR_URL = $migratorUrl
             DATABASE_APP_URL = $appUrl
             DATABASE_READONLY_URL = $readonlyUrl
+            DATABASE_IMAGE_CLONER_URL = $clonerUrl
             ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL = $migratorUrl
             ALBUM_HAVEN_FAKE_E2E_DATABASE_URL = $appUrl
             ALBUM_HAVEN_APP_DATABASE_URL = $appUrl
+            # The one port-5432 target the pytest guard admits (tests/py/postgres_target_guard.py). Exported from
+            # the tested ref: a dispatch runs main's workflow file, whose env may predate the guard.
+            ALBUM_HAVEN_CI_POSTGRES_SERVICE = "$HostName`:$Port"
         }
         fixtureLoad = [ordered]@{
             script = 'scripts/ci/load-fixture-profile.py'
@@ -181,7 +212,8 @@ function Invoke-Checked([string]$Executable, [string[]]$Arguments) {
 }
 
 function Invoke-PsqlText([string]$Psql, [string]$Role, [string]$Database, [string]$Sql) {
-    $Sql | & $Psql -X -w -v ON_ERROR_STOP=1 -h $HostName -p $Port -U $Role -d $Database
+    # Terse: a failed statement's error must not quote the statement, which can hold a password.
+    $Sql | & $Psql -X -w -v ON_ERROR_STOP=1 -v VERBOSITY=terse -h $HostName -p $Port -U $Role -d $Database
     if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL command failed.' }
 }
 
@@ -235,7 +267,7 @@ function New-Secret {
 function Set-AdminAuthentication {
     $secret = [string]$env:POSTGRESQL_ADMIN_PASSWORD
     if ([string]::IsNullOrWhiteSpace($secret)) { $secret = 'root' }
-    [Console]::Out.WriteLine("::add-mask::$secret")
+    Write-SecretMask $secret
     $previous = [Environment]::GetEnvironmentVariable('PGPASSWORD', 'Process')
     [Environment]::SetEnvironmentVariable('PGPASSWORD', $secret, 'Process')
     return $previous
@@ -259,6 +291,8 @@ function Assert-ProvisionPreflight([object]$Contract) {
     & $ready -h $HostName -p $Port -q
     $alreadyReady = $LASTEXITCODE -eq 0
     if (-not $alreadyReady) {
+        # Outside GitHub Actions the named service is the installed server, whatever port was asked for.
+        if (-not $onGithubActions) { throw 'The bootstrap never starts or changes a service outside GitHub Actions: start the throwaway cluster first.' }
         $service = Get-Service -Name $ServiceName -ErrorAction Stop
         if ($service.Name -cne $ServiceName) { throw 'Unexpected PostgreSQL service.' }
         if ($service.StartType -ne 'Automatic') { Set-Service -Name $ServiceName -StartupType Automatic }
@@ -324,11 +358,11 @@ function Invoke-Provision([object]$Contract) {
         throw
     }
     [IO.Directory]::CreateDirectory($RunnerTemp) | Out-Null
-    $secrets = [ordered]@{ migrator = New-Secret; app = New-Secret; readonly = New-Secret }
-    foreach ($secret in $secrets.Values) { Write-Output "::add-mask::$secret" }
+    $secrets = [ordered]@{ migrator = New-Secret; app = New-Secret; readonly = New-Secret; cloner = New-Secret }
+    foreach ($secret in $secrets.Values) { Write-SecretMask $secret }
 
     $names = Get-Names
-    $collisionSql = "select (select count(*) from pg_roles where rolname in ('$($names.Roles.migrator)','$($names.Roles.app)','$($names.Roles.readonly)')) + (select count(*) from pg_database where datname='$($names.Database)');"
+    $collisionSql = "select (select count(*) from pg_roles where rolname in ('$($names.Roles.migrator)','$($names.Roles.app)','$($names.Roles.readonly)','$($names.Roles.cloner)')) + (select count(*) from pg_database where datname in ('$($names.Database)','$($names.ImageDatabases -join "','")'));"
     $collisionCount = (& $psql -X -w -h $HostName -p $Port -U $AdminRole -d postgres -tAc $collisionSql 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $collisionCount -cne '0') {
         Restore-AdminAuthentication $previousAdminAuthentication
@@ -350,6 +384,9 @@ end `$bootstrap`$;
 create role $($names.Roles.migrator) login password '$($secrets.migrator)' nosuperuser nocreatedb nocreaterole noreplication nobypassrls in role album_haven_migrator;
 create role $($names.Roles.app) login password '$($secrets.app)' nosuperuser nocreatedb nocreaterole noreplication nobypassrls $appRoleGrantClause;
 create role $($names.Roles.readonly) login password '$($secrets.readonly)' nosuperuser nocreatedb nocreaterole noreplication nobypassrls in role album_haven_readonly;
+-- CREATEDB and the job migrator's ownership: enough to clone and drop only this job's databases.
+create role $($names.Roles.cloner) login password '$($secrets.cloner)' nosuperuser createdb nocreaterole noreplication nobypassrls noinherit;
+grant $($names.Roles.migrator) to $($names.Roles.cloner) with inherit true, set true;
 commit;
 "@
     $state = [ordered]@{
@@ -366,6 +403,8 @@ commit;
         Invoke-PsqlText $psql $AdminRole 'postgres' $roleSql
         Invoke-PsqlText $psql $AdminRole 'postgres' "create database $($names.Database) owner $($names.Roles.migrator);"
         Invoke-PsqlText $psql $AdminRole $names.Database "revoke all on database $($names.Database) from public; grant connect on database $($names.Database) to album_haven_app, album_haven_readonly, $($names.Roles.app); grant temporary on database $($names.Database) to album_haven_app, $($names.Roles.app);"
+        # Owner-approved 2026-12-05: pytest's shared baseline resets autovacuum counters (isolatedPostgres.py); migrator only.
+        Invoke-PsqlText $psql $AdminRole $names.Database "grant execute on function pg_catalog.pg_stat_reset_single_table_counters(oid) to $($names.Roles.migrator);"
         $pgTrgmPrerequisitePath = Join-Path $RepositoryRoot 'scripts\postgres\prepare_0083_pg_trgm_schema.sql'
         $pgTrgmPrerequisiteArguments = @(
             '-X', '-w', '-v', 'ON_ERROR_STOP=1', '-1',
@@ -380,7 +419,8 @@ commit;
     $pgpassLines = @(
         "$HostName`:$Port`:$($names.Database)`:$($names.Roles.migrator)`:$($secrets.migrator)",
         "$HostName`:$Port`:$($names.Database)`:$($names.Roles.app)`:$($secrets.app)",
-        "$HostName`:$Port`:$($names.Database)`:$($names.Roles.readonly)`:$($secrets.readonly)"
+        "$HostName`:$Port`:$($names.Database)`:$($names.Roles.readonly)`:$($secrets.readonly)",
+        "$HostName`:$Port`:postgres`:$($names.Roles.cloner)`:$($secrets.cloner)"
     )
     [IO.File]::WriteAllLines($Contract.pgpass.path, $pgpassLines, (New-Object Text.UTF8Encoding($false)))
     $env:PGPASSFILE = $Contract.pgpass.path
@@ -614,6 +654,22 @@ end $probe$;
     Invoke-PsqlText $psql $names.Roles.migrator $names.Database $migratorProbeSql
     Invoke-PsqlText $psql $names.Roles.app $names.Database $appProbeSql
     Invoke-PsqlText $psql $names.Roles.readonly $names.Database $readonlyProbeSql
+    $clonerProbeSql = @"
+do `$probe`$
+begin
+  if not exists (
+    select 1 from pg_roles
+    where rolname=current_user and rolcreatedb
+      and not (rolsuper or rolcreaterole or rolreplication or rolbypassrls)
+  ) then
+    raise exception 'cloner role attributes are missing or overbroad';
+  end if;
+  if not pg_has_role(current_user, '$($names.Roles.migrator)', 'usage') then
+    raise exception 'cloner role cannot own the job database';
+  end if;
+end `$probe`$;
+"@
+    Invoke-PsqlText $psql $names.Roles.cloner 'postgres' $clonerProbeSql
 
     foreach ($entry in $Contract.githubEnvExports.GetEnumerator()) {
         [Environment]::SetEnvironmentVariable($entry.Key, [string]$entry.Value, 'Process')
@@ -644,7 +700,7 @@ function Invoke-Teardown {
         throw 'Bootstrap state contains an unowned teardown target.'
     }
     if ($state.database -ceq 'album_haven_core' -or $state.database -cnotmatch '^album_haven_ci_') { throw 'Forbidden teardown database.' }
-    foreach ($key in @('migrator', 'app', 'readonly')) {
+    foreach ($key in @('migrator', 'app', 'readonly', 'cloner')) {
         if ([string]$state.roles.$key -cne [string]$names.Roles[$key]) { throw 'Bootstrap state contains an unowned role.' }
     }
     if (
@@ -658,7 +714,7 @@ function Invoke-Teardown {
     if (-not (Test-Path -LiteralPath $psql -PathType Leaf)) { throw 'PGBIN psql.exe is missing.' }
     $previousAdminAuthentication = Set-AdminAuthentication
     try {
-        Invoke-PsqlText $psql $AdminRole 'postgres' "select pg_terminate_backend(pid) from pg_stat_activity where datname='$($names.Database)' and pid<>pg_backend_pid(); drop database if exists $($names.Database); drop role if exists $($names.Roles.app); drop role if exists $($names.Roles.readonly); drop role if exists $($names.Roles.migrator);"
+        Invoke-PsqlText $psql $AdminRole 'postgres' "select pg_terminate_backend(pid) from pg_stat_activity where datname='$($names.Database)' and pid<>pg_backend_pid(); drop database if exists $($names.Database); $(($names.ImageDatabases | ForEach-Object { "drop database if exists $_;" }) -join ' ') drop role if exists $($names.Roles.app); drop role if exists $($names.Roles.cloner); drop role if exists $($names.Roles.readonly); drop role if exists $($names.Roles.migrator);"
     } finally {
         Restore-AdminAuthentication $previousAdminAuthentication
     }
@@ -668,6 +724,7 @@ function Invoke-Teardown {
 
 if ([string]::IsNullOrWhiteSpace($StatePath)) { $StatePath = Join-Path $RunnerTemp "album-haven-postgres-$DatabaseSuffix.state.json" }
 Assert-ContractInputs
+if ($Mode -cne 'Contract') { Assert-DisposableServer }
 $contract = Get-Contract
 switch ($Mode) {
     'Contract' { $contract | ConvertTo-Json -Depth 12 -Compress }

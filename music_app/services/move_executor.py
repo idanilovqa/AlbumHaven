@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import logging
+import os
 from pathlib import Path
 import shutil
 
@@ -15,8 +16,9 @@ from music_app.services.library_roots import (
     library_category_slug,
     root_definition_for_path,
 )
-from music_app.services.metadata import read_metadata_for_file
+from music_app.services.metadata import known_cue_sheets, read_metadata_for_file
 from music_app.services.move_planner import build_move_availability_payload
+from music_app.services.cue_move_guard import CueMoveDependencyError, validate_cue_bundle_move
 from music_app.services.move_tasks import build_move_follow_up, build_move_response
 from music_app.services.separate_releases import load_separate_release_keys
 from music_app.services.state import invalidate_targeted_library_projections
@@ -100,6 +102,15 @@ def execute_album_move(
         for album in list(st.get("albums", []) or [])
         if str(getattr(album, "key", "") or "")
     }
+
+    try:
+        if _folder_may_hold_cue_programs(
+            source_folder, old_track_paths, previous_file_cache,
+            {str(extension).lower() for extension in config.get("SUPPORTED_EXTENSIONS") or ()},
+        ):
+            validate_cue_bundle_move(config, source_folder)
+    except CueMoveDependencyError as error:
+        raise AlbumMoveError(str(error), status_code=409) from error
 
     try:
         destination_folder.parent.mkdir(parents=True, exist_ok=True)
@@ -250,6 +261,36 @@ def _find_state_album_for_track_paths(st: StateDict, requested_track_paths: set[
     return exact_match or partial_match
 
 
+def _folder_may_hold_cue_programs(
+    source_folder: Path,
+    album_track_paths: set[str],
+    file_cache: dict[str, JsonDict],
+    audio_extensions: set[str],
+) -> bool:
+    """Whether the folder can hold a CUE program the database knows: a .cue sheet, an album track with an
+    embedded sheet, or an audio file that is not one of the album's tracks (its sheet is not known here).
+    Only then does the move ask the database which programs it would carry."""
+    if any(isinstance(entry := file_cache.get(path), dict) and entry.get("embedded_cue") for path in album_track_paths):
+        return True
+    album_files = {os.path.normcase(os.path.normpath(path)) for path in album_track_paths}
+
+    def unreadable(error: OSError) -> None:
+        raise error
+
+    try:
+        for folder, _subfolders, names in os.walk(source_folder, onerror=unreadable):
+            for name in names:
+                suffix = os.path.splitext(name)[1].lower()
+                if suffix == ".cue" or (
+                    suffix in audio_extensions
+                    and os.path.normcase(os.path.join(folder, name)) not in album_files
+                ):
+                    return True
+    except OSError:
+        return True
+    return False
+
+
 def _album_track_paths(album) -> set[str]:
     return {
         str(getattr(track, "path", "") or "")
@@ -289,6 +330,9 @@ def _refresh_cache_after_move(
     image_extensions = set(config["IMAGE_EXTENSIONS"])
     new_track_paths: set[str] = set()
     covers_by_folder: dict[Path, Path | None] = {}
+    # Each destination folder is listed once: its CUE sheets fill an image file's missing album tags
+    # and its images give the cover, so neither is listed again per moved track.
+    listings: dict[str, tuple[Path, ...]] = {}
 
     for old_path, new_path in track_path_map.items():
         previous_entry = previous_file_cache.get(old_path)
@@ -298,7 +342,14 @@ def _refresh_cache_after_move(
         if not new_track.exists():
             raise AlbumMoveError(f"Moved track is missing from the destination: {new_path}", status_code=500)
 
-        refreshed_entry = read_metadata_for_file(new_track)
+        folder_key = str(new_track.parent)
+        if folder_key not in listings:
+            try:
+                listings[folder_key] = tuple(new_track.parent.iterdir())
+            except OSError:
+                listings[folder_key] = ()
+        with known_cue_sheets(listings):
+            refreshed_entry = read_metadata_for_file(new_track)
         if isinstance(previous_entry, dict):
             for key in _REMOTE_COVER_KEYS:
                 if refreshed_entry.get(key) in (None, ""):
@@ -311,7 +362,9 @@ def _refresh_cache_after_move(
 
         apply_exception_override(refreshed_entry, exception_overrides)
         if new_track.parent not in covers_by_folder:
-            covers_by_folder[new_track.parent] = find_cover_for_track_folder(new_track.parent, image_extensions)
+            covers_by_folder[new_track.parent] = find_cover_for_track_folder(
+                new_track.parent, image_extensions, listing=listings[folder_key],
+            )
         cover_path = covers_by_folder[new_track.parent]
         refreshed_entry["cover_path"] = str(cover_path) if cover_path else None
         if cover_path is not None and cover_path.exists():

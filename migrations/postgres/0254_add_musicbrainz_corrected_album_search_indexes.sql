@@ -1,6 +1,6 @@
 -- depends on: 0198_add_musicbrainz_correction_rows_and_decisions.sql
 -- MusicBrainz Delivery 2, S4. Additive only. Search matches an album's applied corrected title
--- and album artist beside its tags (owner 2026-11-16: "Search corrected too"). Without an index
+-- and album artist beside its tags. Without an index
 -- on each corrected value the planner cannot combine 0024's tag trigram indexes with the
 -- corrected arm, and scans every album on each search. The same normalized trigram indexes as
 -- 0024's, partial like 0198's track indexes: only albums that carry a corrected value.

@@ -230,6 +230,38 @@ def test_a_long_garbage_collection_on_the_loop_thread_is_not_request_work(slow_c
     assert status == 204
 
 
+def test_a_long_garbage_collection_on_another_thread_is_not_request_work(slow_collection_graph, monkeypatch):
+    """A collection holds the GIL on whichever thread allocated, and the loop thread waits for it as long. The
+    watchdog's own sampler allocates as it formats the stack it caught: hosted Python Tests 1/3, run
+    46829023508 (396 ms) and on #171 (458 ms), failed test_many_waiting_media_edits_do_not_starve_disjoint_edit
+    with "0 ms of garbage collection on the loop thread not counted", its loop thread caught where a thread
+    hands the GIL over. Here the sampler starts the collection as it catches the loop thread, during a block of
+    the request's own that is under the limit."""
+    from tests.py import asgi_testing
+
+    collected = []
+    current_frames = sys._current_frames
+
+    def frames_then_a_collection():
+        frames = current_frames()
+        if not collected and threading.current_thread().name == asgi_testing.WATCHDOG_SAMPLER_THREAD_NAME:
+            collected.append(_timed_collection())
+        return frames
+
+    monkeypatch.setattr(asgi_testing.sys, "_current_frames", frames_then_a_collection)
+
+    async def briefly_blocking_app(_scope, _receive, send):
+        _burn_holding_the_gil(0.18)
+        while not collected:
+            await asyncio.sleep(0.005)
+        await _respond(send)
+
+    status, _headers, _body = run_asgi_request(briefly_blocking_app, "GET", "/collected-by-the-sampler")
+
+    assert collected[0] > EVENT_LOOP_STALL_LIMIT_SECONDS
+    assert status == 204
+
+
 def _burn_holding_the_gil(seconds: float) -> None:
     deadline = time.thread_time() + seconds
     while time.thread_time() < deadline:

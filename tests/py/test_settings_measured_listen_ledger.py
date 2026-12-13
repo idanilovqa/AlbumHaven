@@ -9,6 +9,7 @@ import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from threading import Barrier
 from urllib.parse import urlparse
 import pytest
@@ -46,11 +47,24 @@ def ledger(tmp_path):
             for account in accounts:connection.execute('delete from app.accounts where id=%s',(account,))
 
 
+# Listens start an hour ago: Last.fm refuses a listen that started more than 14 days ago.
+LISTEN_START=datetime.now(timezone.utc).replace(minute=0,second=0,microsecond=0)-timedelta(hours=1)
+
+
+def listen_time(seconds=0):
+    """The ISO time `seconds` after the fixture listens' start."""
+    return (LISTEN_START+timedelta(seconds=seconds)).isoformat()
+
+
+def listen_unix(seconds=0):
+    return int(LISTEN_START.timestamp())+seconds
+
+
 def measured(scope,**changes):
     result={'measurement_version':'rendered-pcm-v1','device_id':str(uuid.uuid4()),'session_id':str(uuid.uuid4()),
         'sequence':1,'measured_listened_seconds':12.5,'max_measured_contiguous_seconds':11.0,'finalized':False,
         'path':scope['path'],'track_ref':scope['path'],'canonical_match':{'library_track_id':str(scope['track_id'])},
-        'started_at':'2026-09-09T12:00:00+00:00','started_at_unix':1788955200,'ended_at':'2026-09-09T12:00:13+00:00',
+        'started_at':listen_time(),'started_at_unix':listen_unix(),'ended_at':listen_time(13),
         'title':'Same title','artist':'Artist','duration_seconds':120,'total_listened_seconds':400,
         'max_contiguous_seconds':400,'source_provenance':{'kind':'local_playback','provider':'album_haven'},'scrobbled':False}
     result.update(changes);return result
@@ -104,7 +118,7 @@ def test_newer_monotonic_update_reuses_row_and_older_sequence_is_ignored(ledger)
 
 @pytest.mark.parametrize('changes',[
     {'measured_listened_seconds':11},{'max_measured_contiguous_seconds':10},
-    {'started_at':'2026-09-09T13:00:00+00:00'},
+    {'started_at':listen_time(3600)},
     {'source_provenance':{'kind':'import','provider':'foreign'}},
 ])
 def test_newer_sequence_cannot_rewrite_identity_or_regress_counters(ledger,changes):
@@ -184,7 +198,7 @@ def test_local_meaningful_threshold_uses_measured_time_not_media_distance(total,
 
 
 @pytest.mark.parametrize("changes", [
-    {"ended_at": "2026-09-09T12:00:14+00:00"},
+    {"ended_at": listen_time(14)},
     {"total_listened_seconds": 399},
     {"title": "Changed title"},
 ])

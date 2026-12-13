@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import socket
 import urllib.error
 from contextlib import nullcontext
 from io import BytesIO
@@ -383,3 +384,54 @@ def test_public_service_keeps_the_rate_limit_block(monkeypatch):
 
     assert payload is None
     assert metadata["status"] == "blocked"
+
+
+def test_unreachable_local_mirror_is_skipped_without_retries(monkeypatch, clock):
+    now, sleeps = clock
+    monkeypatch.setattr(musicbrainz_http, "_MIRROR_DOWN_UNTIL", 0.0)
+    requests = []
+
+    def refuse(request, **_kwargs):
+        requests.append(request.full_url)
+        raise urllib.error.URLError(ConnectionRefusedError("refused"))
+
+    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", refuse)
+    mirror = "http://127.0.0.1:5050/ws/2/artist/a?fmt=json&inc=url-rels"
+
+    assert musicbrainz_http.get_json(mirror, "AlbumHaven/Test") == (
+        None, {"status": "mirror_unavailable", "cache_hit": False, "attempt": 1},
+    )
+    assert requests == [mirror] and sleeps == []
+    assert musicbrainz_http.mirror_unavailable("http://localhost:5050/ws/2/label/b")
+    assert not musicbrainz_http.mirror_unavailable("https://musicbrainz.org/ws/2/label/b")
+
+    other = "http://127.0.0.1:5050/ws/2/label/b?fmt=json&inc=url-rels"
+    assert musicbrainz_http.get_json(other, "AlbumHaven/Test")[1]["status"] == "mirror_unavailable"
+    assert requests == [mirror]
+
+    now[0] += musicbrainz_http._MIRROR_DOWN_SECONDS + 1
+    assert not musicbrainz_http.mirror_unavailable(other)
+
+
+@pytest.mark.parametrize("error", [socket.timeout("timed out"), urllib.error.URLError(TimeoutError("timed out"))])
+def test_a_local_mirror_request_that_runs_out_of_time_keeps_the_mirror_in_use(monkeypatch, clock, error):
+    monkeypatch.setattr(musicbrainz_http, "_MIRROR_DOWN_UNTIL", 0.0)
+    monkeypatch.setattr(musicbrainz_http, "_URL_CACHE", {})
+    calls = []
+
+    def slow(request, **_kwargs):
+        calls.append(request.full_url)
+        if len(calls) == 1:
+            raise error
+        return BytesIO(b'{"releases": []}')
+
+    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", slow)
+    mirror = "http://127.0.0.1:5050/ws/2/release/?query=x&fmt=json"
+
+    assert musicbrainz_http.get_json(mirror, "AlbumHaven/Test") == (
+        None, {"status": "timeout", "cache_hit": False, "attempt": 1},
+    )
+    # Not marked down and not remembered as a miss: the next request asks the mirror again.
+    assert not musicbrainz_http.mirror_unavailable(mirror)
+    assert musicbrainz_http.get_json(mirror, "AlbumHaven/Test")[0] == {"releases": []}
+    assert calls == [mirror, mirror]

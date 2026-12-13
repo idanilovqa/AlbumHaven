@@ -1,5 +1,5 @@
 -- depends on: 0191_create_discogs_fallback_identity.sql
--- MusicBrainz Delivery 2, S8: tracklist sub-sections ("Where Dead Angels Lie" for tracks 9-13
+-- MusicBrainz Delivery 2, S8: tracklist sub-sections ("Bonus EP" for tracks 9-13
 -- of one disc), derived from the matched release: MusicBrainz medium titles, or Discogs
 -- tracklist headings. Additive only and display data: nothing here writes media tags, and a
 -- CD's own name is never a sub-section.
@@ -13,7 +13,7 @@ alter table library.local_album_discogs_releases
     check (jsonb_typeof(track_sections) = 'array');
 
 -- A " / " album whose Discogs check found Discogs unavailable (timeout, 5xx, rate limit) is
--- asked again hourly for a day, then daily, and not after a week (owner 2026-11-16). A
+-- asked again hourly for a day, then daily, and not after a week. A
 -- definitive answer clears all three. Attempts count every unavailable answer.
 alter table library.local_album_musicbrainz_releases
   add column if not exists discogs_section_attempts integer not null default 0
@@ -31,7 +31,7 @@ create index if not exists local_album_musicbrainz_releases_section_retry_idx
   on library.local_album_musicbrainz_releases (discogs_section_retry_at)
   where discogs_section_retry_at is not null;
 
--- The main album is as many discs as the release group's smallest version (owner 2026-11-16).
+-- The main album is as many discs as the release group's smallest version.
 alter table library.local_album_musicbrainz_releases
   drop constraint if exists local_album_musicbrainz_releases_main_disc_source_check,
   add constraint local_album_musicbrainz_releases_main_disc_source_check check (

@@ -43,6 +43,11 @@ function loadHelper(overrides = {}) {
     stopStreamingPlayback: () => Promise.resolve(),
     startStreamingTrack: () => Promise.resolve({ generation: 1, streamId: 1 }),
     canRestoreActivePlayback: () => true,
+    // These restores are the same tab's next page: its own state, handed on moments ago.
+    canThisTabResumePlayback: () => true,
+    getSessionStorageItem: (key) => (key === 'albumhaven.playerTabState.v1'
+      ? context.getLocalStorageItem(context.PLAYER_STATE_STORAGE_KEY) : ''),
+    removeSessionStorageItem: () => true,
     getAlbumIdentity: (album) => String(album?.key || ''),
     resolveAlbumForPlayerTrack: () => null,
     setAlbumPlaybackQueue: () => {},
@@ -385,6 +390,7 @@ test('delayed pageshow cannot autoplay with an expired restore claim', async () 
   });
   const ownershipPath = path.join(path.dirname(helperPath), 'playback-ownership-helpers.js');
   vm.runInContext(fs.readFileSync(ownershipPath, 'utf8'), context, { filename: ownershipPath });
+  context.canThisTabResumePlayback = () => true;
   context.restorePlayerState();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(typeof initialPageshow, 'function');
@@ -1690,4 +1696,178 @@ test('a restore inside the APK re-attaches to the native queue instead of starti
   // Outside the APK the bridge answers null synchronously and nothing waits for it.
   const browser = await run(null);
   assert.deepEqual(browser.starts, [[persistedTrack.path, 12]]);
+});
+
+const cueTrack = (ref) => ({
+  src: `/track?cue=${encodeURIComponent(ref)}`, path: ref, cueSegmentRef: ref, title: ref, artist: 'A', album: 'B', coverRef: '',
+});
+
+function loadRestoredCuePlayer(saved, { refused = false } = {}) {
+  const requests = [];
+  const streams = [];
+  const context = loadHelper({
+    getLocalStorageItem: () => JSON.stringify(saved),
+    startStreamingTrack: (track) => {
+      streams.push(JSON.parse(JSON.stringify(track)));
+      return Promise.resolve({ generation: 1, streamId: 1 });
+    },
+    console: { error() {}, warn() {} },
+  });
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'playback-ownership-helpers.js'), 'utf8'), context);
+  Object.assign(context, {
+    canRestoreActivePlayback: () => true,
+    getPlaybackOwnershipTabId: () => 'tab',
+    getPlaybackOwnershipState: () => ({ activeClaim: null }),
+    playbackOwnershipRequest: async (method, url, body) => {
+      requests.push(JSON.parse(JSON.stringify({ method, url, body })));
+      if (refused) throw new Error('refused');
+      return { protocol: 1, expiresAt: '2999-01-01T00:00:00Z', tracks: [{ playbackRef: 'segment-ref' }] };
+    },
+  });
+  context.setCurrentPlayerTrack = (track) => { context.state.player.current = track; };
+  context.restorePlayerState();
+  return { context, requests, streams };
+}
+
+test('a saved player keeps the CUE identity of its track and of its queue', () => {
+  const current = cueTrack('cue:two');
+  const context = loadHelper({
+    state: { player: { current, playbackQueue: { tracks: [cueTrack('cue:one'), current], currentIndex: 1 } } },
+  });
+
+  const saved = JSON.parse(JSON.stringify(context.buildPersistedPlayerState()));
+
+  assert.equal(saved.track.cueSegmentRef, 'cue:two');
+  assert.deepEqual(saved.playbackQueue.tracks.map(track => track.cueSegmentRef), ['cue:one', 'cue:two']);
+  assert.equal(context.restorePersistedPlaybackQueue(saved, 'cue:two'), true);
+  assert.deepEqual(Array.from(context.state.player.playbackQueue.tracks, track => track.cueSegmentRef), ['cue:one', 'cue:two']);
+});
+
+for (const savedBeforeFix of [false, true]) {
+  test(`a restored CUE track streams by a segment reference, never as a file path${savedBeforeFix ? ' (saved before the fix)' : ''}`, async () => {
+    const track = cueTrack('cue:two');
+    const next = cueTrack('cue:three');
+    if (savedBeforeFix) {
+      delete track.cueSegmentRef;
+      delete next.cueSegmentRef;
+    }
+    const { context, requests, streams } = loadRestoredCuePlayer({
+      track, playbackQueue: { tracks: [track, next], currentIndex: 0 }, paused: true, currentTime: 0,
+    });
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.deepEqual(requests.map(({ url, body }) => [url, body.tracks]), [
+      ['/playback/refs', [{ clientKey: 'tab', cueSegmentRef: 'cue:two' }]],
+    ]);
+    assert.equal(streams.length, 1);
+    assert.equal(streams[0].playbackRef, 'segment-ref');
+    assert.equal(context.state.player.playbackQueue.tracks[1].cueSegmentRef, 'cue:three');
+  });
+}
+
+test('a restored CUE track with no reference stays loaded and opens no stream by path', async () => {
+  const { context, streams } = loadRestoredCuePlayer(
+    { track: cueTrack('cue:two'), paused: true, currentTime: 0 }, { refused: true },
+  );
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.deepEqual(streams, []);
+  assert.equal(context.state.player.current.path, 'cue:two');
+});
+
+// A new tab opens paused; a tab resumes only what that same tab played.
+function openedTab({ own = null, ownHandover = true } = {}) {
+  const shared = { track: { src: '/track?path=theirs.flac', path: 'C:/Music/theirs.flac', title: 'Theirs' },
+    currentTime: 40, paused: false };
+  const starts = [];
+  const claimed = [];
+  const removed = [];
+  let context = null;
+  context = loadHelper({
+    getLocalStorageItem: () => JSON.stringify(shared),
+    getSessionStorageItem: (key) => (key === 'albumhaven.playerTabState.v1' && own ? JSON.stringify(own) : ''),
+    removeSessionStorageItem: (key) => removed.push(key),
+    canThisTabResumePlayback: () => ownHandover,
+    canRestoreActivePlayback: (parsed) => { claimed.push(parsed.track.title); return true; },
+    startStreamingTrack: async (track, options) => { starts.push([track.title, options.startSeconds, options.autoplay]); },
+    setCurrentPlayerTrack: (track) => { context.state.player.current = track; },
+    resolveAlbumForPlayerTrack: () => null,
+    isActivePlaybackOwner: () => true,
+    window: { addEventListener: (type, listener) => { if (type === 'pageshow') queueMicrotask(listener); } },
+  });
+  return { context, starts, claimed, removed };
+}
+
+test('a new tab opens the saved song paused and claims nothing', async () => {
+  const tab = openedTab({ ownHandover: false });
+
+  tab.context.restorePlayerState();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(tab.claimed, []);
+  assert.deepEqual(tab.starts, [['Theirs', 40, false]]);
+});
+
+test('a reloaded tab resumes what it was playing, not what another tab saved since', async () => {
+  const tab = openedTab({ own: { track: { src: '/track?path=mine.flac', path: 'C:/Music/mine.flac', title: 'Mine' },
+    currentTime: 12, paused: false } });
+
+  tab.context.restorePlayerState();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(tab.claimed, ['Mine']);
+  assert.deepEqual(tab.starts, [['Mine', 12, true]]);
+  assert.ok(tab.removed.includes('albumhaven.playerTabState.v1'), 'a copy of the tab cannot use it again');
+});
+
+test('a tab with its own state but no live hand-over opens paused', async () => {
+  const tab = openedTab({ ownHandover: false, own: { track: { src: '/track?path=mine.flac', path: 'C:/Music/mine.flac',
+    title: 'Mine' }, currentTime: 12, paused: false } });
+
+  tab.context.restorePlayerState();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(tab.claimed, []);
+  assert.equal(tab.starts[0][2], false);
+});
+
+function accountRestore({ saved, page }) {
+  const shown = [];
+  const removed = [];
+  const track = { src: '/track?ref=r', path: 'Artist/Album/01.flac', title: 'Song' };
+  const context = loadHelper({
+    pageAccountKey: () => page,
+    canThisTabResumePlayback: () => false,
+    getSessionStorageItem: () => '',
+    getLocalStorageItem: () => JSON.stringify({ track, currentTime: 18, paused: true,
+      ...(saved === undefined ? {} : { account: saved }) }),
+    removeLocalStorageItem: key => { removed.push(key); return true; },
+    setCurrentPlayerTrack: restored => { shown.push(restored.title); },
+  });
+  context.restorePlayerState();
+  return { shown, removed };
+}
+
+test('the saved player opens only for the account that saved it', async () => {
+  const same = accountRestore({ saved: 'acct-a', page: 'acct-a' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(same.shown, ['Song']);
+
+  for (const [name, saved] of [['another account', 'acct-b'], ['no account, saved before accounts were named', undefined]]) {
+    const other = accountRestore({ saved, page: 'acct-a' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([other.shown, other.removed], [[], ['albumhaven.playerState.v1']], name);
+  }
+});
+
+test('the saved player names the account it is saved for', () => {
+  const saved = [];
+  const context = loadHelper({
+    pageAccountKey: () => 'acct-a',
+    getPlayerPlaybackSnapshot: () => ({ src: '/track?ref=r', paused: true, ended: false, currentTime: 3, duration: 9 }),
+    setLocalStorageItem: (_key, value) => { saved.push(JSON.parse(value)); return true; },
+  });
+  context.state.player.current = { src: '/track?ref=r', path: 'Artist/Album/01.flac', title: 'Song' };
+  context.persistPlayerState(true);
+  assert.equal(saved.at(-1).account, 'acct-a');
 });

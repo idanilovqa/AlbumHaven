@@ -9,6 +9,57 @@ plugins {
 // Debug-only local server, for example -PalbumHavenDevOrigin=http://10.0.2.2:5000.
 val devOrigin = providers.gradleProperty("albumHavenDevOrigin").getOrElse("")
 
+// Debug-only, and only when given: the PEM certificate of the throwaway CA that signed a test
+// server's certificate (the emulator's real-server cases, scripts/ci/android-real-server-e2e.sh).
+// That one debug build alone trusts it, through the network security config generated below;
+// release builds never do (scripts/ci/check-release-network-security.sh).
+val testServerCa = providers.gradleProperty("albumHavenTestServerCa").orNull?.let(::file)
+require(testServerCa == null || devOrigin.startsWith("https://")) {
+    "albumHavenTestServerCa is for an https albumHavenDevOrigin"
+}
+
+/** Writes the network security config, its CA resource and the manifest line that names them. */
+abstract class TestServerTrust : DefaultTask() {
+    @get:InputFile abstract val certificate: RegularFileProperty
+    @get:OutputDirectory abstract val resources: DirectoryProperty
+    @get:OutputFile abstract val manifest: RegularFileProperty
+
+    @TaskAction
+    fun generate() {
+        val res = resources.get().asFile.apply { deleteRecursively() }
+        certificate.get().asFile.copyTo(res.resolve("raw/album_haven_test_server_ca.pem").apply { parentFile.mkdirs() })
+        res.resolve("xml/album_haven_test_server_network.xml").apply { parentFile.mkdirs() }.writeText(
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <network-security-config>
+                <base-config cleartextTrafficPermitted="false">
+                    <trust-anchors>
+                        <certificates src="system" />
+                        <certificates src="@raw/album_haven_test_server_ca" />
+                    </trust-anchors>
+                </base-config>
+            </network-security-config>
+            """.trimIndent(),
+        )
+        manifest.get().asFile.writeText(
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                <application android:networkSecurityConfig="@xml/album_haven_test_server_network" />
+            </manifest>
+            """.trimIndent(),
+        )
+    }
+}
+
+val testServerTrust = testServerCa?.let { ca ->
+    tasks.register<TestServerTrust>("generateTestServerTrust") {
+        certificate.set(ca)
+        resources.set(layout.buildDirectory.dir("generated/testServerTrust/res"))
+        manifest.set(layout.buildDirectory.file("generated/testServerTrust/AndroidManifest.xml"))
+    }
+}
+
 // Release builds trust their channel's release signing certificate (SHA-256 of the DER certificate,
 // 64 lowercase hex). Without one the build offers no updates. Debug builds trust the debug key.
 val releaseCertificates = mapOf(
@@ -93,6 +144,10 @@ androidComponents {
             "UPDATE_CERTIFICATE_SHA256",
             BuildConfigField("String", "\"$certificate\"", "Signing certificate an update must carry"),
         )
+        if (testServerTrust != null && variant.buildType == "debug") {
+            variant.sources.res?.addGeneratedSourceDirectory(testServerTrust, TestServerTrust::resources)
+            variant.sources.manifests.addGeneratedManifestFile(testServerTrust, TestServerTrust::manifest)
+        }
     }
 }
 

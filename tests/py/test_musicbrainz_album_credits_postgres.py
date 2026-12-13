@@ -26,11 +26,11 @@ MENKEN = "0f8ae2f4-4b3a-4f33-8f0c-b5eae4a54e95"
 ASHMAN = "1e9a4c0b-9f34-4a3b-9cb6-2b1d3e4f5a6b"
 GROUP = "067d7c43-0000-4000-8000-000000000001"
 RELEASE = "130c7791-2b1b-4065-bfde-65228c7d88c6"
-AMAROK_PL = "6b1f0c2e-1111-4000-8000-000000000001"
-AMAROK_ES = "6b1f0c2e-2222-4000-8000-000000000002"
+AVELOK_PL = "6b1f0c2e-1111-4000-8000-000000000001"
+AVELOK_ES = "6b1f0c2e-2222-4000-8000-000000000002"
 COOPER_PERSON = "ee58c59f-8e7f-4430-b8ca-236c4d3745ae"
 COOPER_BAND = "4d7928cd-7ed2-4282-8c29-c0c9f966f1bd"
-ANGRA = "0383dadf-2a4e-4d10-a46a-e9e041da8eb3"
+AVLEN = "0383dadf-2a4e-4d10-a46a-e9e041da8eb3"
 
 
 def _database(monkeypatch):
@@ -94,7 +94,7 @@ def _identity(connection, library_id, key, mbid):
 def test_a_collaboration_without_an_identity_gets_its_releases_credit_per_album_in_order(monkeypatch):
     setup_url, library_id = _database(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
-        duo = _artist(connection, library_id, "Alan Menken & Howard Ashman", state="manual_review")
+        duo = _artist(connection, library_id, "Ada North & Ben South", state="manual_review")
         _album(connection, library_id, duo, "s2-mermaid", "The Little Mermaid")
         _album(connection, library_id, duo, "s2-other", "Other Songs")
     seen = []
@@ -112,10 +112,10 @@ def test_a_collaboration_without_an_identity_gets_its_releases_credit_per_album_
             "release_groups": {GROUP: {"id": GROUP, "title": "The Little Mermaid"}},
             "releases": {RELEASE: {"id": RELEASE, "title": "The Little Mermaid", "release_group_id": GROUP,
                                    "artist_credit": [
-                                       {"name": "Alan Menken", "artist_mbid": MENKEN, "artist_name": "Alan Menken",
+                                       {"name": "Ada North", "artist_mbid": MENKEN, "artist_name": "Ada North",
                                         "join_phrase": " & "},
-                                       {"name": "Howard Ashman", "artist_mbid": ASHMAN,
-                                        "artist_name": "Howard Ashman", "join_phrase": ""}], "media": []}}}
+                                       {"name": "Ben South", "artist_mbid": ASHMAN,
+                                        "artist_name": "Ben South", "join_phrase": ""}], "media": []}}}
 
     from music_app.services import musicbrainz_release_identity as module
     monkeypatch.setattr(module, "resolve_album_releases", resolve)
@@ -126,7 +126,7 @@ def test_a_collaboration_without_an_identity_gets_its_releases_credit_per_album_
     assert processor.process_next(worker_id="w")["state"] == "succeeded"
 
     [context] = seen
-    assert (context["local_name"], context["artist_mbid"]) == ("Alan Menken & Howard Ashman", None)
+    assert (context["local_name"], context["artist_mbid"]) == ("Ada North & Ben South", None)
     with isolatedPostgres._connect(setup_url) as connection:
         credits = connection.execute(
             "select album_key, position, artist_mbid::text, credited_name, join_phrase"
@@ -135,7 +135,7 @@ def test_a_collaboration_without_an_identity_gets_its_releases_credit_per_album_
         assert connection.execute("select artist_mbid from library.local_album_musicbrainz_releases"
                                   " where album_key = 's2-mermaid'").fetchone()["artist_mbid"] is None
     assert [tuple(row.values()) for row in credits] == [
-        ("s2-mermaid", 1, MENKEN, "Alan Menken", " & "), ("s2-mermaid", 2, ASHMAN, "Howard Ashman", "")]
+        ("s2-mermaid", 1, MENKEN, "Ada North", " & "), ("s2-mermaid", 2, ASHMAN, "Ben South", "")]
 
 
 def test_owner_decisions_split_names_and_undecided_artists_are_not_searched_by_credit(monkeypatch):
@@ -143,7 +143,7 @@ def test_owner_decisions_split_names_and_undecided_artists_are_not_searched_by_c
     with isolatedPostgres._connect(setup_url) as connection:
         owner = _artist(connection, library_id, "Owner & Said No", state="not_found", source="manual")
         _album(connection, library_id, owner, "s2-owner", "Owner Album")
-        split = _artist(connection, library_id, "Amarok", state="per_album")
+        split = _artist(connection, library_id, "Avelok", state="per_album")
         _album(connection, library_id, split, "s2-undecided", "Undecided")
         pending = _artist(connection, library_id, "Pending & Co", state="pending")
         _album(connection, library_id, pending, "s2-pending", "Pending Album")
@@ -159,48 +159,48 @@ def test_owner_decisions_split_names_and_undecided_artists_are_not_searched_by_c
 def test_proven_split_groups_are_named_by_country_and_undecided_albums_keep_the_plain_name(monkeypatch):
     setup_url, library_id = _database(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
-        _remote_artist(connection, AMAROK_PL, "Amarok", disambiguation="Polish progressive rock", country=("PL", "Poland"))
-        _remote_artist(connection, AMAROK_ES, "Amarok", disambiguation="Spanish band", country=("ES", "Spain"))
-        amarok = _artist(connection, library_id, "Amarok", state="per_album")
-        for key, mbid in (("s2-pl", AMAROK_PL), ("s2-es", AMAROK_ES), ("s2-es2", AMAROK_ES), ("s2-open", None)):
-            _album(connection, library_id, amarok, key, key)
+        _remote_artist(connection, AVELOK_PL, "Avelok", disambiguation="Polish progressive rock", country=("PL", "Poland"))
+        _remote_artist(connection, AVELOK_ES, "Avelok", disambiguation="Spanish band", country=("ES", "Spain"))
+        avelok = _artist(connection, library_id, "Avelok", state="per_album")
+        for key, mbid in (("s2-pl", AVELOK_PL), ("s2-es", AVELOK_ES), ("s2-es2", AVELOK_ES), ("s2-open", None)):
+            _album(connection, library_id, avelok, key, key)
             if mbid:
                 _identity(connection, library_id, key, mbid)
         groups = {row["album_key"]: row for row in connection.execute(
             "select album_key, artist_mbid::text, group_key, group_label from library.local_album_artist_groups"
         ).fetchall()}
     assert {key: groups[key]["group_label"] for key in groups} == {
-        "s2-pl": "Amarok (Poland)", "s2-es": "Amarok (Spain)", "s2-es2": "Amarok (Spain)", "s2-open": "Amarok"}
-    assert groups["s2-es"]["group_key"] == groups["s2-es2"]["group_key"] == f"musicbrainz:{AMAROK_ES}"
-    assert (groups["s2-open"]["group_key"], groups["s2-open"]["artist_mbid"]) == (f"artist:{amarok}", None)
+        "s2-pl": "Avelok (Poland)", "s2-es": "Avelok (Spain)", "s2-es2": "Avelok (Spain)", "s2-open": "Avelok"}
+    assert groups["s2-es"]["group_key"] == groups["s2-es2"]["group_key"] == f"musicbrainz:{AVELOK_ES}"
+    assert (groups["s2-open"]["group_key"], groups["s2-open"]["artist_mbid"]) == (f"artist:{avelok}", None)
 
 
 def test_a_person_and_a_same_named_band_of_one_country_are_told_apart_by_disambiguation(monkeypatch):
     setup_url, library_id = _database(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
-        _remote_artist(connection, COOPER_PERSON, "Alice Cooper", disambiguation="US singer",
+        _remote_artist(connection, COOPER_PERSON, "Alder Keeper", disambiguation="US singer",
                        country=("US", "United States"))
-        _remote_artist(connection, COOPER_BAND, "Alice Cooper", disambiguation="US band, 1964-1975",
+        _remote_artist(connection, COOPER_BAND, "Alder Keeper", disambiguation="US band, 1964-1975",
                        country=("US", "United States"))
-        cooper = _artist(connection, library_id, "Alice Cooper", state="per_album")
+        cooper = _artist(connection, library_id, "Alder Keeper", state="per_album")
         for key, mbid in (("s2-person", COOPER_PERSON), ("s2-band", COOPER_BAND)):
             _album(connection, library_id, cooper, key, key)
             _identity(connection, library_id, key, mbid)
         labels = {row["album_key"]: row["group_label"] for row in connection.execute(
             "select album_key, group_label from library.local_album_artist_groups")}
-    assert labels == {"s2-person": "Alice Cooper (US singer)", "s2-band": "Alice Cooper (US band, 1964-1975)"}
+    assert labels == {"s2-person": "Alder Keeper (US singer)", "s2-band": "Alder Keeper (US band, 1964-1975)"}
 
 
 def test_an_artist_matched_as_one_identity_is_never_split(monkeypatch):
     setup_url, library_id = _database(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
-        _remote_artist(connection, ANGRA, "Angra", country=("BR", "Brazil"))
-        angra = _artist(connection, library_id, "Angra", state="matched", mbid=ANGRA)
+        _remote_artist(connection, AVLEN, "Avlen", country=("BR", "Brazil"))
+        avlen = _artist(connection, library_id, "Avlen", state="matched", mbid=AVLEN)
         for key in ("s2-cry", "s2-holy"):
-            _album(connection, library_id, angra, key, key)
+            _album(connection, library_id, avlen, key, key)
         # A certain album of a matched artist is no split either.
-        _identity(connection, library_id, "s2-cry", ANGRA)
+        _identity(connection, library_id, "s2-cry", AVLEN)
         rows = connection.execute(
             "select artist_mbid::text, group_key, group_label from library.local_album_artist_groups").fetchall()
     assert {(row["artist_mbid"], row["group_key"], row["group_label"]) for row in rows} == {
-        (ANGRA, f"artist:{angra}", "Angra")}
+        (AVLEN, f"artist:{avlen}", "Avlen")}

@@ -12,6 +12,7 @@ ConfigDict = dict[str, object]
 LoopGetter = Callable[[ConfigDict, str], JsonDict | None]
 LoopSourceResolver = Callable[[ConfigDict, str], Path | None]
 TrackPathNormalizer = Callable[[str], Path | None]
+FileEntryReader = Callable[[str], JsonDict | None]
 
 
 def validate_loop_create_payload(payload: JsonDict):
@@ -42,9 +43,10 @@ def resolve_loop_creation_source(
     get_loop: LoopGetter,
     resolve_loop_media_path: LoopSourceResolver,
     normalize_music_file_path: TrackPathNormalizer,
-    file_cache: dict[str, object],
+    file_entry: FileEntryReader,
     scope=None,
 ):
+    """`file_entry` reads the source track's library entry by path (design slice 3: by key, not the mirror)."""
     parent_loop_id = str(payload.get("source_loop_id") or "").strip()
     parent_loop = get_loop(config, parent_loop_id) if parent_loop_id else None
     if parent_loop_id and not parent_loop:
@@ -96,7 +98,7 @@ def resolve_loop_creation_source(
             })
         except LoopOrderError as error:
             return None, (error.payload,error.status_code)
-    entry = file_cache.get(str(source_path)) if isinstance(file_cache, dict) else None
+    entry = file_entry(str(source_path))
     entry = entry if isinstance(entry, dict) else {}
     cover_path = str((entry.get('cover_path') if scope else payload.get('cover_path') or entry.get('cover_path')) or '')
     if scope and not cover_path:

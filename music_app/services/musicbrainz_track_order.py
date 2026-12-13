@@ -1,4 +1,4 @@
-"""Track order against the matched MusicBrainz edition (owner 2026-11-16).
+"""Track order against the matched MusicBrainz edition.
 
 A local album certainly is a release when its titles and track count agree, in any order.
 Its tracks are then paired with the release's by content, never by position alone (Dream

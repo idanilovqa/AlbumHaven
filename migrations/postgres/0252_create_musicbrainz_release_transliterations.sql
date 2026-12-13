@@ -1,5 +1,5 @@
 -- depends on: 0190_create_musicbrainz_release_identity.sql
--- MusicBrainz Delivery 2, S7 (owner 2026-11-17, 1A and 1E): the Latin tracklist of a matched
+-- MusicBrainz Delivery 2, S7 (1A and 1E): the Latin tracklist of a matched
 -- release, from the pseudo-release MusicBrainz links to it by "transl-tracklisting". Album
 -- details show it after a track title in another script than Latin or Cyrillic. Additive only
 -- and MusicBrainz-derived: tags, keys, sorting and search keep the real titles.

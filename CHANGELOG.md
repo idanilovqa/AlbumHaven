@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.12.30 - 2026-12-13
+## 0.12.31 - 2026-12-13
 
 - The first tag save after the app starts is no longer slower than the ones after it. That save used to load the readers for every audio format while it wrote the files; the app now loads them in its start-up warm-up. The consecutive-saves timing test FTC-TAGS-032P also waits for that warm-up to finish before its first save, so the first save is not measured against start-up work.
+
+## 0.12.30 - 2026-12-13
+
+- Tests only, no change to the app: the phone check that the Admin page opens within 1 second (FTC-SETTINGS-NAV-002) no longer starts its clock while the "Just a sec" start-up screen is still on screen. It used to tap Settings and Admin as soon as Home existed under that screen, so the time it reported included the end of start-up, and once, when start-up ran long, it reported 1.6 seconds. It now waits until the start-up screen is gone, as the owner does, before it taps. The 1 second target and 1.4 second limit are unchanged.
 
 ## 0.12.29 - 2026-12-13
 

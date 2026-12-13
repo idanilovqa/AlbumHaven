@@ -25,6 +25,8 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _row_mapping,
     _transaction,
 )
+from music_app.services.filename_evidence import overlay_filename_evidence
+from music_app.services.filename_evidence_postgres import refresh_artist_filename_evidence
 from music_app.services.musicbrainz_original_year import album_years
 from music_app.services.musicbrainz_release_identity import DIAGNOSTICS, RELEASE_MATCHER_VERSION
 from music_app.services.tracklist_sections import section_retry_at
@@ -169,7 +171,9 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
 
     def load_context(self, *, job_id: int, worker_id: str) -> list[dict[str, object]]:
         """The leased artist's albums with tracks, grouped by the MusicBrainz artist each
-        belongs to (none for albums found by their credits): one resolver context per group."""
+        belongs to (none for albums found by their credits): one resolver context per group.
+        Placeholder tags are read through the albums' file-name evidence (0285), refreshed first for
+        this artist's albums only; each filled field is flagged derived."""
         params = {"job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
                   "job_kind": JOB_KIND}
         sql = _active_library_cte() + """
@@ -178,7 +182,10 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                             case when matches.state = 'matched' then matches.artist_mbid end)::text as artist_mbid,
                    remote.canonical_name,
                    json_agg(json_build_object(
-                     'id', albums.id, 'title', albums.title, 'year', albums.release_year, 'tracks', album_tracks.tracks)
+                     'id', albums.id, 'title', albums.title, 'year', albums.release_year, 'tracks', album_tracks.tracks,
+                     'filename_evidence', case when evidence.id is not null then json_build_object(
+                       'state', evidence.state, 'parsed_album', evidence.parsed_album,
+                       'parsed_year', evidence.parsed_year, 'tracks', evidence.tracks) end)
                      order by albums.title, albums.id) as albums
             from active_library
             join ops.metadata_enrichment_jobs jobs
@@ -188,11 +195,14 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
             join library.local_albums albums on albums.library_id = artists.library_id and albums.artist_id = artists.id
             left join library.local_album_artist_identities identities
               on identities.library_id = albums.library_id and identities.album_key = albums.album_key
+            left join library.local_album_filename_evidence evidence
+              on evidence.library_id = albums.library_id and evidence.subject_kind = 'album'
+             and evidence.album_key = albums.album_key
             left join library.local_artist_musicbrainz_matches matches
               on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
             join lateral (
               select json_agg(json_build_object(
-                       'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
+                       'id', tracks.id, 'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
                        'disc_number', coalesce(nullif(tracks.disc_number, 0), 1), 'track_number', tracks.track_number,
                        'artist', track_artists.name)
                        order by coalesce(nullif(tracks.disc_number, 0), 1), tracks.track_number, tracks.title) as tracks
@@ -211,7 +221,16 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
             order by 3;
         """
         with self._connect(self._database_url) as connection:
-            return [_row_mapping(row) for row in connection.execute(sql, params).fetchall()]
+            job = _row_mapping(connection.execute(
+                "select library_id, local_artist_id from ops.metadata_enrichment_jobs where id = %(job_id)s"
+                " and job_kind = %(job_kind)s and state = 'leased' and lease_owner = %(worker_id)s", params).fetchone())
+            if job.get("local_artist_id") is not None:
+                refresh_artist_filename_evidence(connection, job["library_id"], job["local_artist_id"])
+            rows = [_row_mapping(row) for row in connection.execute(sql, params).fetchall()]
+        for row in rows:
+            row["albums"] = [overlay_filename_evidence(album, album.pop("filename_evidence", None))
+                             for album in row.get("albums") or []]
+        return rows
 
     def record(self, *, job_id: int, worker_id: str, outcomes: list[dict[str, object]], observed_at: datetime) -> int:
         """Store the release groups and releases seen with the series each is part of, then

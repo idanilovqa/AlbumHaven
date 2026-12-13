@@ -433,3 +433,54 @@ def test_the_matched_edition_stores_its_track_order_for_the_data_correction(monk
             "release_mbid": RELEASE, "match_quality": "reordered", "track_order_differs": True,
             "pairing": {(1, 1): (1, 2), (1, 2): (1, 1)}}
         assert album_track_pairing(connection, library_id=library_id, album_key="rel-harbor") is None
+
+
+def test_placeholder_tags_reach_the_resolver_filled_from_file_names_and_flagged_derived(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_artists where id = %s",
+                                        (ids["amber"],)).fetchone()["library_id"]
+        root = "C:\\fixture\\Root"
+        root_id = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+            " values (%s, %s, 'main_library', true) returning id", (library_id, root)).fetchone()["id"]
+        album_id = connection.execute(
+            "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+            " values (%s, %s, 'rel-untagged', '', '{}'::jsonb) returning id", (library_id, ids["amber"])).fetchone()["id"]
+        for number, (title, name) in enumerate((("Track 01", "01 - Low Tide.mp3"),
+                                                 ("02 - Quiet Room", "02 - Quiet Room.mp3")), start=1):
+            track_id = connection.execute(
+                "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+                " track_number, duration_seconds, metadata) values (%s, %s, %s, %s, %s, 1, %s, 200, '{}'::jsonb)"
+                " returning id", (library_id, album_id, ids["amber"], f"rel-untagged-{number}", title, number)
+            ).fetchone()["id"]
+            connection.execute(
+                "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+                " values (%s, %s, %s, '{\"scan_cache\": {\"stale\": false}}'::jsonb)",
+                (track_id, root_id, f"{root}\\Amberline\\1997 - Harbour Lights\\{name}"))
+    seen = []
+    from music_app.services import musicbrainz_release_identity as module
+    monkeypatch.setattr(module, "resolve_album_releases",
+                        lambda context, client: seen.append(context) or _outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
+    assert processor.process_next(worker_id="w")["state"] == "succeeded"
+
+    album = next(album for context in seen for album in context["albums"] if album["id"] == album_id)
+    assert (album["title"], album["year"], album["derived"]) == ("Harbour Lights", 1997, ["title", "year"])
+    assert [(track["title"], track["derived"]) for track in album["tracks"]] == [
+        ("Low Tide", ["title"]), ("Quiet Room", ["title"])]
+    # Albums with real tags reach the resolver unchanged.
+    cedar = next(album for context in seen for album in context["albums"] if album["title"] == "Amber Cedar")
+    assert cedar["derived"] == [] and all(track["derived"] == [] for track in cedar["tracks"])
+    with isolatedPostgres._connect(setup_url) as connection:
+        stored = connection.execute("select state, parsed_album, updated_at from library.local_album_filename_evidence"
+                                    " where album_key = 'rel-untagged'").fetchone()
+    assert (stored["state"], stored["parsed_album"]) == ("parsed", "Harbour Lights")
+
+    # A second job with unchanged names rewrites nothing.
+    repository.enqueue(reason="test", observed_at=NOW + timedelta(minutes=1), local_artist_id=ids["amber"], force=True)
+    processor.process_next(worker_id="w")
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select updated_at from library.local_album_filename_evidence"
+                                  " where album_key = 'rel-untagged'").fetchone()["updated_at"] == stored["updated_at"]

@@ -78878,6 +78878,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/albumDetailsArtboxIndependentStep.spec.js",
+    "case": "drawing the same album again keeps a one-cover second artbox's picture, then steps leave it as it is",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "same-album-redraw-keeps-the-second-artbox-picture"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsArtboxIndependentStep.spec.js",
     "case": "while Album Details is scrolled, stepping the second of two multi-cover artboxes moves nothing outside its pictures",
     "profile": null,
     "setupScope": "suite",

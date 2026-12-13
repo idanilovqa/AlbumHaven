@@ -109,7 +109,10 @@ ROLE_PRESETS = MappingProxyType({
 
 # Compatibility for fine-grained grants assigned before the artwork/custom-cover
 # split. These aliases never expand audio authority from a browse-only grant.
+# Album identity is no key of its own: the match-review grant carries it, and its
+# policy also admits administrators, unlike that key's routes.
 ACTION_GRANT_ALIASES = MappingProxyType({
+    "library.album_identity.edit": frozenset({"library.metadata_matches.review"}),
     "library.artwork.read": frozenset({"library.media.read", "library.browse.read"}),
     "library.covers.upload": frozenset({"library.covers.write"}),
     "library.covers.link": frozenset({"library.covers.write"}),
@@ -183,6 +186,8 @@ def client_allows_action(action: str, surface: str, *, administrator: bool) -> b
         return False
     # Owner 2026-11-17: covers are never edited on TV. Looking them up stays available.
     if surface == "tv" and action in TV_DENIED_COVER_ACTIONS:
+        return False
+    if surface == "tv" and action == "library.album_identity.edit":
         return False
     if surface in {"private_web", "cloud_web"} and "edit" in capabilities and not administrator:
         return False

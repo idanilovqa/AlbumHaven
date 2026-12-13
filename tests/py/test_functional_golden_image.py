@@ -88,6 +88,8 @@ class _FakeConnection:
             return _Result([(["synchronous_commit=off"],)])
         if "from pg_catalog.pg_tables" in text:
             return _Result([tuple(name.split(".", 1)) for name in sorted(self.server.live)])
+        if text.startswith("select exists (select 1 from "):
+            return _Result([(False,)])
         if text.startswith("select count(*), coalesce("):
             name = text.rsplit(" from ", 1)[1].removesuffix(" as t").replace('"', "")
             return _Result([_entry(self.server.live[name])])
@@ -405,3 +407,85 @@ def test_autovacuum_workers_never_count_as_sessions_that_block_a_clone():
         assert image._sessions_on(cloner, "album_haven_ci_f_1") == 0
     query = next(text for _, text in server.statements if "pg_stat_activity" in text)
     assert "usesysid is not null" in query
+
+
+class _PlaybackConnection:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def execute(self, query, params=None):
+        return _Result(self.rows)
+
+
+def test_playback_caches_are_built_for_the_listed_folders_by_the_app_writers(tmp_path, monkeypatch):
+    from music_app.services import mp3_stream_map, waveform_peaks
+
+    root = tmp_path / "media"
+    listed = ["Shared/Played Album/01.mp3", "Shared/Played Album/02.flac"]
+    for relative in [*listed, "Other/Album/01.mp3"]:
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_bytes(b"audio")
+    rows = [(str(root / relative), str(root), relative) for relative in [*listed, "Other/Album/01.mp3"]]
+    monkeypatch.setattr(image.psycopg, "connect", lambda *args, **kwargs: _PlaybackConnection(rows))
+    monkeypatch.setattr(image.loader, "validate_connected_identity", lambda *args: None)
+    stream_maps, peaks, shut = [], [], []
+    monkeypatch.setattr(mp3_stream_map, "configure_stream_map_store", lambda config: None)
+    monkeypatch.setattr(mp3_stream_map, "prepare_mp3_stream_maps", lambda paths: stream_maps.extend(paths))
+
+    class Registry:
+        def __init__(self, *, cache_repository):
+            assert cache_repository is not None
+
+        async def run(self, path, *, bins):
+            peaks.append((path.name, bins))
+
+        async def shutdown(self):
+            shut.append(True)
+
+    monkeypatch.setattr(waveform_peaks, "WaveformPeaksRegistry", Registry)
+
+    result = image.prepare_playback_caches(MIGRATOR_URL, folders=("Shared/Played Album",))
+
+    assert [path.name for path in stream_maps] == ["01.mp3"]
+    assert peaks == [("01.mp3", 280), ("01.mp3", 720), ("02.flac", 280), ("02.flac", 720)]
+    assert shut == [True]
+    assert result["tracks"] == 2 and result["folders"] == 1
+    with pytest.raises(RuntimeError, match="hold no playable track"):
+        image.prepare_playback_caches(MIGRATOR_URL, folders=("Shared/Played Album", "Gone/Album"))
+
+
+def test_a_playback_cache_row_is_stale_once_its_file_changes_size_or_modified_time(tmp_path):
+    kept = tmp_path / "kept.mp3"
+    moved = tmp_path / "moved.mp3"
+    for path in (kept, moved):
+        path.write_bytes(b"audio")
+    stat = kept.stat()
+    rows = [
+        ("mp3_stream_maps", str(kept), None, stat.st_size, stat.st_mtime_ns),
+        ("local_track_waveform_peaks", str(moved), str(tmp_path), moved.stat().st_size, moved.stat().st_mtime_ns + 100),
+        ("mp3_stream_maps", str(tmp_path / "gone.mp3"), None, 5, 1),
+    ]
+    report = image.stale_playback_caches(_PlaybackConnection(rows))
+    assert report["rows"] == 3 and report["stale_count"] == 2
+    assert [(entry["table"], entry["file"], entry["file_now"] is None) for entry in report["stale"]] == [
+        ("local_track_waveform_peaks", "moved.mp3", False), ("mp3_stream_maps", "gone.mp3", True)]
+
+
+@pytest.mark.parametrize(("variant", "refused"), [("missing", True), ("ready", True), ("started", False)])
+def test_only_the_started_image_may_freeze_with_playback_caches(variant, refused):
+    class Connection:
+        def execute(self, statement, *_args):
+            text = statement.as_string(None)
+            return _Result([("mp3_stream_maps" in text,)])
+
+    if refused:
+        with pytest.raises(RuntimeError, match=rf"the {variant} image would freeze with playback cache rows: \['library.mp3_stream_maps'\]"):
+            image.refuse_cold_image_caches(Connection(), variant)
+    else:
+        image.refuse_cold_image_caches(Connection(), variant)

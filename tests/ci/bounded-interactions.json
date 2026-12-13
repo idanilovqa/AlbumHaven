@@ -3476,10 +3476,10 @@
       "rollback": "Revert the scroll-only gallery bar update; retain this contract."
     },
     {
-      "id": "js:runtime/gallery-main-interactions.js#initGalleryMain#3",
-      "action": "fetchAndRender requests installed by initGalleryMain",
+      "id": "js:runtime/gallery-main-interactions.js#openSeriesViewFromLocation",
+      "action": "Load a page whose address is a Series view",
       "entrypoints": [
-        "js:music_app/static/js/runtime/gallery-main-interactions.js#initGalleryMain:request:fetchAndRender"
+        "js:music_app/static/js/runtime/gallery-main-interactions.js#openSeriesViewFromLocation:request:fetchAndRender"
       ],
       "owners": [
         "music_app/static/js/runtime/gallery-main-interactions.js"
@@ -3489,19 +3489,34 @@
         "BI-13"
       ],
       "workClass": "constant",
-      "proof": "static",
+      "proof": "contract",
       "requestOwnership": {
         "allowed": [
           "/",
-          "/home-data",
           "/view-data"
         ],
-        "forbidden": []
-      }
+        "forbidden": [
+          "/home-data"
+        ]
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 20
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/series-view.test.js",
+      "testIdentity": "request capture: a Series view address opens its series once, and a shown series stays",
+      "rollback": "Test-only request-capture contract; the Series address still opens its series once. Reverting returns the entry to a static proof, which the guard rejects for its dynamic request target."
     },
     {
       "id": "js:runtime/gallery-main-interactions.js#navigate",
-      "action": "fetchAndRender requests installed by navigate",
+      "action": "Open a series' gallery from album details repeatedly",
       "entrypoints": [
         "js:music_app/static/js/runtime/gallery-main-interactions.js#navigate:request:fetchAndRender"
       ],
@@ -3513,15 +3528,30 @@
         "BI-13"
       ],
       "workClass": "constant",
-      "proof": "static",
+      "proof": "contract",
       "requestOwnership": {
         "allowed": [
           "/",
-          "/home-data",
           "/view-data"
         ],
-        "forbidden": []
-      }
+        "forbidden": [
+          "/home-data"
+        ]
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 20
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/series-view.test.js",
+      "testIdentity": "request capture: a series link opens its gallery once per click, and the series already shown stays",
+      "rollback": "Test-only request-capture contract; opening a series is unchanged. Reverting returns the entry to a static proof, which the guard rejects for its dynamic request target."
     },
     {
       "id": "js:runtime/gallery-main-interactions.js#initGalleryMain#2",
@@ -15708,6 +15738,22 @@
       "command": "python -m pytest tests/py/test_duplicate_projection_bounded_contracts.py::test_tag_save_contract_keeps_duplicate_projections_for_the_next_view_at_production_album_count",
       "testIdentity": "test_tag_save_contract_keeps_duplicate_projections_for_the_next_view_at_production_album_count",
       "rollback": "Revert the scoped duplicate-projection retention; every save then wipes both duplicate caches and the next live duplicate read rereads the whole identity index."
+    },
+    {
+      "id": "py:services/library_browse_postgres.py#schedule_musicbrainz_correction_refresh",
+      "action": "Run scheduler schedule_musicbrainz_correction_refresh",
+      "entrypoints": [
+        "py:music_app/services/library_browse_postgres.py#schedule_musicbrainz_correction_refresh:scheduler:name"
+      ],
+      "owners": [
+        "music_app/services/library_browse_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
     },
     {
       "id": "py:services/library_event_coordinator.py#LibraryEventCoordinator._run_scheduled_flush",

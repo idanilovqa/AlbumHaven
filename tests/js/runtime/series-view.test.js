@@ -315,3 +315,88 @@ test('batch 3, 4: only a series with a stored Wikipedia page has an i; artists a
   const grid = fs.readFileSync(runtime('virtual-artist-grid.js'), 'utf8');
   assert.equal((grid.match(/buildFamilyArtistHeaderHtml\(\{[^)]*series: (?:safeG|g)roup\.series,/g) || []).length, 2);
 });
+
+// Request capture (bounded interactions): opening a series runs the real fetchAndRender and URL
+// builders; the series already on screen sends nothing.
+const { createGalleryRefreshContext, useRealViewUrls } = require('../helpers/gallery-refresh-context');
+const { createRequestCapture, jsonResponse, measureInteractionContract } = require('../helpers/request-capture');
+
+const functionSource = (file, name) => {
+  const source = fs.readFileSync(runtime(file), 'utf8').replace(/\r\n/g, '\n');
+  const start = source.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, name);
+  return source.slice(start, source.indexOf('\n}\n', start) + 3);
+};
+const settleSeriesRequests = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise(setImmediate); };
+const seriesRequestShape = (url) => {
+  const parsed = new URL(url, 'http://localhost');
+  return [parsed.pathname, parsed.searchParams.get('series'), parsed.searchParams.get('artist')];
+};
+
+// A page at `href` showing `view`, with the real request owners and series openers.
+function seriesPage(href, view = {}) {
+  const fixture = createGalleryRefreshContext();
+  const { context } = fixture;
+  useRealViewUrls(context);
+  context.window.location.href = href;
+  context.state.gallery = {};
+  context.state.ui = { ...(context.state.ui || {}) };
+  context.state.view = { surface: { active: 'albums' }, query: '', selected_artist: '', payload_tier: 'full', ...view };
+  context.closeTrackModal = () => {};
+  for (const [file, name] of [['bootstrap-gallery-event-handlers.js', 'isMountedViewSettled'],
+    ['gallery-main-interactions.js', 'openSeriesGallery'], ['gallery-main-interactions.js', 'openSeriesViewFromLocation']]) {
+    vm.runInContext(functionSource(file, name), context);
+  }
+  const capture = createRequestCapture(url => jsonResponse({
+    surface: { active: 'albums' }, selected_series: new URL(url, 'http://localhost').searchParams.get('series') || '',
+    artist_groups: [], payload_tier: 'full',
+  }));
+  context.fetch = capture.fetch;
+  return { ...fixture, capture };
+}
+
+async function seriesPass(page, action) {
+  const before = page.capture.requests.length;
+  await action();
+  await settleSeriesRequests();
+  return page.capture.urls().slice(before);
+}
+
+test('request capture: a series link opens its gallery once per click, and the series already shown stays', async () => {
+  // The series already on screen stays, clicked any number of times: only its tree is brought up.
+  const shown = seriesPage(`http://localhost/albums?series=${CENDREL}`, { selected_series: CENDREL });
+  assert.deepEqual(await seriesPass(shown, () => {
+    for (let click = 0; click < 3; click += 1) shown.context.openSeriesGallery(CENDREL);
+  }), []);
+  assert.equal(shown.calls.renderSidebar, 3);
+  assert.equal(shown.context.state.ui.navigationTree, 'series');
+  await measureInteractionContract('js:runtime/gallery-main-interactions.js#navigate', {
+    setup: () => ({ page: seriesPage('http://localhost/albums') }),
+    async act({ page }, pass) {
+      const requests = await seriesPass(page, () => page.context.openSeriesGallery(FEATURED));
+      // The first click loads the series; clicked again, the series it left on screen stays.
+      assert.deepEqual(requests.map(seriesRequestShape), pass === 1 ? [['/view-data', FEATURED, null]] : []);
+      assert.equal(page.context.state.ui.navigationTree, 'series');
+      return { requests };
+    },
+  });
+});
+
+test('request capture: a Series view address opens its series once, and a shown series stays', async () => {
+  // A page that already shows a series opens nothing more.
+  const shown = seriesPage(`http://localhost/albums?series=${CENDREL}`, { selected_series: CENDREL });
+  assert.deepEqual(await seriesPass(shown, () => shown.context.openSeriesViewFromLocation()), []);
+  await measureInteractionContract('js:runtime/gallery-main-interactions.js#openSeriesViewFromLocation', {
+    setup: () => ({ page: seriesPage(`http://localhost/albums?series=${CENDREL}`) }),
+    async act({ page }, pass) {
+      const requests = await seriesPass(page, () => page.context.openSeriesViewFromLocation());
+      // The unsearched first render opens the address's series; once it is shown, nothing more.
+      assert.deepEqual(requests.map(seriesRequestShape), pass === 1 ? [['/view-data', CENDREL, null]] : []);
+      assert.equal(page.context.state.ui.navigationTree, 'series');
+      return { requests };
+    },
+  });
+  // An address without a series opens nothing.
+  const plain = seriesPage('http://localhost/albums');
+  assert.deepEqual(await seriesPass(plain, () => plain.context.openSeriesViewFromLocation()), []);
+});

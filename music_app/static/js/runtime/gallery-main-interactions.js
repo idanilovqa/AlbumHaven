@@ -1789,8 +1789,12 @@ function initGalleryMain() {
   updateGalleryMainChrome();
   // Romanized names and split qualifiers load once here; a changed artist status reloads them.
   if (typeof refreshRomanizedArtistNames === 'function') void refreshRomanizedArtistNames();
-  // The page renders unsearched browsing first; a Series view URL (reload, shared link)
-  // then opens its series.
+  openSeriesViewFromLocation();
+}
+
+// The page renders unsearched browsing first; a Series view URL (reload, shared link)
+// then opens its series, unless a series is already shown.
+function openSeriesViewFromLocation() {
   const locationState = typeof parseBrowserUrlState === 'function' ? parseBrowserUrlState(window.location.href) : {};
   if (typeof resolveViewSeries === 'function' && resolveViewSeries(locationState) && !state.view.selected_series) {
     state.ui.navigationTree = 'series';

@@ -2939,6 +2939,7 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
   { class: 'preference', area: 'localStorage', name: 'albumhaven.galleryDisplayPreferences.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.galleryPlaybackPreferences.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.shellLayoutPreferences.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.seriesTreeCollapsedGroups.v1', bound: 'one-value' },
   {
     class: 'preference', area: 'localStorage', name: 'albumhaven.combineSimilarArtists.v1',
     bound: { limit: 'COMBINE_SIMILAR_ARTISTS_LIMIT', file: 'runtime/client-preferences-helpers.js' },
@@ -10392,8 +10393,12 @@ function initGalleryMain() {
   updateGalleryMainChrome();
   // Romanized names and split qualifiers load once here; a changed artist status reloads them.
   if (typeof refreshRomanizedArtistNames === 'function') void refreshRomanizedArtistNames();
-  // The page renders unsearched browsing first; a Series view URL (reload, shared link)
-  // then opens its series.
+  openSeriesViewFromLocation();
+}
+
+// The page renders unsearched browsing first; a Series view URL (reload, shared link)
+// then opens its series, unless a series is already shown.
+function openSeriesViewFromLocation() {
   const locationState = typeof parseBrowserUrlState === 'function' ? parseBrowserUrlState(window.location.href) : {};
   if (typeof resolveViewSeries === 'function' && resolveViewSeries(locationState) && !state.view.selected_series) {
     state.ui.navigationTree = 'series';
@@ -19592,7 +19597,7 @@ function buildVersionPickerListHtml(candidates, linkedKeys = new Set()) {
       key: String(item.key || ''),
       label,
       selected: linkedKeys.has(String(item.key || '')),
-      subtitle: [item.album_artist, item.edition].filter(Boolean).join(' · '),
+      subtitle: [item.display_artist || item.album_artist, item.edition].filter(Boolean).join(' · '),
       year: String(item.year || ''),
       artworkHtml: buildUtilityAlbumArtbox(item, { label: `Artwork for ${label}` }),
       count: trackCount ? `${trackCount} ${trackCount === 1 ? 'track' : 'tracks'}` : null,
@@ -46884,7 +46889,8 @@ function buildCoverLookupSplitReleaseItemsHtml(releases) {
       action: true,
       key: String(release.album_id || release.key || ''),
       label,
-      subtitle: [release.album_artist, release.edition].filter(Boolean).join(' · '),
+      // The artist as the card names it (D2): an applied correction, else the credited name.
+      subtitle: [release.display_artist || release.album_artist, release.edition].filter(Boolean).join(' · '),
       year: String(release.year || ''),
       artworkHtml: buildUtilityAlbumArtbox(album, { label: `Artwork for ${label}` }),
       count: `${Number(release.track_count || 0)} ${Number(release.track_count) === 1 ? 'track' : 'tracks'}`,

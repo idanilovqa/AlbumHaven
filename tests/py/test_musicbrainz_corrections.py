@@ -409,3 +409,16 @@ def test_a_year_row_is_labelled_as_the_album_year():
 
     (row,) = label_rows([{"field": "year", "disc_number": 0, "track_number": 0}])
     assert row["label"] == "Year"
+
+
+def test_0286_only_marks_albums_for_the_refresh_under_rules_version_4():
+    from music_app.services.musicbrainz_corrections_postgres import COMPARE_RULES_VERSION
+
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0286_mark_musicbrainz_corrections_for_proposable_values.sql").read_text(encoding="utf-8")
+    statements = [line for line in sql.splitlines() if line.strip() and not line.lstrip().startswith("--")]
+    assert sql.startswith("-- depends on: 0282_add_musicbrainz_original_year_corrections.sql")
+    assert statements[0] == "insert into library.musicbrainz_correction_refresh_marks (album_id)"
+    code = "\n".join(statements).lower()
+    assert code.count(";") == 1 and not any(word in code for word in ("update ", "delete ", "alter ", "truncate"))
+    assert COMPARE_RULES_VERSION == 4

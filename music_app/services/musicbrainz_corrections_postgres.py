@@ -46,8 +46,9 @@ DECISIONS = frozenset({"undone", "skipped", "approved"})
 # Part of every signature, so rows stored under older comparison rules are compared again when their
 # album is refreshed. A change here compares nothing by itself: only marked albums are refreshed, so
 # its migration marks the albums the new rules change (0260 for 2, credited album artists; 0278 for
-# 3, the automatic kinds and waiting changes shown at once).
-COMPARE_RULES_VERSION = 3
+# 3, the automatic kinds and waiting changes shown at once; 0286 for 4, no later year, no special purpose
+# value and no Latin value for another script).
+COMPARE_RULES_VERSION = 4
 
 _DECISION_MATCH = """
     decision.library_id = correction.library_id and decision.album_key = correction.album_key
@@ -118,6 +119,13 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
     left join library.local_album_musicbrainz_corrections stored
       on stored.library_id = albums.library_id and stored.album_key = albums.album_key
     where albums.id = any(%(album_ids)s::bigint[]);
+"""
+
+# The changes the owner approved, read per album key (the decisions' primary key leads with it).
+_APPROVED_SQL = """
+    select album_key, field, disc_number, track_number, current_value, proposed_value
+    from library.local_album_musicbrainz_correction_decisions
+    where library_id = %(library_id)s and album_key = any(%(album_keys)s::text[]) and decision = 'approved'
 """
 
 # Everything one comparison needs, for the given albums.
@@ -492,20 +500,21 @@ def _json(value: object) -> object:
     return json.loads(value) if isinstance(value, str) else value
 
 
-def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, str] | None = None
-                         ) -> dict[str, object]:
-    """Compare one album as the compare query returns it, with its Tag exceptions: a release group
-    match by its year alone."""
+def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, str] | None = None,
+                         approved: frozenset[tuple] | set[tuple] = frozenset()) -> dict[str, object]:
+    """Compare one album as the compare query returns it, with its Tag exceptions and approved
+    changes: a release group match by its year alone."""
     if row.get("state") == "release_group":
         return compare_album({"proposals": [proposal for proposal in _json(row.get("proposals")) or []
-                                            if proposal.get("field") == "year"], "exceptions": exceptions})
+                                            if proposal.get("field") == "year"], "exceptions": exceptions,
+                              "approved": approved})
     return compare_album({
         "title": row.get("title"), "artist_name": row.get("artist_name"),
         "release_title": row.get("release_title"),
         "release_credit": credited_album_artist(_json(row.get("artist_credit")) or []) or None,
         "media": _json(row.get("media")) or [], "tracks": _json(row.get("tracks")) or [],
         "disc_position": row.get("disc_position"), "pairing": parse_track_pairing(row),
-        "exceptions": exceptions,
+        "exceptions": exceptions, "approved": approved,
         "proposals": _json(row.get("proposals")) or [],
     })
 
@@ -680,13 +689,22 @@ class MusicBrainzCorrectionsPostgresRepository:
             _SIGNATURES_SQL, scope).fetchall()) if row["signature"] != row.get("stored_signature")}
         compared_albums = connection.execute(
             _COMPARE_SQL, {"album_ids": sorted(changed)}).fetchall() if changed else ()
-        # One read for the batch; every album here is in the active library.
-        exceptions = excepted_fields(connection, next(iter(changed.values()))["library_id"], [
-            row["album_key"] for row in changed.values()]) if changed else {}
+        # One read each for the batch; every album here is in the active library.
+        exceptions: dict[str, dict[tuple, str]] = {}
+        approved: dict[str, set[tuple]] = {}
+        if changed:
+            library_id = next(iter(changed.values()))["library_id"]
+            keys = sorted(row["album_key"] for row in changed.values())
+            exceptions = excepted_fields(connection, library_id, keys)
+            for decision in map(_row_mapping, connection.execute(
+                    _APPROVED_SQL, {"library_id": library_id, "album_keys": keys}).fetchall()):
+                approved.setdefault(decision["album_key"], set()).add((
+                    decision["field"], int(decision["disc_number"]), int(decision["track_number"]),
+                    decision["current_value"], decision["proposed_value"]))
         albums, rows = [], []
         for compared in map(_row_mapping, compared_albums):
             signed = changed[compared["album_id"]]
-            result = compare_stored_album(compared, exceptions.get(signed["album_key"]))
+            result = compare_stored_album(compared, exceptions.get(signed["album_key"]), approved.get(signed["album_key"], set()))
             auto = sum(1 for row in result["rows"] if row["mode"] == "auto")
             albums.append({"library_id": signed["library_id"], "album_key": signed["album_key"],
                            "signature": signed["signature"], "release_mbid": signed["release_mbid"],

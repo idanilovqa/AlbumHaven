@@ -43,12 +43,28 @@ _JOINED = re.compile(r"\b(feat\.?|ft\.?|featuring|with|vs\.?|x)\b|[&,;]| and ", 
 _LEADING_THE = re.compile(r"^the\s+", re.IGNORECASE)
 _PLACEHOLDER_TITLE = re.compile(r"^(track\s*\d+|untitled)$")
 _YEAR = re.compile(r"^\d{4}$")
+# MusicBrainz's special purpose values ("[untitled]", "[silence]", "[unknown]", "[data track]"): no real value.
+_SPECIAL_PURPOSE = re.compile(r"^\[[^\[\]]+\]$")
 
 
 def is_year_change(current: object, proposed: object) -> bool:
     """An original year: a 4-digit year replacing another, or filling a missing one."""
     current, proposed = str(current or "").strip(), str(proposed or "").strip()
     return bool(_YEAR.match(proposed)) and (current == "" or bool(_YEAR.match(current))) and current != proposed
+
+
+def _latin_only(text: str) -> bool:
+    return all(unicodedata.name(char, "").startswith("LATIN") for char in text if char.isalpha())
+
+
+def is_proposable(field: str, current: object, proposed: object) -> bool:
+    """Whether a MusicBrainz value may replace a tag at all: an original year never later than the
+    tag's (a later release group is a reissue, compilation or two-in-one); never a special purpose
+    value; never a Latin value for one written in another script (a transliteration or foreign edition)."""
+    current, proposed = str(current or "").strip(), str(proposed or "").strip()
+    if field == "year":
+        return current == "" or proposed < current
+    return not _SPECIAL_PURPOSE.match(proposed) and (_latin_only(current) or not _latin_only(proposed))
 
 
 def _placeholder(field: str, value: str) -> bool:
@@ -165,7 +181,8 @@ def _differs(current: object, proposed: object) -> bool:
 def paired_tracks(album: Mapping[str, object]) -> list[tuple[Mapping[str, object], Mapping[str, object]]]:
     """Each local track with the release track it is compared against: by the stored edition
     pairing when reordered; by position when the order is exact; without a stored pairing, by
-    position only where the titles agree. An ambiguous pairing pairs none."""
+    position only where the titles agree. An ambiguous pairing pairs none, and so does a position two
+    different local tracks hold (a disc tagged without its number): a row can't tell them apart."""
     pairing = album.get("pairing")
     quality = (pairing or {}).get("match_quality")
     if quality == "ambiguous":
@@ -174,9 +191,15 @@ def paired_tracks(album: Mapping[str, object]) -> list[tuple[Mapping[str, object
                    for medium in album.get("media") or [] for track in medium.get("tracks") or []}
     first_medium = int(album.get("disc_position") or 1)
     stored = (pairing or {}).get("pairing") or {}
+    titles: dict[tuple[int, int], set[str]] = {}
+    for local in album.get("tracks") or []:
+        titles.setdefault((int(local.get("disc_number") or 1), int(local.get("track_number") or 0)), set()).add(
+            comparable(local.get("title")).casefold())
     pairs = []
     for local in album.get("tracks") or []:
         disc, number = int(local.get("disc_number") or 1), int(local.get("track_number") or 0)
+        if len(titles[(disc, number)]) > 1:
+            continue
         if quality == "reordered":
             remote = by_position.get(stored.get((disc, number)))
         else:
@@ -218,11 +241,13 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     ambiguous pairing compares no tracks and sends the album to review whole; so does the
     guard. ``exceptions`` maps a kept change (field, disc, track, tag, MusicBrainz value) to its
     origin, as musicbrainz_tag_exceptions.excepted_fields reads it: a confirmed edit is left out,
-    and a removed correction stays a suggestion that never applies automatically. ``proposals``
+    and a removed correction stays a suggestion that never applies automatically. A value that is
+    not proposable is left out, unless the owner kept or ``approved`` that exact change. ``proposals``
     holds the matcher's own changes (0281), which replace the compared change at their place.
     Returns {"rows": [...], "review_whole": bool}."""
     rows: list[dict[str, object]] = []
     exceptions = album.get("exceptions") or {}
+    approved = album.get("approved") or frozenset()
     seen_changes: set[tuple[object, ...]] = set()
 
     proposals = [(proposal, kind) for proposal in album.get("proposals") or ()
@@ -236,6 +261,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         change = (field, disc, track, str(current or ""), str(proposed or "").strip())
         # Copies with different titles can still share an artist change: it is one change.
         if (_differs(current, proposed) and exceptions.get(change) != "confirmed_edit"
+                and (is_proposable(field, current, proposed) or change in exceptions or change in approved)
                 and change not in seen_changes):
             seen_changes.add(change)
             rows.append({"field": field, "disc_number": disc, "track_number": track,

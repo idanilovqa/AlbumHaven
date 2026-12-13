@@ -43,7 +43,7 @@ from music_app.services.musicbrainz_enrichment import (
     retry_delay,
 )
 from music_app.services.musicbrainz_discogs_fallback import search_certain_release
-from music_app.services.musicbrainz_track_order import pair_tracks, same_track_title
+from music_app.services.musicbrainz_track_order import pair_tracks, same_track_title, same_tracklist
 from music_app.services.track_transliteration import needs_transliteration, transliteration_media
 from music_app.services.tracklist_sections import (
     discogs_sections,
@@ -241,7 +241,7 @@ def _resolve_by_credit(albums: list[dict[str, object]], local_name: str, mirror:
 
 def _credited_release(album: dict[str, object], local_name: str,
                       mirror: _Mirror) -> tuple[dict[str, object], dict[str, object] | None]:
-    hits, artist_differs = [], False
+    hits, others = [], []
     for credit_name, phrase in _CREDIT_SEARCHES:
         found = mirror.call("search_releases", album["title"], credit_name=local_name if credit_name else None,
                             phrase=phrase)
@@ -261,11 +261,13 @@ def _credited_release(album: dict[str, object], local_name: str,
             if credit_name or credit_names_artist(local_name, release.get("credits") or []):
                 hits.append((release, agreement))
             else:
-                artist_differs = True
+                others.append((release, agreement))
         if hits:
             break
     if not hits:
-        return _unresolved(album, "artist_differs" if artist_differs else "no_title_match"), None
+        if not others:
+            return _unresolved(album, "no_title_match"), None
+        return _other_artists_release(album, others, mirror)
     count = len(album.get("tracks") or [])
     hits.sort(key=lambda hit: (abs(int(hit[0].get("track_count") or 0) - count), TITLE_RANK[hit[1]]))
     best, best_release = None, None
@@ -290,6 +292,29 @@ def _credited_release(album: dict[str, object], local_name: str,
         return _unresolved(album, "no_title_match"), None
     result = _decision(album, best)
     return result, best_release if result["state"] == "release" else None
+
+
+def _other_artists_release(album: dict[str, object], others: list[tuple[dict[str, object], str]],
+                           mirror: _Mirror) -> tuple[dict[str, object], dict[str, object] | None]:
+    """Another artist's release found by title alone is this album's only with every song and
+    every length the same; the local artist tag is then wrong for this album, so the decision is
+    flagged "artist_differs" and is never evidence of the local artist's own identity."""
+    tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
+    for release, agreement in others[:_MAX_CREDIT_RELEASES]:
+        found = mirror.call("lookup_release_tracklist", release["id"])
+        if found is None:
+            return _unresolved(album, "budget_exhausted"), None
+        full = found.get("release")
+        remote = [track for medium in (full or {}).get("media") or [] for track in medium.get("tracks") or []]
+        if not full or not same_tracklist(tracks, remote):
+            continue
+        signals = album_signals(album, {"first_release_date": release.get("date"), "tracks": remote})
+        result = _decision(album, {"title": agreement, "group": {"id": release["release_group_id"]},
+                                   "signals": signals | {"artist_differs"}, "level": album_level(agreement, signals),
+                                   "release_id": release["id"], "disc": None})
+        if result["state"] == "release":
+            return result, full
+    return _unresolved(album, "artist_differs"), None
 
 
 def _unresolved(album: dict[str, object], diagnostic: str) -> dict[str, object]:

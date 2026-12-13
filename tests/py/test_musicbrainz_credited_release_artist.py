@@ -2,7 +2,8 @@
 
 An artist with no MusicBrainz identity has its albums searched by title, with its name and
 then without; the title-alone search also finds other artists' releases with the same songs
-(a cover, a single by the original singer). Those are never this album's release.
+(a cover, a single by the original singer). Such a release is this album's only when every song
+and every length is the same: the local artist tag is then wrong for this album.
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ def _credit(*names):
             for index, name in enumerate(names)]
 
 
-def _client(credited, *, by_name=False):
+def _client(credited, *, by_name=False, remote=TRACKS):
     """MusicBrainz with one release credited to ``credited``, found by the title-alone search,
     or ``by_name`` by the search with the local name, which MusicBrainz matched on that name."""
     def get_json(url, _agent, **_kwargs):
@@ -34,34 +35,48 @@ def _client(credited, *, by_name=False):
         if parsed.path.endswith("/release/"):
             query = parse_qs(parsed.query)["query"][0]
             releases = [] if ("artist" in query) != by_name else [{
-                "id": RELEASE, "title": "Don't Know Why", "date": "2002", "track-count": len(TRACKS),
+                "id": RELEASE, "title": "Don't Know Why", "date": "2002", "track-count": len(remote),
                 "release-group": {"id": GROUP, "title": "Don't Know Why"}, "artist-credit": _credit(*credited)}]
             return {"releases": releases}, OK
         if parsed.path.endswith(f"/release/{RELEASE}"):
             return {"id": RELEASE, "title": "Don't Know Why", "date": "2002", "artist-credit": _credit(*credited),
                     "release-group": {"id": GROUP, "title": "Don't Know Why", "primary-type": "Single"},
-                    "media": [{"position": 1, "track-count": len(TRACKS), "tracks": [
+                    "media": [{"position": 1, "track-count": len(remote), "tracks": [
                         {"position": number, "number": str(number), "title": title, "length": seconds * 1000,
                          "recording": {"id": f"00000000-0000-4000-8000-0000000002{number:02d}", "title": title,
                                        "length": seconds * 1000}}
-                        for number, (title, seconds) in enumerate(TRACKS, start=1)]}]}, OK
+                        for number, (title, seconds) in enumerate(remote, start=1)]}]}, OK
         if parsed.path.endswith(f"/release-group/{GROUP}"):
             return {"id": GROUP, "title": "Don't Know Why", "primary-type": "Single", "first-release-date": "2002"}, OK
         raise AssertionError(f"unexpected request {url}")
     return MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)
 
 
-def _resolve(local_name, credited, *, by_name=False):
+def _resolve(local_name, credited, *, by_name=False, remote=TRACKS):
     context = {"local_name": local_name, "artist_mbid": None, "albums": [{
         "id": 1, "title": "Don't Know Why", "year": 2002, "tracks": [
             {"title": title, "duration_seconds": seconds, "disc_number": 1, "track_number": number}
             for number, (title, seconds) in enumerate(TRACKS, start=1)]}]}
-    [album] = resolve_album_releases(context, client=_client(credited, by_name=by_name))["albums"]
+    [album] = resolve_album_releases(context, client=_client(credited, by_name=by_name, remote=remote))["albums"]
     return album
 
 
-def test_another_artists_release_with_the_same_songs_is_never_accepted():
-    album = _resolve("Duffy", ["Norah Jones"])
+def test_another_artists_release_with_every_song_and_length_is_accepted_and_flagged():
+    # The local artist tag is wrong for this album: Edits Queue proposes the credited artist.
+    album = _resolve("Ada North", ["Ben South"])
+
+    assert (album["state"], album["release_mbid"]) == ("release", RELEASE)
+    assert "artist_differs" in album["signals"]
+
+
+@pytest.mark.parametrize("remote", [
+    [("Don't Know Why", 186), ("Turn Me On", 174)],  # a length differs: another recording
+    [("Don't Know Why", 186)],  # a song is missing
+    [("Don't Know Why", 186), ("Come Away With Me", 154)],  # a song differs
+    [("Don't Know Why", 186), ("Turn Me On", 154), ("Lonestar", 186)],  # a song is added
+], ids=["a length", "a missing song", "another song", "an added song"])
+def test_another_artists_release_that_differs_in_any_song_or_length_is_never_accepted(remote):
+    album = _resolve("Ada North", ["Ben South"], remote=remote)
 
     assert (album["state"], album["diagnostic"], album["release_mbid"]) == ("unresolved", "artist_differs", None)
 

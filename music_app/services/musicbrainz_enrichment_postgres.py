@@ -992,9 +992,10 @@ def _album_credit_evidence_sql() -> str:
       on undone.library_id = artists.library_id and undone.local_artist_id = artists.id and undone.status = 'undone'
     left join library.local_albums albums
       on albums.library_id = artists.library_id and albums.artist_id = artists.id
+    -- An album matched to another artist's release has a wrong artist tag: no evidence here.
     left join library.local_album_musicbrainz_releases decisions
       on decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
-     and decisions.state = 'release'
+     and decisions.state = 'release' and not ('artist_differs' = any(decisions.signals))
     where albums.id is null or decisions.album_key is not null
     order by albums.id
 """

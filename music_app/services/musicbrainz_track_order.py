@@ -44,6 +44,13 @@ def _fits(local: dict[str, object], remote: dict[str, object]) -> bool:
     return gap is not None and gap <= _LENGTH_TOLERANCE_SECONDS
 
 
+def same_tracklist(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
+    """Every song and every length the same, in order: the same recordings, whoever is credited."""
+    return bool(local_tracks) and len(local_tracks) == len(remote_tracks) and all(
+        same_track_title(local.get("title"), remote.get("title")) and _fits(local, remote)
+        for local, remote in zip(local_tracks, remote_tracks))
+
+
 def _in_order(targets: list[int]) -> int:
     """How many pairs keep the release's order: the longest increasing run of positions."""
     tails: list[int] = []

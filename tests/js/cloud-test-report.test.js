@@ -226,10 +226,9 @@ test('failed upstream E2E matrix jobs remain authoritative when result payloads 
   assert.equal(buildCloudTestReport(input).verificationEvidence.overallConclusion, 'failure');
 });
 
-test('workflow remains pull-request-only', () => {
+test('workflow runs only for pull requests and the merged head', () => {
   const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml'), 'utf8');
-  assert.match(workflow, /^on:\r?\n\s+pull_request:/m);
-  assert.doesNotMatch(workflow, /^\s{2}(?:push|schedule|workflow_dispatch|pull_request_target):/m);
+  assert.deepEqual(require('../../scripts/ci/pipeline-change-class.cjs').pipelineTriggerErrors(workflow), []);
 });
 
 test('PR workflow omits merged reporting and GitHub Pages deployment', () => {

@@ -120,7 +120,8 @@ test('FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help retain dis
   const ui = new SettingsIntegrations(page);
   await ui.navigation('Scrobbling').click();
   await expect(ui.playbackStatistics).toBeVisible();
-  await expect(ui.detail).toContainText('Local playcount');
+  await expect(ui.detail).toContainText('Full plays');
+  await expect(ui.detail).toContainText('Partial plays');
   await expect(ui.detail).toContainText('Total listening time');
   await ui.navigation('Foobar2000').click();
   await expect(ui.importButton).toBeDisabled();

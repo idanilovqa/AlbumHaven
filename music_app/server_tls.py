@@ -11,6 +11,7 @@ import ssl
 import tempfile
 from urllib.parse import urlsplit
 
+from config import DataDirectory, data_directory
 from music_app.services.auth_config import validate_public_base_url
 
 
@@ -45,7 +46,7 @@ def local_https_options(
         identity = x509.DNSName(url.hostname)
     names = x509.SubjectAlternativeName([identity])
     now = datetime.now(timezone.utc)
-    directory = Path(data_dir) / "tls"
+    directory = data_directory(DataDirectory.TLS, data_dir=data_dir)
     pem_path = directory / "local-server.pem"
     options = {
         "ssl_certfile": str(pem_path),

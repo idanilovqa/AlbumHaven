@@ -231,6 +231,20 @@ test('hidden and zero-size rows retain a reveal until the selected tree is visib
   assert.ok(scrollContainer.scrollTop > initialScrollTop);
 });
 
+// FTC-MOBILE-HOME-006: a closed phone drawer lays its rows out off-screen, so a reveal waits for it to open.
+test('a closed phone Artists drawer keeps the reveal until it opens', () => {
+  const { context, scrollContainer, initialScrollTop } = createHarness();
+  context.isArtistsDrawerMobileViewport = () => true;
+  context.__testState.ui.artistsDrawerOpen = false;
+  context.__testRenderSidebar();
+  assert.equal(context.__testState.ui.pendingSidebarRevealArtist, 'Bottom Artist');
+  assert.equal(scrollContainer.scrollTop, initialScrollTop);
+  context.__testState.ui.artistsDrawerOpen = true;
+  context.__testRenderSidebar();
+  assert.equal(context.__testState.ui.pendingSidebarRevealArtist, '');
+  assert.ok(scrollContainer.scrollTop > initialScrollTop);
+});
+
 test('a queued reveal uses the latest selection instead of a superseded payload', () => {
   const { context, activeLink, scrollContainer, player, initialScrollTop } = createHarness();
   const callbacks = [];

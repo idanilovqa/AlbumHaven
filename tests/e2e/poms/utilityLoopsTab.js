@@ -5,6 +5,11 @@ import { UtilityMainBody } from './utilityMainBody.js';
 import { UtilitySidebarSection } from './utilitySidebarSection.js';
 
 export class UtilityLoopsTab extends BasePage {
+  async readLoopDataGeneration() {
+    // parity-check: allow-read-only-measurement-evaluate -- read which loop-list load the page has started
+    return this.page.evaluate(() => Number(state.utility.loopDataGeneration || 0));
+  }
+
   async observeWaveformPresentationFrames(expectedNames) {
     // parity-check: allow-read-only-measurement-evaluate -- sample real canvas paint and seekbar visibility without mutating app state
     return this.page.evaluate((names) => new Promise((resolve) => {

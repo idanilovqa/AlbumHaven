@@ -16,7 +16,7 @@ function actual(expected) {
     title: expected.title, headingVisible: true, trackPaths: [...expected.trackPaths],
     renderedPaths: [...expected.renderedPaths], visibleRenderedPaths: [...expected.renderedPaths],
     albumReasons: [...expected.albumReasons], emptyText: expected.emptyText,
-    convertedText: 'Converted tags', convertedPressed: 'true' };
+    convertedText: 'Displaying: converted tags', convertedPressed: 'true' };
 }
 
 test('problem oracle includes eligible proposal-only rows and leaves response bytes untouched', async () => {
@@ -42,7 +42,7 @@ test('Converted tags uses repaired title while an unrepaired detail keeps its or
   assert.equal(expected.hasEncodingRepairs, true);
   assert.doesNotThrow(() => expectProblematicRenderedIdentity(actual(expected), response, expected));
   assert.throws(() => expectProblematicRenderedIdentity({ ...actual(expected), convertedPressed: 'false' }, response, expected));
-  assert.throws(() => expectProblematicRenderedIdentity({ ...actual(expected), convertedText: 'Original tags' }, response, expected));
+  assert.throws(() => expectProblematicRenderedIdentity({ ...actual(expected), convertedText: 'Displaying: original tags' }, response, expected));
   const unchanged = problemDetailExpectation(payload());
   assert.equal(unchanged.title, 'Original album');
   assert.equal(unchanged.hasEncodingRepairs, false);
@@ -398,7 +398,7 @@ async function navigationObserverHarness() {
       captured = vm.runInNewContext(`(${callback.toString()})(selectors)`, { selectors,
         state: { utility: { selectedProblematicKey: 'chosen' } },
         getSelectedProblematicAlbum: () => ({ key: 'chosen' }),
-        document: { querySelector: selector => selector === '.detail' ? detail : selector === '.active' ? active : list },
+        document: { querySelector: selector => selector === '.detail' ? detail : selector === '.active' ? active : selector === '.list' ? list : null },
         MutationObserver: class {
           constructor(callback) { deliver = callback; }
           observe(target, config) { assert.ok([detail, list].includes(target)); assert.equal(config.subtree, true); }

@@ -1,0 +1,253 @@
+"""Owner (2026-12-01, FEAT-DUP-004 option A, widened the same day): one album folder holding two or more files
+at the same disc, track number and title, within a duration tolerance, holds duplicate copies, in any format
+and any number (FLAC and MP3, several MP3s, MP3 and WAV, MP3 and OGG). Each format is one copy, several files
+of one format are told apart by file-name order, and a whole-disc image matching a copy's total (a CUE image:
+CUE virtual tracks are a follow-on feature) is its own copy. Album Details shows each copy as a
+"Files N · FORMAT" tab with one row per track; numbering, play order, totals and counts are per copy."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from music_app.models.library import Album, Track
+from music_app.services.library import (
+    COPY_DURATION_TOLERANCE_SECONDS,
+    album_to_dict,
+    get_album_duplicate_sources,
+)
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
+from tests.py.test_saved_duplicate_results import library  # noqa: F401 (live fixture)
+
+FOLDER = Path("Music") / "10cc" / "How Dare You!"
+SONGS = (("How Dare You", 253), ("Lazy Ways", 259), ("I Wanna Rule the World", 239))
+
+
+def _track(name, number, title, duration, *, folder=FOLDER, disc=1):
+    return Track(
+        path=folder / name, title=title, track_number=number, disc_number=disc, duration_seconds=duration,
+        album="How Dare You!", album_artist="10cc", artist="10cc", year=1976,
+    )
+
+
+def _copy(extension, *, shift=0, name="{number:02d} {title}.{extension}"):
+    return [
+        _track(name.format(number=number, title=title, extension=extension), number, title, duration + shift)
+        for number, (title, duration) in enumerate(SONGS, start=1)
+    ]
+
+
+def _sources(tracks):
+    return get_album_duplicate_sources(Album(key="10cc::how dare you!", name="How Dare You!", album_artist="10cc",
+                                             tracks=list(tracks)))
+
+
+def _summary(sources):
+    return [
+        (source.get("copy_format"), [Path(track["path"]).name for track in source["tracks"]],
+         source["total_duration_seconds"])
+        for source in sources
+    ]
+
+
+def test_flac_and_mp3_of_one_album_in_one_folder_are_two_copies_with_their_own_tracks_and_totals():
+    sources = _sources([*_copy("mp3"), *_copy("flac", shift=1)])
+
+    assert [source.get("copy_format") for source in sources] == ["FLAC", "MP3"]
+    assert [source["track_count"] for source in sources] == [3, 3]
+    assert [source["total_duration_seconds"] for source in sources] == [754, 751], "each copy totals once"
+    for source, extension in zip(sources, ("flac", "mp3")):
+        assert [track["track_number"] for track in source["tracks"]] == [1, 2, 3], "one row per track"
+        assert {Path(track["path"]).suffix for track in source["tracks"]} == {f".{extension}"}
+    assert {source["folder_path"] for source in sources} == {str(FOLDER)}, "one folder"
+
+
+@pytest.mark.parametrize("extensions,expected", [
+    (("mp3", "wav"), ["MP3", "WAV"]),
+    (("mp3", "ogg"), ["MP3", "OGG"]),
+    (("mp3", "ogg", "wav"), ["MP3", "OGG", "WAV"]),
+], ids=["mp3-wav", "mp3-ogg", "three-formats"])
+def test_any_audio_format_pair_is_a_copy_per_format(extensions, expected):
+    sources = _sources([track for extension in extensions for track in _copy(extension)])
+
+    assert [source.get("copy_format") for source in sources] == expected
+    assert all(source["track_count"] == 3 for source in sources)
+
+
+def test_several_files_of_one_format_are_copies_in_file_name_order():
+    first = _copy("mp3")
+    second = _copy("mp3", name="{number:02d} {title} (1).{extension}")
+
+    sources = _sources([*second, *first])
+
+    assert _summary(sources) == [
+        ("MP3", [Path(track.path).name for track in second], 751),
+        ("MP3", [Path(track.path).name for track in first], 751),
+    ], "'01 X (1).mp3' sorts before '01 X.mp3' by file name, so it is copy 1 at every position"
+
+
+def test_mixed_formats_and_repeated_files_combine_format_then_copy_order():
+    sources = _sources([*_copy("mp3"), *_copy("mp3", name="{number:02d} {title} copy.{extension}"),
+                        *_copy("flac")])
+
+    assert [source.get("copy_format") for source in sources] == ["FLAC", "MP3", "MP3"]
+    assert all(source["track_count"] == 3 for source in sources)
+
+
+def test_a_whole_disc_image_matching_a_copys_total_is_its_own_cue_image_copy():
+    image = _track("How Dare You!.flac", None, "How Dare You!", 751)
+
+    sources = _sources([*_copy("mp3"), image])
+
+    assert _summary(sources) == [
+        ("MP3", [Path(track.path).name for track in _copy("mp3")], 751),
+        ("CUE image", ["How Dare You!.flac"], 751),
+    ], "the image stays one row: CUE virtual tracks are a follow-on feature"
+
+
+@pytest.mark.parametrize("tracks", [
+    pytest.param([*_copy("mp3")[:2], _track("03 Other.flac", 3, "Other", 239)], id="mixed-formats-no-overlap"),
+    pytest.param([*_copy("mp3"), *[
+        _track(Path(track.path).with_suffix(".flac").name, track.track_number, track.title,
+               track.duration_seconds + COPY_DURATION_TOLERANCE_SECONDS + 1) for track in _copy("mp3")
+    ]], id="durations-beyond-tolerance"),
+    pytest.param([*_copy("mp3"), *[
+        _track(Path(track.path).with_suffix(".flac").name, track.track_number, f"{track.title} (Live)",
+               track.duration_seconds) for track in _copy("mp3")
+    ]], id="different-titles"),
+    pytest.param([*_copy("mp3"), _track("04 Long Finale.mp3", 4, "Long Finale", 751)], id="numbered-long-track"),
+])
+def test_a_folder_without_copies_shows_no_duplicates(tracks):
+    assert _sources(tracks) == []
+
+
+def test_copies_in_disc_subfolders_of_one_album_folder_count_per_disc():
+    tracks = [
+        _track(f"01 Song.{extension}", 1, "Song", 200, folder=FOLDER / f"CD{disc}", disc=disc)
+        for disc in (1, 2) for extension in ("mp3", "flac")
+    ]
+
+    sources = _sources(tracks)
+
+    assert [(source.get("copy_format"), source["track_count"]) for source in sources] == [("FLAC", 2), ("MP3", 2)]
+
+
+def test_folder_duplicates_keep_their_unlabelled_folder_tabs():
+    sources = _sources([
+        *_copy("mp3"),
+        *[_track(Path(track.path).name, track.track_number, track.title, track.duration_seconds,
+                 folder=Path("Hoard") / "How Dare You!") for track in _copy("mp3")],
+    ])
+
+    assert len(sources) == 2
+    assert all("copy_format" not in source for source in sources)
+
+
+def test_album_details_list_one_copy_with_its_own_count():
+    album = Album(key="10cc::how dare you!", name="How Dare You!", album_artist="10cc",
+                  tracks=[*_copy("mp3"), *_copy("flac", shift=1)])
+
+    payload = album_to_dict(album)
+
+    assert [Path(track["path"]).suffix for track in payload["tracks"]] == [".flac"] * 3
+    assert [track["track_number"] for track in payload["tracks"]] == [1, 2, 3]
+    assert [source["copy_format"] for source in payload["duplicate_sources"]] == ["FLAC", "MP3"]
+
+
+# Real Postgres (throwaway database): the stored results, Album Details and the Problematic Files index.
+
+def _copy_entries(library, extensions, *, album="Format Copies", name_suffix=""):
+    entries = []
+    for extension in extensions:
+        for number, (title, duration) in enumerate(SONGS, start=1):
+            entry = library.album("Copies", album, track=number)
+            path = Path(entry["path"]).with_name(f"{number:02d} {title}{name_suffix}.{extension}")
+            Path(entry["path"]).rename(path)
+            entry.update(path=str(path), title=title, track_number=number, duration_seconds=duration)
+            entries.append(entry)
+    return entries
+
+
+def _stored_result(library, entry):
+    rows = library.sql("select result from library.album_duplicate_results where album_key = %s",
+                       (library.key(entry),))
+    return rows[0][0] if rows else {}
+
+
+def _album_detail(library, entry):
+    album_id = library.sql(
+        """select tracks.album_id from library.local_track_files files
+           join library.local_tracks tracks on tracks.id = files.track_id
+           where files.private_path = %s""", (entry["path"],),
+    )[0][0]
+    return library.repository.build_album_detail_payload_by_id(album_id)
+
+
+def _problematic_reasons(library, entry):
+    from tests.py.test_problematic_albums import _indexed_problematic_items
+
+    key = library.key(entry)
+    return {reason for item in _indexed_problematic_items(library.url, limit=50) if item["key"] == key
+            for reason in item["problem_reasons"]}
+
+
+def test_live_flac_and_mp3_copies_store_the_marker_list_the_problem_and_show_one_copy(library):
+    entries = _copy_entries(library, ("mp3", "flac"))
+    library.seed(*entries)
+
+    result = _stored_result(library, entries[0])
+    assert result.get("has_duplicate_files") is True, "the card's Duplicate files marker"
+    assert [(source["copy_format"], source["track_count"], source["total_duration_seconds"])
+            for source in result["duplicate_sources"]] == [("FLAC", 3, 751), ("MP3", 3, 751)]
+
+    detail = _album_detail(library, entries[0])
+    assert [track["track_number"] for track in detail["tracks"]] == [1, 2, 3], "one row per track"
+    assert {Path(track["path"]).suffix for track in detail["tracks"]} == {".flac"}
+    assert [source["copy_format"] for source in detail["duplicate_sources"]] == ["FLAC", "MP3"]
+    assert detail["total_duration_seconds"] == 751, "counted once"
+
+    assert "Duplicate files" in _problematic_reasons(library, entries[0])
+
+
+def test_live_a_copy_added_later_marks_only_its_album_through_the_per_album_update(library):
+    mp3 = _copy_entries(library, ("mp3",))
+    other = library.album("Other", "Untouched Release")
+    library.seed(*mp3, other)
+    assert _stored_result(library, mp3[0]) == {}
+
+    flac = _copy_entries(library, ("flac",))
+    library.seed(*mp3, *flac, other)
+
+    assert _stored_result(library, mp3[0]).get("has_duplicate_files") is True
+    assert _stored_result(library, other) == {}
+
+
+@pytest.mark.parametrize("extensions,expected", [
+    (("mp3", "mp3"), ["MP3", "MP3"]),
+    (("mp3", "wav"), ["MP3", "WAV"]),
+    (("mp3", "ogg"), ["MP3", "OGG"]),
+], ids=["same-format", "mp3-wav", "mp3-ogg"])
+def test_live_other_copy_layouts_store_one_copy_per_format_or_file(library, extensions, expected):
+    entries = [
+        entry for index, extension in enumerate(extensions)
+        for entry in _copy_entries(library, (extension,), name_suffix=f" ({index})" if index else "")
+    ]
+    library.seed(*entries)
+
+    result = _stored_result(library, entries[0])
+    assert [source["copy_format"] for source in result["duplicate_sources"]] == expected
+    assert all(source["track_count"] == 3 for source in result["duplicate_sources"])
+
+
+def test_live_a_cue_image_beside_its_tracks_is_a_copy(library):
+    entries = _copy_entries(library, ("mp3",))
+    image = library.album("Copies", "Format Copies", track=9)
+    path = Path(image["path"]).with_name("Format Copies.flac")
+    Path(image["path"]).rename(path)
+    image.update(path=str(path), title="Format Copies", track_number=None, duration_seconds=751)
+    library.seed(*entries, image)
+
+    result = _stored_result(library, entries[0])
+    assert [(source["copy_format"], source["track_count"]) for source in result["duplicate_sources"]] == [
+        ("MP3", 3), ("CUE image", 1),
+    ]

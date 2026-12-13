@@ -321,7 +321,11 @@ def _build_bandcamp_label_catalog_matches(
         return local_stop_event.is_set() or (callable(should_cancel) and should_cancel())
 
     slug_variants = _bandcamp_album_slug_variants(album, edition, normalize=normalize)
-    direct_artist_accounts = _build_bandcamp_guessed_account_urls(
+    # The automatic lookup uses only Bandcamp addresses MusicBrainz links (owner,
+    # 2026-12-02): addresses guessed from names were nearly always wrong (about 4%
+    # of guessed album pages existed) and the misses got the app rate limited.
+    # Albums are then found through the links on the linked account's own page.
+    direct_artist_accounts = [] if automatic else _build_bandcamp_guessed_account_urls(
         artist,
         [],
         [],
@@ -474,7 +478,7 @@ def _build_bandcamp_label_catalog_matches(
         urls: list[str] = []
         if "/album/" in split.path.casefold():
             urls.append(urllib.parse.urlunsplit((split.scheme or "https", split.netloc, split.path, "", "")))
-        for slug in slug_variants:
+        for slug in () if automatic else slug_variants:
             candidate = f"{base_url}/album/{slug}"
             if slug and candidate not in urls:
                 urls.append(candidate)
@@ -563,7 +567,7 @@ def _build_bandcamp_label_catalog_matches(
             should_cancel=stopped,
         )
     )
-    direct_future = _BANDCAMP_DISCOVERY_EXECUTOR.submit(
+    direct_future = None if automatic else _BANDCAMP_DISCOVERY_EXECUTOR.submit(
         probe_known_accounts
     )
     context: dict[str, list[str]] = {
@@ -574,7 +578,7 @@ def _build_bandcamp_label_catalog_matches(
     }
     linked_future = None
     discovery_failure: Exception | None = None
-    pending = {musicbrainz_future, direct_future}
+    pending = {future for future in (musicbrainz_future, direct_future) if future is not None}
     while pending and not stopped():
         completed, pending = wait(
             pending,
@@ -617,12 +621,14 @@ def _build_bandcamp_label_catalog_matches(
                 ]
                 if linked_accounts:
                     linked_accounts_snapshot = tuple(linked_accounts)
-                    linked_future = _BANDCAMP_DISCOVERY_EXECUTOR.submit(
-                        lambda accounts=linked_accounts_snapshot: probe_direct_account_urls(
-                            list(accounts),
-                            variant="musicbrainz-url",
-                        )
-                    )
+                    def probe_linked_accounts(accounts=linked_accounts_snapshot):
+                        matches = probe_direct_account_urls(list(accounts), variant="musicbrainz-url")
+                        if matches or not automatic or stopped():
+                            return matches
+                        # No guessed album address: read the linked account's own album links.
+                        return probe_account_catalogs(list(accounts))
+
+                    linked_future = _BANDCAMP_DISCOVERY_EXECUTOR.submit(probe_linked_accounts)
                     pending.add(linked_future)
             else:
                 try:
@@ -653,7 +659,7 @@ def _build_bandcamp_label_catalog_matches(
     context_artists = context["artists"]
     context_labels = context["labels"]
     linked_accounts = [*context["artist_account_urls"], *context["label_account_urls"]]
-    guessed_account_urls = _build_bandcamp_guessed_account_urls(
+    guessed_account_urls = [] if automatic else _build_bandcamp_guessed_account_urls(
         artist,
         context_artists,
         context_labels,

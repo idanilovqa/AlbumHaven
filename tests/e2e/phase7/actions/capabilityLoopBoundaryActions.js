@@ -17,6 +17,7 @@ import { assignCapabilityProfile, expectExactCapabilityProfile } from './capabil
 import { openCapabilityFixtureAlbum } from './capabilityEditorActions.js';
 import { CapabilityPracticePage } from '../poms/capabilityPracticePage.js';
 import { CapabilityBoundaryPage } from '../poms/capabilityBoundaryPage.js';
+import { MobileLayoutPage } from '../../poms/mobileLayoutPage.js';
 
 export const BOUNDARY_LOOP = 'Capability boundary owned loop';
 
@@ -59,13 +60,19 @@ export async function assertOwnedLoopControls(page, utilityLoopsActions, profile
   const ui = new CapabilityPracticePage(page);
   const boundary = new CapabilityBoundaryPage(page);
   await page.goto('/');
-  await ui.openSettings();
-  await ui.tab('loops').click();
+  if (profile.phone) {
+    const phone = new MobileLayoutPage(page);
+    await phone.openSettings();
+    await phone.selectUtility('loops');
+  } else {
+    await ui.openSettings();
+    await ui.tab('loops').click();
+  }
   await utilityLoopsActions.waitForReady();
   await utilityLoopsActions.selectGroupByTitle('Continuous Signal');
   const { entry, loopId } = await utilityLoopsActions.resolveLoopEntryByName(loopName);
   await expect(entry).toBeVisible();
-  await ui.expectOwnedArtwork(loopId);
+  await ui.expectOwnedArtwork(loopId, { phone: Boolean(profile.phone) });
   await utilityLoopsActions.expectPausedLoopWaveformPainted(entry, loopId);
   const card = utilityLoopsActions.utilityLoopsTab.loopEntryCard;
   await card.playButtonForEntry(entry).hover();

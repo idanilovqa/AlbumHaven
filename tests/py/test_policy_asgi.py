@@ -192,6 +192,24 @@ def test_account_management_grants_are_scoped_to_the_current_library():
     assert body == b'{"ok":true,"reason":"explicit_grant"}'
 
 
+def test_a_listen_replay_grant_is_scoped_to_the_current_library():
+    actor = CurrentActor(
+        state=ActorState.ACTIVE,
+        account_id=9,
+        session_id=12,
+        username_display="member",
+        current_library_id=23,
+        library_relationships=(LibraryRelationship(23, "member", False),),
+        capability_grants=(CapabilityGrant("playback.session.complete.replay", "library", 23),),
+    )
+    app, _ = _app(actor, action="playback.session.complete.replay")
+
+    status, body = _request(app)
+
+    assert status == 200
+    assert body == b'{"ok":true,"reason":"explicit_grant"}'
+
+
 @pytest.mark.parametrize("action", ["app.shell.read", "app.bootstrap.read", "app.status.read"])
 def test_shell_read_aliases_resolve_the_current_library_scope(action):
     actor = CurrentActor(

@@ -30,24 +30,31 @@ function surfaces({ barBottom = 116, outlineLeft = '-2px', ownerPresent = true, 
   const evaluate = element => callback => vm.runInNewContext(`(${callback.toString()})(element)`, { ...sandbox, element });
   return { familyPanel: { evaluate: evaluate(panel) }, familyTrigger: { evaluate: evaluate(trigger) } };
 }
+const closed = { closedBorderTopWidth: '2px' };
 
 test('Family divider uses its trigger-owned GalleryBar despite a preceding hidden page header', async () => {
   const { expectSharedOutlineGeometry } = await load();
-  await expectSharedOutlineGeometry(surfaces());
+  await expectSharedOutlineGeometry(surfaces(), closed);
+});
+
+test('Family trigger requires and keeps its closed border width when opened', async () => {
+  const { expectSharedOutlineGeometry } = await load();
+  await assert.rejects(expectSharedOutlineGeometry(surfaces()), /closed Artist Family trigger border width/);
+  await assert.rejects(expectSharedOutlineGeometry(surfaces(), { closedBorderTopWidth: '1px' }), /toBe/);
 });
 
 test('Family divider still rejects a real owner-relative offset beyond the original 1px tolerance', async () => {
   const { expectSharedOutlineGeometry } = await load();
-  await assert.rejects(expectSharedOutlineGeometry(surfaces({ barBottom: 120 })), /toBeLessThanOrEqual/);
+  await assert.rejects(expectSharedOutlineGeometry(surfaces({ barBottom: 120 }), closed), /toBeLessThanOrEqual/);
 });
 
 test('Family outline still rejects a join narrower than the approved 2px', async () => {
   const { expectSharedOutlineGeometry } = await load();
-  await assert.rejects(expectSharedOutlineGeometry(surfaces({ outlineLeft: '-1px' })), /toEqual/);
+  await assert.rejects(expectSharedOutlineGeometry(surfaces({ outlineLeft: '-1px' }), closed), /toEqual/);
 });
 
 test('Family divider fails closed for a missing or hidden owning GalleryBar', async () => {
   const { expectSharedOutlineGeometry } = await load();
-  await assert.rejects(expectSharedOutlineGeometry(surfaces({ ownerPresent: false })), /no owning GalleryBar/);
-  await assert.rejects(expectSharedOutlineGeometry(surfaces({ ownerVisible: false })), /toBe/);
+  await assert.rejects(expectSharedOutlineGeometry(surfaces({ ownerPresent: false }), closed), /no owning GalleryBar/);
+  await assert.rejects(expectSharedOutlineGeometry(surfaces({ ownerVisible: false }), closed), /toBe/);
 });

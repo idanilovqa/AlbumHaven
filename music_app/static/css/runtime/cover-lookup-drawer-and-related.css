@@ -79,6 +79,8 @@
   pointer-events: none;
 }
 .cover-lookup-drawer.is-open {
+  /* Visible from the first frame of the slide-in, so opening can move focus into it. */
+  transition: transform 220ms ease, opacity 220ms ease, visibility 0s;
   visibility: visible;
   transform: translateX(0);
   opacity: 1;
@@ -245,6 +247,10 @@
   gap: 0;
   padding: 10px;
 }
+/* A preview move that needs the server owner sits above the lookups, as an ordinary notification card. */
+.cover-lookup-drawer-attention { flex: 0 0 auto; padding: 10px 10px 0; }
+.cover-lookup-drawer-attention[hidden] { display: none; }
+.cover-lookup-drawer-attention .cover-lookup-task-open { color: inherit; text-decoration: none; }
 .cover-lookup-task-card {
   position: relative;
   flex: 0 0 auto;
@@ -274,6 +280,9 @@
   height: 9px;
   margin-top: 8px;
   border-radius: 999px;
+}
+.cover-lookup-task-loading-line,
+.cover-lookup-art-preview.is-loading {
   background: linear-gradient(90deg, var(--appearance-control, var(--panel-2)) 25%, color-mix(in srgb, var(--appearance-ink, var(--text)) 14%, var(--appearance-control, var(--panel-2))) 50%, var(--appearance-control, var(--panel-2)) 75%);
   background-size: 200% 100%;
   animation: cover-lookup-notification-loading 1.2s ease-in-out infinite;
@@ -287,8 +296,10 @@
   gap: 10px;
   padding: 10px 4px 13px 10px;
 }
+/* Keyboard focus shows as the card's focus-within fill; the clipped button outline drew a stray line (owner, 2026-11-25). */
 :root .cover-lookup-task-open:hover,
-:root .cover-lookup-task-open:active {
+:root .cover-lookup-task-open:active,
+:root .cover-lookup-task-open:focus-visible {
   border-color: transparent !important;
   outline: none !important;
   background: transparent !important;
@@ -302,6 +313,20 @@
   background: var(--appearance-control, var(--panel-2));
   object-fit: var(--album-art-fit);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--appearance-ink, var(--text)) 7%, transparent);
+}
+.cover-lookup-task-open > .cover-lookup-task-cover,
+.cover-lookup-task-cover-busy { grid-area: 1 / 1; }
+/* From a click until Cover Look Up is on screen, the card's artbox holds the shared spinner (owner, round 13). */
+.cover-lookup-task-cover-busy {
+  --ui-spinner-size: 22px;
+  z-index: 1;
+  width: 42px;
+  height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--appearance-panel-background, var(--panel)) 62%, transparent);
 }
 .cover-lookup-task-cover.is-placeholder {
   background: linear-gradient(145deg, var(--appearance-control, var(--panel-2)), var(--appearance-panel-background, var(--panel)));
@@ -398,7 +423,8 @@
   background: var(--appearance-error, #e77878);
 }
 @media (prefers-reduced-motion: reduce) {
-  .cover-lookup-task-loading-line { animation: none; }
+  .cover-lookup-task-loading-line,
+  .cover-lookup-art-preview.is-loading { animation: none; }
 }
 .related-box {
   flex: 1 1 auto;
@@ -489,22 +515,7 @@
   gap: 12px;
   padding: 32px 20px;
 }
-.gallery-bar--scan .gallery-bar__context {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-.library-scan-gallery-copy {
-  min-width: 0;
-}
 .gallery-bar--scan .library-loader-back-button {
-  position: static;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  min-height: 34px;
-  padding: 0;
   border: 0;
   background: transparent;
   color: var(--text);
@@ -538,14 +549,6 @@
 }
 .library-loader[hidden] {
   display: none;
-}
-.library-loader-spinner {
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  border: 3px solid rgba(156,163,175,0.22);
-  border-top-color: var(--accent);
-  animation: spin 0.8s linear infinite;
 }
 .library-status-workspace {
   width: min(1000px, 100%);
@@ -677,9 +680,6 @@
   color: var(--muted);
   font-size: 0.8rem;
 }
-@media (prefers-reduced-motion: reduce) {
-  .library-loader-spinner { animation: none; }
-}
 @media (max-width: 760px) {
   .library-loader.is-scan-page.has-library-health .library-status-workspace {
     grid-template-columns: 1fr;
@@ -689,7 +689,8 @@
 /* Submitted searches replace the old results with a compact loading state. */
 .library-loader.is-searching {
   min-height: 0;
-  background: #000;
+  /* The main surface of the viewer's palette, like the gallery it replaces. */
+  background: var(--app-surface);
 }
 .library-loader.is-searching .library-status-workspace > :not(.library-status-state),
 .library-loader.is-searching .library-status-state > :not(.library-loader-state-heading) { display: none; }

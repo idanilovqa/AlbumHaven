@@ -34,7 +34,7 @@ const ALBUM_DETAILS_PHASE_BUDGETS = Object.freeze(Object.fromEntries([
   'albumDetailsCoverMs',
 ].map((key) => [key, Object.freeze(performanceTimingBudget(`selected-artist.${key}`))])));
 const ALBUM_DETAILS_CLOSE_BUDGET = Object.freeze(
-  performanceTimingBudget('all-artists-local-managed-chrome.albumDetailsCloseMs'),
+  performanceTimingBudget('selected-artist.albumDetailsCloseMs'),
 );
 const INTERACTION_BUDGETS = Object.freeze(Object.fromEntries([
   'tagEditorFocusMs',
@@ -55,7 +55,7 @@ const COLD_SELECTED_GALLERY_BUDGET = Object.freeze(
   performanceTimingBudget('selected-artist.coldSelectedGalleryMs'),
 );
 const COLD_HOME_BUDGET = Object.freeze(
-  performanceTimingBudget('all-artists.startupPreviewSidebarMs'),
+  performanceTimingBudget('selected-artist.coldHomeMs'),
 );
 
 // Passing runs must still publish the timing: the gate summary reads {metricId, actualMs} attachments.

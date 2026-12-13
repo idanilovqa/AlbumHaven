@@ -71,25 +71,25 @@ class BatteryPromptTest {
     fun theLibraryOffersItAndAllowSetsUnrestrictedForGood() = withLibrary {
         launch { scenario ->
             val card = waitForOffer()
-            assertEquals("Keep Album Haven running", text("battery_prompt_title"))
+            assertEquals("Keep Album Haven running", text("offer_title"))
             assertEquals(
                 "Battery saving can close it in the background, so the library reloads when you come back.",
-                text("battery_prompt_reason"),
+                text("offer_reason"),
             )
-            assertEquals("Set to Unrestricted", text("battery_prompt_allow"))
-            assertEquals("No thanks", text("battery_prompt_decline"))
+            assertEquals("Set to Unrestricted", text("offer_allow"))
+            assertEquals("No thanks", text("offer_decline"))
             // Non-blocking: the page stays on screen around it, and nothing else covers it.
             assertTrue(card.visibleBounds.bottom < device.displayHeight / 2)
             assertPageShown(scenario)
             // A tap on the card's text stays on the card; the page under it never sees it.
-            device.findObject(By.res(packageName, "battery_prompt_reason")).click()
+            device.findObject(By.res(packageName, "offer_reason")).click()
             Thread.sleep(500)
             assertPageShown(scenario)
 
-            device.findObject(By.res(packageName, "battery_prompt_allow")).click()
+            device.findObject(By.res(packageName, "offer_allow")).click()
             answerAndroid(ALLOW)
             waitUntil("back in the app") { scenario.state == Lifecycle.State.RESUMED && device.currentPackageName == packageName }
-            waitUntil("the offer gone") { !device.hasObject(By.res(packageName, "battery_prompt")) }
+            waitUntil("the offer gone") { !device.hasObject(By.res(packageName, "offer_card")) }
             assertTrue(ignoringOptimizations())
             assertPageShown(scenario)
         }
@@ -101,10 +101,10 @@ class BatteryPromptTest {
     fun denyInAndroidsQuestionIsFinal() = withLibrary {
         launch { scenario ->
             waitForOffer()
-            device.findObject(By.res(packageName, "battery_prompt_allow")).click()
+            device.findObject(By.res(packageName, "offer_allow")).click()
             answerAndroid(DENY)
             waitUntil("back in the app") { scenario.state == Lifecycle.State.RESUMED && device.currentPackageName == packageName }
-            waitUntil("the offer gone") { !device.hasObject(By.res(packageName, "battery_prompt")) }
+            waitUntil("the offer gone") { !device.hasObject(By.res(packageName, "offer_card")) }
             assertFalse(ignoringOptimizations())
             assertPageShown(scenario)
         }
@@ -116,7 +116,7 @@ class BatteryPromptTest {
     fun anAnswerSurvivesTheAppEndingUnderAndroidsQuestion() = withLibrary {
         launch { scenario ->
             waitForOffer()
-            device.findObject(By.res(packageName, "battery_prompt_allow")).click()
+            device.findObject(By.res(packageName, "offer_allow")).click()
             assertNotNull(
                 "Android's question",
                 device.wait(Until.findObject(By.text(Pattern.compile(DENY, Pattern.CASE_INSENSITIVE))), DIALOG_WAIT_MS),
@@ -133,8 +133,8 @@ class BatteryPromptTest {
     fun noThanksIsFinal() = withLibrary {
         launch { scenario ->
             waitForOffer()
-            device.findObject(By.res(packageName, "battery_prompt_decline")).click()
-            waitUntil("the offer gone") { !device.hasObject(By.res(packageName, "battery_prompt")) }
+            device.findObject(By.res(packageName, "offer_decline")).click()
+            waitUntil("the offer gone") { !device.hasObject(By.res(packageName, "offer_card")) }
             assertEquals(packageName, device.currentPackageName)
             assertPageShown(scenario)
         }
@@ -184,12 +184,12 @@ class BatteryPromptTest {
             body(scenario)
         }
 
-    private fun waitForOffer() = device.wait(Until.findObject(By.res(packageName, "battery_prompt")), OFFER_WAIT_MS)
+    private fun waitForOffer() = device.wait(Until.findObject(By.res(packageName, "offer_card")), OFFER_WAIT_MS)
         ?: throw AssertionError("The battery offer never appeared")
 
     /** Well past the offer's delay after the handshake, with the library on screen. */
     private fun assertNoOffer(scenario: ActivityScenario<ShellActivity>) {
-        assertFalse(device.wait(Until.hasObject(By.res(packageName, "battery_prompt")), OFFER_WAIT_MS))
+        assertFalse(device.wait(Until.hasObject(By.res(packageName, "offer_card")), OFFER_WAIT_MS))
         assertPageShown(scenario)
     }
 

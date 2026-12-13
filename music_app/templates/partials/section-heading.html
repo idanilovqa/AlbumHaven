@@ -1,0 +1,4 @@
+{# The section heading used across Settings: the title, then the gallery divider line (buildUtilitySectionHeading). #}
+{% macro ui_section_heading(title, id='', level=2) -%}
+<h{{ level }} class="utility-section-heading"{% if id %} id="{{ id }}"{% endif %}><span class="utility-detail-section-title">{{ title }}</span><span class="gallery-divider__line" aria-hidden="true"></span></h{{ level }}>
+{%- endmacro %}

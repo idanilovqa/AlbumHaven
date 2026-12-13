@@ -28,6 +28,20 @@ function handleGalleryBootstrapClick(event) {
     }
     return;
   }
+  const keepMissingAlbumButton = event.target.closest('[data-keep-missing-album="1"]');
+  if (keepMissingAlbumButton) {
+    event.preventDefault();
+    void keepMissingAlbum(resolveTrackModalActionAlbum(keepMissingAlbumButton));
+    return;
+  }
+  const rescanMissingAlbumButton = event.target.closest('[data-rescan-missing-album="1"]');
+  if (rescanMissingAlbumButton) {
+    event.preventDefault();
+    if (!rescanMissingAlbumButton.disabled) {
+      void rescanMissingAlbum(resolveTrackModalActionAlbum(rescanMissingAlbumButton), rescanMissingAlbumButton);
+    }
+    return;
+  }
   const removeMissingAlbumButton = event.target.closest('[data-remove-missing-album="1"]');
   if (removeMissingAlbumButton) {
     event.preventDefault();
@@ -36,17 +50,6 @@ function handleGalleryBootstrapClick(event) {
     runtimeOptions.source = 'album-details';
     void confirmMissingAlbumRemoval(album, runtimeOptions);
     return;
-  }
-  const ignoreVersionButton = event.target.closest('[data-ignore-version-context="1"]');
-  if (ignoreVersionButton) {
-    event.preventDefault();
-    const menu = document.getElementById('track-modal-version-context-menu');
-    ignoreAlbumVersion(menu?.dataset.albumKey || '');
-    return;
-  }
-
-  if (!event.target.closest('#track-modal-version-context-menu')) {
-    hideVersionContextMenu();
   }
   const toggleCombineSimilarArtistsButton = event.target.closest('[data-toggle-combine-similar-artists="1"]');
   if (toggleCombineSimilarArtistsButton && !toggleCombineSimilarArtistsButton.disabled) {
@@ -67,7 +70,10 @@ function handleGalleryBootstrapClick(event) {
   }
 
   const closeNonAlbumModalButton = event.target.closest('[data-close-non-album-modal="1"]');
-  if (closeNonAlbumModalButton || overlayClickStartedOnOverlay(document.getElementById('non-album-modal'), event)) {
+  const nonAlbumOverlay = document.getElementById('non-album-modal');
+  // The desktop Loose Tracks page has no backdrop; only the modal presentation closes on an outside click.
+  if (closeNonAlbumModalButton || (!nonAlbumOverlay?.classList?.contains('non-album-modal--page')
+      && overlayClickStartedOnOverlay(nonAlbumOverlay, event))) {
     event.preventDefault();
     closeNonAlbumModal();
     return;
@@ -116,10 +122,22 @@ function handleGalleryBootstrapClick(event) {
     return;
   }
 
+  if (event.target.closest('[data-open-additional-artbox="1"]')) {
+    event.preventDefault();
+    openAlbumAdditionalArtboxLookup();
+    return;
+  }
+
+  if (event.target.closest('[data-additional-artbox-quick-search="1"]')) {
+    event.preventDefault();
+    void quickSearchAlbumAdditionalArtbox();
+    return;
+  }
+
   const trackModalEditTagsButton = event.target.closest('[data-open-track-modal-editor="1"]');
   if (trackModalEditTagsButton) {
     event.preventDefault();
-    openTagEditor(resolveTrackModalActionAlbum(trackModalEditTagsButton), { tracksMode: 'all' });
+    openTagEditor(resolveTrackModalDuplicateSourceAlbum(trackModalEditTagsButton), { tracksMode: 'all' });
     return;
   }
 
@@ -128,9 +146,25 @@ function handleGalleryBootstrapClick(event) {
     event.preventDefault();
     const action = albumAction.getAttribute('data-album-card-action') || '';
     const menu = document.getElementById('album-card-context-menu');
-    const album = getIndexedAlbum(menu?.dataset.albumKey || '');
+    const menuAlbumKey = menu?.dataset.albumKey || '';
+    const album = menu?.albumContext || resolveGalleryCardAlbum(menuAlbumKey);
 
     hideAlbumCardContextMenu();
+
+    if (action === 'add-artbox') {
+      beginAlbumAdditionalArtbox();
+      return;
+    }
+
+    if (action === 'remove-artbox') {
+      void removeAlbumAdditionalArtbox();
+      return;
+    }
+
+    if (action === 'separate-release') {
+      void separateAlbumRelease(albumAction.getAttribute('data-separate-release-key') || menuAlbumKey);
+      return;
+    }
 
     if (action === 'open-explorer') {
       openAlbumInExplorer(album);
@@ -138,7 +172,7 @@ function handleGalleryBootstrapClick(event) {
     }
 
     if (action === 'edit-tags') {
-      if (album?.allowed_actions?.['library.files.edit_tags']) {
+      if (canEditAlbumTags(album)) {
         openTagEditor(album, { tracksMode: 'all' });
       }
       return;
@@ -150,51 +184,12 @@ function handleGalleryBootstrapClick(event) {
     }
 
     if (action === 'mark-version') {
-      openVersionPickerModal(album);
-      return;
-    }
-
-    if (action === 'unmark-version') {
-      unmarkAlbumVersion(album?.key || '');
+      void openVersionPickerModal(album);
       return;
     }
 
     if (typeof runAlbumMenuMusicBrainzAction === 'function') runAlbumMenuMusicBrainzAction(action, album);
 
-    return;
-  }
-
-  const versionPickerOption = event.target.closest('[data-version-picker-target]');
-  if (versionPickerOption) {
-    event.preventDefault();
-    state.versionPicker.selectedTargetKey = versionPickerOption.getAttribute('data-version-picker-target') || '';
-    renderVersionPickerModal();
-    return;
-  }
-
-  const closeVersionPickerButton = event.target.closest('[data-close-version-picker="1"]');
-  if (closeVersionPickerButton || overlayClickStartedOnOverlay(document.getElementById('version-picker-modal'), event)) {
-    event.preventDefault();
-    closeVersionPickerModal();
-    return;
-  }
-
-  const saveVersionPickerButton = event.target.closest('[data-save-version-picker="1"]');
-  if (saveVersionPickerButton) {
-    event.preventDefault();
-    const sourceAlbum = state.versionPicker.album;
-    const targetKey = String(state.versionPicker.selectedTargetKey || '');
-    if (!sourceAlbum || !targetKey || state.versionPicker.saving) return;
-    state.versionPicker.saving = true;
-    renderVersionPickerModal();
-    markAlbumVersion(sourceAlbum.key || '', targetKey)
-      .then(() => {
-        closeVersionPickerModal();
-      })
-      .catch(() => {
-        state.versionPicker.saving = false;
-        renderVersionPickerModal();
-      });
     return;
   }
 
@@ -332,11 +327,22 @@ function handleGalleryBootstrapClick(event) {
       && usesMobilePageLayout()
     );
     const activeSearchQuery = isLibraryHome ? '' : String(state.view?.query || '').trim();
+    if (isLibraryHome) {
+      resetLibraryHomeNavigation();
+      clearMobileSearchResultsMarker();
+      state.ui.gallerySearchGeneration = Number(state.ui.gallerySearchGeneration || 0) + 1;
+      state.ui.preSearchView = null;
+      state.ui.preSearchViewOrigin = null;
+      state.ui.failedGallerySearch = null;
+    }
     clearPendingGallerySearchCommit();
     updateGallerySearchDraftQuery(activeSearchQuery);
     state.ui.pendingSearchClearOnBlur = false;
     const searchInput = document.getElementById('search-input');
     if (searchInput) searchInput.value = activeSearchQuery;
+    if (isLibraryHome && typeof syncMobileSearchQueryIndicator === 'function') {
+      syncMobileSearchQueryIndicator();
+    }
     closeRecentSearchPopover();
     // A freshly loaded root gallery says all_artists_active: false yet shows exactly what Home shows;
     // only the view's surface decides whether Home has anything to load.
@@ -357,8 +363,8 @@ function handleGalleryBootstrapClick(event) {
     );
     if (alreadyAtLibraryHome) {
       releasePendingGallerySearchSuspensions();
-      const galleryScroll = document.getElementById('albums-scroll');
-      if (galleryScroll) galleryScroll.scrollTop = 0;
+      renderSidebar();
+      renderArtistGroups({ preserveScroll: true });
       closeArtistsDrawer({ restoreFocus: false });
       state.view.search_context = null;
       pushBrowserViewState({
@@ -420,6 +426,13 @@ function handleGalleryBootstrapClick(event) {
     state.ui.pendingSidebarSelectedArtist = '';
     state.ui.pendingSidebarAllArtistsActive = !opensMobileHome;
     if (opensMobileHome) {
+      const reusableHomeBrowseView = typeof getReusableRootBrowseView === 'function'
+        ? getReusableRootBrowseView({ ...nextView, surface: { active: 'albums' }, surface_request: 'albums' })
+        : null;
+      if (Array.isArray(reusableHomeBrowseView?.artists_sidebar)) {
+        nextView.artists_sidebar = reusableHomeBrowseView.artists_sidebar;
+        nextView.show_all_artists_sidebar_link = reusableHomeBrowseView.show_all_artists_sidebar_link;
+      }
       applyViewPayload(nextView, { trackSidebarReveal: false });
       pushBrowserViewState(nextView);
       renderSidebar();
@@ -651,6 +664,41 @@ function scrollRootGalleryToArtist(artist) {
   });
 }
 
+// Home is an in-app restart: leave every surface the user navigated into and
+// land on the default library page with the Artist Tree at All artists.
+function resetLibraryHomeNavigation() {
+  // The library's link guard has already let an unsaved Appearance editor confirm leaving.
+  if (typeof returnMobilePagesToGallery === 'function') returnMobilePagesToGallery();
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const surface = typeof getDismissibleForegroundSurface === 'function'
+      ? getDismissibleForegroundSurface()
+      : null;
+    if (!surface) break;
+    surface.dismiss();
+    if (typeof getDismissibleForegroundSurface === 'function'
+        && getDismissibleForegroundSurface()?.surface === surface.surface) break;
+  }
+  if (state.ui.scanPageReturnContext || state.ui.forceScanPageVisible) {
+    abandonScanPageForNavigation({ clearSelection: true });
+  }
+  if (state.gallery.mainState) {
+    state.gallery.mainState.familyArtists = [];
+    delete state.gallery.mainState.familySelectionExplicit;
+  }
+  if (typeof syncLibraryNavigationMode === 'function') syncLibraryNavigationMode('artists');
+  state.ui.pendingSidebarRevealArtist = '';
+  const sidebarList = document.getElementById('sidebar-list');
+  if (sidebarList) {
+    sidebarList.albumHavenSidebarVirtualScrollTop = 0;
+    const sidebarScroll = typeof resolveSidebarScrollContainer === 'function'
+      ? resolveSidebarScrollContainer(sidebarList)
+      : sidebarList;
+    if (sidebarScroll) sidebarScroll.scrollTop = 0;
+  }
+  const galleryScroll = document.getElementById('albums-scroll');
+  if (galleryScroll) galleryScroll.scrollTop = 0;
+}
+
 function beginSidebarArtistCoverLoadSuspension() {
   if (
     typeof virtualGrid === 'undefined'
@@ -712,6 +760,7 @@ function handleSidebarArtistSelectionClick(event) {
   state.ui.pendingSidebarAllArtistsActive = false;
   const currentSelectedArtist = String(state.view?.selected_artist || '').trim();
   const primaryArtistChanged = String(artist || '').trim() !== currentSelectedArtist;
+  if (primaryArtistChanged && typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
   const activeSearchQuery = String(state.view?.query || '').trim();
   const previousGalleryMainState = state.gallery.mainState;
   const previousAlbumTypes = new Set(previousGalleryMainState?.albumTypes || ['studio', 'ep', 'compilation']);
@@ -723,7 +772,7 @@ function handleSidebarArtistSelectionClick(event) {
     || !previousAlbumTypes.has('compilation')
     || previousGalleryMainState.familySelectionExplicit === true
     || (previousGalleryMainState.familyArtists || []).length
-    || previousGalleryMainState.showSplitAlbums === false
+    || previousGalleryMainState.splitAlbums === 'hide'
   ));
   if (primaryArtistChanged) {
     clearPendingSelectedArtistReconcile();
@@ -806,9 +855,11 @@ function handleSidebarArtistSelectionClick(event) {
     });
   }
   const resumeCoverLoads = beginSidebarArtistCoverLoadSuspension();
+  // The chosen artist shows as selected now, so the address names it when the request starts, as the
+  // optimistic path does: a reload before the response keeps the choice.
   Promise.resolve(fetchAndRender(buildApiUrl(nextView, {
     omitSidebar: true,
-  }), true)).then(resumeCoverLoads, () => resumeCoverLoads(true));
+  }), true, { pushViewNow: nextView })).then(resumeCoverLoads, () => resumeCoverLoads(true));
   if (!sidebarSelectionUpdated) {
     renderSidebar();
   }
@@ -921,6 +972,117 @@ function toggleLightboxPointZoom(lightboxImage, clientX, clientY) {
   );
   setLightboxZoom(2, { originX, originY });
   return true;
+}
+
+// Two fingers on the open picture: their spread zooms it between fit and the wheel's 5x around
+// the point between them, and moving them together pans it. Letting go below fit snaps to fit.
+const LIGHTBOX_MAX_ZOOM = 5;
+const lightboxTouchPointers = new Map();
+let lightboxPinch = null;
+
+function lightboxPinchGeometry() {
+  const [first, second] = [...lightboxTouchPointers.values()];
+  return {
+    distance: Math.hypot(second.x - first.x, second.y - first.y),
+    x: (first.x + second.x) / 2,
+    y: (first.y + second.y) / 2,
+  };
+}
+
+/** The picture's untransformed rectangle, measured while it is at fit and kept while zoomed. */
+function lightboxBasisRect(lightboxImage) {
+  if (state.lightbox.zoom <= 1 || !(state.lightbox.zoomBasisRect?.width > 0)) {
+    const rect = lightboxImage.getBoundingClientRect();
+    state.lightbox.zoomBasisRect = {
+      left: Number(rect.left || 0), top: Number(rect.top || 0),
+      width: Number(rect.width || 0), height: Number(rect.height || 0),
+    };
+  }
+  return state.lightbox.zoomBasisRect;
+}
+
+/**
+ * A touch anywhere on the open picture view, since fingers spread around a small fitted picture;
+ * a second one starts a pinch, which ends any tap or one-finger drag.
+ */
+function beginLightboxPinchPointer(event) {
+  const overlay = document.getElementById('image-lightbox');
+  const lightboxImage = document.getElementById('image-lightbox-image');
+  if (String(event?.pointerType || '').toLowerCase() !== 'touch' || !lightboxImage || !overlay || overlay.hidden
+      || !event.target?.closest?.('#image-lightbox')) {
+    return false;
+  }
+  lightboxTouchPointers.set(event.pointerId, { x: Number(event.clientX || 0), y: Number(event.clientY || 0) });
+  if (lightboxTouchPointers.size !== 2) return lightboxTouchPointers.size > 2;
+  activeLightboxTouchTap = null;
+  previousLightboxTouchTap = null;
+  stopLightboxDrag();
+  startLightboxPinch(lightboxImage);
+  return true;
+}
+
+/** Anchors a pinch on the two fingers down now, from the picture's current zoom and pan. */
+function startLightboxPinch(lightboxImage) {
+  const geometry = lightboxPinchGeometry();
+  const basis = lightboxBasisRect(lightboxImage);
+  // The screen point the transform's origin sits at, which no zoom or pan moves.
+  const originX = basis.left + (basis.width * Number(state.lightbox.zoomOriginX ?? 50)) / 100;
+  const originY = basis.top + (basis.height * Number(state.lightbox.zoomOriginY ?? 50)) / 100;
+  const zoom = Math.max(1, Number(state.lightbox.zoom || 1));
+  lightboxPinch = {
+    distance: Math.max(1, geometry.distance),
+    zoom,
+    originX,
+    originY,
+    // The picture point between the fingers, relative to the origin at zoom 1.
+    anchorX: (geometry.x - originX - Number(state.lightbox.panX || 0)) / zoom,
+    anchorY: (geometry.y - originY - Number(state.lightbox.panY || 0)) / zoom,
+  };
+  state.lightbox.dragging = true;
+}
+
+/** Keeps the picture point that began between the fingers under them, at their new spread. */
+function updateLightboxPinch(event) {
+  if (!lightboxTouchPointers.has(event?.pointerId)) return false;
+  lightboxTouchPointers.set(event.pointerId, { x: Number(event.clientX || 0), y: Number(event.clientY || 0) });
+  if (!lightboxPinch) return false;
+  // A third finger neither pinches nor drags; the pinch resumes when it lifts.
+  if (lightboxTouchPointers.size !== 2) return true;
+  const geometry = lightboxPinchGeometry();
+  const zoom = Math.min(LIGHTBOX_MAX_ZOOM, Math.max(1, lightboxPinch.zoom * (geometry.distance / lightboxPinch.distance)));
+  state.lightbox.zoom = Math.round(zoom * 1000) / 1000;
+  state.lightbox.panX = geometry.x - lightboxPinch.originX - state.lightbox.zoom * lightboxPinch.anchorX;
+  state.lightbox.panY = geometry.y - lightboxPinch.originY - state.lightbox.zoom * lightboxPinch.anchorY;
+  setLightboxTransform();
+  return true;
+}
+
+/** A finger lifts: the pinch ends at fit or where it zoomed, and a finger left on a zoomed picture drags it. */
+function finishLightboxPinchPointer(event) {
+  if (!lightboxTouchPointers.delete(event?.pointerId) || !lightboxPinch) return false;
+  if (lightboxTouchPointers.size >= 2) {
+    // A third finger lifted: the two still down go on pinching from here.
+    if (lightboxTouchPointers.size === 2) startLightboxPinch(document.getElementById('image-lightbox-image'));
+    return true;
+  }
+  lightboxPinch = null;
+  state.lightbox.dragging = false;
+  if (state.lightbox.zoom <= 1) {
+    setLightboxZoom(1);
+  } else {
+    setLightboxTransform();
+    const [remaining] = [...lightboxTouchPointers.values()];
+    if (remaining) startLightboxDrag({ clientX: remaining.x, clientY: remaining.y });
+  }
+  return true;
+}
+
+function cancelLightboxPinch() {
+  lightboxTouchPointers.clear();
+  if (!lightboxPinch) return;
+  lightboxPinch = null;
+  state.lightbox.dragging = false;
+  if (state.lightbox.zoom <= 1) setLightboxZoom(1); else setLightboxTransform();
 }
 
 function beginLightboxTouchTap(event, lightboxImage) {
@@ -1085,7 +1247,7 @@ function getAlbumCardLongPressTarget(target) {
   const card = target?.closest?.('.album-card');
   const trigger = card?.querySelector?.('[data-album-key]');
   const key = String(trigger?.getAttribute?.('data-album-key') || '').trim();
-  const album = key && typeof getIndexedAlbum === 'function' ? getIndexedAlbum(key) : null;
+  const album = key && typeof resolveGalleryCardAlbum === 'function' ? resolveGalleryCardAlbum(key) : null;
   return album ? { key } : null;
 }
 
@@ -1112,7 +1274,7 @@ function beginAlbumCardLongPress(event) {
   albumCardLongPressGesture = gesture;
   gesture.timeoutId = scheduleBrowserTimeout(() => {
     if (albumCardLongPressGesture !== gesture) return;
-    const currentAlbum = typeof getIndexedAlbum === 'function' ? getIndexedAlbum(gesture.key) : null;
+    const currentAlbum = typeof resolveGalleryCardAlbum === 'function' ? resolveGalleryCardAlbum(gesture.key) : null;
     if (!currentAlbum) {
       clearAlbumCardLongPressGesture();
       return;
@@ -1164,6 +1326,10 @@ function handleGalleryBootstrapPointerDown(event) {
   beginArtistTreeLongPress(event);
   beginAlbumCardLongPress(event);
   const lightboxImage = event.target.closest('#image-lightbox-image');
+  if (beginLightboxPinchPointer(event)) {
+    event.preventDefault();
+    return true;
+  }
   beginLightboxTouchTap(event, lightboxImage);
   if (!lightboxImage || state.lightbox.zoom <= 1) return;
   event.preventDefault();
@@ -1175,7 +1341,7 @@ function handleGalleryBootstrapPointerMove(event) {
   updateArtistTreeLongPress(event);
   updateAlbumCardLongPress(event);
   updateLightboxTouchTap(event);
-  updateLightboxDrag(event);
+  if (!updateLightboxPinch(event)) updateLightboxDrag(event);
   if (String(event?.pointerType || '').toLowerCase() !== 'mouse') return;
   const albumCard = event.target?.closest?.('.album-card');
   if (!albumCard) return;
@@ -1191,6 +1357,7 @@ function handleGalleryBootstrapPointerMove(event) {
 function handleGalleryBootstrapPointerUp(event) {
   finishArtistTreeLongPress(event);
   finishAlbumCardLongPress(event);
+  if (finishLightboxPinchPointer(event)) return true;
   stopLightboxDrag();
   return finishLightboxTouchTap(event);
 }
@@ -1199,6 +1366,7 @@ function handleGalleryBootstrapPointerCancel() {
   clearArtistTreeLongPressGesture();
   clearAlbumCardLongPressGesture();
   activeLightboxTouchTap = null;
+  cancelLightboxPinch();
   stopLightboxDrag();
 }
 
@@ -1595,6 +1763,23 @@ function revealArtistTreeForSearch() {
   }
 }
 
+// Ending a search (an empty submit or Home) removes the mobile Artists button's search-results dot and the
+// Loose Tracks tab's search-match dot in the same frame (INT-016/INT-021).
+function clearMobileSearchResultsMarker() {
+  const button = document?.getElementById?.('mobile-library-button');
+  button?.removeAttribute('data-search-results');
+  button?.removeAttribute('aria-description');
+  // The ended search's loose-track answers go with it, so no later control update shows its dot again.
+  for (const key of ['library_non_album_search_match', 'library_non_album_tracks_search_matched']) {
+    if (state.view?.[key]) state.view[key] = false;
+  }
+  const looseTracks = document?.querySelector?.('.mobile-artists-mode-button[data-navigation-mode="collections"]');
+  if (looseTracks) {
+    looseTracks.dataset.searchMatch = 'false';
+    looseTracks.setAttribute('aria-description', '');
+  }
+}
+
 function handleGalleryBootstrapSearchSubmit(event) {
   event.preventDefault();
   if (typeof handleMobileSearchSubmit === 'function' && handleMobileSearchSubmit()) return;
@@ -1605,21 +1790,11 @@ function handleGalleryBootstrapSearchSubmit(event) {
   }
   const input = document.getElementById('search-input');
   const nextQuery = input?.value || '';
-  // On phones an empty search is the way out of a search: it goes home exactly as the logo does,
-  // clearing the query and the artist the search selected.
-  const libraryHome = document?.querySelector?.('.app-bar-brand[data-library-home="1"]');
-  if (!String(nextQuery).trim() && libraryHome
-      && typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) {
-    libraryHome.click();
-    return;
-  }
+  // Owner (2026-11-18): an empty search clears the query on phones exactly as on web: the full artist
+  // tree returns with the selected artist kept. Home stays the logo's job.
   applyImmediateExactSearchArtistSelection(nextQuery);
-  const mobileArtistsButton = document?.getElementById?.('mobile-library-button');
   if (String(nextQuery).trim()) revealArtistTreeForSearch();
-  else {
-    mobileArtistsButton?.removeAttribute('data-search-results');
-    mobileArtistsButton?.removeAttribute('aria-description');
-  }
+  else clearMobileSearchResultsMarker();
   closeRecentSearchPopover();
   beginAlbumDetailPrewarmSearchSuspension();
   beginSearchCoverLoadSuspension();
@@ -1654,6 +1829,8 @@ function handleGalleryBootstrapSearchInput(nextQuery) {
     cancelTrackModalAlbumDetailsPrewarms();
   }
   const normalizedQuery = updateGallerySearchDraftQuery(nextQuery);
+  state.ui.pendingSearchClearOnBlur = !String(normalizedQuery).trim()
+    && Boolean(String(state.view?.query || '').trim());
   if (
     String(normalizedQuery || '').trim()
     && normalizedQuery !== String(state.view?.query || '')
@@ -1702,6 +1879,12 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
     abandonScanPageForNavigation({ clearSelection: true });
   }
   const normalizedQuery = String(nextQuery || '');
+  // Owner (11-08): a new search never sits on Loose Tracks showing the previous search's matches. It returns to
+  // the artist tree so the gallery opens the best matching artist; a Loose Tracks match shows as the dot on the
+  // Loose Tracks side-bar button.
+  if (normalizedQuery.trim() && normalizedQuery.trim() !== String(state.view.query || '').trim()
+      && document.getElementById('non-album-modal')?.hidden === false
+      && typeof closeNonAlbumModal === 'function') closeNonAlbumModal();
   const searchGeneration = Number(state.ui.gallerySearchGeneration || 0) + 1;
   state.ui.gallerySearchGeneration = searchGeneration;
   state.ui.failedGallerySearch = null;
@@ -1757,6 +1940,7 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
     const next = withActiveGallerySources(buildClearedSearchView(), state.gallery.mainState);
     const reusableRootBrowseView = readReusableRootBrowseViewForClearedSearch(next);
     const retainsSelectedArtist = Boolean(String(next?.selected_artist || '').trim());
+    const preserveSelectedGallery = options.preserveSelectedGallery === true && retainsSelectedArtist;
     const mountedSelectedGalleryComplete = Boolean(
       retainsSelectedArtist
       && isMountedSelectedGalleryComplete(next.selected_artist, reusableRootBrowseView)
@@ -1812,9 +1996,9 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
       }), true, { completePageEntryBrowseContext: true });
     } else {
       const retainMountedSelectedArtist = Boolean(
-        retainsSelectedArtist
+        preserveSelectedGallery || (retainsSelectedArtist
         && mountedSelectedGalleryComplete
-        && clearScopeMatches
+        && clearScopeMatches)
       );
       if (retainMountedSelectedArtist) {
         fetchAndRender(buildApiUrl({
@@ -2034,6 +2218,16 @@ function buildRestoredSearchSidebar(cachedSidebar, selectedArtist) {
   return restoredSidebar;
 }
 
+function mountedGalleryShowsOnlyArtist(artist) {
+  const gallery = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+    ? document.getElementById('artist-groups')
+    : null;
+  if (!gallery || typeof gallery.querySelectorAll !== 'function') return true;
+  return Array.from(gallery.querySelectorAll('.artist-section .artist-name'))
+    .map((heading) => String(heading?.textContent || '').trim())
+    .every((name) => !name || name === artist);
+}
+
 function buildOptimisticSidebarArtistSelectionGroups(artist) {
   const normalizedArtist = String(artist || '').trim();
   if (!normalizedArtist) return null;
@@ -2130,6 +2324,11 @@ function buildOptimisticSidebarArtistSelectionGroups(artist) {
     && String(state.view?.payload_tier || '').trim().toLowerCase() !== 'sidebar'
     && !Boolean(state.view?.primary_filter_active)
     && !(Array.isArray(state.view?.related_filter_artists) && state.view.related_filter_artists.length)
+    // The view state names this artist, but the gallery on screen must be that view too: while a transition is
+    // pending, or another artist's section is mounted (FTC-ALBUM-DETAILS-023: an all-artists copy stayed on
+    // screen), reusing it would keep the wrong gallery. The artist's gallery is then read again.
+    && !state.ui?.pendingViewTransition
+    && mountedGalleryShowsOnlyArtist(normalizedArtist)
   );
   const canReuseCurrentSelectedArtistFamilyContext = query
     ? Boolean(
@@ -2264,7 +2463,16 @@ function tryRenderOptimisticSidebarArtistSelection(nextView, options = {}) {
     && state.view?.search_context?.artist_name_match_artists?.includes(selectedArtist)
     && Array.isArray(selectedAlbums)
     && selectedAlbums.length === expectedAlbumCount
-  ) return true;
+  ) {
+    // The gallery already shows exactly this artist's matches, so it stays mounted; only the selection becomes
+    // the user's own, which offers the artist's own controls (Non-album tracks) a search's top match does not.
+    if (nextView.search_context?.selected_artist_source === 'requested_artist'
+      && state.view.search_context?.selected_artist_source === 'auto_top_match') {
+      state.view.search_context = { ...state.view.search_context, selected_artist_source: 'requested_artist' };
+      if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
+    }
+    return true;
+  }
   const reusableSelectedArtistBrowseView = query
     && (!optimisticGroups || optimisticGroups.skipFetch)
     && typeof getReusableSelectedArtistBrowseView === 'function'
@@ -2613,6 +2821,9 @@ function tryRestoreClearedSearchView(nextView, options = {}) {
     state.ui.pendingViewTransitionRequestId = 0;
     if (hadPendingTransition) renderLibraryLoader(state.status);
     renderSidebar();
+    // The mounted gallery is kept, so refresh its controls explicitly: the
+    // Loose Tracks search dot must disappear with the query.
+    if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     pushBrowserViewState(nextView);
     return true;
   }
@@ -2687,17 +2898,19 @@ function handleGalleryBootstrapSearchBlur(event) {
   const input = document.getElementById('search-input');
   if (!input) return;
   closeRecentSearchPopover();
+  if (event?.relatedTarget && document.getElementById('search-form')?.contains(event.relatedTarget)) return;
+  const applyEmptySearch = state.ui.pendingSearchClearOnBlur
+    && !String(input.value || '').trim() && Boolean(String(state.view?.query || '').trim());
   state.ui.pendingSearchClearOnBlur = false;
   // Desktop: clicking empty space outside an emptied search box applies the clear. Focus
   // moving to a control (the search button, an artist, a card) leaves that control's own
   // action in charge. Phones keep their own empty-search flow; dismissing the keyboard blurs.
   if (
-    !event?.relatedTarget
+    applyEmptySearch
+    && !event?.relatedTarget
     && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())
-    && !String(state.ui.searchDraftQuery || '').trim()
-    && String(state.view?.query || '').trim()
   ) {
-    scheduleGallerySearchCommit('', { immediate: true });
+    commitGallerySearchQuery('', { preserveSelectedGallery: true });
     return;
   }
   if (String(state.ui.searchDraftQuery || '') !== String(state.view?.query || '')) {
@@ -2721,7 +2934,8 @@ function syncSearchClear() {
   const input = document.getElementById('search-input');
   if (!input) return;
   const normalizedQuery = updateGallerySearchDraftQuery(input.value || '');
-  state.ui.pendingSearchClearOnBlur = false;
+  state.ui.pendingSearchClearOnBlur = !normalizedQuery.trim()
+    && Boolean(String(state.view?.query || '').trim());
   clearPendingGallerySearchCommit();
   releasePendingGallerySearchSuspensions();
   if (!normalizedQuery.trim()) closeRecentSearchPopover();
@@ -2734,6 +2948,17 @@ function isMountedViewSettled() {
   return String(state.view?.payload_tier || '').trim().toLowerCase() !== 'sidebar';
 }
 
+// Back and Forward show the search of the address they reach at once, not once its view has loaded.
+function showHistoryStepSearch(href) {
+  const input = typeof document === 'undefined' ? null : document.getElementById?.('search-input');
+  if (!input) return;
+  const query = String(parseBrowserUrlState(href).query || '');
+  if (input.value === query) return;
+  input.value = query;
+  updateGallerySearchDraftQuery(query);
+  if (typeof updateSearchClearAction === 'function') updateSearchClearAction(input);
+}
+
 // A history step onto the address of the view already shown (a duplicate history entry) keeps
 // that view: reloading it is navigation that changes nothing (owner, 11-18).
 function historyStepShowsCurrentView(href) {
@@ -2744,6 +2969,7 @@ function historyStepShowsCurrentView(href) {
 function handleGalleryBootstrapPopState(options = {}) {
   if (!options.parentViewUrl && !options.galleryAnchorArtist && historyStepShowsCurrentView(getBrowserLocationHref())) return;
   const parentViewUrl = options.parentViewUrl || getBrowserLocationHref();
+  showHistoryStepSearch(parentViewUrl);
   if (typeof syncGalleryMainStateFromLocation === 'function') syncGalleryMainStateFromLocation(options.parentViewUrl);
   const requestUrl = options.galleryAnchorArtist
     ? buildApiUrl(parseBrowserUrlState(parentViewUrl), { galleryAnchorArtist: options.galleryAnchorArtist })

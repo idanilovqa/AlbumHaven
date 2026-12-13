@@ -126,6 +126,18 @@ def normalize_library_event(
     )
 
 
+def _ignore_access_time_changes() -> None:
+    """Stop Windows reporting a file as modified because it was read.
+
+    Watchdog's notify filter includes last-access changes, so with access-time
+    updates on, a library scan reading every file floods the watcher, which then
+    catches up whole roots and supersedes the scan's own save.
+    """
+    from watchdog.observers import winapi
+
+    winapi.WATCHDOG_FILE_NOTIFY_FLAGS &= ~winapi.FILE_NOTIFY_CHANGE_LAST_ACCESS
+
+
 def watchdog_event_kind(event_type: object) -> LibraryEventKind | None:
     return {
         "created": LibraryEventKind.CREATED,
@@ -133,6 +145,20 @@ def watchdog_event_kind(event_type: object) -> LibraryEventKind | None:
         "deleted": LibraryEventKind.DELETED,
         "moved": LibraryEventKind.MOVED,
     }.get(str(event_type or "").strip().casefold())
+
+
+def _ignore_last_access_notifications() -> None:
+    """Stop reads from flooding the change buffer.
+
+    Watchdog subscribes to FILE_NOTIFY_CHANGE_LAST_ACCESS. With NTFS last-access
+    updates enabled, every file a scan or catch-up reads raised a notification,
+    overflowed the buffer and restarted the catch-up that caused it. Access
+    times never change library contents; ReadDirectoryChangesW reads this flag
+    at call time.
+    """
+    from watchdog.observers import winapi
+
+    winapi.WATCHDOG_FILE_NOTIFY_FLAGS &= ~winapi.FILE_NOTIFY_CHANGE_LAST_ACCESS
 
 
 def publish_watchdog_event(
@@ -245,6 +271,11 @@ class WatchdogLibraryEventSource:
         self._stopping = Event()
 
     @property
+    def supports_live_events(self) -> bool:
+        """False where automatic library updates are deliberately off (Linux)."""
+        return not (sys.platform.startswith("linux") and self._observer_factory is None)
+
+    @property
     def is_alive(self) -> bool:
         return bool(
             self._observer is not None
@@ -286,6 +317,8 @@ class WatchdogLibraryEventSource:
         if os.name == "nt":
             from watchdog.observers.read_directory_changes import WindowsApiEmitter
 
+            _ignore_last_access_notifications()
+
             if isinstance(emitter, WindowsApiEmitter):
                 read_events = emitter._read_events
 
@@ -317,6 +350,9 @@ class WatchdogLibraryEventSource:
         from time import monotonic
         from watchdog.events import FileSystemEventHandler
         from watchdog.observers import Observer
+
+        if sys.platform == "win32":
+            _ignore_access_time_changes()
 
         observer = self._observer_factory() if self._observer_factory else Observer()
         clock = self._clock or monotonic
@@ -448,6 +484,26 @@ class LibraryWatchService:
     @property
     def is_alive(self) -> bool:
         return bool(self._started and self._event_source.is_alive)
+
+    @property
+    def wants_running(self) -> bool:
+        return self._start_requested
+
+    @property
+    def supports_live_events(self) -> bool:
+        return bool(getattr(self._event_source, "supports_live_events", True))
+
+    def restart(self) -> bool:
+        """Stop a dead or stalled source and start it again; False when stopped on purpose."""
+        with self._lock:
+            if not self._start_requested:
+                return False
+            if self._started:
+                self._started = False
+                self._event_source.stop(timeout=self._stop_timeout)
+            self._event_source.start(self._on_event)
+            self._started = True
+            return True
 
     def start(self) -> bool:
         with self._lock:

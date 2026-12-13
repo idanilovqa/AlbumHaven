@@ -122,7 +122,8 @@ def test_a_first_claim_logs_its_time_and_a_fast_heartbeat_logs_nothing(playback_
         assert status == 200
 
     [line] = control_lines(caplog, "claim")
-    assert re.fullmatch(r"Playback claim timing status=200 elapsed_ms=\d+ renew=False scrobbling_ms=\d+", line)
+    # A start does not wait for the Last.fm lookup: the renewal says it.
+    assert re.fullmatch(r"Playback claim timing status=200 elapsed_ms=\d+ renew=False scrobbling_ms=-", line)
     assert "c" * 43 not in caplog.text and "p" * 43 not in caplog.text
     assert "opaque-reference" not in caplog.text
 
@@ -133,7 +134,7 @@ def test_reference_batches_log_their_time_and_size_without_naming_a_track(playba
             pass
 
         def issue_batch(self, _actor, tracks, on_media=None):
-            return {"protocol": 1, "tracks": [{"clientKey": track["clientKey"], "playbackRef": "r"} for track in tracks]}
+            return {"protocol": 1, "tracks": [{"clientKey": track["clientKey"], "playbackRef": "r", "resumeToken": "t"} for track in tracks]}
 
     monkeypatch.setattr(playback_control_asgi, "PlaybackReferenceService", References)
     track = {"clientKey": "queue-item", "path": "/private/library/song.flac"}

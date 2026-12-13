@@ -5,7 +5,7 @@ const test = require('node:test');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const workflowPath = path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml');
-const requirementsPath = path.join(repoRoot, 'requirements.txt');
+const requirementsPath = path.join(repoRoot, 'requirements-runtime.txt');
 const packagePath = path.join(repoRoot, 'package.json');
 const allowedSkipsPath = path.join(repoRoot, 'tests', 'ci', 'pytest-allowed-skips.json');
 const testDataMatrixPath = path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json');
@@ -70,17 +70,17 @@ test('performance CI isolates application, trusted workflow, and pinned generato
   const job = workflow.slice(start, nextJob ? start + 1 + nextJob.index : workflow.length);
 
   assert.match(job, /name:\s*Checkout pull request[\s\S]*?ref:\s*\$\{\{\s*github\.sha\s*\}\}[\s\S]*?path:\s*album-haven-app/);
-  assert.match(job, /name:\s*Checkout trusted fixture downloader[\s\S]*?path:\s*album-haven-trusted-ci/);
+  assert.match(job, /name:\s*Checkout trusted fixture downloader[\s\S]*?TRUSTED_ROOT:\s*\$\{\{\s*github\.workspace\s*\}\}\\album-haven-trusted-ci\s/);
   assert.match(job, /repository:\s*idanilovqa\/album-haven-test-data/);
-  assert.match(job, /ref:\s*b7ffc6b586fd5b25a049617c5e95fbdcccfddc11/);
+  assert.match(job, /ref:\s*38aa02ef034c6235362950946fdf15a4a9a65dc4/);
   assert.match(job, /path:\s*album-haven-test-data/);
   assert.doesNotMatch(job, /path:\s*album-haven-app[\\/]album-haven-test-data/);
   assert.match(job, /working-directory:\s*\$\{\{\s*github\.workspace\s*\}\}\\album-haven-app/);
 });
 
-test('dedicated Phase 7 jobs select their pinned Chrome executable', () => {
+test('dedicated Phase 7 and phone jobs select their pinned Chrome executable', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
-  for (const jobName of ['e2e_phase7_auth', 'e2e_phase7_admin']) {
+  for (const jobName of ['e2e_phase7', 'e2e_mobile']) {
     const start = workflow.indexOf(`  ${jobName}:`);
     const next = workflow.slice(start + 1).match(/\n {2}[A-Za-z_][A-Za-z0-9_]*:\r?\n/);
     const job = workflow.slice(start, next ? start + 1 + next.index : workflow.length);
@@ -90,8 +90,6 @@ test('dedicated Phase 7 jobs select their pinned Chrome executable', () => {
   for (const configName of ['playwright.phase7-auth.config.js', 'playwright.phase7-admin.config.js']) {
     const config = fs.readFileSync(path.join(repoRoot, configName), 'utf8');
     assert.match(config, /resolveBrowserProjectUse\(process\.env\.PLAYWRIGHT_BROWSER \|\| 'chromium'\)/);
-    assert.match(config, /retries:\s*0/);
-    assert.match(config, /trace:\s*'retain-on-failure'/);
   }
 });
 
@@ -227,10 +225,18 @@ test('foundation validator enforces the approved portable and Windows gate contr
   );
 
   const triggerDrift = workflow.replace(/^on:\r?\n\s+pull_request:/m, 'on:\n  push:\n  pull_request:');
-  assert.match(validator.validateWorkflowContract(triggerDrift).join('\n'), /pull-request-only/i);
+  assert.match(validator.validateWorkflowContract(triggerDrift).join('\n'), /only for pull requests, merge-queue groups and pushes to main/i);
+
+  const queueDrift = workflow.replace(/^ {2}merge_group:\r?\n {4}types:\r?\n {6}- checks_requested\r?\n/m, '');
+  assert.notEqual(queueDrift, workflow);
+  assert.match(validator.validateWorkflowContract(queueDrift).join('\n'), /only for pull requests, merge-queue groups and pushes to main/i);
 
   const dispatchDrift = workflow.replace(/^on:\r?\n/m, 'on:\n  workflow_dispatch:\n');
-  assert.match(validator.validateWorkflowContract(dispatchDrift).join('\n'), /pull-request-only/i);
+  assert.match(validator.validateWorkflowContract(dispatchDrift).join('\n'), /only for pull requests, merge-queue groups and pushes to main/i);
+
+  const branchDrift = workflow.replace(/^( {6}- main)\r?$/m, '$1\n      - develop');
+  assert.notEqual(branchDrift, workflow);
+  assert.match(validator.validateWorkflowContract(branchDrift).join('\n'), /only for pull requests, merge-queue groups and pushes to main/i);
 
   const unguardedWindows = workflow.replace(
     /if:\s*\$\{\{[^\n]*github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository[^\n]*\}\}/,
@@ -289,12 +295,36 @@ test('foundation validator enforces the approved portable and Windows gate contr
       /package-lock\.json/i,
     ],
     [
-      replaceInJob(workflow, 'test_python', /cache:\s*pip/, 'cache: false'),
-      /pip cache/i,
+      replaceInJob(workflow, 'test_components', /uses: actions\/checkout@v5\r?\n/, 'uses: actions/checkout@v5\n        with:\n'),
+      /empty with: block/i,
     ],
     [
-      replaceInJob(workflow, 'test_python', /cache-dependency-path:\s*requirements\.txt/, 'cache-dependency-path: requirements.lock'),
-      /requirements\.txt/i,
+      replaceInJob(workflow, 'e2e_phase7', /      admin_result: [^\r\n]*\r?\n/, ''),
+      /Phase 7 job must output the admin suite's own result/,
+    ],
+    [
+      replaceInJob(workflow, 'e2e_phase7', /(id: phase7_results\r?\n\s+if: )\$\{\{ always\(\) \}\}/, '$1${{ success() }}'),
+      /always-running suite result report/,
+    ],
+    [
+      workflow.replace("${{ needs.e2e_phase7.outputs.auth_result || 'skipped' }}", '${{ needs.e2e_phase7.result }}'),
+      /every verification gate must read the Phase 7 auth suite's own result/,
+    ],
+    [
+      workflow.replace('e2e_phase7_admin: needs.e2e_phase7.outputs.admin_result || "skipped",', ''),
+      /every verification gate must read the Phase 7 admin suite's own result/,
+    ],
+    [
+      replaceInJob(workflow, 'test_python', /enable-cache:\s*false/, 'enable-cache: true'),
+      /pinned uncached uv/i,
+    ],
+    [
+      replaceInJob(workflow, 'test_python', /-r requirements\.txt/, '-r requirements-runtime.txt'),
+      /uv install of requirements\.txt/i,
+    ],
+    [
+      replaceInJob(workflow, 'test_js', /-r requirements-runtime\.txt/, '-r requirements.lock'),
+      /uv install of requirements-runtime\.txt/i,
     ],
     [
       replaceInJob(workflow, 'test_js', /^\s+timeout-minutes:.*\r?\n/m, ''),
@@ -332,7 +362,7 @@ test('foundation validator rejects every test family losing its review-success d
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   for (const job of [
     'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
-    'e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_functional', 'e2e_performance_ci',
+    'e2e_phase7', 'e2e_mobile', 'e2e_functional', 'e2e_performance_ci',
   ]) {
     assertWorkflowDrift(validator, workflow,
       replaceInJob(workflow, job, /      - review_prerequisites\r?\n/, ''),

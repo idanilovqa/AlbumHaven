@@ -1,0 +1,89 @@
+"""Process-wide state that can be emptied in place.
+
+Each owner of module-level state that lives in this process and mirrors the database (a cache, a
+memo, a queue of pending work) registers how to empty it, beside the state it defines. State held
+by objects `create_asgi_app()` builds is rebuilt with the app and is not registered.
+`reset_process_state` empties all of them, so a process whose database was put back to an earlier
+state answers as a freshly started one would. State keyed by a file's content or identity (its
+size and modification time) is not registered: a restored file still matches it.
+
+Delayed work (a rewarm or a retry a few seconds later) starts through `start_timer`, so
+`cancel_timers` can cancel what is still waiting before such a reset: a timer that fired while the
+database is being put back would read or write it half-way.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+
+
+_LOCK = threading.Lock()
+_RESETS: dict[str, Callable[[], None]] = {}
+_TIMERS: set[threading.Timer] = set()
+
+
+def register_process_state(name: str, reset: Callable[[], None]) -> None:
+    """Registers `reset`, which empties the state `name` names. A name registers once."""
+    with _LOCK:
+        registered = _RESETS.get(name)
+        if registered is not None and registered != reset:
+            raise ValueError(f"Process state {name!r} is already registered.")
+        _RESETS[name] = reset
+
+
+def registered_process_state() -> tuple[str, ...]:
+    with _LOCK:
+        return tuple(_RESETS)
+
+
+def reset_process_state() -> tuple[str, ...]:
+    """Empties every registered state, in registration order, and returns the names.
+
+    Every reset runs even when an earlier one fails, and the failed names are raised together, since a
+    state left behind would make the next answers stale; the first failure is the cause.
+    """
+    with _LOCK:
+        resets = tuple(_RESETS.items())
+    failed: list[tuple[str, Exception]] = []
+    for name, reset in resets:
+        try:
+            reset()
+        except Exception as error:  # noqa: BLE001 - every reset runs; the failures are raised below
+            failed.append((name, error))
+    if failed:
+        names = ", ".join(name for name, _error in failed)
+        raise RuntimeError(f"Process state reset failed for: {names}") from failed[0][1]
+    return tuple(name for name, _reset in resets)
+
+
+def start_timer(delay_seconds: float, function: Callable[..., object], args: tuple = ()) -> threading.Timer:
+    """Runs `function(*args)` on a daemon thread after `delay_seconds`, unless cancelled first."""
+
+    def run() -> None:
+        try:
+            function(*args)
+        finally:
+            with _LOCK:
+                _TIMERS.discard(timer)
+
+    timer = threading.Timer(delay_seconds, run)
+    timer.daemon = True
+    with _LOCK:
+        _TIMERS.add(timer)
+    timer.start()
+    return timer
+
+
+def cancel_timers(*, timeout: float) -> int:
+    """Cancels every timer still waiting and waits for any already running. Returns how many."""
+    with _LOCK:
+        timers = tuple(_TIMERS)
+        _TIMERS.clear()
+    for timer in timers:
+        timer.cancel()
+    for timer in timers:
+        timer.join(timeout)
+        if timer.is_alive():
+            raise TimeoutError(f"{timer.name} was still running after {timeout:g} s.")
+    return len(timers)

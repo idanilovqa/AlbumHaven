@@ -21,6 +21,7 @@ CAPABILITY_ACTIONS = MappingProxyType({
     "play": frozenset({
         "library.media.read", "integration.lastfm.now_playing",
         "integration.lastfm.scrobble", "integration.lastfm.complete",
+        "playback.session.complete.replay",
     }),
     "edit": frozenset({"library.files.edit_tags"}),
     "change_covers": frozenset({
@@ -91,7 +92,7 @@ _OWNER_ADDITIONAL_ACTIONS = frozenset({
     "library.playlists.create", "library.playlists.manage",
     "library.playlists.items.manage", "library.playlists.cover.manage",
     "library.playlists.settings.manage", "library.playlists.access.manage",
-    "library.ratings.import", "library.refresh", "library.refresh.cancel",
+    "library.refresh", "library.refresh.cancel", "library.relations.retry",
     "library.refresh.read", "library.settings.read", "library.settings.manage",
     "library.tasks.read", "library.track_preferences.manage",
 })
@@ -165,7 +166,7 @@ def action_capabilities(action: str) -> frozenset[str]:
 
 def client_allows_action(action: str, surface: str, *, administrator: bool) -> bool:
     """Availability and client limits narrow durable authority, including owners."""
-    if action.startswith("system.preview_storage."):
+    if action.startswith(("system.preview_storage.", "system.library_watch_recovery.")):
         return administrator and surface in {"private_web", "desktop"}
     capabilities = action_capabilities(action)
     if any(f"capability.{name}" in UNAVAILABLE_CAPABILITIES for name in capabilities):

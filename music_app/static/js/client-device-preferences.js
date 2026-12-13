@@ -11,6 +11,7 @@
     'albumhaven.playerAppearance.v1': 'playerAppearance',
     'albumhaven.mobileGridColumns.v1': 'mobileGridColumns',
     'albumhaven.gallerySources.v1': 'gallerySources',
+    'albumhaven.trackTableScalePercent.v1': 'trackTableScalePercent',
     'albumhaven.seriesTreeCollapsedGroups.v1': 'seriesTreeCollapsedGroups',
   });
   const STRING_FIELDS = new Set(['albumOpenMode', 'compactPlayerMode']);
@@ -18,9 +19,13 @@
 
   function classifyProfile(options = {}) {
     if (options.clientSurfaceClass === 'tv') return 'tv';
-    const nativeMobile = options.clientSurfaceClass === 'mobile'
+    // A browser with no touch input is never a phone or tablet, whatever its user agent claims: Chrome's
+    // device toolbar keeps reporting the phone user agent after switching back to the web layout.
+    const touchless = options.maxTouchPoints !== undefined && options.maxTouchPoints !== null
+      && Number(options.maxTouchPoints) === 0;
+    const nativeMobile = !touchless && (options.clientSurfaceClass === 'mobile'
       || /Android|iPhone|iPad|iPod/i.test(String(options.userAgent || ''))
-      || (options.platform === 'MacIntel' && Number(options.maxTouchPoints) > 1);
+      || (options.platform === 'MacIntel' && Number(options.maxTouchPoints) > 1));
     return nativeMobile || Number(options.viewportWidth) <= 900 ? 'mobile' : 'web_desktop';
   }
 
@@ -150,7 +155,16 @@
     };
     if (enabled) notify(syncState);
     env.addEventListener?.('pagehide', () => { void flush(); });
-    env.addEventListener?.('online', () => { void flush(); });
+    // Retried when the device is online again, or when the page hears from the server again: a
+    // server that was down (or a tunnel restarting) never fires `online` on a device that kept its
+    // network. Settings that could not be loaded are saved from then on, so the notice goes too.
+    const retry = () => {
+      void flush().then((saved) => {
+        if (saved && syncState === 'unavailable') notify('saved');
+      });
+    };
+    env.addEventListener?.('online', retry);
+    env.addEventListener?.('album-haven:server-reachable', retry);
     return api;
   }
 

@@ -1,12 +1,12 @@
 import { test } from '../fixtures/mobileFeedbackTest.js';
 import { MobileHeaderRegressionPage } from '../poms/mobileHeaderRegressionPage.js';
 
-test('Home hamburger glyph aligns with Recent and Top tracks text at narrow phone widths', async ({ page, app, snapshot }) => {
+test('Home Top tracks row lines up under the Recent tab at narrow phone widths', async ({ page, app, snapshot }) => {
   const header = new MobileHeaderRegressionPage(page);
   for (const width of [320, 390, 430]) {
     await page.setViewportSize({ width, height: 844 });
-    await header.expectHomeGlyphAlignment();
-    await snapshot(`home-glyph-alignment-${width}`);
+    await header.expectHomeSectionsUnderRecent();
+    await snapshot(`home-sections-under-recent-${width}`);
   }
 });
 

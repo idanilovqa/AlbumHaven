@@ -114,9 +114,11 @@ def test_mark_terminal_in_transaction_uses_callers_connection_without_committing
 
 
 def test_complete_in_transaction_persists_exception_values_before_terminal_marker():
+    """Under the save's inventory lock, overrides kept earlier as intents apply first (none here)."""
     connection = FakeConnection(
         [
             FakeCursor(row={"ready": True}),
+            FakeCursor(rows=[]),
             FakeCursor(),
             FakeCursor(row={"id": "intent-1"}),
         ]
@@ -130,15 +132,17 @@ def test_complete_in_transaction_persists_exception_values_before_terminal_marke
 
     assert connection.events == []
     bootstrap_sql = connection.calls[0][0]
-    override_sql = connection.calls[1][0]
+    assert "from library.exception_override_intents" in connection.calls[1][0]
+    assert "for update of intents" in connection.calls[1][0]
+    override_sql = connection.calls[2][0]
     assert "from app.bootstrap_owners" in bootstrap_sql
     assert "app.bootstrap_owners.owner_key = 'local-bootstrap-owner'" in bootstrap_sql
     assert "app.bootstrap_owners.is_local" not in bootstrap_sql
     assert "insert into library.exception_overrides" in override_sql
     assert "app.bootstrap_owners.owner_key = 'local-bootstrap-owner'" in override_sql
     assert "app.bootstrap_owners.is_local" not in override_sql
-    assert "update library.tag_edit_intents" in connection.calls[2][0]
-    assert connection.calls[1][1] == {
+    assert "update library.tag_edit_intents" in connection.calls[3][0]
+    assert connection.calls[2][1] == {
         "track_key": "X:/SyntheticMusic/Fictional Artist/track.mp3",
         "override_payload": {"exception_type": ""},
     }
@@ -249,3 +253,56 @@ def test_intent_lease_preparation_failure_closes_owned_session():
         lease.prepare_intent(library_root_identity="root", changes=changes())
     assert connection.events[-1] == "close"
     assert "pg_advisory_unlock" in connection.calls[-1][0]
+
+
+SAVE_ID = "8b1f6a52-3c4d-4e5f-9a0b-1c2d3e4f5a6b"
+
+
+def test_intent_lease_uses_the_pages_save_id_so_a_resent_save_is_recognised():
+    """Owner (2026-11-17): a save the page got no answer for is kept and sent again with the same id."""
+    connection = LeaseConnection([FakeCursor(), FakeCursor(row={"id": SAVE_ID}), FakeCursor()])
+    lease = lease_repository(connection).intent_lease(SAVE_ID)
+    assert lease.prepare_intent(library_root_identity="root", changes=changes()) == SAVE_ID
+    assert connection.calls[1][1]["intent_id"] == SAVE_ID
+    assert "on conflict (id) do nothing" in connection.calls[1][0]
+    lease.release()
+
+
+def test_a_resent_save_the_server_already_has_writes_nothing():
+    from music_app.services.tag_edit_intents_postgres import DuplicateTagEditRequest
+
+    connection = LeaseConnection([FakeCursor(), FakeCursor(row=None), FakeCursor()])
+    lease = lease_repository(connection).intent_lease(SAVE_ID)
+    with pytest.raises(DuplicateTagEditRequest):
+        lease.prepare_intent(library_root_identity="root", changes=changes())
+    assert "pg_advisory_unlock" in connection.calls[-1][0]
+    assert connection.events[-1] == "close"
+
+
+def test_save_status_reads_the_journal_and_ignores_ids_that_are_not_uuids():
+    connection = FakeConnection([FakeCursor(rows=[{"id": SAVE_ID, "status": "completed"}]), FakeCursor(rows=[])])
+    repository = repository_for(connection)
+    assert repository.request_status(SAVE_ID) == "completed"
+    assert repository.request_status(SAVE_ID) is None
+    assert repository.request_status("not-a-uuid") is None
+    assert len(connection.calls) == 2
+
+
+@pytest.mark.parametrize("waiting", [1, 200])
+def test_one_statement_answers_every_waiting_save_and_reads_only_the_ids_sent(waiting):
+    """6.5 (11-22): a retry pass asks about all its waiting saves at once; 1 statement at 1 and at 200."""
+    ids = [f"00000000-0000-4000-8000-{index:012d}" for index in range(waiting)]
+    received = ids[::2]
+    connection = FakeConnection([FakeCursor(rows=[{"id": id_, "status": "completed"} for id_ in received])])
+    statuses = repository_for(connection).request_statuses([*ids, ids[0], "not-a-uuid"])
+    assert statuses == {id_: ("completed" if id_ in received else None) for id_ in ids}
+    assert len(connection.calls) == 1
+    sql, params = connection.calls[0]
+    assert "where id = any(%(intent_ids)s::uuid[])" in sql
+    assert params["intent_ids"] == ids, "rows read are bounded by the distinct valid ids sent"
+
+
+def test_status_of_only_invalid_ids_reads_nothing():
+    connection = FakeConnection([])
+    assert repository_for(connection).request_statuses(["not-a-uuid", ""]) == {}
+    assert connection.calls == []

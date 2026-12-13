@@ -31,8 +31,12 @@ function loadHelper(overrides = {}) {
 
   assert.equal(context.formatRuleFieldLabel('album_artist'), 'album artist');
   assert.equal(context.formatRepairFieldLabel('album_disc_marker'), 'Album + disc number');
-  assert.equal(context.getFileTypeFromPath('C:\\Music\\track.flac'), 'FLAC');
-  assert.equal(context.getFilenameFromPath('/music/track01.mp3'), 'track01.mp3');
+  // A track is named by an opaque reference: its file name and format arrive beside it.
+  const track = { path: 'TrackReference00000001', file_name: 'track01.mp3', file_format: 'mp3' };
+  assert.equal(context.getTrackFileType(track), 'MP3');
+  assert.equal(context.getTrackFileName(track), 'track01.mp3');
+  assert.equal(context.getTrackFileName({ path: 'TrackReference00000001', filename: 'row.flac' }), 'row.flac');
+  assert.equal(context.getTrackFileType({ path: 'TrackReference00000001' }), '');
 }
 
 {
@@ -61,8 +65,8 @@ function loadHelper(overrides = {}) {
       { field: 'album', repaired: 'Music Has the Right to Children' },
     ],
     tracks: [
-      { path: 'C:\\Music\\one.flac', title: 'One' },
-      { path: 'C:\\Music\\two.mp3', title: 'Two' },
+      { path: 'TrackReference00000001', file_name: 'one.flac', file_format: 'flac', title: 'One' },
+      { path: 'TrackReference00000002', file_name: 'two.mp3', file_format: 'mp3', title: 'Two' },
     ],
   };
 
@@ -71,5 +75,5 @@ function loadHelper(overrides = {}) {
     'https://www.discogs.com/search/?q=Boards+of+Canada+Music+Has+the+Right+to+Children+1998&type=release',
   );
   assert.deepEqual(JSON.parse(JSON.stringify(context.getProblematicAlbumFileTypes(album))), ['FLAC', 'MP3']);
-  assert.equal(context.getRepairRowFileType({ path: 'C:\\Music\\one.flac' }), 'FLAC');
+  assert.equal(context.getRepairRowFileType({ path: 'TrackReference00000001', file_format: 'flac' }), 'FLAC');
 }

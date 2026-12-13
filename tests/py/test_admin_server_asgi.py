@@ -304,3 +304,68 @@ def test_preview_storage_cancel_and_retry_wake_worker(tmp_path):
     assert ("cancel", operation_id) in repository.calls
     assert ("retry_failed", operation_id) in repository.calls
     assert worker.wakes == 2
+
+
+class RecoveryRepository:
+    def __init__(self, enabled=True, fail=False):
+        self.enabled, self.fail, self.saved = enabled, fail, []
+
+    def automatic_recovery_enabled(self):
+        if self.fail:
+            raise RuntimeError("database unavailable")
+        return self.enabled
+
+    def save_automatic_recovery(self, enabled):
+        if self.fail:
+            raise RuntimeError("database unavailable")
+        self.saved.append(enabled)
+        self.enabled = enabled
+        return enabled
+
+
+def _recovery_app(tmp_path: Path, repository, supervisor_status=None):
+    from types import SimpleNamespace
+
+    app, _repository, _worker = _app(tmp_path)
+    app.state.library_watch_recovery_repository = repository
+    app.state.library_watch_supervisor = (
+        SimpleNamespace(status=supervisor_status) if supervisor_status else None
+    )
+    return app
+
+
+def test_library_watch_recovery_reports_the_switch_and_watcher_status(tmp_path):
+    app = _recovery_app(tmp_path, RecoveryRepository(enabled=False), "recovering")
+
+    status, body = asyncio.run(_request_async(app, "GET", "/admin/server/library-watch-recovery"))
+
+    assert status == 200
+    assert body == {"automatic_recovery": False, "watcher_status": "recovering"}
+
+
+def test_library_watch_recovery_saves_only_a_boolean_switch(tmp_path):
+    repository = RecoveryRepository()
+    app = _recovery_app(tmp_path, repository)
+
+    for payload in ({}, {"automatic_recovery": "no"}, {"automatic_recovery": False, "extra": 1}):
+        status, _body = asyncio.run(_request_async(app, "PUT", "/admin/server/library-watch-recovery", payload))
+        assert status == 400
+    status, body = asyncio.run(
+        _request_async(app, "PUT", "/admin/server/library-watch-recovery", {"automatic_recovery": False})
+    )
+
+    assert status == 200
+    assert body == {"automatic_recovery": False, "watcher_status": "not_supervised"}
+    assert repository.saved == [False]
+
+
+def test_library_watch_recovery_reports_an_unavailable_database_plainly(tmp_path):
+    app = _recovery_app(tmp_path, RecoveryRepository(fail=True))
+
+    get_status, get_body = asyncio.run(_request_async(app, "GET", "/admin/server/library-watch-recovery"))
+    put_status, put_body = asyncio.run(
+        _request_async(app, "PUT", "/admin/server/library-watch-recovery", {"automatic_recovery": True})
+    )
+
+    assert (get_status, get_body) == (503, {"detail": "The library watcher setting is temporarily unavailable."})
+    assert (put_status, put_body) == (503, {"detail": "The library watcher setting could not be saved."})

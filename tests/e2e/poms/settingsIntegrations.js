@@ -100,6 +100,17 @@ export class SettingsIntegrations {
     await expect(this.picker).toBeHidden();
     if (!cancel) await expect(this.roots(title).last()).toHaveValue(new RegExp(`[\\\\/]${escapedFolder}$`, 'u'));
   }
+  /** The app-owned folder the picker opens on, read from the picker's own path line. */
+  async readPickerBase(title) {
+    await this.section(title).getByRole('button', { name: new RegExp(`^Choose ${title} folder `, 'u') }).last().click();
+    await expect(this.picker).toBeVisible();
+    await this.picker.getByRole('button', { name: 'settings-root-picker-fixture', exact: true }).click();
+    await expect(this.pickerPath).toHaveText(/[\\/]settings-root-picker-fixture$/u);
+    const base = String(await this.pickerPath.textContent()).trim();
+    await this.picker.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(this.picker).toBeHidden();
+    return base;
+  }
   async acknowledgeUnavailableRootWarning() {
     await expect(this.watcherWarning).toBeVisible();
     await this.dismissWatcherWarning.click();

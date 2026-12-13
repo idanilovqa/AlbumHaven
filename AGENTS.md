@@ -7,6 +7,11 @@ Owner workflows live in a separate private repository. If
 Otherwise, check `../album-haven-internal/AGENTS.md`. External contributors do
 not need the private repository to build or use Album Haven.
 
+Owner agents also read `docs/claude-project-memory/README.md` in that checkout
+at the start of every session and follow the rules it links. It is the single
+home for the owner's standing rules for agents; record new ones there, not in a
+machine-local memory folder.
+
 Owner planning, technical designs, implementation plans, mockup decision
 records, acceptance handoffs, and retained planning history are private. Create
 and update them only in `album-haven-internal`; never add or copy them into this
@@ -35,13 +40,43 @@ operate, or contribute to the application.
   dark), switch rows have no hover fill, checkbox hover uses neutral control
   colors, and buttons share visibly disabled states. Keep light-theme alerts
   readable without changing approved dark-theme alerts; do not add page-local
-  copies or overrides of these rules.
+  copies or overrides of these rules. Never add buttons to the web
+  navigation-tree header; a new side-bar entry goes vertically under the
+  existing side-bar buttons in their style. Never place the same control in
+  two places, and never render an empty or icon-less button.
+- Artist Gallery headers stay exactly two lines on web and mobile: artist name,
+  info icon, and country on line one; album count, a fat dot, and only the
+  highest-ranked genre on line two. Neither line may wrap. If the first line
+  collides with Gallery controls, move those controls to line two before
+  ellipsizing the artist name.
+- After changing a Gallery dropdown invocation or its shared connected-anchor
+  owner (`music_app/templates/index.html`, `music_app/static/js/runtime/gallery-main-components.js`,
+  `music_app/static/js/runtime/gallery-main-interactions.js`, `music_app/static/js/runtime/trigger-anchor.js`,
+  `music_app/static/css/gallery-main.css`, or `music_app/static/css/runtime/trigger-anchor.css`), immediately run
+  `npx playwright test --config=playwright.component.config.js triggerAnchorSurface.spec.js --grep "Gallery (Header Artist Info|Artist Row Info|Album Types|Artist Family) keeps one continuous anchored outline"`.
+  The controlled visual cases must retain a continuous trigger-to-panel outline
+  and unchanged trigger/icon geometry for both Artist Info invocations, Album
+  Types, and Artist Family.
+- Indexed reads for library-wide data (owner rule, 2026-11-19): any surface that
+  lists, searches, filters, counts or pages over library-wide data reads a
+  persisted, indexed projection, kept current album by album by the save,
+  watcher and scan paths (through the database change journal). A request,
+  startup, deploy, save or watcher pass never computes such data from the whole
+  library; only a one-time backfill, shown with a visible progress state, or an
+  explicit Full Rescan may. In-memory caches may sit in front of the persisted
+  projection but never replace it. A new surface adds its projection, journal
+  marks and backfill in the same change. The Problematic Files index
+  (`music_app/services/problematic_index.py`, migration 0188) is the reference.
 - Postgres migrations (owner rule, 2026-11-10): every file in `migrations/postgres`
   has a unique four-digit number. Numbers may leave gaps and may be applied out
   of order, but a new migration never reuses a number that main or any open pull
   request already uses; renumber before merging when two branches collide. Only
   code merged to main may apply migrations to a shared or production database;
   branch work uses an isolated database or a disposable copy.
+  One written exception (owner, 2026-11-22), for this file only:
+  `0117b_define_fold_search_accents.sql` shares 0117. It must sort before the
+  applied 0118, which needs its function, and no lower number is free. No
+  other file may take a suffix or share a number.
 - Production-copy development (owner rule, 2026-11-14): production stays up and
   is never a development database. Each branch or sandbox develops against its
   own restored copy of the production database, with media writes disabled or a
@@ -63,6 +98,58 @@ operate, or contribute to the application.
   visible identity in page chrome, its exact unobscured content boundary, and
   the absence of clipped leading content after layout settles.
 - Report security problems through the process in `SECURITY.md`.
+
+## Mandatory component reuse
+
+This rule outranks convenience and applies to every agent, chat, and change.
+
+- Before writing any UI element (button, link, input, path or folder picker,
+  radio, checkbox, switch, select, menu, tab, header, footer, alert, dialog,
+  tree or list item, table, card, badge), search this repository for the
+  component that already owns it and use that component. If the owner names a
+  page with "a header", "five buttons", "an input" or any other element, each
+  named element is a lookup, not something to build.
+- Current owners: `partials/button.html` and `static/js/button-component.js`
+  (Button, ActionButton, icons); `partials/form-controls.html` and
+  `static/js/path-input.js` (RadioOption, PathInput with folder browse);
+  `partials/gallery-bar.html` / `page-gallery-bar.html` (every page header);
+  `components/on-page-alert.html` and `runtime/alert-components.js`
+  (OnPageAlert, SmallAlert with severity or library-source tone, AlertLabel);
+  `partials/app-form-modal.html`, `css/dialog-component.css` and
+  `showAppFormDialog` (dialogs); `navigation-tree.js` (tree and list items,
+  including the wide artwork variant); `album-card-context-menu` (context
+  menus); `runtime/compact-data-table.js` and `runtime/album-track-table.js`
+  (tables); `runtime/in-page-tabs.js` (tabs).
+- Extend the owning component (a variant, option, tone, or slot) when it does
+  not fit. Never copy its markup or CSS into a page, never restyle it from a
+  page stylesheet, and never add a parallel "page" version. A component owns
+  its own shape and states; it must render correctly on every page that loads
+  its stylesheet.
+- Wire components the same way on every host: a Settings page must work when
+  loaded directly and when opened inside the library document.
+- Prefer deleting a page-local copy over keeping it. Keep files small and
+  focused; split by ownership instead of growing a page file.
+- A review that finds a page-local substitute for an existing component is a
+  blocking finding.
+## No file-backed app data
+
+- Runtime code never stores or caches app data in files: no JSON, pickle,
+  shelve, sqlite, CSV or other structured cache files, including derived data
+  (provider answers, enrichment, indexes, projections). App data lives in
+  indexed Postgres rows, read per key and written incrementally.
+- Allowed files: media and cover images, generated previews and loop audio
+  (with their records in Postgres), TLS and certificate material, build
+  artifacts, static assets, operator `.env`, logs, and client device storage
+  that holds preferences or offline copies.
+- Postgres shape for a cache or store: a primary key on the lookup key;
+  `expires_at` with a partial index and a bounded batched prune when entries
+  expire; one upsert per changed entry; no in-process copy acting as the
+  authority; no row or JSONB value that grows with the library.
+- Moving existing file data uses a one-time import with visible progress and a
+  completion marker row. Never delete the source file in code.
+- Do not add `*_PATH` file settings under `DATA_DIR`. A bounded-interaction
+  rule against structured file stores and config, migration and row-width
+  tests are planned to enforce this; until they land, review enforces it.
 
 ## Mandatory bounded-interaction gate
 
@@ -117,7 +204,12 @@ operate, or contribute to the application.
 - Rejected outright: direct broad work in a high-frequency JavaScript handler;
   a route reaching registered library-scale work or enumerating a directory
   directly; event-loop blocking (BI-08) in an `async def` route, websocket, or
-  middleware; a database connection opened or leased per loop item (BI-05) in a
+  middleware; work an entry lists in its own `forbiddenWork` (a scoped save
+  forbids the library-wide invalidators, the whole-library gallery refresh
+  `schedule_full_gallery_projection_refresh` and `library-state-scan`, while
+  its keyed `queue_journaled_relation_drain` stays allowed; add to the list,
+  never shorten it to pass); a database
+  connection opened or leased per loop item (BI-05) in a
   route or middleware; a new database connection (`psycopg.connect`) anywhere
   a route, middleware, poller, scheduler, or watcher reaches, instead of a
   lease from the shared pool (BI-15); and filesystem, media or database work per item of a
@@ -151,19 +243,35 @@ operate, or contribute to the application.
   bounded-interaction gates on GitHub-hosted runners, not on the owner's
   machine. The bounded-interaction gate joins once
   `npm run test:bounded-interactions` is on the tested ref. Push the exact
-  commit, then start
-  `gh workflow run heavy-gates.yml --ref main -f ref=<commit-sha> -f gates=<gates>`
-  with a comma-separated gate list. Wait with `gh run watch`; read failures
+  commit, then start the run only through the dispatch helper:
+  `node scripts/ci/dispatch-heavy-gates.cjs --ref <commit-sha> --gates <gates>`
+  (comma-separated; `--cases` and `--targets` add the focused gate). Never
+  start `heavy-gates.yml` with `gh workflow run` or the web UI: the helper
+  pins the commit, names the run after its selection, and refuses a
+  duplicate of a queued or in-progress run and any dispatch while the
+  account already has its cap of heavy runs queued or running (owner rule,
+  2026-12-05). A refusal is final; wait or cancel your own older run, never
+  work around it. Wait with `gh run watch`; read failures
   with `gh run view --log-failed`, the job summary timing table, and the
   `heavy-gate-<gate>` artifact. Locally, `scripts/run-regression-gate.ps1
   -Gate <gate>` runs the same stages.
+- Start heavy gates sparingly (owner rule, 2026-12-05). The account runs at
+  most 20 GitHub-hosted jobs at once, counted per job across every workflow,
+  and each gate is a `windows-2025` job that holds a slot for up to hours.
+  Start one run per commit, passing every gate, case and target it needs to
+  one helper call; never start one run per gate or per case. Each run title
+  names its commit, gates, cases and targets. When you push a newer commit,
+  cancel your own queued or running heavy-gate runs for the older commit
+  before starting the new one. Keep at most one heavy-gate run per chat
+  queued or running at a time; put focused `cases` and `targets` into that
+  run instead of starting another.
 - To reproduce, diagnose, or verify specific failures, run only those tests
   (owner rule, 2026-11-17). If the machine-wide heavy-job lock is free, take it
   and run them locally with `scripts/run-regression-gate.ps1 -Gate focused
   -Cases <FTC ids or exact titles> -Targets <measured target names>`, then
   release it. If another chat holds the lock, do not wait: run the same
-  selection on the hosted runner with `-f gates=focused -f cases=...` and/or
-  `-f targets=...` (comma-separated). A focused run never satisfies a gate;
+  selection on the hosted runner with the helper's `--cases` and/or
+  `--targets` (comma-separated). A focused run never satisfies a gate;
   the full gate must still pass on the handed-off commit.
 - Never poll CI in a tight loop (owner rule, 2026-11-21). Every agent shares
   one GitHub API budget of 5,000 requests per hour. Start the run, estimate
@@ -188,6 +296,22 @@ operate, or contribute to the application.
   added diagnostics if needed) or to verify a fix is expected; never rerun
   unchanged code hoping for a lucky pass, and never accept an unexplained
   pass. Diagnose a hosted performance failure exactly like a local one.
+- Re-run only what failed (owner rule, 2026-12-05). Once a failure is
+  diagnosed as a flake, with its cause named, re-run the failed jobs of that
+  same run with `gh run rerun <run-id> --failed`. Never push an empty or
+  unchanged commit to restart CI, and never re-run a whole run (`gh run
+  rerun <run-id>` without `--failed`, or the web UI's "Re-run all jobs"):
+  both repeat every green job and take slots from every other chat. The
+  re-run is still a diagnosis or verification step under the rule above: an
+  undiagnosed failure is not re-run, and a pass on re-run never explains
+  the failure by itself.
+- Merging past failed checks (owner rule, 2026-12-11): a pull request may be
+  admin-merged past a failed check only when each failure is shown, with
+  evidence on the pull request (the run and job links and the failing log
+  lines), to be unrelated to the change or to come from main (the same
+  failure on main's own run). The flake is then fixed separately, in its
+  own pull request; the merged change never carries a retry, skip, or
+  relaxed budget for it.
 
 ## Mandatory search regression gate
 
@@ -196,8 +320,9 @@ operate, or contribute to the application.
   invalidation, watcher reconciliation that can invalidate projections,
   artist-tree filtering or selection, pagination, or search-related rendering.
 - The command is the complete local search gate: PostgreSQL/API contracts,
-  JavaScript and component tests, both `gallery-search-visual` functional E2E
-  shards, and the measured `artist-family`, `search-all-artists`, and
+  JavaScript and component tests, every `gallery-search-visual` functional
+  E2E suite case (on whichever shards the measured assignment places them),
+  and the measured `artist-family`, `search-all-artists`, and
   `search-browse` performance targets. Do not replace it with a narrower test
   selection. Keep the timed cold duplicate-projection cache-miss test in this
   gate so an interactive search cannot synchronously rebuild the global
@@ -231,7 +356,7 @@ operate, or contribute to the application.
   under `tests/py`, plus the tag-editor and optimistic-update JavaScript tests
   and affected component tests. Real-Postgres cases require a fresh isolated
   database; skipped database cases do not satisfy the gate.
-- Run the `metadata-mutations` functional E2E shard. Verify actual persisted
+- Run the `metadata-mutations` functional E2E suite. Verify actual persisted
   tags and album/track identities, terminal success or readable failure,
   optimistic updates, and gallery position preservation; an HTTP success or
   dismissed modal alone does not prove an edit succeeded.
@@ -257,7 +382,8 @@ operate, or contribute to the application.
   JavaScript, component, functional, and measured browser coverage. Use real
   isolated Postgres fixtures. Skipped database checks or setup failures do not
   satisfy the gate. Run Python, Node, and browser stages serially.
-- Keep the approved 1000 ms readiness target plus 200 ms grace. Retain cold
+- Keep the approved readiness budgets: Utilities 500 ms target plus 200 ms
+  grace (700 ms ceiling); focused 1000 ms plus 200 ms grace. Retain cold
   and warm measurements, full response sizes, and populated visible detail
   assertions. Do not relax budgets or remove cases. Rerun to diagnose or to
   verify a fix, never just to reroll unchanged code until it passes.
@@ -338,8 +464,26 @@ The intended behavior is basically: worker still running → keep waiting
   its preserved review snapshot and later separate review-fixes workflow are
   documented in `docs/ci-pipeline-labels-and-deferred-review.md`.
 
+- PR Gates has two tiers (owner decision, 2026-12-05). A push to a draft pull
+  request, or to one without the `ci:merge-candidate` label, runs the
+  intermediate tier: review scope, `test_js`, the selected Android jobs, Python,
+  Components, JS Windows, and only the E2E that
+  `tests/ci/performance-change-impact.json` or the PR body's focused areas
+  select. Hosted reviews do not run there, and its Cloud Verification Gate
+  always fails: an intermediate run is never merge evidence. A pull request that
+  is opened ready for review or becomes ready for review, one labeled
+  `ci:merge-candidate`, and every merged head on `main` run the merge-candidate
+  tier, the complete pipeline. Add `ci:merge-candidate` when a pull request is
+  ready to merge; the label stays, so later pushes keep that tier. Adding or
+  removing any label other than `run_reviews`, `skip_tests` or a `ci:*` label
+  neither restarts nor cancels a run.
+- Change classes (owner-approved map, 2026-12-05) prune both tiers. Docs-only,
+  CI-only, Android-only and shared contract fixture changes skip the jobs that
+  cannot observe them (see `docs/ci-pipeline-labels-and-deferred-review.md`),
+  and any other mix keeps the full matrix. Cloud Verification Gate accepts a
+  skipped test job only where the recorded class skips it.
 - When `run_reviews` is set, classify review scope first in the authoritative
-  pull-request pipeline and run PR Agent Review and Codex PR Review independently when applicable. Start test and E2E jobs only
+  merge-candidate pull-request pipeline and run PR Agent Review and Codex PR Review independently when applicable. Start test and E2E jobs only
   after every applicable reviewer succeeds. A failed, cancelled, missing, or
   unexpectedly skipped review holds tests; intentional skips are checked against
   the exact review scope and pull-request context. Collect all applicable review
@@ -360,8 +504,8 @@ The intended behavior is basically: worker still running → keep waiting
   The Heavy Regression Gates workflow in "Where the mandatory regression gates
   run" is the normal way to run those gates and is not this focused exception.
   If the focused exception is needed, follow the authenticated PR-head promotion procedure in the private E2E investigation workflow. Never use `workflow_dispatch` for hosted reviews or assume a `GITHUB_TOKEN` label write emits a new workflow event.
-- Only a successful full pipeline may record review coverage, authorize merge,
-  or authorize publication. Focused verification never weakens or replaces an
+- Only a successful merge-candidate pipeline may record review coverage,
+  authorize merge, or authorize publication. Focused verification never weakens or replaces an
   existing E2E acceptance contract.
 
 ## Post-Migration Wave 2+ feature workflow

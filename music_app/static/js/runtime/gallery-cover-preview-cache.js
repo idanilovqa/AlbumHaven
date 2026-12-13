@@ -5,11 +5,12 @@ const MAX_ACTIVE_GALLERY_COVER_OBJECT_URLS = 48;
 const MAX_GALLERY_COVER_PREEMPTION_DIAGNOSTICS = 64;
 const GALLERY_COVER_REQUEST_ID_HEADER = 'X-Album-Haven-Cover-Request-Id';
 const GALLERY_COVER_PRIORITY_HEADER = 'X-Album-Haven-Cover-Priority';
-// Stored covers carry no file path: the key is the opaque key the app-copy worker uses (the
-// SHA-256 of the cover URL without its version), and the version it answers is the URL's `v`.
+// Stored covers carry no file path: the key is an opaque key (the SHA-256 of the cover URL without
+// its version), and the version it answers is the URL's `v`.
 const GALLERY_COVER_VERSION_HEADER = 'X-Album-Haven-Cover-Version';
 const GALLERY_COVER_KEY_PREFIX = '/__album-haven-cover/';
 const MAX_REMEMBERED_COVER_KEYS = 4096;
+const MAX_PAGE_DECODED_COVER_URLS = 16;
 const GALLERY_COVER_SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -21,8 +22,7 @@ const GALLERY_COVER_SHA256_K = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
-// SHA-256 of [text] as UTF-8, hex. Synchronous, for short cover URLs; the app-copy worker computes
-// the same digest with crypto.subtle.
+// SHA-256 of [text] as UTF-8, hex. Synchronous, for short cover URLs.
 // Resolves in a new task (not a microtask), so work after it does not join the current task.
 function galleryCoverYield() {
   if (typeof globalThis.MessageChannel !== 'function') return new Promise(resolve => globalThis.setTimeout(resolve, 0));
@@ -108,6 +108,7 @@ class GalleryCoverPreviewCache {
     // Each production URL's stored key and version, and each cover's key whatever its version.
     this.coverKeys = new Map();
     this.unversionedCoverKeys = new Map();
+    this.pageDecodedUrls = new Set();
     this.openPromise = null;
     this.generation = 0;
     this.requestSequence = 0;
@@ -255,8 +256,8 @@ class GalleryCoverPreviewCache {
     return blob;
   }
 
-  // [productionUrl]'s stored key, the same key as app-copy-worker.js coverKey (the SHA-256 of the
-  // URL without its version; one per cover and size), and the version it answers, the URL's `v`
+  // [productionUrl]'s stored key (the SHA-256 of the URL without its version; one per cover and
+  // size), and the version it answers, the URL's `v`
   // (a revision, never a file). Each cover is hashed once: a new version of a cover (a save, a
   // revision bump across the gallery) reuses its key without hashing again.
   coverKeysFor(productionUrl) {
@@ -388,6 +389,19 @@ class GalleryCoverPreviewCache {
   syncActiveDiagnostics() {
     this.diagnostics.activeCount = this.activeObjectUrls.size;
     this.diagnostics.activeProductionUrls = [...this.activeObjectUrls.keys()];
+  }
+
+  // An address a page image already decoded (a chosen Cover Look Up card) is shown by that address. Fetching it
+  // would evict the decoded picture from the browser's image memory, so the card would repaint empty when the
+  // lookup reopens (FTC-COVERS-048).
+  showDecodedAddress(productionUrl) {
+    const normalizedUrl = this.normalizeProductionUrl(productionUrl);
+    if (!normalizedUrl) return;
+    this.pageDecodedUrls.delete(normalizedUrl);
+    this.pageDecodedUrls.add(normalizedUrl);
+    if (this.pageDecodedUrls.size > MAX_PAGE_DECODED_COVER_URLS) {
+      this.pageDecodedUrls.delete(this.pageDecodedUrls.values().next().value);
+    }
   }
 
   hasActive(productionUrl) {
@@ -729,6 +743,7 @@ class GalleryCoverPreviewCache {
   async prefetch(productionUrl, options = {}) {
     const normalizedUrl = this.normalizeProductionUrl(productionUrl);
     if (!normalizedUrl) return { productionUrl: String(productionUrl || ''), cached: false };
+    if (this.pageDecodedUrls.has(normalizedUrl)) return { productionUrl: normalizedUrl, cached: false };
     const snapshot = this.snapshotGeneration(normalizedUrl);
     try {
       const entry = this.ensureBlob(normalizedUrl, { ...options, priority: 'background' });
@@ -754,6 +769,9 @@ class GalleryCoverPreviewCache {
     const normalizedUrl = this.normalizeProductionUrl(productionUrl);
     if (!normalizedUrl) {
       return { displayUrl: String(productionUrl || ''), productionUrl: String(productionUrl || ''), cached: false };
+    }
+    if (this.pageDecodedUrls.has(normalizedUrl)) {
+      return { displayUrl: normalizedUrl, productionUrl: normalizedUrl, cached: false };
     }
     const signal = options.signal || null;
     this.throwIfAborted(signal);
@@ -836,6 +854,27 @@ class GalleryCoverPreviewCache {
 const galleryCoverPreviewCache = new GalleryCoverPreviewCache();
 globalThis.__ALBUM_HAVEN_GALLERY_COVER_CACHE__ = galleryCoverPreviewCache.diagnostics;
 const galleryCoverImageRequestTokens = new WeakMap();
+
+// Covers the server's startup preview has already decoded, by production URL. The gallery card
+// that replaces a preview card shows the same decoded image at once, instead of blanking it until
+// the cover's cached copy resolves. Read once, before the first gallery render replaces the preview.
+const startupDecodedGalleryCovers = new Map();
+globalThis.document?.querySelectorAll?.('[data-startup-preview-card] .cover img[src]').forEach((image) => {
+  if (!(image instanceof HTMLImageElement) || !image.complete || Number(image.naturalWidth || 0) <= 0) return;
+  const productionUrl = galleryCoverPreviewCache.normalizeProductionUrl(image.getAttribute('src'));
+  if (productionUrl) startupDecodedGalleryCovers.set(productionUrl, image.currentSrc || image.src);
+});
+
+function takeStartupDecodedGalleryCover(productionUrl) {
+  const normalizedUrl = galleryCoverPreviewCache.normalizeProductionUrl(productionUrl);
+  const displayUrl = startupDecodedGalleryCovers.get(normalizedUrl) || '';
+  startupDecodedGalleryCovers.delete(normalizedUrl);
+  return displayUrl;
+}
+
+function releaseStartupDecodedGalleryCovers() {
+  startupDecodedGalleryCovers.clear();
+}
 
 function beginGalleryCoverImageRequest(image, productionUrl) {
   if (!(image instanceof HTMLImageElement)) return null;

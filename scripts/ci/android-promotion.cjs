@@ -12,6 +12,12 @@ const CHANNELS = Object.freeze({
   stable: Object.freeze({ applicationId: 'org.albumhaven.app', flavor: 'Stable', ciGate: 'complete-pipeline' }),
   sandbox: Object.freeze({ applicationId: 'org.albumhaven.app.sandbox', flavor: 'Sandbox', ciGate: 'not-required' }),
 });
+// The owner's deliberate exception for a stable release commit on main that was admin-merged
+// without a complete pipeline (owner decision, December 2, 2026): it records why, and the
+// promotion run itself runs the Android unit tests before the release build.
+const FORCED_CI_GATE = 'forced-main-release';
+const FORCE_REASON_MAX = 200;
+const GATE_RECORD_KEYS = Object.freeze(['pipelineRunId', 'forceReason', 'smokeRunId']);
 // The canonical artifact host. The synchronizer may bind apkUrl to the origin of the server it
 // publishes into (a sandbox's own origin); every other manifest field is published unchanged.
 const ARTIFACT_ORIGIN = 'https://albumhaven.org';
@@ -77,6 +83,22 @@ function sandboxTarget({ sandbox, branch, label }) {
 
 function versionTag(channel, versionCode) {
   return `android/${requireChannel(channel)}/${versionCode}`;
+}
+
+// Changes under the Android project that never reach the stable APK: unit, device and fixture
+// sources, the sandbox flavor, local build output and documentation.
+const ANDROID_PROJECT = 'apps/android-shell/';
+const OUTSIDE_STABLE_APK = /^apps\/android-shell\/(?:(?:app|playback-engine)\/src\/(?:test|androidTest|testFixtures|sandbox)\/|(?:[^/]+\/)*build\/|(?:[^/]+\/)*[^/]+\.md$)/;
+
+/** The changed paths that are stable APK sources; none means the current stable APK is still current. */
+function stableApkSources(changedPaths) {
+  return changedPaths.filter((name) => name.startsWith(ANDROID_PROJECT) && !OUTSIDE_STABLE_APK.test(name));
+}
+
+/** The channel promotion tag with the highest version code, or null when the channel has none. */
+function latestVersionTag(tagNames, channel) {
+  const highest = nextVersionCode(tagNames, channel) - 1;
+  return highest ? versionTag(channel, highest) : null;
 }
 
 function apkName(channel, versionCode) {
@@ -189,6 +211,54 @@ function ciGateFor(channel, pipeline) {
   if (ciGate === 'not-required') return { ciGate };
   if (!pipeline) fail('Commit has no successful complete PR Gates pipeline that ran the Android jobs');
   return { ciGate, pipelineRunId: pipeline.runId };
+}
+
+function isForceReason(reason) {
+  return typeof reason === 'string' && reason.length >= 1 && reason.length <= FORCE_REASON_MAX
+    && reason === reason.trim() && !/[\p{Cc}\p{Cf}]/u.test(reason);
+}
+
+/** Android Auto Stable dispatches with the workflow token, so its runs act as this bot. */
+const AUTO_STABLE_ACTOR = 'github-actions[bot]';
+/** How Android Auto Stable's reasons begin; no other dispatch by the bot may force. */
+const AUTO_STABLE_FORCE_PREFIX = 'Automatic after release ';
+
+/**
+ * The forced stable gate in place of a complete pipeline, for a commit main contains
+ * (`mainStatus` is GitHub's comparison of the commit to main: `ahead` when main descends from it,
+ * `identical` at its tip), with a printable reason. The repository owner may dispatch it, and so
+ * may Android Auto Stable for a release merged without a passed pipeline (owner, December 5,
+ * 2026: even an admin-merged release gets its stable APK). The stable release check still
+ * applies, and this run's own smoke checks are recorded as its evidence.
+ */
+function forcedGateFor(channel, { reason, mainStatus, owner, actor, triggeringActor, runId }) {
+  if (requireChannel(channel) !== 'stable') fail('A forced promotion is only for stable');
+  const text = typeof reason === 'string' ? reason.trim() : '';
+  if (!isForceReason(text)) fail(`A forced promotion needs a reason of at most ${FORCE_REASON_MAX} printable characters`);
+  const byOwner = Boolean(owner) && actor === owner && triggeringActor === owner;
+  const byAutoStable = actor === AUTO_STABLE_ACTOR && triggeringActor === AUTO_STABLE_ACTOR
+    && text.startsWith(AUTO_STABLE_FORCE_PREFIX);
+  if (!byOwner && !byAutoStable) fail('Only the repository owner or Android Auto Stable may force a stable promotion');
+  if (mainStatus !== 'ahead' && mainStatus !== 'identical') fail('A forced promotion commit is not on main');
+  if (!Number.isSafeInteger(runId) || runId < 1) fail('A forced promotion needs its own run id');
+  return { ciGate: FORCED_CI_GATE, forceReason: text, smokeRunId: runId };
+}
+
+/** The plan's CI gate provenance as promotion.json records it, or null when the channel does not allow it. */
+function gateRecord(channel, plan) {
+  const only = (...keys) => GATE_RECORD_KEYS.every((key) => keys.includes(key) || plan[key] === undefined);
+  const { ciGate } = CHANNELS[channel];
+  if (plan.ciGate === ciGate && ciGate === 'not-required') return only() ? { ciGate } : null;
+  if (plan.ciGate === ciGate) {
+    return only('pipelineRunId') && Number.isSafeInteger(plan.pipelineRunId) && plan.pipelineRunId >= 1
+      ? { ciGate, pipelineRunId: plan.pipelineRunId } : null;
+  }
+  if (channel === 'stable' && plan.ciGate === FORCED_CI_GATE) {
+    return only('forceReason', 'smokeRunId') && isForceReason(plan.forceReason)
+      && Number.isSafeInteger(plan.smokeRunId) && plan.smokeRunId === plan.runId
+      ? { ciGate: FORCED_CI_GATE, forceReason: plan.forceReason, smokeRunId: plan.smokeRunId } : null;
+  }
+  return null;
 }
 
 /** `aapt2 dump badging` facts the manifest and the version allocation must agree with. */
@@ -343,11 +413,8 @@ function finalizePromotion({ plan, apkBytes, badging, signerDigest, recipientPub
   const errors = [];
   if (!SHA256_HEX.test(String(plan.certificate))) errors.push('Expected signing certificate is not configured');
   if (signerDigest !== plan.certificate) errors.push('APK is not signed by the channel certificate');
-  const { ciGate } = CHANNELS[channel];
-  const pipelineMatches = ciGate === 'complete-pipeline'
-    ? Number.isSafeInteger(plan.pipelineRunId) && plan.pipelineRunId >= 1
-    : !Object.hasOwn(plan, 'pipelineRunId');
-  if (plan.ciGate !== ciGate || !pipelineMatches) errors.push('CI gate does not match the channel');
+  const gate = gateRecord(channel, plan);
+  if (!gate) errors.push('CI gate does not match the channel');
   let target = null;
   if (channel === 'sandbox') {
     try {
@@ -392,8 +459,7 @@ function finalizePromotion({ plan, apkBytes, badging, signerDigest, recipientPub
     workflow: PROMOTE_WORKFLOW,
     runId: plan.runId,
     runAttempt: plan.runAttempt,
-    ciGate,
-    ...(ciGate === 'complete-pipeline' && { pipelineRunId: plan.pipelineRunId }),
+    ...gate,
     versionTag: versionTag(channel, plan.versionCode),
     encryptedApk: `${name}.enc`,
     ...(target && { target }),
@@ -454,6 +520,9 @@ module.exports = {
   encryptForRecipient,
   finalizePromotion,
   findCompletePipelineRun,
+  forcedGateFor,
+  AUTO_STABLE_FORCE_PREFIX,
+  latestVersionTag,
   nextVersionCode,
   parseBadging,
   parseSignerDigest,
@@ -462,6 +531,7 @@ module.exports = {
   requireChannel,
   requireCommit,
   sandboxTarget,
+  stableApkSources,
   validateManifest,
   versionNameFor,
   versionTag,

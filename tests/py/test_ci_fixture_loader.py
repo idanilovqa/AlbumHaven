@@ -21,45 +21,84 @@ BOOTSTRAP_PATH = Path(__file__).parents[2] / "scripts" / "ci" / "bootstrap-windo
 
 @pytest.mark.parametrize("ready", [True, False])
 def test_prepare_relation_projection_uses_product_readiness_and_requires_success(monkeypatch, ready):
+    from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services import loose_track_store
+    from music_app.services import problematic_index
     from music_app.services import relation_projection_postgres as projection
 
     loader = _load_fixture_loader_module()
     calls = []
     database_url = "postgresql://album_haven_migrator_123@localhost/album_haven_ci_123"
     monkeypatch.setattr(projection, "ensure_relation_projection_ready", lambda config: (
-        calls.append(config) or {"ready": ready, "duration_ms": 12}
+        calls.append(("relations", config)) or {"ready": ready, "duration_ms": 12}
     ))
+    monkeypatch.setattr(gallery, "initialize_gallery_membership", lambda config: (
+        calls.append(("gallery", config)) or {"built": 2}
+    ))
+    monkeypatch.setattr(loose_track_store.LooseTrackStoreOwner, "prepare_now", lambda owner: (
+        calls.append(("loose", owner._config))
+    ))
+    monkeypatch.setattr(problematic_index, "prepare_for_serving", lambda repository: (
+        calls.append(("deploy step", repository._config))
+    ))
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": database_url}
     if ready:
         loader.prepare_relation_projection(database_url)
+        # The app starts as production does: published common scopes, a built Loose Tracks store and the
+        # deploy step done (FTC-COVERS-019P, FTC-GALLERY-STARTUP-005Q).
+        assert calls == [("relations", config), ("gallery", config), ("loose", config), ("deploy step", config)]
     else:
         with pytest.raises(RuntimeError, match="did not become ready"):
             loader.prepare_relation_projection(database_url)
-    assert calls == [{"ALBUM_HAVEN_APP_DATABASE_URL": database_url}]
+        assert calls == [("relations", config)]
 
 
 def test_prepare_relation_projection_rejects_non_fixture_database_before_builder(monkeypatch):
+    from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services import loose_track_store
+    from music_app.services import problematic_index
     from music_app.services import relation_projection_postgres as projection
 
     loader = _load_fixture_loader_module()
     monkeypatch.setattr(projection, "ensure_relation_projection_ready", lambda config: pytest.fail("unsafe builder call"))
+    monkeypatch.setattr(gallery, "initialize_gallery_membership", lambda config: pytest.fail("unsafe gallery call"))
+    monkeypatch.setattr(loose_track_store.LooseTrackStoreOwner, "prepare_now", lambda owner: pytest.fail("unsafe store call"))
+    monkeypatch.setattr(problematic_index, "prepare_for_serving", lambda repository: pytest.fail("unsafe deploy step"))
     with pytest.raises(ValueError):
         loader.prepare_relation_projection("postgresql://postgres@localhost/album_haven_core")
 
 
-def test_prepare_relation_projection_propagates_product_failure(monkeypatch):
+@pytest.mark.parametrize("failing", ["relations", "gallery", "loose", "deploy step"])
+def test_prepare_relation_projection_propagates_product_failure(monkeypatch, failing):
+    from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services import loose_track_store
+    from music_app.services import problematic_index
     from music_app.services import relation_projection_postgres as projection
 
-    def fail(config):
+    def fail(_value):
         raise RuntimeError("publication failed")
 
-    monkeypatch.setattr(projection, "ensure_relation_projection_ready", fail)
+    monkeypatch.setattr(projection, "ensure_relation_projection_ready",
+                        fail if failing == "relations" else lambda config: {"ready": True})
+    order = ["relations", "gallery", "loose", "deploy step"]
+
+    def after_failure(step):
+        return lambda _value: pytest.fail(f"{step} after a failed publication") if order.index(step) > order.index(
+            failing) else None
+
+    monkeypatch.setattr(gallery, "initialize_gallery_membership",
+                        fail if failing == "gallery" else after_failure("gallery"))
+    monkeypatch.setattr(loose_track_store.LooseTrackStoreOwner, "prepare_now",
+                        fail if failing == "loose" else after_failure("loose"))
+    monkeypatch.setattr(problematic_index, "prepare_for_serving",
+                        fail if failing == "deploy step" else after_failure("deploy step"))
     with pytest.raises(RuntimeError, match="publication failed"):
         _load_fixture_loader_module().prepare_relation_projection(
             "postgresql://album_haven_migrator_123@localhost/album_haven_ci_123"
         )
 
 
-@pytest.mark.parametrize("configured,explicit,expected", [(None, None, "missing"), ("ready", None, "ready"), ("ready", "missing", "missing")])
+@pytest.mark.parametrize("configured,explicit,expected", [(None, None, "missing"), ("ready", None, "ready"), ("ready", "missing", "missing"), (None, "deploy", "deploy")])
 def test_fixture_cli_forwards_relation_projection_mode(monkeypatch, tmp_path, configured, explicit, expected):
     import sys
 
@@ -88,6 +127,48 @@ def test_invalid_relation_projection_mode_fails_before_database_access(tmp_path)
             relation_projection="unknown",
             connect=lambda _: pytest.fail("invalid mode reached database"),
         )
+
+
+def test_settle_database_maintenance_vacuums_and_analyzes_every_application_table() -> None:
+    loader = _load_fixture_loader_module()
+    statements = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, statement, params=None):
+            statements.append((statement, params))
+            return self
+
+        def fetchall(self):
+            return [("app", "accounts"), ("library", "local_relation_views")]
+
+    connected = []
+    loader.settle_database_maintenance(
+        "postgresql://album_haven_migrator_123@localhost/album_haven_ci_123",
+        connect=lambda url, **kwargs: connected.append(kwargs) or Connection(),
+    )
+
+    # VACUUM cannot run in a transaction block.
+    assert connected == [{"autocommit": True}]
+    assert statements[0][1] == (list(loader._APPLICATION_SCHEMAS),)
+    vacuum = statements[1][0].as_string(None)
+    assert vacuum == 'vacuum (analyze) "app"."accounts", "library"."local_relation_views"'
+
+
+def test_load_fixture_profile_settles_maintenance_after_every_preparation() -> None:
+    loader = _load_fixture_loader_module()
+    source = Path(loader.__file__).read_text(encoding="utf-8")
+    load_source = source[source.index("def load_fixture_profile(") : source.index("def settle_database_maintenance(")]
+
+    # Last, after the projections: an app started on the loaded database finds no autovacuum work pending.
+    settle_index = load_source.index("settle_database_maintenance(database_url, connect=connect)")
+    assert load_source.index("prepare_relation_projection(database_url)") < settle_index
+    assert load_source.index("prepare_deploy_state(database_url)") < settle_index
 
 
 def _load_fixture_loader_module() -> ModuleType:
@@ -1797,6 +1878,8 @@ def test_loader_replace_existing_resets_normal_product_tables_inside_load_transa
         assert connection.events == ["begin", "commit"]
         prepared.append(database_url)
     monkeypatch.setattr(loader, "prepare_relation_projection", prepare)
+    monkeypatch.setattr(loader, "settle_database_maintenance", lambda _url, **_kwargs: events.append(
+        ("settled", len(prepared), list(connection.events))))
 
     loader.load_fixture_profile(
         fixture_root=fixture_root,
@@ -1807,6 +1890,8 @@ def test_loader_replace_existing_resets_normal_product_tables_inside_load_transa
         connect=lambda _url: connection,
     )
 
+    # Maintenance settles last: after the load committed and after any projection preparation.
+    assert events.pop() == ("settled", 1 if relation_projection == "ready" else 0, ["begin", "commit"])
     assert events == ["identity", "reset"]
     assert connection.events == ["begin", "commit"]
     assert [statement for statement, _parameters in connection.executed[:3]] == [
@@ -1956,6 +2041,12 @@ def test_bootstrap_preflight_skips_noop_service_reconfiguration() -> None:
     assert "if ($service.Status -ne 'Running')" in source
 
 
+def test_bootstrap_sql_errors_do_not_quote_the_statement() -> None:
+    source = BOOTSTRAP_PATH.read_text(encoding="utf-8")
+    runner = source.split("function Invoke-PsqlText", 1)[1].split("\nfunction ", 1)[0]
+    assert "-v VERBOSITY=terse" in runner
+
+
 def test_bootstrap_preflight_prefers_ready_loopback_server_and_fails_closed(
     tmp_path: Path,
 ) -> None:
@@ -2014,6 +2105,7 @@ function Set-Service { $script:serviceCalls += 'set' }
 function Start-Service { $script:serviceCalls += 'start'; $env:TEST_POSTGRES_READY = '1' }
 function Start-Sleep {}
 $ServiceName = 'postgresql-x64-18'
+$onGithubActions = $true
 $ExpectedMajorVersion = '18'
 $HostName = 'localhost'
 $Port = 5432
@@ -2039,7 +2131,11 @@ function Invoke-Scenario(
     }
 }
 
+$onGithubActions = $false
+$unavailableLocally = Invoke-Scenario $false '18.0' '180000' $false
+$onGithubActions = $true
 [ordered]@{
+    unavailableLocally = $unavailableLocally
     ready = Invoke-Scenario $true '18.0' '180000' $false
     unavailable = Invoke-Scenario $false '18.0' '180000' $false
     wrongClientMajor = Invoke-Scenario $true '17.0' '180000' $false
@@ -2068,6 +2164,8 @@ function Invoke-Scenario(
     assert outcomes["ready"] == {"ok": True, "calls": [], "error": ""}
     assert outcomes["unavailable"]["ok"] is True
     assert outcomes["unavailable"]["calls"] == ["get", "start"]
+    assert outcomes["unavailableLocally"]["ok"] is False
+    assert outcomes["unavailableLocally"]["calls"] == [], "no service is read or changed outside GitHub Actions"
     assert outcomes["wrongClientMajor"]["ok"] is False
     assert "client version" in outcomes["wrongClientMajor"]["error"].casefold()
     assert outcomes["wrongServerMajor"]["ok"] is False
@@ -2086,7 +2184,19 @@ def test_bootstrap_contract_uses_strict_suffixed_database_and_role_names(tmp_pat
         "migrator": "album_haven_migrator_run_123_attempt_2_python_windows",
         "app": "album_haven_app_run_123_attempt_2_python_windows",
         "readonly": "album_haven_readonly_run_123_attempt_2_python_windows",
+        "cloner": "album_haven_cloner_run_123_attempt_2_python_windows",
     }
+    # The cloner owns only this job's databases and its golden images, and is never handed to the app.
+    assert contract["privilegeProbes"]["cloner"]["deny"] == ["superuser", "createrole", "replication", "bypassrls"]
+    assert contract["teardown"]["dropImageDatabases"] == [
+        "album_haven_ci_run_123_attempt_2_python_windows_img_started",
+        "album_haven_ci_run_123_attempt_2_python_windows_img_ready",
+        "album_haven_ci_run_123_attempt_2_python_windows_img_deploy",
+        "album_haven_ci_run_123_attempt_2_python_windows_img_missing",
+    ]
+    assert contract["githubEnvExports"]["DATABASE_IMAGE_CLONER_URL"].endswith(
+        "/postgres"
+    ) and "album_haven_cloner_run_123_attempt_2_python_windows@" in contract["githubEnvExports"]["DATABASE_IMAGE_CLONER_URL"]
     assert contract["appPrivilegeMode"] == "Direct"
     assert _bootstrap_contract(tmp_path, AppPrivilegeMode="Inherited")["appPrivilegeMode"] == "Inherited"
 
@@ -2204,6 +2314,7 @@ def test_bootstrap_contract_defines_least_privilege_positive_and_negative_probes
     assert contract["privilegeProbes"] == {
         "migrator": {"allow": ["create-schema", "temporary-table", "select", "insert", "update", "delete", "sequence-usage"], "deny": ["superuser", "createdb", "createrole", "replication", "bypassrls"]},
         "app": {"allow": ["connect", "temporary-table", "schema-usage", "select", "insert", "update", "sequence-usage"], "deny": ["create-schema", "truncate", "references", "trigger", "ops-write"]},
+        "cloner": {"allow": ["createdb", "own-job-databases"], "deny": ["superuser", "createrole", "replication", "bypassrls"]},
         "readonly": {"allow": ["connect", "schema-usage", "select"], "deny": ["temporary-table", "insert", "update", "delete", "truncate", "sequence-usage"]},
     }
 
@@ -2250,7 +2361,13 @@ def test_bootstrap_contract_limits_teardown_to_exact_owned_database_and_roles(tm
     assert contract["teardown"] == {
         "terminateDatabase": "album_haven_ci_run_123_attempt_2_python_windows",
         "dropDatabase": "album_haven_ci_run_123_attempt_2_python_windows",
-        "dropRoles": ["album_haven_app_run_123_attempt_2_python_windows", "album_haven_readonly_run_123_attempt_2_python_windows", "album_haven_migrator_run_123_attempt_2_python_windows"],
+        "dropImageDatabases": [
+            "album_haven_ci_run_123_attempt_2_python_windows_img_started",
+            "album_haven_ci_run_123_attempt_2_python_windows_img_ready",
+            "album_haven_ci_run_123_attempt_2_python_windows_img_deploy",
+            "album_haven_ci_run_123_attempt_2_python_windows_img_missing",
+        ],
+        "dropRoles": ["album_haven_app_run_123_attempt_2_python_windows", "album_haven_readonly_run_123_attempt_2_python_windows", "album_haven_cloner_run_123_attempt_2_python_windows", "album_haven_migrator_run_123_attempt_2_python_windows"],
         "stateRequired": True,
         "rejectUnownedTargets": True,
     }
@@ -2275,10 +2392,11 @@ def test_bootstrap_teardown_rejects_unowned_pgpass_before_filesystem_deletion(tm
                     "migrator": "album_haven_migrator_run_123_attempt_2_python_windows",
                     "app": "album_haven_app_run_123_attempt_2_python_windows",
                     "readonly": "album_haven_readonly_run_123_attempt_2_python_windows",
+                    "cloner": "album_haven_cloner_run_123_attempt_2_python_windows",
                 },
                 "pgpass": str(victim),
                 "host": "localhost",
-                "port": 5432,
+                "port": 54329,
             }
         ),
         encoding="utf-8",
@@ -2303,6 +2421,8 @@ def test_bootstrap_teardown_rejects_unowned_pgpass_before_filesystem_deletion(tm
             str(tmp_path / "github.env"),
             "-StatePath",
             str(state_path),
+            "-Port",
+            "54329",
         ],
         capture_output=True,
         encoding="utf-8",
@@ -2338,7 +2458,7 @@ def test_bootstrap_contract_keeps_pgpass_scoped_and_exports_passwordless_urls(tm
     ).casefold()
     exports = contract["githubEnvExports"]
     assert exports["PGPASSFILE"] == str(pgpass_path)
-    assert all("@localhost/album_haven_ci_run_123_attempt_2_python_windows" in value for key, value in exports.items() if key.endswith("DATABASE_URL"))
+    assert all("@localhost:5432/album_haven_ci_run_123_attempt_2_python_windows" in value for key, value in exports.items() if key.endswith("DATABASE_URL"))
     assert not any(
         ":" in value.split("://", 1)[1].split("@", 1)[0]
         for key, value in exports.items()
@@ -2408,3 +2528,62 @@ def test_fixture_cli_inherits_opt_in_calibration(monkeypatch):
     monkeypatch.setenv("ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET", "production-calibration")
     monkeypatch.setattr("sys.argv", ["loader", "--fixture-root", ".", "--profile", "synthetic-large-library", "--database-url", "unused"])
     assert loader._parse_args().synthetic_scale_preset == "production-calibration"
+
+
+def test_prepare_deploy_state_runs_only_the_production_deploy_step(monkeypatch):
+    """The cold-start target's state: the deploy step (scripts/prepare_duplicate_results.py) and nothing
+    else, so relationships and gallery scopes stay for the app's first start."""
+    from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services import loose_track_store
+    from music_app.services import problematic_index
+    from music_app.services import relation_projection_postgres as projection
+
+    database_url = "postgresql://album_haven_migrator_123@localhost/album_haven_ci_123"
+    calls = []
+    monkeypatch.setattr(projection, "ensure_relation_projection_ready", lambda config: pytest.fail("relations built"))
+    monkeypatch.setattr(gallery, "initialize_gallery_membership", lambda config: pytest.fail("gallery scopes built"))
+    monkeypatch.setattr(problematic_index, "prepare_for_serving", lambda repository, **_kwargs: calls.append(
+        ("problematic", repository._config)))
+    monkeypatch.setattr(loose_track_store, "prepare", lambda *_args, **_kwargs: calls.append(("loose", None)))
+    ready = {"problematic_index": "ready", "duplicate_results": "ready", "changed_albums_waiting": 0,
+             "changed_loose_groups_waiting": 0}
+    monkeypatch.setattr(problematic_index, "serving_readiness", lambda _repository: dict(ready))
+    monkeypatch.setattr(loose_track_store, "serving_readiness", lambda _context: "ready")
+
+    _load_fixture_loader_module().prepare_deploy_state(database_url)
+
+    assert calls == [("problematic", {"ALBUM_HAVEN_APP_DATABASE_URL": database_url}), ("loose", None)]
+
+    monkeypatch.setattr(loose_track_store, "serving_readiness", lambda _context: "building")
+    with pytest.raises(RuntimeError, match="deploy step did not become ready"):
+        _load_fixture_loader_module().prepare_deploy_state(database_url)
+    with pytest.raises(ValueError):
+        _load_fixture_loader_module().prepare_deploy_state("postgresql://postgres@localhost/album_haven_core")
+
+
+def test_loader_directory_cache_binds_the_same_paths_and_still_rejects_link_escapes(tmp_path: Path) -> None:
+    loader = _load_fixture_loader_module()
+    root = (tmp_path / "fixture").resolve()
+    album = root / "media" / "Artist" / "Album"
+    album.mkdir(parents=True)
+    (album / "01.mp3").write_bytes(b"tagged")
+    outside = tmp_path / "outside.mp3"
+    outside.write_bytes(b"private")
+    cache: dict[Path, Path] = {}
+    for relative in ("media/Artist/Album/01.mp3", "media/Artist/Album/02.mp3", "media/Artist/Missing/03.mp3"):
+        record = {"trackRef": "t", "privatePath": relative}
+        cached = loader.bind_fixture_record_to_extracted_root("local_track_files", record, root, None, cache)
+        uncached = loader.bind_fixture_record_to_extracted_root("local_track_files", record, root)
+        assert cached == uncached
+    assert cached["absolutePrivatePath"] == str(root / "media" / "Artist" / "Missing" / "03.mp3")
+    assert loader.bind_fixture_record_to_extracted_root(
+        "local_track_files", {"privatePath": "media/Artist/Album/01.mp3"}, root, None, cache,
+    )["fileSizeBytes"] == len(b"tagged")
+    try:
+        (album / "escape.mp3").symlink_to(outside)
+    except OSError:
+        pytest.skip("creating a file symlink needs a privilege this account lacks")
+    with pytest.raises(ValueError, match="escapes the fixture root"):
+        loader.bind_fixture_record_to_extracted_root(
+            "local_track_files", {"privatePath": "media/Artist/Album/escape.mp3"}, root, None, cache,
+        )

@@ -325,7 +325,7 @@ test('root gallery continuation uses the approved 800/1200 timing contract', () 
   assert.doesNotMatch(spec, /continuationDuration\)\.toBeLessThan\(3000\)/);
 });
 
-test('PR gallery traversal gates memory while soak gates decoded-cover timings', () => {
+test('gallery traversal gates memory and decoded-cover timings in PR and soak modes', () => {
   const spec = readRepoFile(
     'tests/e2e/syntheticLargeLibrary/longSessionGalleryMemory.spec.js',
   );
@@ -339,15 +339,16 @@ test('PR gallery traversal gates memory while soak gates decoded-cover timings',
   assert.match(spec, /catch \(error\) \{\s*firstVisibleDecodedError = error;\s*\}/);
   assert.match(
     spec,
-    /if \(SOAK_MODE && firstVisibleDecodedError\) \{\s*expectTimingBudgetOutcome\(\s*expect,\s*firstVisibleDecodedTiming,/,
+    /if \(firstVisibleDecodedError\) \{\s*expectTimingBudgetOutcome\(\s*expect,\s*firstVisibleDecodedTiming,/,
   );
+  assert.match(spec, /expectTimingBudgetOutcome\(expect, firstVisibleDecodedTiming,/);
   assert.match(spec, /expectTimingBudgetOutcome\(expect, slowestWindowRecoveryTiming,/);
   assert.match(spec, /const TRAVERSAL_STEPS = SOAK_MODE \? 400 : 160/);
   assert.match(spec, /const TRAVERSAL_CYCLES = SOAK_MODE \? 2 : 1/);
-  assert.match(spec, /firstVisibleCoverReadinessGated: SOAK_MODE/);
-  assert.match(spec, /windowRecoveryBudgetGated: SOAK_MODE/);
+  assert.match(spec, /firstVisibleCoverReadinessGated: true/);
+  assert.match(spec, /windowRecoveryBudgetGated: true/);
   assert.match(spec, /memoryBoundsGated: true/);
-  assert.match(spec, /TODO\(E3\): make decoded-cover budgets blocking in PR mode/);
+  assert.doesNotMatch(spec, /DIAGNOSTIC ONLY/);
   assert.doesNotMatch(spec, /diagnosticOnly: true/);
 
   const firstStart = spec.indexOf('const firstVisibleDecodedStartedAt = performance.now();');
@@ -769,8 +770,10 @@ test('performance response collection propagates JSON parse failures', () => {
     'export function isRootAlbumsViewDataResponse',
   );
 
-  assert.match(collector, /responseJsonPromises\.push\(response\.json\(\)\)/);
-  assert.doesNotMatch(collector, /response\.json\(\)\.catch/);
+  // Keyed by the request sent during the action, then its response read whenever Playwright delivers it.
+  assert.match(collector, /page\.on\('request', collectRequest\)/);
+  assert.match(collector, /\(await request\.response\(\)\)\?\.json\(\)/);
+  assert.doesNotMatch(collector, /\.json\(\)\.catch/);
   assert.doesNotMatch(collector, /__response_json_error/);
 });
 
@@ -1001,6 +1004,23 @@ test('scan metadata search readiness is one atomic page condition with exact evi
   assert.match(searchStep, /SCAN_METADATA_SEARCH_BUDGET/);
 });
 
+// P9-PERFTEST-005: each scan target evaluates against ids of its own; scan-interaction.responseMs is scan-page's.
+test('scan targets do not share the one-second interaction budget id', () => {
+  const spec = readRepoFile('tests/e2e/scanPerformance/scanPerformance.spec.js');
+  assert.equal((spec.match(/'scan-interaction\.responseMs'/g) || []).length, 1);
+  // A recorded outcome is evaluated against the budget of the id it records.
+  const recorded = [...spec.matchAll(/recordTerminalTimingOutcome\('([a-z-]+\.[A-Za-z]+)', '[A-Za-z]+', expectTimingBudget\(\s*expect\.soft,\s*[^,]+,\s*scanTimingBudget\('([a-z-]+\.[A-Za-z]+)'\),/g)];
+  for (const [, recordedId, budgetId] of recorded) assert.equal(budgetId, recordedId);
+  assert.deepEqual(recorded.map((match) => match[1]), [
+    'scan-cold.activeBackStableMs',
+    'scan-cold.activeBackReadyMs',
+    'scan-cold.resumeBrowseStableMs',
+    'scan-cold.resumeBrowseReadyMs',
+    'scan-metadata.cachedBrowseReadyMs',
+    'scan-metadata.cachedBrowseStableMs',
+  ]);
+});
+
 test('Scan Page Back requires an immediate stable complete top gallery', () => {
   const spec = readRepoFile('tests/e2e/scanPerformance/scanPerformance.spec.js');
   const actions = readRepoFile('tests/e2e/actions/scanPageActions.js');
@@ -1019,7 +1039,7 @@ test('Scan Page Back requires an immediate stable complete top gallery', () => {
   assert.match(backStep, /scanPageActions\.waitForBrowseContext\(/);
   assert.match(backStep, /scanPageActions\.finishGalleryExitObservation\(restoredBackObservation\)/);
   assert.match(backStep, /restoredBackExit\.firstReadyMs/);
-  assert.match(backStep, /STRICT_ONE_SECOND_BUDGET/);
+  assert.match(backStep, /SCAN_PAGE_INTERACTION_BUDGET/);
   assert.doesNotMatch(backStep, /waitForTimeout/);
   assert.match(actions, /result\.finalSample\.loaderVisible\)\.toBe\(false\)/);
   assert.match(actions, /result\.finalSample\.scrollTop\)\.toBe\(0\)/);
@@ -1108,6 +1128,15 @@ test('search auto-selection timing stops at the visible tree selection before fu
   assert.match(measurementSection, /waitForSidebarSelection[\s\S]*?\)\s*\)\s*\);\s*$/);
 });
 
+// P9-PERFTEST-004: no budget id is recorded by two targets; selected-artist records only its own.
+test('selected-artist records only selected-artist budget ids', () => {
+  const selectedArtist = readRepoFile('tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js');
+  const budgetIds = [...selectedArtist.matchAll(/performanceTimingBudget\(\s*[`'"]([^`'"]+)[`'"]/g)]
+    .map((match) => match[1]);
+  assert.ok(budgetIds.length >= 6);
+  assert.deepEqual(budgetIds.filter((metricId) => !metricId.startsWith('selected-artist.')), []);
+});
+
 test('focused selected-artist and root browse reports own complete terminal timing evidence', () => {
   const selectedArtist = readRepoFile('tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js');
   const rootBrowse = readRepoFile('tests/e2e/syntheticLargeLibrary/rootAlbumBrowse.spec.js');
@@ -1122,6 +1151,8 @@ test('focused selected-artist and root browse reports own complete terminal timi
     'selected-artist.notificationDrawerOpenMs',
     'selected-artist.notificationDrawerCloseMs',
     'selected-artist.galleryReturnMs',
+    'selected-artist.coldHomeMs',
+    'selected-artist.albumDetailsCloseMs',
     'root-album-browse.rootAlbumBrowseApiMs',
   ]) {
     assert.match(`${selectedArtist}\n${rootBrowse}\n${fixtures}`, new RegExp(metricId.replaceAll('.', '\\.')));
@@ -1134,23 +1165,23 @@ test('focused selected-artist and root browse reports own complete terminal timi
   assert.match(rootBrowse, /recordContractCompletion\(\)/);
 });
 
-test('focused rules report maps all five observations to the approved utility-rules timing IDs', () => {
-  const spec = readRepoFile('tests/e2e/syntheticLargeLibrary/utilityRules.spec.js');
-  const fixtures = readRepoFile('tests/e2e/support/performanceFixtures.js');
-  const metricIds = [
-    'utility-rules-local-managed-chrome.rulesReadyMs',
-    'utility-rules-local-managed-chrome.loopsReadyMs',
-    'utility-rules-local-managed-chrome.logHistoryReadyMs',
-    'utility-rules-local-managed-chrome.integrationsReadyMs',
-    'utility-rules-local-managed-chrome.appearanceReadyMs',
-  ];
+// P9-PERFTEST-003: utility-rules is the one Rules target; it took over the focused target's Rules API checks.
+test('utility-rules records all five approved Rules timing IDs and checks the Rules API response', () => {
+  const spec = readRepoFile('tests/e2e/syntheticLargeLibrary/utilitiesResponsiveness.spec.js');
+  const benchmarks = readRepoFile('tests/e2e/helpers/syntheticPerformanceBenchmark.js');
+  const rulesBenchmark = benchmarks.slice(
+    benchmarks.indexOf('export const UTILITY_RULES_LOCAL_BENCHMARK'),
+    benchmarks.indexOf('export const', benchmarks.indexOf('export const UTILITY_RULES_LOCAL_BENCHMARK') + 1),
+  );
 
-  for (const metricId of metricIds) {
-    assert.match(`${spec}\n${fixtures}`, new RegExp(metricId.replaceAll('.', '\\.')));
+  assert.match(rulesBenchmark, /id: 'utility-rules-local-managed-chrome'/);
+  for (const key of ['rulesReadyMs', 'loopsReadyMs', 'logHistoryReadyMs', 'integrationsReadyMs', 'appearanceReadyMs']) {
+    assert.match(rulesBenchmark, new RegExp(`key: '${key}'`));
   }
-  assert.match(spec, /RULES_TIMING_BUDGETS\[definition\.key\]/);
-  assert.equal((spec.match(/recordTerminalTimingOutcome\(/g) || []).length, 2);
-  assert.match(spec, /recordContractCompletion\(\)/);
+  assert.match(spec, /evaluateUtilityRulesLocalBenchmark\(rawMetrics\)/);
+  assert.match(spec, /expect\(rulesPayload\.ok\)\.toBe\(true\)/);
+  assert.match(spec, /Array\.isArray\(rulesPayload\.ignored_version_keys\)/);
+  assert.equal(fs.existsSync(path.join(repoRoot, 'tests/e2e/syntheticLargeLibrary/utilityRules.spec.js')), false);
 });
 
 test('cached and add-album scan cases publish their measured timing as terminal evidence', () => {
@@ -1538,12 +1569,14 @@ test('reload continuity E2E measures explicit Play startup and a long uninterrup
   assert.match(spec, /expectTimingBudget\([\s\S]*PLAYBACK_START_TIMING_BUDGET/);
   assert.match(spec, /const explicitPlayMark = await playbackEvidence\.playbackMark\(\)/);
   assert.match(spec, /const explicitPlayStartedAtMs = await page\.evaluate/);
-  assert.match(spec, /evidence\.observedAtMs - explicitPlayStartedAtMs/);
+  // Press to sound ends at the song's first rendered frame, through the shared click-to-sound rule.
+  assert.match(spec, /clickToSoundTiming\(\{[\s\S]*startedAtMs: explicitPlayStartedAtMs[\s\S]*evidence,/);
+  assert.doesNotMatch(spec, /observedAtMs - explicitPlayStartedAtMs/);
   assert.match(spec, /seconds: LONG_SUSTAINED_PLAYBACK_SECONDS/);
 });
 
 test('playback-start spec and report retain the owner-approved budget without the intentional gate', () => {
-  const spec = readRepoFile('tests/e2e/performance/playbackStart.spec.js');
+  const spec = readRepoFile('tests/e2e/performance/albumPlaybackStart.spec.js');
   const fixtures = readRepoFile('tests/e2e/support/performanceFixtures.js');
 
   assert.match(spec, /evaluatePlaybackStartBudget\(summary\)/);
@@ -1557,7 +1590,7 @@ test('playback-start spec and report retain the owner-approved budget without th
   assert.doesNotMatch(fixtures, /pending-owner-approval/);
 });
 
-test('playback-start timing ends at exact rendered sample evidence after UI readiness', async () => {
+test('playback-start timing ends at the pressed song\'s first rendered frame once the UI shows it playing', async () => {
   const moduleUrl = pathToFileURL(path.join(
     repoRoot,
     'tests/e2e/helpers/playbackStartPerformanceHelpers.js',
@@ -1649,11 +1682,13 @@ test('playback-start timing ends at exact rendered sample evidence after UI read
         },
         async waitForTrackPlaybackEvidence() {
           return {
+            path: track.path,
             pcmFrames: 1,
             finiteSamples: 2,
             nonZeroSamples: 2,
             peakSample: 0.5,
             renderedFrameDelta: 128,
+            firstFrameAtMs: browserCompletion.completedAtMs,
             observedAtMs: browserCompletion.completedAtMs + 25,
           };
         },
@@ -1667,7 +1702,9 @@ test('playback-start timing ends at exact rendered sample evidence after UI read
     });
 
     assert.equal(waitForFunctionCalls, 1);
-    assert.equal(result.completedAtMs, browserCompletion.completedAtMs + 25);
+    assert.equal(result.completedAtMs, browserCompletion.completedAtMs, 'the first rendered frame ends it');
+    assert.equal(result.elapsedMs, result.completedAtMs - result.startedAtMs);
+    assert.equal(result.observedAtMs, browserCompletion.completedAtMs + 25, 'the later reading is only reported');
   } finally {
     if (originalState === undefined) delete globalThis.state;
     else globalThis.state = originalState;
@@ -1983,14 +2020,20 @@ test('broad Problematic Files benchmark retains timing classification before its
   const coldBlock = spec.slice(coldStart, coldEnd);
   assert.ok(spec.indexOf('await galleryActions.goto();') < coldStart);
   assert.ok(coldEnd > coldStart, 'A document navigation must discard frontend state before the warm-server open.');
+  const captureStart = spec.indexOf('capture = observeProblematicDetails(page)');
+  const warmOpen = spec.indexOf("stepLogger.step('Open Settings and wait for Problematic Files to become ready'");
+  assert.ok(captureStart > coldEnd, 'Rapid-jump evidence must observe only the document retained after the cold reset.');
+  assert.ok(warmOpen > captureStart, 'Install evidence capture before the retained document opens Problematic Files.');
   assert.match(coldBlock, /measureProblematicFilesSettingsOpenWithNetworkEvidence\(/);
   assert.match(coldBlock, /readCompletedResponseDurationMs\(coldResponse\)/);
   assert.match(coldBlock, /await coldResponse\.text\(\)/);
   assert.match(coldBlock, /new TextEncoder\(\)\.encode\(coldResponseBody\)\.byteLength/);
-  assert.match(coldBlock, /projection_cache_status[^\n]+toBe\('bounded'\)/);
-  assert.match(coldBlock, /completeSummaryResponse\.text\(\)/);
-  assert.match(coldBlock, /JSON\.parse\(completeResponseBody\)/);
-  assert.match(coldBlock, /evaluateProblematicFilesDatasetContract\(/);
+  assert.match(coldBlock, /projection_cache_status[^\n]+toBe\('indexed'\)/);
+  // The list is paged (BUGFIX-14): the cold open reads one page, and the dataset contract is checked on the
+  // pages the list loads as it scrolls to its end.
+  assert.match(coldBlock, /summaryRequestCount, 'One first page only'\)\.toBe\(1\)/);
+  assert.doesNotMatch(spec, /completeSummaryResponse/);
+  assert.match(spec, /scrollListToEnd\(\)[\s\S]{0,1200}evaluateProblematicFilesDatasetContract\(/);
   assert.match(coldBlock, /coldInitialDetail\.key\)\.toBe\(coldFirstSummaryItem\.key\)/);
   assert.doesNotMatch(spec, /page\.goto\(PROBLEMATIC_FILES_PATHNAME/);
   assert.doesNotMatch(spec, /page\.request\.get/);
@@ -2015,6 +2058,122 @@ test('replacement evidence follows the promoted open when an earlier same-track 
   });
 });
 
+
+test('FTC-PLAYER-013 takes a prepared stream only after its refresh-only probe answered, with every other assertion', async () => {
+  const helperUrl = pathToFileURL(
+    path.join(repoRoot, 'tests/e2e/helpers/gaplessPlaybackHelpers.js'),
+  ).href;
+  const { assertActiveReplacementContract } = await import(helperUrl);
+  const expect = (actual, message) => ({
+    toBe: (wanted) => assert.equal(actual, wanted, message),
+    toBeNull: () => assert.equal(actual, null, message),
+    toBeTruthy: () => assert.ok(actual, message),
+    toBeGreaterThan: (least) => assert.ok(actual > least, message),
+    toBeGreaterThanOrEqual: (least) => assert.ok(actual >= least, message),
+  });
+  const track = 'C:/Music/prepared.flac';
+  const stream = { generation: 1, streamId: 2 };
+  const open = {
+    direction: 'sent', type: 'open', role: 'continuity', path: track, sampleRate: 48_000, ...stream,
+  };
+  const decoded = {
+    direction: 'received', type: 'pcm', frameCount: 48_000, finiteSamples: 96_000, nonZeroSamples: 9, peakSample: 0.5,
+    ...stream,
+  };
+  const probe = { direction: 'sent', type: 'probe', requestId: 9, path: track, authorityOnly: true };
+  const answer = { direction: 'received', type: 'probe-result', requestId: 9 };
+  const promote = { direction: 'sent', type: 'promote', ...stream };
+  const run = ({ prior = [open, decoded], events = [probe, answer, promote], after = {} } = {}) => (
+    assertActiveReplacementContract(expect, {
+      activeSocketCount: 1,
+      socketCount: 1,
+      beforeDiagnostics: { underruns: 0, generation: 1 },
+      afterDiagnostics: {
+        underruns: 0, generation: 1, paused: false, mode: 'playing', lastError: null,
+        renderedPcmEvidence: { streamId: 2, nonZeroSamples: 9, peakSample: 0.5 },
+        ...after,
+      },
+      events,
+      priorEvents: prior,
+      lifecycle: { sameContext: true, sameNode: true, sameSocket: true, contextState: 'running' },
+      path: track,
+    })
+  );
+
+  run();
+  run({ prior: [], events: [open, decoded, promote] });
+  const refused = {
+    'no probe after the click': { events: [promote] },
+    'a probe before the click': { prior: [open, decoded, probe, answer], events: [promote] },
+    'a probe that reads the rate': { events: [{ ...probe, authorityOnly: false }, answer, promote] },
+    'no answer': { events: [probe, promote] },
+    'another probe answered': { events: [probe, { ...answer, requestId: 8 }, promote] },
+    'promoted before the answer': { events: [probe, promote, answer] },
+    'not prepared for that track': { prior: [{ ...open, path: 'C:/Music/other.flac' }, decoded] },
+    'a prepared stream already closed': { prior: [open, decoded, { ...promote, type: 'close' }] },
+    'under a second decoded': { prior: [open, { ...decoded, frameCount: 47_999 }] },
+    'another stream sounding': { after: { renderedPcmEvidence: { streamId: 3, nonZeroSamples: 9, peakSample: 0.5 } } },
+    'an underrun': { after: { underruns: 1 } },
+    'a new generation': { after: { generation: 2 } },
+  };
+  for (const [name, change] of Object.entries(refused)) {
+    assert.throws(() => run(change), assert.AssertionError, name);
+  }
+});
+
+test('FTC-PLAYER-028/029 switch evidence rejects silence, a restart, a wrong song and a title that does not stay', async () => {
+  const helperUrl = pathToFileURL(
+    path.join(repoRoot, 'tests/e2e/helpers/gaplessPlaybackHelpers.js'),
+  ).href;
+  const { assertSwitchKeepsSongSounding } = await import(helperUrl);
+  const expect = (actual, message) => ({
+    toBe: (wanted) => assert.equal(actual, wanted, message),
+    toBeNull: () => assert.equal(actual, null, message),
+    toBeGreaterThan: (least) => assert.ok(actual > least, message),
+    toBeGreaterThanOrEqual: (least) => assert.ok(actual >= least, message),
+    toBeLessThan: (most) => assert.ok(actual < most, message),
+  });
+  const pressed = { path: 'new.mp3', title: 'New Song' };
+  const run = ({ waiting = {}, playsOn = true, last = {}, after = {} } = {}) => {
+    const samples = Array.from({ length: 60 }, (_, index) => ({
+      at: index * 10, currentPath: 'old.mp3', currentStreamId: 1, currentTime: playsOn ? index / 100 : 0,
+      generation: 1, mode: 'playing', paused: false, title: 'Artist - Old Song /', ...waiting,
+    }));
+    samples.push({
+      at: 600, currentPath: pressed.path, currentStreamId: 2, currentTime: 0, generation: 1, mode: 'playing',
+      paused: false, title: 'Artist - New Song /', ...last,
+    });
+    assertSwitchKeepsSongSounding(expect, {
+      before: { currentStreamId: 1, generation: 1, underruns: 0 },
+      after: {
+        currentStreamId: 2, generation: 1, underruns: 0, lastError: null, seekSilentFrames: 0,
+        seekCapture: { outgoing: { frames: 1, left: [0.2], right: [0.2] } },
+        renderedPcmEvidence: { streamId: 2, nonZeroSamples: 4, peakSample: 0.5 },
+        ...after,
+      },
+      pressed,
+      samples,
+    });
+  };
+
+  run();
+  const refused = {
+    'a pause': { waiting: { paused: true } },
+    'a restart': { waiting: { generation: 2 } },
+    'a wait for audio': { waiting: { mode: 'buffering' } },
+    'a place that stands still': { playsOn: false },
+    'another song': { last: { currentPath: 'other.mp3' } },
+    'the old title back': { last: { title: 'Artist - Old Song /' } },
+    'the pressed title before its song sounds': { waiting: { title: 'Artist - New Song /' } },
+    'a title that only contains it': { last: { title: 'Artist - Brand New Song /' } },
+    'an underrun': { after: { underruns: 1 } },
+    'silence before the switch': { after: { seekCapture: { outgoing: { frames: 1, left: [0], right: [0] } } } },
+    'a silent new song': { after: { renderedPcmEvidence: { streamId: 2, nonZeroSamples: 0, peakSample: 0 } } },
+  };
+  for (const [name, change] of Object.entries(refused)) {
+    assert.throws(() => run(change), assert.AssertionError, name);
+  }
+});
 
 test('new gallery and cold saved-loop playback cases own their exact sample evidence', () => {
   const gallery = readRepoFile('tests/e2e/specs/galleryInteractionRegressions.spec.js');
@@ -2137,4 +2296,29 @@ test('loop expiry E2E releases playback ownership before long clock advances', (
     renewalStep,
     /dragLoopBoundary\('end', 0\.8\)[\s\S]*?pauseToReleasePlaybackClaim\(\)[\s\S]*?advanceLoopEditExpiryClock\(299000\)[\s\S]*?dragLoopBoundary\('end', 0\.75\)[\s\S]*?advanceLoopEditExpiryClock\(299000\)/,
   );
+});
+
+test('click to sound ends at the pressed song\'s first rendered frame, never at a silent or other song\'s', async () => {
+  const helperUrl = pathToFileURL(
+    path.join(repoRoot, 'tests/e2e/helpers/playbackStartPerformanceHelpers.js'),
+  ).href;
+  const { clickToSoundTiming } = await import(helperUrl);
+  const pressed = 'C:/Music/pressed.flac';
+  const heard = {
+    path: pressed, pcmFrames: 2, finiteSamples: 4, nonZeroSamples: 4, peakSample: 0.5,
+    firstFrameAtMs: 1_900, observedAtMs: 2_430,
+  };
+  const timing = (evidence, stateCompletedAtMs = 1_950) => clickToSoundTiming({
+    path: pressed, startedAtMs: 1_000, stateCompletedAtMs, evidence,
+  });
+
+  assert.deepEqual(timing(heard), { completedAtMs: 1_900, elapsedMs: 900, observedAtMs: 2_430 },
+    'the first frame decides; the later reading is only reported');
+  assert.throws(() => timing({ ...heard, nonZeroSamples: 0, peakSample: 0 }), /silent/);
+  assert.throws(() => timing({ ...heard, finiteSamples: 2 }), /not stereo/);
+  assert.throws(() => timing({ ...heard, path: 'C:/Music/previous.flac' }), /not the pressed song/);
+  assert.throws(() => timing(null), /not the pressed song/);
+  assert.throws(() => timing({ ...heard, firstFrameAtMs: 900 }), /no first frame after the click/);
+  assert.throws(() => timing({ ...heard, firstFrameAtMs: 0 }), /no first frame after the click/);
+  assert.throws(() => timing(heard, 0), /never showed the pressed song playing/);
 });

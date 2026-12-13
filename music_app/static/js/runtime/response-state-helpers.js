@@ -4,6 +4,7 @@ const DEFAULT_STATUS_STATE = Object.freeze({
   scan_total: 0,
   scan_percent: 0,
   scan_current_path: '',
+  scan_current_file: '',
   scan_elapsed_seconds: 0,
   scan_estimated_remaining_seconds: 0,
   scan_files_per_second: 0,
@@ -17,13 +18,18 @@ const DEFAULT_STATUS_STATE = Object.freeze({
   relations_percent: 0,
   relations_phase: 'Idle',
   relations_source: 'local',
+  folder_check_in_progress: false,
+  folder_check_processed: 0,
+  folder_check_total: 0,
   covers_in_progress: false,
   covers_cancelable: false,
   covers_processed: 0,
   covers_completed: 0,
   covers_total: 0,
   covers_downloaded: 0,
+  covers_change_revision: null,
   covers_current_folder: '',
+  covers_current_folder_name: '',
   pending_cover_refresh_after_scan: false,
   last_scan_display: '',
   last_error: '',
@@ -476,18 +482,19 @@ function uniqueRuntimeStrings(values) {
     .filter((value) => value && !seen.has(value) && seen.add(value));
 }
 
-function compactRuntimeAlbumDirectoryPaths(album) {
+// The folders to open, as `open_directory_ref` values: the server's, else one track per folder.
+function compactRuntimeAlbumDirectoryRefs(album) {
+  const refs = uniqueRuntimeStrings(album?.open_directory_ref);
+  if (refs.length) return refs;
   const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
-  const directories = tracks
-    .map((track) => String(track?.path || '').trim())
-    .filter(Boolean)
-    .map((trackPath) => {
-      const normalized = trackPath.replaceAll('\\', '/');
-      const slashIndex = normalized.lastIndexOf('/');
-      if (slashIndex <= 0) return '';
-      return trackPath.slice(0, slashIndex);
-    });
-  return uniqueRuntimeStrings(directories);
+  const seenFolders = new Set();
+  return uniqueRuntimeStrings(tracks.map((track) => {
+    const trackRef = String(track?.path || '').trim();
+    const folder = String(track?.folder_id || trackRef);
+    if (!trackRef || seenFolders.has(folder)) return '';
+    seenFolders.add(folder);
+    return `${trackRef}::0`;
+  }));
 }
 
 function compactRuntimeMoveAvailability(availability) {
@@ -557,7 +564,7 @@ function compactRuntimeAlbumPayload(album) {
         album.track_count_preview,
         Array.isArray(album.tracks) ? album.tracks.length : 0,
       ),
-      open_directory_paths: uniqueRuntimeStrings(album.open_directory_paths),
+      open_directory_ref: uniqueRuntimeStrings(album.open_directory_ref),
     };
   }
   const tracks = Array.isArray(album.tracks) ? album.tracks : [];
@@ -570,7 +577,7 @@ function compactRuntimeAlbumPayload(album) {
     has_duplicate_files: normalizeRuntimeBoolean(album.has_duplicate_files, duplicateSources.length > 0),
     duplicate_sources: [],
     tracks: [],
-    open_directory_paths: compactRuntimeAlbumDirectoryPaths(album),
+    open_directory_ref: compactRuntimeAlbumDirectoryRefs(album),
     preview_only: true,
   };
 }
@@ -969,16 +976,31 @@ function normalizeViewPayload(payload, fallbackView = null) {
       cloneRuntimeArray(source.visible_library_categories, base.visible_library_categories),
       base.visible_library_categories,
     ),
+    // A view without a query describes no search: the cleared search's context (its auto-picked artist) must not
+    // outlive it in a payload that leaves the field out.
     search_context: normalizeRuntimeSearchContext(
       source.search_context,
       Object.prototype.hasOwnProperty.call(source, 'search_context')
+        || !normalizeRuntimeString(source.query, base.query).trim()
         ? null
         : base.search_context,
     ),
-    ignored_version_keys: cloneRuntimeArray(source.ignored_version_keys, base.ignored_version_keys),
+    ignored_version_keys: cloneRuntimeArray(
+      source.version_rules_loaded?.ignored === false && base.version_rules_loaded?.ignored === true
+        ? undefined : source.ignored_version_keys, base.ignored_version_keys,
+    ),
+    version_rules_loaded: {
+      ignored: (source.version_rules_loaded?.ignored ?? Array.isArray(source.ignored_version_keys))
+        || base.version_rules_loaded?.ignored === true,
+      manual: (source.version_rules_loaded?.manual ?? isRuntimePlainObject(source.manual_version_links))
+        || base.version_rules_loaded?.manual === true,
+    },
     non_album_tracks: cloneRuntimeArray(source.non_album_tracks, base.non_album_tracks),
     non_album_exception_values: cloneRuntimeArray(source.non_album_exception_values, base.non_album_exception_values),
-    manual_version_links: cloneRuntimeObject(source.manual_version_links, base.manual_version_links),
+    manual_version_links: cloneRuntimeObject(
+      source.version_rules_loaded?.manual === false && base.version_rules_loaded?.manual === true
+        ? undefined : source.manual_version_links, base.manual_version_links,
+    ),
     query: normalizeRuntimeString(source.query, base.query),
     selected_artist: normalizeRuntimeString(
       isPlaylistSurface ? '' : source.selected_artist,
@@ -1114,6 +1136,7 @@ function normalizeStatusPayload(payload, fallbackStatus = null) {
     scan_total: normalizeRuntimeNumber(source.scan_total, base.scan_total),
     scan_percent: normalizeRuntimeNumber(source.scan_percent, base.scan_percent),
     scan_current_path: normalizeRuntimeString(source.scan_current_path, base.scan_current_path),
+    scan_current_file: normalizeRuntimeString(source.scan_current_file, base.scan_current_file),
     scan_elapsed_seconds: normalizeRuntimeNumber(source.scan_elapsed_seconds, base.scan_elapsed_seconds),
     scan_estimated_remaining_seconds: normalizeRuntimeNumber(source.scan_estimated_remaining_seconds, base.scan_estimated_remaining_seconds),
     scan_files_per_second: normalizeRuntimeNumber(source.scan_files_per_second, base.scan_files_per_second),
@@ -1127,13 +1150,18 @@ function normalizeStatusPayload(payload, fallbackStatus = null) {
     relations_percent: normalizeRuntimeNumber(source.relations_percent, base.relations_percent),
     relations_phase: normalizeRuntimeString(source.relations_phase, base.relations_phase),
     relations_source: normalizeRuntimeString(source.relations_source, base.relations_source),
+    folder_check_in_progress: normalizeRuntimeBoolean(source.folder_check_in_progress, base.folder_check_in_progress),
+    folder_check_processed: normalizeRuntimeNumber(source.folder_check_processed, base.folder_check_processed),
+    folder_check_total: normalizeRuntimeNumber(source.folder_check_total, base.folder_check_total),
     covers_in_progress: normalizeRuntimeBoolean(source.covers_in_progress, base.covers_in_progress),
     covers_cancelable: normalizeRuntimeBoolean(source.covers_cancelable, base.covers_cancelable),
     covers_processed: normalizeRuntimeNumber(source.covers_processed, base.covers_processed),
     covers_completed: normalizeRuntimeNumber(source.covers_completed, normalizeRuntimeNumber(source.covers_processed, base.covers_processed)),
     covers_total: normalizeRuntimeNumber(source.covers_total, base.covers_total),
     covers_downloaded: normalizeRuntimeNumber(source.covers_downloaded, base.covers_downloaded),
+    covers_change_revision: normalizeRuntimeOptionalInt(source.covers_change_revision, base.covers_change_revision),
     covers_current_folder: normalizeRuntimeString(source.covers_current_folder, base.covers_current_folder),
+    covers_current_folder_name: normalizeRuntimeString(source.covers_current_folder_name, base.covers_current_folder_name),
     pending_cover_refresh_after_scan: normalizeRuntimeBoolean(source.pending_cover_refresh_after_scan, base.pending_cover_refresh_after_scan),
     last_scan_display: normalizeRuntimeString(source.last_scan_display, base.last_scan_display),
     last_error: normalizeRuntimeString(source.last_error, base.last_error),
@@ -1459,6 +1487,13 @@ function findRememberedRuntimeAlbumCoverAuthority(album) {
 }
 
 function applyViewPayload(payload, options = {}) {
+  // Any applied view replaces one the server could not be reached for (applyUnreachableView),
+  // and the end of a gallery that could not load more (setGalleryEndOffline).
+  if (state.ui?.galleryUnreachable) {
+    state.ui.galleryUnreachable = null;
+    if (typeof document !== 'undefined') document.body?.toggleAttribute?.('data-gallery-view-unreachable', false);
+  }
+  if (typeof setGalleryEndOffline === 'function') setGalleryEndOffline('');
   if (!options.rootGalleryContinuation && typeof cancelRootGalleryPageRequest === 'function') {
     cancelRootGalleryPageRequest();
   }
@@ -1537,6 +1572,18 @@ function applyViewPayload(payload, options = {}) {
     nextView.library_non_album_tracks = previousView.library_non_album_tracks;
     nextView.non_album_tracks_deferred = false;
   }
+  // The artist's loose-track count (carried with the view) stays answered for its scope, and nothing asks
+  // it again after a same-scope view response: a count of 0 keeps the artist's empty list complete.
+  if (
+    sameNonAlbumScope
+    && nextView.non_album_tracks_deferred
+    && Number(nextView.non_album_track_count) === 0
+    && typeof hasHydratedArtistNonAlbumAvailability === 'function'
+    && hasHydratedArtistNonAlbumAvailability(nextView)
+  ) {
+    nextView.non_album_tracks = [];
+    nextView.non_album_tracks_deferred = false;
+  }
   if (nextView.gallery_page && !options.rootGalleryContinuation && !nextPayload?.gallery_page_scope) {
     // Source hydration may retain the navigation URL. Continuations must follow
     // the actual loaded page scope, not those retained browser parameters.
@@ -1574,7 +1621,14 @@ function applyViewPayload(payload, options = {}) {
       cacheState.relatedFilterBaseQuery = String(nextView.query || '');
     }
   }
-  return commitViewPayload(previousView, nextView, options);
+  const committed = commitViewPayload(previousView, nextView, options);
+  // Owner (2026-11-23): saves still finishing (files written, the library catching up) keep showing their
+  // values after any load, as at the Save. A commit of a view they are already laid over says so
+  // (`overlayPendingTagEdits: false`): laying them again would re-enter the overlay that made it.
+  if (options.overlayPendingTagEdits !== false && typeof window !== 'undefined') {
+    window.AlbumHavenPendingTagEdits?.overlayCurrentView?.();
+  }
+  return committed;
 }
 
 // Mounts a normalized view and reconciles the browse state that follows it.
@@ -1598,13 +1652,21 @@ function commitViewPayload(previousView, nextView, options = {}) {
       && String(nextView.selected_artist || '').trim(),
     );
     const selectedArtistChanged = Boolean(selectionChanged && nextSelectedArtist);
-    if (clearedSearchWithSelection || selectedArtistChanged) {
+    // A source change re-selects the artist the gallery kept once the scoped tree lists it again.
+    const sidebarRegainedSelection = Boolean(
+      options.revealSidebarSelection === true
+      && nextSelectedArtist
+      && (nextView.artists_sidebar || []).some(item => String(item?.artist || '').trim() === nextSelectedArtist),
+    );
+    if (clearedSearchWithSelection || selectedArtistChanged || sidebarRegainedSelection) {
       state.ui.pendingSidebarRevealArtist = String(nextView.selected_artist || '');
     } else if (!nextSelectedArtist) {
       state.ui.pendingSidebarRevealArtist = '';
     }
   }
   state.view = nextView;
+  // A different artist (or none) leaves the deferred loose-track count and list it was waiting for.
+  if (selectionChanged && typeof cancelDeferredNonAlbumRetries === 'function') cancelDeferredNonAlbumRetries();
   if (typeof syncGalleryMainStateFromView === 'function') syncGalleryMainStateFromView(previousView, nextView);
   if (options.completePageEntryBrowseContext) {
     state.ui.pageEntryBrowseContextPending = false;
@@ -1675,12 +1737,22 @@ function commitRootGalleryContinuation({ mergedLastGroup = null, appendedGroups 
 function mergeViewPayload(patch, options = {}) {
   const baseView = normalizeViewPayload(state.view);
   const nextPatch = isRuntimePlainObject(patch) ? patch : {};
-  return applyViewPayload({ ...baseView, ...nextPatch }, options);
+  return applyViewPayload({
+    ...baseView,
+    ...nextPatch,
+    version_rules_loaded: {
+      ignored: Array.isArray(nextPatch.ignored_version_keys) || baseView.version_rules_loaded.ignored,
+      manual: isRuntimePlainObject(nextPatch.manual_version_links) || baseView.version_rules_loaded.manual,
+    },
+  }, options);
 }
 
 function applyStatusPayload(payload, fallbackStatus = null) {
   const nextStatus = normalizeStatusPayload(payload, fallbackStatus || state.status);
   state.status = nextStatus;
+  if (typeof syncLooseTracksPartialNote === 'function') syncLooseTracksPartialNote();
+  if (typeof syncLooseTracksPreparationNote === 'function') syncLooseTracksPreparationNote();
+  if (typeof syncOpenLooseTracksToInventory === 'function') syncOpenLooseTracksToInventory();
   const loopCreateAllowed = nextStatus.allowed_actions?.['library.loops.create'] === true;
   const loopCreateCapabilityChanged = state.loopCreateAllowed !== loopCreateAllowed;
   state.loopCreateAllowed = loopCreateAllowed;

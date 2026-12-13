@@ -1,21 +1,9 @@
-function buildCompactDataTable(config = {}) {
+function compactDataTableShape(config = {}) {
   const columns = Array.isArray(config.columnsConfig) ? config.columnsConfig : [];
-  const rows = Array.isArray(config.rows) ? config.rows : [];
   const headerMode = ['visible', 'screen-reader', 'absent'].includes(config.headers)
     ? config.headers
     : 'visible';
-  const density = config.density === 'default' ? 'default' : 'compact';
-  const overflow = config.overflow === 'local' ? 'local' : 'none';
-  const mobile = config.mobile === 'stack' ? 'stack' : 'preserve';
-  const frame = ['outline', 'inset', 'none'].includes(config.frame) ? config.frame : 'inset';
-  const gridColumns = String(config.columns || '').trim();
-  const actionTrack = String(config.actionTrackWidth || '').trim();
-  const styleParts = [];
-  if (gridColumns) styleParts.push(`--cdt-columns: ${gridColumns}`);
-  if (actionTrack) styleParts.push(`--cdt-action-track: ${actionTrack}`);
-  const style = styleParts.length ? ` style="${escapeHtml(styleParts.join('; '))}"` : '';
   const ariaLabel = String(config.ariaLabel || '').trim();
-  const selection = config.selection === 'single' ? 'single' : 'none';
   const fallbackIdSeed = ariaLabel || columns.map((column) => column.key || '').filter(Boolean).join('-') || 'table';
   const tableId = String(config.id || fallbackIdSeed)
     .trim()
@@ -47,17 +35,14 @@ function buildCompactDataTable(config = {}) {
       : '';
     return `<div role="${role}" data-cdt-column="${escapeHtml(column.key || '')}"${headerIdentity}${actionAttribute}${headerClass}${selected}${disabled}${ariaLabel}${headerAssociation}>${content}</div>`;
   };
+  return { columns, headerMode, ariaLabel, tableId, buildCell };
+}
 
-  const header = headerMode === 'absent'
-    ? ''
-    : `<div role="row" class="compact-data-table-header">${columns
-      .map((column) => (
-        column.header === 'absent'
-          ? `<div data-cdt-column="${escapeHtml(column.key || '')}"${column.action ? ' data-cdt-action' : ''} aria-hidden="true"></div>`
-          : buildCell(column, escapeHtml(column.label || ''), 'columnheader')
-      ))
-      .join('')}</div>`;
-  const body = rows.map((row) => {
+// The body rows of a table, as buildCompactDataTable writes them; a long table appends later rows with it.
+function buildCompactDataTableRowsHtml(config = {}) {
+  const { columns, buildCell } = compactDataTableShape(config);
+  const rows = Array.isArray(config.rows) ? config.rows : [];
+  return rows.map((row) => {
     const rowClassName = String(row?.className || '')
       .split(/\s+/)
       .map((value) => value.trim())
@@ -80,7 +65,33 @@ function buildCompactDataTable(config = {}) {
       buildCell(column, row?.cells?.[column.key] || '', 'cell')
     )).join('')}</div>`;
   }).join('');
+}
 
+function buildCompactDataTable(config = {}) {
+  const { columns, headerMode, ariaLabel, tableId, buildCell } = compactDataTableShape(config);
+  const rows = Array.isArray(config.rows) ? config.rows : [];
+  const density = config.density === 'default' ? 'default' : 'compact';
+  const overflow = config.overflow === 'local' ? 'local' : 'none';
+  const mobile = config.mobile === 'stack' ? 'stack' : 'preserve';
+  const frame = ['outline', 'inset', 'none'].includes(config.frame) ? config.frame : 'inset';
+  const gridColumns = String(config.columns || '').trim();
+  const actionTrack = String(config.actionTrackWidth || '').trim();
+  const styleParts = [];
+  if (gridColumns) styleParts.push(`--cdt-columns: ${gridColumns}`);
+  if (actionTrack) styleParts.push(`--cdt-action-track: ${actionTrack}`);
+  const style = styleParts.length ? ` style="${escapeHtml(styleParts.join('; '))}"` : '';
+  const selection = config.selection === 'single' ? 'single' : 'none';
+
+  const header = headerMode === 'absent'
+    ? ''
+    : `<div role="row" class="compact-data-table-header">${columns
+      .map((column) => (
+        column.header === 'absent'
+          ? `<div data-cdt-column="${escapeHtml(column.key || '')}"${column.action ? ' data-cdt-action' : ''} aria-hidden="true"></div>`
+          : buildCell(column, escapeHtml(column.label || ''), 'columnheader')
+      ))
+      .join('')}</div>`;
+  const body = buildCompactDataTableRowsHtml(config);
   const empty = !rows.length
     ? `<div data-cdt-empty>${config.emptyHtml || ''}</div>`
     : '';

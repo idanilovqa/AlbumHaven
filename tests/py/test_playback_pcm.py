@@ -9,6 +9,7 @@ import wave
 
 import pytest
 
+from music_app.services import mp3_stream_map
 from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
 from music_app.services.playback_pcm import (
     PcmDecoderProcess,
@@ -25,7 +26,7 @@ BYTES_PER_STEREO_FRAME = 8
 
 @pytest.fixture(autouse=True)
 def fixture_native_sample_rate(request, monkeypatch):
-    if request.function.__name__ != "test_native_sample_rate_is_read_from_the_file":
+    if not request.function.__name__.startswith("test_native_sample_rate_"):
         monkeypatch.setattr(
             "music_app.services.playback_pcm.read_native_sample_rate",
             lambda *_args, **_kwargs: SAMPLE_RATE,
@@ -578,6 +579,32 @@ def test_native_sample_rate_is_read_from_the_file(tmp_path, sample_rate):
         output.writeframes(b"\0" * 4 * sample_rate)
 
     assert read_native_sample_rate(source, ffmpeg_executable=executable) == sample_rate
+
+
+@pytest.mark.parametrize("sample_rate", [22_050, 48_000])
+def test_native_sample_rate_of_a_plain_mp3_comes_from_its_frames_without_starting_ffmpeg(
+    tmp_path, monkeypatch, sample_rate
+):
+    executable = resolve_ffmpeg_executable()
+    if not executable:
+        pytest.skip("ffmpeg is required to make the fixture")
+    source = tmp_path / f"{sample_rate}.mp3"
+    subprocess.run(
+        [executable, "-y", "-loglevel", "error", "-f", "lavfi",
+         "-i", f"sine=frequency=440:duration=2:sample_rate={sample_rate}",
+         "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k", str(source)],
+        check=True,
+    )
+
+    def no_ffmpeg(*_args, **_kwargs):
+        raise AssertionError("a plain MP3's rate is read from its frames, not by starting ffmpeg")
+
+    monkeypatch.setattr("music_app.services.playback_pcm._probe_sample_rate", no_ffmpeg)
+    mp3_stream_map.forget_stream_maps()
+    try:
+        assert read_native_sample_rate(source, ffmpeg_executable=executable) == sample_rate
+    finally:
+        mp3_stream_map.forget_stream_maps()
 
 
 def test_decoder_refuses_to_declare_a_rate_other_than_the_files_own():

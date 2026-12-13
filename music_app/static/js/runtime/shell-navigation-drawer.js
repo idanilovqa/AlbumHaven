@@ -39,7 +39,10 @@ function getArtistsDrawerNavigationContentKind(view = state.view || {}) {
 }
 
 function canUseArtistsDrawerForCurrentView() {
-  return getArtistsDrawerNavigationContentKind() === 'artists_sidebar';
+  const contentKind = getArtistsDrawerNavigationContentKind();
+  return contentKind === 'artists_sidebar'
+    || (contentKind === 'custom_collections'
+      && document.getElementById('shell-navigation-rail')?.getAttribute('data-library-navigation-mode') === 'artists');
 }
 
 function isArtistsDrawerMobileViewport() {
@@ -71,6 +74,7 @@ function syncArtistsDrawerVisibility() {
     rail.inert = isDrawerVisible && !isOpen;
     const mobileLibraryButton = document.getElementById('mobile-library-button');
     mobileLibraryButton?.setAttribute('aria-expanded', String(isOpen));
+    document.getElementById('mobile-page-library-button')?.setAttribute('aria-expanded', String(isOpen));
     if (isOpen) {
       mobileLibraryButton?.removeAttribute('data-search-results');
       mobileLibraryButton?.removeAttribute('aria-description');
@@ -173,6 +177,14 @@ function showsSeriesTree() {
 function openNavigationTree(kind) {
   state.ui.navigationTree = kind === 'series' ? 'series' : 'artists';
   if (kind === 'series') void loadSeriesTree();
+  // Series share the artists' tree slot: leave Loose Tracks' tree, then mark the chosen rail button.
+  if (typeof syncLibraryNavigationMode === 'function') syncLibraryNavigationMode('artists');
+  const series = state.ui.navigationTree === 'series';
+  [['series-tree-navigation-button', series], ['artist-tree-navigation-button', !series]].forEach(([id, selected]) => {
+    const button = document.getElementById(id);
+    button?.classList.toggle('is-selected', selected);
+    button?.setAttribute('aria-pressed', String(selected));
+  });
   renderSidebar();
   syncArtistTreeFoldVisibility();
   if (state.ui.artistTreeFolded) toggleArtistTreeFold();
@@ -238,6 +250,9 @@ function openArtistsDrawer() {
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(rail, () => closeArtistsDrawer({ restoreFocus: false }), { anchor: document.getElementById('mobile-library-button') || document.getElementById('artists-drawer-button') });
   state.ui.artistsDrawerOpen = true;
   syncArtistsDrawerVisibility();
+  // REC-007 / MOBILE-EMPTY-SEARCH: a selection the closed drawer could not reveal (an empty search kept
+  // the band) is centred once the drawer lays out, as the unfolded desktop tree does.
+  if (state.ui.pendingSidebarRevealArtist && typeof renderSidebar === 'function') renderSidebar();
   document.querySelector?.('#artist-tree-expanded [data-close-artists-drawer]')?.focus?.({ preventScroll: true });
   return true;
 }
@@ -270,8 +285,12 @@ function handleArtistsDrawerClick(event) {
   const foldButton = event.target.closest('[data-toggle-artist-tree-fold="1"]');
   if (foldButton) {
     event.preventDefault();
-    if (foldButton.id === 'artist-tree-navigation-button' && showsSeriesTree()) openNavigationTree('artists');
-    else toggleArtistTreeFold();
+    const navigationButton = foldButton === document.getElementById('artist-tree-navigation-button');
+    if (navigationButton && showsSeriesTree()) openNavigationTree('artists');
+    else {
+      if (navigationButton && typeof syncLibraryNavigationMode === 'function') syncLibraryNavigationMode('artists');
+      toggleArtistTreeFold();
+    }
     return true;
   }
 
@@ -298,6 +317,12 @@ function handleArtistsDrawerClick(event) {
 
   const { button, rail } = getArtistsDrawerElements();
   if (rail?.contains?.(event.target) || button?.contains?.(event.target)) {
+    return false;
+  }
+  // The app bar stays visible above the drawer: its controls (the logo's Home, Search, Settings) close the
+  // drawer and still do their own job. Only a tap on the dimmed background is consumed (SMALL-19).
+  if (event.target.closest('.app-bar a, .app-bar button')) {
+    closeArtistsDrawer({ restoreFocus: false });
     return false;
   }
 

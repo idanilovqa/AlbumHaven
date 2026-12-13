@@ -957,3 +957,38 @@ def test_musicbrainz_config_enabled_false_does_not_disable_cover_lookup(monkeypa
 
     assert releases == [{"id": "release-1"}]
     assert calls
+
+
+def test_musicbrainz_bandcamp_context_uses_public_service_when_mirror_is_down(monkeypatch):
+    monkeypatch.setattr(cover_provider_musicbrainz_caa.Config, "MUSICBRAINZ_BASE_URL", "http://127.0.0.1:5050/ws/2")
+    requests: list[str] = []
+
+    def http_get_json(url, _user_agent, **_kwargs):
+        requests.append(str(url))
+        if str(url).startswith("http://127.0.0.1:5050/"):
+            return None
+        if "/artist/?query=" in str(url):
+            return {"artists": [{"id": "flaming-row", "name": "Flaming Row"}]}
+        if "/artist/flaming-row" in str(url):
+            return {"relations": [{"type": "bandcamp", "url": {"resource": "https://flamingrow.bandcamp.com/"}}]}
+        raise AssertionError(f"Unexpected MusicBrainz URL: {url}")
+
+    context = cover_provider_musicbrainz_caa.fetch_musicbrainz_bandcamp_context(
+        "Flaming Row",
+        "Pure Shine",
+        None,
+        2019,
+        "AlbumHavenTests/1.0",
+        normalize=_normalize,
+        similarity=lambda left, right: 1.0 if _normalize(left) == _normalize(right) else 0.0,
+        match_score=_match_score,
+        parse_year=_parse_year,
+        search_release_candidates=lambda **_kwargs: [],
+        http_get_json=http_get_json,
+        log_event=lambda *_args, **_kwargs: None,
+    )
+
+    assert context["artist_account_urls"] == ["https://flamingrow.bandcamp.com/"]
+    public = [url for url in requests if url.startswith("https://musicbrainz.org/ws/2/")]
+    assert any("/artist/?query=" in url for url in public)
+    assert any("/artist/flaming-row" in url and "inc=url-rels" in url for url in public)

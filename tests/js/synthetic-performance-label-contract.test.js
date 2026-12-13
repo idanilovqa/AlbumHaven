@@ -9,7 +9,7 @@ const repositoryRoot = path.resolve(__dirname, '..', '..');
 test('Problematic Files report distinguishes hard failures from grace and missing measurements', () => {
   const source = readRepositoryFile('tests', 'e2e', 'support', 'performanceFixtures.js');
   const start = source.indexOf('function buildProblematicFilesFocusedLocalSummaryCards(');
-  const end = source.indexOf('function buildRulesFocusedLocalSummaryCards(', start);
+  const end = source.indexOf('function buildScanColdSummaryCards(', start);
   assert.ok(start >= 0 && end > start);
   const buildSummary = vm.runInNewContext(
     `${source.slice(start, end)}\nbuildProblematicFilesFocusedLocalSummaryCards`,

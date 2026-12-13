@@ -199,6 +199,11 @@ def record_playback_session_complete(
             error = ""
         elif stored.get("scrobble_submission_state") in ("attempting", "sent", "uncertain"):
             error = str(stored.get("scrobble_error") or "Previous Last.fm submission outcome is uncertain")
+        elif entry["scrobble_eligible"] and is_too_old_for_lastfm(stored, now=datetime.now(timezone.utc)):
+            error = TOO_OLD_FOR_LASTFM_MESSAGE
+            stored = update_listen_history_entry(
+                config, stored["id"], too_old_updates(), account_id=account_id, library_id=library_id,
+            ) or stored
         elif entry["scrobble_eligible"] and lastfm_session is not None:
             retryable = False
             reauthentication_required = False
@@ -228,7 +233,7 @@ def record_playback_session_complete(
                 "Last.fm scrobble succeeded" if scrobbled else "Last.fm scrobble failed",
                 level="info" if scrobbled else "warning", payload=payload, error=error,
             )
-        if entry["scrobble_eligible"] and not scrobbled:
+        if entry["scrobble_eligible"] and not scrobbled and stored.get("scrobble_submission_state") != "too_old":
             wake_lastfm_retry()
         public = {key: value for key, value in stored.items() if key not in ("path", "track_ref")}
         return {
@@ -238,6 +243,28 @@ def record_playback_session_complete(
             "scrobble_error": error,
             "scrobble_attempted": provider_attempted,
         }, 200
+
+
+# Last.fm refuses a scrobble whose timestamp is more than 14 days old.
+LASTFM_MAX_SCROBBLE_AGE = timedelta(days=14)
+TOO_OLD_FOR_LASTFM_MESSAGE = "Listened more than 14 days ago; Last.fm no longer accepts it"
+
+
+def is_too_old_for_lastfm(entry: JsonDict, *, now: datetime) -> bool:
+    """Whether Last.fm would refuse this listen's start time; an unknown one is left to Last.fm."""
+    started_at_unix = int(entry.get("started_at_unix") or 0)
+    return started_at_unix > 0 and now - datetime.fromtimestamp(started_at_unix, timezone.utc) > LASTFM_MAX_SCROBBLE_AGE
+
+
+def too_old_updates() -> JsonDict:
+    """A listen Last.fm can no longer take: still counted here, never submitted, shown as too old."""
+    return {
+        "scrobbled": False,
+        "scrobble_error": TOO_OLD_FOR_LASTFM_MESSAGE,
+        "scrobble_submission_state": "too_old",
+        "scrobble_retryable": False,
+        "sync_problem": build_lastfm_sync_problem(message=TOO_OLD_FOR_LASTFM_MESSAGE, status="too_old"),
+    }
 
 
 def wake_lastfm_retry() -> None:

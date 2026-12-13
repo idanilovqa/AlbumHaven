@@ -9,8 +9,10 @@ from music_app.services.non_album_view_payloads import (
     build_non_album_track_list,
     infer_blank_album_membership,
 )
+from music_app.services.library import build_albums_from_file_cache
 from music_app.services.scan_cache_persistence import (
     _file_cache_with_inferred_blank_album_memberships,
+    _inventory_rows_from_albums,
 )
 
 
@@ -25,7 +27,7 @@ def test_custom_collection_loose_payload_retains_name_and_library_scope():
     assert len(tracks) == 1
     assert tracks[0]["custom_collection_name"] == "Road trip"
     assert tracks[0]["library_category"] == "hoard"
-    assert tracks[0]["is_problematic"] is True
+    assert "is_problematic" not in tracks[0], "only a track Problematic Files lists carries the \"!\""
     assert tracks[0]["total_discs"] == 2
     assert tracks[0]["disc_subtitle"] == "Bonus"
 
@@ -52,6 +54,43 @@ def test_blank_album_membership_requires_numbered_sibling_consensus_adjacent_num
     for path, track_number in ((next(path for path in entries if path.endswith("01 - Ashes in the Snow.flac")), 8), (next(path for path in entries if path.endswith("03 - Silent Flight.flac")), 9)):
         entries[path]["track_number"] = track_number
     assert infer_blank_album_membership(entries[target_path], entries.values()) is None
+
+
+def test_rescan_publication_keeps_an_inferred_blank_album_track_in_its_album():
+    """FTC-NON-ALBUM-013: a rescan republishes the 18-track album with its blank-Album 18th track."""
+    folder = r"C:\Music\E2E Rarity Artist\Queued Album Rename Fixture"
+    blank_path = folder + r"\02 - Rename Track 2.mp3"
+    scanned = {
+        path: {
+            "path": path, "album": "" if path == blank_path else "Queued Album Rename Fixture",
+            "artist": "E2E Rarity Artist", "album_artist": "E2E Rarity Artist",
+            "title": f"Rename Track {number}", "track_number": number, "disc_number": 1, "year": 2020,
+            "mtime": 1.0, "size": 1, "duration_seconds": 180,
+        }
+        for number in range(1, 19)
+        for path in (folder + rf"\{number:02d} - Rename Track {number}.mp3",)
+    }
+    unrelated_blank = r"C:\Music\Elsewhere\loose.mp3"
+    scanned[unrelated_blank] = {"path": unrelated_blank, "album": "", "artist": "Other", "title": "Loose", "track_number": 2,
+                                "mtime": 1.0, "size": 1, "duration_seconds": 180,
+                                "album_artist": "", "disc_number": 1}
+
+    albums = build_albums_from_file_cache(_file_cache_with_inferred_blank_album_memberships(scanned), set())
+    _, album_rows, _, track_rows, track_file_rows = _inventory_rows_from_albums(scanned, albums)
+
+    album_key = "e2e rarity artist::queued album rename fixture"
+    assert [row["album_key"] for row in album_rows] == [album_key]
+    album_track_keys = {row["track_key"] for row in track_rows if row["album_key"] == album_key}
+    assert len(album_track_keys) == 18
+    assert blank_path in album_track_keys
+
+    def file_entry(path):
+        metadata = next(row["metadata"] for row in track_file_rows if row["private_path"] == path)
+        return getattr(metadata, "obj", metadata)["scan_cache"]["file_entry"]
+
+    assert file_entry(blank_path)["album"] == "", "the raw blank Album tag is kept"
+    assert not file_entry(blank_path).get("local_album_membership_problem"), "an inferred member is never Missing album"
+    assert file_entry(unrelated_blank).get("local_album_membership_problem") == "Missing album"
 
 
 def test_blank_album_membership_rejects_one_sibling_conflicting_album_or_missing_folder_signal():
@@ -289,7 +328,6 @@ def test_build_non_album_track_list_preserves_editable_tag_values():
         "edition": "Bonus",
         "album_rating": 8,
         "reason_label": "Non-album rarity",
-            "is_problematic": False,
         "display_path": r"C:\Music\Stereolab\Loose\Alpha.mp3",
         "duration_seconds": None,
     }]
@@ -669,3 +707,20 @@ def test_album_container_lookup_work_does_not_grow_with_library_size(monkeypatch
         assert calls["count"] == len(library_state["file_cache"]) + 1
 
     assert lookup_calls == {10: 10, 10_000: 10}, "one container per edited path per lookup, at any library size"
+
+
+def test_an_albumless_file_whose_only_label_is_the_stale_mixed_one_stays_a_loose_track_without_that_reason():
+    """A file never vanishes (6, 2026-11-25): the payloads get only files without an album, and one whose only stored
+    label is the obsolete mixed-folder one stays listed, as "Unmarked", never with that reason."""
+    from music_app.services.non_album_view_payloads import build_non_album_album_groups, build_non_album_track_list
+
+    entry = {"path": "/library/Artist/Album/01.mp3", "album": "Album", "album_artist": "Artist", "artist": "Artist",
+             "title": "Song", "track_number": 1,
+             "local_album_membership_problem": "Mixed album metadata in one folder"}
+
+    tracks = build_non_album_track_list([entry], configured_root_paths=())
+    assert [track["path"] for track in tracks] == [entry["path"]]
+    assert tracks[0]["reason_label"] == "Unmarked"
+    assert "Mixed album metadata in one folder" not in repr(tracks)
+    groups = build_non_album_album_groups([entry])
+    assert len(groups) == 1 and "Mixed album metadata in one folder" not in repr(groups)

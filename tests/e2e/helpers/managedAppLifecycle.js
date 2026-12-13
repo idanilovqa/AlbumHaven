@@ -95,6 +95,8 @@ function readAcknowledgment(ackPath) {
     return JSON.parse(fs.readFileSync(ackPath, 'utf8'));
   } catch (error) {
     if (error?.code === 'ENOENT') return null;
+    // Windows briefly refuses a file the runner is replacing; the restart timeout bounds the wait.
+    if (error?.code === 'EPERM' || error?.code === 'EBUSY') return null;
     throw new Error(`Managed app restart acknowledgment is invalid: ${error?.message || error}`);
   }
 }
@@ -230,12 +232,27 @@ export function createManagedAppLifecycle(options = {}) {
       return activeFailureReport;
     },
     stop() { return scheduleRestart('stop'); },
-    restart() {
-      return scheduleRestart('restart');
+    // With `appCopy: 'off'` the app starts as with ALBUM_HAVEN_APP_COPY=off, and with
+    // `changeCatchUp: 'on'` it runs the library change catch-up that preloaded fixtures leave off;
+    // the next plain restart starts it as configured again.
+    restart({ appCopy, changeCatchUp } = {}) {
+      return scheduleRestart('restart', {
+        ...(appCopy === undefined ? {} : { appCopy }),
+        ...(changeCatchUp === undefined ? {} : { changeCatchUp }),
+      });
+    },
+    // The gallery's catch-up after a restore at the test-only pacing (one album per batch, 400 ms apart), so its
+    // progress can be watched; the next plain restart runs it at the production pacing again.
+    restartWithObservableGalleryCatchUp() {
+      return scheduleRestart('restart', { galleryCatchUpPacing: 'observable' });
+    },
+    // The deploy step skipped or interrupted before its Loose Tracks part: the app rebuilds an outdated store.
+    restartWithoutLooseTracksDeployStep() {
+      return scheduleRestart('restart', { deployStep: 'without-loose-tracks' });
     },
     cleanupWatcherFixture(ownedDirectoryName = 'watcher-reconciliation') {
       const normalizedName = String(ownedDirectoryName || '').trim();
-      if (!['watcher-reconciliation', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage'].includes(normalizedName)) {
+      if (!['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects'].includes(normalizedName)) {
         return Promise.reject(new Error('Watcher cleanup requires a runner-owned directory identity.'));
       }
       return scheduleRestart('watcher-cleanup', { ownedDirectoryName: normalizedName });

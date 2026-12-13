@@ -97,7 +97,7 @@ class ListenSessionsParityTest {
                 }
                 "heard" -> sessions.heard((step.getDouble("seconds") * rate).roundToLong(), rate)
                 "underrun" -> sessions.underrun()
-                "position" -> sessions.position()
+                "position" -> sessions.position(step.getDouble("position"))
                 "pause" -> {
                     paused = true
                     sessions.pause(step.getDouble("position"))

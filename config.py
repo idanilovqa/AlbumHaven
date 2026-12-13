@@ -2,6 +2,7 @@ import os
 import json
 import logging
 import sys
+from enum import Enum
 from pathlib import Path
 
 from music_app.services.musicbrainz_http import default_user_agent
@@ -179,19 +180,6 @@ def _resolve_data_dir(preferred_path: Path) -> Path:
         return _ensure_usable_directory(fallback_path)
 
 
-def _resolve_data_file_path(preferred_path: Path, fallback_path: Path, *, kind: str) -> Path:
-    resolved_preferred = _resolved_path(preferred_path)
-    try:
-        _ensure_usable_directory(resolved_preferred.parent)
-        if resolved_preferred.exists() and not resolved_preferred.is_file():
-            raise IsADirectoryError(resolved_preferred)
-        return resolved_preferred
-    except (FileExistsError, PermissionError, OSError) as exc:
-        resolved_fallback = _resolved_path(fallback_path)
-        _warn_path_fallback(kind, resolved_preferred, resolved_fallback, exc)
-        _ensure_usable_directory(resolved_fallback.parent)
-        return resolved_fallback
-
 def get_default_data_dir() -> Path:
     if sys.platform.startswith("win"):
         local_appdata = os.environ.get("LOCALAPPDATA")
@@ -201,6 +189,26 @@ def get_default_data_dir() -> Path:
     if xdg_data_home:
         return Path(xdg_data_home) / APP_NAME.lower()
     return Path.home() / ".local" / "share" / APP_NAME.lower()
+
+
+class DataDirectory(Enum):
+    """The subdirectories of DATA_DIR, by kind, with their folder names. Media and key material
+    only: app data lives in Postgres rows, never in a file under DATA_DIR."""
+
+    PREVIEWS = "previews"
+    COVER_VARIANTS = "cover_variants"
+    DISPLAY_COVER_CACHE = "display-cover-cache"
+    LOOPS = "loops"
+    LOOP_PREVIEWS = "loop_previews"
+    TLS = "tls"
+    LOGS = "logs"
+
+
+def data_directory(kind: DataDirectory, *, data_dir: object) -> Path:
+    """The one place a DATA_DIR subdirectory is named. ``data_dir`` is the running app's DATA_DIR."""
+    if not isinstance(kind, DataDirectory):
+        raise TypeError(f"data directory kind must be a DataDirectory, not {kind!r}")
+    return Path(str(data_dir)) / kind.value
 
 def _library_browse_bases():
     try:
@@ -221,28 +229,13 @@ class Config:
     _configured_music_dir = str(os.environ.get("MUSIC_DIR") or "").strip()
     MUSIC_DIR = _resolved_path(Path(_configured_music_dir)) if _configured_music_dir else None
     DATA_DIR = _resolve_data_dir(Path(os.environ.get("MUSIC_APP_DATA_DIR", str(get_default_data_dir()))))
-    CACHE_PATH = _resolve_data_file_path(
-        Path(os.environ.get("MUSIC_CACHE_PATH", str(DATA_DIR / "library_cache.json"))),
-        DATA_DIR / "library_cache.json",
-        kind="library cache",
-    )
-    COVER_CACHE_PATH = _resolve_data_file_path(
-        Path(os.environ.get("MUSIC_COVER_CACHE_PATH", str(DATA_DIR / "cover_search_cache.json"))),
-        DATA_DIR / "cover_search_cache.json",
-        kind="cover cache",
-    )
     BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS = max(
         0.0,
         float(os.environ.get("MUSIC_BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS", str(60 * 60 * 12))),
     )
     BULK_COVER_JOB_WORKERS = max(
         1,
-        int(os.environ.get("MUSIC_BULK_COVER_JOB_WORKERS", "1")),
-    )
-    LIBRARY_ROOTS_PATH = _resolve_data_file_path(
-        Path(os.environ.get("MUSIC_LIBRARY_ROOTS_PATH", str(DATA_DIR / "library_roots.json"))),
-        DATA_DIR / "library_roots.json",
-        kind="library roots",
+        int(os.environ.get("MUSIC_BULK_COVER_JOB_WORKERS", "3")),
     )
     CACHE_MAX_AGE_SECONDS = int(os.environ.get("MUSIC_CACHE_MAX_AGE_SECONDS", "0"))
     SUPPORTED_EXTENSIONS = {".mp3", ".flac", ".m4a", ".aac", ".ogg", ".wav"}
@@ -315,6 +308,12 @@ class Config:
         .strip()
         .lower()
         not in {"0", "false", "no"}
+    )
+    # On by default. Test launchers turn it off for libraries of database rows without files,
+    # where any catch-up would correctly mark every album missing.
+    ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP = (
+        os.environ.get("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", "1").strip().lower()
+        not in {"0", "false", "no", "off"}
     )
     ALBUM_HAVEN_APP_DATABASE_URL = runtime_app_database_url_from_env()
     PERSISTENCE_BACKENDS = build_persistence_backend_config()

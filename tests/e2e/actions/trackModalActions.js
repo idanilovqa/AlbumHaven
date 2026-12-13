@@ -902,17 +902,20 @@ export class TrackModalActions {
     });
   }
 
+  /**
+   * One double tap on the settled cover: two touches sent back to back, with no actionability
+   * wait between them, so they land inside the app's double-tap interval.
+   */
   async doubleTapCoverLightboxAt(options = {}) {
-    const box = await this.trackModal.lightboxImage.boundingBox();
-    if (!box) throw new Error('Full-size cover art is not visible');
+    const box = await this.readCoverLightboxSettledBox();
     const xRatio = Number(options.xRatio ?? 0.5);
     const yRatio = Number(options.yRatio ?? 0.5);
-    const position = {
-      x: Math.max(1, Math.min(box.width - 1, box.width * xRatio)),
-      y: Math.max(1, Math.min(box.height - 1, box.height * yRatio)),
-    };
-    await this.trackModal.lightboxImage.tap({ position });
-    await this.trackModal.lightboxImage.tap({ position });
+    const point = [
+      box.x + Math.max(1, Math.min(box.width - 1, box.width * xRatio)),
+      box.y + Math.max(1, Math.min(box.height - 1, box.height * yRatio)),
+    ];
+    await this.touchCoverLightbox([[point], []]);
+    await this.touchCoverLightbox([[point], []]);
   }
 
   /** The full cover's shown box on screen: its rendered position and scale. */

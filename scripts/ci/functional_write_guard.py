@@ -53,6 +53,12 @@ def load_catalog(path: Path = CATALOG_PATH) -> dict[str, dict[str, Any]]:
             raise ValueError(f"{name}: owner references must be [column, {'|'.join(OWNER_REFERENCES)}] pairs")
         if not owner and not entry.get("account") and entry.get("kind") not in KINDS:
             raise ValueError(f"{name}: needs an owner, an account column or a kind ({', '.join(KINDS)})")
+        aggregate = entry.get("aggregateUpdates")
+        if aggregate is not None and (
+            entry.get("kind") != "global" or not isinstance(aggregate, list) or not aggregate
+            or not all(isinstance(item, str) and item for item in aggregate)
+        ):
+            raise ValueError(f"{name}: aggregateUpdates is a list of columns or column.json.paths of a global table")
     return tables
 
 
@@ -470,8 +476,17 @@ def writes(connection: Any, guard_root: Path, variant: str, media_root: str,
         if len(group["samples"]) < SAMPLES:
             group["samples"].append(key.replace("\x1f", "/"))
 
+    # Updates of a global row that change only what its aggregateUpdates list (a library-wide revision
+    # counter) are charged as aggregates: allowed only beside an owned folder write.
+    aggregate_updates = {
+        name: _aggregate_only_keys(base, connection, shapes[name], name, keys, catalog[name]["aggregateUpdates"])
+        for name, keys in _update_keys(changes, catalog).items()
+    }
     for name, op, key, values, former in changes:
         entry = catalog.get(name)
+        if op == "update" and key in aggregate_updates.get(name, ()):
+            add(name, op, key, ("kind", "aggregate"))
+            continue
         owner = _owner(entry, values, resolver)
         if former is not None:
             previous = _owner(entry, former, resolver)
@@ -518,6 +533,67 @@ def _short(value: Any) -> Any:
     return text[:DETAIL_VALUE_CHARS] + "..." if isinstance(text, str) and len(text) > DETAIL_VALUE_CHARS else text
 
 
+def _whole_rows(data: bytes, wanted: set[str]) -> dict[str, dict[str, Any]]:
+    rows = {}
+    for line in data.decode("utf-8").split("\n"):
+        if line:
+            key, value = line.split("\t", 1)
+            if str(_field(key)) in wanted:
+                rows[str(_field(key))] = json.loads(str(_field(value)))
+    return rows
+
+
+def _image_and_live_rows(base: Path, connection: Any, shape: dict[str, Any], name: str,
+                         wanted: set[str]) -> tuple[dict, dict] | None:
+    """The wanted rows' whole values in the image (kept only for ready and started) and live; None when
+    the image kept no rows."""
+    stored = base / f"{name}.rows.tsv"
+    if not stored.exists():
+        return None
+    return _whole_rows(stored.read_bytes(), wanted), _whole_rows(_copy_rows(connection, _select_rows(name, shape)), wanted)
+
+
+def _update_keys(changes: list[tuple[str, str, str, dict, dict | None]],
+                 catalog: dict[str, dict[str, Any]]) -> dict[str, set[str]]:
+    keys: dict[str, set[str]] = defaultdict(set)
+    for name, op, key, _values, _former in changes:
+        if op == "update" and (catalog.get(name) or {}).get("aggregateUpdates"):
+            keys[name].add(key)
+    return keys
+
+
+def _aggregate_only_keys(base: Path, connection: Any, shape: dict[str, Any], name: str, keys: set[str],
+                         allowed: list[str]) -> set[str]:
+    """The updated rows whose every changed column, or every changed path of a JSON column, is in
+    ``allowed`` (``column`` or ``column.json.path``). Without the image's rows nothing qualifies."""
+    rows = _image_and_live_rows(base, connection, shape, name, keys)
+    if rows is None:
+        return set()
+    before_rows, after_rows = rows
+    whole = {item for item in allowed if "." not in item}
+    paths: dict[str, set[str]] = defaultdict(set)
+    for item in allowed:
+        if "." in item:
+            column, path = item.split(".", 1)
+            paths[column].add(path)
+    qualified = set()
+    for key in keys:
+        before, after = before_rows.get(key), after_rows.get(key)
+        if before is None or after is None:
+            continue
+        changed = [column for column in set(before) | set(after) if before.get(column) != after.get(column)]
+        if changed and all(
+            column in whole or (
+                column in paths
+                # depth=-1: every changed leaf path, at any depth.
+                and all(path in paths[column] for path in _json_paths(before.get(column), after.get(column), depth=-1))
+            )
+            for column in changed
+        ):
+            qualified.add(key)
+    return qualified
+
+
 def _details(connection: Any, base: Path, shapes: dict[str, dict[str, Any]],
              changes: list[tuple[str, str, str, dict, dict | None]]) -> dict[str, Any]:
     """Per table and operation: the columns updates changed, and a few rows as column -> [before, after]
@@ -526,22 +602,11 @@ def _details(connection: Any, base: Path, shapes: dict[str, dict[str, Any]],
     for name, _op, key, _row, _former in changes:
         keys[name].add(key)
 
-    def whole_rows(data: bytes, wanted: set[str]) -> dict[str, dict[str, Any]]:
-        rows = {}
-        for line in data.decode("utf-8").split("\n"):
-            if line:
-                key, value = line.split("\t", 1)
-                if str(_field(key)) in wanted:
-                    rows[str(_field(key))] = json.loads(str(_field(value)))
-        return rows
-
-    rows: dict[str, tuple[dict, dict]] = {}
-    for name, wanted in keys.items():
-        stored = base / f"{name}.rows.tsv"
-        rows[name] = (
-            whole_rows(stored.read_bytes(), wanted) if stored.exists() else {},
-            whole_rows(_copy_rows(connection, _select_rows(name, shapes[name])), wanted),
-        )
+    rows: dict[str, tuple[dict, dict]] = {
+        name: _image_and_live_rows(base, connection, shapes[name], name, wanted) or (
+            {}, _whole_rows(_copy_rows(connection, _select_rows(name, shapes[name])), wanted))
+        for name, wanted in keys.items()
+    }
     details: dict[str, Any] = {}
     for name, op, key, _row, _former in changes:
         before = rows[name][0].get(key) or {}

@@ -529,7 +529,7 @@ function workerSessionRoot(env) {
   return workRoot ? path.join(path.resolve(workRoot), 'worker-session') : '';
 }
 
-// The owned cases whose final result in an invocation's blob report failed. A case without a result
+// The cases whose final result in an invocation's blob report failed. A case without a result
 // (the run stopped first) or an unreadable report names nothing: only a recorded failure is rerun.
 function failedFunctionalCases(blobFile, cases) {
   const titles = new Map();
@@ -962,7 +962,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   };
   // Runs an invocation's cases in a fresh Playwright process (its own app cold start), then reports the
   // tables and rows it wrote outside its cases' ownership.
-  const runCases = (invocation, invocationName, childEnv, extraArgs = []) => {
+  const runCases = (invocation, invocationName, childEnv) => {
     const testPaths = [...new Set(invocation.cases.map((ownedCase) => normalizeTestPath(ownedCase.test)))];
     const titlePattern = `(?:${invocation.cases.map((ownedCase) => regexEscape(ownedCase.case)).join('|')})(?:\\s+@area:[a-z-]+)*$`;
     const blobFile = path.join(blobRoot, `${invocationName}.zip`);
@@ -982,7 +982,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
         '--headless',
         `--real-app-port=${portBase}`,
         `--output=${path.join(outputRoot, invocationName)}`,
-        ...extraArgs,
+        '--retries=0',
       ],
       {
         cwd: repoRoot,
@@ -1070,17 +1070,15 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
         failed = true;
         break execution;
       }
-      // An owned-mutation case changes state that only the image and media restores undo, so it never
-      // retries inside its invocation: a failed case reruns below, once, from restored state.
-      const ownedMutation = invocation.baselineMode === 'owned-mutation';
-      const { result, blobFile } = runCases(invocation, invocationName, childEnv, ownedMutation ? ['--retries=0'] : []);
+      // A case never retries inside its invocation, where the retry would start from the failed
+      // attempt's state: a failed case reruns below, once, from the state its invocation started from.
+      const { result, blobFile } = runCases(invocation, invocationName, childEnv);
       if (result.signal) return { exitCode: 1, signal: result.signal };
       if (result.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
         return { exitCode: PROCESS_CLEANUP_FAILURE_EXIT_CODE, signal: null };
       }
       if (!result.error && result.status === 0) continue;
       failed = true;
-      if (!ownedMutation) continue;
       const failedCases = failedFunctionalCases(blobFile, invocation.cases);
       process.stdout.write(`[functional-shard-rerun] ${JSON.stringify({
         shard: shardName, invocation: invocationName, cases: failedCases.map((ownedCase) => ownedCase.case),
@@ -1088,7 +1086,8 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       if (!failedCases.length) continue;
       // The failed cases' retry, from the state their invocation started from: the media restore charges
       // the failed attempt's media writes, then the image variant, fixture cases and scenario are
-      // restored, and the cases run once more, traced. The shard fails either way (failOnFlakyTests).
+      // restored, and the cases run once more, traced (playwright-trace-options.cjs). The shard fails
+      // either way, as failOnFlakyTests fails a pass on Playwright's own retry.
       const mediaRestoreResult = runMediaCheckpoint('restore', invocation, mediaVariant);
       if (mediaRestoreResult.signal) return { exitCode: 1, signal: mediaRestoreResult.signal };
       if (mediaRestoreResult.error || mediaRestoreResult.status !== 0) break execution;
@@ -1101,7 +1100,9 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       const rerunPrepared = prepareInvocation(invocation, childEnv, { restoreImage: true });
       if (rerunPrepared.signal) return { exitCode: 1, signal: rerunPrepared.signal };
       if (!rerunPrepared.ok) break execution;
-      const rerun = runCases(rerunInvocation, `${invocationName}-retry`, childEnv, ['--retries=0', '--trace=on']).result;
+      const rerun = runCases(rerunInvocation, `${invocationName}-retry`, {
+        ...childEnv, ALBUM_HAVEN_E2E_TRACE_RERUN: '1',
+      }).result;
       if (rerun.signal) return { exitCode: 1, signal: rerun.signal };
       if (rerun.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
         return { exitCode: PROCESS_CLEANUP_FAILURE_EXIT_CODE, signal: null };

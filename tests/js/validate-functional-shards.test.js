@@ -2088,6 +2088,9 @@ validatorTest('write reports carry column detail only when asked, on the images 
     'without ALBUM_HAVEN_FUNCTIONAL_WRITE_DETAIL no report carries detail');
 });
 
+// The rerun traces its one attempt through the shared trace options (playwright-trace-options.cjs).
+const tracedRerun = (options) => options?.env?.ALBUM_HAVEN_E2E_TRACE_RERUN === '1';
+
 // A Playwright blob report holding only report.jsonl, stored uncompressed.
 function blobReport(tests) {
   const events = [
@@ -2146,15 +2149,15 @@ validatorTest('only the cases whose final result failed are named for the rerun'
   }
 });
 
-validatorTest('a failed owned-mutation case reruns once, traced, from its restored media and image', () => {
+validatorTest('a failed case reruns once, traced, from its restored media and image', () => {
   const validator = loadValidator();
   const playwrightRuns = [];
   const { result, calls } = runImageVariantShard(validator, {
     playwright(args, options) {
       const pattern = new RegExp(args[args.indexOf('--grep') + 1]);
       const cases = ['explicit isolated A', 'reads baseline B', 'mutates baseline A'].filter((title) => pattern.test(title));
-      playwrightRuns.push({ args, cases, blob: options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE });
-      const firstMutation = cases.includes('mutates baseline A') && !args.includes('--trace=on');
+      playwrightRuns.push({ args, cases, blob: options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE, traced: tracedRerun(options) });
+      const firstMutation = cases.includes('mutates baseline A') && !tracedRerun(options);
       if (!firstMutation) return { status: 0, signal: null };
       fs.mkdirSync(path.dirname(options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE), { recursive: true });
       fs.writeFileSync(options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE, blobReport([
@@ -2169,7 +2172,7 @@ validatorTest('a failed owned-mutation case reruns once, traced, from its restor
     if (call.args[0].endsWith('run-playwright.cjs') && !call.args.includes('--grep')) return 'settle-start';
     if (call.args[0].endsWith('run-playwright.cjs')) {
       return `${playwrightRuns.find((run) => run.args === call.args).cases.join(', ')}`
-        + `${call.args.includes('--trace=on') ? ' (retry)' : ''}`;
+        + `${tracedRerun(call.options) ? ' (retry)' : ''}`;
     }
     if (call.args[0].endsWith('restore-functional-media.cjs')) return `media:${call.args[1]}`;
     return ['image', ...call.args.filter((arg) => /^--(mode|variant)=/.test(arg))].join(':');
@@ -2189,24 +2192,94 @@ validatorTest('a failed owned-mutation case reruns once, traced, from its restor
   ]);
   const byCases = (title) => playwrightRuns.filter((run) => run.cases.join() === title);
   const [attempt, retry] = byCases('mutates baseline A');
-  assert.ok(attempt.args.includes('--retries=0') && !attempt.args.includes('--trace=on'));
-  assert.ok(retry.args.includes('--retries=0') && retry.args.includes('--trace=on'));
+  assert.ok(attempt.args.includes('--retries=0') && !attempt.traced);
+  assert.ok(retry.args.includes('--retries=0') && retry.traced);
+  assert.ok(!retry.args.some((arg) => arg.startsWith('--trace')), 'a timed spec keeps its own lean trace');
   assert.notEqual(retry.blob, attempt.blob, 'the retry keeps its own blob beside the failed attempt');
   assert.match(retry.blob, /-retry\.zip$/);
-  // Only owned mutations change retries; shared readers and isolated app processes keep the config's.
+  // Every invocation runs without an in-run retry; a passing one never reruns.
   for (const title of ['reads baseline B', 'explicit isolated A']) {
     assert.equal(byCases(title).length, 1, title);
-    assert.ok(!byCases(title)[0].args.some((arg) => arg.startsWith('--retries') || arg.startsWith('--trace')), title);
+    assert.ok(byCases(title)[0].args.includes('--retries=0') && !byCases(title)[0].traced, title);
   }
 });
 
-validatorTest('a passing owned-mutation case and a failure without a report never rerun', () => {
+validatorTest('a passing case and a failure without a report never rerun', () => {
   const validator = loadValidator();
   const passing = runImageVariantShard(validator);
-  assert.equal(passing.calls.filter((call) => call.args.includes('--trace=on')).length, 0);
+  assert.equal(passing.calls.filter((call) => tracedRerun(call.options)).length, 0);
   const unreported = runImageVariantShard(validator, {
     playwright: (args) => ({ status: args.join(' ').includes('mutates baseline A') ? 1 : 0, signal: null }),
   });
   assert.deepEqual(unreported.result, { exitCode: 1, signal: null });
-  assert.equal(unreported.calls.filter((call) => call.args.includes('--trace=on')).length, 0);
+  assert.equal(unreported.calls.filter((call) => tracedRerun(call.options)).length, 0);
+});
+
+// Fails each named case's first attempt (its blob names it failed) and passes its rerun; the media
+// restore right after a failed attempt finds `changed`.
+function failingFirstAttempts(titles, changed = []) {
+  let afterFailure = false;
+  return {
+    mediaChanged: () => {
+      const found = afterFailure ? changed : [];
+      afterFailure = false;
+      return found;
+    },
+    playwright(args, options) {
+      const blob = options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE;
+      const pattern = new RegExp(args[args.indexOf('--grep') + 1]);
+      const failing = titles.filter((title) => pattern.test(title));
+      if (!failing.length || blob.endsWith('-retry.zip')) return { status: 0, signal: null };
+      fs.mkdirSync(path.dirname(blob), { recursive: true });
+      fs.writeFileSync(blob, blobReport(failing.map((title, index) => ({ id: String(index), title, statuses: ['failed'] }))));
+      afterFailure = true;
+      return { status: 1, signal: null };
+    },
+  };
+}
+
+function reportLines(output, tag) {
+  return output.split('\n').filter((line) => line.startsWith(`[${tag}]`))
+    .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
+}
+
+validatorTest('a failed shared reader and a failed isolated case rerun from the image each started from, guarded', () => {
+  const validator = loadValidator();
+  const { result, calls, output } = runImageVariantShard(
+    validator, failingFirstAttempts(['reads baseline B', 'explicit isolated A']),
+  );
+  assert.deepEqual(result, { exitCode: 1, signal: null });
+  const blobOf = (call) => path.basename(call.options?.env?.PLAYWRIGHT_BLOB_OUTPUT_FILE || '');
+  const reruns = calls.filter((call) => blobOf(call).endsWith('-retry.zip'));
+  assert.equal(reruns.length, 2);
+  // Each rerun restores the image its first attempt started from: missing for the isolated rebuild,
+  // started for the shared reader.
+  const restoredBefore = (rerun) => calls.slice(0, calls.indexOf(rerun)).reverse()
+    .find((call) => call.args[0].endsWith('functional-golden-image.py') && call.args.includes('--mode=restore'))
+    .args.find((arg) => arg.startsWith('--variant='));
+  assert.deepEqual(reruns.map(restoredBefore), ['--variant=missing', '--variant=started']);
+  for (const rerun of reruns) assert.ok(rerun.args.includes('--retries=0') && tracedRerun(rerun.options));
+  // The write guard and the ownership report run on each rerun too.
+  const rerunNames = reruns.map((rerun) => blobOf(rerun).replace(/\.zip$/, ''));
+  const guarded = reportLines(output, 'functional-shard-write-guard').map((line) => line.invocation);
+  const owned = reportLines(output, 'functional-shard-ownership').map((line) => line.invocation);
+  for (const name of rerunNames) {
+    assert.ok(guarded.includes(name), `write guard on ${name}`);
+    assert.ok(owned.includes(name), `ownership on ${name}`);
+  }
+});
+
+validatorTest('the media restore before a rerun charges the failed attempt its media writes', () => {
+  const validator = loadValidator();
+  const strayPath = 'media/Another Artist/track.mp3';
+  const { output } = runImageVariantShard(validator, failingFirstAttempts(['mutates baseline A'], [strayPath]));
+  assert.deepEqual(reportLines(output, 'functional-shard-rerun').map((line) => line.cases), [['mutates baseline A']]);
+  const charged = reportLines(output, 'functional-shard-media-ownership')
+    .filter((line) => (line.unowned || []).includes(strayPath));
+  assert.equal(charged.length, 1);
+  // Reported for the failed attempt's case, before its rerun runs.
+  assert.equal(charged[0].cases, 1);
+  const chargedAt = output.indexOf(strayPath);
+  const rerunGuardAt = output.search(/"invocation":"[^"]*-retry"/u);
+  assert.ok(chargedAt >= 0 && rerunGuardAt > chargedAt);
 });

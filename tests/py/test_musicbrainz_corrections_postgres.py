@@ -144,7 +144,7 @@ def test_an_ambiguous_album_without_differences_refreshes_and_needs_no_correctio
     # A stored "needed" group counts the album's rows, and a group never has none.
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("update library.local_albums set title = 'Harbor Field' where album_key = 'rel-harbor'")
+        connection.execute("update library.local_albums set title = 'Harbor Field Box' where album_key = 'rel-harbor'")
         connection.execute("update library.local_album_musicbrainz_releases set match_quality = 'ambiguous',"
                            " track_order_differs = true where album_key = 'rel-harbor'")
 

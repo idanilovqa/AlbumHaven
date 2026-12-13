@@ -391,6 +391,10 @@ def _write(connection: Any, library_id: int, index_rows: list[dict[str, object]]
            replace_loose: bool, loose_keys: list[str] = ()) -> None:
     """``loose_keys`` names the loose groups re-evaluated: their items are replaced by key, and a group
     with no loose file left loses its item."""
+    # Every evaluation moves the index's revision (``revision``): an open list reads again only then.
+    connection.execute(
+        "update library.problematic_index_state set updated_at = now() where library_id = %s", (library_id,),
+    )
     connection.execute(
         """delete from library.problematic_index_items
            where library_id = %(library_id)s
@@ -1362,24 +1366,45 @@ def read_page(repository: Any, *, limit: int | None, after: tuple[str, str, str,
     return None if read is None else read[0]
 
 
-def read_first_page(repository: Any, *, limit: int) -> tuple[list[dict[str, object]], list[str], bool] | None:
+_REVISION_SQL = f"""
+    select (extract(epoch from updated_at) * 1000000)::bigint::text as revision from library.problematic_index_state
+    where library_id = ({_LIBRARY_SQL}) and status = 'ready'
+"""
+
+
+def revision(repository: Any) -> str | None:
+    """For /status: the index's revision, moved by every evaluation and backfill (one keyed read). An open list
+    reads again when it differs from the one its first page was read at (FTC-UTIL-PROBLEMS-014). None when this
+    repository keeps no ready index."""
+    if not _available(repository):
+        return None
+    try:
+        with repository._browse_connection_context() as connection:
+            row = connection.execute(_REVISION_SQL).fetchone()
+    except Exception as error:
+        if _is_undefined_table(error):
+            return None
+        raise
+    return None if row is None else str(_value(row, "revision"))
+
+
+def read_first_page(repository: Any, *, limit: int) -> tuple[list[dict[str, object]], list[str], str | None] | None:
     """The first ``limit + 1`` items, every filter reason of the list (the filter menu offers only those,
-    and no client holds the whole list) and whether changes were waiting for evaluation when it was read
-    (an open list reads again until none were, FTC-UTIL-PROBLEMS-014); None until a ready index exists."""
+    and no client holds the whole list) and the index revision it was read at; None until a ready index exists."""
     return _read(repository, limit=limit, after=None, needle="", reasons=(), with_reason_types=True)
 
 
 def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str] | None, needle: str,
           reasons: tuple[str, ...], with_reason_types: bool,
-          ) -> tuple[list[dict[str, object]], list[str], bool] | None:
+          ) -> tuple[list[dict[str, object]], list[str], str | None] | None:
     if not refresh(repository):
         return None
     with repository._browse_connection_context() as connection:
-        # Read before the page: an evaluation commits its items before it clears their marks, so a change
-        # this page does not show yet is still marked here. A read never waits for the evaluator holding it.
-        marks_waiting = with_reason_types and bool(_value(connection.execute(
-            _WAITING_MARKS_SQL, {"library_id": _library_id(connection)},
-        ).fetchone(), "marked"))
+        # Read before the page: an evaluation that commits after it moves the revision /status then reports.
+        read_at = None
+        if with_reason_types:
+            row = connection.execute(_REVISION_SQL).fetchone()
+            read_at = None if row is None else str(_value(row, "revision"))
         rows = connection.execute(
             _READ_PAGE_SQL,
             {"after": list(after) if after is not None else None, "needle": needle,
@@ -1395,7 +1420,7 @@ def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str
             if (item := _value(row, "item")) is not None
         ]
         reason_types = sorted(str(reason) for reason in (_value(rows[0], "reason_types") or []) if reason) if rows else []
-        return _with_pending_ignores(repository, connection, items), reason_types, marks_waiting
+        return _with_pending_ignores(repository, connection, items), reason_types, read_at
 
 
 def _with_pending_ignores(repository: Any, connection: Any, items: list[dict[str, object]]) -> list[dict[str, object]]:

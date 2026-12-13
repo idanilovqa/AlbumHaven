@@ -408,30 +408,54 @@ def test_loose_tracks_problem_icon_names_the_track_reasons_its_group_still_lists
     assert all("track_problem_reasons" not in item for item in page)
 
 
-def test_a_first_page_reads_the_waiting_marks_before_its_items(monkeypatch):
-    """FTC-UTIL-PROBLEMS-014: an evaluation commits its items before it clears their marks. Read before the
-    page, a change the page does not show yet is still marked; read after it, a pass finishing in between would
-    leave the page without the change and say nothing waited."""
+def test_a_first_page_reads_the_index_revision_before_its_items(monkeypatch):
+    """FTC-UTIL-PROBLEMS-014: read before the page, an evaluation committing after it moves the revision /status
+    reports, so the open list reads again; read after it, that evaluation could hide behind the revision."""
     from contextlib import contextmanager
 
     statements = []
 
     class Browse:
         def execute(self, sql, params=None):
-            statements.append("marks" if sql is problematic_index._WAITING_MARKS_SQL else "page")
-            return SimpleNamespace(fetchone=lambda: {"marked": True}, fetchall=lambda: [])
+            statements.append("revision" if sql is problematic_index._REVISION_SQL else "page")
+            return SimpleNamespace(fetchone=lambda: {"revision": "1765500000000001"}, fetchall=lambda: [])
 
     @contextmanager
     def browse_lease():
         yield Browse()
 
     monkeypatch.setattr(problematic_index, "refresh", lambda _repository: True)
-    monkeypatch.setattr(problematic_index, "_library_id", lambda _connection: 1)
     monkeypatch.setattr(problematic_index, "_with_pending_ignores", lambda _r, _c, items: items)
     repository = SimpleNamespace(_browse_connection_context=browse_lease)
 
-    assert problematic_index.read_first_page(repository, limit=50) == ([], [], True)
-    assert statements == ["marks", "page"]
+    assert problematic_index.read_first_page(repository, limit=50) == ([], [], "1765500000000001")
+    assert statements == ["revision", "page"]
     statements.clear()
     assert problematic_index.read_page(repository, limit=50, after=None) == []
-    assert statements == ["page"], "a later page does not read the marks"
+    assert statements == ["page"], "a later page does not read the revision"
+
+
+def test_the_status_index_revision_is_one_keyed_read_and_none_without_an_index(monkeypatch):
+    """/status reads the revision on every poll: one statement on the library's state row, never the marks."""
+    from contextlib import contextmanager
+
+    statements = []
+
+    class Browse:
+        def execute(self, sql, params=None):
+            statements.append(sql)
+            return SimpleNamespace(fetchone=lambda: {"revision": "7"})
+
+    @contextmanager
+    def browse_lease():
+        yield Browse()
+
+    repository = SimpleNamespace(
+        _config={problematic_index.ENABLED_KEY: "1"}, _use_shared_connection_pool=True,
+        _database_url="postgresql://fixture/revision", _browse_connection_context=browse_lease,
+    )
+    assert problematic_index.revision(repository) == "7"
+    assert statements == [problematic_index._REVISION_SQL]
+    assert "problematic_index_state" in statements[0] and "dirty" not in statements[0]
+    monkeypatch.setattr(problematic_index, "_available", lambda _repository: False)
+    assert problematic_index.revision(repository) is None

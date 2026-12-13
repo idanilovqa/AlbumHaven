@@ -26992,8 +26992,6 @@ async function pollStatus() {
     'inventory_mutation_revision',
   );
   const knownInventoryRevision = Number(knownStatus.inventory_mutation_revision || 0);
-  // A list read while the index pass runs answers from the index as it was (FTC-UTIL-PROBLEMS-014).
-  const knownProblematicIndexBusy = knownStatus.problematic_index_in_progress === true;
   const knownBusy = Boolean(
     knownStatus.scan_in_progress
     || knownStatus.relations_in_progress
@@ -27061,12 +27059,17 @@ async function pollStatus() {
     const utility = state.utility;
     const healthChanged = knownWatcherHealth !== null
       && knownWatcherHealth !== watcherHealthRefreshSignature(normalizedStatus);
-    const problematicIndexSettled = knownProblematicIndexBusy
-      && normalizedStatus.problematic_index_in_progress !== true;
+    // A list read while an evaluation held the index answers from the index as it was; the evaluation moves
+    // the index revision, and only that reads the list again (FTC-UTIL-PROBLEMS-014).
+    const listedIndexRevision = utility.problematicIndexRevision ?? null;
+    const currentIndexRevision = normalizedStatus.problematic_index_revision ?? null;
+    const problematicIndexMoved = utility.loaded && !utility.loading
+      && listedIndexRevision !== null && currentIndexRevision !== null
+      && currentIndexRevision !== listedIndexRevision;
     if (typeof refreshLooseTrackProblemFlagsOnIndexIdle === 'function') {
       refreshLooseTrackProblemFlagsOnIndexIdle(normalizedStatus);
     }
-    if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged || problematicIndexSettled)) {
+    if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged || problematicIndexMoved)) {
       utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
     }
     const requestedRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0);
@@ -27074,11 +27077,9 @@ async function pollStatus() {
       try {
         // An earlier in-flight summary cannot satisfy a later status change.
         // Failed/superseded loads return null; keep the change pending for the next poll.
-        // So does a list read while changes waited for the index: a pass that started and ended between
-        // two polls never shows as in progress (FTC-UTIL-PROBLEMS-014).
         const refreshedItems = await loadProblematicFiles(true, { preserveSelectedDetail: true });
         if (!ownsStatus()) return;
-        if (state.utility === utility && Array.isArray(refreshedItems) && utility.problematicMarksWaiting !== true) {
+        if (state.utility === utility && Array.isArray(refreshedItems)) {
           utility.problematicStatusSyncedRevision = requestedRefreshRevision;
         }
       } catch (problematicFilesError) {
@@ -37857,8 +37858,8 @@ async function loadProblematicFiles(force = false, options = {}) {
       state.utility.problematicHasMore = data.has_more === true
         || (data.has_more === undefined && data.complete === false);
       state.utility.problematicNextCursor = String(data.next_cursor || '');
-      // Changes were waiting for the index when this page was read: the status poll reads it again.
-      state.utility.problematicMarksWaiting = data.marks_waiting === true;
+      // The index revision this page was read at: the status poll reads the list again once it moves.
+      state.utility.problematicIndexRevision = data.index_revision ?? null;
       settleInitialSummary(state.utility.problematicFiles);
       // Track navigation paints the page it waits on even when this load draws nothing else.
       if (shouldRenderInitialPage()) {

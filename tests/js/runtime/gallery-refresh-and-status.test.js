@@ -4358,50 +4358,40 @@ test('watcher health ordering is stable and simultaneous inventory changes refre
   assert.equal(fixture.calls.hydratedAlbumDetailInvalidations, 1);
 });
 
-test('a finished Problematic Files index pass refreshes the loaded list once', async () => {
-  // FTC-UTIL-PROBLEMS-014: the refresh for a watcher addition read the index while its pass still ran,
-  // and nothing reloaded the list once the pass had written the album.
-  const fixture = watcherRefreshFixture();
-  const healthy = { state: 'healthy', problems: [] };
-  const observe = async (inventoryRevision, indexBusy) => {
-    const requestIndex = fixture.pendingRequests.length;
-    const pending = fixture.context.pollStatus();
-    fixture.pendingRequests[requestIndex].resolveWith({
-      inventory_mutation_revision: inventoryRevision,
-      watcher_health: healthy,
-      problematic_index_in_progress: indexBusy,
-    });
-    await pending;
-  };
-  await observe(13, true);
-  assert.deepEqual(fixture.refreshes, [true], 'the inventory change refreshes at once');
-  await observe(13, true);
-  assert.deepEqual(fixture.refreshes, [true], 'a running pass does not reload again');
-  await observe(13, false);
-  assert.deepEqual(fixture.refreshes, [true, true], 'the finished pass reloads the list');
-  await observe(13, false);
-  assert.deepEqual(fixture.refreshes, [true, true]);
-});
-
-test('a Problematic Files list read while changes waited for the index is read again until none did', async () => {
+test('an open Problematic Files list reads again only when the index revision moves', async () => {
   // FTC-UTIL-PROBLEMS-014 (run 49069242330): the refresh for a watcher addition read the index while the pass
-  // that evaluates the album held it, and the pass started and ended between two polls, so no poll saw it run.
+  // that evaluates the album held it, and that pass started and ended between two polls, so a poll waiting to see
+  // it run never reloaded the list. The evaluation moves the index revision; that alone reads the list again.
   const fixture = watcherRefreshFixture();
-  const waiting = [true, true, false];
+  const { utility } = fixture.context.state;
+  let listedAt = 'r1';
   fixture.context.loadProblematicFiles = async () => {
     fixture.refreshes.push(true);
-    fixture.context.state.utility.problematicMarksWaiting = waiting.shift();
+    utility.problematicIndexRevision = listedAt;
     return [];
   };
   const healthy = { state: 'healthy', problems: [] };
-  await fixture.observe(healthy, 13);
-  assert.deepEqual(fixture.refreshes, [true], 'the inventory change refreshes at once');
-  await fixture.observe(healthy, 13);
-  assert.deepEqual(fixture.refreshes, [true, true], 'a list read while changes waited is read again');
-  await fixture.observe(healthy, 13);
-  assert.deepEqual(fixture.refreshes, [true, true, true]);
-  await fixture.observe(healthy, 13);
-  assert.deepEqual(fixture.refreshes, [true, true, true], 'a list read with nothing waiting is not read again');
+  const observe = async (indexRevision, indexBusy = false) => {
+    const requestIndex = fixture.pendingRequests.length;
+    const pending = fixture.context.pollStatus();
+    fixture.pendingRequests[requestIndex].resolveWith({
+      inventory_mutation_revision: 13,
+      watcher_health: healthy,
+      problematic_index_in_progress: indexBusy,
+      problematic_index_revision: indexRevision,
+    });
+    await pending;
+  };
+  await observe('r1', true);
+  assert.deepEqual(fixture.refreshes, [true], 'the inventory change reads the list at once');
+  await observe('r1', true);
+  await observe('r1', false);
+  assert.deepEqual(fixture.refreshes, [true], 'a pass that evaluated nothing new does not read the list again');
+  listedAt = 'r2';
+  await observe('r2');
+  assert.deepEqual(fixture.refreshes, [true, true], 'the evaluation that wrote the album reads the list once');
+  await observe('r2');
+  assert.deepEqual(fixture.refreshes, [true, true]);
 });
 
 test('watcher health changes do not load an unused utility', async () => {
@@ -8087,11 +8077,20 @@ function musicBrainzStatusServer(artistCount, counter) {
 
 // The status poller with the real status indicator and owner-only MusicBrainz
 // repair state for every library artist.
-function statusPollGallery(artistCount) {
+const PROBLEMATIC_LIST_URL = '/utilities/problematic-files?limit=50';
+
+function statusPollGallery(artistCount, problematicIndex = { revision: 'r1', inProgress: true }) {
   let artistStatus = null;
-  const gallery = timedGallery(artistCount, (url, options) => (url === MUSICBRAINZ_STATUS_URL
-    ? artistStatus(options)
-    : jsonResponse(idleStatus)));
+  // The open Problematic Files list answers at the index's current revision.
+  const gallery = timedGallery(artistCount, (url, options) => {
+    if (url === MUSICBRAINZ_STATUS_URL) return artistStatus(options);
+    if (url === PROBLEMATIC_LIST_URL) return jsonResponse({ items: [], index_revision: problematicIndex.revision });
+    return jsonResponse({
+      ...idleStatus,
+      problematic_index_in_progress: problematicIndex.inProgress,
+      problematic_index_revision: problematicIndex.revision,
+    });
+  });
   const { context, counter } = gallery;
   artistStatus = musicBrainzStatusServer(artistCount, counter);
   for (const name of ['gallery-main-components.js', 'status-ui-helpers.js']) {
@@ -8103,6 +8102,14 @@ function statusPollGallery(artistCount) {
   context.syncStatusContextMenu = () => counter.count('domMutations');
   context.ensureStatusIndicatorHoverSnapshotBehavior = () => {};
   context.virtualGrid = { render: () => counter.count('renderCommits') };
+  // An open Problematic Files list, read at the index revision before the first poll; a reload is its request.
+  context.state.utility.loaded = true;
+  context.state.utility.problematicIndexRevision = problematicIndex.revision;
+  context.loadProblematicFiles = async () => {
+    const data = await (await context.fetch(PROBLEMATIC_LIST_URL)).json();
+    context.state.utility.problematicIndexRevision = data.index_revision;
+    return [];
+  };
   const musicBrainz = vm.runInContext('galleryArtistMusicBrainzStatus', context);
   // Any walk over the held per-artist state is counted.
   const countArtistStates = () => {
@@ -8111,12 +8118,14 @@ function statusPollGallery(artistCount) {
       get state() { counter.count('itemsVisited'); return value.state; },
     }]));
   };
-  return { ...gallery, countArtistStates, musicBrainz };
+  return { ...gallery, countArtistStates, musicBrainz, problematicIndex };
 }
 
 test('BI an unchanged status poll does no presentation or library work at production scale', async () => {
   const unchangedPoll = async (artistCount) => {
-    const { capture, context, countArtistStates, counter, fireNext, musicBrainz, scheduled } = statusPollGallery(artistCount);
+    const {
+      capture, context, countArtistStates, counter, fireNext, musicBrainz, problematicIndex, scheduled,
+    } = statusPollGallery(artistCount);
     context.scheduleStatusPoll(0);
     await fireNext();
     assert.equal(context.state.status.inventory_mutation_revision, 7, 'the first poll applies the status');
@@ -8130,7 +8139,20 @@ test('BI an unchanged status poll does no presentation or library work at produc
     assert.equal(repeated.options.headers['If-None-Match'], musicBrainz.revision, 'the poll sends its held revision');
     assert.equal(musicBrainz.byArtist.size, artistCount, 'an unchanged answer keeps the held status');
     assert.equal(scheduled.length, 1, 'the poll schedules its next read');
-    return counts;
+    // FTC-UTIL-PROBLEMS-014: while changes stay pending (a scan holds them) the open list is not read again;
+    // each evaluation that moves the index revision reads it once, the last one included.
+    const listReads = () => capture.urls().filter((url) => url === PROBLEMATIC_LIST_URL).length;
+    const pollTimes = async (times) => { for (let poll = 0; poll < times; poll += 1) await fireNext(); };
+    await pollTimes(3);
+    assert.equal(listReads(), 0, 'an unchanged index revision never reads the open list');
+    problematicIndex.revision = 'r2';
+    await pollTimes(3);
+    assert.equal(listReads(), 1, 'an evaluation reads the open list once');
+    problematicIndex.revision = 'r3';
+    problematicIndex.inProgress = false;
+    await pollTimes(3);
+    assert.equal(listReads(), 2, 'the last evaluation, with nothing left waiting, reads it once more');
+    return { ...counts, problematicListReads: listReads() };
   };
   const { small, large } = await measureScalePair({
     id: 'js:runtime/gallery-refresh-and-status.js#scheduleStatusPoll',

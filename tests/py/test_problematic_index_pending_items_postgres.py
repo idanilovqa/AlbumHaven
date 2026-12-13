@@ -67,17 +67,23 @@ def test_live_an_item_whose_album_waits_for_the_index_is_pending_until_it_is_eva
     assert _pending_by_name(index) == {"Album A": False, "Album B": False}
 
 
-def test_live_a_first_page_read_while_a_change_waits_for_the_index_says_so(index):
-    """FTC-UTIL-PROBLEMS-014: a watcher's new album has no item yet, so no row can say ``pending``. The first
-    page says whether any change waited for the index when it was read; an open list reads again until none did."""
-    def marks_waiting():
+def test_live_the_index_revision_moves_only_when_an_evaluation_writes(index):
+    """FTC-UTIL-PROBLEMS-014: a watcher's new album has no item yet, so no row can say ``pending``. The first page
+    names the index revision it was read at and /status the current one; an open list reads again only when they
+    differ. A change left waiting (here, while another evaluator holds the lock) does not move it."""
+    def page_revision():
         return index["module"].read_first_page(index["repository"], limit=50)[2]
 
-    assert marks_waiting() is False
+    before = page_revision()
+    assert before is not None and index["module"].revision(index["repository"]) == before
 
     with _evaluator_holding_the_lock(index):
         _mark(index, index["albums"]["Album B"])
-        assert marks_waiting() is True, "the page did not say a change waited for the index"
+        assert page_revision() == before, "a read that evaluated nothing moved the revision"
+        assert index["module"].revision(index["repository"]) == before
 
-    # The lock is free: the read evaluates the mark itself, and nothing waits any more.
-    assert marks_waiting() is False
+    # The lock is free: the read evaluates the mark itself, and the revision it was read at is the new one.
+    after = page_revision()
+    assert after != before, "the evaluation did not move the revision"
+    assert index["module"].revision(index["repository"]) == after
+    assert page_revision() == after

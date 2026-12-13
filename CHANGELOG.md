@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.24 - 2026-12-13
+
+- Tests only, no change to the app: the Artist Tree jump test (FTC-GALLERY-NAV-031) no longer scrolls the gallery once more after the previous page is requested. That extra scroll moved the album the test records to check that loading earlier artists does not shift the gallery, so the check failed by the scroll's distance.
+
 ## 0.12.16 - 2026-12-12
 
 - Tests only, no change to the app: the Cover Look Up test FTC-COVERS-028 no longer misses a reopen that appears at once. Its frame recorders now wait for one more painted frame before they stop, so a screen drawn from cached results is still checked.

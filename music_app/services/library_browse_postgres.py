@@ -28,6 +28,7 @@ from music_app.routes.api_rules_helpers import (
     text_problem_reason,
     year_problem_reason,
 )
+from music_app.services.album_local_extras import LOCAL_EXTRAS_SECTION
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService, valid_tag_rating_sql
 from music_app.services.artist_family_links import (
     AlbumArtistFamily, family_related_albums_sql, load_album_artist_family,
@@ -11726,7 +11727,14 @@ def _album_track_sections(connection: Any, album_id: object) -> list[dict[str, o
         return []
     rows = connection.execute(
         """
-        select coalesce(nullif(decision.track_sections, '[]'::jsonb), discogs.track_sections) as track_sections
+        select coalesce(nullif(decision.track_sections, '[]'::jsonb), discogs.track_sections) as track_sections,
+               (select coalesce(array_agg(files.private_path order by files.private_path), '{}')
+                from library.local_album_musicbrainz_leftovers leftovers
+                cross join lateral unnest(leftovers.track_ids) as extra(track_id)
+                join library.local_track_files files
+                  on files.track_id = extra.track_id and files.scan_cache_stale is false
+                where leftovers.library_id = album.library_id and leftovers.album_key = album.album_key
+                  and leftovers.outcome = 'none') as local_extra_paths
         from library.local_albums album
         left join library.local_album_musicbrainz_releases decision
           on decision.library_id = album.library_id and decision.album_key = album.album_key
@@ -11737,10 +11745,13 @@ def _album_track_sections(connection: Any, album_id: object) -> list[dict[str, o
         """,
         {"album_id": album_id},
     ).fetchall()
-    sections = _row_mapping(rows[0]).get("track_sections") if rows else None
+    row = _row_mapping(rows[0]) if rows else {}
+    sections = row.get("track_sections")
     if isinstance(sections, str):
         sections = json.loads(sections)
-    return [item for item in sections or [] if isinstance(item, Mapping) and item.get("section")]
+    # Songs MusicBrainz has on no release (0288) stay in the album, last, under LOCAL EXTRAS.
+    extras = [{"path": path, "section": LOCAL_EXTRAS_SECTION} for path in row.get("local_extra_paths") or []]
+    return [item for item in sections or [] if isinstance(item, Mapping) and item.get("section")] + extras
 
 
 def _title_form(value: object) -> str:
@@ -11938,11 +11949,22 @@ def _apply_track_sections(album: dict[str, object] | None,
                           sections: list[dict[str, object]]) -> dict[str, object] | None:
     """Name each track row's sub-section heading ("Bonus EP"); the track table
     shows it between rows inside the disc. Track rows only: tags never change."""
+    by_path = {str(item["path"]): str(item["section"]) for item in sections if item.get("path")}
     by_position = {(int(item.get("disc_number") or 1), int(item.get("track_number") or 0)): str(item["section"])
-                   for item in sections}
-    if not album or not by_position:
+                   for item in sections if not item.get("path")}
+    if not album or not (by_position or by_path):
         return album
+    if by_path:
+        # LOCAL EXTRAS rows follow every other row, so their heading comes after the album's own songs.
+        rows = list(album.get("track_rows") or [])
+        for row in rows:
+            if str(row.get("path") or "") in by_path:
+                row["section"] = by_path[str(row["path"])]
+        album["track_rows"] = ([row for row in rows if str(row.get("path") or "") not in by_path]
+                               + [row for row in rows if str(row.get("path") or "") in by_path])
     for row in album.get("track_rows") or []:
+        if str(row.get("path") or "") in by_path:
+            continue
         section = by_position.get((_positive_number(row.get("disc_number")) or 1,
                                    _positive_number(row.get("track_number")) or 0))
         if section:

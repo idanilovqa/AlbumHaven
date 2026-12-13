@@ -468,6 +468,10 @@ async function queueProblemExclusionCreate({ album, items }) {
     },
   });
   applyOptimisticProblemExclusionCard(album, projection.updatedAlbum);
+  // Until a read shows the server applied it, its answer stands over reads of the album (FTC-UTIL-PROBLEMS-001).
+  const albumKey = String(album?.key || '');
+  const answer = projection.updatedAlbum || null;
+  rememberSettledProblematicSave(albumKey, getAlbumTrackPaths(album), answer, { hold: 'request' });
   state.utility.rules = mergePendingProblemExclusionRules(currentRules);
   renderUtilityModalContent();
   closeRepairConfirmModal();
@@ -487,11 +491,17 @@ async function queueProblemExclusionCreate({ album, items }) {
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.ok) throw new Error(data.error || 'Problem exclusion failed');
+      // Kept as an intent, it is applied later; stored now, a read from here on shows the album pending until
+      // it is evaluated.
+      updateOwnProblemExclusionAnswer(albumKey, answer, (save) => ({
+        ...save, hold: data.status === 'pending' ? 'intent' : null,
+      }));
       settleProblemExclusionMutation(operation, data.applied_items || []);
       renderUtilityModalContent();
     } catch (error) {
       console.error('[AlbumHaven][Utilities] Failed to save problem exclusion.', error);
       await waitForProblematicUtilityRenderFrame();
+      updateOwnProblemExclusionAnswer(albumKey, answer, () => null);
       rollbackProblemExclusionMutation(operation);
       renderUtilityModalContent();
       showToast('Failed to save problem exclusion', 'error', 3200);
@@ -499,8 +509,21 @@ async function queueProblemExclusionCreate({ album, items }) {
   });
 }
 
+// The kept answer of this album's exclusion, if a later change has not replaced it: `change` returns the new
+// entry, or null to drop it.
+function updateOwnProblemExclusionAnswer(albumKey, answer, change) {
+  state.utility.problematicSettledSaves = (state.utility.problematicSettledSaves || []).flatMap((save) => (
+    save.originalKey === albumKey && save.answer === answer ? [change(save)].filter(Boolean) : [save]
+  ));
+}
+
 async function queueProblemExclusionRevert(item) {
   const ruleItem = cloneProblemExclusionValue(item || {});
+  // A reverted exclusion's album comes back with its next read, pending row included.
+  const revertedPath = String(ruleItem.path || '');
+  state.utility.problematicSettledSaves = (state.utility.problematicSettledSaves || []).filter((save) => (
+    save.originalKey !== String(ruleItem.album_key || '') && !(revertedPath && save.originalPaths?.has?.(revertedPath))
+  ));
   const operation = beginProblemExclusionMutation({
     kind: 'revert',
     items: [ruleItem],

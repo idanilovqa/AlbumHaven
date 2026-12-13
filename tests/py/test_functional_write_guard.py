@@ -1,6 +1,7 @@
 """The functional write guard (scripts/ci/functional_write_guard.py, P9-CI-033)."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -199,3 +200,68 @@ def test_a_reference_the_live_rows_no_longer_name_resolves_through_the_image():
     # Track 20 was deleted: only the image still names its folder.
     assert live.folders("track", "20") == ({"ДДТ/Студийные записи"}, "all")
     assert live.folders("artist", "7")[1] == "any"
+
+
+def _library_row(revision, last_scan=1.0, updated_at="2026-12-13T01:00:00+00:00"):
+    return {"id": 2, "name": "Local Library", "updated_at": updated_at, "metadata": {
+        "inventory_mutation_revision": revision, "scan_cache": {"last_scan": last_scan, "source": "scan"}}}
+
+
+def test_a_library_update_that_only_bumps_the_inventory_revision_is_an_aggregate(tmp_path, monkeypatch):
+    allowed = guard.load_catalog()["library.libraries"]["aggregateUpdates"]
+    assert allowed == ["metadata.inventory_mutation_revision", "updated_at"]
+    (tmp_path / "library.libraries.rows.tsv").write_text(
+        "\n".join(f"{key}\t{json.dumps(row)}" for key, row in {
+            "1": _library_row(4), "2": _library_row(4), "3": _library_row(4)}.items()) + "\n", encoding="utf-8")
+    live = {
+        # Only the revision and updated_at: an aggregate.
+        "1": _library_row(5, updated_at="2026-12-13T02:00:00+00:00"),
+        # The revision and the rescan's last_scan: the whole update stays global.
+        "2": _library_row(5, last_scan=2.0, updated_at="2026-12-13T02:00:00+00:00"),
+        # Only last_scan.
+        "3": _library_row(4, last_scan=2.0),
+    }
+    monkeypatch.setattr(guard, "_copy_rows", lambda _connection, _statement: "".join(
+        f"{key}\t{json.dumps(row)}\n" for key, row in live.items()).encode("utf-8"))
+    monkeypatch.setattr(guard, "_select_rows", lambda name, shape: None)
+    assert guard._aggregate_only_keys(tmp_path, None, {}, "library.libraries", {"1", "2", "3"}, allowed) == {"1"}
+    # An image that kept no rows (missing, deploy) charges every update.
+    assert guard._aggregate_only_keys(tmp_path / "none", None, {}, "library.libraries", {"1"}, allowed) == set()
+
+
+def test_aggregate_updates_are_only_for_global_tables(tmp_path):
+    bad = tmp_path / "catalog.json"
+    bad.write_text('{"tables": {"library.x": {"kind": "aggregate", "aggregateUpdates": ["updated_at"]}}}',
+                   encoding="utf-8")
+    with pytest.raises(ValueError, match="aggregateUpdates"):
+        guard.load_catalog(bad)
+
+
+@pytest.mark.parametrize(("change", "owner"), [
+    ("jsonb_set(metadata, '{inventory_mutation_revision}', to_jsonb(coalesce((metadata->>'inventory_mutation_revision')::bigint, 0) + 1))",
+     {"kind": "aggregate"}),
+    ("jsonb_set(jsonb_set(metadata, '{inventory_mutation_revision}', to_jsonb(coalesce((metadata->>'inventory_mutation_revision')::bigint, 0) + 1)),"
+     " '{last_scan}', to_jsonb(extract(epoch from now())))", {"kind": "global"}),
+])
+def test_writes_charges_the_library_row_by_the_paths_it_changed(tmp_path, change, owner):
+    setup_url = _isolated_urls()
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id, metadata, updated_at = connection.execute(
+            "select l.id, l.metadata, l.updated_at from app.bootstrap_owners o join library.libraries l"
+            " on l.owner_account_id = o.account_id where o.owner_key = 'local-bootstrap-owner'"
+        ).fetchone().values()
+    try:
+        with _read_only(setup_url) as connection:
+            guard.fingerprint(connection, tmp_path, "ready", keep_rows=True)
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(f"update library.libraries set metadata = {change}, updated_at = now() where id = %s",
+                               (library_id,))
+            connection.commit()
+        with _read_only(setup_url) as connection:
+            report = guard.writes(connection, tmp_path, "ready", "/unused/media")
+        assert [entry["owner"] for entry in report["writes"] if entry["table"] == "library.libraries"] == [owner]
+    finally:
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("update library.libraries set metadata = %s, updated_at = %s where id = %s",
+                               (psycopg.types.json.Jsonb(metadata), updated_at, library_id))
+            connection.commit()

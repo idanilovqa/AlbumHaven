@@ -5,13 +5,6 @@
   "entries": [
     {
       "case": "FTC-ALBUM-DETAILS-006 preserves mixed credits through an optimistic album-only split",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-ALBUM-DETAILS-006 preserves mixed credits through an optimistic album-only split",
       "fix": "f",
       "violations": [
         "app.album_ratings:unowned-folder",
@@ -39,13 +32,6 @@
     },
     {
       "case": "FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 preserve featured credits and exclude guest and Interview albums from family galleries",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 preserve featured credits and exclude guest and Interview albums from family galleries",
       "fix": "f",
       "violations": [
         "library.exception_overrides:unowned-folder",
@@ -64,13 +50,6 @@
       "fix": "d",
       "violations": [
         "app.playback_last_played:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-ALBUM-DETAILS-022 touch artwork controls open full cover and Cover Lookup without hover",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
       ]
     },
     {
@@ -215,13 +194,6 @@
     },
     {
       "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser",
       "fix": "f",
       "violations": [
         "app.album_ratings:unowned-folder",
@@ -245,14 +217,6 @@
         "library.local_track_files:unowned-folder",
         "library.local_tracks:unowned-folder",
         "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-ALBUM-DETAILS-035 a cover dragged far while zoomed drifts back as the wheel zooms out and is centred at fit",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
       ]
     },
     {
@@ -336,13 +300,6 @@
     },
     {
       "case": "FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-ALBUM-TRACK-CREDITS-003 groups repeated featured artists under one marker",
       "fix": "e",
       "violations": [
         "library.libraries:global"
@@ -393,13 +350,6 @@
     },
     {
       "case": "FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved work",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
-      ]
-    },
-    {
-      "case": "FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved work",
       "fix": "f",
       "violations": [
         "library.cover_file_save_claims:unowned-folder",
@@ -420,24 +370,10 @@
     },
     {
       "case": "FTC-COVERS-012 fake-album fast cover search appears in the drawer and can be canceled and cleared",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
-      ]
-    },
-    {
-      "case": "FTC-COVERS-012 fake-album fast cover search appears in the drawer and can be canceled and cleared",
       "fix": "f",
       "violations": [
         "library.local_cover_inventories:unowned-folder",
         "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-COVERS-016 lookup matching rejects larger false Metallica releases before provider autoselection",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
       ]
     },
     {
@@ -457,8 +393,7 @@
       "case": "FTC-COVERS-018 a new album the watcher finds gets an automatic lookup that applies the first acceptable cover and stops later providers, and an existing album with a user cover is never searched",
       "fix": "e",
       "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
+        "library.cover_provider_cache_entries:changed-image-row"
       ]
     },
     {
@@ -487,13 +422,6 @@
     },
     {
       "case": "FTC-COVERS-019 Spotify stays linked while a downloadable provider reopens locally",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
-      ]
-    },
-    {
-      "case": "FTC-COVERS-019 Spotify stays linked while a downloadable provider reopens locally",
       "fix": "f",
       "violations": [
         "library.cover_file_save_claims:unowned-folder",
@@ -535,15 +463,7 @@
       "case": "FTC-COVERS-019 later automatic improvement restores the unseen indicator",
       "fix": "e",
       "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
         "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-COVERS-021 artist conjunction differences still publish a visible remote candidate",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
       ]
     },
     {
@@ -646,13 +566,6 @@
         "library.local_relation_dirty_albums:unowned-folder",
         "library.local_track_files:unowned-folder",
         "ops.cover_lookup_tasks:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-COVERS-036 notification cards keep independent album identity after cover save",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
       ]
     },
     {
@@ -684,8 +597,7 @@
       "case": "FTC-COVERS-038 persisted lookup survives an album identity rename and app restart",
       "fix": "e",
       "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
+        "library.cover_provider_cache_entries:changed-image-row"
       ]
     },
     {
@@ -710,14 +622,6 @@
         "library.local_track_files:unowned-folder",
         "library.local_tracks:unowned-folder",
         "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-COVERS-039 stale split identity stays open and chooses an exact current release",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
       ]
     },
     {
@@ -750,14 +654,6 @@
     },
     {
       "case": "FTC-COVERS-041 unhydrated notification opens the optimistic split chooser immediately",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-COVERS-041 unhydrated notification opens the optimistic split chooser immediately",
       "fix": "f",
       "violations": [
         "library.gallery_membership_change_log:unresolved",
@@ -784,14 +680,6 @@
     },
     {
       "case": "FTC-COVERS-047 split re-merge redirects chosen split release notification to the survivor",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-COVERS-047 split re-merge redirects chosen split release notification to the survivor",
       "fix": "f",
       "violations": [
         "library.gallery_membership_change_log:unresolved",
@@ -814,14 +702,6 @@
         "library.local_track_files:unowned-folder",
         "library.local_tracks:unowned-folder",
         "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-COVERS-047 split re-merge redirects unanswered split chooser notification to the survivor",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
       ]
     },
     {
@@ -848,14 +728,6 @@
         "library.local_track_files:unowned-folder",
         "library.local_tracks:unowned-folder",
         "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-COVERS-049 an in-app split from search results opens the split chooser from the notification",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
       ]
     },
     {
@@ -882,14 +754,6 @@
         "library.local_track_files:unowned-folder",
         "library.local_tracks:unowned-folder",
         "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-COVERS-060 a split notification opened on a fresh page goes to the release chooser without showing Cover Look Up",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
       ]
     },
     {
@@ -913,25 +777,11 @@
       ]
     },
     {
-      "case": "FTC-COVERS-061 on a phone Cover Look Up opened from a notification slides up as a bottom sheet and slides down on X, a backdrop tap and a drag",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
-      ]
-    },
-    {
       "case": "FTC-COVERS-062 a new search card opens fast and its suggestion stays green until picked",
       "fix": "c",
       "violations": [
         "library.local_album_cover_candidate_snapshots:unowned-folder",
         "ops.cover_lookup_tasks:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-COVERS-062 a new search card opens fast and its suggestion stays green until picked",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
       ]
     },
     {
@@ -1054,14 +904,6 @@
     },
     {
       "case": "FTC-GALLERY-HOME-002 Home from the admin panel opens library Home, not the earlier search",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-GALLERY-HOME-002 Home from the admin panel opens library Home, not the earlier search",
       "fix": "f",
       "violations": [
         "library.album_cover_save_orders:unresolved",
@@ -1090,14 +932,6 @@
     },
     {
       "case": "FTC-GALLERY-NAV-050 Home after a search with no match resets the tree gallery family panel and search and stays put",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-GALLERY-NAV-050 Home after a search with no match resets the tree gallery family panel and search and stays put",
       "fix": "f",
       "violations": [
         "library.album_cover_save_orders:unresolved",
@@ -1118,13 +952,6 @@
       ]
     },
     {
-      "case": "FTC-GALLERY-RESTORE-001 a database restored under the running app catches the open gallery up live, with progress",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
       "case": "FTC-GALLERY-SOURCES-001 switching to only New Arrivals shows loading, never an empty Library",
       "fix": "d",
       "violations": [
@@ -1136,7 +963,6 @@
       "case": "FTC-GALLERY-SOURCES-001 switching to only New Arrivals shows loading, never an empty Library",
       "fix": "e",
       "violations": [
-        "library.libraries:global",
         "library.library_root_provenance:global",
         "library.library_root_settings:global",
         "library.library_roots:global"
@@ -1168,7 +994,6 @@
       "case": "FTC-GALLERY-SOURCES-002 the Sources selection follows Back and Forward and reload and is remembered for the account",
       "fix": "e",
       "violations": [
-        "library.libraries:global",
         "library.library_root_provenance:global",
         "library.library_root_settings:global",
         "library.library_roots:global"
@@ -1201,7 +1026,6 @@
       "case": "FTC-GALLERY-SOURCES-003 New Arrivals alone and empty says No new arrivals until an album arrives",
       "fix": "e",
       "violations": [
-        "library.libraries:global",
         "library.library_root_provenance:global",
         "library.library_root_settings:global",
         "library.library_roots:global"
@@ -1226,7 +1050,6 @@
       "case": "FTC-GALLERY-SOURCES-010 every source switch shows its exact count on the first frame and the subheader never moves",
       "fix": "e",
       "violations": [
-        "library.libraries:global",
         "library.library_root_provenance:global",
         "library.library_root_settings:global",
         "library.library_roots:global"
@@ -1291,13 +1114,6 @@
     },
     {
       "case": "FTC-IAR-W09 after the first visit, a new tab opened offline shows the saved library, never a connection error",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
-      ]
-    },
-    {
-      "case": "FTC-IAR-W09 after the first visit, a new tab opened offline shows the saved library, never a connection error",
       "fix": "f",
       "violations": [
         "library.local_albums:unowned-folder",
@@ -1310,13 +1126,6 @@
       "fix": "d",
       "violations": [
         "app.playback_last_played:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-IAR-W11 a slow connection that is still online never shows the Offline notice while the library loads",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
       ]
     },
     {
@@ -1391,14 +1200,6 @@
     },
     {
       "case": "FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms missing-album removal",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms missing-album removal",
       "fix": "f",
       "violations": [
         "library.gallery_membership_artists:unresolved",
@@ -1448,13 +1249,6 @@
     },
     {
       "case": "FTC-LIBROOTS-021 Re-scan answers in the Album Details alert for each outcome",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-LIBROOTS-021 Re-scan answers in the Album Details alert for each outcome",
       "fix": "f",
       "violations": [
         "library.gallery_membership_artists:unresolved",
@@ -1475,7 +1269,6 @@
       "case": "FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal",
       "fix": "e",
       "violations": [
-        "library.libraries:global",
         "library.library_root_provenance:global",
         "library.library_root_settings:global",
         "library.library_roots:global"
@@ -1540,13 +1333,6 @@
     },
     {
       "case": "FTC-LIBROOTS-025 a retag that drops one file year keeps one album card with its year",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-LIBROOTS-025 a retag that drops one file year keeps one album card with its year",
       "fix": "f",
       "violations": [
         "library.gallery_membership_artists:unresolved",
@@ -1581,13 +1367,6 @@
         "library.local_tracks:unowned-folder",
         "library.problematic_index_items:unowned-folder",
         "ops.cover_lookup_tasks:unresolved"
-      ]
-    },
-    {
-      "case": "FTC-LIBROOTS-027 a tag edited while the app is stopped shows after the restart without a scan",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {
@@ -1663,13 +1442,6 @@
     },
     {
       "case": "FTC-LOOSE-SEARCH-001 a loose-only artist's track opens from search and its page lists its loose tracks, before and after a 0300 store rebuild",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-LOOSE-SEARCH-001 a loose-only artist's track opens from search and its page lists its loose tracks, before and after a 0300 store rebuild",
       "fix": "f",
       "violations": [
         "library.gallery_membership_artists:unresolved",
@@ -1695,14 +1467,6 @@
     },
     {
       "case": "FTC-MOBILE-HOME-004 phone Home shows Top albums and Top Artists disabled from its first frame and only Top tracks can be selected",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-MOBILE-HOME-004 phone Home shows Top albums and Top Artists disabled from its first frame and only Top tracks can be selected",
       "fix": "f",
       "violations": [
         "library.album_cover_save_orders:unresolved",
@@ -1720,13 +1484,6 @@
       "fix": "d",
       "violations": [
         "app.playback_last_played:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-MOBILE-HOME-006 phone empty search submit restores the full Artists tree and keeps the selected band instead of going Home",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
       ]
     },
     {
@@ -1754,14 +1511,6 @@
     },
     {
       "case": "FTC-MOBILE-SHEET-001 phone Artist information slides up on open and slides down on X and on a backdrop tap",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-MOBILE-SHEET-001 phone Artist information slides up on open and slides down on X and on a backdrop tap",
       "fix": "f",
       "violations": [
         "library.album_cover_save_orders:unresolved",
@@ -1788,13 +1537,6 @@
       ]
     },
     {
-      "case": "FTC-NON-ALBUM-010 / FTC-NON-ALBUM-009 / FTC-NON-ALBUM-008 / FTC-NON-ALBUM-007 / FTC-NON-ALBUM-006 / FTC-TAGS-007 / FTC-NON-ALBUM-005 keeps rarity modal transitions and sibling album state canonical",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
       "case": "FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problematic Files",
       "fix": "c",
       "violations": [
@@ -1805,13 +1547,6 @@
         "library.local_track_files:unowned-folder",
         "library.local_tracks:unowned-folder",
         "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problematic Files",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {
@@ -1838,13 +1573,6 @@
       ]
     },
     {
-      "case": "FTC-NON-ALBUM-012 renders exception groups as the approved compact track table",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
       "case": "FTC-NON-ALBUM-014 clears Album durably and refreshes Problematic Files",
       "fix": "c",
       "violations": [
@@ -1854,13 +1582,6 @@
         "library.local_track_files:unowned-folder",
         "library.local_tracks:unowned-folder",
         "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-NON-ALBUM-014 clears Album durably and refreshes Problematic Files",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {
@@ -1881,13 +1602,6 @@
       "fix": "d",
       "violations": [
         "app.user_client_layout_preferences:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-NON-ALBUM-016 keeps named Custom Collections out of Gallery and in library-wide Loose Tracks",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {
@@ -2092,13 +1806,6 @@
       ]
     },
     {
-      "case": "FTC-PLAYER-014 Space preserves native overlay actions and range playback across Album Details, notifications, and Settings",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
-      ]
-    },
-    {
       "case": "FTC-PLAYER-017 / FTC-UTIL-LOOPS-024 loop creation expires through the shared production session controller",
       "fix": "f",
       "violations": [
@@ -2147,13 +1854,6 @@
     },
     {
       "case": "FTC-PLAYER-024 the playing song draws its waveform while a prefetch build runs and keeps it through a seek",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-024 the playing song draws its waveform while a prefetch build runs and keeps it through a seek",
       "fix": "f",
       "violations": [
         "library.local_artists:unresolved",
@@ -2225,14 +1925,6 @@
     },
     {
       "case": "FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-family search narrow, alphabetical, and selected through full-tree restoration",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-family search narrow, alphabetical, and selected through full-tree restoration",
       "fix": "f",
       "violations": [
         "library.album_cover_save_orders:unresolved",
@@ -2298,14 +1990,6 @@
     },
     {
       "case": "FTC-SEARCH-NAV-003 direct query links hydrate the same one-family tree as visible search",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-003 direct query links hydrate the same one-family tree as visible search",
       "fix": "f",
       "violations": [
         "library.album_cover_save_orders:unresolved",
@@ -2327,13 +2011,6 @@
     },
     {
       "case": "FTC-SEARCH-NAV-004A and FTC-SEARCH-NAV-007A (BUG-06) hide stale Artist Family content while an unrelated artist selection loads",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-004A and FTC-SEARCH-NAV-007A (BUG-06) hide stale Artist Family content while an unrelated artist selection loads",
       "fix": "f",
       "violations": [
         "library.local_albums:unowned-folder",
@@ -2350,13 +2027,6 @@
     },
     {
       "case": "FTC-SEARCH-NAV-004A keeps a clicked related-family artist selected as the primary artist",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-004A keeps a clicked related-family artist selected as the primary artist",
       "fix": "f",
       "violations": [
         "library.local_albums:unowned-folder",
@@ -2369,13 +2039,6 @@
       "fix": "d",
       "violations": [
         "app.playback_last_played:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
       ]
     },
     {
@@ -2392,13 +2055,6 @@
       "fix": "d",
       "violations": [
         "app.playback_last_played:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-025 persists only an explicitly submitted completed query after debounced prefixes",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
       ]
     },
     {
@@ -2426,14 +2082,6 @@
     },
     {
       "case": "FTC-SEARCH-NAV-027 keeps canonical positive card counts on direct load and reload",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-027 keeps canonical positive card counts on direct load and reload",
       "fix": "f",
       "violations": [
         "library.album_cover_save_orders:unresolved",
@@ -2448,13 +2096,6 @@
     },
     {
       "case": "FTC-SEARCH-NAV-029 watcher preserves punctuation-only band identity",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-029 watcher preserves punctuation-only band identity",
       "fix": "f",
       "violations": [
         "library.gallery_membership_artists:unresolved",
@@ -2463,13 +2104,6 @@
         "library.local_artists:unresolved",
         "library.local_relation_dirty_albums:unresolved",
         "ops.cover_lookup_tasks:unresolved"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-030 watcher keeps possessive project identity separate from base artist",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {
@@ -2486,13 +2120,6 @@
     },
     {
       "case": "FTC-SEARCH-NAV-031 watcher keeps soundtrack track artists under Featured On",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-031 watcher keeps soundtrack track artists under Featured On",
       "fix": "f",
       "violations": [
         "library.gallery_membership_artists:unresolved",
@@ -2504,13 +2131,6 @@
     },
     {
       "case": "FTC-SEARCH-NAV-032 watcher sorts I'm with Her before IZZ without changing display names",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-032 watcher sorts I'm with Her before IZZ without changing display names",
       "fix": "f",
       "violations": [
         "library.gallery_membership_artists:unresolved",
@@ -2518,13 +2138,6 @@
         "library.gallery_membership_entries:unresolved",
         "library.local_artists:unresolved",
         "library.local_relation_dirty_albums:unresolved"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-032 watcher sorts I’m with Her before IZZ without changing display names",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {
@@ -2541,13 +2154,6 @@
     },
     {
       "case": "FTC-SEARCH-NAV-033 watcher projects one joint-credit release under both constituent artists",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-033 watcher projects one joint-credit release under both constituent artists",
       "fix": "f",
       "violations": [
         "library.gallery_membership_artists:unresolved",
@@ -2556,13 +2162,6 @@
         "library.local_artists:unresolved",
         "library.local_relation_dirty_albums:unresolved",
         "ops.cover_lookup_tasks:unresolved"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-034 keeps empty artist-scoped Non-album tracks disabled after hydration",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {
@@ -2654,13 +2253,6 @@
     },
     {
       "case": "FTC-SEARCH-NAV-037 a CD name search finds its album and highlights that disc",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-037 a CD name search finds its album and highlights that disc",
       "fix": "f",
       "violations": [
         "library.gallery_membership_artists:unresolved",
@@ -2672,13 +2264,6 @@
     },
     {
       "case": "FTC-SEARCH-NAV-038 a CD name search opens Album Details scrolled to that CD",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-038 a CD name search opens Album Details scrolled to that CD",
       "fix": "f",
       "violations": [
         "library.gallery_membership_artists:unresolved",
@@ -2686,13 +2271,6 @@
         "library.gallery_membership_entries:unresolved",
         "library.local_artists:unresolved",
         "library.local_relation_dirty_albums:unresolved"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits soundtrack guests accents and folder names apart",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {
@@ -2705,13 +2283,6 @@
         "library.local_album_identity_transitions:unresolved",
         "library.local_artists:unresolved",
         "library.local_relation_dirty_albums:unresolved"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-053 Featured On is right on the first painted frame and in release order and an old search clears after a restart",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {
@@ -2784,7 +2355,6 @@
       "case": "FTC-SOURCE-MARKERS-001 Hoard and New Arrivals markers in Album Details are the Gallery badges on desktop and phone",
       "fix": "e",
       "violations": [
-        "library.libraries:global",
         "library.library_root_provenance:global",
         "library.library_root_settings:global",
         "library.library_roots:global"
@@ -2816,7 +2386,6 @@
       "case": "FTC-SPLIT-ALBUMS-001 a split release sits in both main discographies and the Split albums switch cycles Show Separate Hide",
       "fix": "e",
       "violations": [
-        "library.libraries:global",
         "library.library_root_provenance:global",
         "library.library_root_settings:global",
         "library.library_roots:global"
@@ -2847,13 +2416,6 @@
         "library.local_track_files:unowned-folder",
         "library.local_tracks:unowned-folder",
         "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-TAGS-004 and FTC-NON-ALBUM-014 preserve rapid Album and Exception edits across gallery transitions",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {
@@ -2912,13 +2474,6 @@
     },
     {
       "case": "FTC-TAGS-008 completes an album rename before reporting the save task complete",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-TAGS-008 completes an album rename before reporting the save task complete",
       "fix": "f",
       "violations": [
         "app.album_ratings:unresolved",
@@ -2941,13 +2496,6 @@
       ]
     },
     {
-      "case": "FTC-TAGS-008 keeps a failed file write readable without false success and leaves both files unchanged",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
       "case": "FTC-TAGS-008 returns one terminal saved response after optimistic rename persistence",
       "fix": "c",
       "violations": [
@@ -2959,13 +2507,6 @@
         "library.local_artists:unowned-folder",
         "library.local_track_files:unowned-folder",
         "library.local_tracks:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-TAGS-008 returns one terminal saved response after optimistic rename persistence",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {
@@ -2989,13 +2530,6 @@
     },
     {
       "case": "FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards",
       "fix": "f",
       "violations": [
         "app.album_ratings:unresolved",
@@ -3019,13 +2553,6 @@
     },
     {
       "case": "FTC-TAGS-015 / FTC-UTIL-PROBLEMS-012 keeps one stable destination through five selected-track moves and restores",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-TAGS-015 / FTC-UTIL-PROBLEMS-012 keeps one stable destination through five selected-track moves and restores",
       "fix": "f",
       "violations": [
         "app.album_ratings:unresolved",
@@ -3045,13 +2572,6 @@
         "library.local_artists:unowned-folder",
         "library.local_track_files:unowned-folder",
         "library.local_tracks:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-TAGS-015 preserves the surrounding DDT gallery through five Ремиксы rerenders",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {
@@ -3086,7 +2606,6 @@
       "case": "FTC-TAGS-020 keeps the 60-album DDT gallery stable through Studio Records splits and restores",
       "fix": "e",
       "violations": [
-        "library.libraries:global",
         "library.library_root_settings:global",
         "library.library_roots:global"
       ]
@@ -3122,7 +2641,6 @@
       "case": "FTC-TAGS-021 and FTC-ALBUM-DETAILS-018 consolidate one logical release",
       "fix": "e",
       "violations": [
-        "library.libraries:global",
         "library.library_root_settings:global",
         "library.library_roots:global"
       ]
@@ -3145,13 +2663,6 @@
     },
     {
       "case": "FTC-TAGS-022 derives Start at from filename then deterministic editor position",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row"
-      ]
-    },
-    {
-      "case": "FTC-TAGS-022 derives Start at from filename then deterministic editor position",
       "fix": "f",
       "violations": [
         "library.local_albums:unowned-folder",
@@ -3169,13 +2680,6 @@
       ]
     },
     {
-      "case": "FTC-TAGS-022 restarts one consecutive selection for each disc",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
       "case": "FTC-TAGS-023 failed tag saves preserve the source modal for a successful retry",
       "fix": "c",
       "violations": [
@@ -3187,13 +2691,6 @@
         "library.local_track_files:unowned-folder",
         "library.local_tracks:unowned-folder",
         "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-TAGS-023 failed tag saves preserve the source modal for a successful retry",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {
@@ -3224,13 +2721,6 @@
     },
     {
       "case": "FTC-TAGS-024 completes a verified Album and Exception intent during app restart",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-TAGS-024 completes a verified Album and Exception intent during app restart",
       "fix": "f",
       "violations": [
         "app.album_ratings:unresolved",
@@ -3247,13 +2737,6 @@
       ]
     },
     {
-      "case": "FTC-TAGS-025 preserves selection and reorder semantics through cancel and apply",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
       "case": "FTC-TAGS-033 Editing an album's tags so its album artist, album and year match another album's shows the two copies as one album card with the Duplicate files marker at once; editing it back shows the two separate album cards again without the marker at once",
       "fix": "b",
       "violations": [
@@ -3645,13 +3128,6 @@
         "library.local_relation_album_facts:unowned-folder",
         "library.local_track_files:unowned-folder",
         "library.local_tracks:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-TAGS-043 a save that finishes while a scan holds the library shows its new album name immediately, still shows it after a reload, in a second tab and in Album Details, and keeps it once the library holds it",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {
@@ -3677,13 +3153,6 @@
       ]
     },
     {
-      "case": "FTC-TAGS-044 a save whose file write fails shows the old values again, keeps no pending edit, and a reload shows the old values",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
       "case": "FTC-TAGS-045 an Album Artist edit of some tracks shows the new artist with its album, and restoring it leaves no empty artist behind",
       "fix": "b",
       "violations": [
@@ -3734,13 +3203,6 @@
     },
     {
       "case": "FTC-TAGS-047 opens Edit Tags from the context menu of an album a save just created, with no frame left on its card",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-TAGS-047 opens Edit Tags from the context menu of an album a save just created, with no frame left on its card",
       "fix": "f",
       "violations": [
         "app.album_ratings:unresolved",
@@ -3760,13 +3222,6 @@
         "library.local_artists:unowned-folder",
         "library.local_track_files:unowned-folder",
         "library.local_tracks:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-TAGS-048 keeps every other search match on screen through a merge and an album rename saved from the results",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {
@@ -3898,14 +3353,6 @@
         "library.local_artists:unowned-folder",
         "library.local_track_files:unowned-folder",
         "library.local_tracks:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-TAGS-053 a split and merge round trip opens the release chooser after each split and Cover Look Up after each merge on the first notification click before the files are written and Album Details lists each album with its own track numbers from the first frame",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
       ]
     },
     {
@@ -4285,7 +3732,6 @@
       "case": "FTC-UTIL-PROBLEMS-007 preserves the selected list during mutation and removes stale identity",
       "fix": "e",
       "violations": [
-        "library.libraries:global",
         "library.library_root_settings:global",
         "library.library_roots:global"
       ]
@@ -4311,14 +3757,6 @@
         "library.local_track_files:unowned-folder",
         "library.local_tracks:unowned-folder",
         "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-PROBLEMS-011 hides dead problem actions for a generated excluded album",
-      "fix": "e",
-      "violations": [
-        "library.cover_provider_cache_entries:changed-image-row",
-        "library.libraries:global"
       ]
     },
     {
@@ -4356,7 +3794,6 @@
       "case": "FTC-UTIL-PROBLEMS-013 shows one logical album with exact scoped reasons and tracks",
       "fix": "e",
       "violations": [
-        "library.libraries:global",
         "library.library_root_settings:global",
         "library.library_roots:global"
       ]
@@ -4369,13 +3806,6 @@
         "library.gallery_membership_entries:unresolved",
         "library.local_album_identity_transitions:unresolved",
         "library.local_relation_dirty_albums:unresolved"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-PROBLEMS-014 a watcher-found problem album appears in the open Problematic Files list without a reload",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {
@@ -4405,13 +3835,6 @@
     },
     {
       "case": "FTC-UTIL-PROBLEMS-017 a fixed album leaves a filtered list that stays filtered and unselected and in place",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-PROBLEMS-017 a fixed album leaves a filtered list that stays filtered and unselected and in place",
       "fix": "f",
       "violations": [
         "library.gallery_membership_artists:unresolved",
@@ -4426,13 +3849,6 @@
     },
     {
       "case": "FTC-UTIL-PROBLEMS-018 a mixed folder lists both albums in one table with its own tracks first and a two-CD folder is not mixed",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-PROBLEMS-018 a mixed folder lists both albums in one table with its own tracks first and a two-CD folder is not mixed",
       "fix": "f",
       "violations": [
         "library.gallery_membership_artists:unresolved",
@@ -4440,13 +3856,6 @@
         "library.gallery_membership_entries:unresolved",
         "library.local_artists:unresolved",
         "library.local_relation_dirty_albums:unresolved"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with its file rating against the app rating",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {
@@ -4470,24 +3879,10 @@
     },
     {
       "case": "FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and opens that exact entry from Album Details and Loose Tracks",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and opens that exact entry from Album Details and Loose Tracks",
       "fix": "f",
       "violations": [
         "library.local_artists:unresolved",
         "library.local_relation_dirty_albums:unresolved"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)",
-      "fix": "e",
-      "violations": [
-        "library.libraries:global"
       ]
     },
     {

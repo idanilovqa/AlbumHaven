@@ -4,11 +4,15 @@ Each test owns a freshly migrated isolated database (schemas dropped and re-appl
 """
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 import pytest
 
-from music_app.services.musicbrainz_release_identity_postgres import MusicBrainzReleaseIdentityPostgresRepository
+from music_app.services.musicbrainz_release_identity_postgres import (
+    JOB_KIND,
+    MusicBrainzReleaseIdentityPostgresRepository,
+)
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_artist_migration_postgres import leave_setup_database_migrated  # noqa: F401
 from tests.py.test_musicbrainz_release_identity_postgres import NOW, _seed
@@ -119,3 +123,63 @@ def test_the_repair_runs_once_and_resumes_where_an_interrupted_batch_left_off(mo
     assert (finished[0]["checked"], finished[0]["total"], finished[0]["completed"]) == (3, 3, True)
     assert finished[1] is None
     assert _years(setup_url)[0]["rel-harbor"] is None
+
+
+def _release(connection, album_key, number, *, title, status="Official", tracks=("Song 1", "Song 2"),
+             disc=None, signals=("track_list", "track_count")):
+    """The album decided on a stored release with these track titles."""
+    group, release = f"00000000-0000-4000-8000-0000000e{number:04d}", f"00000000-0000-4000-8000-0000000f{number:04d}"
+    connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                       " values (%s, 'Group', %s)", (group, NOW))
+    connection.execute(
+        "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, status, media, refreshed_at)"
+        " values (%s, %s, %s, %s, %s::jsonb, %s)",
+        (release, group, title, status, json.dumps([{"position": 1, "tracks": [
+            {"position": n, "title": t} for n, t in enumerate(tracks, start=1)]}]), NOW))
+    connection.execute(
+        "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+        " release_mbid, disc_position, signals, decision_source, matcher_version, observed_at)"
+        " select library_id, album_key, 'release', %s, %s, %s, %s::text[], 'automatic', 4, %s"
+        " from library.local_albums where album_key = %s", (group, release, disc, list(signals), NOW, album_key))
+
+
+@pytest.mark.parametrize("release, requeued", [
+    ({"title": "Vvomr Tok", "status": "Pseudo-Release", "tracks": ("Pesnya", "Vtoraya")}, True),
+    ({"title": "Vvomr Tok", "tracks": ("Pesnya", "Vtoraya")}, True),  # a Latin-script release
+    ({"title": "Вvомр Ток", "tracks": ("Песня", "Вторая")}, False),  # the original script
+], ids=["a Pseudo-Release", "a Latin-script release", "the original script"])
+def test_an_album_in_another_script_matched_to_a_latin_release_is_queued_once_for_the_matcher(
+        monkeypatch, release, requeued):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set title = 'Вvомр Ток' where album_key = 'rel-cedar'")
+        _release(connection, "rel-cedar", 1, **release)
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+
+    progress = repository.repair_original_years(limit=10, observed_at=NOW)
+
+    assert progress["requeued"] == int(requeued)
+    assert _queued(setup_url) == ([ids["amber"]] if requeued else [])
+
+
+@pytest.mark.parametrize("signals, requeued", [
+    (("track_count",), True), (("track_count", "durations"), False), (("track_list", "track_count"), False),
+], ids=["count only", "durations", "track list"])
+def test_a_disc_matched_without_track_evidence_is_queued_once_for_the_matcher(monkeypatch, signals, requeued):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _release(connection, "rel-harbor", 2, title="Sunset", disc=2, signals=signals)
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+
+    first = repository.repair_original_years(limit=10, observed_at=NOW)
+    assert repository.repair_original_years(limit=10, observed_at=NOW) is None
+
+    assert first["requeued"] == int(requeued)
+    assert _queued(setup_url) == ([ids["amber"]] if requeued else [])
+
+
+def _queued(setup_url):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return [row["local_artist_id"] for row in connection.execute(
+            "select local_artist_id from ops.metadata_enrichment_jobs where job_kind = %s and state = 'queued'"
+            " order by local_artist_id", (JOB_KIND,))]

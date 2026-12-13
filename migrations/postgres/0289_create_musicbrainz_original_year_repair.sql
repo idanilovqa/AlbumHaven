@@ -3,7 +3,10 @@
 -- (Space Oddity matched to a 1983 compilation). Original years the matcher stored before that
 -- rule are recomputed once from the stored release groups and releases, with no MusicBrainz
 -- request, by a background pass of keyed batches over the library's automatic album decisions;
--- an owner's manual decision is never touched. This row is its cursor and progress and, once
+-- an owner's manual decision is never touched. The same pass queues, once, the artists of the
+-- automatic decisions the matcher would now decide differently from evidence it never stored: an
+-- album titled in another script than Latin matched to a Pseudo-Release or a Latin-script
+-- release, and a disc matched without track evidence; the normal paced matcher redoes them. This row is its cursor and progress and, once
 -- completed_at is set, the completion marker that keeps it from ever running again. Each batch
 -- moves the cursor in its own transaction, so an interrupted pass resumes where it stopped.
 -- It holds no user choice; rollback leaves the table unused.
@@ -12,6 +15,7 @@ create table if not exists library.musicbrainz_original_year_repair (
   total_decisions bigint not null check (total_decisions >= 0),
   checked_decisions bigint not null default 0 check (checked_decisions >= 0),
   repaired_decisions bigint not null default 0 check (repaired_decisions >= 0),
+  requeued_decisions bigint not null default 0 check (requeued_decisions >= 0),
   after_album_key text,
   started_at timestamptz not null,
   completed_at timestamptz

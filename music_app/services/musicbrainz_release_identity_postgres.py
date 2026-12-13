@@ -25,6 +25,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _row_mapping,
     _transaction,
 )
+from music_app.services.musicbrainz_evidence import has_non_latin_letters
 from music_app.services.musicbrainz_original_year import album_years
 from music_app.services.musicbrainz_release_identity import DIAGNOSTICS, RELEASE_MATCHER_VERSION
 from music_app.services.tracklist_sections import section_retry_at
@@ -125,47 +126,9 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         """Queue album comparison for artists with an identity whose albums have no current
         decision (new albums, an older matcher, older than 30 days, or ``force`` after the
         artist's own match changed). One active job per artist."""
-        params = {
-            "reason": _bounded_text(reason, 128, required=True), "observed_at": _aware_utc(observed_at),
-            "job_kind": JOB_KIND, "matcher_version": RELEASE_MATCHER_VERSION,
-            "local_artist_id": _positive_id(local_artist_id) if local_artist_id is not None else None,
-            "force": bool(force),
-        }
-        sql = _active_library_cte() + """
-            , eligible as (
-              select artists.library_id, artists.id as local_artist_id
-              from active_library
-              join library.local_artists artists on artists.library_id = active_library.library_id
-              left join library.local_artist_musicbrainz_matches matches
-                on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
-              where (%(local_artist_id)s::bigint is null or artists.id = %(local_artist_id)s::bigint)
-                and """ + _ARTIST_WITH_IDENTITY_SQL + """
-                and (%(force)s or exists (
-                  select 1 from library.local_albums albums
-                  left join library.local_album_musicbrainz_releases releases
-                    on releases.library_id = albums.library_id and releases.album_key = albums.album_key
-                  where albums.library_id = artists.library_id and albums.artist_id = artists.id
-                    and exists (select 1 from library.local_tracks tracks
-                                where tracks.library_id = albums.library_id and tracks.album_id = albums.id)
-                    and (releases.album_key is null
-                         or (releases.decision_source = 'automatic'
-                             and (releases.matcher_version < %(matcher_version)s
-                                  or releases.diagnostic = 'budget_exhausted'
-                                  or releases.observed_at < %(observed_at)s - interval '""" + _STALE_AFTER + """')))))
-            ), inserted as (
-              insert into ops.metadata_enrichment_jobs (
-                library_id, local_artist_id, target_kind, job_kind, reason, state, next_attempt_at,
-                created_at, updated_at)
-              select library_id, local_artist_id, 'artist', %(job_kind)s, %(reason)s, 'queued',
-                     %(observed_at)s, %(observed_at)s, %(observed_at)s
-              from eligible
-              on conflict (library_id, local_artist_id, job_kind) where state in ('queued', 'leased', 'retry_wait')
-              do nothing
-              returning 1
-            )
-            select count(*)::integer as enqueued from inserted;
-        """
-        return int(self._one(sql, params).get("enqueued") or 0)
+        params = _enqueue_params(reason=reason, observed_at=observed_at, force=force,
+                                 local_artist_ids=None if local_artist_id is None else [local_artist_id])
+        return int(self._one(_ENQUEUE_ALBUMS, params).get("enqueued") or 0)
 
     def load_context(self, *, job_id: int, worker_id: str) -> list[dict[str, object]]:
         """The leased artist's albums with tracks, grouped by the MusicBrainz artist each
@@ -428,7 +391,9 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         """One keyed batch of the one-time original-year repair (0289): the library's automatic
         album decisions recomputed under the current year rule from the stored release groups
         and releases, with their original-year proposals, whose change marks the album for the
-        corrections refresh. The batch and its cursor commit together. Its progress, or None
+        corrections refresh; the artists of decisions the matcher would now make differently
+        (``_decided_differently_now``) are queued once for the paced matcher. The batch and its
+        cursor commit together. Its progress, or None
         once the completion marker is set."""
         observed = _aware_utc(observed_at)
         params = {"limit": max(1, min(int(limit), 1000)), "observed_at": observed}
@@ -453,16 +418,23 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                         changed.append({"library_id": row["library_id"], "album_key": row["album_key"],
                                         "album_id": row["album_id"], "original_year": years[0],
                                         "edition_year": years[1], "edition_kind": years[2]})
+                requeued = [row for row in rows if _decided_differently_now(row)]
+                if requeued:
+                    connection.execute(_ENQUEUE_ALBUMS, _enqueue_params(
+                        reason="musicbrainz_original_year_repair", observed_at=observed, force=True,
+                        local_artist_ids=sorted({row["local_artist_id"] for row in requeued})))
                 if changed:
                     connection.execute(_STORE_REPAIRED_YEARS, {"rows": json.dumps(changed)})
                     connection.execute(_REPLACE_YEAR_PROPOSALS, {
                         "album_ids": [row["album_id"] for row in changed], "observed_at": observed})
                 progress = _row_mapping(connection.execute(_ADVANCE_YEAR_REPAIR, {
                     "library_id": state["library_id"], "checked": len(rows), "repaired": len(changed),
+                    "requeued": len(requeued),
                     "after": rows[-1]["album_key"] if rows else state.get("after_album_key"),
                     "completed": len(rows) < params["limit"], "observed_at": observed}).fetchone())
         return {"checked": int(progress["checked_decisions"]), "total": int(progress["total_decisions"]),
-                "repaired": int(progress["repaired_decisions"]), "completed": progress["completed_at"] is not None}
+                "repaired": int(progress["repaired_decisions"]), "requeued": int(progress["requeued_decisions"]),
+                "completed": progress["completed_at"] is not None}
 
     def unsized_series(self, *, limit: int, now: datetime) -> list[str]:
         """Series whose size can still decide their kind, never counted or last counted more
@@ -629,6 +601,65 @@ _MANUAL_YEAR_SOURCES = """
     where albums.id = any(%(album_ids)s::bigint[]) and decision.decision_source = 'manual'
 """
 
+# Album comparison for artists with an identity: those with albums due, or ``force``.
+_ENQUEUE_ALBUMS = _active_library_cte() + """
+    , eligible as (
+      select artists.library_id, artists.id as local_artist_id
+      from active_library
+      join library.local_artists artists on artists.library_id = active_library.library_id
+      left join library.local_artist_musicbrainz_matches matches
+        on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+      where (%(local_artist_ids)s::bigint[] is null or artists.id = any(%(local_artist_ids)s::bigint[]))
+        and """ + _ARTIST_WITH_IDENTITY_SQL + """
+        and (%(force)s or exists (
+          select 1 from library.local_albums albums
+          left join library.local_album_musicbrainz_releases releases
+            on releases.library_id = albums.library_id and releases.album_key = albums.album_key
+          where albums.library_id = artists.library_id and albums.artist_id = artists.id
+            and exists (select 1 from library.local_tracks tracks
+                        where tracks.library_id = albums.library_id and tracks.album_id = albums.id)
+            and (releases.album_key is null
+                 or (releases.decision_source = 'automatic'
+                     and (releases.matcher_version < %(matcher_version)s
+                          or releases.diagnostic = 'budget_exhausted'
+                          or releases.observed_at < %(observed_at)s - interval '""" + _STALE_AFTER + """')))))
+    ), inserted as (
+      insert into ops.metadata_enrichment_jobs (
+        library_id, local_artist_id, target_kind, job_kind, reason, state, next_attempt_at,
+        created_at, updated_at)
+      select library_id, local_artist_id, 'artist', %(job_kind)s, %(reason)s, 'queued',
+             %(observed_at)s, %(observed_at)s, %(observed_at)s
+      from eligible
+      on conflict (library_id, local_artist_id, job_kind) where state in ('queued', 'leased', 'retry_wait')
+      do nothing
+      returning 1
+    )
+    select count(*)::integer as enqueued from inserted;
+"""
+
+
+def _decided_differently_now(row: Mapping[str, object]) -> bool:
+    """An automatic release decision the matcher now makes from evidence it never stored: an
+    album in another script than Latin matched to a Pseudo-Release or to a Latin-script release
+    (the original script comes first), or a disc matched without its tracks compared."""
+    if row.get("state") != "release":
+        return False
+    if row.get("disc_position") and not {"track_list", "durations"} & set(row.get("signals") or []):
+        return True
+    if not has_non_latin_letters(row.get("album_title"), *(row.get("track_titles") or [])):
+        return False
+    remote = [row.get("release_title"), *(track.get("title") for medium in row.get("release_media") or []
+                                          for track in medium.get("tracks") or [])]
+    return row.get("release_status") == "Pseudo-Release" or not has_non_latin_letters(*remote)
+
+
+def _enqueue_params(*, reason: str, observed_at: datetime, force: bool,
+                    local_artist_ids: list[int] | None) -> dict[str, object]:
+    return {"reason": _bounded_text(reason, 128, required=True), "observed_at": _aware_utc(observed_at),
+            "job_kind": JOB_KIND, "matcher_version": RELEASE_MATCHER_VERSION, "force": bool(force),
+            "local_artist_ids": None if local_artist_ids is None else [_positive_id(i) for i in local_artist_ids]}
+
+
 # The one-time original-year repair (0289). Its row is started once, counting the library's
 # automatic album decisions; a completed row is the marker that it never runs again.
 _START_YEAR_REPAIR = _active_library_cte() + """
@@ -654,6 +685,10 @@ _CLAIM_YEAR_REPAIR = _active_library_cte() + """
 # The next keyed batch of automatic decisions, with what the year rule reads.
 _YEAR_REPAIR_BATCH = """
     select decision.library_id, decision.album_key, albums.id as album_id, albums.title as album_title,
+           albums.artist_id as local_artist_id, decision.state, decision.disc_position, decision.signals,
+           releases.status as release_status, releases.media as release_media,
+           (select array_agg(tracks.title) from library.local_tracks tracks
+            where tracks.library_id = albums.library_id and tracks.album_id = albums.id) as track_titles,
            albums.release_year as tag_year, decision.original_year, decision.edition_year, decision.edition_kind,
            groups.title as group_title, groups.secondary_types, groups.first_release_date,
            releases.title as release_title, releases.release_date, releases.disambiguation as release_disambiguation
@@ -682,9 +717,10 @@ _STORE_REPAIRED_YEARS = """
 _ADVANCE_YEAR_REPAIR = """
     update library.musicbrainz_original_year_repair
     set checked_decisions = checked_decisions + %(checked)s, repaired_decisions = repaired_decisions + %(repaired)s,
+        requeued_decisions = requeued_decisions + %(requeued)s,
         after_album_key = %(after)s, completed_at = case when %(completed)s then %(observed_at)s end
     where library_id = %(library_id)s
-    returning total_decisions, checked_decisions, repaired_decisions, completed_at
+    returning total_decisions, checked_decisions, repaired_decisions, requeued_decisions, completed_at
 """
 
 

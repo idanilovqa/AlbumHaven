@@ -400,6 +400,27 @@ def test_an_original_year_is_stored_shown_at_once_and_kept_beside_the_tag_year(m
     assert (album["year"], album["display_year"]) == (1994, "1977")
 
 
+def test_a_matcher_proposal_marks_its_album_and_the_refresh_stores_it(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_album_musicbrainz_proposals (library_id, album_key, field, current_value,"
+            " proposed_value, kind, observed_at)"
+            " select library_id, album_key, 'year', '', '1977', 'original_year', %s from library.local_albums"
+            " where album_key = 'rel-cedar'", (NOW,))
+
+    assert repository.refresh(observed_at=NOW) == 1, "the proposal marked its album, and only it"
+
+    assert ("year", "", "1977", "original_year", "auto", "applied") in _rows(repository, "rel-cedar")
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_release_year from library.local_albums"
+                                  " where album_key = 'rel-cedar'").fetchone()["corrected_release_year"] == 1977
+        connection.execute("delete from library.local_album_musicbrainz_proposals where album_key = 'rel-cedar'")
+    assert repository.refresh(observed_at=NOW) == 1
+    assert not [row for row in _rows(repository, "rel-cedar") if row[0] == "year"], "a withdrawn proposal goes"
+
+
 def test_a_main_name_row_stored_before_the_credited_name_rule_is_dropped_on_the_next_refresh(monkeypatch):
     # An album keeps its credited name, although its artist's main name is another. Invented names.
     from music_app.services import musicbrainz_corrections_postgres as store

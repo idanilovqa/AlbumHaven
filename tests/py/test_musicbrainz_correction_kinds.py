@@ -219,3 +219,63 @@ def test_edit_tags_pairs_tracks_exactly_as_data_correction_does():
     assert pairs({"match_quality": "ambiguous"}) == []
     assert pairs(None) == []
     assert pairs(None, [{**local[0], "title": "First"}]) == [(1, "First")]
+
+
+# The matcher's proposals (0281), merged into the comparison. A sent kind names what the values
+# alone can't show; it never makes a change automatic that the classifier sends for approval.
+def _proposal(field, current, proposed, kind=None, disc=0, track=0):
+    return {"field": field, "disc_number": disc, "track_number": track, "current_value": current,
+            "proposed_value": proposed, "kind": kind}
+
+
+def _rows(album):
+    return [(row["field"], row["track_number"], row["proposed_value"], row["kind"], row["mode"])
+            for row in compare_album(album)["rows"]]
+
+
+def test_an_original_year_proposal_applies_automatically():
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT,
+                   proposals=[_proposal("year", "", "1977", "original_year")])
+    assert _rows(album) == [("year", 0, "1977", "original_year", "auto")]
+
+
+@pytest.mark.parametrize("proposal", [
+    _proposal("year", "1994", "77", "original_year"),
+    _proposal("year", "1994", "1977", None),
+    _proposal("year", "1994", "1977", "sequence_title"),
+    _proposal("disc_number", "1", "2", None, disc=1, track=1),
+    _proposal("track_number", "1", "2", "original_year", disc=1, track=1),
+])
+def test_a_proposal_whose_kind_does_not_fit_its_field_is_left_out(proposal):
+    assert _rows(_album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, proposals=[proposal])) == []
+
+
+def test_a_matcher_kind_names_a_confident_change():
+    album = _album(["Track 01", "Song 2"], ["Track 01", "Song 2"], pairing=ORDER_EXACT, proposals=[
+        _proposal("title", "Track 01", "Sail Out", "sequence_title", disc=1, track=1),
+        _proposal("disc_number", "1", "2", "disc_split", disc=1, track=2)])
+    assert _rows(album) == [("title", 1, "Sail Out", "sequence_title", "auto"),
+                            ("disc_number", 2, "2", "disc_split", "auto")]
+
+
+@pytest.mark.parametrize("field,current,proposed,own", [
+    ("title", "The Window", "Only at First Light", "track_title"),
+    ("artist", "Sam Fixture", "Sam Fixture & Alex Example", "track_artist_joined"),
+    ("title", "Distant Harbour (Live)", "Distant Harbour", "edition_suffix"),
+])
+def test_a_sent_kind_never_makes_a_big_change_automatic(field, current, proposed, own):
+    album = _album(["Song 1", "Song 2", "Song 3", "Song 4"], ["Song 1", "Song 2", "Song 3", "Song 4"],
+                   pairing=ORDER_EXACT, proposals=[_proposal(field, current, proposed, "sequence_title", disc=1, track=1)])
+    assert _rows(album) == [(field, 1, proposed, own, "review")]
+
+
+def test_a_proposal_replaces_the_compared_change_at_its_place():
+    album = _album(["track 1"], ["Track One"], pairing=ORDER_EXACT,
+                   proposals=[_proposal("title", "track 1", "Opening", "sequence_title", disc=1, track=1)])
+    assert _rows(album) == [("title", 1, "Opening", "sequence_title", "auto")]
+
+
+def test_a_tag_exception_covers_a_proposal_too():
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, exceptions={("year", 0, 0, "1994")},
+                   proposals=[_proposal("year", "1994", "1977", "original_year")])
+    assert _rows(album) == []

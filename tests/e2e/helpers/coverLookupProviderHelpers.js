@@ -104,6 +104,16 @@ export async function setPastedCoverSaveHeld(testInfo, held) {
   return readJsonResponse(response, `Pasted cover save ${held ? 'hold' : 'release'}`);
 }
 
+// Releases the held pasted cover save as a failure: the server answers 500 and writes nothing.
+export async function failHeldPastedCoverSave(testInfo) {
+  const response = await fetch(coverLookupFixtureEndpoint(testInfo, '/cover-lookup-fixture/control'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'fail-pasted-cover-save' }),
+  });
+  return readJsonResponse(response, 'Pasted cover save failure');
+}
+
 // Holds the real complete Problematic Files list so a test can prove the bounded page works first.
 export async function setProblematicCompleteListHeld(testInfo, held) {
   const response = await fetch(coverLookupFixtureEndpoint(testInfo, '/cover-lookup-fixture/control'), {

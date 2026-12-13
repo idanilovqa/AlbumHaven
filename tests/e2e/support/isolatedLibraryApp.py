@@ -4623,6 +4623,8 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
         # Owner (2026-11-15): Sandbox2 saves pasted covers slowly; a held gate replays that window for real.
         self.pasted_cover_save_gate = threading.Event()
         self.pasted_cover_save_gate.set()
+        # The next held pasted save fails instead of writing, as a save that breaks on the server does.
+        self.pasted_cover_save_fails = threading.Event()
         # Holds the complete Problematic Files list so a test can prove the bounded page works first.
         self.problematic_complete_list_gate = threading.Event()
         self.problematic_complete_list_gate.set()
@@ -4805,6 +4807,9 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
 
     def wait_for_pasted_cover_save(self) -> None:
         self.pasted_cover_save_gate.wait()
+        if self.pasted_cover_save_fails.is_set():
+            self.pasted_cover_save_fails.clear()
+            raise OSError("The pasted cover could not be written (E2E fixture).")
 
     def wait_for_problematic_complete_list(self) -> None:
         self.problematic_complete_list_gate.wait()
@@ -5134,6 +5139,9 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
         elif action == "hold-pasted-cover-save":
             self.server.pasted_cover_save_gate.clear()
         elif action == "release-pasted-cover-save":
+            self.server.pasted_cover_save_gate.set()
+        elif action == "fail-pasted-cover-save":
+            self.server.pasted_cover_save_fails.set()
             self.server.pasted_cover_save_gate.set()
         elif action == "hold-problematic-complete-list":
             self.server.problematic_complete_list_gate.clear()
@@ -5932,7 +5940,8 @@ class ProviderFixtureService:
         self._thread.start()
 
     def gate_pasted_cover_saves(self) -> None:
-        # The real save still runs and writes the file; it only starts once the test releases the gate.
+        # The real save still runs and writes the file; it only starts once the test releases the gate, and
+        # it fails without writing when the test releases it with fail-pasted-cover-save.
         from music_app.routes import api_wave_d_asgi_routes
 
         save = api_wave_d_asgi_routes.save_pasted_image_as_authoritative_cover

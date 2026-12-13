@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.19 - 2026-12-13
+
+- Tests only, no change to the app: the phone test job now records diagnostics for a rare stall. Once, all 75 phone feedback tests passed but the test runner waited five minutes for its browser worker to exit and then failed the job. A Chrome process was still running at the end of that job. The job now logs each Chrome start and close and lists any Chrome processes still running after the phone suites, so the next stall shows which step it waited on.
+
 ## 0.12.16 - 2026-12-12
 
 - Tests only, no change to the app: the Cover Look Up test FTC-COVERS-028 no longer misses a reopen that appears at once. Its frame recorders now wait for one more painted frame before they stop, so a screen drawn from cached results is still checked.

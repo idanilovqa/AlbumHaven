@@ -499,10 +499,19 @@ def _seed_albums(fixture, count, *, tag="bulk", own_artist=True, analyse=True):
                   select library_id from library.local_tracks where id = source.track_id)
                  and tracks.track_key = {track_key}
                 where source.id = %(file)s""", {"count": count, "file": source["file_id"]})
-        if analyse:
-            # Statistics, as production's tables have after autovacuum; (d) also runs without them.
-            connection.execute("analyze " + ", ".join(INVENTORY_TABLES))
+    if analyse:
+        _vacuum_and_analyse(fixture)
     _finish_live_reconciliation(fixture.config)
+
+
+def _vacuum_and_analyse(fixture):
+    """The inventory tables as production's are after autovacuum: analysed and vacuumed. VACUUM marks the pages
+    the seed filled all-visible, so an index-only scan skips their heap. Left to autovacuum (its insert threshold),
+    that vacuum lands before or after a measured save at random, and the save's heap reads differ by about 50 rows
+    between the two (930 rows read at 2,001 albums after it, 963 at 6,001 before it)."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.autocommit = True  # VACUUM runs outside a transaction.
+        connection.execute("vacuum (analyze) " + ", ".join(INVENTORY_TABLES))
 
 
 # The inventory tables, whose size is the library's, and the albums' featured artists.

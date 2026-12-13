@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.12.32 - 2026-12-13
+## 0.12.30 - 2026-12-13
 
 - Deleting a pasted cover right after Save, before the save finishes, now removes it for good. When you reopened Cover Look Up while the save was still running, the lookup sometimes knew the album by a different internal name than the save did, so the delete went out at once instead of waiting for the save. The server could not find the file that was not written yet, the delete failed, and the deleted card came back. A delete now always waits for that album's save, whichever way the lookup was reopened. This fixes the intermittent FTC-COVERS-028 failure (an extra cover.jpg card after the delete).
+
+## 0.12.29 - 2026-12-13
+
+- Problematic Files: an album the library watcher adds while the list is open now always appears in it without a reload. The list refreshed as soon as the library changed, but if the background pass that checks the new album was still running at that moment, the list was read without it and, when that pass started and finished between two status checks, nothing read the list again. The index now keeps a revision that moves each time it checks albums; the status check reports it, and the open page reads the list again only when it moved since the page last read it, so a long scan that leaves changes waiting causes no extra reads.
+
+## 0.12.28 - 2026-12-13
+
+- Tests only, no change to the app: the check that an album rename reads the same amount at 2,001 and 6,001 albums no longer fails at random. The test now cleans up (vacuums) its seeded albums itself, as Postgres's background cleanup would. Before, that background cleanup ran at an unpredictable moment, before one measured save and not the other, so the two saves were measured against differently prepared tables. The 25-row limit is unchanged.
 
 ## 0.12.22 - 2026-12-13
 

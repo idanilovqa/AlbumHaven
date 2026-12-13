@@ -185,7 +185,8 @@ def test_a_manual_decision_keeps_its_choice_and_gets_its_own_groups_years(monkey
             " decision_source, matcher_version, observed_at) values (%s, 'rel-cedar', 'release_group', %s,"
             " 'manual', 1, %s)", (library_id, chosen, NOW))
     monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: _outcome(
-        {**context, "albums": [{**album, "title": "Amber Cedar"} for album in context["albums"]]}))
+        {**context, "albums": [{**album, "title": album["title"].removesuffix(" (2011 Remaster)")}
+                               for album in context["albums"]]}))
     processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
     repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
     assert processor.process_next(worker_id="w")["state"] == "succeeded"

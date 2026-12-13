@@ -1773,12 +1773,14 @@ export class GalleryPage extends BasePage {
         // The latest deferral, resize and anchor restore, which a burst of renders can push out of the list.
         latest: Object.fromEntries([
           'group-update-deferred', 'resize-deferred', 'resize-applied', 'artist-tree-settlement-deferred',
-          'scroll-anchor-restored', 'scroll-restore-settled',
+          'scroll-anchor-restored', 'scroll-restore-settled', 'stabilization-scroll-reapplied',
+          'scroll-jump', 'measure-completed',
         ].map((type) => {
           const entry = grid?.lastByType?.[type];
           return [type, entry && {
             ...event(entry),
             ...Object.fromEntries(['from', 'albumKey', 'sectionOccurrenceKey', 'offsetTop', 'capturedScrollTop',
+              'phaseBefore', 'phaseAfter', 'sectionTop', 'caller', 'changed', 'topSpacerHeight',
               'layoutWidthBefore', 'layoutWidth', 'columnsBefore', 'columns', 'cardTrackWidthBefore', 'cardTrackWidth',
               'touchGestureActive'].filter(key => key in entry).map(key => [key, entry[key]])),
           }];

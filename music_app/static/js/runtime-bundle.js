@@ -62703,6 +62703,12 @@ function buildAlbumRowGridTemplate(columns, cardTrackWidth) {
 const MAX_PRIORITY_VISIBLE_COVER_IMAGES = 4;
 const MAX_RETAINED_ALBUM_CARD_NODES = 48;
 const MAX_VIRTUAL_GRID_DIAGNOSTIC_EVENTS = 24;
+
+// The calling functions of a rare diagnostic event (FTC-GALLERY-NAV-036), nearest first, without this helper's frames.
+function diagnosticCallers() {
+  return String(new Error().stack || '').split('\n').slice(3, 9)
+    .map(line => line.trim().replace(/^at /, '').replace(/ \(.*\)$/, '')).join(' < ');
+}
 const VIRTUAL_GRID_SCROLL_RENDER_FALLBACK_MS = 100;
 // A wheel's scroll lands a frame or more after its wheel event; a render in between must not revert it.
 const VIRTUAL_GRID_WHEEL_SCROLL_WINDOW_MS = 250;
@@ -63799,16 +63805,24 @@ class VirtualArtistGrid {
 
   // A restore that moves the gallery is logged with where it moved from and the anchor it followed: a settle once
   // restored an anchor thousands of pixels back with no input (FTC-GALLERY-NAV-036).
+  // It also names its caller, the visual phase before and after, and the anchor section's modeled top, so a restore
+  // that followed a card the DOM showed away from its modeled place says so.
   restoreScrollAnchor(anchor) {
     const from = Number(this.scrollEl?.scrollTop || 0);
+    const phaseBefore = Number(this._scrollAnchorVisualPhase || 0);
     this.restoreScrollAnchorPosition(anchor);
     if (!this.scrollEl || !anchor || Math.abs(Number(this.scrollEl.scrollTop || 0) - from) <= 1) return;
+    const sectionOccurrenceKey = String(anchor.sectionOccurrenceKey || anchor.sectionKey || '');
     this.recordDiagnosticEvent('scroll-anchor-restored', {
       from,
       albumKey: String(anchor.albumKey || ''),
-      sectionOccurrenceKey: String(anchor.sectionOccurrenceKey || anchor.sectionKey || ''),
+      sectionOccurrenceKey,
       offsetTop: Number(anchor.offsetTop || 0),
       capturedScrollTop: Number(anchor.scrollTop || 0),
+      phaseBefore,
+      phaseAfter: Number(this._scrollAnchorVisualPhase || 0),
+      sectionTop: this.sectionByRenderedKey?.get(sectionOccurrenceKey)?.top ?? null,
+      caller: diagnosticCallers(),
     });
   }
 
@@ -64735,6 +64749,11 @@ class VirtualArtistGrid {
 
   updateScrollDiagnostic(renderRafOwner, coalesced = false) {
     const current = this.diagnostics.latestScroll;
+    // A scroll of more than a viewport between two scroll events is kept apart from the bounded list (FTC-GALLERY-NAV-036).
+    const scrollTop = Number(this.scrollEl?.scrollTop || 0);
+    if (current && Math.abs(scrollTop - Number(current.scrollTop || 0)) > Number(this.scrollEl?.clientHeight || 0)) {
+      this.recordDiagnosticEvent('scroll-jump', { from: Number(current.scrollTop || 0) });
+    }
     const shouldReuseCurrent = coalesced
       && current
       && Number(current.renderRafOwner || 0) === Number(renderRafOwner || 0);
@@ -65890,8 +65909,12 @@ class VirtualArtistGrid {
       if (stabilizeGeneration !== this._stabilizeGeneration) return;
       this._stabilizeRaf = null;
       if (this._pendingStabilizationScroll !== stabilizedScroll) return;
+      const from = Number(this.scrollEl.scrollTop || 0);
       this.scrollEl.scrollLeft = stabilizedScroll.scrollLeft;
       this.scrollEl.scrollTop = stabilizedScroll.scrollTop;
+      if (Math.abs(Number(this.scrollEl.scrollTop || 0) - from) > 1) {
+        this.recordDiagnosticEvent('stabilization-scroll-reapplied', { from });
+      }
       this.primeVisibleCoverImages();
     });
   }

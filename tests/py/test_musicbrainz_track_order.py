@@ -5,8 +5,11 @@ with two swapped, every duration distinct. Nothing calls MusicBrainz.
 """
 from __future__ import annotations
 
+from urllib.parse import parse_qs, urlparse
+
 from music_app.services.musicbrainz_release_identity import _complete
 from music_app.services.musicbrainz_track_order import pair_tracks
+from tests.py.musicbrainz_test_mirror import OK
 
 GROUP = "7c5e1b8a-0d2f-4a7e-9b1c-000000000001"
 CHOSEN = "7c5e1b8a-0d2f-4a7e-9b1c-0000000000a1"
@@ -234,3 +237,21 @@ def test_the_edition_choice_hands_its_pairing_to_the_track_artists():
     result, _calls, _releases = _decide(_lost(_local()), release, [_edition(CHOSEN)], {})
     shown = {item["track_number"]: item["artist"] for item in result["track_artists"]}
     assert shown[11] == "Singer of The Mirror"
+
+
+def test_a_group_browse_reaches_the_edition_past_the_25th():
+    from music_app.services.musicbrainz_client import MusicBrainzClient
+    group = "00000000-0000-4000-8000-0000000000c1"
+    editions = [{"id": f"00000000-0000-4000-8000-0000000003{n:02d}", "date": "2001",
+                 "media": [{"track-count": 9 if n == 30 else 12}]} for n in range(40)]
+
+    def get_json(url, _agent, **_kwargs):
+        if "/release?" in url:
+            limit = int(parse_qs(urlparse(url).query)["limit"][0])
+            return {"releases": editions[:limit]}, OK
+        return {"media": [{"tracks": [{"title": "Song", "length": 1000}]}]}, OK
+
+    client = MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)
+
+    assert client.release_group_tracks(group, track_count=9)["release_id"] == editions[30]["id"]
+    assert len(client.release_group_editions(group)["releases"]) == 40

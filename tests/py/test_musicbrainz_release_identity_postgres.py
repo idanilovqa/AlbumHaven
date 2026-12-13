@@ -308,7 +308,7 @@ def test_album_details_name_the_last_main_disc_only_when_musicbrainz_decided(mon
 
 def test_album_details_link_the_musicbrainz_page_of_the_matched_release_or_group(monkeypatch):
     """Acceptance 2026-12-13: the server never sent release links, so Album Details showed none."""
-    from music_app.services.library_browse_postgres import _album_release_links
+    from music_app.services.library_browse_postgres import _album_release_pages
 
     setup_url, repository, ids, albums = _seed(monkeypatch)
     from music_app.services import musicbrainz_release_identity as module
@@ -317,15 +317,15 @@ def test_album_details_link_the_musicbrainz_page_of_the_matched_release_or_group
     repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
     processor.process_next(worker_id="w")
     with isolatedPostgres._connect(setup_url) as connection:
-        assert _album_release_links(connection, albums["cedar"]) == [
+        assert _album_release_pages(connection, albums["cedar"])[1] == [
             {"provider": "musicbrainz", "url": f"https://musicbrainz.org/release/{RELEASE}"}]
         connection.execute("update library.local_album_musicbrainz_releases set state = 'release_group',"
                            " release_mbid = null where release_mbid is not null")
-        assert _album_release_links(connection, albums["cedar"]) == [
+        assert _album_release_pages(connection, albums["cedar"])[1] == [
             {"provider": "musicbrainz", "url": f"https://musicbrainz.org/release-group/{GROUP}"}]
         # The negative: an unresolved or undecided album links nothing.
-        assert _album_release_links(connection, albums["harbor"]) == []
-        assert _album_release_links(connection, albums["none"]) == []
+        assert _album_release_pages(connection, albums["harbor"])[1] == []
+        assert _album_release_pages(connection, albums["none"])[1] == []
 
 
 def test_lost_track_artists_show_the_release_credit_and_readable_ones_stay():
@@ -348,7 +348,7 @@ def test_lost_track_artists_show_the_release_credit_and_readable_ones_stay():
 
 def test_a_released_albums_sub_sections_are_stored_and_cleared_with_its_release(monkeypatch):
     """S8: sub-sections belong to a certainly matched release only."""
-    from music_app.services.library_browse_postgres import _album_track_sections
+    from music_app.services.library_browse_postgres import _album_release_pages
 
     setup_url, repository, ids, albums = _seed(monkeypatch)
     from music_app.services import musicbrainz_release_identity as module
@@ -371,20 +371,20 @@ def test_a_released_albums_sub_sections_are_stored_and_cleared_with_its_release(
     repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
     processor.process_next(worker_id="w")
     with isolatedPostgres._connect(setup_url) as connection:
-        assert _album_track_sections(connection, albums["cedar"]) == sections
-        assert _album_track_sections(connection, albums["harbor"]) == []
+        assert _album_release_pages(connection, albums["cedar"])[0] == sections
+        assert _album_release_pages(connection, albums["harbor"])[0] == []
     state["release"] = False
     # The second comparison is due a minute later: the processor claims it then.
     clock["now"] = NOW + timedelta(minutes=1)
     repository.enqueue(reason="test", observed_at=NOW + timedelta(minutes=1), local_artist_id=ids["amber"], force=True)
     processor.process_next(worker_id="w")
     with isolatedPostgres._connect(setup_url) as connection:
-        assert _album_track_sections(connection, albums["cedar"]) == []
+        assert _album_release_pages(connection, albums["cedar"])[0] == []
 
 
 def test_an_unavailable_discogs_check_keeps_the_headings_and_is_retried_until_answered(monkeypatch):
     """Hourly retries for a Discogs outage; a definitive answer ends them."""
-    from music_app.services.library_browse_postgres import _album_track_sections
+    from music_app.services.library_browse_postgres import _album_release_pages
 
     setup_url, repository, ids, albums = _seed(monkeypatch)
     from music_app.services import musicbrainz_release_identity as module
@@ -407,7 +407,7 @@ def test_an_unavailable_discogs_check_keeps_the_headings_and_is_retried_until_an
     repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
     processor.process_next(worker_id="w")
     with isolatedPostgres._connect(setup_url) as connection:
-        assert _album_track_sections(connection, albums["cedar"]) == sections
+        assert _album_release_pages(connection, albums["cedar"])[0] == sections
         row = connection.execute(
             "select discogs_section_attempts, discogs_section_first_failed_at, discogs_section_retry_at"
             " from library.local_album_musicbrainz_releases where album_key = 'rel-cedar'").fetchone()

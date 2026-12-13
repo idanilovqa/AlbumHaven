@@ -33,7 +33,7 @@
 .album-details-series--inline .album-details-series__link {
   display: block; max-width: 100%; padding-left: 1.25em; text-indent: -1.25em; white-space: normal; overflow-wrap: anywhere;
 }
-.album-details-series--inline .album-details-series__link:first-child { display: inline-block; vertical-align: top; width: auto; }
+.album-details-series--inline .album-details-series__link:first-child { display: inline-block; vertical-align: top; }
 :root[data-library-source-icons="false"] .album-details-source-markers { display: none; }
 /* Release pages under the album art: one line, official icon, only the name underlines on hover. */
 .album-details-service-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 10px; }

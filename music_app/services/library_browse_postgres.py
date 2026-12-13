@@ -2974,10 +2974,9 @@ class PostgresLibraryBrowseRepository:
                                                          detail_album.get("tracks") or [])
         if musicbrainz_release:
             detail_album["musicbrainz_release"] = musicbrainz_release
-        release_links = _album_release_links(connection, first_row_payload.get("album_id"))
+        track_sections, release_links = _album_release_pages(connection, first_row_payload.get("album_id"))
         if release_links:
             detail_album["external_links"] = release_links
-        track_sections = _album_track_sections(connection, first_row_payload.get("album_id"))
         musicbrainz_series = _album_musicbrainz_series(connection, first_row_payload.get("album_id"))
         if musicbrainz_series:
             detail_album["musicbrainz_series"] = musicbrainz_series
@@ -11722,14 +11721,18 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
     }
 
 
-def _album_release_links(connection: Any, album_id: object) -> list[dict[str, str]]:
-    """The release pages shown under the album art: the matched MusicBrainz release, or its
-    release group when no single release is certain, then the Discogs fallback release."""
+def _album_release_pages(connection: Any, album_id: object) -> tuple[list[dict[str, object]], list[dict[str, str]]]:
+    """The album's tracklist sub-sections (S8), the MusicBrainz release's else the Discogs
+    fallback release's, and the release pages shown under the album art: the matched
+    MusicBrainz release, or its release group when no single release is certain, then the
+    Discogs fallback release. Display only; one keyed read."""
     if not album_id:
-        return []
+        return [], []
     rows = connection.execute(
         """
-        select decision.state, decision.release_mbid::text, decision.release_group_mbid::text,
+        select coalesce(case when decision.state = 'release' then nullif(decision.track_sections, '[]'::jsonb) end,
+                        discogs.track_sections) as track_sections,
+               decision.state, decision.release_mbid::text, decision.release_group_mbid::text,
                discogs.discogs_release_id
         from library.local_albums album
         left join library.local_album_musicbrainz_releases decision
@@ -11741,6 +11744,9 @@ def _album_release_links(connection: Any, album_id: object) -> list[dict[str, st
         {"album_id": album_id},
     ).fetchall()
     row = _row_mapping(rows[0]) if rows else {}
+    sections = row.get("track_sections")
+    if isinstance(sections, str):
+        sections = json.loads(sections)
     links = []
     if row.get("state") == "release" and row.get("release_mbid"):
         links.append({"provider": "musicbrainz", "url": f"https://musicbrainz.org/release/{row['release_mbid']}"})
@@ -11749,31 +11755,7 @@ def _album_release_links(connection: Any, album_id: object) -> list[dict[str, st
                       "url": f"https://musicbrainz.org/release-group/{row['release_group_mbid']}"})
     if row.get("discogs_release_id"):
         links.append({"provider": "discogs", "url": f"https://www.discogs.com/release/{row['discogs_release_id']}"})
-    return links
-
-
-def _album_track_sections(connection: Any, album_id: object) -> list[dict[str, object]]:
-    """The album's tracklist sub-sections (S8): the MusicBrainz release's, else the Discogs
-    fallback release's. Display only."""
-    if not album_id:
-        return []
-    rows = connection.execute(
-        """
-        select coalesce(nullif(decision.track_sections, '[]'::jsonb), discogs.track_sections) as track_sections
-        from library.local_albums album
-        left join library.local_album_musicbrainz_releases decision
-          on decision.library_id = album.library_id and decision.album_key = album.album_key
-         and decision.state = 'release'
-        left join library.local_album_discogs_releases discogs
-          on discogs.library_id = album.library_id and discogs.album_key = album.album_key
-        where album.id = %(album_id)s
-        """,
-        {"album_id": album_id},
-    ).fetchall()
-    sections = _row_mapping(rows[0]).get("track_sections") if rows else None
-    if isinstance(sections, str):
-        sections = json.loads(sections)
-    return [item for item in sections or [] if isinstance(item, Mapping) and item.get("section")]
+    return [item for item in sections or [] if isinstance(item, Mapping) and item.get("section")], links
 
 
 def _title_form(value: object) -> str:
@@ -11788,17 +11770,16 @@ def _alternative_album_titles(local_title: object, titles: Iterable[object]) -> 
     them (spelled differently, or with or without an edition suffix such as "… (Live)"); the
     others are its alternatives. A tag that names none of them, a typo or a wrong match, has
     no alternative title: that difference is a Data Correction, not another name."""
-    def same(form: str) -> bool:
-        return form in local or local in form
-
     local = _title_form(local_title)
-    forms: dict[str, str] = {}
+    others: dict[str, str] = {}
+    named = False
     for title in titles:
-        if _title_form(title):
-            forms.setdefault(_title_form(title), str(title).strip())
-    if not local or not any(same(form) for form in forms):
-        return []
-    return [text for form, text in forms.items() if not same(form)]
+        if form := _title_form(title):
+            if form in local or local in form:
+                named = True
+            else:
+                others.setdefault(form, str(title).strip())
+    return list(others.values()) if local and named else []
 
 
 _SERIES_TYPE_LABELS = {"Release group series": "Album series", "Release series": "Album series"}

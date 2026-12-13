@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.12.29 - 2026-12-13
+## 0.12.30 - 2026-12-13
 
 - The first tag save after the app starts is no longer slower than the ones after it. That save used to load the readers for every audio format while it wrote the files; the app now loads them in its start-up warm-up. The consecutive-saves timing test FTC-TAGS-032P also waits for that warm-up to finish before its first save, so the first save is not measured against start-up work.
+
+## 0.12.29 - 2026-12-13
+
+- Problematic Files: an album the library watcher adds while the list is open now always appears in it without a reload. The list refreshed as soon as the library changed, but if the background pass that checks the new album was still running at that moment, the list was read without it and, when that pass started and finished between two status checks, nothing read the list again. The index now keeps a revision that moves each time it checks albums; the status check reports it, and the open page reads the list again only when it moved since the page last read it, so a long scan that leaves changes waiting causes no extra reads.
 
 ## 0.12.28 - 2026-12-13
 

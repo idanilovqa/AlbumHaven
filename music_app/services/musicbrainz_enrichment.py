@@ -1072,10 +1072,31 @@ def _audio_track_count_may_be(release: dict[str, object], count: int) -> bool:
     return total - data_tracks <= count <= total
 
 
+def _fetch_disc_tracks(evidence: dict[str, object], album: dict[str, object], mirror) -> bool | None:
+    """A disc matched by its title, count and year alone ("Rümplugged", disc 2 of "Sunset on
+    the Golden Age") is compared with that disc's own tracks, as a whole album is."""
+    if not evidence.get("release_id") or not album.get("tracks") or evidence["remote"].get("tracks"):
+        return False
+    found = mirror.call("lookup_release_tracklist", evidence["release_id"])
+    if found is None:
+        return None
+    medium = next((part for part in (found.get("release") or {}).get("media") or []
+                   if int(part.get("position") or 0) == int(evidence["disc"])), None)
+    if not (medium or {}).get("tracks"):
+        return False
+    remote = {**evidence["remote"], "tracks": medium["tracks"]}
+    signals = album_signals(album, remote)
+    evidence.update(remote=remote, signals=signals, level=album_level(evidence["title"], signals))
+    return True
+
+
 def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror) -> bool | None:
-    """Compare one album with the tracks of its release group's closest release.
-    None when the budget is spent; False when there is nothing to compare."""
-    if evidence.get("disc") or not evidence.get("group") or not evidence["group"].get("id") \
+    """Compare one album with the tracks of its release group's closest release, or of its
+    own disc of a larger release. None when the budget is spent; False when there is
+    nothing to compare."""
+    if evidence.get("disc"):
+        return _fetch_disc_tracks(evidence, album, mirror)
+    if not evidence.get("group") or not evidence["group"].get("id") \
             or not album.get("tracks") or evidence["remote"].get("tracks"):
         return False
     current, best, tried = evidence, None, []

@@ -73,6 +73,25 @@ export function readAppliedGalleryProjectionSnapshot(target = {}) {
   };
 }
 
+// Which way the gallery's own layout places an album row from the viewport: -1 above, 1 below,
+// 0 in view or not laid out (an artist the loaded pages do not hold yet).
+export function readModeledAlbumDirection({ artist, album, year, galleryScrollSelector }) {
+  const gallery = document.querySelector(galleryScrollSelector);
+  const section = typeof virtualGrid === 'undefined' ? null : virtualGrid?.artistSectionByName?.get(artist);
+  if (!(gallery instanceof HTMLElement) || !section) return 0;
+  const blockIndex = (Array.isArray(section.blocksData) ? section.blocksData : []).findIndex((block) => (
+    (Array.isArray(block?.albums) ? block.albums : []).some((entry) => (
+      String(entry?.name || entry?.title || '').trim() === album
+      && (!year || String(entry?.display_year || entry?.year || '').trim() === year)
+    ))
+  ));
+  if (blockIndex < 0) return 0;
+  const top = Number(section.top || 0) + Number(section.blockOffsets?.[blockIndex] || 0);
+  const bottom = top + Number(section.blockHeights?.[blockIndex] || 0);
+  if (bottom <= gallery.scrollTop) return -1;
+  return top >= gallery.scrollTop + gallery.clientHeight ? 1 : 0;
+}
+
 export function hasSettledVirtualGalleryRender(args = {}) {
   const gallery = document.querySelector(args.galleryScrollSelector);
   if (!(gallery instanceof HTMLElement)) return false;
@@ -550,6 +569,13 @@ export class GalleryPage extends BasePage {
       card: this.albumCardWithinSectionSelector,
       title: this.albumTitleButtonWithinSectionSelector,
       subtitle: this.albumCard.subtitleWithinCardSelector,
+    });
+  }
+
+  async readModeledAlbumDirection(artist, album, year = '') {
+    // parity-check: allow-read-only-measurement-evaluate -- reads where the gallery's layout places one album row
+    return this.page.evaluate(readModeledAlbumDirection, {
+      artist, album, year, galleryScrollSelector: this.galleryScrollSelector,
     });
   }
 

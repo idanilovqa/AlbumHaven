@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.23 - 2026-12-13
+
+- Tests only, no change to the app: the year-split Edit Tags test (FTC-TAGS-013) no longer runs out of time finding its album after a library scan. When the album started just above the screen, the gallery scroll helper searched downward first, crossing the whole gallery and back. It now starts toward the row where the gallery's own layout places the album.
+
 ## 0.12.16 - 2026-12-12
 
 - Tests only, no change to the app: the Cover Look Up test FTC-COVERS-028 no longer misses a reopen that appears at once. Its frame recorders now wait for one more painted frame before they stop, so a screen drawn from cached results is still checked.

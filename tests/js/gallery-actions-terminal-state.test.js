@@ -23,6 +23,7 @@ test('gallery scrolling enforces its deadline even while the gallery keeps movin
   let scrollTop = 0;
   let actionsCount = 0;
   const actions = new GalleryActions({
+    readModeledAlbumDirection: async () => 0,
     sectionByArtistHeading: () => ({ getByRole: () => ({ first: () => ({ count: async () => 0 }) }) }),
     async waitForGalleryScrollMovement(_previous, _direction, { timeout }) {
       assert.ok(timeout > 0 && timeout <= 20, 'Movement receives the remaining caller budget');
@@ -286,6 +287,7 @@ test('gallery boundary waits for advertised continuation before reversing', asyn
   const movements = [];
   const target = { count: async () => Number(scrollTop === 960) };
   const actions = new GalleryActions({
+    readModeledAlbumDirection: async () => 0,
     sectionByArtistHeading: () => ({ getByRole: () => ({ first: () => target }) }),
     async waitForGalleryScrollMovement(previous, direction) {
       assert.equal(Math.sign(scrollTop - previous), direction);
@@ -313,6 +315,7 @@ test('gallery boundary waits for advertised continuation before reversing', asyn
 test('stalled gallery continuation fails within the supplied timeout without reversing', async () => {
   const { GalleryActions } = await import(galleryActionsUrl);
   const actions = new GalleryActions({
+    readModeledAlbumDirection: async () => 0,
     sectionByArtistHeading: () => ({ getByRole: () => ({ first: () => ({ count: async () => 0 }) }) }),
     async waitForRootGalleryBoundaryProgress() {
       throw new Error('Expected root gallery continuation to settle before reversing scroll direction');
@@ -363,6 +366,7 @@ test('canonical detached album above the viewport is found by reversing at the g
   const movements = [];
   const target = { count: async () => Number(scrollTop <= 240) };
   const actions = new GalleryActions({
+    readModeledAlbumDirection: async () => 0,
     async readAlbumTargetState() {
       return settledSnapshot({ canonicalMatch: true, attachedMatch: scrollTop <= 240 });
     },
@@ -389,6 +393,67 @@ test('canonical detached album above the viewport is found by reversing at the g
   assert.equal(scrollTop, 240);
 });
 
+// FTC-TAGS-013: after a scan the album sat just above the viewport, and a downward-first search crossed the
+// whole gallery and back before it reached it.
+test('a search without a direction starts toward the row the gallery layout places its album in', async () => {
+  const { GalleryActions } = await import(galleryActionsUrl);
+  let scrollTop = 6000;
+  const movements = [];
+  const modeledReads = [];
+  const target = { count: async () => Number(scrollTop <= 5520) };
+  const actions = new GalleryActions({
+    async readModeledAlbumDirection(...args) {
+      modeledReads.push(args);
+      return -1;
+    },
+    sectionByArtistHeading: () => ({}),
+    albumCard: { cardByIdentity: () => ({ first: () => target }) },
+    async waitForGalleryScrollMovement(previous, direction) {
+      assert.equal(Math.sign(scrollTop - previous), direction);
+    },
+  });
+  actions.readGalleryScrollState = async () => ({ scrollTop, maxScrollTop: 58000, clientHeight: 320 });
+  actions.scrollGalleryBy = async delta => {
+    movements.push(delta);
+    scrollTop = Math.max(0, Math.min(58000, scrollTop + delta));
+  };
+  actions.readAlbumGalleryViewportState = async () => ({ attached: true, intersects: true });
+
+  await actions.scrollToAlbumUnderHeading('E2E Rarity Artist', 'Sparse Year Edit Fixture', {
+    year: '2004', timeout: 1000,
+  });
+  assert.deepEqual(modeledReads, [['E2E Rarity Artist', 'Sparse Year Edit Fixture', '2004']]);
+  assert.deepEqual(movements, [-240, -240]);
+});
+
+test('the modeled album direction reads the gallery layout row against the viewport', async () => {
+  const { readModeledAlbumDirection } = await import(galleryPageUrl);
+  const gallery = { scrollTop: 1000, clientHeight: 500 };
+  class HTMLElement {}
+  Object.setPrototypeOf(gallery, HTMLElement.prototype);
+  const section = {
+    top: 600,
+    blocksData: [
+      { albums: [{ name: 'Record', display_year: '2004' }] },
+      { albums: [{ name: 'Record', display_year: '2014' }] },
+      { albums: [{ name: 'Later', year: '2020' }] },
+    ],
+    blockOffsets: [42, 442, 1042],
+    blockHeights: [358, 400, 400],
+  };
+  const read = (album, year, virtualGrid = { artistSectionByName: new Map([['Artist', section]]) }) => (
+    require('node:vm').runInNewContext(`(${readModeledAlbumDirection.toString()})(args)`, {
+      args: { artist: 'Artist', album, year, galleryScrollSelector: '#albums-scroll' },
+      virtualGrid, HTMLElement, document: { querySelector: () => gallery },
+    })
+  );
+  assert.equal(read('Record', '2004'), -1, 'a row ending at the viewport top is above');
+  assert.equal(read('Record', '2014'), 0, 'a row inside the viewport is in view');
+  assert.equal(read('Later', ''), 1, 'a row starting below the viewport is below');
+  assert.equal(read('Missing', ''), 0, 'an album the layout does not hold gives no direction');
+  assert.equal(read('Record', '2004', { artistSectionByName: new Map() }), 0, 'an unloaded artist gives no direction');
+});
+
 for (const present of [true, false]) {
   test(`default gallery navigation reverses once from bottom and ${present ? 'finds an earlier virtual album' : 'fails for an absent album'}`, async () => {
     const { GalleryActions } = await import(galleryActionsUrl);
@@ -396,6 +461,7 @@ for (const present of [true, false]) {
     const movements = [];
     const target = { count: async () => Number(present && scrollTop <= 240) };
     const actions = new GalleryActions({
+      readModeledAlbumDirection: async () => 0,
       sectionByArtistHeading: () => ({ getByRole: () => ({ first: () => target }) }),
       async waitForGalleryScrollMovement(previous, direction) {
         assert.equal(Math.sign(scrollTop - previous), direction);

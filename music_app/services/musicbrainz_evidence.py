@@ -344,6 +344,17 @@ _WAVE_BRACKETS = re.compile(r"[～〜]([^～〜]*)[～〜]")
 _TRUNCATED_TAG_LENGTHS = range(28, 31)
 
 
+# MusicBrainz lists a suite's movements after its title: "Close to the Edge: I. The Solid Time
+# of Change / II. Total Mass Retain"; the tags name the suite alone.
+_SUITE_MOVEMENTS = re.compile(r":\s| / ")
+
+
+def _remote_title_forms(title: object) -> set[str]:
+    """A remote track title's forms, and those of the suite title before its movements."""
+    head = _SUITE_MOVEMENTS.split(str(title or ""), maxsplit=1)[0]
+    return _track_title_forms(title) | (_track_title_forms(head) if head != str(title or "") else set())
+
+
 def _starts_remote_title(title: object, remote_compacts: set[str]) -> bool:
     """A local title cut at ID3v1's 30 characters agrees with the remote title it starts."""
     text = str(title or "").strip()
@@ -371,7 +382,7 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
     if local_tracks and remote_count and abs(len(local_tracks) - remote_count) <= 1:
         signals.add("track_count")
     if local_tracks and remote_tracks:
-        remote_by_title = {form: track for track in remote_tracks for form in _track_title_forms(track.get("title"))}
+        remote_by_title = {form: track for track in remote_tracks for form in _remote_title_forms(track.get("title"))}
         remote_compacts = {_compact(fold(track.get("title"))) for track in remote_tracks} - {""}
         local_forms = [_track_title_forms(track.get("title")) for track in local_tracks]
         local_titles = [forms for forms in local_forms if forms]

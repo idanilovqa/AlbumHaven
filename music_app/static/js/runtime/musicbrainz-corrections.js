@@ -210,21 +210,17 @@ function formatEditsQueueTime(value) {
     ? `today ${time}` : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 }
 
-// The album-versions list (E1/E2): cover, name and one line, then the entry's own actions.
-function buildEditsQueueEntryHtml({ title, subtitle, album = null, attributes = {}, actionsHtml = '', bodyHtml = '' }) {
+// An Edits Queue entry (E1/E2): the shared wide NavigationTree item (cover, name, one line), which opens it, then
+// the entry's own actions and, below, its changes.
+function buildEditsQueueEntryHtml({ key, title, subtitle, album = null, attributes = {}, openAttributes, actionsHtml = '', bodyHtml = '' }) {
+  const label = `Artwork for ${title}`;
   // Responses name covers by reference (cover_ref), never by path.
-  const cover = album?.cover_ref
-    ? buildUtilityAlbumArtbox(album, { label: `Artwork for ${title}` })
-    : '<span class="version-picker-option-cover-placeholder">No cover</span>';
-  return `<div class="version-picker-option edits-queue-entry" ${Object.entries(attributes)
-    .map(([name, value]) => `${name}="${escapeHtml(value)}"`).join(' ')}>
-    <span class="version-picker-option-cover">${cover}</span>
-    <span class="version-picker-option-meta">
-      <span class="version-picker-option-name">${escapeHtml(title)}</span>
-      <span class="version-picker-option-subtitle">${escapeHtml(subtitle)}</span>
-      ${bodyHtml}
-    </span>
-    <span class="version-picker-option-actions">${actionsHtml}</span>
+  const artworkHtml = album?.cover_ref ? buildUtilityAlbumArtbox(album, { label }) : buildAlbumArtboxHtml({ state: 'missing', label });
+  const item = window.NavigationTree.renderItem({ variant: 'wide', action: true, key, label: title, subtitle, artworkHtml,
+    attributes: openAttributes });
+  return `<div class="edits-queue-entry" ${Object.entries(attributes).map(([name, value]) => `${name}="${escapeHtml(value)}"`).join(' ')}>
+    <div class="edits-queue-entry-head">${item}<span class="edits-queue-entry-actions">${actionsHtml}</span></div>
+    ${bodyHtml}
   </div>`;
 }
 
@@ -238,9 +234,10 @@ function buildEditsQueueAlbumHtml(album, section, kind) {
     ? (applied ? button('undo', 'Undo') : '')
     : `${button('approve', 'Approve', 'primary')}${button('skip', 'Skip')}`;
   return buildEditsQueueEntryHtml({
-    title: album.album_title || 'Unknown Album', album,
+    key: album.album_key, title: album.album_title || 'Unknown Album', album,
     subtitle: [album.artist_name, album.year].filter(Boolean).join(' · '),
     attributes: { 'data-edits-queue-album-row': album.album_key },
+    openAttributes: { 'data-open-edits-queue-album': album.album_key },
     actionsHtml: actions,
     bodyHtml: buildMusicBrainzCorrectionTableHtml(album.rows, `edits-queue-${section}-${kind}-${album.album_key}`),
   });
@@ -253,7 +250,7 @@ function buildEditsQueueKindHtml(section, group) {
     ? ButtonComponent.renderButton({ label: 'Approve kind', variant: 'primary', size: 'small', disabled: editsQueue.busy,
       attributes: { 'data-edits-queue-approve-kind': group.kind } }) : '';
   const albums = open && page
-    ? `<div class="version-picker-list">${page.albums.map((album) => buildEditsQueueAlbumHtml(album, section, group.kind)).join('')}</div>
+    ? `<div class="navigation-tree edits-queue-list">${page.albums.map((album) => buildEditsQueueAlbumHtml(album, section, group.kind)).join('')}</div>
       ${page.nextAfter !== null ? ButtonComponent.renderButton({ label: 'Show more', disabled: editsQueue.busy,
     attributes: { 'data-edits-queue-more': group.kind } }) : ''}`
     : open ? '<div class="utility-empty-state">Loading…</div>' : '';
@@ -300,7 +297,7 @@ function buildEditsQueueLookupsHtml() {
     ? 'Queued look ups start together an hour after the oldest was added. When you run Library → MusicBrainz sync, they go first.'
     : 'No MusicBrainz look ups are waiting. Queue one from an album’s menu or from Problematic Files.';
   return `<p class="utility-detail-meta">${escapeHtml(intro)}</p>
-    <div class="version-picker-list">${items.map((item) => {
+    <div class="navigation-tree edits-queue-list">${items.map((item) => {
     const album = item.target_kind === 'album';
     const facts = album ? ['Release', item.artist_name, item.year] : ['Artist'];
     const when = [`queued ${formatEditsQueueTime(item.requested_at)}`, startsAt ? `starts by itself at ${startsAt}` : '']
@@ -309,8 +306,8 @@ function buildEditsQueueLookupsHtml() {
     const title = (album ? item.album_title : item.artist_name) || 'Unknown';
     const entry = { 'data-edits-queue-lookup': String(item.request_id) };
     return buildEditsQueueEntryHtml({
-      title, album: cover, subtitle: `${facts.filter(Boolean).join(' · ')} — ${when}`,
-      attributes: { ...entry, 'data-open-edits-queue-lookup': '1' },
+      key: String(item.request_id), title, album: cover, subtitle: `${facts.filter(Boolean).join(' · ')} — ${when}`,
+      attributes: entry, openAttributes: { ...entry, 'data-open-edits-queue-lookup': '1' },
       actionsHtml: `${ButtonComponent.renderActionButton({ ariaLabel: `Open ${title}`, title: 'Open', icon: 'external',
         presentation: 'bare', attributes: { ...entry, 'data-open-edits-queue-lookup': '1' } })}
         ${ButtonComponent.renderActionButton({ ariaLabel: `Remove ${title} from the queue`, title: 'Remove from queue',
@@ -462,6 +459,12 @@ function openEditsQueueLookup(id) {
   }
 }
 
+// An album listed under a kind opens in album details, as an album look up does.
+function openEditsQueueAlbum(key) {
+  const album = Object.values(editsQueue.pages || {}).flatMap((page) => page.albums).find((entry) => entry.album_key === key);
+  if (album) openTrackModal({ key, name: album.album_title, album_artist: album.artist_name, year: album.year, preview_only: true, tracks: [] });
+}
+
 function handleMusicBrainzCorrectionEvent(event) {
   const target = event.target;
   if (!target?.closest?.('.edits-queue')) return false;
@@ -487,6 +490,7 @@ function handleMusicBrainzCorrectionEvent(event) {
     }],
     ['[data-remove-edits-queue-lookup]', (node) => { if (!node.disabled) void removeEditsQueueLookup(node.getAttribute('data-edits-queue-lookup')); }],
     ['[data-open-edits-queue-lookup]', (node) => openEditsQueueLookup(node.getAttribute('data-edits-queue-lookup'))],
+    ['[data-open-edits-queue-album]', (node) => openEditsQueueAlbum(node.getAttribute('data-open-edits-queue-album'))],
   ];
   for (const [selector, run] of actions) {
     const node = control(selector);

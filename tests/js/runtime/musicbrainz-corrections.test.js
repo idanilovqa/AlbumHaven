@@ -34,7 +34,8 @@ function loadContext({ items = [], responses = {}, owner = true, activeTab = 'pr
     Date,
     JSON,
     state: { utility: { problematicFiles: items, activeTab } },
-    document: { querySelector: () => null },
+    document: { querySelector: () => null,
+      getElementById: (id) => (id === 'navigation-tree-item-template' ? { textContent: read('music_app/templates/components/navigation-tree-item.html') } : null) },
     showToast: (message, severity) => toasts.push([severity, message]),
     renderProblematicFiles: () => renders.push('problematic-files'),
     getUtilityModalElements: () => ({ overlay: {}, detail, list: { innerHTML: '' }, sidebarLabel: {} }),
@@ -53,6 +54,7 @@ function loadContext({ items = [], responses = {}, owner = true, activeTab = 'pr
   };
   context.window = { AlbumHavenCapabilities: { allows: (action) => owner && action === 'library.metadata_matches.review' } };
   vm.createContext(context);
+  vm.runInContext(read('music_app/static/js/navigation-tree.js'), context);
   for (const file of [
     'music_app/static/js/runtime/markup-format-helpers.js',
     'music_app/static/js/runtime/alert-components.js',
@@ -219,6 +221,18 @@ test('removing a look up deletes it and reloads the queue', async () => {
 
   assert.deepEqual(requests.filter(([method]) => method === 'DELETE').map(([, url]) => url), ['/api/musicbrainz/lookups/9']);
   assert.ok(renders.includes('notifications'));
+});
+
+test('an album listed under a kind is the wide NavigationTree item and opens in album details', async () => {
+  const { context, detail, opened } = queueContext();
+  await context.loadUtilityEditsQueue(true);
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-open-kind': 'case' }), preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.match(detail.innerHTML, /class="artist-link navigation-tree-item navigation-tree-item--wide utility-list-item" data-navigation-tree-item="wide" data-navigation-tree-key="lumor"[^>]*data-open-edits-queue-album="lumor"/);
+  assert.doesNotMatch(detail.innerHTML, /version-picker/);
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-open-edits-queue-album': 'lumor' }), preventDefault() {} });
+  assert.deepEqual(opened.map(([, album]) => [album.key, album.name]), [['lumor', ALBUM.album_title]]);
 });
 
 test('opening a look up opens the album, or the artist at its Problematic Files entry', async () => {

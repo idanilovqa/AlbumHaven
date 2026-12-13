@@ -455,7 +455,7 @@ test('a reloaded list starts again from page 1 and replaces the rows it had', as
   assert.equal(pagedKeys(context).length, 99);
 });
 
-test('a page 1 that fails is not asked for again by the render it causes, only by a reload', async () => {
+test('a page that fails is not asked for again by the render it causes, only by a reload', async () => {
   const { context, requests } = pagingContext();
   context.state.utility.selectedProblemFilters = ['Data Correction Needed'];
   let renders = 0;
@@ -471,6 +471,23 @@ test('a page 1 that fails is not asked for again by the render it causes, only b
   context.syncMusicBrainzCorrectionRows();
   await vm.runInContext('musicBrainzCorrectionPages.loading', context);
   assert.equal(requests.length, 2);
+});
+
+test('a later page that fails is not asked for again by the render it causes', async () => {
+  const { context, requests } = pagingContext();
+  context.state.utility.selectedProblemFilters = ['Data Correction Needed'];
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  let renders = 0;
+  // The list renders each answer, and a render near its end asks for the next page (capped: a loop fails, not hangs).
+  context.renderProblematicFiles = () => { renders += 1; if (renders < 5) context.loadMoreMusicBrainzCorrectionRows(99, 99); };
+  context.fetch = async (url) => { requests.push(['GET', url]); return { ok: false, status: 503, json: async () => ({}) }; };
+
+  context.loadMoreMusicBrainzCorrectionRows(99, 99);
+  for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(requests.map(([, url]) => url).slice(1), ['/api/musicbrainz/corrections/albums?offset=100&limit=100']);
+  assert.equal(pagedKeys(context).length, 99, 'the rows already shown stay');
 });
 
 test('the virtual list reports each rendered range so the next page can follow', () => {

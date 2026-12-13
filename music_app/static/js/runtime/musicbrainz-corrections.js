@@ -27,50 +27,66 @@ function isMusicBrainzCorrectionRowShown(item, selectedFilters = state.utility.s
 
 // Albums listed only for a correction are not in the Problematic Files response; they come
 // in pages from /api/musicbrainz/corrections/albums once they are wanted, the next page as
-// the list scrolls near its end. A reloaded list (without them) starts again from page 1.
-// Paging waits for the complete Problematic Files list: its first bounded page is replaced
-// moments later, and rows appended to it would be dropped and fetched again.
+// the list scrolls near its end. They are a list source of their own, so a page, a restarted
+// cursor or a refresh of the paged Problematic Files list neither drops nor waits for them.
+// A reloaded list (a new summary request) reads page 1 again and replaces them when it answers.
 const MUSICBRAINZ_CORRECTION_PAGE_SIZE = 100;
 const MUSICBRAINZ_CORRECTION_PAGE_AHEAD = 20;
-const musicBrainzCorrectionPages = { keys: new Set(), nextOffset: 0, loading: null };
+const musicBrainzCorrectionPages = { items: [], nextOffset: 0, loading: null, token: 0, failed: null, shown: null };
 
 function syncMusicBrainzCorrectionRows() {
-  if (state.utility.problematicFilesComplete !== true) return;
   const pages = musicBrainzCorrectionPages;
-  const items = state.utility.problematicFiles || [];
-  if (pages.keys.size && !pages.loading && !items.some((item) => pages.keys.has(item?.key))) {
-    pages.keys = new Set();
+  const token = Number(state.utility.problematicSummaryRequestToken || 0);
+  if (pages.token !== token && !pages.loading) {
+    pages.token = token;
     pages.nextOffset = 0;
   }
-  if (pages.nextOffset === 0 && !pages.keys.size) void loadNextMusicBrainzCorrectionPage();
+  if (pages.nextOffset === 0) void loadNextMusicBrainzCorrectionPage();
 }
 
 function loadMoreMusicBrainzCorrectionRows(renderedEnd, count) {
   if (renderedEnd >= count - MUSICBRAINZ_CORRECTION_PAGE_AHEAD) void loadNextMusicBrainzCorrectionPage();
 }
 
+// The correction-only rows as a list source: an album the list already shows keeps its own
+// row, labelled. The same array is returned while its inputs are unchanged.
+function musicBrainzCorrectionListItems() {
+  const pages = musicBrainzCorrectionPages;
+  if (!pages.items.length) return pages.items;
+  const listed = state.utility.problematicFiles || [];
+  const found = state.utility.problematicServerSearchItems || [];
+  const shown = pages.shown;
+  if (shown && shown.items === pages.items && shown.listed === listed && shown.listedLength === listed.length
+      && shown.found === found && shown.foundLength === found.length) return shown.rows;
+  const keys = new Set([...listed, ...found].map((item) => item?.musicbrainz_correction?.album_key || '').filter(Boolean));
+  const rows = keys.size ? pages.items.filter((row) => !keys.has(row.musicbrainz_correction?.album_key)) : pages.items;
+  pages.shown = { items: pages.items, listed, listedLength: listed.length, found, foundLength: found.length, rows };
+  return rows;
+}
+
 function loadNextMusicBrainzCorrectionPage() {
   const pages = musicBrainzCorrectionPages;
-  if (pages.loading || pages.nextOffset === null || state.utility.problematicFilesComplete !== true
+  // A page that failed waits for the next reload; the render its failure causes never asks again.
+  if (pages.loading || pages.nextOffset === null || pages.failed === pages.token
       || !musicBrainzCorrectionRowsWanted() || !(Number(state.utility.musicBrainzCorrectionAlbumCount) > 0)) {
     return pages.loading || Promise.resolve(false);
   }
   const offset = pages.nextOffset;
+  const token = pages.token;
   pages.loading = fetch(`/api/musicbrainz/corrections/albums?offset=${offset}&limit=${MUSICBRAINZ_CORRECTION_PAGE_SIZE}`,
     { headers: { Accept: 'application/json' } })
     .then(async (response) => {
       const payload = await response.json().catch(() => ({}));
-      if (!response.ok || !Array.isArray(payload.items)) return false;
-      const items = state.utility.problematicFiles || [];
-      // An album already listed keeps its own row, labelled.
-      const listed = new Set(items.map((item) => item?.musicbrainz_correction?.album_key || '').filter(Boolean));
-      const rows = payload.items.filter((row) => !listed.has(row.musicbrainz_correction?.album_key));
-      rows.forEach((row) => pages.keys.add(row.key));
+      if (!response.ok || !Array.isArray(payload.items)) throw new Error('unavailable');
+      pages.failed = null;
+      pages.items = offset === 0 ? payload.items : [...pages.items, ...payload.items];
       pages.nextOffset = payload.next_offset ?? null;
-      state.utility.problematicFiles = [...items, ...rows];
       return true;
     })
-    .catch(() => false)
+    .catch(() => {
+      pages.failed = token;
+      return false;
+    })
     .finally(() => {
       pages.loading = null;
       if (state.utility.activeTab === 'problematic-files') renderProblematicFiles({ preserveProblematicTree: true });

@@ -226,11 +226,16 @@ _STORE_ROWS_SQL = """
       current_value text, proposed_value text, kind text, mode text);
 """
 
+# An album needs a correction in Problematic Files while a change waits for approval, or one the owner
+# undid still differs (so its tags can be fixed there); automatic changes alone stay in the Edits Queue.
+# The undone check reads the stored album's own rows (aliased ``stored``).
+_NEEDS_CORRECTION_SQL = f"""(stored.review_count > 0 or stored.review_whole or exists (
+      select 1 from library.local_album_musicbrainz_correction_rows correction
+      where correction.library_id = stored.library_id and correction.album_key = stored.album_key
+        and ({_STATE_SQL}) = 'undone'))"""
 # Problematic Files reads only these, for the albums it lists or one page of them, and the stored
-# total: no comparison runs when it opens, and the library is never counted or sorted. Only an
-# album with a change waiting for approval needs a correction there; automatic ones stay in the
-# Edits Queue alone.
-_SUMMARIES_SQL = _active_library_cte() + """
+# total: no comparison runs when it opens, and the library is never counted or sorted.
+_SUMMARIES_SQL = _active_library_cte() + f"""
     select stored.album_key, albums.title as album_title, artists.name as artist_name,
            albums.release_year as year, albums.cover_path, stored.release_mbid::text as release_mbid,
            stored.correction_count, stored.auto_count, stored.review_count, stored.review_whole
@@ -239,7 +244,7 @@ _SUMMARIES_SQL = _active_library_cte() + """
     join library.local_albums albums
       on albums.library_id = stored.library_id and albums.album_key = stored.album_key
     left join library.local_artists artists on artists.id = albums.artist_id
-    where (stored.review_count > 0 or stored.review_whole)
+    where {_NEEDS_CORRECTION_SQL}
       and stored.album_key = any(%(album_keys)s::text[]);
 """
 # A page walks the page index to its offset: no summary read, no sort. (Offset, not a cursor: the
@@ -311,7 +316,7 @@ _STORE_GROUPS_SQL = _LISTED_SQL + f"""
       from library.local_album_musicbrainz_corrections stored
       join active_library on active_library.library_id = stored.library_id
       join library.local_albums local on local.library_id = stored.library_id and local.album_key = stored.album_key
-      where stored.album_key = any(%(album_keys)s::text[]) and (stored.review_count > 0 or stored.review_whole)
+      where stored.album_key = any(%(album_keys)s::text[]) and {_NEEDS_CORRECTION_SQL}
     ), removed as (
       delete from library.local_album_musicbrainz_correction_groups groups
       using active_library

@@ -88,6 +88,17 @@ test('an album sent to review whole says nothing was applied', () => {
   assert.match(text(context.buildMusicBrainzCorrectionProblemDetail(item)), /nothing was applied automatically: review the whole album/);
 });
 
+test('an album whose change was undone stays labelled, its row Undone, and says nothing was applied', () => {
+  const { context } = loadContext();
+  const item = correctionItem({ musicbrainz_correction: { album_key: 'lumor',
+    corrections: [{ ...CASE_ROW, mode: 'auto', state: 'undone' }] } });
+  const html = context.buildMusicBrainzCorrectionProblemDetail(item);
+
+  assert.match(text(html), /Data Correction Needed/);
+  assert.match(text(html), /Undone/);
+  assert.doesNotMatch(text(html), /applied automatically|waits? for your approval/);
+});
+
 test('an album with no corrections shows nothing', () => {
   const { context } = loadContext();
 

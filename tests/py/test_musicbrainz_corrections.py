@@ -427,7 +427,7 @@ def test_0286_only_marks_albums_for_the_refresh_under_rules_version_4():
     assert COMPARE_RULES_VERSION >= 4
 
 
-def test_0390_only_marks_compared_albums_with_tagged_and_untagged_tracks_under_rules_version_5():
+def test_0390_only_marks_compared_albums_with_tagged_and_untagged_tracks_or_an_undone_change_under_rules_version_5():
     from music_app.services.musicbrainz_corrections_postgres import COMPARE_RULES_VERSION
 
     sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
@@ -438,4 +438,5 @@ def test_0390_only_marks_compared_albums_with_tagged_and_untagged_tracks_under_r
     code = "\n".join(statements).lower()
     assert code.count(";") == 1 and not any(word in code for word in ("update ", "delete ", "alter ", "truncate"))
     assert "coalesce(tracks.disc_number, 0) > 0" in code and "coalesce(tracks.disc_number, 0) = 0" in code
+    assert "undone.decision in ('undone', 'skipped')" in code
     assert COMPARE_RULES_VERSION == 5

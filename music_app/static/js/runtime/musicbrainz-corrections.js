@@ -155,8 +155,10 @@ function buildMusicBrainzCorrectionHtml(album, { heading = false } = {}) {
   const correction = album.musicbrainz_correction;
   const rows = Array.isArray(correction?.corrections) ? correction.corrections : [];
   if (!rows.length) return '';
-  const summary = { ...correction, auto_count: rows.filter((row) => row.mode === 'auto').length,
-    review_count: rows.filter((row) => row.mode === 'review').length };
+  // An undone change is listed with its row Undone, and counts as neither applied nor waiting.
+  const shown = rows.filter((row) => row.state !== 'undone');
+  const summary = { ...correction, auto_count: shown.filter((row) => row.mode === 'auto').length,
+    review_count: shown.filter((row) => row.mode === 'review').length };
   return `<div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_DATA_CORRECTION_LABEL })}</div>
     ${heading ? '<h4 class="utility-detail-section-title">Detected problems</h4>' : ''}
     <p class="utility-detail-meta">${escapeHtml(describeMusicBrainzCorrection(summary))}</p>

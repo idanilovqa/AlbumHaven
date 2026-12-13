@@ -135,18 +135,60 @@ def test_an_untagged_track_beside_a_tagged_disc_is_disc_0_compared_with_the_next
             "select track_key, corrected_title from library.local_tracks where track_key like 'rel-cedar-%'")}
     assert shown == {"rel-cedar-1": None, "rel-cedar-2": "Score One"}
 
-    # 0390 marks only compared albums with both tagged and untagged tracks.
+    # 0390 marks only compared albums with both tagged and untagged tracks, or with an undone change.
     sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
            / "0390_mark_musicbrainz_corrections_for_untagged_discs.sql").read_text(encoding="utf-8")
     with isolatedPostgres._connect(setup_url) as connection:
         _decide(connection, "rel-harbor")
         connection.execute("update library.local_tracks set disc_number = null where track_key like 'rel-harbor-%'")
+        _decide(connection, "rel-else")
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field,"
+            " disc_number, track_number, current_value, proposed_value, decision, decided_at)"
+            " select library_id, album_key, 'album', 0, 0, title, 'Elsewhere', 'skipped', now()"
+            " from library.local_albums where album_key = 'rel-else'")
         connection.execute("delete from library.musicbrainz_correction_refresh_marks")
         connection.execute(sql)
         marked = {row["album_key"] for row in connection.execute(
             "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
             " join library.local_albums albums on albums.id = marks.album_id")}
-    assert marked == {"rel-cedar"}
+    assert marked == {"rel-cedar", "rel-else"}
+
+
+def test_an_undone_album_stays_in_problematic_files_until_its_tags_match_the_release(monkeypatch):
+    # Only an automatic change differs, so the album is not listed; once the owner undoes it, it is
+    # listed as Data Correction Needed with its row Undone, and it leaves by itself once the tags match.
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
+            (GROUP, NOW))
+        connection.execute("update library.local_tracks set title = 'don''t wander' where track_key = 'rel-cedar-1'")
+        second = connection.execute("select title from library.local_tracks where track_key = 'rel-cedar-2'").fetchone()
+        album = connection.execute("select title from library.local_albums where album_key = 'rel-cedar'").fetchone()
+        _store_release(connection, RELEASE, album["title"], _credit("Amberline"),
+                       [_medium(1, ("Don’t Wander", "Amberline"), (second["title"], "Amberline"))])
+        _decide(connection, "rel-cedar")
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+
+    def listed():
+        summaries = repository.list_summaries()
+        return [item["album_key"] for item in summaries["items"]], summaries["total"]
+
+    repository.refresh(observed_at=NOW)
+    assert listed() == ([], 0), "an automatic change alone stays in the Edits Queue"
+
+    assert service.undo_album(album_key="rel-cedar", section="applied", actor_account_id=None) == 1
+    assert listed() == (["rel-cedar"], 1)
+    assert repository.list_summaries(album_keys=["rel-cedar"])["items"][0]["album_key"] == "rel-cedar"
+    assert [row[-1] for row in _rows(repository, "rel-cedar")] == ["undone"]
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set title = 'Don’t Wander' where track_key = 'rel-cedar-1'")
+    repository.refresh(observed_at=NOW)
+    assert listed() == ([], 0), "the tags match the release: nothing left to correct"
 
 
 def _rows(repository, album_key):

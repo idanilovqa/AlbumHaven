@@ -324,6 +324,9 @@ def _unresolved(album: dict[str, object], diagnostic: str) -> dict[str, object]:
             "diagnostic": diagnostic}
 
 
+_TRACK_EVIDENCE = frozenset({"track_list", "durations"})
+
+
 def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str, object]:
     signals = set(evidence.get("signals") or ())
     level = evidence.get("level")
@@ -332,6 +335,9 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
     if "tracks_differ" in signals and level is None:
         return _unresolved(album, "tracks_differ")
     if level not in {"strong", "agree"}:
+        return _unresolved(album, "title_only")
+    if evidence.get("disc") and not signals & _TRACK_EVIDENCE:
+        # One disc of a larger release is decided on its own tracks, as a whole album is.
         return _unresolved(album, "title_only")
     certain = level == "strong" and _CERTAIN_SIGNALS <= signals and evidence.get("release_id")
     return {"local_album_id": album.get("id"), "local_title": album.get("title"), "local_year": album.get("year"),

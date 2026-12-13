@@ -466,7 +466,35 @@ export class GalleryRegressions {
         await this.page.mouse.wheel(0, position.delta);
         await this.page.waitForTimeout(1000);
       }
-      await row.waitFor({ state: 'attached', timeout: 1000 });
+      try {
+        await row.waitFor({ state: 'attached', timeout: 1000 });
+      } catch (error) {
+        // TEMPORARY DIAGNOSTIC (whole-library-high): remove before merge.
+        // parity-check: allow-read-only-measurement-evaluate -- read the tree state a failed reveal left
+        const diagnostic = await this.page.evaluate(() => {
+          const list = document.getElementById('sidebar-list');
+          const owner = list && (list.scrollHeight > list.clientHeight + 1 ? list : list.closest('.sidebar'));
+          const view = state.view || {};
+          return {
+            start: view.artists_sidebar_start, held: (view.artists_sidebar || []).length,
+            first: view.artists_sidebar?.[0]?.artist, count: view.artist_count, query: view.query,
+            selected: view.selected_artist, loading: state.ui.sidebarArtistWindowLoading?.url || null,
+            answered: state.ui.sidebarArtistWindowAnswered?.url || null,
+            answeredCurrent: state.ui.sidebarArtistWindowAnswered?.rows === view.artists_sidebar,
+            reveal: state.ui.pendingSidebarRevealArtist, scrollTop: owner?.scrollTop, ownerId: owner?.id || owner?.className,
+            cachedScrollTop: list?.albumHavenSidebarVirtualScrollTop, window: list?.albumHavenSidebarVirtualWindow,
+            renderScheduled: list?.albumHavenSidebarVirtualRenderScheduled, virtualized: list?.dataset.sidebarVirtualized,
+            rows: list?.querySelectorAll('[data-sidebar-artist]').length, busy: state.busy,
+            activeView: state.ui.activeViewRequestUrl, transition: Boolean(state.ui.pendingViewTransition),
+            trees: performance.getEntriesByType('resource').filter(entry => entry.name.includes('/library/artist-tree'))
+              .slice(-8).map(entry => [Math.round(entry.startTime), Math.round(entry.duration), entry.responseStatus,
+                entry.name.replace(/^.*artist-tree/, '')]),
+            now: Math.round(performance.now()),
+          };
+        });
+        error.message += `\nTree state: ${JSON.stringify(diagnostic)}`;
+        throw error;
+      }
     }
     await row.scrollIntoViewIfNeeded();
     await row.waitFor({ state: 'visible', timeout: 1000 });

@@ -565,7 +565,7 @@ def test_0286_marks_and_the_refresh_withdraw_what_rules_4_no_longer_propose_and_
     assert repository.refresh(observed_at=NOW) == 2
 
     assert _rows(repository, "rel-else") == [], "the automatic later year is withdrawn"
-    assert ("title", "Untitled", "[untitled]", "placeholder", "auto", "approved") in _rows(repository, "rel-cedar")
+    assert ("title", "Untitled", "[untitled]", "placeholder", "auto", "applied") in _rows(repository, "rel-cedar")
     with isolatedPostgres._connect(setup_url) as connection:
         years = connection.execute("select release_year, corrected_release_year from library.local_albums"
                                    " where album_key = 'rel-else'").fetchone()

@@ -375,3 +375,44 @@ def test_a_change_the_owner_approved_or_kept_stays_under_the_new_rules(kept):
                    **({"approved": {change, year}} if kept == "approved"
                       else {"exceptions": {change: "removed_correction", year: "removed_correction"}}))
     assert {row[:3] for row in _rows(album)} == {("title", 1, "[untitled]"), ("year", 0, "1983")}
+
+
+@pytest.mark.parametrize("pairing", [None, ORDER_EXACT])
+def test_a_local_position_held_by_two_different_tracks_is_not_compared(pairing):
+    # A second disc tagged without its disc number repeats disc 1's track numbers. A row addresses a track by
+    # (disc, track), so neither track at a shared position can take another track's title.
+    album = _album(["Opening", "Second"], ["Opening", "Second Song"], pairing=pairing)
+    album["media"].append({"position": 2, "tracks": [{"position": 1, "title": "Score One", "artist_credit": [{"name": "Band"}]}]})
+    album["tracks"].append({"disc_number": 1, "track_number": 1, "title": "Score One", "artist": "Band"})
+    assert [(row[0], row[1], row[2]) for row in _rows(album)] == (
+        [("title", 2, "Second Song")] if pairing else [])
+
+
+def test_a_release_credited_to_another_artist_proposes_the_artist_tags_for_approval_only():
+    # The songs and lengths match a release credited to someone else: its artist waits for the owner.
+    album = _album(["Sail Out", "Harbour Song"], ["Sail Out", "Harbour Song"], pairing=ORDER_EXACT,
+                   artist_name="Fixture Covers", release_credit="Robin Example")
+    for track in album["media"][0]["tracks"]:
+        track["artist_credit"] = [{"name": "Robin Example"}]
+    album["tracks"] = [{**track, "artist": "Fixture Covers"} for track in album["tracks"]]
+    proposals = [_proposal("album_artist", "Fixture Covers", "Robin Example", "sequence_title")]
+    for rows in (_rows(album), _rows({**album, "proposals": proposals})):
+        assert sorted(rows) == [("album_artist", 0, "Robin Example", "album_artist_renamed", "review"),
+                                ("artist", 1, "Robin Example", "track_artist_renamed", "review"),
+                                ("artist", 2, "Robin Example", "track_artist_renamed", "review")]
+
+
+@pytest.mark.parametrize("pairing", [ORDER_EXACT, {"match_quality": "reordered", "pairing": {(1, 1): (1, 1), (1, 2): (1, 2), (1, 3): (1, 3)}}])
+def test_a_few_placeholder_titles_take_the_paired_release_titles_automatically(pairing):
+    # Paired by the matcher (lengths, sequence), "Track 2" and "Untitled" show the release's names at once;
+    # each is an applied row the owner can undo in Edits Queue. Files change only through Bulk Correction.
+    album = _album(["Sail Out", "Track 2", "Untitled"], ["Sail Out", "Harbour Song", "Last Light"], pairing=pairing)
+    result = compare_album(album)
+    assert _rows(album) == [("title", 2, "Harbour Song", "placeholder", "auto"),
+                            ("title", 3, "Last Light", "placeholder", "auto")]
+    assert result["review_whole"] is False
+
+
+def test_placeholder_titles_without_a_stored_pairing_take_nothing():
+    # Unpaired, a placeholder can't be told apart from another song: nothing is proposed by position alone.
+    assert _rows(_album(["Sail Out", "Track 2"], ["Sail Out", "Harbour Song"])) == []

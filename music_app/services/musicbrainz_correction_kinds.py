@@ -181,7 +181,8 @@ def _differs(current: object, proposed: object) -> bool:
 def paired_tracks(album: Mapping[str, object]) -> list[tuple[Mapping[str, object], Mapping[str, object]]]:
     """Each local track with the release track it is compared against: by the stored edition
     pairing when reordered; by position when the order is exact; without a stored pairing, by
-    position only where the titles agree. An ambiguous pairing pairs none."""
+    position only where the titles agree. An ambiguous pairing pairs none, and so does a position two
+    different local tracks hold (a disc tagged without its number): a row can't tell them apart."""
     pairing = album.get("pairing")
     quality = (pairing or {}).get("match_quality")
     if quality == "ambiguous":
@@ -190,9 +191,15 @@ def paired_tracks(album: Mapping[str, object]) -> list[tuple[Mapping[str, object
                    for medium in album.get("media") or [] for track in medium.get("tracks") or []}
     first_medium = int(album.get("disc_position") or 1)
     stored = (pairing or {}).get("pairing") or {}
+    titles: dict[tuple[int, int], set[str]] = {}
+    for local in album.get("tracks") or []:
+        titles.setdefault((int(local.get("disc_number") or 1), int(local.get("track_number") or 0)), set()).add(
+            comparable(local.get("title")).casefold())
     pairs = []
     for local in album.get("tracks") or []:
         disc, number = int(local.get("disc_number") or 1), int(local.get("track_number") or 0)
+        if len(titles[(disc, number)]) > 1:
+            continue
         if quality == "reordered":
             remote = by_position.get(stored.get((disc, number)))
         else:

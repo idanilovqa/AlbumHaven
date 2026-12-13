@@ -16,6 +16,7 @@ from starlette.responses import Response
 from starlette.routing import Match
 
 from music_app.services.current_actor_asgi import current_actor_from_request
+from music_app.services.foreground_requests import mark_request_step
 from music_app.services.policy_asgi import require_action
 from music_app.services.policy import ResourceScope
 from music_app.services.auth_session_csrf import issue_session_csrf, matches_session_csrf
@@ -382,6 +383,7 @@ def install_private_route_boundary(app: FastAPI) -> None:
             if _same_origin(request):
                 _refresh_session_csrf_cookie(request, rejected)
             return rejected
+        mark_request_step("authenticated")
         response = await call_next(request)
         if request.method.upper() in _READ_METHODS:
             _refresh_session_csrf_cookie(request, response)

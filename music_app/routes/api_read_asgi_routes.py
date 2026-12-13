@@ -694,6 +694,8 @@ def library_loose_tracks(request: Request) -> JSONResponse:
 
 @router.get("/view-data")
 def view_data(request: Request) -> JSONResponse:
+    from music_app.services.foreground_requests import mark_request_step
+    mark_request_step("handler_started")
     library_state = _library_state(request)
     request_inventory_mutation_revision = int(
         library_state.get("inventory_mutation_revision") or 0

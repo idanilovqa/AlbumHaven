@@ -455,6 +455,24 @@ test('a reloaded list starts again from page 1 and replaces the rows it had', as
   assert.equal(pagedKeys(context).length, 99);
 });
 
+test('a page 1 that fails is not asked for again by the render it causes, only by a reload', async () => {
+  const { context, requests } = pagingContext();
+  context.state.utility.selectedProblemFilters = ['Data Correction Needed'];
+  let renders = 0;
+  // Each answer renders the list, and a render syncs the rows (capped so a loop fails, not hangs).
+  context.renderProblematicFiles = () => { renders += 1; if (renders < 5) context.syncMusicBrainzCorrectionRows(); };
+  context.fetch = async (url) => { requests.push(['GET', url]); return { ok: false, status: 503, json: async () => ({}) }; };
+
+  context.syncMusicBrainzCorrectionRows();
+  for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests.length, 1);
+
+  context.state.utility.problematicSummaryRequestToken = Number(context.state.utility.problematicSummaryRequestToken || 0) + 1;
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  assert.equal(requests.length, 2);
+});
+
 test('the virtual list reports each rendered range so the next page can follow', () => {
   const source = read('music_app/static/js/runtime/problematic-files-virtual-list.js');
   assert.match(source, /if \(typeof onRangeRendered === 'function'\) onRangeRendered\(range\.end, items\.length\);/);

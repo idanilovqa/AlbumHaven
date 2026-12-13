@@ -238,6 +238,8 @@ const state = {
       lastLoopGroupClickAt: 0,
       loopsLoaded: false,
       loopsLoading: false,
+      loopsLoadingShown: false,
+      loopsLoadBackground: false,
       loopsLoadPromise: null,
     logHistory: [],
     selectedLogHistoryId: '',

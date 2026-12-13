@@ -1254,7 +1254,9 @@ async function loadUtilityRules(force = false) {
 // groups, selection and detail view and shows no loading state, as it does without live updates.
 async function loadUtilityLoops(force = false, { background = false } = {}) {
   const utility = state.utility;
-  if (utility.loopsLoading) return utility.loopsLoadPromise;
+  // A load under way answers a second request, except an open of the tab during a background refresh: that
+  // load shows its own loading text and list, and the refresh's answer, no longer current, is dropped.
+  if (utility.loopsLoading && !(force && !background && utility.loopsLoadBackground)) return utility.loopsLoadPromise;
   if (utility.loopsLoaded && utility.loopsActionProjectionLoaded === true && !force) {
     renderUtilityModalContent();
     return;
@@ -1266,6 +1268,7 @@ async function loadUtilityLoops(force = false, { background = false } = {}) {
     && Number(utility.loopDataGeneration || 0) === generation
     && Number(utility.loopMutationGeneration || 0) === mutationGeneration;
   utility.loopsLoading = true;
+  utility.loopsLoadBackground = background;
   const errorShown = Boolean(utility.loopsLoadError);
   utility.loopsLoadError = '';
   if (!background) renderUtilityModalContent();
@@ -1311,15 +1314,26 @@ async function loadUtilityLoops(force = false, { background = false } = {}) {
       utility.loopsLoadError = 'Unable to load saved loops. Reopen the Loops tab to retry.';
       showToast('Unable to load saved loops.', 'error', 3200);
     } finally {
+      // "Loading loops..." drawn while this load ran (Settings reopened during a background refresh) is
+      // replaced when it ends, even by an answer it drops as unchanged or superseded by a save.
+      let loadingShown = false;
       if (utility.loopsLoadPromise === loadPromise) {
         utility.loopsLoading = false;
         utility.loopsLoadPromise = null;
+        loadingShown = utility.loopsLoadingShown === true;
+        utility.loopsLoadingShown = false;
       }
-      if (isCurrent() && !alreadyShown && utility.activeTab === 'loops') renderUtilityModalContent();
+      if (state.utility === utility && utility.activeTab === 'loops'
+          && ((isCurrent() && !alreadyShown) || loadingShown)) renderUtilityModalContent();
     }
   })();
   utility.loopsLoadPromise = loadPromise;
   return loadPromise;
+}
+
+// The Loops tab drew its loading text: the load under way redraws the tab when it ends.
+function noteUtilityLoopsLoadingShown() {
+  state.utility.loopsLoadingShown = true;
 }
 
 // The loops and actions a background load read are the ones on screen (the live event of this tab's own drag or

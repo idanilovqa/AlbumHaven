@@ -11783,16 +11783,22 @@ def _title_form(value: object) -> str:
 
 
 def _alternative_album_titles(local_title: object, titles: Iterable[object]) -> list[str]:
-    """Other names of the album (shown as "Title (a.k.a. Other title)"): the
-    matched release's and release group's titles that are not the local title spelled
-    differently, nor the local title with or without an edition suffix ("… (Live)")."""
+    """Other names of the album (shown as "Title (a.k.a. Other title)"): only MusicBrainz's
+    own titles, the matched release's and release group's. The local title must name one of
+    them (spelled differently, or with or without an edition suffix such as "… (Live)"); the
+    others are its alternatives. A tag that names none of them, a typo or a wrong match, has
+    no alternative title: that difference is a Data Correction, not another name."""
+    def same(form: str) -> bool:
+        return form in local or local in form
+
     local = _title_form(local_title)
-    alternatives: dict[str, str] = {}
+    forms: dict[str, str] = {}
     for title in titles:
-        text, form = str(title or "").strip(), _title_form(title)
-        if form and local and form not in local and local not in form:
-            alternatives.setdefault(form, text)
-    return list(alternatives.values())
+        if _title_form(title):
+            forms.setdefault(_title_form(title), str(title).strip())
+    if not local or not any(same(form) for form in forms):
+        return []
+    return [text for form, text in forms.items() if not same(form)]
 
 
 _SERIES_TYPE_LABELS = {"Release group series": "Album series", "Release series": "Album series"}

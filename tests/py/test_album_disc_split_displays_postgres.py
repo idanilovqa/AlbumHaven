@@ -11,11 +11,11 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from music_app.services.album_disc_split_displays import (
+    _SIBLINGS_SQL,
     disc_split_displays,
     folder_sibling_albums,
     write_disc_split_displays,
 )
-from music_app.services.album_local_membership import physical_album_folder_sql
 from tests.e2e.support import isolatedPostgres
 
 OTHER_FOLDERS = 400  # production-calibration: many folders around the few the read is asked about
@@ -111,12 +111,18 @@ def test_stale_files_do_not_make_siblings_and_the_physical_folder_index_is_used(
         counting = CountingConnection(connection)
         rows = folder_sibling_albums(counting, library_id, [disc_one["id"], albums["Amber Cry"]["id"]])
         assert counting.statements == 1
+        # The module's own query, with its own parameters, on analysed rows: with sequential and bitmap
+        # scans off, the sibling join must reach files through the physical-folder index (0088), which
+        # proves that index serves this query's folder expression. The 400 other folders share the root
+        # and the library, so reading by root or from the library's tracks would read every file.
+        connection.execute("analyze library.local_track_files, library.local_tracks, library.local_albums")
         connection.execute("set local enable_seqscan = off")
+        connection.execute("set local enable_bitmapscan = off")
         plan = "\n".join(str(row["QUERY PLAN"]) for row in connection.execute(
-            "explain select 1 from library.local_track_files files where files.library_root_id = 1"
-            f" and files.scan_cache_stale is false and {physical_album_folder_sql('files.private_path')} = '/x'"
+            "explain " + _SIBLINGS_SQL,
+            {"library_id": library_id, "album_ids": sorted([disc_one["id"], albums["Amber Cry"]["id"]])},
         ).fetchall())
-    assert "local_track_files_active_physical_parent_idx" in plan
+    assert "local_track_files_active_physical_parent_idx" in plan, plan
     # Amber Cry shares no folder; Gone's only Hazel Lane file is stale.
     assert [(row["album_id"], row["album_key"], row["folder_album_key"]) for row in rows] == sorted([
         (disc_one["id"], disc_one["album_key"], disc_two["album_key"]),

@@ -108,6 +108,47 @@ def test_another_artists_release_with_the_same_recordings_proposes_its_artist_sh
     assert {row[-1] for row in _rows(repository, "rel-cedar")} == {"applied"}, "written only once approved"
 
 
+def test_an_untagged_track_beside_a_tagged_disc_is_disc_0_compared_with_the_next_medium_and_shown(monkeypatch):
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
+            (GROUP, NOW))
+        # Track 1 keeps its disc 1 tag; the other track has no disc tag and repeats track number 1.
+        connection.execute("update library.local_tracks set disc_number = 1 where track_key = 'rel-cedar-1'")
+        connection.execute("update library.local_tracks set disc_number = null, track_number = 1, title = 'score one'"
+                           " where track_key = 'rel-cedar-2'")
+        first = connection.execute("select title from library.local_tracks where track_key = 'rel-cedar-1'").fetchone()
+        album = connection.execute("select title from library.local_albums where album_key = 'rel-cedar'").fetchone()
+        _store_release(connection, RELEASE, album["title"], _credit("Amberline"),
+                       [_medium(1, (first["title"], "Amberline")), _medium(2, ("Score One", "Amberline"))])
+        _decide(connection, "rel-cedar")
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+    assert repository.refresh(observed_at=NOW) == 1
+
+    assert [(row["field"], row["disc_number"], row["track_number"], row["proposed_value"], row["state"])
+            for row in repository.album_rows(album_key="rel-cedar")] == [("title", 0, 1, "Score One", "applied")]
+    with isolatedPostgres._connect(setup_url) as connection:
+        shown = {row["track_key"]: row["corrected_title"] for row in connection.execute(
+            "select track_key, corrected_title from library.local_tracks where track_key like 'rel-cedar-%'")}
+    assert shown == {"rel-cedar-1": None, "rel-cedar-2": "Score One"}
+
+    # 0390 marks only compared albums with both tagged and untagged tracks.
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0390_mark_musicbrainz_corrections_for_untagged_discs.sql").read_text(encoding="utf-8")
+    with isolatedPostgres._connect(setup_url) as connection:
+        _decide(connection, "rel-harbor")
+        connection.execute("update library.local_tracks set disc_number = null where track_key like 'rel-harbor-%'")
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(sql)
+        marked = {row["album_key"] for row in connection.execute(
+            "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+            " join library.local_albums albums on albums.id = marks.album_id")}
+    assert marked == {"rel-cedar"}
+
+
 def _rows(repository, album_key):
     return [(row["field"], row["current_value"], row["proposed_value"], row["kind"], row["mode"], row["state"])
             for row in repository.album_rows(album_key=album_key)]

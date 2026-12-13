@@ -143,3 +143,22 @@ def test_a_change_between_symbol_only_values_waits_for_review(field, kind):
 
     assert classify(field, "!!!", "???") == kind
     assert classify(field, "! !", "!  !") == "spacing"
+
+
+def test_album_details_place_a_correction_on_an_untagged_track_beside_a_tagged_disc():
+    # Disc 1 is tagged; the second disc carries no disc tag and repeats its track numbers: disc 0.
+    tracks = [{"disc_number": 1, "track_number": 1, "title": "Opening"},
+              {"disc_number": None, "track_number": 1, "title": "score one"}]
+    album = {"album_artist": "Band", "name": "Album", "tracks": tracks, "musicbrainz_artist": {}}
+    shown = [{"field": "title", "disc_number": 1, "track_number": 1, "proposed_value": "Opening Song"},
+             {"field": "title", "disc_number": 0, "track_number": 1, "proposed_value": "Score One"}]
+    apply_correction_display(_connection(shown), album, album_id=7)
+    assert [track.get("display_title") for track in tracks] == ["Opening Song", "Score One"]
+
+
+def test_album_details_keep_untagged_tracks_of_an_album_without_disc_tags_on_disc_1():
+    tracks = [{"disc_number": None, "track_number": 1, "title": "sail out"}]
+    album = {"album_artist": "Band", "name": "Album", "tracks": tracks, "musicbrainz_artist": {}}
+    shown = [{"field": "title", "disc_number": 1, "track_number": 1, "proposed_value": "Sail Out"}]
+    apply_correction_display(_connection(shown), album, album_id=7)
+    assert tracks[0]["display_title"] == "Sail Out"

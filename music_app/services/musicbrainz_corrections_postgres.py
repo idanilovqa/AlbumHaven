@@ -49,8 +49,8 @@ DECISIONS = frozenset({"undone", "approved"})
 # album is refreshed. A change here compares nothing by itself: only marked albums are refreshed, so
 # its migration marks the albums the new rules change (0260 for 2, credited album artists; 0278 for
 # 3, the automatic kinds and waiting changes shown at once; 0286 for 4, no later year, no special purpose
-# value and no Latin value for another script).
-COMPARE_RULES_VERSION = 4
+# value and no Latin value for another script; 0390 for 5, untagged tracks beside a tagged disc are disc 0).
+COMPARE_RULES_VERSION = 5
 
 _DECISION_MATCH = """
     decision.library_id = correction.library_id and decision.album_key = correction.album_key
@@ -134,7 +134,7 @@ _COMPARE_SQL = f"""
            releases.title as release_title, releases.artist_credit, releases.media, decision.disc_position,
            decision.release_mbid::text, decision.match_quality, decision.track_pairing, decision.track_order_differs,
            coalesce((select json_agg(json_build_object(
-                       'disc_number', coalesce(nullif(tracks.disc_number, 0), 1), 'track_number', tracks.track_number,
+                       'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,
                        'title', tracks.title, 'artist', track_artists.name)
                        order by tracks.disc_number, tracks.track_number, tracks.id)
                      from library.local_tracks tracks
@@ -452,15 +452,23 @@ _SYNC_SQL = _active_library_cte() + f"""
              or albums.corrected_album_artist is distinct from album_values.album_artist
              or albums.corrected_release_year is distinct from album_values.release_year)
       returning albums.album_key
+    ), disc_tags as (
+      -- An untagged track is disc 1, or disc 0 beside a tagged disc (tracklist_sections.untagged_disc).
+      select tracks.album_id, bool_or(coalesce(tracks.disc_number, 0) > 0) as tagged
+      from scope
+      join library.local_tracks tracks on tracks.album_id = scope.id
+      group by tracks.album_id
     ), track_values as (
       select tracks.id, scope.album_key,
              max(applied.proposed_value) filter (where applied.field = 'title') as title,
              max(applied.proposed_value) filter (where applied.field = 'artist') as artist
       from scope
       join library.local_tracks tracks on tracks.album_id = scope.id
+      join disc_tags on disc_tags.album_id = scope.id
       left join applied
         on applied.album_key = scope.album_key and applied.field in ('title', 'artist')
-       and applied.disc_number = coalesce(nullif(tracks.disc_number, 0), 1)
+       and applied.disc_number = case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
+                                      when disc_tags.tagged then 0 else 1 end
        and applied.track_number = tracks.track_number
       group by tracks.id, scope.album_key
     ), tracks_changed as (

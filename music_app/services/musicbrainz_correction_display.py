@@ -3,7 +3,8 @@ applied or waiting for approval, at once; approval decides only the write.
 
 Where a shown correction reaches a payload: album details and its track table, and gallery
 cards, get ``display_title`` and ``display_artist`` beside the unchanged tag fields, only where
-they differ, and an album's original year as its shown ``display_year`` (its ``year`` stays the tag). Album keys, sorting and the tag editor keep the real tags; search matches both
+they differ, and an album's original year as its shown ``display_year`` (``year`` stays the tag).
+Album keys, sorting and the tag editor keep the real tags; search matches both
 (the corrected values are stored and indexed beside the tags, 0198).
 
 An album also keeps the name its release credits it to, shown as ``display_artist`` unless a
@@ -103,8 +104,8 @@ _PAYLOAD_SQL = """
 def project_correction_display(config: Mapping[str, object], payload: object, *, connect=None) -> object:
     """Gallery cards: each album in a view payload gets ``display_title``, ``display_artist`` and
     ``display_year`` from its stored corrected values, only when they differ from what it shows
-    (album keys, sorting and the tag fields are unchanged), and ``title_latin`` when its tag title shows and has a
-    stored Latin form. One indexed read per response; a failure changes nothing."""
+    (album keys, sorting and the tag fields are unchanged), and ``title_latin`` when its tag title
+    shows and has a stored Latin form. One indexed read per response; a failure changes nothing."""
     albums: list[MutableMapping[str, object]] = []
 
     def visit(value: object) -> None:

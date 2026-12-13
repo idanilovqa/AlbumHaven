@@ -174,8 +174,10 @@ def test_a_waiting_change_is_shown_at_once_and_skip_clears_it(monkeypatch):
 
     def shown():
         with isolatedPostgres._connect(setup_url) as connection:
-            return connection.execute("select artist, corrected_artist from library.local_tracks"
-                                      " where track_key = 'rel-cedar-2'").fetchone()
+            return connection.execute(
+                "select artists.name as artist, tracks.corrected_artist from library.local_tracks tracks"
+                " join library.local_artists artists on artists.id = tracks.artist_id"
+                " where tracks.track_key = 'rel-cedar-2'").fetchone()
 
     assert (shown()["artist"], shown()["corrected_artist"]) == ("Amberline", "Amberline & Guest Singer")
     assert _rows(repository, "rel-cedar")[1][-1] == "pending", "shown, still waiting for approval"
@@ -204,8 +206,12 @@ def test_only_albums_with_a_change_waiting_for_approval_need_a_correction(monkey
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         # The artist credit is already in the tags: only the automatic case change is left.
-        connection.execute("update library.local_tracks set artist = 'Amberline & Guest Singer'"
-                           " where track_key = 'rel-cedar-2'")
+        guest_id = connection.execute(
+            "insert into library.local_artists (library_id, artist_key, name, metadata)"
+            " select library_id, 'rel-amber-guest', 'Amberline & Guest Singer', '{}'::jsonb"
+            " from library.local_tracks where track_key = 'rel-cedar-2' returning id").fetchone()["id"]
+        connection.execute("update library.local_tracks set artist_id = %s where track_key = 'rel-cedar-2'",
+                           (guest_id,))
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
 

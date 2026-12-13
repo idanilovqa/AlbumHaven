@@ -416,7 +416,7 @@ _SYNC_SQL = _active_library_cte() + f"""
              max(applied.proposed_value) filter (where applied.field = 'album') as title,
              max(applied.proposed_value) filter (where applied.field = 'album_artist') as album_artist,
              max(applied.proposed_value::integer)
-               filter (where applied.field = 'year' and applied.proposed_value ~ '^[0-9]{4}$') as release_year
+               filter (where applied.field = 'year' and applied.proposed_value ~ '^[0-9]{{4}}$') as release_year
       from scope
       left join applied
         on applied.album_key = scope.album_key and applied.field in ('album', 'album_artist', 'year')

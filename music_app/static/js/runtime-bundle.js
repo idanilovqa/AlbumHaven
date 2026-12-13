@@ -25990,14 +25990,11 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
     : { start, size });
   const scope = sidebarArtistWindowScope(view);
   const answered = state.ui.sidebarArtistWindowAnswered;
-  const loading = state.ui.sidebarArtistWindowLoading;
-  // A read in flight for a view since replaced would be dropped on arrival, so the new view asks again.
-  if ((loading && loading.url === url && loading.view === view)
+  if (state.ui.sidebarArtistWindowLoading === url
     || (answered && answered.url === url && answered.count === count && answered.rows === view.artists_sidebar)) {
     return;
   }
-  const request = { url, view };
-  state.ui.sidebarArtistWindowLoading = request;
+  state.ui.sidebarArtistWindowLoading = url;
   let data;
   try {
     const response = await fetchRetryingPendingProjection(url, {
@@ -26008,18 +26005,21 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
       throw new Error(data?.error || 'Failed to load the artist tree.');
     }
   } finally {
-    if (state.ui.sidebarArtistWindowLoading === request) state.ui.sidebarArtistWindowLoading = null;
+    if (state.ui.sidebarArtistWindowLoading === url) state.ui.sidebarArtistWindowLoading = '';
     else data = null;
   }
-  // A newer window request, a newer view, a search or another scope owns the tree now.
-  if (!data || state.view !== view || String(view.query || '').trim()
-    || sidebarArtistWindowScope(view) !== scope) return;
-  Object.assign(view, withPendingArtistTreeEditsInView({
+  // A newer window request, a search, another scope or a whole tree owns the tree now. A gallery page that
+  // replaced the view meanwhile shows the same root tree: the window is its own, since that page may not
+  // render the sidebar again to ask for it (FTC-GALLERY-NAV-032).
+  const current = state.view;
+  if (!data || !current || String(current.query || '').trim() || sidebarArtistWindowScope(current) !== scope
+    || !Number.isSafeInteger(current.artists_sidebar_start)) return;
+  Object.assign(current, withPendingArtistTreeEditsInView({
     artists_sidebar: data.artists,
     artists_sidebar_start: Number(data.start) || 0,
     artist_count: Number(data.artist_count) || 0,
   }));
-  state.ui.sidebarArtistWindowAnswered = { url, count: view.artist_count, rows: view.artists_sidebar };
+  state.ui.sidebarArtistWindowAnswered = { url, count: current.artist_count, rows: current.artists_sidebar };
   renderSidebar();
 }
 

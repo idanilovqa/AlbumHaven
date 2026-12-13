@@ -8708,30 +8708,35 @@ test('the root tree reads a window it does not hold once, by rank, and drops one
   assert.equal(context.state.view.artists_sidebar_start, 14900);
 });
 
-test('a view replaced while its window is read asks for that window again and shows it (FTC-GALLERY-NAV-032)', async () => {
+test('a gallery page that replaces the view while its tree window is read shows that window (FTC-GALLERY-NAV-032)', async () => {
   const { context, calls, pendingRequests } = createContext();
   vm.runInContext(navigationTreeSource, context);
   context.applyPendingArtistTreeEditsToView = view => view;
-  const rootView = () => ({
-    query: '', artists_sidebar: treeRows(4480, 200), artists_sidebar_start: 4480, artist_count: 6344,
-    gallery_scope: 'all', visible_library_categories: ['main_library'],
+  const rootView = (extra = {}) => ({
+    query: '', artists_sidebar: treeRows(4508, 200), artists_sidebar_start: 4508, artist_count: 6344,
+    gallery_scope: 'all', visible_library_categories: ['main_library'], ...extra,
   });
   Object.assign(context.state.view, rootView());
 
-  const scrolled = context.loadSidebarArtistWindow(1500, 1560);
-  // A gallery page lands while the scrolled sidebar's window is on its way: the page holds a new view.
+  const scrolled = context.loadSidebarArtistWindow(1483, 1643);
+  // A gallery page lands while the scrolled sidebar's window is on its way, and renders no sidebar.
   context.state.view = rootView();
-  const replaced = context.loadSidebarArtistWindow(1500, 1560);
-  assert.equal(pendingRequests.length, 2, 'the new view asks for the window the replaced view was reading');
-  assert.equal(pendingRequests[1].url, pendingRequests[0].url);
-
-  pendingRequests[0].resolveWith({ artists: treeRows(1430, 200), start: 1430, artist_count: 6344 });
+  await context.loadSidebarArtistWindow(1483, 1643);
+  assert.equal(pendingRequests.length, 1, 'the window on its way is not asked for again');
+  pendingRequests[0].resolveWith({ artists: treeRows(1463, 200), start: 1463, artist_count: 6344 });
   await scrolled;
-  assert.equal(context.state.view.artists_sidebar_start, 4480, 'the replaced view\'s window is dropped');
-  pendingRequests[1].resolveWith({ artists: treeRows(1430, 200), start: 1430, artist_count: 6344 });
-  await replaced;
-  assert.equal(context.state.view.artists_sidebar_start, 1430);
-  assert.equal(context.state.view.artists_sidebar[104].artist, 'Artist 1534');
+  assert.equal(context.state.view.artists_sidebar_start, 1463, 'the page that replaced the view shows the window');
+  assert.equal(context.state.view.artists_sidebar[71].artist, 'Artist 1534');
+  assert.equal(calls.renderSidebar, 1);
+
+  // A search, or another scope, owns the tree once it replaces the view: the window is dropped.
+  for (const replacement of [{ query: 'broad' }, { gallery_scope: 'main_library' }]) {
+    const read = context.loadSidebarArtistWindow(5000, 5160);
+    context.state.view = rootView(replacement);
+    pendingRequests.at(-1).resolveWith({ artists: treeRows(4980, 200), start: 4980, artist_count: 6344 });
+    await read;
+    assert.equal(context.state.view.artists_sidebar_start, 4508, JSON.stringify(replacement));
+  }
   assert.equal(calls.renderSidebar, 1);
 });
 

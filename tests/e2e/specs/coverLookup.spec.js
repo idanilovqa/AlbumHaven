@@ -2013,11 +2013,6 @@ test('FTC-COVERS-035 persisted notification candidates remain visible and save a
   });
 });
 
-// Its failures depend on when the save's worker lands, which a retry from changed media cannot reproduce: every
-// attempt keeps its trace (FTC-COVERS-019, CI jobs 151035301474 and 151118484509 left none of the first attempt).
-test.describe(() => {
-test.use({ trace: { ...TIMED_FUNCTIONAL_FAILURE_TRACE, mode: 'retain-on-failure' } });
-
 test('FTC-COVERS-019 Spotify stays linked while a downloadable provider reopens locally', { tag: '@area:cover-providers' }, async ({
   galleryActions,
   coverLookupActions,
@@ -2094,7 +2089,6 @@ test('FTC-COVERS-019 Spotify stays linked while a downloadable provider reopens 
       .toHaveCount(0);
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
   });
-});
 });
 
 test('FTC-COVERS-039 stale split identity stays open and chooses an exact current release', { tag: '@area:cover-providers' }, async ({

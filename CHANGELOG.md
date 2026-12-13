@@ -3,7 +3,7 @@
 ## 0.12.30 - 2026-12-13
 
 - Cover Look Up: reopening the lookup right after saving a cover from a downloadable service (such as Apple Music) now always shows that saved cover selected, even when the save takes a while to finish in the background. Before, if the lookup was reopened before the picture had been written to the album folder, it went back to showing the earlier choice (for example a linked Spotify cover) as selected, and kept showing it after the save had finished. Now the saved cover stays selected while the save finishes, and the lookup then shows the folder as saved, including the backup of the cover it replaced. If the save fails, the lookup shows the earlier cover again, as before.
-- Tests only: the check of that reopen waits until the folder's new listing has arrived before it looks for the backup, and keeps a trace of every attempt so a failure leaves evidence.
+- Tests only: the check of that reopen waits until the folder's new listing has arrived before it looks for the backup.
 
 ## 0.12.29 - 2026-12-13
 

@@ -1,15 +1,16 @@
 -- depends on: 0280_add_album_original_years.sql
--- A compilation's or a 2-in-1 release group's first year is not an album's original year
--- (Space Oddity matched to a 1983 compilation). Original years the matcher stored before that
--- rule are recomputed once from the stored release groups and releases, with no MusicBrainz
--- request, by a background pass of keyed batches over the library's automatic album decisions;
--- an owner's manual decision is never touched. The same pass queues, once, the artists of the
--- automatic decisions the matcher would now decide differently from evidence it never stored: an
--- album titled in another script than Latin matched to a Pseudo-Release or a Latin-script
--- release, and a disc matched without track evidence; the normal paced matcher redoes them. This row is its cursor and progress and, once
--- completed_at is set, the completion marker that keeps it from ever running again. Each batch
--- moves the cursor in its own transaction, so an interrupted pass resumes where it stopped.
--- It holds no user choice; rollback leaves the table unused.
+-- A compilation's or a 2-in-1 release group's first year is not an album's original year.
+-- Original years the matcher stored before that rule are recomputed once from the stored
+-- release groups and releases, with no MusicBrainz request, by a background pass of keyed
+-- batches over the library's automatic album decisions; an owner's manual decision, and an
+-- album the owner kept an edit against, is never touched. The same pass queues, once, the
+-- artists of the automatic decisions the matcher would now decide differently from evidence it
+-- never stored: an album titled in another script than Latin matched to a Pseudo-Release or a
+-- Latin-script release, and a disc matched without track evidence; the normal paced matcher
+-- redoes them. This row is its cursor and progress and, once completed_at is set, the
+-- completion marker that keeps it from ever running again. Each batch moves the cursor in its
+-- own transaction, so an interrupted pass resumes where it stopped. It holds no user choice;
+-- rollback leaves the table unused.
 create table if not exists library.musicbrainz_original_year_repair (
   library_id bigint primary key references library.libraries(id) on delete cascade,
   total_decisions bigint not null check (total_decisions >= 0),

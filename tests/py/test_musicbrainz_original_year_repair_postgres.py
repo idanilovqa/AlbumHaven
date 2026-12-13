@@ -183,3 +183,23 @@ def _queued(setup_url):
         return [row["local_artist_id"] for row in connection.execute(
             "select local_artist_id from ops.metadata_enrichment_jobs where job_kind = %s and state = 'queued'"
             " order by local_artist_id", (JOB_KIND,))]
+
+
+def test_an_album_the_owner_kept_against_musicbrainz_is_never_repaired_or_queued(monkeypatch):
+    setup_url, repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        # A compilation year the old rule took, and a disc without track evidence, both kept.
+        _decide(connection, "rel-cedar", 1, group_title="Best Of", secondary=["Compilation"])
+        _release(connection, "rel-harbor", 2, title="Sunset", disc=2, signals=("track_count",))
+        for album_key in ("rel-cedar", "rel-harbor"):
+            connection.execute(
+                "insert into library.local_album_tag_exceptions (library_id, album_key, field, user_value,"
+                " musicbrainz_value, origin, created_at) select library_id, album_key, 'year', '1993', '1983',"
+                " 'confirmed_edit', %s from library.local_albums where album_key = %s", (NOW, album_key))
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+
+    progress = repository.repair_original_years(limit=10, observed_at=NOW)
+
+    assert (progress["checked"], progress["repaired"], progress["requeued"]) == (2, 0, 0)
+    assert _years(setup_url)[0]["rel-cedar"] == 1983
+    assert _queued(setup_url) == []

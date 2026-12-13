@@ -389,8 +389,8 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
 
     def repair_original_years(self, *, limit: int = 500, observed_at: datetime) -> dict[str, object] | None:
         """One keyed batch of the one-time original-year repair (0289): the library's automatic
-        album decisions recomputed under the current year rule from the stored release groups
-        and releases, with their original-year proposals, whose change marks the album for the
+        album decisions (never one the owner kept an edit against) recomputed under the current
+        year rule from the stored release groups and releases, with their original-year proposals, whose change marks the album for the
         corrections refresh; the artists of decisions the matcher would now make differently
         (``_decided_differently_now``) are queued once for the paced matcher. The batch and its
         cursor commit together. Its progress, or None
@@ -408,6 +408,8 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                                          "after": state.get("after_album_key")}).fetchall()]
                 changed = []
                 for row in rows:
+                    if row.get("kept"):
+                        continue
                     years = album_years(
                         {"first_release_date": row.get("first_release_date"), "title": row.get("group_title"),
                          "secondary_types": row.get("secondary_types") or []} if row.get("first_release_date") else None,
@@ -418,7 +420,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                         changed.append({"library_id": row["library_id"], "album_key": row["album_key"],
                                         "album_id": row["album_id"], "original_year": years[0],
                                         "edition_year": years[1], "edition_kind": years[2]})
-                requeued = [row for row in rows if _decided_differently_now(row)]
+                requeued = [row for row in rows if not row.get("kept") and _decided_differently_now(row)]
                 if requeued:
                     connection.execute(_ENQUEUE_ALBUMS, _enqueue_params(
                         reason="musicbrainz_original_year_repair", observed_at=observed, force=True,
@@ -687,6 +689,9 @@ _CLAIM_YEAR_REPAIR = _active_library_cte() + """
 _YEAR_REPAIR_BATCH = """
     select decision.library_id, decision.album_key, albums.id as album_id, albums.title as album_title,
            albums.artist_id as local_artist_id, decision.state, decision.disc_position, decision.signals,
+           -- The owner kept an edit against this match in Problematic Files: never touched here.
+           exists (select 1 from library.local_album_tag_exceptions kept
+                   where kept.library_id = decision.library_id and kept.album_key = decision.album_key) as kept,
            releases.status as release_status, releases.media as release_media,
            (select array_agg(tracks.title) from library.local_tracks tracks
             where tracks.library_id = albums.library_id and tracks.album_id = albums.id) as track_titles,

@@ -1412,7 +1412,10 @@ validatorTest('a settle-only start runs the default functional start with no cas
     assert.ok(!settle.args.some((arg) => arg.startsWith('tests/')), 'a settle-only start selects no spec');
     assert.equal(settle.options.env.DATABASE_IMAGE_CLONER_URL, undefined);
   }
-  assert.ok(calls.filter(isTestInvocation).every((call) => call.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY === undefined));
+  // Only the start the started image freezes after runs a Full Rescan; the proving start and cases never do.
+  assert.deepEqual(settles.map((settle) => settle.options.env.ALBUM_HAVEN_E2E_SETTLE_FULL_RESCAN), ['1', undefined]);
+  assert.ok(calls.filter(isTestInvocation).every((call) => call.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY === undefined
+    && call.options.env.ALBUM_HAVEN_E2E_SETTLE_FULL_RESCAN === undefined));
   // The two start reports come first; the invocations' own reports (with detail too) follow.
   const detailed = writesCalls.filter((args) => args.includes('--detail'));
   assert.deepEqual(detailed.slice(0, 2).map((args) => args.find((arg) => arg.startsWith('--variant='))),

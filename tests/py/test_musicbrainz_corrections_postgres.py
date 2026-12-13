@@ -421,6 +421,54 @@ def test_a_matcher_proposal_marks_its_album_and_the_refresh_stores_it(monkeypatc
     assert not [row for row in _rows(repository, "rel-cedar") if row[0] == "year"], "a withdrawn proposal goes"
 
 
+def _propose(connection, album_key, field, current, proposed, kind, track=0):
+    connection.execute(
+        "insert into library.local_album_musicbrainz_proposals (library_id, album_key, field, disc_number,"
+        " track_number, current_value, proposed_value, kind, observed_at)"
+        " select library_id, album_key, %s, %s, %s, %s, %s, %s, %s from library.local_albums where album_key = %s",
+        (field, 1 if track else 0, track, current, proposed, kind, NOW, album_key))
+
+
+def test_a_release_group_match_gets_its_original_year_and_nothing_else(monkeypatch):
+    # The original year depends on the release group alone; every other field needs the release.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    assert _rows(repository, "rel-else") == []
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set release_year = 1994 where album_key = 'rel-else'")
+        _propose(connection, "rel-else", "year", "1994", "1977", "original_year")
+        _propose(connection, "rel-else", "title", "Track 01", "Opening", "sequence_title", track=1)
+
+    repository.refresh(observed_at=NOW)
+
+    assert _rows(repository, "rel-else") == [("year", "1994", "1977", "original_year", "auto", "applied")]
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_release_year from library.local_albums"
+                                  " where album_key = 'rel-else'").fetchone()["corrected_release_year"] == 1977
+
+
+def test_a_release_group_year_row_goes_once_the_tag_year_matches(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set release_year = 1994 where album_key = 'rel-else'")
+        _propose(connection, "rel-else", "year", "1994", "1977", "original_year")
+    repository.refresh(observed_at=NOW)
+    assert _rows(repository, "rel-else") != []
+    with isolatedPostgres._connect(setup_url) as connection:
+        # The tags now carry the original year; the matcher's next pass withdraws its proposal.
+        connection.execute("update library.local_albums set release_year = 1977 where album_key = 'rel-else'")
+        connection.execute("delete from library.local_album_musicbrainz_proposals where album_key = 'rel-else'")
+
+    repository.refresh(observed_at=NOW)
+
+    assert _rows(repository, "rel-else") == []
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_release_year from library.local_albums"
+                                  " where album_key = 'rel-else'").fetchone()["corrected_release_year"] is None
+        assert connection.execute("select count(*) as n from library.local_album_musicbrainz_corrections"
+                                  " where album_key = 'rel-else'").fetchone()["n"] == 0
+
+
 def test_a_main_name_row_stored_before_the_credited_name_rule_is_dropped_on_the_next_refresh(monkeypatch):
     # An album keeps its credited name, although its artist's main name is another. Invented names.
     from music_app.services import musicbrainz_corrections_postgres as store

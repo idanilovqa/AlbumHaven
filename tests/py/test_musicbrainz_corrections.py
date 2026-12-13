@@ -398,6 +398,9 @@ def test_0282_adds_the_year_field_the_original_year_kind_and_the_corrected_year(
     assert sql.startswith("-- depends on: 0278_add_automatic_musicbrainz_correction_kinds.sql")
     assert "'bonus_disc', 'original_year'))" in sql and "'track_number', 'year'))" in sql
     assert "add column if not exists corrected_release_year integer" in sql
+    # A release group match stores its year row with no release.
+    assert ("alter table library.local_album_musicbrainz_corrections alter column release_mbid drop not null"
+            in sql)
     assert "insert into" not in sql and "update library" not in sql, "additive: no backfill"
 
 

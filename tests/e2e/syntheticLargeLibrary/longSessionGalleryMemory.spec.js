@@ -416,6 +416,13 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
     recordWindowEvidence(baselineWindow);
     const baseline = await checkpoint('baseline', 0, baselineWindow);
     await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
+    // Owner 2026-12-13: the Artist Tree is folded before the long scroll. A folded tree keeps the side bar's view rail
+    // from auto-hiding, so its timed refit never lands mid-traversal and moves the anchored scroll position against
+    // a step.
+    await stepLogger.step('Fold the Artist Tree before the traversal', async () => {
+      await navigationPanelActions.foldArtistTreeAndSettle();
+      await galleryActions.galleryPage.waitForVirtualGalleryMeasurementSettled();
+    });
     for (let cycle = 1; cycle <= TRAVERSAL_CYCLES; cycle += 1) {
       await traverse(`forward-${cycle}`, 1);
       await traverse(`reverse-${cycle}`, -1);
@@ -474,6 +481,12 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       if (!page.isClosed()) await sample('final');
     } catch {
       samples.push({ phase: 'final', unavailable: true });
+    }
+    // The fold is an account preference: restore it so later tests for this account start expanded.
+    try {
+      if (!page.isClosed()) await navigationPanelActions.setArtistTreeFolded(false);
+    } catch (error) {
+      console.log(`Artist Tree fold not restored: ${String(error?.message || error).slice(0, 200)}`);
     }
     try {
       await testInfo.attach('gallery-memory-diagnostic', {

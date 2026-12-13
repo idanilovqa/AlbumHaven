@@ -168,11 +168,22 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
               select json_agg(json_build_object(
                        'id', tracks.id, 'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
                        'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,
-                       'artist', track_artists.name)
+                       'artist', track_artists.name, 'folder', track_files.folder)
                        order by nullif(tracks.disc_number, 0) nulls last, tracks.track_number, tracks.title) as tracks
               from library.local_tracks tracks
               left join library.local_artists track_artists
                 on track_artists.library_id = tracks.library_id and track_artists.id = tracks.artist_id
+              -- The song's folder under its library root (LOCAL EXTRAS groups by it); never a full path.
+              left join lateral (
+                select coalesce(nullif(regexp_replace(substr(replace(files.private_path, chr(92), '/'),
+                                                    char_length(rtrim(replace(roots.root_path, chr(92), '/'), '/')) + 2),
+                                             '/?[^/]*$', ''), ''), '.') as folder
+                from library.local_track_files files
+                join library.library_roots roots on roots.id = files.library_root_id
+                where files.track_id = tracks.id and files.scan_cache_stale is false
+                order by files.id
+                limit 1
+              ) track_files on true
               where tracks.library_id = albums.library_id and tracks.album_id = albums.id
               having count(*) > 0
             ) album_tracks on true
@@ -220,7 +231,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                     "rows": json.dumps([_album_row(album, groups, releases, observed) for album in albums]),
                 }).fetchone()
                 album_ids = [album["local_album_id"] for album in albums if album.get("local_album_id")]
-                _store_leftovers(connection, albums)
+                _store_leftovers(connection, albums, observed)
                 _store_manual_years(connection, album_ids)
                 if album_ids:
                     connection.execute(_REPLACE_YEAR_PROPOSALS, {"album_ids": album_ids, "observed_at": observed})
@@ -680,12 +691,12 @@ def _decided_differently_now(row: Mapping[str, object]) -> bool:
     return row.get("release_status") == "Pseudo-Release" or not has_non_latin_letters(*remote)
 
 
-def _store_leftovers(connection, albums: list[dict[str, object]]) -> tuple[str, ...]:
+def _store_leftovers(connection, albums: list[dict[str, object]], observed: datetime) -> tuple[str, ...]:
     """Each album's song sets its release lacks (LOCAL EXTRAS, 0288), in the album rows'
     transaction: an album outcome without ``leftovers`` keeps its stored sets, an empty list
     clears them. Returns the album keys whose sets changed."""
-    given = {int(album["local_album_id"]): album["leftovers"] for album in albums
-             if album.get("local_album_id") and album.get("leftovers") is not None}
+    given = {int(album["local_album_id"]): [{"observed_at": observed, **entry} for entry in album["leftovers"]]
+             for album in albums if album.get("local_album_id") and album.get("leftovers") is not None}
     if not given:
         return ()
     by_library: dict[int, dict[str, object]] = {}

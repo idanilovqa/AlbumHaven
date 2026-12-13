@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.16 - 2026-12-12
+## 0.12.17 - 2026-12-12
 
 - Multi-root follow-on fixes from the Sandbox1 acceptance:
   - Search: reloading the page during a search keeps its results on screen and never opens Loose Tracks. While a search lists artists, the Artists tree buttons carry the search dot, drawn in the player's main colour in every theme. Every indicator dot on a button (search matches, info, the Problematic Files filter) is one shared ActionButton dot, the same size and place on every button.
@@ -13,7 +13,12 @@
   - Problematic Files: a CUE sheet whose audio has no album is listed, with its path; owners can open its folder.
   - Gallery: a resize that keeps the column count (even by one pixel) keeps a deep gallery on the card it shows.
   - Player: after a reload, the restored song waits for the browser's decoder check before it streams, so it never stops on an unplayable format.
+  - Utility Loops: reopening the Loops tab right after a loop is saved shows the saved loops instead of staying on "Loading loops...".
   - Saves: each track file's system identity is stored when it is indexed, and media writes hold Postgres reservations that check that identity before writing. A whole-root reservation holds a bounded number of locks.
+
+## 0.12.16 - 2026-12-12
+
+- Tests only, no change to the app: the Cover Look Up test FTC-COVERS-028 no longer misses a reopen that appears at once. Its frame recorders now wait for one more painted frame before they stop, so a screen drawn from cached results is still checked.
 
 ## 0.12.15 - 2026-12-12
 

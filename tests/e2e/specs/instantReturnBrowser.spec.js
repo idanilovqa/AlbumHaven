@@ -6,8 +6,9 @@ import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.
 import { GalleryActions } from '../actions/index.js';
 import { GalleryPage } from '../poms/index.js';
 import {
-  albumNeverRequested, failedStaticRequests, primeCopy, keptPages, keptStaticPaths, requestedAlbumKeys,
-  slowConnection, visibleAlbumNames, workerReady, LEGACY_LIBRARY_PATH, LIBRARY_PATH,
+  albumNeverRequested, failedStaticRequests, primeCopy, keptPages, keptStaticPaths, readOfflineViewDiagnostics,
+  recordPageAnswers, requestedAlbumKeys, slowConnection, visibleAlbumNames, withFailureDiagnostics, workerReady,
+  LEGACY_LIBRARY_PATH, LIBRARY_PATH,
 } from '../helpers/instantReturnHelpers.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
 import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
@@ -180,12 +181,20 @@ test(`FTC-IAR-W10 offline, reloading an artist opened online shows that artist's
   await expect(galleryPage.appCopyOfflineNotice).toBeVisible();
 
   // The artist never opened, reloaded at its address and in a new tab, says Offline by name.
-  for (const target of [page, await page.context().newPage()]) {
+  for (const [tab, target] of [['same-tab', page], ['new-tab', await page.context().newPage()]]) {
+    // Once, the kept all-artists gallery showed here with no Offline notice: on failure, say why.
+    const answers = recordPageAnswers(target);
     const targetStarted = Date.now();
     await target.goto(unseenUrl.href, { waitUntil: 'load' });
     expectTimingBudget(expect, Date.now() - targetStarted, UNREACHABLE_VIEW_BUDGET, `page load of ${unseen} offline`);
     const targetGallery = new GalleryPage(target, testInfo);
-    await expect(targetGallery.unreachable).toBeVisible();
+    await withFailureDiagnostics(testInfo, `FTC-IAR-W10-unseen-artist-${tab}`, () => expect(targetGallery.unreachable).toBeVisible(), async () => ({
+      offlineBy: 'context.setOffline(true)',
+      contextServiceWorkers: context.serviceWorkers().map(worker => worker.url().slice(0, 160)),
+      gotoStartedAtMs: targetStarted,
+      answers,
+      ...(await readOfflineViewDiagnostics(targetGallery, unseenUrl.href)),
+    }));
     await expect(targetGallery.galleryContextName).toHaveText(unseen);
     await expect(targetGallery.unreachableTitle).toHaveText('Offline');
     await expect(targetGallery.unreachableDetail).toHaveText(`Can't load ${unseen}, check your network or try again later`);

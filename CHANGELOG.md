@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.39 - 2026-12-13
+
+- Tests only, no change to the app: the offline check for an artist never opened (FTC-IAR-W10) now explains itself when it fails. Once in CI, opening such an artist offline showed the saved all-artists gallery instead of the Offline message, and the failure said only that the message was missing. Now, if that happens again, the test saves a small report of what the page was answered with: whether the browser was offline, which service worker ran, what the saved copy held for that address, which page the copy served, and what the gallery chose to show. The check itself is unchanged.
+
 ## 0.12.30 - 2026-12-13
 
 - Tests only, no change to the app: the phone check that the Admin page opens within 1 second (FTC-SETTINGS-NAV-002) no longer starts its clock while the "Just a sec" start-up screen is still on screen. It used to tap Settings and Admin as soon as Home existed under that screen, so the time it reported included the end of start-up, and once, when start-up ran long, it reported 1.6 seconds. It now waits until the start-up screen is gone, as the owner does, before it taps. The 1 second target and 1.4 second limit are unchanged.

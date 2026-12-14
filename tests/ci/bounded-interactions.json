@@ -10531,6 +10531,21 @@
       }
     },
     {
+      "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.resetScrollAtFirstLayout",
+      "action": "One scroll reset to the top at the gallery scroller's first laid-out frame, then the observer disconnects",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.resetScrollAtFirstLayout:observer:ResizeObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/virtual-artist-grid.js"
+      ],
+      "rules": [
+        "BI-09"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.constructor",
       "action": "album-haven:artist-tree-settled/album-haven:artist-tree-toggle-starting/pointercancel/pointerdown/pointerup/scroll/touchcancel/touchend/touchstart/wheel listeners installed by VirtualArtistGrid.constructor",
       "entrypoints": [

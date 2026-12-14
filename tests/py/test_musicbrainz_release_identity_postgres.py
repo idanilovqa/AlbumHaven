@@ -237,6 +237,48 @@ def test_a_wrong_tag_year_is_proposed_to_the_edits_queue_until_it_matches(monkey
     assert match(1993) == []
 
 
+def test_a_reordered_release_proposes_its_track_order_per_album_until_the_files_match(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    edition = {}
+
+    def outcome(context):
+        found = _outcome(context)
+        for album in found["albums"]:
+            if album["local_title"] == "Amber Cedar":
+                album["edition"] = edition
+        return found
+
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+
+    def match(quality, pairing):
+        edition.clear()
+        edition.update({"match_quality": quality, "track_pairing": pairing, "track_order_differs": quality != "order_exact"})
+        repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
+        assert processor.process_next(worker_id="w")["state"] == "succeeded"
+        with isolatedPostgres._connect(setup_url) as connection:
+            return [(row["album_key"], row["field"], row["track_number"], row["current_value"], row["proposed_value"])
+                    for row in connection.execute(
+                        "select album_key, field, track_number, current_value, proposed_value"
+                        " from library.local_album_musicbrainz_proposals where kind = 'track_order'"
+                        " order by album_key, track_number, field")]
+
+    swapped = [{"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 2},
+               {"disc_number": 1, "track_number": 2, "release_disc": 1, "release_position": 1}]
+    assert match("reordered", swapped) == [("rel-cedar", "track_number", 1, "1", "2"),
+                                           ("rel-cedar", "track_number", 2, "2", "1")]
+    assert match("ambiguous", []) == [], "an uncertain pairing proposes no order"
+    assert match("reordered", swapped) and match("order_exact", []) == [], "files in order: nothing left"
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_album_musicbrainz_proposals (library_id, album_key, field, disc_number,"
+            " track_number, current_value, proposed_value, kind, observed_at)"
+            " select library_id, album_key, 'track_number', 1, 2, '2', '5', 'sequence_title', %s"
+            " from library.local_albums where album_key = 'rel-cedar'", (NOW,))
+    assert match("reordered", swapped) == [], "a place another kind holds: the order is not proposed in part"
+
+
 def test_a_provider_failure_retries_the_job_and_stores_nothing(monkeypatch):
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     from music_app.services import musicbrainz_release_identity as module

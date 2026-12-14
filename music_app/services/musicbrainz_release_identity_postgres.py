@@ -31,6 +31,7 @@ from music_app.services.filename_evidence_postgres import refresh_artist_filenam
 from music_app.services.musicbrainz_evidence import has_non_latin_letters
 from music_app.services.musicbrainz_original_year import album_years
 from music_app.services.musicbrainz_release_identity import DIAGNOSTICS, RELEASE_MATCHER_VERSION
+from music_app.services.musicbrainz_track_order import track_order_proposals
 from music_app.services.tracklist_sections import section_retry_at
 
 JOB_KIND = "musicbrainz_album_releases"
@@ -235,6 +236,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 _store_manual_years(connection, album_ids)
                 if album_ids:
                     connection.execute(_REPLACE_YEAR_PROPOSALS, {"album_ids": album_ids, "observed_at": observed})
+                    _replace_track_order_proposals(connection, album_ids, observed)
         # The decided albums' data corrections (S4), stored for Problematic Files.
         from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 
@@ -601,6 +603,78 @@ def _album_row(album: dict[str, object], groups: dict[str, object], releases: di
             "track_pairing": (edition or {}).get("track_pairing") or [],
             "track_order_differs": bool((edition or {}).get("track_order_differs")),
             "original_year": original_year, "edition_year": edition_year, "edition_kind": edition_kind}
+
+
+def _replace_track_order_proposals(connection, album_ids: list[int], observed_at: datetime) -> None:
+    """The batch's track-order proposals for Edits Queue: for a certain release whose order
+    differs from the files', the moves that put them in its order (one proposal per album);
+    none otherwise. Proposals of other kinds are never touched here."""
+    rows = connection.execute(_REORDERED_DECISIONS, {"album_ids": album_ids}).fetchall()
+    wanted = [{"library_id": row["library_id"], "album_key": row["album_key"],
+               "release_group_mbid": row["release_group_mbid"], "release_mbid": row["release_mbid"], **move}
+              for row in map(_row_mapping, rows)
+              for move in track_order_proposals(_pairing_list(row.get("track_pairing")),
+                                                one_disc=row.get("disc_position") is not None)]
+    connection.execute(_REPLACE_TRACK_ORDER_PROPOSALS, {"album_ids": album_ids, "rows": json.dumps(wanted),
+                                                        "observed_at": observed_at})
+
+
+def _pairing_list(pairing: object) -> list[dict[str, object]]:
+    return json.loads(pairing) if isinstance(pairing, str) else list(pairing or [])
+
+
+_REORDERED_DECISIONS = """
+    select albums.library_id, albums.album_key, decision.track_pairing, decision.disc_position,
+           decision.release_group_mbid::text, decision.release_mbid::text
+    from library.local_albums albums
+    join library.local_album_musicbrainz_releases decision
+      on decision.library_id = albums.library_id and decision.album_key = albums.album_key
+    where albums.id = any(%(album_ids)s::bigint[])
+      and decision.state = 'release' and decision.match_quality = 'reordered'
+"""
+
+# An album's order is proposed whole or not at all: where another kind already holds one of
+# its places, none of its moves is proposed.
+_REPLACE_TRACK_ORDER_PROPOSALS = """
+    with moves as (
+      select * from jsonb_to_recordset(%(rows)s::jsonb) as rows(
+        library_id bigint, album_key text, field text, disc_number integer, track_number integer,
+        current_value text, proposed_value text, release_group_mbid uuid, release_mbid uuid)
+    ), wanted as (
+      select * from moves
+      where not exists (
+        select 1 from moves blocked
+        join library.local_album_musicbrainz_proposals held
+          on (held.library_id, held.album_key, held.field, held.disc_number, held.track_number)
+           = (blocked.library_id, blocked.album_key, blocked.field, blocked.disc_number, blocked.track_number)
+         and held.kind is distinct from 'track_order'
+        where (blocked.library_id, blocked.album_key) = (moves.library_id, moves.album_key))
+    ), stale as (
+      delete from library.local_album_musicbrainz_proposals proposal
+      using library.local_albums albums
+      where albums.id = any(%(album_ids)s::bigint[])
+        and proposal.library_id = albums.library_id and proposal.album_key = albums.album_key
+        and proposal.kind = 'track_order'
+        and not exists (select 1 from wanted where (wanted.library_id, wanted.album_key, wanted.field,
+                                                    wanted.disc_number, wanted.track_number)
+                                                 = (proposal.library_id, proposal.album_key, proposal.field,
+                                                    proposal.disc_number, proposal.track_number))
+      returning 1
+    )
+    insert into library.local_album_musicbrainz_proposals (
+      library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind,
+      release_group_mbid, release_mbid, observed_at)
+    select library_id, album_key, field, disc_number, track_number, current_value, proposed_value, 'track_order',
+           release_group_mbid, release_mbid, %(observed_at)s
+    from wanted
+    on conflict (library_id, album_key, field, disc_number, track_number) do update
+    set current_value = excluded.current_value, proposed_value = excluded.proposed_value,
+        release_group_mbid = excluded.release_group_mbid, release_mbid = excluded.release_mbid,
+        observed_at = excluded.observed_at
+    where (library.local_album_musicbrainz_proposals.current_value,
+           library.local_album_musicbrainz_proposals.proposed_value)
+          is distinct from (excluded.current_value, excluded.proposed_value)
+"""
 
 
 def _store_manual_years(connection, album_ids: list[int]) -> None:

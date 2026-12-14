@@ -1652,54 +1652,10 @@
       ]
     },
     {
-      "case": "FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the other browser was sounding, right after a seek, after next, after previous, during a switch and while paused, under full CPU load, with never both browsers sounding at once and without a glitch",
-      "fix": "f",
-      "violations": [
-        "integration.listen_history:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYBACK-TAKEOVER-007 right after a browser pauses, one press on a song in another browser plays it at once while the paused one stays silent, and Play after Pause asks the server before it sounds",
-      "fix": "f",
-      "violations": [
-        "integration.listen_history:unowned-folder"
-      ]
-    },
-    {
       "case": "FTC-PLAYBACK-TAKEOVER-011 Play here on a song the other browser played to its end starts it from 0:00, and on a song whose closed browser would be past its end continues where it was last heard",
       "fix": "d",
       "violations": [
         "app.playback_claims:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-PLAYBACK-TAKEOVER-011 Play here on a song the other browser played to its end starts it from 0:00, and on a song whose closed browser would be past its end continues where it was last heard",
-      "fix": "f",
-      "violations": [
-        "integration.listen_history:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-017 / FTC-UTIL-LOOPS-024 loop creation expires through the shared production session controller",
-      "fix": "f",
-      "violations": [
-        "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-017 scissors remains available after saving a loop",
-      "fix": "f",
-      "violations": [
-        "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-019 / FTC-PLAYER-020 / FTC-PLAYER-021 / FTC-PLAYER-022 switches expanded, docked, and floating player views without sharing runner state",
-      "fix": "f",
-      "violations": [
-        "integration.listen_history:unowned-folder"
       ]
     },
     {
@@ -2148,14 +2104,6 @@
       "fix": "e",
       "violations": [
         "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-SETTINGS-L02 native panel drag persists order while another loop retains playback and its pending range",
-      "fix": "f",
-      "violations": [
-        "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder"
       ]
     },
     {
@@ -3469,38 +3417,6 @@
       "fix": "e",
       "violations": [
         "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-LOOPS-021 / FTC-UTIL-LOOPS-023 / FTC-UTIL-LOOPS-024 / FTC-UTIL-LOOPS-026 / FTC-PLAYER-017 / FTC-PLAYER-011 fake-data bottom-player loop save and Utility Loops playback stay grouped under one track",
-      "fix": "f",
-      "violations": [
-        "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-LOOPS-024 Enter opens naming from the active saved-loop editor",
-      "fix": "f",
-      "violations": [
-        "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-LOOPS-026 delete confirmation foregrounds the open Utility modal",
-      "fix": "f",
-      "violations": [
-        "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-LOOPS-028 five paused saved loops render waveforms after a cold reload",
-      "fix": "f",
-      "violations": [
-        "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder"
       ]
     },
     {

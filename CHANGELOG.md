@@ -3,6 +3,11 @@
 ## 0.12.44 - 2026-12-13
 
 - Tests only, no change to the app: the check that scrolling loads every page of the All artists gallery (FTC-GALLERY-STARTUP-006) no longer waits 30 seconds after a scroll that stopped short. It scrolls to the bottom once room appears below, but that room can appear before the page just loaded is drawn. The page is then drawn under the scroll, which ends a whole page above the bottom, too far for the next page to be due, and the test used to wait without scrolling again. On PR #388's run the gallery stood at Mastodon, the end of the third page, with the fourth already loaded below. While no new page arrives, the test now keeps scrolling to the bottom, as a user would; at the bottom it does not scroll, so a gallery that loads nothing there still fails. A timeout now also reports the scroll position, the last artist drawn, and the last page requested.
+## 0.12.52 - 2026-12-13
+
+- Gallery: selecting another artist in the sidebar now shows that artist's gallery from the top in its very first frame. When the gallery was hidden for a moment during the switch, the reset to the top did nothing, so the new gallery first appeared at the previous artist's place (for example, at the bottom, under a family member's heading) and jumped to the top a fraction of a second later. The reset now waits for the gallery's first laid-out frame and applies before that frame is drawn.
+- Gallery: the header names the selected artist from the new gallery's first frame. Selecting an artist with a family briefly showed one of its members (for example "Control Signal Lead · 10 albums") before the header changed to "Control Signal Partner family"; it now shows the family header at once.
+
 ## 0.12.43 - 2026-12-13
 
 - Tests: when the wait for an idle scan and cover refresh, or for a finished incremental scan, times out, the failure now shows the last server status. It used to print the source code of the function meant to build that message (FTC-ALBUM-DETAILS-023).

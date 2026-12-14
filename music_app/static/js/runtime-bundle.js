@@ -40150,6 +40150,8 @@ function mountAlertsAppearanceEditor(detail) {
   function create({
     list,
     renderRow,
+    // Called with each row element the list mounts, whatever mounted it (a render, a scroll, a resize).
+    onRowMounted,
     onNearEnd,
     rowStride = DEFAULT_ROW_STRIDE,
     overscan = DEFAULT_OVERSCAN,
@@ -40251,6 +40253,7 @@ function mountAlertsAppearanceEditor(detail) {
           template.innerHTML = renderRow(item, key === selectedKey);
           row = template.content.firstElementChild;
           mountedRows.set(key, row);
+          onRowMounted?.(row, item, key === selectedKey);
         }
         if (previous.nextElementSibling !== row) list.insertBefore(row, previous.nextElementSibling);
         previous = row;
@@ -40703,6 +40706,11 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
       problematicFilesVirtualList = virtualListApi.create({
         list: els.list,
         renderRow: (album, selected) => buildProblematicAlbumListItem(album, selected),
+        // A row a scroll mounts records what it shows, as a render's rows do below: otherwise the next render
+        // (a re-read the index revision asks for) draws its unchanged artwork again (FTC-UTIL-PROBLEMS-007).
+        onRowMounted: (row, album, selected) => {
+          problematicNavigationRowContent.set(row, getProblematicAlbumNavigationOptions(album, selected));
+        },
         onNearEnd: () => {
           if (problematicServerQuery().key) void loadNextProblematicServerSearchPage();
           void loadNextProblematicFilesPage();

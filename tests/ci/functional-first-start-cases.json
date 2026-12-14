@@ -17,6 +17,10 @@
     {
       "case": "FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings",
       "reason": "Discovers Rating Scan Discovery, the album the seed leaves out (functionalInventory.scanDiscovery), and reads the rating its first scan seeds; the started image's Full Rescan has already discovered it."
+    },
+    {
+      "case": "FTC-GALLERY-STARTUP-006 preserves authoritative root metadata and mounted cards across a native page continuation",
+      "reason": "Asserts the root artist count equals the 40-entry first-page sidebar, which only the seeded 40 artists satisfy; a scan of the files adds the 9 track-credit artists other cases assert, so it reads the seeded library (owner-approved, P9-CI-033)."
     }
   ]
 }

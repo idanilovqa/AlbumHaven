@@ -520,9 +520,10 @@ def test_a_credit_never_builds_a_doubled_name(credit, shown):
     assert credit_text(credit) == shown
 
 
-@pytest.mark.parametrize(("local", "proposed"), [("Fixture Live Night", False), ("", True)])
-def test_various_artists_fills_only_an_empty_album_artist_tag(local, proposed):
-    """Owner's ruling pending (2026-12-14): until it lands, "Various Artists" never overwrites a tag."""
+@pytest.mark.parametrize(("local", "proposed"), [("Fixture Live Night", True), ("", True)])
+def test_various_artists_is_proposed_for_the_album_artist_tag_even_over_one(local, proposed):
+    """Owner, 2026-12-14: a Various Artists release's album artist is proposed for review, over a
+    set tag too; its tracks keep their own artists."""
     album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, artist_name=local, release_credit="Various Artists")
     album["tracks"] = [{**track, "artist": "Band"} for track in album["tracks"]]
 

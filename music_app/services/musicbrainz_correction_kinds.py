@@ -297,10 +297,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                          "kind": kind or classify(field, current, proposed), "kept": change in exceptions})
 
     add("album", 0, 0, album.get("title"), album.get("release_title"))
-    # "Various Artists" fills an empty album artist and never replaces one (until the owner rules).
-    various = _various_artists_only([{"name": album.get("release_credit")}])
-    if not ((various and str(album.get("artist_name") or "").strip())
-            or _credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or [])):
+    # "Various Artists" is proposed like any album artist (owner, 2026-12-14); tracks keep their own.
+    if not _credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or []):
         add("album_artist", 0, 0, album.get("artist_name"), album.get("release_credit"))
     quality = (album.get("pairing") or {}).get("match_quality")
     # Copies of one song at one position are one track: the same change twice can't be decided

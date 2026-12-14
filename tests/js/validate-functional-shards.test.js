@@ -36,8 +36,8 @@ const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.lastfm-auto-timezone.config.js',
   'playwright.non-album-rescan.config.js',
 ];
-const FIXTURE_RELEASE = 'fixtures-v1.0.30';
-const FIXTURE_MANIFEST_SHA256 = '0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752';
+const FIXTURE_RELEASE = 'fixtures-v1.0.31';
+const FIXTURE_MANIFEST_SHA256 = 'AF90C68DDA9A2D311F755BCFD2C1D6EE5DA99BB5C095FD0B3FE3E448232CC93B';
 
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));

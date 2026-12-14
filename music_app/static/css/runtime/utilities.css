@@ -2186,12 +2186,18 @@
 #utility-modal[data-active-tab="edits-queue"] .utility-modal-body { grid-template-columns: minmax(0, 1fr); }
 #utility-modal[data-active-tab="edits-queue"] .utility-sidebar { display: none; }
 .edits-queue-body { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; }
-.edits-queue-controls { justify-content: space-between; align-items: center; flex-wrap: wrap; }
-.edits-queue-auto-submit { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-/* Data Correction kinds: a heading per kind, its albums beneath. */
+/* Data Correction: the top Approve / Undo pair at the start, the switch and Write to files at the end. */
+.edits-queue-controls { justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
+.edits-queue-top-actions { display: inline-flex; align-items: center; gap: 8px; margin-right: auto; }
+.edits-queue-selected-count { color: var(--muted); }
 .edits-queue-sections { margin-top: 4px; }
-.edits-queue-kind { display: flex; flex-direction: column; gap: 8px; }
-.edits-queue-kind-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+/* A kind's rows: actions side by side, stacked beside a phone's one-cell row; the field line muted. */
+.edits-queue-row-actions { display: inline-flex; gap: 8px; }
+.edits-queue-row-field { margin: 2px 0 4px; color: var(--muted); }
+.edits-queue-row--undone { opacity: .6; }
+@media (max-width: 720px) {
+  .edits-queue-row-actions { flex-direction: column; align-items: stretch; }
+}
 .edits-queue-list { display: flex; flex-direction: column; gap: 8px; }
 .edits-queue-entry { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .edits-queue-entry-head { display: flex; align-items: center; gap: 8px; min-width: 0; }

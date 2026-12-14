@@ -20,6 +20,7 @@ const testInfo = (title, workers = 1) => ({ title, config: { workers } });
 test('declared resets name only the reset tables, and the declaring cases no longer list those writes', () => {
   assert.deepEqual(RESET_TABLES, [
     'app.user_client_layout_preferences', 'app.user_appearance_preferences', 'app.playback_last_played',
+    'app.saved_loops', 'app.saved_loop_orders', 'integration.listen_history',
   ]);
   const declaring = readJson('tests/ci/test-data-matrix.json').filter((row) => row.workerAccountReset);
   assert.ok(declaring.length >= 33, `${declaring.length} declaring cases`);
@@ -29,7 +30,11 @@ test('declared resets name only the reset tables, and the declaring cases no lon
     assert.equal(new Set(row.workerAccountReset).size, row.workerAccountReset.length, row.case);
     const listed = polluters.filter((entry) => entry.case === row.case).flatMap((entry) => entry.violations);
     for (const table of row.workerAccountReset) {
-      assert.ok(!listed.includes(`${table}:worker-account`), `${row.case} still lists ${table}`);
+      assert.ok(!listed.some((violation) => violation.startsWith(`${table}:`)), `${row.case} still lists ${table}`);
+    }
+    // Listen history is never reset under a Last.fm session: a case that connects one does not declare it.
+    if (row.workerAccountReset.includes('integration.listen_history')) {
+      assert.ok(!listed.some((violation) => violation.startsWith('integration.lastfm_sessions:')), row.case);
     }
   }
 });

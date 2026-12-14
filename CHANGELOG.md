@@ -1,8 +1,11 @@
 # Changelog
 
-## 0.12.67 - 2026-12-13
+## 0.12.67 - 2026-12-14
 
 - Tests only, no change to the app: the Problematic Files exclusion test (FTC-UTIL-PROBLEMS-001) no longer types its search while the reopened tab is redrawing the search box. When the two overlapped, the box kept the old search and added the new one ("??" instead of "?"), so the test waited a full minute for a search nobody ran. The test now types again until the box holds exactly its search.
+
+## 0.12.52 - 2026-12-13
+
 - Gallery: selecting another artist in the sidebar now shows that artist's gallery from the top in its very first frame. When the gallery was hidden for a moment during the switch, the reset to the top did nothing, so the new gallery first appeared at the previous artist's place (for example, at the bottom, under a family member's heading) and jumped to the top a fraction of a second later. The reset now waits for the gallery's first laid-out frame and applies before that frame is drawn.
 - Gallery: the header names the selected artist from the new gallery's first frame. Selecting an artist with a family briefly showed one of its members (for example "Control Signal Lead · 10 albums") before the header changed to "Control Signal Partner family"; it now shows the family header at once.
 

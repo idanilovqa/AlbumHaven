@@ -6,6 +6,10 @@
 - Deleting a pasted cover before its save finishes, when that save then fails, no longer brings the pasted card back. The delete waits for the save; after the failure there is no cover.jpg to delete, so the server answers "not found". The lookup used to put back the list from the moment you clicked Delete, pending pasted card included, and selected it again. Now "not found" means the delete stands: the card stays gone, the fallback card stays selected, and no delete error appears (you still see the save's own error). Any other delete failure brings back only the card of the file that is really there, in its old place, and selects it again only then; if the lookup does not know that file, it reads the folder once. The same "not found" rule applies to any delete of a file that is already gone: the card leaves and no error shows.
 - A deleted card no longer reappears while its delete is still waiting for the server. A folder listing that no longer named the file made the lookup forget the deletion, so a later listing that still named it (the folder index can lag) showed the card again. The lookup now forgets a deletion only once no delete of that file is waiting for its answer.
 
+## 0.12.43 - 2026-12-13
+
+- Tests: when the wait for an idle scan and cover refresh, or for a finished incremental scan, times out, the failure now shows the last server status. It used to print the source code of the function meant to build that message (FTC-ALBUM-DETAILS-023).
+
 ## 0.12.33 - 2026-12-13
 
 - Multi-root follow-on fixes from the Sandbox1 acceptance:

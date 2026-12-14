@@ -1487,6 +1487,9 @@ async function waitForFunctionalFixtureBackgroundIdle(child, port, options = {})
       && lastStatus.pending_cover_refresh_after_scan === false
       // Absent on an app without the Problematic Files index (older fixtures).
       && lastStatus.problematic_index_in_progress !== true
+      // The one-time file identity backfill (migration 0358) stats every file after start-up; the started
+      // image keeps its completion, so no case pays for it. Absent on an app without it.
+      && lastStatus.file_identity_backfill_in_progress !== true
     );
     consecutiveIdlePolls = idle ? consecutiveIdlePolls + 1 : 0;
     if (consecutiveIdlePolls >= stablePollCount) return;

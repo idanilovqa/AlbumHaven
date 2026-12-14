@@ -3765,6 +3765,29 @@ test('functional fixture startup waits for a stable idle production status befor
   );
 });
 
+test('functional fixture background idle waits for the file identity backfill to finish', async () => {
+  const child = createFakeChildProcess(5458);
+  const idle = {
+    scan_in_progress: false,
+    relations_in_progress: false,
+    covers_in_progress: false,
+    pending_cover_refresh_after_scan: false,
+  };
+  const responses = [
+    { ...idle, file_identity_backfill_in_progress: true },
+    { ...idle, file_identity_backfill_in_progress: true },
+    { ...idle, file_identity_backfill_in_progress: false },
+    { ...idle, file_identity_backfill_in_progress: false },
+  ];
+  let reads = 0;
+  await _private.waitForFunctionalFixtureBackgroundIdle(child, 4325, {
+    fetchHttpResponseCompleteFn: async () => ({ ok: true, body: JSON.stringify(responses[reads++]) }),
+    sleepFn: async () => {},
+    stablePollCount: 2,
+  });
+  assert.equal(reads, 4);
+});
+
 const FIXTURE_COVER_REF = 'fixtureCoverRef0000000';
 
 for (const pendingCode of ['search_projection_pending', 'gallery_projection_pending']) {

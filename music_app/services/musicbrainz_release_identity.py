@@ -28,6 +28,7 @@ from music_app.services.musicbrainz_evidence import (
     album_level,
     album_rank,
     album_signals,
+    has_non_latin_letters,
     title_agreement,
 )
 from music_app.services.musicbrainz_enrichment import (
@@ -210,8 +211,9 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
 _MAX_EDITIONS = 3
 
 
-def _edition_rank(paired: dict[str, object]) -> tuple[bool, bool, int]:
-    return paired["quality"] == "order_exact", paired["quality"] != "ambiguous", paired["aligned"]
+def _edition_rank(paired: dict[str, object], fits: bool) -> tuple[bool, bool, int, bool]:
+    """Track order first; then a title in the script of the album's own titles."""
+    return paired["quality"] == "order_exact", paired["quality"] != "ambiguous", paired["aligned"], fits
 
 
 def _ask_once(asked: dict[tuple[str, str], object], mirror: _Mirror, method: str, mbid: str):
@@ -230,18 +232,30 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
                     asked: dict[tuple[str, str], object]) -> dict[str, object]:
     """The edition whose track order best matches the local files: the
     certainly matched release unless another release of its group is certain too and keeps
-    the local order better; then the existing choice. Only same-length editions' tracklists
-    are fetched, and only when the first choice is not in the local order. One disc of a
-    larger release is compared with its own medium and keeps its release."""
+    the local order better, or keeps it as well with a title in the script of the album's own
+    titles (those read from file names included), where the first choice's is not: a Latin
+    album is not shown a Japanese edition's title. Then the existing choice. Only same-length
+    editions' tracklists are fetched, those whose title fits first, and only when the first
+    choice is not in the local order or its title does not fit. One disc of a larger release is
+    compared with its own medium and keeps its release."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
+    non_latin = has_non_latin_letters(album.get("title"), *(track.get("title") for track in tracks))
+
+    def fits(edition: dict[str, object]) -> bool:
+        return has_non_latin_letters(edition.get("title")) == non_latin
+
+    def settled(paired: dict[str, object], edition: dict[str, object]) -> bool:
+        return paired["quality"] == "order_exact" and fits(edition)
+
     disc = result.get("disc_position")
     medium = next((part for part in release.get("media") or [] if int(part.get("position") or 0) == disc), None)
     best_release, best = release, pair_tracks(tracks, {"media": [medium]} if medium else release)
-    if best["quality"] != "order_exact" and not disc:
+    if not settled(best, release) and not disc:
         listing = _ask_once(asked, mirror, "release_group_editions", result["release_group_mbid"]) or {}
         editions = sorted((edition for edition in listing.get("releases") or []
                            if edition["id"] != release["id"] and abs(edition["track_count"] - len(tracks)) <= 1),
-                          key=lambda edition: (abs(edition["track_count"] - len(tracks)), edition["date"] or "9999"))
+                          key=lambda edition: (abs(edition["track_count"] - len(tracks)), not fits(edition),
+                                               edition["date"] or "9999"))
         for edition in editions[:_MAX_EDITIONS]:
             found = _ask_once(asked, mirror, "lookup_release_tracklist", edition["id"])
             if found is None:
@@ -251,9 +265,9 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
             if not candidate or not _CERTAIN_SIGNALS <= album_signals({"tracks": tracks}, {"tracks": remote}):
                 continue
             paired = pair_tracks(tracks, candidate)
-            if _edition_rank(paired) > _edition_rank(best):
+            if _edition_rank(paired, fits(candidate)) > _edition_rank(best, fits(best_release)):
                 best_release, best = candidate, paired
-            if best["quality"] == "order_exact":
+            if settled(best, best_release):
                 break
     releases[best_release["id"]] = best_release
     result["release_mbid"] = best_release["id"]

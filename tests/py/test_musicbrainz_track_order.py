@@ -26,8 +26,8 @@ def _local(order=range(12), titles=TITLES):
             for number, index in enumerate(order, start=1)]
 
 
-def _release(release_id, order=range(12), titles=TITLES):
-    return {"id": release_id, "release_group_id": GROUP, "artist_credit": [], "media": [{
+def _release(release_id, order=range(12), titles=TITLES, title="The Book of Heavy Metal"):
+    return {"id": release_id, "title": title, "release_group_id": GROUP, "artist_credit": [], "media": [{
         "position": 1, "title": None, "track_count": 12,
         "tracks": [{"position": number, "title": titles[index], "length": SECONDS[index] * 1000, "artist_credit": []}
                    for number, index in enumerate(order, start=1)]}]}
@@ -109,8 +109,54 @@ def _decide(local, chosen, editions, tracklists, *, remaining=100):
     return outcome["albums"][0], mirror.calls, outcome["releases"]
 
 
-def _edition(release_id, count=12, date="2004"):
-    return {"id": release_id, "track_count": count, "date": date}
+def _edition(release_id, count=12, date="2004", title="The Book of Heavy Metal"):
+    return {"id": release_id, "track_count": count, "date": date, "title": title}
+
+
+# A Japanese edition's title: its own script, then the original after "=".
+JAPANESE_TITLE = "ブック・オブ・ヘヴィ・メタル = The Book of Heavy Metal"
+SECOND = "7c5e1b8a-0d2f-4a7e-9b1c-0000000000a4"
+
+
+def test_a_latin_album_moves_from_an_edition_titled_in_another_script_to_a_latin_one_in_the_same_order():
+    result, calls, releases = _decide(
+        _local(), _release(CHOSEN, title=JAPANESE_TITLE),
+        [_edition(CHOSEN, title=JAPANESE_TITLE), _edition(EXACT)], {EXACT: _release(EXACT)})
+    assert (result["release_mbid"], result["edition"]["match_quality"]) == (EXACT, "order_exact")
+    assert EXACT in releases
+    assert [call[0] for call in calls] == ["lookup_release_group", "release_group_editions", "lookup_release_tracklist"]
+
+
+def test_editions_whose_title_fits_are_compared_first():
+    others = ["7c5e1b8a-0d2f-4a7e-9b1c-0000000000b%d" % index for index in range(3)]
+    result, calls, _releases = _decide(
+        _local(), _release(CHOSEN, title=JAPANESE_TITLE),
+        [*(_edition(other, date="1983", title=JAPANESE_TITLE) for other in others), _edition(EXACT, date="1990")],
+        {EXACT: _release(EXACT), **{other: _release(other, title=JAPANESE_TITLE) for other in others}})
+    assert result["release_mbid"] == EXACT
+    assert [call for call in calls if call[0] == "lookup_release_tracklist"] == [("lookup_release_tracklist", EXACT)]
+
+
+def test_track_order_outranks_the_title_script():
+    result, _calls, _releases = _decide(
+        _local(), _release(CHOSEN, title=JAPANESE_TITLE), [_edition(CHOSEN, title=JAPANESE_TITLE), _edition(OTHER)],
+        {OTHER: _release(OTHER, SWAPPED)})
+    assert (result["release_mbid"], result["edition"]["match_quality"]) == (CHOSEN, "order_exact")
+
+
+def test_among_reordered_editions_the_latin_title_wins_for_a_latin_album():
+    result, _calls, _releases = _decide(
+        _local(), _release(CHOSEN, SWAPPED, title=JAPANESE_TITLE),
+        [_edition(CHOSEN, title=JAPANESE_TITLE), _edition(OTHER)], {OTHER: _release(OTHER, SWAPPED)})
+    assert (result["release_mbid"], result["edition"]["match_quality"]) == (OTHER, "reordered")
+
+
+def test_an_album_titled_in_another_script_keeps_its_own_scripts_edition_at_no_extra_request():
+    local = [{**track, "title": f"曲{track['track_number']}"} for track in _local()]
+    chosen = _release(CHOSEN, titles=[f"曲{number}" for number in range(1, 13)], title=JAPANESE_TITLE)
+    result, calls, _releases = _decide(local, chosen, [_edition(SECOND)], {SECOND: _release(SECOND)})
+    assert result["release_mbid"] == CHOSEN
+    assert [call[0] for call in calls] == ["lookup_release_group"]
 
 
 def test_an_exact_order_edition_is_preferred_over_the_reordered_one_first_chosen():
@@ -185,11 +231,12 @@ def test_the_edition_browse_counts_audio_tracks_only():
 
     def get_json(url, _agent):
         assert "release-group=" in url and "inc=media" in url
-        return {"releases": [{"id": EXACT, "date": "2004-05-03", "media": [
+        return {"releases": [{"id": EXACT, "title": "The Book of Heavy Metal", "date": "2004-05-03", "media": [
             {"format": "CD", "track-count": 12}, {"format": "DVD-Video", "track-count": 5}]}]}, {"status": "network"}
 
     client = MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)
-    assert client.release_group_editions(GROUP)["releases"] == [{"id": EXACT, "date": "2004-05-03", "track_count": 12}]
+    assert client.release_group_editions(GROUP)["releases"] == [
+        {"id": EXACT, "date": "2004-05-03", "track_count": 12, "title": "The Book of Heavy Metal"}]
 
 
 ORIGINAL, PSEUDO, LATIN = ("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222",

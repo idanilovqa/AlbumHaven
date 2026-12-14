@@ -256,6 +256,26 @@ class PlaybackNotificationTest {
     }
 
     private fun play(vararg queued: QueueItem = arrayOf(item)) {
+        bindService()
+        // Media3's own start of the last test's service, delivered after the teardown stopped it, can create the
+        // service again before this test sets its policy; the instance ends itself once nothing binds it. A bind
+        // in that moment got it, read the policy in onCreate as false, and posted no plain notification (API 29).
+        if (playbackServiceInstance().showsPlainWhilePaused != PausedPlayerPolicy.hidesPausedPlayer) {
+            context.unbindService(checkNotNull(connection))
+            connection = null
+            context.stopService(Intent(context, PlaybackService::class.java))
+            waitUntil("the previous test's service ended") { playbackService() == null }
+            bindService()
+            assertEquals("the service's paused-player policy", PausedPlayerPolicy.hidesPausedPlayer, playbackServiceInstance().showsPlainWhilePaused)
+        }
+        onMain { handle.port.loadQueue(QueueLoad(1, queued.toList(), 0, 0, null, autoplay = true)) }
+        waitUntil("playing") { handle.port.snapshot.state == NativePlaybackState.PLAYING }
+        // A pause before the first sound leaves Media3 buffering, which keeps no paused card (CI, API 29).
+        waitUntil("audible") { handle.port.snapshot.positionMs > 0 }
+        waitUntil("the media notification") { mediaNotification() != null && playbackService()?.foreground == true }
+    }
+
+    private fun bindService() {
         val bound = CountDownLatch(1)
         val serviceConnection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -268,11 +288,6 @@ class PlaybackNotificationTest {
         assertTrue(context.bindService(PlaybackService.shellBindIntent(context), serviceConnection, Context.BIND_AUTO_CREATE))
         connection = serviceConnection
         assertTrue(bound.await(10, TimeUnit.SECONDS))
-        onMain { handle.port.loadQueue(QueueLoad(1, queued.toList(), 0, 0, null, autoplay = true)) }
-        waitUntil("playing") { handle.port.snapshot.state == NativePlaybackState.PLAYING }
-        // A pause before the first sound leaves Media3 buffering, which keeps no paused card (CI, API 29).
-        waitUntil("audible") { handle.port.snapshot.positionMs > 0 }
-        waitUntil("the media notification") { mediaNotification() != null && playbackService()?.foreground == true }
     }
 
     private fun mediaNotification(): Notification? = mediaPost()?.notification

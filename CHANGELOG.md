@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.69 - 2026-12-14
+
+- Tests (Android): the plain "Paused" notification test now binds only a playback service that read the test's paused-player setting when it started. On the API 29 emulator, Media3 could create the service again from the previous test's last start request, just before this test switched the setting on. The test then bound that copy, which never posted the plain notification, and timed out after 75 seconds. A service started under another setting is now stopped and a new one bound.
+
 ## 0.12.52 - 2026-12-13
 
 - Gallery: selecting another artist in the sidebar now shows that artist's gallery from the top in its very first frame. When the gallery was hidden for a moment during the switch, the reset to the top did nothing, so the new gallery first appeared at the previous artist's place (for example, at the bottom, under a family member's heading) and jumped to the top a fraction of a second later. The reset now waits for the gallery's first laid-out frame and applies before that frame is drawn.

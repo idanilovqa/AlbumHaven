@@ -145,6 +145,9 @@ class PlaybackService : MediaLibraryService() {
 
     /** On a system that hides a paused media player, when the paused queue shows the plain notification instead. */
     private var pausedCard: PausedCardSchedule? = null
+
+    /** Whether this instance read [PausedPlayerPolicy.hidesPausedPlayer] as true in [onCreate]. */
+    internal val showsPlainWhilePaused: Boolean get() = pausedCard != null
     private var pausedNotifications: PausedNotificationProvider? = null
 
     /** While play is wanted or kept listens wait, a validated network retries the server at once. */

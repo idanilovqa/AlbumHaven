@@ -3,6 +3,10 @@
 ## 0.12.42 - 2026-12-13
 
 - Tests only, no change to the app: the Problematic Files exclusion test (FTC-UTIL-PROBLEMS-001) no longer types its search while the reopened tab is redrawing the search box. When the two overlapped, the box kept the old search and added the new one ("??" instead of "?"), so the test waited a full minute for a search nobody ran. The test now types again until the box holds exactly its search.
+## 0.12.43 - 2026-12-13
+
+- Tests: when the wait for an idle scan and cover refresh, or for a finished incremental scan, times out, the failure now shows the last server status. It used to print the source code of the function meant to build that message (FTC-ALBUM-DETAILS-023).
+
 ## 0.12.33 - 2026-12-13
 
 - Multi-root follow-on fixes from the Sandbox1 acceptance:

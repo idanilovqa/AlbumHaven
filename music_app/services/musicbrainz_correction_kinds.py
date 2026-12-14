@@ -13,6 +13,7 @@ from collections.abc import Mapping
 
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title
+from music_app.services.tracklist_sections import local_disc_number, local_medium, untagged_disc
 
 KINDS = (
     "case", "spacing", "case_spacing", "punctuation", "accents", "small_edit", "edition_suffix",
@@ -178,11 +179,12 @@ def _differs(current: object, proposed: object) -> bool:
     return bool(str(proposed or "").strip()) and comparable(current) != comparable(proposed)
 
 
-def paired_tracks(album: Mapping[str, object]) -> list[tuple[Mapping[str, object], Mapping[str, object]]]:
-    """Each local track with the release track it is compared against: by the stored edition
+def paired_tracks(album: Mapping[str, object]) -> list[tuple[int, int, Mapping[str, object], Mapping[str, object]]]:
+    """Each local track, at its address, with the release track it is compared against: by the stored edition
     pairing when reordered; by position when the order is exact; without a stored pairing, by
     position only where the titles agree. An ambiguous pairing pairs none, and so does a position two
-    different local tracks hold (a disc tagged without its number): a row can't tell them apart."""
+    different local tracks hold (a disc tagged without its number): a row can't tell them apart. An
+    untagged track is disc 1, or disc 0 beside a tagged disc, as the matcher's pairing addresses it."""
     pairing = album.get("pairing")
     quality = (pairing or {}).get("match_quality")
     if quality == "ambiguous":
@@ -191,23 +193,25 @@ def paired_tracks(album: Mapping[str, object]) -> list[tuple[Mapping[str, object
                    for medium in album.get("media") or [] for track in medium.get("tracks") or []}
     first_medium = int(album.get("disc_position") or 1)
     stored = (pairing or {}).get("pairing") or {}
+    disc_tags = [local.get("disc_number") for local in album.get("tracks") or []]
+    untagged = untagged_disc(disc_tags)
+    addressed = [(local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0), local)
+                 for local in album.get("tracks") or []]
     titles: dict[tuple[int, int], set[str]] = {}
-    for local in album.get("tracks") or []:
-        titles.setdefault((int(local.get("disc_number") or 1), int(local.get("track_number") or 0)), set()).add(
-            comparable(local.get("title")).casefold())
+    for disc, number, local in addressed:
+        titles.setdefault((disc, number), set()).add(comparable(local.get("title")).casefold())
     pairs = []
-    for local in album.get("tracks") or []:
-        disc, number = int(local.get("disc_number") or 1), int(local.get("track_number") or 0)
+    for disc, number, local in addressed:
         if len(titles[(disc, number)]) > 1:
             continue
         if quality == "reordered":
             remote = by_position.get(stored.get((disc, number)))
         else:
-            remote = by_position.get((first_medium + disc - 1, number))
+            remote = by_position.get((first_medium + local_medium(disc, disc_tags), number))
             if remote is not None and pairing is None and not same_track_title(local.get("title"), remote.get("title")):
                 remote = None
         if remote is not None:
-            pairs.append((local, remote))
+            pairs.append((disc, number, local, remote))
     return pairs
 
 
@@ -274,8 +278,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     # Copies of one song at one position are one track: the same change twice can't be decided
     # (one decision per exact change) and would weigh twice in the guard.
     pairs, copies = [], set()
-    for local, remote in paired_tracks(album):
-        copy = (int(local.get("disc_number") or 1), int(local.get("track_number") or 0), local.get("title"), local.get("artist"))
+    for disc, number, local, remote in paired_tracks(album):
+        copy = (disc, number, local.get("title"), local.get("artist"))
         if copy not in copies:
             copies.add(copy)
             pairs.append((copy[0], copy[1], local, remote))

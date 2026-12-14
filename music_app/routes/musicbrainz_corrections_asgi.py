@@ -3,7 +3,7 @@
 Owner-only, like every MusicBrainz action.
 Problematic Files labels an album "Data Correction Needed" and shows its changes; Settings →
 Edits Queue lists the automatic ones ("Applied automatically", Undo per album) and those
-waiting for approval (per kind, per album, or skip; artist changes per album only). Nothing
+waiting for approval (per kind or per album; artist changes per album only) or undone. Nothing
 here writes tags.
 """
 from __future__ import annotations
@@ -35,7 +35,9 @@ _UNAVAILABLE = "MusicBrainz corrections are unavailable."
 _PAGE_LIMIT = 200
 _ROW_FIELDS = ("field", "label", "disc_number", "track_number", "current_value", "proposed_value", "kind", "mode",
                "state")
-_ALBUM_ACTIONS = {"undo": "undo_album", "approve": "approve_album", "skip": "skip_album"}
+# An album's changes are approved or undone; Undo names the Edits Queue section it clears.
+_ALBUM_ACTIONS = {"undo": ("undo_album", {"album_key", "section"}), "approve": ("approve_album", {"album_key"})}
+_SECTIONS = ("applied", "review")
 
 
 @router.get("")
@@ -108,13 +110,16 @@ def _page_cursor(after: str) -> tuple[str, str] | None:
 
 @router.post("/albums/{action}")
 async def decide_album(action: str, request: Request):
-    """Undo an album's applied changes, or approve or skip its waiting ones; remembered."""
+    """Undo an album's applied or waiting changes, or approve its waiting ones; remembered."""
     actor = await _require_current_library_owner(request)
     body = await _request_object(request)
-    album_key = body.get("album_key") if isinstance(body, Mapping) and set(body) == {"album_key"} else None
-    if action not in _ALBUM_ACTIONS or not isinstance(album_key, str) or not 0 < len(album_key.strip()) <= 1024:
+    method, fields = _ALBUM_ACTIONS.get(action, (None, None))
+    chosen = dict(body) if method and isinstance(body, Mapping) and set(body) == fields else {}
+    album_key = chosen.get("album_key")
+    if not isinstance(album_key, str) or not 0 < len(album_key.strip()) <= 1024 \
+            or ("section" in chosen and chosen["section"] not in _SECTIONS):
         raise HTTPException(400, "Invalid data correction request.")
-    decided = await _call(request, _ALBUM_ACTIONS[action], album_key=album_key, actor_account_id=actor.account_id)
+    decided = await _call(request, method, **chosen, actor_account_id=actor.account_id)
     if not decided:
         raise HTTPException(404, "Nothing to change for this album.")
     return {"decided": decided}

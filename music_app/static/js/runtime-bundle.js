@@ -56414,7 +56414,7 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
 const MUSICBRAINZ_PER_ALBUM_ONLY = new Set(['track_artist_renamed', 'track_artist_joined', 'album_artist_renamed',
   'album_artist_joined', 'whole_album']);
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
-  applied: 'Applied', undone: 'Undone', pending: 'Waiting for approval', skipped: 'Skipped' });
+  applied: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
 
 function describeMusicBrainzCorrection(correction) {
   const auto = Number(correction.auto_count || 0);
@@ -56456,8 +56456,10 @@ function buildMusicBrainzCorrectionHtml(album, { heading = false } = {}) {
   const correction = album.musicbrainz_correction;
   const rows = Array.isArray(correction?.corrections) ? correction.corrections : [];
   if (!rows.length) return '';
-  const summary = { ...correction, auto_count: rows.filter((row) => row.mode === 'auto').length,
-    review_count: rows.filter((row) => row.mode === 'review').length };
+  // An undone change is listed with its row Undone, and counts as neither applied nor waiting.
+  const shown = rows.filter((row) => row.state !== 'undone');
+  const summary = { ...correction, auto_count: shown.filter((row) => row.mode === 'auto').length,
+    review_count: shown.filter((row) => row.mode === 'review').length };
   return `<div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_DATA_CORRECTION_LABEL })}</div>
     ${heading ? '<h4 class="utility-detail-section-title">Detected problems</h4>' : ''}
     <p class="utility-detail-meta">${escapeHtml(describeMusicBrainzCorrection(summary))}</p>
@@ -56533,7 +56535,7 @@ function buildEditsQueueAlbumHtml(album, section, kind) {
   const applied = album.rows.some((row) => row.state === 'applied');
   const actions = section === 'applied'
     ? (applied ? button('undo', 'Undo') : '')
-    : `${button('approve', 'Approve', 'primary')}${button('skip', 'Skip')}`;
+    : `${button('approve', 'Approve', 'primary')}${button('undo', 'Undo')}`;
   return buildEditsQueueEntryHtml({
     key: album.album_key, title: album.album_title || 'Unknown Album', album,
     subtitle: [album.artist_name, album.year].filter(Boolean).join(' · '),
@@ -56575,7 +56577,7 @@ function buildEditsQueueCorrectionsHtml() {
     .map(([key, label]) => `<button type="button" role="tab" aria-selected="${key === section}" data-edits-queue-section="${key}">${label}</button>`).join('')}</div>`;
   const intro = section === 'applied'
     ? 'Trivial changes (case, spacing, punctuation, accents, small typos) are shown in place of your tags automatically. Your files are unchanged until Bulk Correction writes them. Undo an album to show its tags again.'
-    : 'These changes wait for you. Approve a whole kind, or approve or skip album by album; artist changes are approved per album only.';
+    : 'These changes wait for you. Approve a whole kind, or approve or undo album by album; artist changes are approved per album only.';
   return `${sections}<p class="utility-detail-meta">${escapeHtml(intro)}</p>
     <div class="utility-detected-actions edits-queue-controls">
       <div class="edits-queue-auto-submit">
@@ -56724,11 +56726,12 @@ async function setEditsQueueAutoSubmit(on) {
   renderUtilityEditsQueue();
 }
 
-// Undo, approve or skip one album; approve a whole kind (never artist kinds). Remembered.
+// Approve or undo one album (Undo clears the section on screen); approve a whole kind (never artist kinds). Remembered.
 async function decideEditsQueueAlbum(action, albumKey) {
+  const body = action === 'undo' ? { album_key: albumKey, section: editsQueue.section } : { album_key: albumKey };
   const done = await sendEditsQueueChange(`/api/musicbrainz/corrections/albums/${action}`,
-    { method: 'POST', body: JSON.stringify({ album_key: albumKey }) }, 'The change could not be saved.');
-  if (done) showToast({ undo: 'Undone: the tags show again.', approve: 'Approved.', skip: 'Skipped.' }[action], 'info', 2400);
+    { method: 'POST', body: JSON.stringify(body) }, 'The change could not be saved.');
+  if (done) showToast({ undo: 'Undone: the tags show again.', approve: 'Approved.' }[action], 'info', 2400);
   await loadUtilityEditsQueue(true);
 }
 

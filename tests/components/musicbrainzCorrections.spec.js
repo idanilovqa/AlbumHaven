@@ -150,8 +150,9 @@ test('E3: Waiting for approval offers Approve kind, while artist kinds and whole
   await expect(groups.nth(2).getByRole('button', { name: 'Approve kind' })).toHaveCount(0);
   await expect(groups.nth(2).locator('[data-edits-queue-open-kind]')).toHaveText('Whole albums to review · 1 album, 6 changes');
   const album = detail.locator('[data-edits-queue-album-row="lumor"]');
-  await expect(album.getByRole('button', { name: 'Approve' })).toBeEnabled();
-  await expect(album.getByRole('button', { name: 'Skip' })).toBeEnabled();
+  await expect(album.getByRole('button', { name: 'Approve', exact: true })).toBeEnabled();
+  await expect(album.getByRole('button', { name: 'Undo' })).toBeEnabled();
+  await expect(detail.getByRole('button', { name: /Skip|Accept/ })).toHaveCount(0);
   await expect(album.getByRole('cell')).toHaveText(['Album artist', 'Fixture Singer', 'Fixture Band', 'Waiting for approval']);
 });
 

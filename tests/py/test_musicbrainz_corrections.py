@@ -52,14 +52,17 @@ def test_album_decisions_record_what_they_change_and_from_which_state():
     repository = Repository()
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
 
-    service.undo_album(album_key="a", actor_account_id=7)
+    service.undo_album(album_key="a", section="applied", actor_account_id=7)
     service.approve_album(album_key="b", actor_account_id=7)
-    service.skip_album(album_key="c", actor_account_id=7)
+    service.undo_album(album_key="c", section="review", actor_account_id=7)
     service.approve_kind(kind="edition_suffix", actor_account_id=7)
 
     assert [(item["decision"], item["from_state"], item["album_key"], item["kind"]) for item in repository.decisions] == [
-        ("undone", "applied", "a", None), ("approved", "pending", "b", None), ("skipped", "pending", "c", None),
+        ("undone", "applied", "a", None), ("approved", "pending", "b", None), ("undone", "pending", "c", None),
         ("approved", "pending", None, "edition_suffix")]
+    assert not hasattr(service, "skip_album"), "a change is approved or undone; there is no skip"
+    with pytest.raises(ValueError):
+        service.undo_album(album_key="d", section="elsewhere", actor_account_id=7)
 
 
 @pytest.mark.parametrize("kind", ["track_artist_renamed", "track_artist_joined", "album_artist_renamed",
@@ -421,4 +424,19 @@ def test_0286_only_marks_albums_for_the_refresh_under_rules_version_4():
     assert statements[0] == "insert into library.musicbrainz_correction_refresh_marks (album_id)"
     code = "\n".join(statements).lower()
     assert code.count(";") == 1 and not any(word in code for word in ("update ", "delete ", "alter ", "truncate"))
-    assert COMPARE_RULES_VERSION == 4
+    assert COMPARE_RULES_VERSION >= 4
+
+
+def test_0390_only_marks_compared_albums_with_tagged_and_untagged_tracks_or_an_undone_change_under_rules_version_5():
+    from music_app.services.musicbrainz_corrections_postgres import COMPARE_RULES_VERSION
+
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0390_mark_musicbrainz_corrections_for_untagged_discs.sql").read_text(encoding="utf-8")
+    statements = [line for line in sql.splitlines() if line.strip() and not line.lstrip().startswith("--")]
+    assert sql.startswith("-- depends on: 0286_mark_musicbrainz_corrections_for_proposable_values.sql")
+    assert statements[0] == "insert into library.musicbrainz_correction_refresh_marks (album_id)"
+    code = "\n".join(statements).lower()
+    assert code.count(";") == 1 and not any(word in code for word in ("update ", "delete ", "alter ", "truncate"))
+    assert "coalesce(tracks.disc_number, 0) > 0" in code and "coalesce(tracks.disc_number, 0) = 0" in code
+    assert "undone.decision in ('undone', 'skipped')" in code
+    assert COMPARE_RULES_VERSION == 5

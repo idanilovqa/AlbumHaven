@@ -23,6 +23,7 @@ from typing import Any
 from music_app.services.musicbrainz_correction_kinds import credited_album_artist
 from music_app.services.musicbrainz_corrections_postgres import album_display_rows
 from music_app.services.musicbrainz_enrichment_postgres import _connect, _row_mapping
+from music_app.services.tracklist_sections import local_disc_number, untagged_disc
 
 _TRACK_FIELDS = {"title": "display_title", "artist": "display_artist"}
 
@@ -65,10 +66,10 @@ def apply_correction_display(connection: Any, album: MutableMapping[str, object]
         return
     album_fields = {"album": ("name", "display_title"), "album_artist": ("album_artist", "display_artist"),
                     "year": ("display_year", "display_year")}
-    tracks = {}
-    for track in album.get("tracks") or []:
-        if isinstance(track, MutableMapping):
-            tracks[(_number(track.get("disc_number"), 1), _number(track.get("track_number")))] = track
+    listed = [track for track in album.get("tracks") or [] if isinstance(track, MutableMapping)]
+    untagged = untagged_disc(track.get("disc_number") for track in listed)
+    tracks = {(local_disc_number(track.get("disc_number"), untagged), _number(track.get("track_number"))): track
+              for track in listed}
     for correction in shown:
         field, proposed = correction["field"], correction["proposed_value"]
         if field in album_fields:
@@ -78,7 +79,7 @@ def apply_correction_display(connection: Any, album: MutableMapping[str, object]
             continue
         if field not in _TRACK_FIELDS:
             continue  # disc and track numbers have no display field
-        track = tracks.get((_number(correction["disc_number"], 1), _number(correction["track_number"])))
+        track = tracks.get((_number(correction["disc_number"]), _number(correction["track_number"])))
         if track is not None and track.get(field) != proposed:
             track[_TRACK_FIELDS[field]] = proposed
 

@@ -88,6 +88,17 @@ test('an album sent to review whole says nothing was applied', () => {
   assert.match(text(context.buildMusicBrainzCorrectionProblemDetail(item)), /nothing was applied automatically: review the whole album/);
 });
 
+test('an album whose change was undone stays labelled, its row Undone, and says nothing was applied', () => {
+  const { context } = loadContext();
+  const item = correctionItem({ musicbrainz_correction: { album_key: 'lumor',
+    corrections: [{ ...CASE_ROW, mode: 'auto', state: 'undone' }] } });
+  const html = context.buildMusicBrainzCorrectionProblemDetail(item);
+
+  assert.match(text(html), /Data Correction Needed/);
+  assert.match(text(html), /Undone/);
+  assert.doesNotMatch(text(html), /applied automatically|waits? for your approval/);
+});
+
 test('an album with no corrections shows nothing', () => {
   const { context } = loadContext();
 
@@ -161,6 +172,8 @@ test('Waiting for approval offers Approve kind except for artist kinds and whole
   assert.doesNotMatch(detail.innerHTML, /data-edits-queue-approve-kind="album_artist_renamed"/);
   assert.doesNotMatch(detail.innerHTML, /data-edits-queue-approve-kind="whole_album"/);
   assert.match(text(detail.innerHTML), /Whole albums to review · 1 album, 6 changes/);
+  assert.match(text(detail.innerHTML), /Approve kind/);
+  assert.doesNotMatch(text(detail.innerHTML), /Skip|Accept/, 'a change is approved or undone');
 });
 
 test('an artist kind is never approved as a kind, even if asked', async () => {
@@ -171,20 +184,23 @@ test('an artist kind is never approved as a kind, even if asked', async () => {
   assert.equal(requests.some(([method]) => method === 'POST'), false);
 });
 
-test('undo, approve and skip send the album; approving a kind sends the kind', async () => {
+test('undo sends the album and its section, approve sends the album; approving a kind sends the kind', async () => {
   const { context, requests } = queueContext({
     'POST /api/musicbrainz/corrections/albums/undo': { status: 200, body: { decided: 1 } },
-    'POST /api/musicbrainz/corrections/albums/skip': { status: 200, body: { decided: 2 } },
+    'POST /api/musicbrainz/corrections/albums/approve': { status: 200, body: { decided: 2 } },
     'POST /api/musicbrainz/corrections/kinds/edition_suffix/approve': { status: 200, body: { decided: 5 } } });
   await context.loadUtilityEditsQueue(true);
 
   await context.decideEditsQueueAlbum('undo', 'lumor');
-  await context.decideEditsQueueAlbum('skip', 'sample');
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.decideEditsQueueAlbum('undo', 'sample');
+  await context.decideEditsQueueAlbum('approve', 'sample');
   await context.approveEditsQueueKind('edition_suffix');
 
   assert.deepEqual(requests.filter(([method]) => method === 'POST').map(([, url, body]) => [url, body]), [
-    ['/api/musicbrainz/corrections/albums/undo', { album_key: 'lumor' }],
-    ['/api/musicbrainz/corrections/albums/skip', { album_key: 'sample' }],
+    ['/api/musicbrainz/corrections/albums/undo', { album_key: 'lumor', section: 'applied' }],
+    ['/api/musicbrainz/corrections/albums/undo', { album_key: 'sample', section: 'review' }],
+    ['/api/musicbrainz/corrections/albums/approve', { album_key: 'sample' }],
     ['/api/musicbrainz/corrections/kinds/edition_suffix/approve', {}],
   ]);
 });

@@ -210,7 +210,7 @@ def test_edit_tags_pairs_tracks_exactly_as_data_correction_does():
 
     def pairs(pairing, tracks=local):
         return [(track["id"], remote["title"])
-                for track, remote in paired_tracks({"tracks": tracks, "media": media, "pairing": pairing})]
+                for _disc, _number, track, remote in paired_tracks({"tracks": tracks, "media": media, "pairing": pairing})]
 
     assert pairs({"match_quality": "order_exact"}) == [(1, "First"), (2, "Second")]
     assert pairs({"match_quality": "reordered", "pairing": {(1, 1): (1, 2), (1, 2): (1, 1)}}) == [
@@ -416,3 +416,40 @@ def test_a_few_placeholder_titles_take_the_paired_release_titles_automatically(p
 def test_placeholder_titles_without_a_stored_pairing_take_nothing():
     # Unpaired, a placeholder can't be told apart from another song: nothing is proposed by position alone.
     assert _rows(_album(["Sail Out", "Track 2"], ["Sail Out", "Harbour Song"])) == []
+
+
+def _beside_a_tagged_disc(pairing):
+    # Disc 1 is tagged; the second disc's tracks carry no disc tag (none, or 0) and repeat its track numbers.
+    album = _album(["Opening", "Second"], ["Opening", "Second"], pairing=pairing)
+    album["media"].append({"position": 2, "tracks": [{"position": index, "title": title, "artist_credit": [{"name": "Band"}]}
+                                                     for index, title in enumerate(["Score One", "Score Two"], start=1)]})
+    album["tracks"] += [{"disc_number": None, "track_number": 1, "title": "score one", "artist": "Band"},
+                        {"disc_number": 0, "track_number": 2, "title": "Score Two", "artist": "Band"}]
+    return album
+
+
+def _placed(album):
+    return sorted((row["field"], row["disc_number"], row["track_number"], row["proposed_value"], row["kind"])
+                  for row in compare_album(album)["rows"])
+
+
+@pytest.mark.parametrize("pairing", [
+    ORDER_EXACT,
+    {"match_quality": "reordered", "pairing": {(1, 1): (1, 1), (1, 2): (1, 2), (0, 1): (2, 1), (0, 2): (2, 2)}},
+])
+def test_untagged_tracks_beside_a_tagged_disc_are_disc_0_and_pair_with_the_next_medium(pairing):
+    assert _placed(_beside_a_tagged_disc(pairing)) == [("title", 0, 1, "Score One", "case")]
+
+
+def test_untagged_tracks_of_an_album_without_disc_tags_stay_disc_1():
+    album = _album(["sail out", "Harbour Song"], ["Sail Out", "Harbour Song"], pairing=ORDER_EXACT)
+    for track in album["tracks"]:
+        track["disc_number"] = None
+    assert _placed(album) == [("title", 1, 1, "Sail Out", "case")]
+
+
+def test_a_disc_split_proposal_for_an_untagged_track_is_placed_at_disc_0():
+    album = _beside_a_tagged_disc(ORDER_EXACT)
+    album["proposals"] = [_proposal("disc_number", "", "2", "disc_split", disc=0, track=number) for number in (1, 2)]
+    assert [row for row in _placed(album) if row[0] == "disc_number"] == [
+        ("disc_number", 0, 1, "2", "disc_split"), ("disc_number", 0, 2, "2", "disc_split")]

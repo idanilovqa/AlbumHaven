@@ -160,7 +160,7 @@ def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch)
 
     repository.decide(decision="approved", from_state="pending", album_key="scale::1", kind=None,
                       actor_account_id=None, observed_at=NOW)
-    repository.decide(decision="skipped", from_state="pending", album_key="scale::2", kind=None,
+    repository.decide(decision="undone", from_state="pending", album_key="scale::2", kind=None,
                       actor_account_id=None, observed_at=NOW)
     assert totals() == {("applied", "case"): (7, 7), ("applied", "edition_suffix"): (1, 1),
                         ("review", "edition_suffix"): (1, 1)}

@@ -27,7 +27,7 @@ async function holdAccountUntilStatusRefused(page) {
 }
 
 for (let attempt = 1; attempt <= 3; attempt += 1) {
-  test(`FORCED-007 gallery left open: the refused poll aborts the navigation (${attempt})`, async ({ page }) => {
+  test(`FTC-PERMISSIONS-007 FORCED gallery left open: the refused poll aborts the navigation (${attempt})`, async ({ page }) => {
     await signIn(page);
     await databaseAction('expire-owner-sessions');
     const cleanup = await holdAccountUntilStatusRefused(page);
@@ -37,7 +37,7 @@ for (let attempt = 1; attempt <= 3; attempt += 1) {
     await cleanup();
   });
 
-  test(`FORCED-007 gallery left first: the navigation is not aborted (${attempt})`, async ({ page }) => {
+  test(`FTC-PERMISSIONS-007 FORCED gallery left first: the navigation is not aborted (${attempt})`, async ({ page }) => {
     await signIn(page);
     await page.goto('about:blank');
     await databaseAction('expire-owner-sessions');

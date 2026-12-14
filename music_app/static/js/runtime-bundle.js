@@ -7186,6 +7186,13 @@ function setAlbumCardSurface(surface, cardKey = '') {
     .forEach((card) => card.setAttribute('data-album-surface-open', ''));
 }
 
+// The year an album shows: its original year (a MusicBrainz correction, else the tag), then a
+// remaster or remix year in parentheses, "1976 (2001)". Display only; cards and Album Details.
+function albumShownYear(album) {
+  const year = String(album?.display_year || album?.year || '');
+  return year && album?.display_edition_year ? `${year} (${album.display_edition_year})` : year;
+}
+
 function buildGalleryCardHtml(config = {}) {
   const displayMode = ['list', 'cards', 'covers'].includes(config.displayMode) ? config.displayMode : 'cards';
   const releaseYear = displayMode === 'covers' ? String(config.year ?? '').trim() : '';
@@ -8197,9 +8204,9 @@ function syncMobileAlbumComposition(album) {
       identity.innerHTML = buildAlbumDetailsHeaderHtml({
         variant: 'copy', titleId: 'mobile-album-identity-title', subtitleId: 'mobile-album-identity-summary',
         title: album.display_title || album.display_name || album.name || 'Album',
-        eyebrow: centered ? [artist, album.display_year || album.year].filter(Boolean).join(' • ') : artist,
+        eyebrow: centered ? [artist, albumShownYear(album)].filter(Boolean).join(' • ') : artist,
         eyebrowRomanized: albumDetailsRomanizedArtist(album),
-        subtitle: centered ? '' : [album.display_year || album.year, album.total_duration_display].filter(Boolean).join(' • '),
+        subtitle: centered ? '' : [albumShownYear(album), album.total_duration_display].filter(Boolean).join(' • '),
       });
       // B has exactly two visible lines. Keep the shared header builder unchanged.
       identity.querySelector('.album-details-header__secondary').hidden = centered;
@@ -59628,7 +59635,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     artistRomanized: albumDetailsRomanizedArtist(album),
     album: album.display_title || album.display_name || album.name || 'Album',
     alternativeTitles: album.musicbrainz_release?.alternative_titles,
-    year: album.display_year || album.year || '',
+    year: albumShownYear(album),
     releaseType: albumDetailsReleaseType(album),
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
     tags: [versionTabs ? '' : album.edition || '', missing ? 'Missing' : ''].filter(Boolean),
@@ -64100,7 +64107,7 @@ function getAlbumCardVersionKey(album) {
 function albumCardHtml(album, options = {}) {
   // An applied MusicBrainz data correction (display_title, S4) shows in place of the tag.
   const displayName = album?.display_title || album?.display_name || album?.name || '';
-  const displayYear = album?.display_year || album?.year || '';
+  const displayYear = albumShownYear(album);
   const albumMissing = String(album?.inventory_status || '').trim().toLowerCase() === 'missing';
   const summary = getAlbumCardSummary(album);
   const rating = getAlbumCardRating(album);
@@ -64227,6 +64234,7 @@ function getAlbumCardRenderKey(album) {
     String(album?.album_artist || ''),
     String(album?.year || ''),
     String(album?.display_year || ''),
+    String(album?.display_edition_year || ''),
     String(album?.musicbrainz_genre || ''),
     String(album?.title_latin || ''),
     galleryRomanizedArtistName(album?.album_artist),

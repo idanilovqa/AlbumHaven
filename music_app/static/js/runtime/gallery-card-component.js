@@ -22,6 +22,13 @@ function setAlbumCardSurface(surface, cardKey = '') {
     .forEach((card) => card.setAttribute('data-album-surface-open', ''));
 }
 
+// The year an album shows: its original year (a MusicBrainz correction, else the tag), then a
+// remaster or remix year in parentheses, "1976 (2001)". Display only; cards and Album Details.
+function albumShownYear(album) {
+  const year = String(album?.display_year || album?.year || '');
+  return year && album?.display_edition_year ? `${year} (${album.display_edition_year})` : year;
+}
+
 function buildGalleryCardHtml(config = {}) {
   const displayMode = ['list', 'cards', 'covers'].includes(config.displayMode) ? config.displayMode : 'cards';
   const releaseYear = displayMode === 'covers' ? String(config.year ?? '').trim() : '';

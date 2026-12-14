@@ -2677,7 +2677,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     artistRomanized: albumDetailsRomanizedArtist(album),
     album: album.display_title || album.display_name || album.name || 'Album',
     alternativeTitles: album.musicbrainz_release?.alternative_titles,
-    year: album.display_year || album.year || '',
+    year: albumShownYear(album),
     releaseType: albumDetailsReleaseType(album),
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
     tags: [versionTabs ? '' : album.edition || '', missing ? 'Missing' : ''].filter(Boolean),

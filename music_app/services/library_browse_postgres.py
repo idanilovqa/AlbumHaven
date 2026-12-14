@@ -11691,7 +11691,7 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
         """
         select decision.state, decision.release_group_mbid::text, decision.release_mbid::text,
                decision.main_disc_count, decision.main_disc_source, decision.track_artists,
-               release_group.primary_type, release_group.secondary_types, release.artist_credit,
+               decision.original_year, decision.edition_year, release_group.primary_type, release_group.secondary_types, release.artist_credit,
                album.title as local_title, release.title as release_title, release_group.title as group_title
         from library.local_albums album
         join library.local_album_musicbrainz_releases decision
@@ -11723,6 +11723,8 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
         "credited_artist": credited_artist_name(row.get("artist_credit")) if row["state"] == "release" else None,
         "alternative_titles": _alternative_album_titles(
             row.get("local_title"), (row.get("release_title"), row.get("group_title"))),
+        # A remaster or remix year, shown beside the original year (musicbrainz_correction_display).
+        "original_year": row.get("original_year"), "edition_year": row.get("edition_year"),
     }
 
 

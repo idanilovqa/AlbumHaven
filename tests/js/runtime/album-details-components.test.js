@@ -16,7 +16,7 @@ function loadComponents() {
     fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'button-component.js'), 'utf8'),
     context,
   );
-  for (const filename of ['gallery-main-components.js', 'alert-components.js', 'player-track-source.js', 'album-track-table.js', 'album-details-components.js']) {
+  for (const filename of ['gallery-main-components.js', 'gallery-card-component.js', 'alert-components.js', 'player-track-source.js', 'album-track-table.js', 'album-details-components.js']) {
     vm.runInContext(
       fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', filename), 'utf8'),
       context,
@@ -748,9 +748,26 @@ test('Album Details callers use presentation-only title and year values', () => 
 
   // An applied MusicBrainz data correction (display_title) comes first (S4).
   assert.match(tagEditorSource, /album:\s*album\.display_title\s*\|\|\s*album\.display_name\s*\|\|\s*album\.name/);
-  assert.match(tagEditorSource, /year:\s*album\.display_year\s*\|\|\s*album\.year/);
+  assert.match(tagEditorSource, /year:\s*albumShownYear\(album\)/);
   assert.match(mobileSource, /title:\s*album\.display_title\s*\|\|\s*album\.display_name\s*\|\|\s*album\.name/);
-  assert.match(mobileSource, /album\.display_year\s*\|\|\s*album\.year/);
+  assert.equal((mobileSource.match(/\[(?:artist, )?albumShownYear\(album\)/g) || []).length, 2, 'both mobile header layouts');
+  assert.doesNotMatch(mobileSource, /album\.display_year\s*\|\|\s*album\.year/, 'no caller bypasses the helper');
+});
+
+test('an album shows its remaster or remix year in parentheses after the original year', () => {
+  const context = loadComponents();
+  assert.equal(context.albumShownYear({ year: '1976', display_edition_year: '2001' }), '1976 (2001)');
+  assert.equal(context.albumShownYear({ year: '2011', display_year: '1977', display_edition_year: '2011' }), '1977 (2011)');
+  assert.equal(context.albumShownYear({ year: '1970' }), '1970');
+  assert.equal(context.albumShownYear({ display_edition_year: '2001' }), '', 'no second year without a first');
+  assert.equal(context.albumShownYear({}), '');
+});
+
+test('cards show the second year through the same helper', () => {
+  const gridSource = fs.readFileSync(
+    path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'virtual-artist-grid.js'), 'utf8');
+  assert.match(gridSource, /const displayYear = albumShownYear\(album\);/);
+  assert.match(gridSource, /String\(album\?\.display_edition_year \|\| ''\)/, 'the card re-renders when it changes');
 });
 
 test('album details show the MusicBrainz release type, else the local tag', () => {

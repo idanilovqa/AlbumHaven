@@ -16,7 +16,7 @@ function getAlbumCardVersionKey(album) {
 function albumCardHtml(album, options = {}) {
   // An applied MusicBrainz data correction (display_title, S4) shows in place of the tag.
   const displayName = album?.display_title || album?.display_name || album?.name || '';
-  const displayYear = album?.display_year || album?.year || '';
+  const displayYear = albumShownYear(album);
   const albumMissing = String(album?.inventory_status || '').trim().toLowerCase() === 'missing';
   const summary = getAlbumCardSummary(album);
   const rating = getAlbumCardRating(album);
@@ -143,6 +143,7 @@ function getAlbumCardRenderKey(album) {
     String(album?.album_artist || ''),
     String(album?.year || ''),
     String(album?.display_year || ''),
+    String(album?.display_edition_year || ''),
     String(album?.musicbrainz_genre || ''),
     String(album?.title_latin || ''),
     galleryRomanizedArtistName(album?.album_artist),

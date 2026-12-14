@@ -261,6 +261,7 @@ test('pathless CUE metadata applies through database corrections instead of medi
 });
 const albumUiComponentSources = [
   'gallery-main-components.js',
+  'gallery-card-component.js',
   'alert-components.js',
   'album-artbox.js',
   'album-details-components.js',

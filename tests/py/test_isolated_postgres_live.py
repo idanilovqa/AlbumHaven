@@ -388,18 +388,33 @@ def _clone_first_album_rows(connection, albums, *, artists=1500, artist_digits=4
         values = [by_reference.get(row["column_name"]) or renamed(f"template.{row['column_name']}", row["data_type"])
                   for row in columns]
         template_rows = connection.execute(f"select count(*) as n from ({template}) template").fetchone()["n"]
-        inserted = connection.execute(
-            f"""insert into library.{table} ({", ".join(row["column_name"] for row in columns)})
-                select {", ".join(values)}
-                from ({template}) template
-                cross join lateral (
-                  select 'Artist ' || lpad((i %% %(artists)s)::text, %(digits)s, '0') as artist,
-                    'Album ' || lpad(i::text, greatest(5, length(i::text)), '0') as album
-                  from generate_series(1, %(last)s) i
-                ) copy""",
-            {"last": last, "artists": artists, "digits": artist_digits},
-        ).rowcount
+        with connection.transaction():
+            for trigger in _REPEATED_CLONE_MARKS.get(table, ()):
+                connection.execute(f"alter table library.{table} disable trigger {trigger}")
+            inserted = connection.execute(
+                f"""insert into library.{table} ({", ".join(row["column_name"] for row in columns)})
+                    select {", ".join(values)}
+                    from ({template}) template
+                    cross join lateral (
+                      select 'Artist ' || lpad((i %% %(artists)s)::text, %(digits)s, '0') as artist,
+                        'Album ' || lpad(i::text, greatest(5, length(i::text)), '0') as album
+                      from generate_series(1, %(last)s) i
+                    ) copy""",
+                {"last": last, "artists": artists, "digits": artist_digits},
+            ).rowcount
+            for trigger in _REPEATED_CLONE_MARKS.get(table, ()):
+                connection.execute(f"alter table library.{table} enable trigger {trigger}")
         assert inserted == last * template_rows, table
+
+
+# Row triggers a clone skips, each re-enabled in the transaction that disabled it: every copied album's own insert
+# already journals it (local_albums_relation_dirty), so its tracks' and files' marks of that album repeat it in the
+# same transaction; and a track of an album is never loose, so the Loose Tracks trigger marks none of them. They
+# cost about 1.5 ms of a copied file's 3.4 ms (PR Gates 49194029882: 160,000 tracks took 400 s).
+_REPEATED_CLONE_MARKS = {
+    "local_tracks": ("local_tracks_relation_dirty",),
+    "local_track_files": ("local_files_relation_dirty", "local_track_files_loose_track_inserted"),
+}
 
 
 @pytest.fixture

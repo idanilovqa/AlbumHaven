@@ -2293,9 +2293,8 @@ def test_index_logs_actual_bootstrap_counts(app, monkeypatch):
         event["template_worker_wait_ms"] + event["template_work_elapsed_ms"])
 
 def test_pending_gallery_bootstrap_renders_the_pending_shell_and_hydrates_without_scan(app, monkeypatch):
-    """Audit 2026-12-09 H4/H6: before the gallery is published, / renders the pending shell (formerly a bounded
-    preview read from the whole library) and hydrates from /view-data, which answers pending until then; it never
-    starts a scan."""
+    """Audit 2026-12-09 H4/H6: before the gallery is published and with no artist to preview, / renders the pending
+    shell and hydrates from /view-data, which answers pending until then; it never starts a scan."""
     from music_app.routes import web_asgi
 
     original_builder = web_asgi._build_postgres_root_startup_view
@@ -2311,6 +2310,10 @@ def test_pending_gallery_bootstrap_renders_the_pending_shell_and_hydrates_withou
             calls.append(query_params.get("gallery_page_size"))
             raise web_asgi.GalleryProjectionPending("not ready")
 
+        def build_first_start_preview_payload(self, *, query_params):
+            calls.append("first-start")
+            return None
+
     monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", PendingRepository)
     monkeypatch.setattr(web_asgi.state_service, "start_background_refresh_for_state",
                         lambda *_a, **_k: pytest.fail("pending projection started a scan"))
@@ -2318,7 +2321,7 @@ def test_pending_gallery_bootstrap_renders_the_pending_shell_and_hydrates_withou
     status, _, body = _run_asgi_request(asgi_app, "GET", "/")
     assert status == 200
     payload = _extract_bootstrap_payload_from_shell(body)
-    assert calls == ["8"]
+    assert calls == ["8", "first-start"]
     assert payload["initial_view"]["gallery_projection_pending"] is True
     assert payload["initial_view"]["artist_groups"] == []
     assert payload["initial_view"]["artists_sidebar"] == []
@@ -2328,6 +2331,46 @@ def test_pending_gallery_bootstrap_renders_the_pending_shell_and_hydrates_withou
     assert "/view-data" in hydration["endpoint"]
     assert asgi_app.state.library_state["cold_scan_pending"] is False
     assert asgi_app.state.library_state["cold_scan_handoff_status"] == "idle"
+
+
+def test_first_start_bootstrap_shows_the_first_artists_before_the_gallery_is_published(app, monkeypatch):
+    """FTC-GALLERY-STARTUP-008P: on the first start after a deploy, before the gallery is first published, / shows the
+    first artists (read through their index, 0379) as a startup preview and hydrates from /view-data; no scan."""
+    from music_app.routes import web_asgi
+
+    original_builder = web_asgi._build_postgres_root_startup_view
+    _configure_selected_postgres_empty_root_bootstrap(monkeypatch, web_asgi)
+    monkeypatch.setattr(web_asgi, "_build_postgres_root_startup_view", original_builder)
+    group = {"artist": "Aardvark", "artist_display": "Aardvark", "sections": [],
+             "albums": [{"key": "aardvark-first", "title": "First", "artist": "Aardvark", "tracks": []}]}
+
+    class FirstStartRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_root_startup_preview_payload(self, *, query_params, library_state):
+            raise web_asgi.GalleryProjectionPending("not ready")
+
+        def build_first_start_preview_payload(self, *, query_params):
+            assert "gallery_page_size" not in query_params
+            return {"artist_groups": [group], "primary_artist_groups": [group], "family_artist_groups": [],
+                    "artists_sidebar": [{"artist": "Aardvark", "artist_display": "Aardvark", "count": 1}],
+                    "artists_sidebar_start": 0, "album_count": 1, "artist_count": 1,
+                    "payload_tier": "startup_preview", "initial_view_partial": True}
+
+    monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", FirstStartRepository)
+    monkeypatch.setattr(web_asgi.state_service, "start_background_refresh_for_state",
+                        lambda *_a, **_k: pytest.fail("the first-start preview started a scan"))
+    asgi_app = _make_asgi_app(app)
+    status, _, body = _run_asgi_request(asgi_app, "GET", "/")
+    assert status == 200
+    payload = _extract_bootstrap_payload_from_shell(body)
+    assert not payload["initial_view"].get("gallery_projection_pending")
+    assert [item["artist"] for item in payload["initial_view"]["artists_sidebar"]] == ["Aardvark"]
+    assert [album["key"] for album in payload["initial_view"]["artist_groups"][0]["albums"]] == ["aardvark-first"]
+    assert payload["bootstrap"]["startupPreview"]["mode"] == "fresh_preview"
+    assert payload["bootstrap"]["startupHydration"]["required"] is True
+    assert asgi_app.state.library_state["cold_scan_pending"] is False
 
 
 def test_pending_edit_scope_is_per_account_and_library_and_empty_when_signed_out():

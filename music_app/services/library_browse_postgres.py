@@ -1487,6 +1487,16 @@ class PostgresLibraryBrowseRepository:
                 connection_stack.close()
         # The projection already counts missing albums under their artists; the tree's first window only.
         artists_sidebar, album_count, artist_count = projected_sidebar
+        return self._root_preview_payload(
+            view_state, preview_artist_groups, artists_sidebar=artists_sidebar, album_count=album_count,
+            artist_count=artist_count, support_state=support_state, payload_tier="sidebar",
+        )
+
+    def _root_preview_payload(
+        self, view_state, preview_artist_groups, *, artists_sidebar, album_count, artist_count, support_state,
+        payload_tier,
+    ) -> dict[str, object]:
+        """The root's partial first screen: these artist groups under the tree's first rows."""
         payload = {
             "surface": _build_view_surface_payload("albums"),
             "shell_layout": _build_shell_layout_payload(
@@ -1528,7 +1538,7 @@ class PostgresLibraryBrowseRepository:
             "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
             "viewer_opinion_preferences": build_viewer_opinion_preferences_payload({}),
             "popularity_browse": build_popularity_browse_payload(viewer_opinion_preferences={}),
-            "payload_tier": "sidebar",
+            "payload_tier": payload_tier,
             "initial_view_partial": True,
             "persistence_backend": PERSISTENCE_BACKEND_POSTGRES,
             "persistence_seam": _LIBRARY_BROWSE_SEAM_ID,
@@ -1539,6 +1549,67 @@ class PostgresLibraryBrowseRepository:
             preview_artist_groups,
         )
         return payload
+
+    def build_first_start_preview_payload(
+        self,
+        *,
+        query_params: Mapping[str, object] | None = None,
+    ) -> dict[str, object] | None:
+        """The root's first screen before its gallery is first published (FTC-GALLERY-STARTUP-008P): the first
+        artists in sort order, read through their index (0379) until six have a visible album, and a few of their
+        albums by key. None when the library has no such artist. The page replaces it once the gallery is
+        published; it never counts or sorts the library (audit 2026-12-09 H4)."""
+        view_state = _root_sidebar_view_state(query_params)
+        connection_stack = ExitStack()
+        connection = connection_stack.enter_context(self._browse_connection_context())
+        try:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            _plan_keyed_reads(connection)
+            preview_artists = [
+                str(_row_mapping(row).get("artist_name") or "").strip()
+                for row in connection.execute(
+                    _first_start_artist_names_sql(_STARTUP_PREVIEW_ARTIST_LIMIT), _root_sidebar_params(view_state),
+                ).fetchall()
+            ]
+            preview_artists = [artist for artist in preview_artists if artist]
+            if not preview_artists:
+                return None
+            relation_alias_maps = self._load_keyed_alias_maps(connection=connection)
+            root_alias_to_canonical = _root_alias_view(relation_alias_maps)
+            include_alias_names(relation_alias_maps, preview_artists)
+            preview_rows = _canonicalize_artist_rows(
+                _with_alias_names(relation_alias_maps, self._load_selected_artist_preview_rows(
+                    preview_artists, view_state, connection=connection,
+                )),
+                root_alias_to_canonical,
+            )
+            preview_artist_groups = _root_album_browse_artist_groups(preview_rows)[:_STARTUP_PREVIEW_ARTIST_LIMIT]
+            artists_sidebar = [
+                {"artist": group["artist"], "artist_display": group["artist_display"], "count": len(group["albums"])}
+                for group in preview_artist_groups
+            ]
+            _keep_preview_albums(preview_artist_groups, _SEARCH_PREVIEW_ALBUM_LIMIT)
+            self._attach_duplicate_sources(
+                _album_payloads_from_groups(preview_artist_groups), indexed=True, connection=connection,
+            )
+            self._apply_private_album_rating_overlays(
+                _album_payloads_from_groups(preview_artist_groups), source_rows=preview_rows, connection=connection,
+            )
+            support_state = self._inventory_repository.load_support_state(connection=connection)
+        finally:
+            try:
+                rollback = getattr(connection, "rollback", None)
+                if callable(rollback):
+                    rollback()
+            finally:
+                connection_stack.close()
+        if not preview_artist_groups:
+            return None
+        return self._root_preview_payload(
+            view_state, preview_artist_groups, artists_sidebar=artists_sidebar,
+            album_count=sum(len(group["albums"]) for group in preview_artist_groups),
+            artist_count=len(preview_artist_groups), support_state=support_state, payload_tier="startup_preview",
+        )
 
     def build_projected_root_sidebar_payload(
         self,
@@ -11281,6 +11352,56 @@ def _plan_keyed_reads(connection) -> None:
     connection.execute("SET LOCAL enable_seqscan = off")
 
 
+# The first-start preview's artist order; 0379 indexes these expressions verbatim (test_postgres_migrations).
+_FIRST_START_ARTIST_ORDER = (
+    "regexp_replace(translate(lower(coalesce(nullif(sort_name, ''), name)), U&'\\2018\\2019', U&'\\0027\\0027'), "
+    "'^[[:punct:][:space:]]+', '')",
+    "coalesce(nullif(sort_name, ''), name)",
+    "regexp_replace(translate(lower(name), U&'\\2018\\2019', U&'\\0027\\0027'), '^[[:punct:][:space:]]+', '')",
+    "name",
+)
+
+
+def _first_start_artist_names_sql(limit: int) -> str:
+    """The first ``limit`` artists in sort order with a visible album, walking 0379's index: each candidate's
+    albums are looked up by key (offset 0), and the walk stops at the last one kept."""
+    return f"""
+        select name as artist_name
+        from library.local_artists
+        where library_id = (
+            select library.libraries.id
+            from app.bootstrap_owners
+            join library.libraries
+              on library.libraries.owner_account_id = app.bootstrap_owners.account_id
+             and library.libraries.name = 'Local Library'
+             and library.libraries.library_kind = 'local'
+            where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+            limit 1
+          )
+          and exists (
+            select 1
+            from library.local_album_featured_artists featured
+            join library.local_albums album
+              on album.id = featured.album_id
+             and ({_visible_album_clause("album")})
+            where featured.artist_id = library.local_artists.id
+            offset 0
+          )
+        order by {", ".join(_FIRST_START_ARTIST_ORDER)}
+        limit {max(1, int(limit))}
+    """
+
+
+def _keep_preview_albums(artist_groups: list[dict[str, object]], limit: int) -> None:
+    """Each artist's first album, then the others in their groups' order, ``limit`` albums in all."""
+    kept = [group["albums"][:1] for group in artist_groups]
+    room = limit - sum(len(albums) for albums in kept)
+    for group, albums in zip(artist_groups, kept):
+        extra = group["albums"][1:1 + max(0, room)]
+        room -= len(extra)
+        group["albums"] = albums + extra
+
+
 def _balanced_preview_entries(entries, limit: int) -> list[dict[str, object]]:
     """Each artist's first entry, then the earliest others by year, title and key, ``limit`` albums in all."""
     first, others = {}, []
@@ -11861,11 +11982,17 @@ def _selected_artist_preview_sql() -> str:
             library.local_albums.library_id,
             library.local_albums.id as album_id
           from target_artists
-          join library.local_album_featured_artists
-            on library.local_album_featured_artists.library_id = target_artists.library_id
-           and library.local_album_featured_artists.artist_id = target_artists.id
+          -- Each artist's credits by its key (offset 0): a join lets the planner read every credit of the
+          -- library and hash them to the few artists.
+          cross join lateral (
+            select featured.album_id
+            from library.local_album_featured_artists featured
+            where featured.library_id = target_artists.library_id
+              and featured.artist_id = target_artists.id
+            offset 0
+          ) as featured
           join library.local_albums
-            on library.local_albums.id = library.local_album_featured_artists.album_id
+            on library.local_albums.id = featured.album_id
            and ({_visible_album_clause("library.local_albums")})
         ),
         {_eligible_album_tracks_cte_sql(candidate_albums_only=True)},

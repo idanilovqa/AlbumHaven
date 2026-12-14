@@ -666,9 +666,16 @@ def _build_postgres_root_startup_view(
             library_state=library_state,
         )
     except GalleryProjectionPending:
-        # Before the owners first publish the gallery, the page renders its pending shell and asks /view-data,
-        # which answers pending until then; it never reads the library itself (audit 2026-12-09 H4, H6).
-        return _pending_root_view(config, query_args), None, round((time.perf_counter() - payload_started_at) * 1000, 2)
+        # Before the owners first publish the gallery, the albums page shows the first artists, read through their
+        # index (FTC-GALLERY-STARTUP-008P); with none, the pending shell. Either asks /view-data, which answers
+        # pending until the gallery is published; neither reads the whole library (audit 2026-12-09 H4, H6).
+        payload = (
+            None if str(query_args.get("surface") or "").strip().casefold() == "home"
+            else repository.build_first_start_preview_payload(query_params=preview_query_params)
+        )
+        if payload is None:
+            return (_pending_root_view(config, query_args), None,
+                    round((time.perf_counter() - payload_started_at) * 1000, 2))
     initial_view = build_initial_view_preview(payload)
     preview_sidebar = [
         dict(item)

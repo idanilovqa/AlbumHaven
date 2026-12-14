@@ -478,7 +478,6 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
     assert migration_names[-154:] == [
-        "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
         "0044_create_tag_edit_intents.sql",
@@ -632,6 +631,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0374_page_gallery_artist_tree.sql",
         "0377_skip_repeated_relation_album_marks.sql",
         "0378_index_casefold_sensitive_track_files.sql",
+        "0379_index_local_artist_sort_order.sql",
     ]
 
 
@@ -650,6 +650,19 @@ def test_casefold_sensitive_index_predicate_is_the_pg17_duplicate_read_filter():
 
     assert f"on library.local_track_files (track_id) where {predicate};" in flat(source)
     assert predicate in flat(_duplicate_candidate_album_ids_for_keys_sql()).replace("files.", "")
+
+
+def test_first_start_artist_index_is_the_preview_read_order():
+    """0379: the first-start preview walks the index only while the index's expressions are its ORDER BY verbatim."""
+    from music_app.services.library_browse_postgres import _FIRST_START_ARTIST_ORDER, _first_start_artist_names_sql
+
+    def flat(sql):
+        return " ".join(re.sub(r"--.*", " ", sql).split())
+
+    order = ", ".join(_FIRST_START_ARTIST_ORDER)
+    source = (MIGRATIONS_DIR / "0379_index_local_artist_sort_order.sql").read_text(encoding="utf-8")
+    assert f"on library.local_artists ( library_id, {flat(order)} );" in flat(source)
+    assert f"order by {flat(order)} limit 6" in flat(_first_start_artist_names_sql(6))
 
 
 def test_gallery_membership_statistics_migration_analyzes_only_after_a_full_seed():

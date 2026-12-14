@@ -281,10 +281,14 @@ def _stale_gallery(app):
 
 
 def test_live_routes_answer_pending_or_stale_without_reading_the_library(published_library, monkeypatch):
-    """H2, H4, H5, H6: before the gallery is published, a route answers pending (pages render their pending shell);
-    while it is a generation behind, the last published header answers. Neither reads the library."""
+    """H2, H4, H5, H6: before the gallery is published, a route answers pending (pages render their pending shell,
+    the albums page its first artists through their index, 0379, FTC-GALLERY-STARTUP-008P); while it is a generation
+    behind, the last published header answers. None reads the library."""
     def pending_shell(app, body):
         assert b"Album 00000" not in body
+
+    def first_artists(app, body):
+        assert b"Album 00000" in body and b"Artist 00005" in body and b"Artist 00006" not in body
 
     def measured(app):
         results = {}
@@ -294,7 +298,7 @@ def test_live_routes_answer_pending_or_stale_without_reading_the_library(publish
         results["home counts, stale header"] = measure(
             monkeypatch, app, "/home-data", {"omit_sidebar": "1"}, check=_counts_check)
         _unpublished_gallery(app)
-        results["root page, pending"] = measure(monkeypatch, app, "/", check=pending_shell)
+        results["root page, first start"] = measure(monkeypatch, app, "/", check=first_artists)
         results["home page, pending"] = measure(monkeypatch, app, "/", {"surface": "home"}, check=pending_shell)
         results["news page, pending"] = measure(monkeypatch, app, "/news", check=pending_shell)
         results["view-data page, pending"] = measure(
@@ -310,7 +314,7 @@ def test_live_routes_answer_pending_or_stale_without_reading_the_library(publish
 
     run = _scale_pair(published_library, monkeypatch, measured, sizes=(FULL_PAGE_SMALL, PRODUCTION))
     tree = ("sidebar tier, stale header", "home counts, stale header")
-    for name in (*tree, "root page, pending", "home page, pending", "news page, pending", "view-data page, pending",
+    for name in (*tree, "root page, first start", "home page, pending", "news page, pending", "view-data page, pending",
                  "sidebar tier, pending", "home counts, pending", "view-data page, no projection state"):
         budgets = {"scanned_rows": PAGE_SCANNED_ROWS}
         growth = ("scanned_rows", TREE_GROWTH if name in tree else 0)

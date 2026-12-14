@@ -610,9 +610,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Five shards: four ran 27 minutes each, with about 4 minutes of setup (PR Gates 46973386404), near the
-        # 30-minute step; five leave each about 19 minutes of tests.
-        shard: [1, 2, 3, 4, 5]
+        # Six shards: four ran 27 minutes each, with about 4 minutes of setup (PR Gates 46973386404), near the
+        # 30-minute step; the real-Postgres read contracts at production library sizes (audit 2026-12-09) took
+        # the tests from about 82 to 136 minutes (PR Gates 49194029882), so six leave each about 23 (owner,
+        # 2026-12-14).
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - name: Checkout
         uses: actions/checkout@v5

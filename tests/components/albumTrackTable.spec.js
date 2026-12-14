@@ -63,7 +63,7 @@ for (const width of [390, 960]) {
       window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
       window.ButtonComponent = { renderIconSvg: () => '' };
     });
-    for (const file of ['running-line.js', 'compact-data-table.js', 'album-track-table.js']) {
+    for (const file of ['running-line.js', 'compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
       await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', file) });
     }
     await page.evaluate(() => {
@@ -254,6 +254,7 @@ async function mountAlbumDetailsComponents(page) {
     host.innerHTML = buildAlbumDetailsHeaderActionsHtml();
   });
   await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app', 'static', 'js', 'runtime', 'compact-data-table.js') });
+  await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app', 'static', 'js', 'runtime', 'player-track-source.js') });
   await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app', 'static', 'js', 'runtime', 'album-track-table.js') });
   await page.locator('#table-host').evaluate((host) => {
     host.innerHTML = buildAlbumTrackTableHtml({
@@ -268,6 +269,30 @@ async function mountAlbumDetailsComponents(page) {
     });
   });
 }
+
+test('drag selection ends when the pointer is released outside the shared table', async ({ page }) => {
+  await mountAlbumDetailsComponents(page);
+  await page.locator('#table-host').evaluate((host) => {
+    window.__trackSelectionController = new TrackSelectionController(host);
+  });
+  const rows = page.locator('[data-track-row-path]');
+  const first = await rows.nth(0).boundingBox();
+  const second = await rows.nth(1).boundingBox();
+  const fourth = await rows.nth(3).boundingBox();
+  const table = await page.locator('.album-track-table').boundingBox();
+
+  await page.mouse.move(first.x + first.width / 2, first.y + first.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(second.x + second.width / 2, second.y + second.height / 2);
+  await page.mouse.move(Math.max(1, table.x - 8), second.y + second.height / 2);
+  await page.mouse.up();
+  await page.mouse.move(fourth.x + fourth.width / 2, fourth.y + fourth.height / 2);
+
+  await expect(page.locator('.album-track-table__row--selected')).toHaveCount(2);
+  await expect(rows.nth(0)).toHaveClass(/album-track-table__row--selected/);
+  await expect(rows.nth(1)).toHaveClass(/album-track-table__row--selected/);
+  await expect(rows.nth(3)).not.toHaveClass(/album-track-table__row--selected/);
+});
 
 for (const width of [960, 390]) {
   test(`explicit bonus duration summaries remain visible in the shared frame at ${width}px`, async ({ page }, testInfo) => {
@@ -525,7 +550,7 @@ test('decoded Album Details artwork stays square and visible while only tracks s
     for (const cssPath of [baseLayoutCssPath, buttonComponentCssPath, compactDataTableCssPath, albumTrackTableCssPath, albumDetailsComponentsCssPath, trackModalCssPath,
       path.join(repositoryRoot, 'music_app/static/css/runtime/album-artbox-and-gallery-card.css')]) await page.addStyleTag({ path: cssPath });
     await page.addScriptTag({ content: `function escapeHtml(value) { return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'); }` });
-    for (const file of ['button-component.js', 'runtime/compact-data-table.js', 'runtime/album-track-table.js']) await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js', file) });
+    for (const file of ['button-component.js', 'runtime/compact-data-table.js', 'runtime/player-track-source.js', 'runtime/album-track-table.js']) await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js', file) });
     await page.locator('#table-host').evaluate((host, count) => {
       host.innerHTML = buildAlbumTrackTableHtml({ groups: [{ tracks: Array.from({ length: count }, (_, i) => ({ path: `track-${i}`, title: `Track ${i + 1}`, trackNumber: i + 1, duration: '3:00' })) }], totalLength: '15m' });
     }, trackCount);
@@ -628,7 +653,7 @@ for (const pinned of [false, true]) {
       await page.addStyleTag({ path: cssPath });
     }
     await page.addScriptTag({ content: `function escapeHtml(value) { return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'); }` });
-    for (const file of ['button-component.js', 'runtime/compact-data-table.js', 'runtime/album-track-table.js']) await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js', file) });
+    for (const file of ['button-component.js', 'runtime/compact-data-table.js', 'runtime/player-track-source.js', 'runtime/album-track-table.js']) await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js', file) });
     await page.locator('#tracks').evaluate((host) => {
       const tracks = (disc, count, match) => Array.from({ length: count }, (_, i) => ({
         path: `cd${disc}-${i}`, title: `CD ${disc} Track ${i + 1}`, trackNumber: i + 1, duration: '3:00', isSearchMatch: match,
@@ -683,7 +708,7 @@ test('a phone pinch size grows the whole track table at the page width, ellipsiz
     window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
     window.ButtonComponent = { renderIconSvg: () => '' };
   });
-  for (const file of ['compact-data-table.js', 'album-track-table.js']) {
+  for (const file of ['compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
     await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', file) });
   }
   await page.evaluate(() => {

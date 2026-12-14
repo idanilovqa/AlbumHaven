@@ -1,8 +1,11 @@
-/** Observe real requests and apply browser-native network conditions, never route mocks. */
-export async function observeAlbumDetailsRequests(page) {
+/**
+ * Observe real requests and apply browser-native network conditions, never route mocks. `keepBrowserCache`: leave the
+ * browser cache on, so a picture already decoded on the page draws at once as it does for a user (FTC-ALBUM-DETAILS-045).
+ */
+export async function observeAlbumDetailsRequests(page, { keepBrowserCache = false } = {}) {
   const session = await page.context().newCDPSession(page);
   await session.send('Network.enable');
-  await session.send('Network.setCacheDisabled', { cacheDisabled: true });
+  if (!keepBrowserCache) await session.send('Network.setCacheDisabled', { cacheDisabled: true });
   const records = [];
   const byRequest = new Map();
   const onRequest = (request) => {

@@ -1594,3 +1594,52 @@ test('scan stage elapsed detail uses independent stage and cover timers', () => 
   assert.equal(scanStageElapsedDetail({ covers_elapsed_seconds: 3661 }, 'covers'), 'elapsed 1h 01m');
   assert.equal(scanStageElapsedDetail({}, 'relations'), '');
 });
+
+test('a track row matches a search by its title or by the artist it shows', () => {
+  const context = loadHelpers();
+  const { searchMatchesTrackRow } = context;
+  context.state.view = { query: 'gold' };
+  context.rememberSearchHighlights({ query: 'gold', texts: { 'Bobby Goldsboro': [[6, 10]], 'Golden Rules': [[0, 4]] } });
+  assert.equal(searchMatchesTrackRow('Summer (The First Time)', 'Bobby Goldsboro'), true);
+  assert.equal(searchMatchesTrackRow('Golden Rules', ''), true);
+  assert.equal(searchMatchesTrackRow('Band Played The Boogie', 'CSS'), false);
+});
+
+test('the artist tree never highlights artist names, only track names are highlighted', () => {
+  const context = loadHelpers();
+  const view = { query: 'sal' };
+  context.state.view = view;
+  context.rememberSearchHighlights({ query: 'sal', texts: { 'Alas de Sal': [[8, 11]] } });
+  const artists = [{ artist: 'Alas de Sal', artist_display: 'Alas de Sal', count: 1 }];
+  const html = context.buildSidebarHtml(view, artists, { showAllArtistsOverride: false });
+  assert.match(html, />Alas de Sal</);
+  assert.doesNotMatch(html, /<mark/);
+});
+
+test('texts shown outside a search response are asked once, and misses are remembered', async () => {
+  const context = loadHelpers();
+  const requests = [];
+  context.state.view = { query: 'sal' };
+  context.fetch = async (url, init) => {
+    requests.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, json: async () => ({ ok: true, search_highlights: { query: 'sal', texts: { 'Alas de Sal': [[8, 11]] } } }) };
+  };
+  assert.equal(await context.requestSearchHighlights(['Alas de Sal', 'Spark', 'Spark', '']), true);
+  assert.deepEqual(requests, [{ url: '/search/highlights', body: { q: 'sal', texts: ['Alas de Sal', 'Spark'] } }]);
+  assert.deepEqual(context.searchHighlightRanges('Alas de Sal'), [[8, 11]]);
+  assert.equal(context.searchHighlightRanges('Spark'), null);
+  assert.equal(await context.requestSearchHighlights(['Spark', 'Alas de Sal']), false);
+  assert.equal(requests.length, 1);
+});
+
+test('a new search keeps track-title highlights that arrived before its view replaced the previous search', () => {
+  const context = loadHelpers();
+  context.state.view = { query: 'old' };
+  context.rememberSearchHighlights({ query: 'old', texts: { Oldies: [[0, 3]] } });
+  assert.deepEqual(context.searchHighlightRanges('Oldies'), [[0, 3]]);
+  context.rememberSearchHighlights({ query: 'sal', texts: { 'Salt and Sal': [[0, 3], [9, 12]] } });
+  assert.equal(context.searchHighlightRanges('Salt and Sal'), null);
+  context.state.view = { query: 'sal' };
+  assert.deepEqual(context.searchHighlightRanges('Salt and Sal'), [[0, 3], [9, 12]]);
+  assert.equal(context.searchHighlightRanges('Oldies'), null);
+});

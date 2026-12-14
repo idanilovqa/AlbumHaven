@@ -63,6 +63,134 @@ def test_unrelated_context_change_preserves_inflight_local_cover_result(event_ki
             connection.execute("delete from library.local_cover_inventories where root_path=any(%s::text[])", ([root_key(root) for root in roots],))
 
 
+def test_a_listing_stored_before_picture_signatures_is_listed_again_once_and_alone():
+    """Owner 2026-12-08: Cover Look Up compares stored picture signatures. A folder listed before they
+    existed is read again, once, when it is opened; no other folder is touched and nothing is
+    recomputed for a request."""
+    if not os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV) or not os.environ.get(isolatedPostgres.RUNTIME_DATABASE_ENV):
+        pytest.skip("Dedicated isolated Postgres URLs are required.")
+    setup_url, runtime_url = isolatedPostgres.resolve_isolated_database_urls()
+    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    repository = LocalCoverInventoryRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url, "_library_root_paths_snapshot": (Path("/"),)},
+        connect=isolatedPostgres._connect,
+    )
+    parent = Path(f"/signatures-{uuid4()}")
+    old, signed, neighbour = parent / "old", parent / "signed", parent / "neighbour"
+    roots = [old, signed, neighbour]
+
+    def revision(root):
+        with isolatedPostgres._connect(setup_url) as connection:
+            return connection.execute(
+                "select revision, indexed_revision from library.local_cover_inventories where root_path=%s",
+                (root_key(root),),
+            ).fetchone()
+
+    try:
+        for root, candidates in (
+            (old, [{"path": str(old / "cover.jpg"), "sha256": "a" * 64}]),
+            (signed, [{"path": str(signed / "cover.jpg"), "sha256": "b" * 64, "picture_signature": None}]),
+            (neighbour, [{"path": str(neighbour / "cover.jpg"), "sha256": "c" * 64}]),
+        ):
+            repository.request(root)
+            assert repository.publish(root, 1, candidates)
+
+        assert repository.get(old)["unsigned"] is True
+        assert repository.get(signed)["unsigned"] is False, "an unreadable image's null signature counts as read"
+
+        assert repository.request_picture_signatures(old) is True
+        assert repository.request_picture_signatures(old) is False, "a listing already queued is not marked again"
+        assert repository.request_picture_signatures(signed) is False
+        assert revision(old) == {"revision": 2, "indexed_revision": 1}
+        assert revision(signed) == {"revision": 1, "indexed_revision": 1}
+        assert revision(neighbour) == {"revision": 1, "indexed_revision": 1}
+        assert repository.get(old)["available"] is True, "the stored listing still answers while it is read again"
+    finally:
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(
+                "delete from library.local_cover_inventories where root_path=any(%s::text[])",
+                ([root_key(root) for root in roots],),
+            )
+
+
+def test_the_signature_backfill_walks_listings_once_in_key_batches_and_then_keeps_to_its_marker():
+    """Owner 2026-12-08 (0363): a one-time pass marks the unsigned listings to be read again, a primary-key batch
+    at a time; a batch read again after an interruption marks nothing twice; the completion marker ends it."""
+    if not os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV) or not os.environ.get(isolatedPostgres.RUNTIME_DATABASE_ENV):
+        pytest.skip("Dedicated isolated Postgres URLs are required.")
+    setup_url, runtime_url = isolatedPostgres.resolve_isolated_database_urls()
+    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    repository = LocalCoverInventoryRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url, "_library_root_paths_snapshot": (Path("/"),)},
+        connect=isolatedPostgres._connect,
+    )
+    parent = Path(f"/signature-backfill-{uuid4()}")
+    unsigned, signed, empty, queued = (parent / name for name in ("a-unsigned", "b-signed", "c-empty", "d-queued"))
+    ours = {root_key(root): root for root in (unsigned, signed, empty, queued)}
+
+    def state():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return connection.execute(
+                """select after_root_path, walked_folders, total_folders, completed_at
+                   from library.local_cover_signature_backfill""",
+            ).fetchone()
+
+    def revisions():
+        with isolatedPostgres._connect(setup_url) as connection:
+            rows = connection.execute(
+                "select root_path, revision, indexed_revision from library.local_cover_inventories "
+                "where root_path=any(%s::text[])", (list(ours),),
+            ).fetchall()
+        return {row["root_path"]: (row["revision"], row["indexed_revision"]) for row in rows}
+
+    try:
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("delete from library.local_cover_signature_backfill")
+        for root, candidates in (
+            (unsigned, [{"path": str(unsigned / "cover.jpg"), "sha256": "a" * 64}]),
+            (signed, [{"path": str(signed / "cover.jpg"), "sha256": "b" * 64, "picture_signature": None}]),
+            (empty, []),
+            (queued, [{"path": str(queued / "cover.jpg"), "sha256": "d" * 64}]),
+        ):
+            repository.request(root)
+            assert repository.publish(root, 1, candidates)
+        with isolatedPostgres._connect(setup_url) as connection:  # a change already queued it to be read again
+            connection.execute("update library.local_cover_inventories set revision = revision + 1 where root_path = %s",
+                               (root_key(queued),))
+        assert revisions()[root_key(queued)] == (2, 1)
+
+        returned, batches = [], 0
+        while (batch := repository.next_signature_backfill_batch(2)) is not None:
+            batches += 1
+            assert batches < 10_000
+            assert batch["walked"] <= 2
+            again = repository.next_signature_backfill_batch(2)  # an interrupted pass reads its batch again
+            assert again == batch, "the cursor moves only past a batch whose folders were listed"
+            returned.extend(root for root in batch["roots"] if root in ours)
+            repository.advance_signature_backfill(batch["through"], batch["walked"])
+
+        assert sorted(returned) == sorted(root_key(root) for root in (unsigned, queued)), "each unsigned one, once"
+        assert revisions() == {
+            root_key(unsigned): (2, 1),  # marked once, however often its batch was read
+            root_key(signed): (1, 1), root_key(empty): (1, 1),
+            root_key(queued): (2, 1),  # already queued: queued again, not marked again
+        }
+        assert repository.get(unsigned)["available"] is True, "the stored listing answers while it is read again"
+        done = state()
+        assert done["completed_at"] is not None
+        assert done["walked_folders"] == done["total_folders"] >= len(ours)
+
+        assert repository.next_signature_backfill_batch(2) is None
+        assert state() == done, "after the marker a start reads the row and changes nothing"
+        assert revisions()[root_key(unsigned)] == (2, 1)
+    finally:
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("delete from library.local_cover_signature_backfill")
+            connection.execute(
+                "delete from library.local_cover_inventories where root_path=any(%s::text[])", (list(ours),),
+            )
+
+
 def test_parent_subtree_invalidation_preserves_neighbors_and_rejects_inflight_context():
     if not os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV) or not os.environ.get(isolatedPostgres.RUNTIME_DATABASE_ENV):
         pytest.skip("Dedicated isolated Postgres URLs are required.")
@@ -133,11 +261,13 @@ def test_local_inventory_context_revisions_leases_and_confirmed_empty(monkeypatc
         assert pending["retry_in"] is None
         assert 0 < repository.next_pending(root_key(root))["retry_in"] <= 300
         assert repository.publish(root, pending["revision"], [])
-        assert repository.get(root) == {"candidates": [], "error": None, "available": True, "complete": True}
+        assert repository.get(root) == {
+            "candidates": [], "error": None, "available": True, "complete": True, "unsigned": False}
 
         repository.invalidate_paths([str(root / "new-cover.png")])
         assert repository.root_for_tracks(paths) == Path(root_key(root))
-        assert repository.get(root) == {"candidates": [], "error": None, "available": True, "complete": False}
+        assert repository.get(root) == {"candidates": [], "error": None, "available": True, "complete": False,
+                                         "unsigned": False}
         assert repository.publish(root, pending["revision"], []) is False
         repository.invalidate_paths(paths, context_changed=True)
         assert repository.root_for_tracks(paths) is None

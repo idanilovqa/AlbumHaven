@@ -771,10 +771,11 @@ class MusicBrainzCorrectionsPostgresRepository:
         approved: dict[str, set[tuple]] = {}
         if changed:
             library_id = next(iter(changed.values()))["library_id"]
-            keys = sorted(row["album_key"] for row in changed.values())
-            exceptions = excepted_fields(connection, library_id, keys)
+            # The changed albums' keys; ``keys`` stays every given album, which _store_derived syncs below.
+            changed_keys = sorted(row["album_key"] for row in changed.values())
+            exceptions = excepted_fields(connection, library_id, changed_keys)
             for decision in map(_row_mapping, connection.execute(
-                    _APPROVED_SQL, {"library_id": library_id, "album_keys": keys}).fetchall()):
+                    _APPROVED_SQL, {"library_id": library_id, "album_keys": changed_keys}).fetchall()):
                 approved.setdefault(decision["album_key"], set()).add((
                     decision["field"], int(decision["disc_number"]), int(decision["track_number"]),
                     decision["current_value"], decision["proposed_value"]))

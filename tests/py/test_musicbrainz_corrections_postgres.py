@@ -774,6 +774,59 @@ def test_a_release_group_year_row_goes_once_the_tag_year_matches(monkeypatch):
                                   " where album_key = 'rel-else'").fetchone()["n"] == 0
 
 
+def test_an_album_that_loses_its_proposal_in_a_batch_where_another_changed_drops_its_shown_value(monkeypatch):
+    # One refresh batch: rel-else (a release group match) loses its year proposal, so no comparison returns it,
+    # while rel-cedar's signature changes. rel-else's shown year must go all the same.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set release_year = 1994 where album_key = 'rel-else'")
+        _propose(connection, "rel-else", "year", "1994", "1977", "original_year")
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_release_year from library.local_albums"
+                                  " where album_key = 'rel-else'").fetchone()["corrected_release_year"] == 1977
+        connection.execute("delete from library.local_album_musicbrainz_proposals where album_key = 'rel-else'")
+        connection.execute("update library.local_tracks set title = 'song 2' where track_key = 'rel-cedar-2'")
+
+    assert repository.refresh(observed_at=NOW) >= 1, "rel-cedar was compared again in the same batch"
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_release_year from library.local_albums"
+                                  " where album_key = 'rel-else'").fetchone()["corrected_release_year"] is None
+
+
+def test_0394_marks_an_album_showing_a_value_no_row_backs_and_the_refresh_clears_it(monkeypatch):
+    # The value an earlier refresh left behind: rel-else shows a year with no stored row; rel-cedar's shown title
+    # is backed by its own row and stays.
+    from pathlib import Path
+
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set title = 'don''t wander' where track_key = 'rel-cedar-1'")
+    repository.refresh(observed_at=NOW)
+    migration = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+                 / "0394_mark_musicbrainz_corrected_values_without_rows.sql").read_text(encoding="utf-8")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set corrected_release_year = 1983 where album_key = 'rel-else'")
+        shown = connection.execute("select corrected_title from library.local_tracks"
+                                   " where track_key = 'rel-cedar-1'").fetchone()["corrected_title"]
+        assert shown, "rel-cedar-1 shows its corrected title"
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(migration)
+        marked = {row["album_key"] for row in connection.execute(
+            "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+            " join library.local_albums albums on albums.id = marks.album_id").fetchall()}
+    assert marked == {"rel-else"}, "only the album whose shown value no row backs"
+
+    repository.refresh(observed_at=NOW)
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_release_year from library.local_albums"
+                                  " where album_key = 'rel-else'").fetchone()["corrected_release_year"] is None
+        assert connection.execute("select corrected_title from library.local_tracks"
+                                  " where track_key = 'rel-cedar-1'").fetchone()["corrected_title"] == shown
+
+
 def test_a_main_name_row_stored_before_the_credited_name_rule_is_dropped_on_the_next_refresh(monkeypatch):
     # An album keeps its credited name, although its artist's main name is another. Invented names.
     from music_app.services import musicbrainz_corrections_postgres as store

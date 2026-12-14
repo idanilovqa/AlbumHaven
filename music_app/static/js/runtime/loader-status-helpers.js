@@ -107,6 +107,14 @@ function buildLoaderStatusLines(data, options = {}) {
         : `${relationsProgressDetail(data)} (${data.relations_source || 'local'})`,
     });
   }
+  // Migration 0358: the one-time file identity backfill, shown only while it runs.
+  if (data.file_identity_backfill_in_progress) {
+    const count = (value) => Number(value || 0).toLocaleString('en-US');
+    lines.push({
+      title: 'Recording file identities',
+      detail: `${count(data.file_identity_backfill_checked)} of ${count(data.file_identity_backfill_total)}`,
+    });
+  }
   if (data.covers_in_progress || (!data.scan_in_progress && data.covers_phase === 'finished')) {
     const currentFolder = String(data.covers_current_folder_name || '');
     lines.push({

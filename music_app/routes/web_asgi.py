@@ -1026,6 +1026,10 @@ async def favicon() -> Response:
     return Response(status_code=204, headers={"Cache-Control": "public, max-age=86400"})
 
 
+def _live_events_head(request: Request) -> int | None:
+    """Read before the view is built, so a change committed meanwhile is still replayed."""
+    broker = getattr(request.app.state, "library_change_broker", None)
+    return broker.head if broker is not None else None
 def _with_saved_gallery_sources(query_args: Any, layout_context: dict[str, object], user_agent: object) -> Any:
     """A gallery address naming no source opens with the Sources selection the account saved."""
     if (
@@ -1075,6 +1079,7 @@ async def index(request: Request) -> Response:
     query_raw = query_args.get("q", "").strip()
     selected_artist = query_args.get("artist", "").strip()
     refreshed = query_args.get("refreshed") == "1"
+    live_events_head = _live_events_head(request)
     bootstrap_payload, payload_elapsed_ms, startup_preview = await run_in_threadpool(
         _build_bootstrap_payload,
         query_args=query_args,
@@ -1087,6 +1092,7 @@ async def index(request: Request) -> Response:
         request_started_epoch_ms=request_started_epoch_ms,
         defer_selected_artist_startup=True,
     )
+    bootstrap_payload["bootstrap"]["liveEventsHead"] = live_events_head
     bootstrap_elapsed_ms = round((time.perf_counter() - request_started_at) * 1000, 2)
     initial_view = bootstrap_payload.get("initial_view") or {}
     if (
@@ -1227,6 +1233,7 @@ def _build_news_page_payload(request: Request) -> dict[str, object]:
 
 @router.get("/news", response_class=HTMLResponse)
 async def news_center(request: Request) -> Response:
+    live_events_head = _live_events_head(request)
     config = _app_config(request)
     library_state = _library_state(request)
     payload = await run_in_threadpool(_build_news_page_payload, request)
@@ -1236,6 +1243,7 @@ async def news_center(request: Request) -> Response:
             "appVersion": config.get("APP_VERSION", RELEASE_VERSION),
             "requestSurface": "news",
             "resolvedSurface": "news",
+            "liveEventsHead": live_events_head,
             "loadedFromCache": False,
             "initialPayloadTier": "full",
             "partialView": False,
@@ -1294,6 +1302,7 @@ async def bootstrap_data(request: Request) -> JSONResponse:
     query_raw = query_args.get("q", "").strip()
     selected_artist = query_args.get("artist", "").strip()
     refreshed = query_args.get("refreshed") == "1"
+    live_events_head = _live_events_head(request)
     bootstrap_payload, _payload_elapsed_ms, _startup_preview = await run_in_threadpool(
         _build_bootstrap_payload,
         query_args=query_args,
@@ -1305,6 +1314,7 @@ async def bootstrap_data(request: Request) -> JSONResponse:
         refreshed=refreshed,
         request_started_epoch_ms=request_started_epoch_ms,
     )
+    bootstrap_payload["bootstrap"]["liveEventsHead"] = live_events_head
     return JSONResponse(bootstrap_payload)
 
 

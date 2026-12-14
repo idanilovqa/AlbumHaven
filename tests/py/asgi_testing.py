@@ -10,7 +10,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs
@@ -483,9 +483,11 @@ async def run_asgi_request_async(
     client_host: str = "testclient",
     server_host: str = "testserver",
     stays_connected: bool = False,
+    leaving: Callable[[], Awaitable[None]] | None = None,
 ) -> tuple[int, dict[str, str], bytes]:
     """[stays_connected]: the client waits for the whole response, as a server's client does; by default it
-    is gone once its body is sent."""
+    is gone once its body is sent. [leaving]: awaited before the server reads that it is gone, as a loaded
+    server reads a disconnect late."""
     if hasattr(getattr(app, "state", None), "runtime_asset_version"):
         configure_test_bootstrap_actor(app)
     query_string = urlencode(query or {}, doseq=True).encode("ascii")
@@ -529,6 +531,8 @@ async def run_asgi_request_async(
         if request_sent:
             if stays_connected:
                 await responded.wait()
+            elif leaving is not None:
+                await leaving()
             return {"type": "http.disconnect"}
         request_sent = True
         return {"type": "http.request", "body": request_body, "more_body": False}

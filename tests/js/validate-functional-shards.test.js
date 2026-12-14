@@ -2231,6 +2231,47 @@ validatorTest('a failed case reruns once, traced, from its restored media and im
   }
 });
 
+// P9-CI-033 fix d: the worker-account reset is a per-test fixture (baseFixtures.js), so a rerun must hand
+// it what it needs: one worker and the job's environment. Each run here calls the real fixture helper
+// for every case its --grep selects, with that run's --workers and env.
+validatorTest('a declaring case captures and restores its worker-account rows on its rerun too', async () => {
+  const { openWorkerAccountReset } = await import(require('node:url').pathToFileURL(
+    path.join(__dirname, '..', 'e2e', 'helpers', 'workerAccountReset.js'),
+  ).href);
+  const declaring = 'mutates baseline A';
+  const resets = new Map([[declaring, ['app.user_client_layout_preferences']]]);
+  const validator = loadValidator();
+  const resetCalls = [];
+  runImageVariantShard(validator, {
+    playwright(args, options) {
+      const pattern = new RegExp(args[args.indexOf('--grep') + 1]);
+      const workers = Number(args.find((arg) => arg.startsWith('--workers=')).split('=')[1]);
+      const attempt = tracedRerun(options) ? 'rerun' : 'attempt';
+      const run = (mode, tableArgs, input, env) => {
+        resetCalls.push({ attempt, mode, tableArgs, input, python: env.PLAYWRIGHT_PYTHON });
+        return mode === 'capture' ? `capture-${attempt}` : { tables: {} };
+      };
+      for (const title of ['explicit isolated A', 'reads baseline B', declaring].filter((t) => pattern.test(t))) {
+        const reset = openWorkerAccountReset({ title, config: { workers } }, { env: options.env, run, resets });
+        reset?.restore();
+      }
+      if (!pattern.test(declaring) || tracedRerun(options)) return { status: 0, signal: null };
+      fs.mkdirSync(path.dirname(options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE), { recursive: true });
+      fs.writeFileSync(options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE, blobReport([
+        { id: 'a', title: declaring, statuses: ['failed'] },
+      ]));
+      return { status: 1, signal: null };
+    },
+  });
+  // Each call carries the job's environment (its Python, here), as the reset's child needs.
+  const python = 'fixture-python';
+  assert.deepEqual(resetCalls, ['attempt', 'rerun'].flatMap((attempt) => [
+    { attempt, mode: 'capture', tableArgs: ['--table=app.user_client_layout_preferences'], input: undefined, python },
+    // The restore puts back what that attempt's own capture read.
+    { attempt, mode: 'restore', tableArgs: [], input: `capture-${attempt}`, python },
+  ]));
+});
+
 validatorTest('a passing case and a failure without a report never rerun', () => {
   const validator = loadValidator();
   const passing = runImageVariantShard(validator);

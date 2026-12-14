@@ -404,7 +404,6 @@ def _credited_release(album: dict[str, object], local_name: str, mirror: _Mirror
         if not others:
             return _unresolved(album, "no_title_match"), None
         return _other_artists_release(album, others, mirror)
-    other_version = False
     count = len(album.get("tracks") or [])
     local_year = year_of(album.get("year"))
     groups = {}
@@ -427,7 +426,6 @@ def _credited_release(album: dict[str, object], local_name: str, mirror: _Mirror
                   "tracks": [track for medium in full.get("media") or [] for track in medium.get("tracks") or []]}
         signals = album_signals(album, remote)
         if "tracks_differ" not in signals and _names_another_version(album, release):
-            other_version = True
             continue
         evidence = {"title": agreement, "group": {"id": release["release_group_id"]}, "signals": signals,
                     "level": album_level(agreement, signals), "release_id": release["id"], "disc": None}
@@ -437,7 +435,9 @@ def _credited_release(album: dict[str, object], local_name: str, mirror: _Mirror
         if certain:
             break
     if best is None:
-        return _unresolved(album, "title_only" if other_version else "no_title_match"), None
+        # Only another version, or nothing that fits: MusicBrainz lacks this album (flagged as
+        # missing), and its title never stands for that version's release group.
+        return _unresolved(album, "no_title_match"), None
     result = _decision(album, best)
     return result, best_release if result["state"] == "release" else None
 

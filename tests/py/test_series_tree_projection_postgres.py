@@ -125,10 +125,12 @@ def test_an_album_whose_tracks_leave_the_albums_or_that_is_deleted_leaves_the_tr
     with isolatedPostgres._connect(setup_url) as connection:
         library_id = connection.execute("select library_id from library.local_albums where id = %s",
                                         (albums["kestova"],)).fetchone()["library_id"]
-        # Kestova's only track becomes an interview: no eligible track is left.
-        connection.execute("insert into library.exception_overrides (library_id, track_key, override_payload)"
-                           " values (%s, %s, jsonb_build_object('exception_type', 'interview'))",
-                           (library_id, "C:\\Fixture\\kestova\\01.flac"))
+        # Kestova's only track becomes an interview: no eligible track is left. Written as Rules writes
+        # one, with the track's id (the journal marks its album by it).
+        connection.execute("insert into library.exception_overrides (library_id, track_id, track_key, override_payload)"
+                           " select %s, id, %s, jsonb_build_object('exception_type', 'interview')"
+                           " from library.local_tracks where album_id = %s",
+                           (library_id, "C:\\Fixture\\kestova\\01.flac", albums["kestova"]))
     assert _counts(setup_url) == {CENDREL: 3, CORVA: 1, METAL_LIST: 1}
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("delete from library.local_tracks where album_id = %s", (albums["islet"],))

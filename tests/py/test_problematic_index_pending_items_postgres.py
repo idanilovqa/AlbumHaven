@@ -87,3 +87,31 @@ def test_live_the_index_revision_moves_only_when_an_evaluation_writes(index):
     assert after != before, "the evaluation did not move the revision"
     assert index["module"].revision(index["repository"]) == after
     assert page_revision() == after
+
+
+def test_live_a_change_no_pass_took_reaches_the_open_list_through_the_status_poll(index, monkeypatch):
+    """FTC-UTIL-PROBLEMS-014 (run 49160558942): the watcher's pass found another evaluator holding the lock and
+    ended without evaluating, so the new album's mark waited with no pass queued and the revision never moved;
+    the open list was never read again. /status, which reads the revision, hands the waiting change to the
+    background pass, and that evaluation moves the revision the open list follows."""
+    module, repository = index["module"], index["repository"]
+    queued = []
+    monkeypatch.setattr(module, "queue_maintenance", queued.append)
+    before = module.read_first_page(repository, limit=50)[2]
+
+    with _evaluator_holding_the_lock(index):
+        _mark(index, index["albums"]["Album B"])
+        module._maintain(repository)  # the watcher's pass: the lock is held, it evaluates nothing
+    with psycopg.connect(index["setup_url"]) as connection:
+        assert connection.execute(
+            "select count(*) from library.problematic_index_dirty_albums where album_id = %s",
+            (index["albums"]["Album B"],),
+        ).fetchone()[0] == 1, "the pass took the mark"
+
+    assert module.revision(repository) == before, "nothing evaluated, so the revision has not moved"
+    assert queued == [repository], "the status poll did not hand the waiting change to the background pass"
+    module._maintain(queued.pop())
+    after = module.revision(repository)
+    assert after != before, "the pass the status poll queued did not move the revision"
+    assert queued == [], "nothing waits any more"
+    assert module.read_first_page(repository, limit=50)[2] == after

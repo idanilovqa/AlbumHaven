@@ -1374,12 +1374,12 @@ def library_scan_running(database_url: str) -> bool:
         return database_url in _SCANNING
 
 
-_WAITING_MARKS_SQL = """
-    select exists (select 1 from library.problematic_index_dirty_albums where library_id = %(library_id)s)
+# Whether a change waits for the index: keyed reads on the marks' primary key and 0294's partial index.
+_WAITING_MARKS_OF = """exists (select 1 from library.problematic_index_dirty_albums where library_id = ({library}))
         or exists (select 1 from library.problematic_loose_groups
-                   where library_id = %(library_id)s and marked_xid is not null)
-        or exists (select 1 from library.problematic_dirty_cue_sources where library_id = %(library_id)s) as marked
-"""
+                   where library_id = ({library}) and marked_xid is not null)
+        or exists (select 1 from library.problematic_dirty_cue_sources where library_id = ({library}))"""
+_WAITING_MARKS_SQL = f"select {_WAITING_MARKS_OF.format(library='%(library_id)s')} as marked"
 
 
 def _queue_waiting_marks(repository: Any) -> None:
@@ -1546,7 +1546,12 @@ _REVISION_OF = """
     select (extract(epoch from updated_at) * 1000000)::bigint::text as revision from library.problematic_index_state
     where library_id = ({library}) and status = 'ready'
 """
-_REVISION_SQL = _REVISION_OF.format(library=_LIBRARY_SQL)
+# For /status, in the same statement: whether a change waits for the index.
+_REVISION_SQL = f"""
+    with library_scope as materialized (select ({_LIBRARY_SQL}) as library_id)
+    select ({_REVISION_OF.format(library="select library_id from library_scope")}) as revision,
+           {_WAITING_MARKS_OF.format(library="select library_id from library_scope")} as marked
+"""
 _READ_PAGE_SQL = f"""
     with library_scope as materialized (select ({_LIBRARY_SQL}) as library_id),
     page as (
@@ -1626,7 +1631,13 @@ def read_page(repository: Any, *, limit: int | None, after: tuple[str, str, str,
 def revision(repository: Any) -> str | None:
     """For /status: the index's revision, moved by every evaluation and backfill (one keyed read). An open list
     reads again when it differs from the one its first page was read at (FTC-UTIL-PROBLEMS-014). None when this
-    repository keeps no ready index."""
+    repository keeps no ready index.
+
+    Only an evaluation moves it, so a change left waiting would never reach an open list: a pass that found
+    another evaluator holding the lock ends without evaluating, and an evaluator that read its marks before a
+    change, or failed on a save's commit, leaves that change to a pass nothing queued. The same statement says
+    whether a change waits; outside a library scan (whose end queues the pass) this poll hands it to the
+    background pass, whose evaluation then moves the revision."""
     if not _available(repository):
         return None
     try:
@@ -1636,7 +1647,12 @@ def revision(repository: Any) -> str | None:
         if _is_undefined_table(error):
             return None
         raise
-    return None if row is None else str(_value(row, "revision"))
+    current = None if row is None else _value(row, "revision")
+    if current is None:
+        return None
+    if _value(row, "marked") and not library_scan_running(repository._database_url):
+        queue_maintenance(repository)
+    return str(current)
 
 
 def read_first_page(repository: Any, *, limit: int, phase_ms: dict[str, float] | None = None,

@@ -571,3 +571,20 @@ def test_a_release_crediting_the_artist_under_another_form_shows_it_without_a_ta
 
     rows = [row[2] for row in _rows(album) if row[0] == "album_artist"]
     assert rows == ([proposed] if proposed else [])
+
+
+@pytest.mark.parametrize("credit", ["Фикстура & Струнные Киева", "Fixture Band & The Fixture Strings"])
+def test_a_release_credit_that_adds_an_artist_is_only_ever_proposed_for_review(credit):
+    """Owner, 2026-12-14: the release stays linked, but a credit that adds an artist to the local one is
+    a suggested tag change; no rule applies it on its own."""
+    local = credit.split(" & ")[0]
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, artist_name=local, release_credit=credit,
+                   release_credit_parts=[{"name": part, "artist_name": part} for part in credit.split(" & ")])
+    album["tracks"] = [{**track, "artist": local} for track in album["tracks"]]
+    album["media"][0]["tracks"][0]["artist_credit"] = [{"name": local, "join_phrase": " & "},
+                                                      {"name": credit.split(" & ")[1]}]
+
+    artist_rows = [row for row in _rows(album) if row[0] in ("album_artist", "artist")]
+
+    assert [(field, proposed, mode) for field, _track, proposed, _kind, mode in artist_rows] == [
+        ("album_artist", credit, "review"), ("artist", credit, "review")]

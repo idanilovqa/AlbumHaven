@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.75 - 2026-12-13
+
+- Tests only, no change to the app: the album-source cases (FTC-ALBUM-DETAILS-023 and the other cases in that file) no longer time out at random while they wait for the cover pass after a full rescan. The test marks every other album as recently searched, so the rescan searches only the case's own albums. The test app's start-up seed now keeps those marks; this change writes them once the app has started, and also marks the albums the rescan adds from files already on disk, keyed from their files with the app's own reader. Before, the rescan searched those albums at the test provider's pace of about 3 seconds each. After each rescan, the case fails and names any other album the cover pass searched. The wait time is unchanged.
+
 ## 0.12.71 - 2026-12-13
 
 - Playback: a song this browser was asked to play just before another browser's Play here took playback from it no longer starts afterwards. That press used to go on loading in silence after it lost. Play here in this browser already silences such a song before it sounds (0.12.33); now the song never starts at all.

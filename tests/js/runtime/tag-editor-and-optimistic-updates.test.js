@@ -683,6 +683,33 @@ test('Album Details shows a set found on another edition as that disc, in disc o
   assert.equal(tableConfig.multiDisc, true);
 });
 
+test('Album Details lists each set of another release under its own heading, then LOCAL EXTRAS, after the album', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const track = (folder, number) => ({ path: `C:/Music/${folder}/${number}.flac`, title: `${folder} ${number}`,
+    track_number: number, disc_number: 1, duration_seconds: 180 });
+  // Between releases the first song's place decides: the single's song 1 comes before the EP's songs 2 and 3.
+  const tracks = [track('own', 1), track('odd', 1), track('single', 1), track('own', 2), track('ep', 2),
+    track('ep', 3)];
+  const release = (item, section) => ({ path: item.path, section, release_set: true });
+  context.buildTrackListHtml(tracks, { track_rows: [
+    { path: tracks[1].path, section: 'LOCAL EXTRAS', local_extra: true },
+    release(tracks[2], 'Breathe • Single'), release(tracks[4], 'Harbour Nights • EP'),
+    release(tracks[5], 'Harbour Nights • EP')] });
+
+  assert.deepEqual([...tableConfig.groups[0].tracks].map((item) => `${item.title}|${item.section}`), [
+    'own 1|', 'own 2|', 'single 1|Breathe • Single', 'ep 2|Harbour Nights • EP', 'ep 3|Harbour Nights • EP',
+    'odd 1|LOCAL EXTRAS']);
+});
+
 test('track modal hands a track row Latin form to the track table only beside the title it was made for', () => {
   let tableConfig = null;
   const context = loadHelper([], {

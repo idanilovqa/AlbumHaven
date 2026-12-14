@@ -60310,11 +60310,12 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
 }
 
 // Song sets the album's matched release lacks, as the server marks their rows: a set on another edition
-// (edition_disc) is that edition's disc, placed in disc order and never naming the edition; a set found nowhere
-// (local_extra) closes the last disc under its own "LOCAL EXTRAS" heading. Both leave the disc their tags name.
+// (edition_disc) is that edition's disc, placed in disc order and never naming the edition; a set that is another
+// release (release_set) follows the album's songs under that release's heading, one heading per release; a set
+// found nowhere (local_extra) closes the last disc under "LOCAL EXTRAS". All leave the disc their tags name.
 function placeLeftoverSets(groups, trackRowByPath) {
   const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
-  const isLocalExtra = (track) => Boolean(rowOf(track)?.local_extra);
+  const isLocalExtra = (track) => Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set);
   const editionDisc = (track) => Number(rowOf(track)?.edition_disc?.number) || 0;
   const moved = (track) => isLocalExtra(track) || editionDisc(track) > 0;
   const tracks = groups.flatMap((group) => group.tracks);
@@ -60334,7 +60335,14 @@ function placeLeftoverSets(groups, trackRowByPath) {
     const at = placed.findIndex((group) => (group.discNumber || 0) > disc.discNumber);
     placed = at < 0 ? [...placed, disc] : [...placed.slice(0, at), disc, ...placed.slice(at)];
   });
-  const extras = tracks.filter(isLocalExtra);
+  // Release sets first, each release's songs together in its first song's place; LOCAL EXTRAS last.
+  const headingRank = new Map();
+  const extras = tracks.filter(isLocalExtra).map((track, index) => {
+    const row = rowOf(track);
+    const heading = row.local_extra ? '' : String(row.section || '');
+    if (!headingRank.has(heading)) headingRank.set(heading, row.local_extra ? Infinity : index);
+    return { track, rank: headingRank.get(heading), index };
+  }).sort((left, right) => left.rank - right.rank || left.index - right.index).map((item) => item.track);
   if (!extras.length) return placed;
   if (!placed.length) return [{ ...groups[0], tracks: extras }];
   const last = placed[placed.length - 1];

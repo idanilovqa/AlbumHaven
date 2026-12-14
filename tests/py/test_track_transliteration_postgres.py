@@ -239,7 +239,7 @@ def _both_fallbacks(monkeypatch):
     romaji = {"天門": "Tenmon", "センチメートル": "Senchimeetoru"}
     readings = {"天门": ["tiān", "mén"], "天門": ["tiān", "mén"]}
     monkeypatch.setitem(sys.modules, "cutlet", types.SimpleNamespace(
-        Cutlet=lambda: types.SimpleNamespace(romaji=lambda text: romaji.get(text, ""))))
+        Cutlet=lambda: types.SimpleNamespace(romaji=lambda text: romaji.get(text, ""), add_exception=lambda word, latin: None)))
     monkeypatch.setitem(sys.modules, "pypinyin", types.SimpleNamespace(
         Style=types.SimpleNamespace(TONE="tone"), lazy_pinyin=lambda text, style: readings.get(text, list(text))))
     track_transliteration._cutlet.cache_clear()

@@ -70,7 +70,7 @@ def fallbacks(monkeypatch):
               "零-beyond the G.-": ["líng", "-beyond the G.-"], "直線移動": ["zhí", "xiàn", "yí", "dòng"],
               "夢回唐朝": ["mèng", "huí", "táng", "cháo"], "太陽": ["tài", "yáng"]}
     monkeypatch.setitem(sys.modules, "cutlet", types.SimpleNamespace(
-        Cutlet=lambda: types.SimpleNamespace(romaji=lambda text: romaji[text])))
+        Cutlet=lambda: types.SimpleNamespace(romaji=lambda text: romaji[text], add_exception=lambda word, latin: None)))
     monkeypatch.setitem(sys.modules, "pypinyin", types.SimpleNamespace(
         Style=types.SimpleNamespace(TONE="tone"), lazy_pinyin=lambda text, style: pinyin[text]))
     module._cutlet.cache_clear()
@@ -293,6 +293,21 @@ def test_the_installed_libraries_give_the_approved_mockups_forms():
     assert fallback_transliteration("Gianizm Shichi (ジャイアニズム叱, Scold)", reading="japanese") is None
 
 
+@pytest.mark.parametrize("title, latin", [
+    ("ラストトラック", "Last track"), ("ゴーストトラック・ベース", "Ghost track bass"),
+    ("イントロ", "Intro"), ("ベース", "Bass")])
+def test_loanwords_cutlet_reads_as_other_english_words_read_as_the_music_words(title, latin):
+    """cutlet's English spellings stay ("Ghost"), but トラック is a track, not a truck, and ベース a bass."""
+    pytest.importorskip("cutlet")
+    module._cutlet.cache_clear()
+    assert fallback_transliteration(title, reading="japanese") == latin
+
+
+@pytest.mark.parametrize("title", ["夢・零", "夢･零"])
+def test_a_japanese_middle_dot_reads_as_a_space(title, fallbacks):
+    assert fallback_transliteration(title, reading="japanese") == "Yume rei"
+
+
 def test_other_scripts_show_only_musicbrainz_and_cyrillic_never_shows_anything(fallbacks):
     assert track_transliterations(_tracks(["사랑", "Αγάπη"])) == {}
     korean = {"match_quality": "order_exact", "pairing": {},
@@ -308,7 +323,7 @@ def test_an_answer_still_not_in_latin_script_is_never_shown(fallbacks, monkeypat
     assert track_transliterations(_tracks(["Hello 世界"]), stored=unchanged) == {
         (1, 1): "Hello sekai"}
     monkeypatch.setitem(sys.modules, "cutlet", types.SimpleNamespace(
-        Cutlet=lambda: types.SimpleNamespace(romaji=lambda text: "桜花 shou")))
+        Cutlet=lambda: types.SimpleNamespace(romaji=lambda text: "桜花 shou", add_exception=lambda word, latin: None)))
     module._cutlet.cache_clear()
     assert fallback_transliteration("桜花抄", reading="japanese") is None
     assert track_transliterations(_tracks(["Hello 世界"]), stored=unchanged) == {}

@@ -26,7 +26,7 @@ def fallbacks(monkeypatch):
     romaji = {"センチメートル": "Senchimeetoru", "天門": "Tenmon", "ジャイアニズム叱": "Jaianizumu ?"}
     pinyin = {"天門": ["tiān", "mén"], "天门": ["tiān", "mén"]}
     monkeypatch.setitem(sys.modules, "cutlet", types.SimpleNamespace(
-        Cutlet=lambda: types.SimpleNamespace(romaji=lambda text: romaji[text])))
+        Cutlet=lambda: types.SimpleNamespace(romaji=lambda text: romaji[text], add_exception=lambda word, latin: None)))
     monkeypatch.setitem(sys.modules, "pypinyin", types.SimpleNamespace(
         Style=types.SimpleNamespace(TONE="tone"), lazy_pinyin=lambda text, style: pinyin[text]))
     module._cutlet.cache_clear()

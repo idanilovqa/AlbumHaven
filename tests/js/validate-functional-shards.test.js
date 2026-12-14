@@ -1686,7 +1686,10 @@ test('functional workflow prepares one writable shared fixture before PostgreSQL
   assert.match(prepareStep, /ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT/);
   assert.match(prepareStep, /ALBUM_HAVEN_FUNCTIONAL_SOURCE_FIXTURE_ROOT=\$sourceRoot/);
   assert.match(prepareStep, /Join-Path\s+\$workRoot\s+["']shared["']/);
-  assert.match(prepareStep, /Copy-Item[\s\S]*?-Recurse/);
+  // Robocopy's exit codes below 8 report a copy, 8 and above a failure (P9-CI-033).
+  assert.match(prepareStep, /robocopy \$sourceRoot \$sharedRoot \/E \/MT:16\b/);
+  assert.match(prepareStep, /if \(\$LASTEXITCODE -ge 8\) \{ throw /);
+  assert.match(prepareStep, /\$global:LASTEXITCODE = 0/);
   assert.match(prepareStep, /manifest\.json/);
   assert.match(prepareStep, /Join-Path\s+\$(?:sourceRoot|sharedRoot)\s+["']database["']/);
   assert.match(prepareStep, /Join-Path\s+\$(?:sourceRoot|sharedRoot)\s+["']media["']/);

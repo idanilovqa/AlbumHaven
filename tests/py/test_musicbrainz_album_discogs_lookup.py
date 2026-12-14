@@ -168,3 +168,46 @@ def test_a_found_release_carries_its_artist_credits():
     assert found["classification"] == "found"
     assert found["album"]["artists"] == [{"id": 42, "name": "Long Signal Collective", "anv": None, "join": ""}]
 
+
+
+def test_the_chain_asks_discogs_only_after_musicbrainz_is_idle_and_queues_an_artist_once_its_albums_are_decided():
+    from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
+
+    calls, queued = [], []
+
+    class Step:
+        def __init__(self, name, processed, state="succeeded"):
+            self.name, self.processed, self.state = name, processed, state
+
+        def process_next(self, *, worker_id, **_options):
+            calls.append(self.name)
+            return {"processed": self.processed, "state": self.state, "local_artist_id": 11}
+
+    class Albums(Step):
+        def queue_artist(self, local_artist_id):
+            raise AssertionError("no artist match changed")
+
+    class Artists(Step):
+        def match_from_album_credits(self, **_options):
+            return False
+
+    class Lookups(Step):
+        def queue_artist(self, local_artist_id):
+            queued.append(local_artist_id)
+
+    lookups = Lookups("album_discogs", True)
+    idle = MusicBrainzEnrichmentChain(Artists("artists", False), Albums("albums", False), Step("fallback", False),
+                                      album_discogs_processor=lookups, series_processor=Step("series", True))
+    idle.process_next(worker_id="w")
+    assert calls == ["artists", "albums", "fallback", "album_discogs"]
+    calls.clear()
+    busy = MusicBrainzEnrichmentChain(Artists("artists", False), Albums("albums", True), Step("fallback", False),
+                                      album_discogs_processor=lookups)
+    busy.process_next(worker_id="w")
+    assert calls == ["artists", "albums"] and queued == [11]
+
+
+def test_a_queued_artist_is_asked_with_the_current_time():
+    repository = _Repository([])
+    AlbumDiscogsLookupProcessor(repository=repository, discogs=_discogs(), now=lambda: NOW).queue_artist(11)
+    assert repository.enqueued == [{"local_artist_id": 11, "reason": "album_releases_decided", "observed_at": NOW}]

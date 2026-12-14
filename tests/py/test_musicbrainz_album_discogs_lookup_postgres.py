@@ -44,7 +44,7 @@ def seeded(monkeypatch):
         connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, refreshed_at)"
                            " values (%s, %s, 'Album', %s)", (RELEASE, GROUP, NOW))
         for key, state in (("matched", "matched"), ("unknown", "not_found"), ("other", "matched"),
-                           ("unsure", "manual_review")):
+                           ("unsure", "manual_review"), ("held", "manual_review")):
             artists[key] = connection.execute(
                 "insert into library.local_artists (library_id, artist_key, name, metadata)"
                 " values (%s, %s, %s, '{}'::jsonb) returning id",
@@ -53,8 +53,9 @@ def seeded(monkeypatch):
                 "insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, state,"
                 " artist_mbid, decision_source, confidence, evidence_summary, matcher_version, first_observed_at,"
                 " last_observed_at, created_at, updated_at)"
-                " values (%s, %s, %s, %s, 'automatic', %s, 'x', 5, %s, %s, %s, %s)",
+                " values (%s, %s, %s, %s, %s, %s, 'x', 5, %s, %s, %s, %s)",
                 (library_id, artists[key], state, BAND if state == "matched" else None,
+                 "manual" if key == "held" else "automatic",
                  1 if state == "matched" else 0, NOW, NOW, NOW, NOW))
         for key, artist, diagnostic in (
             ("lacking", "matched", "no_title_match"), ("waiting", "matched", "budget_exhausted"),
@@ -81,6 +82,7 @@ def seeded(monkeypatch):
             ("agreed", "matched", ["track_list"], "automatic"),
             ("chosen", "matched", ["artist_differs"], "manual"),
             ("unsure", "unsure", ["track_list"], "automatic"),
+            ("held", "held", ["track_list"], "automatic"),
         ):
             albums[key] = connection.execute(
                 "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
@@ -134,6 +136,11 @@ def test_a_release_decided_for_an_artist_musicbrainz_is_unsure_of_is_cross_check
     _job, due = _queue_and_load(repository, artists["unsure"])
     assert [(album["id"], album["reason"], album["canonical_name"]) for album in due] == [
         (albums["unsure"], "artist_unsure", None)]
+
+
+def test_an_artist_the_owner_holds_for_review_is_never_cross_checked(seeded):
+    _url, repository, artists, _albums = seeded
+    assert _queue_and_load(repository, artists["held"]) == (None, [])
 
 
 def test_an_answer_rests_thirty_days(seeded):

@@ -26,9 +26,9 @@ _ASK_AGAIN_AFTER = "30 days"
 # The artist's albums that are due, each with why it is asked and the signature of what would be
 # searched: a matched band's album MusicBrainz lacks; a decided release credited to another artist
 # (``credit_disagrees``); a release decided for an artist MusicBrainz is unsure of
-# (``artist_unsure``), whose match is ambiguous, in conflict, waiting for review or not made. An
-# artist MusicBrainz did not find stays with the artist fallback, and an owner's choice is never
-# cross-checked.
+# (``artist_unsure``), whose automatic match is ambiguous, in conflict, waiting for review or not
+# made. An artist MusicBrainz did not find stays with the artist fallback, and an owner's choice,
+# of the album's release or the artist's match, is never cross-checked.
 _DUE_ALBUMS = f"""
     select albums.id, albums.album_key, albums.title, albums.release_year as year, artists.name as local_name,
            remote.canonical_name, asked.reason, searched.signature, searched.tracks
@@ -51,8 +51,8 @@ _DUE_ALBUMS = f"""
                then decision.diagnostic end
         when decision.decision_source <> 'automatic' then null
         when 'artist_differs' = any(decision.signals) then 'credit_disagrees'
-        when remote.mbid is null and coalesce(matches.state in ('ambiguous', 'conflict', 'manual_review'), true)
-          then 'artist_unsure'
+        when remote.mbid is null and coalesce(matches.decision_source = 'automatic'
+          and matches.state in ('ambiguous', 'conflict', 'manual_review'), true) then 'artist_unsure'
       end as reason
     ) asked
     join lateral (

@@ -6,10 +6,13 @@ stored beside the decision and never changes it.
 The artist fallback asks only for artists MusicBrainz did not find, so this asks album by
 album: the local artist name, then MusicBrainz's name, by the fallback's own rule for a
 certain release. Only an answer is stored; an outage leaves the album waiting. A job covers
-one artist and is queued for that artist alone: there is no sweep over the library.
+one artist and is queued for that artist alone, once its albums are decided: there is no sweep
+over the library. It runs only while MusicBrainz's own queues are idle, through the fallback's
+throttled client; each job logs how many albums it asked and found.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 
 from music_app.services.musicbrainz_discogs_fallback import job_retry_delay, search_certain_release
@@ -43,6 +46,11 @@ class AlbumDiscogsLookupProcessor:
         self._lease = timedelta(minutes=10)
         self._max_attempts = max_attempts
 
+    def queue_artist(self, local_artist_id: int) -> int:
+        """Once an artist's albums are decided: its job, when one of its albums is due."""
+        return self._repository.enqueue(local_artist_id=local_artist_id, reason="album_releases_decided",
+                                        observed_at=self._now())
+
     def process_next(self, *, worker_id: str) -> dict[str, object]:
         observed_at = self._now()
         job = self._repository.claim_due_job(worker_id=worker_id, now=observed_at, lease_duration=self._lease)
@@ -51,6 +59,7 @@ class AlbumDiscogsLookupProcessor:
         job_id, attempts = int(job["id"]), int(job.get("attempt_count") or 0)
         albums = self._repository.load_albums(job_id=job_id, worker_id=worker_id, limit=MAX_ALBUMS_PER_JOB,
                                               observed_at=observed_at)
+        found = 0
         for album in albums:
             result = lookup_album(album, discogs=self._discogs)
             classification = str(result["classification"])
@@ -63,9 +72,12 @@ class AlbumDiscogsLookupProcessor:
                 return {"processed": True, "state": state, "classification": classification, "job_id": job_id}
             self._repository.record(job_id=job_id, worker_id=worker_id, album=album, found=result.get("album"),
                                     observed_at=observed_at)
+            found += classification == "found"
         self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", classification="complete",
                                 observed_at=observed_at)
         if len(albums) == MAX_ALBUMS_PER_JOB:
             self._repository.enqueue(local_artist_id=int(job["local_artist_id"]), observed_at=observed_at,
                                      reason="album_discogs_lookup_continues")
-        return {"processed": True, "state": "succeeded", "job_id": job_id}
+        logging.getLogger(__name__).info("Discogs album lookups: %d asked, %d found (job %d).",
+                                         len(albums), found, job_id)
+        return {"processed": True, "state": "succeeded", "job_id": job_id, "asked": len(albums), "found": found}

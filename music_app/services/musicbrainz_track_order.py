@@ -16,6 +16,7 @@ from __future__ import annotations
 from bisect import bisect_left
 
 from music_app.services.musicbrainz_evidence import _compact, _starts_remote_title, _track_title_forms, fold
+from music_app.services.tracklist_sections import local_disc_number, untagged_disc
 
 # The matcher's own per-track length agreement (album_signals' "durations").
 _LENGTH_TOLERANCE_SECONDS = 3
@@ -42,6 +43,13 @@ def _gap(local: dict[str, object], remote: dict[str, object]) -> float | None:
 def _fits(local: dict[str, object], remote: dict[str, object]) -> bool:
     gap = _gap(local, remote)
     return gap is not None and gap <= _LENGTH_TOLERANCE_SECONDS
+
+
+def same_tracklist(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
+    """Every song and every length the same, in order: the same recordings, whoever is credited."""
+    return bool(local_tracks) and len(local_tracks) == len(remote_tracks) and all(
+        same_track_title(local.get("title"), remote.get("title")) and _fits(local, remote)
+        for local, remote in zip(local_tracks, remote_tracks))
 
 
 def _in_order(targets: list[int]) -> int:
@@ -79,8 +87,9 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
         return {"quality": "ambiguous", "pairing": [], "aligned": aligned}
     if all(local == other for local, other in pairs.items()):
         return {"quality": "order_exact", "pairing": [], "aligned": aligned}
+    untagged = untagged_disc(track.get("disc_number") for track in local_tracks)
     return {"quality": "reordered", "aligned": aligned, "pairing": [
-        {"disc_number": int(local_tracks[index].get("disc_number") or 1),
+        {"disc_number": local_disc_number(local_tracks[index].get("disc_number"), untagged),
          "track_number": int(local_tracks[index].get("track_number") or 0),
          "release_disc": remote[other]["release_disc"], "release_position": remote[other]["release_position"]}
         for index, other in sorted(pairs.items())]}

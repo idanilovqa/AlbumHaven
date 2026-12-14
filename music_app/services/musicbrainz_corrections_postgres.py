@@ -7,7 +7,7 @@ comparison marks that album (0260), so a refresh reads only those albums, and a 
 recompares only those that differ; refreshes run when a release decision is recorded and in the
 background after Problematic Files is invalidated (tag edits, rescans, watcher). Each album's
 Edits Queue groups and their totals are stored (0260): nothing here reads the whole library. The
-owner's undo, skip and approval decisions are kept by the exact change, so a refresh never
+owner's undo and approval decisions are kept by the exact change, so a refresh never
 reapplies an undone change. Every change is shown at once, a waiting one too; approval decides only
 the write, and nothing here writes media tags.
 """
@@ -42,12 +42,15 @@ WHOLE_ALBUM_GROUP = "whole_album"
 # The stored group of every album needing a correction, for Problematic Files.
 NEEDED_SECTION, NEEDED_GROUP = "needed", "album"
 REFRESH_BATCH_MARKS = 200
-DECISIONS = frozenset({"undone", "skipped", "approved"})
+# A change is approved or undone. 0198 still allows "skipped", the old way to clear a
+# waiting change; such a decision reads as undone.
+DECISIONS = frozenset({"undone", "approved"})
 # Part of every signature, so rows stored under older comparison rules are compared again when their
 # album is refreshed. A change here compares nothing by itself: only marked albums are refreshed, so
 # its migration marks the albums the new rules change (0260 for 2, credited album artists; 0278 for
-# 3, the automatic kinds and waiting changes shown at once).
-COMPARE_RULES_VERSION = 3
+# 3, the automatic kinds and waiting changes shown at once; 0286 for 4, no later year, no special purpose
+# value and no Latin value for another script; 0390 for 5, untagged tracks beside a tagged disc are disc 0).
+COMPARE_RULES_VERSION = 5
 
 _DECISION_MATCH = """
     decision.library_id = correction.library_id and decision.album_key = correction.album_key
@@ -56,7 +59,7 @@ _DECISION_MATCH = """
     and decision.current_value = correction.current_value and decision.proposed_value = correction.proposed_value
 """
 # A row is applied when automatic and not undone, or approved; pending while it waits for approval.
-# Both are shown in place of the tag at once; only a skipped, undone or kept row is not. A kept row
+# Both are shown in place of the tag at once; only an undone or kept row is not. A kept row
 # is a correction removed from the Edits Queue (a Tag exception): a suggestion until approved.
 _SHOWN_STATES = "('applied', 'pending')"
 _STATE_SQL = f"""
@@ -65,9 +68,7 @@ _STATE_SQL = f"""
                    where {_DECISION_MATCH} and decision.decision = 'approved') then 'applied'
       when {KEPT_SQL} then 'kept'
       when exists (select 1 from library.local_album_musicbrainz_correction_decisions decision
-                   where {_DECISION_MATCH} and decision.decision = 'undone') then 'undone'
-      when exists (select 1 from library.local_album_musicbrainz_correction_decisions decision
-                   where {_DECISION_MATCH} and decision.decision = 'skipped') then 'skipped'
+                   where {_DECISION_MATCH} and decision.decision in ('undone', 'skipped')) then 'undone'
       when correction.mode = 'auto' then 'applied'
       else 'pending'
     end
@@ -120,13 +121,20 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
     where albums.id = any(%(album_ids)s::bigint[]);
 """
 
+# The changes the owner approved, read per album key (the decisions' primary key leads with it).
+_APPROVED_SQL = """
+    select album_key, field, disc_number, track_number, current_value, proposed_value
+    from library.local_album_musicbrainz_correction_decisions
+    where library_id = %(library_id)s and album_key = any(%(album_keys)s::text[]) and decision = 'approved'
+"""
+
 # Everything one comparison needs, for the given albums.
 _COMPARE_SQL = f"""
     select decision.state, albums.id as album_id, albums.library_id, albums.album_key, albums.title, artists.name as artist_name,
            releases.title as release_title, releases.artist_credit, releases.media, decision.disc_position,
            decision.release_mbid::text, decision.match_quality, decision.track_pairing, decision.track_order_differs,
            coalesce((select json_agg(json_build_object(
-                       'disc_number', coalesce(nullif(tracks.disc_number, 0), 1), 'track_number', tracks.track_number,
+                       'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,
                        'title', tracks.title, 'artist', track_artists.name)
                        order by tracks.disc_number, tracks.track_number, tracks.id)
                      from library.local_tracks tracks
@@ -218,11 +226,16 @@ _STORE_ROWS_SQL = """
       current_value text, proposed_value text, kind text, mode text);
 """
 
+# An album needs a correction in Problematic Files while a change waits for approval, or one the owner
+# undid still differs (so its tags can be fixed there); automatic changes alone stay in the Edits Queue.
+# The undone check reads the stored album's own rows (aliased ``stored``).
+_NEEDS_CORRECTION_SQL = f"""(stored.review_count > 0 or stored.review_whole or exists (
+      select 1 from library.local_album_musicbrainz_correction_rows correction
+      where correction.library_id = stored.library_id and correction.album_key = stored.album_key
+        and ({_STATE_SQL}) = 'undone'))"""
 # Problematic Files reads only these, for the albums it lists or one page of them, and the stored
-# total: no comparison runs when it opens, and the library is never counted or sorted. Only an
-# album with a change waiting for approval needs a correction there; automatic ones stay in the
-# Edits Queue alone.
-_SUMMARIES_SQL = _active_library_cte() + """
+# total: no comparison runs when it opens, and the library is never counted or sorted.
+_SUMMARIES_SQL = _active_library_cte() + f"""
     select stored.album_key, albums.title as album_title, artists.name as artist_name,
            albums.release_year as year, albums.cover_path, stored.release_mbid::text as release_mbid,
            stored.correction_count, stored.auto_count, stored.review_count, stored.review_whole
@@ -231,7 +244,7 @@ _SUMMARIES_SQL = _active_library_cte() + """
     join library.local_albums albums
       on albums.library_id = stored.library_id and albums.album_key = stored.album_key
     left join library.local_artists artists on artists.id = albums.artist_id
-    where (stored.review_count > 0 or stored.review_whole)
+    where {_NEEDS_CORRECTION_SQL}
       and stored.album_key = any(%(album_keys)s::text[]);
 """
 # A page walks the page index to its offset: no summary read, no sort. (Offset, not a cursor: the
@@ -270,7 +283,7 @@ _LISTED_SQL = _active_library_cte() + f"""
       select correction.*, stored.review_whole,
              case when decision.decision = 'approved' then 'applied'
                   when {KEPT_SQL} then 'kept'
-                  when decision.decision in ('undone', 'skipped') then decision.decision
+                  when decision.decision in ('undone', 'skipped') then 'undone'
                   when correction.mode = 'auto' then 'applied'
                   else 'pending'
              end as state
@@ -303,7 +316,7 @@ _STORE_GROUPS_SQL = _LISTED_SQL + f"""
       from library.local_album_musicbrainz_corrections stored
       join active_library on active_library.library_id = stored.library_id
       join library.local_albums local on local.library_id = stored.library_id and local.album_key = stored.album_key
-      where stored.album_key = any(%(album_keys)s::text[]) and (stored.review_count > 0 or stored.review_whole)
+      where stored.album_key = any(%(album_keys)s::text[]) and {_NEEDS_CORRECTION_SQL}
     ), removed as (
       delete from library.local_album_musicbrainz_correction_groups groups
       using active_library
@@ -386,8 +399,8 @@ _RECORD_DECISION_SQL = """
     select count(*)::integer as decided, coalesce(array_agg(distinct album_key), '{}'::text[]) as album_keys
     from decided;
 """
-# Record one decision for an album's applied automatic rows (undone) or its waiting rows
-# (approved, skipped).
+# Record one decision for an album's rows in one state: applied (undone) or waiting (approved
+# or undone).
 _DECIDE_ALBUM_SQL = _active_library_cte() + f"""
     , chosen as ({_CHOSEN_COLUMNS_SQL}
       from library.local_album_musicbrainz_correction_rows correction
@@ -444,15 +457,23 @@ _SYNC_SQL = _active_library_cte() + f"""
              or albums.corrected_album_artist is distinct from album_values.album_artist
              or albums.corrected_release_year is distinct from album_values.release_year)
       returning albums.album_key
+    ), disc_tags as (
+      -- An untagged track is disc 1, or disc 0 beside a tagged disc (tracklist_sections.untagged_disc).
+      select tracks.album_id, bool_or(coalesce(tracks.disc_number, 0) > 0) as tagged
+      from scope
+      join library.local_tracks tracks on tracks.album_id = scope.id
+      group by tracks.album_id
     ), track_values as (
       select tracks.id, scope.album_key,
              max(applied.proposed_value) filter (where applied.field = 'title') as title,
              max(applied.proposed_value) filter (where applied.field = 'artist') as artist
       from scope
       join library.local_tracks tracks on tracks.album_id = scope.id
+      join disc_tags on disc_tags.album_id = scope.id
       left join applied
         on applied.album_key = scope.album_key and applied.field in ('title', 'artist')
-       and applied.disc_number = coalesce(nullif(tracks.disc_number, 0), 1)
+       and applied.disc_number = case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
+                                      when disc_tags.tagged then 0 else 1 end
        and applied.track_number = tracks.track_number
       group by tracks.id, scope.album_key
     ), tracks_changed as (
@@ -492,20 +513,21 @@ def _json(value: object) -> object:
     return json.loads(value) if isinstance(value, str) else value
 
 
-def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, str] | None = None
-                         ) -> dict[str, object]:
-    """Compare one album as the compare query returns it, with its Tag exceptions: a release group
-    match by its year alone."""
+def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, str] | None = None,
+                         approved: frozenset[tuple] | set[tuple] = frozenset()) -> dict[str, object]:
+    """Compare one album as the compare query returns it, with its Tag exceptions and approved
+    changes: a release group match by its year alone."""
     if row.get("state") == "release_group":
         return compare_album({"proposals": [proposal for proposal in _json(row.get("proposals")) or []
-                                            if proposal.get("field") == "year"], "exceptions": exceptions})
+                                            if proposal.get("field") == "year"], "exceptions": exceptions,
+                              "approved": approved})
     return compare_album({
         "title": row.get("title"), "artist_name": row.get("artist_name"),
         "release_title": row.get("release_title"),
         "release_credit": credited_album_artist(_json(row.get("artist_credit")) or []) or None,
         "media": _json(row.get("media")) or [], "tracks": _json(row.get("tracks")) or [],
         "disc_position": row.get("disc_position"), "pairing": parse_track_pairing(row),
-        "exceptions": exceptions,
+        "exceptions": exceptions, "approved": approved,
         "proposals": _json(row.get("proposals")) or [],
     })
 
@@ -680,13 +702,22 @@ class MusicBrainzCorrectionsPostgresRepository:
             _SIGNATURES_SQL, scope).fetchall()) if row["signature"] != row.get("stored_signature")}
         compared_albums = connection.execute(
             _COMPARE_SQL, {"album_ids": sorted(changed)}).fetchall() if changed else ()
-        # One read for the batch; every album here is in the active library.
-        exceptions = excepted_fields(connection, next(iter(changed.values()))["library_id"], [
-            row["album_key"] for row in changed.values()]) if changed else {}
+        # One read each for the batch; every album here is in the active library.
+        exceptions: dict[str, dict[tuple, str]] = {}
+        approved: dict[str, set[tuple]] = {}
+        if changed:
+            library_id = next(iter(changed.values()))["library_id"]
+            keys = sorted(row["album_key"] for row in changed.values())
+            exceptions = excepted_fields(connection, library_id, keys)
+            for decision in map(_row_mapping, connection.execute(
+                    _APPROVED_SQL, {"library_id": library_id, "album_keys": keys}).fetchall()):
+                approved.setdefault(decision["album_key"], set()).add((
+                    decision["field"], int(decision["disc_number"]), int(decision["track_number"]),
+                    decision["current_value"], decision["proposed_value"]))
         albums, rows = [], []
         for compared in map(_row_mapping, compared_albums):
             signed = changed[compared["album_id"]]
-            result = compare_stored_album(compared, exceptions.get(signed["album_key"]))
+            result = compare_stored_album(compared, exceptions.get(signed["album_key"]), approved.get(signed["album_key"], set()))
             auto = sum(1 for row in result["rows"] if row["mode"] == "auto")
             albums.append({"library_id": signed["library_id"], "album_key": signed["album_key"],
                            "signature": signed["signature"], "release_mbid": signed["release_mbid"],

@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from difflib import SequenceMatcher
+from itertools import permutations
 
 # Letters NFKD does not decompose, and the Cyrillic and Greek alphabets, folded
 # to Latin so "Cønstantine", "ЯRuGa" and "Μόρσο" compare with "Constantine",
@@ -343,6 +344,17 @@ _WAVE_BRACKETS = re.compile(r"[～〜]([^～〜]*)[～〜]")
 _TRUNCATED_TAG_LENGTHS = range(28, 31)
 
 
+# MusicBrainz lists a suite's movements after its title: "Close to the Edge: I. The Solid Time
+# of Change / II. Total Mass Retain"; the tags name the suite alone.
+_SUITE_MOVEMENTS = re.compile(r":\s| / ")
+
+
+def _remote_title_forms(title: object) -> set[str]:
+    """A remote track title's forms, and those of the suite title before its movements."""
+    head = _SUITE_MOVEMENTS.split(str(title or ""), maxsplit=1)[0]
+    return _track_title_forms(title) | (_track_title_forms(head) if head != str(title or "") else set())
+
+
 def _starts_remote_title(title: object, remote_compacts: set[str]) -> bool:
     """A local title cut at ID3v1's 30 characters agrees with the remote title it starts."""
     text = str(title or "").strip()
@@ -370,7 +382,7 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
     if local_tracks and remote_count and abs(len(local_tracks) - remote_count) <= 1:
         signals.add("track_count")
     if local_tracks and remote_tracks:
-        remote_by_title = {form: track for track in remote_tracks for form in _track_title_forms(track.get("title"))}
+        remote_by_title = {form: track for track in remote_tracks for form in _remote_title_forms(track.get("title"))}
         remote_compacts = {_compact(fold(track.get("title"))) for track in remote_tracks} - {""}
         local_forms = [_track_title_forms(track.get("title")) for track in local_tracks]
         local_titles = [forms for forms in local_forms if forms]
@@ -437,6 +449,30 @@ SPECIAL_PURPOSE_ARTISTS = frozenset({
 _COLLABORATION = re.compile(
     r"\s(?:&|and|und|et|y|и|with|feat\.?|ft\.?|featuring|vs\.?|x|meets|\+|-|–)\s|,\s|/|;|×|\s·\s", re.IGNORECASE)
 _LEVEL_RANK = {"strong": 2, "agree": 1}
+
+
+def has_non_latin_letters(*texts: object) -> bool:
+    """Whether any text has a letter outside the Latin script ("Навигатор", "天門")."""
+    return any(character.isalpha() and not unicodedata.name(character, "").startswith("LATIN")
+               for text in texts for character in str(text or ""))
+
+
+def collaboration_participants(name: object) -> list[str]:
+    """The artists a collaboration name joins ("A & B", "A feat. B", "A/B"); none for one name."""
+    parts = [part.strip() for part in _COLLABORATION.split(str(name or "")) if part and part.strip()]
+    return parts if len(parts) > 1 else []
+
+
+def same_collaboration(local_name: object, name: object) -> bool:
+    """Whether two collaboration names join the same artists, each named fully or by part of
+    its name ("Lol Creme & Kevin Godley" and MusicBrainz's duo "Godley & Creme")."""
+    local, other = collaboration_participants(local_name), collaboration_participants(name)
+    if not local or len(local) != len(other) or len(local) > 6:
+        return False
+    words = [set(fold(part).split()) for part in local]
+    other_words = [set(fold(part).split()) for part in other]
+    return any(all(a and b and (a <= b or b <= a) for a, b in zip(words, order))
+               for order in permutations(other_words))
 
 
 def name_relation(local_name: object, candidate: dict[str, object]) -> str:

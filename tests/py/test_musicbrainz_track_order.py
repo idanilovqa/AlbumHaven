@@ -5,8 +5,11 @@ with two swapped, every duration distinct. Nothing calls MusicBrainz.
 """
 from __future__ import annotations
 
+from urllib.parse import parse_qs, urlparse
+
 from music_app.services.musicbrainz_release_identity import _complete
 from music_app.services.musicbrainz_track_order import pair_tracks
+from tests.py.musicbrainz_test_mirror import OK
 
 GROUP = "7c5e1b8a-0d2f-4a7e-9b1c-000000000001"
 CHOSEN = "7c5e1b8a-0d2f-4a7e-9b1c-0000000000a1"
@@ -187,6 +190,39 @@ def test_the_edition_browse_counts_audio_tracks_only():
     assert client.release_group_editions(GROUP)["releases"] == [{"id": EXACT, "date": "2004-05-03", "track_count": 12}]
 
 
+ORIGINAL, PSEUDO, LATIN = ("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222",
+                           "33333333-3333-4333-8333-333333333333")
+
+
+def _browse_client(releases):
+    from music_app.services.musicbrainz_client import MusicBrainzClient
+
+    def get_json(url, _agent):
+        if "/release?" in url:
+            return {"releases": releases}, {}
+        return {"media": [{"format": "CD", "tracks": [{"title": "Навигатор", "length": 200000}]}]}, {}
+
+    return MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)
+
+
+def _browsed(mbid, *, date, status="Official", script="Cyrl"):
+    return {"id": mbid, "date": date, "status": status, "text-representation": {"script": script},
+            "media": [{"format": "CD", "track-count": 10}]}
+
+
+def test_the_original_release_is_preferred_over_its_earlier_dated_pseudo_release():
+    client = _browse_client([_browsed(PSEUDO, date="1995", status="Pseudo-Release", script="Latn"),
+                             _browsed(ORIGINAL, date="1996")])
+    assert client.release_group_tracks(GROUP, track_count=10)["release_id"] == ORIGINAL
+
+
+def test_an_album_in_cyrillic_prefers_a_cyrillic_release_over_an_earlier_latin_edition():
+    releases = [_browsed(LATIN, date="1995", script="Latn"), _browsed(ORIGINAL, date="1996")]
+    assert _browse_client(releases).release_group_tracks(GROUP, track_count=10, non_latin=True)["release_id"] == ORIGINAL
+    # A Latin-titled album keeps the earliest release.
+    assert _browse_client(releases).release_group_tracks(GROUP, track_count=10)["release_id"] == LATIN
+
+
 # Track artists where the tag lost them -------------------------------------------------
 
 def _credited(release):
@@ -234,3 +270,21 @@ def test_the_edition_choice_hands_its_pairing_to_the_track_artists():
     result, _calls, _releases = _decide(_lost(_local()), release, [_edition(CHOSEN)], {})
     shown = {item["track_number"]: item["artist"] for item in result["track_artists"]}
     assert shown[11] == "Singer of The Mirror"
+
+
+def test_a_group_browse_reaches_the_edition_past_the_25th():
+    from music_app.services.musicbrainz_client import MusicBrainzClient
+    group = "00000000-0000-4000-8000-0000000000c1"
+    editions = [{"id": f"00000000-0000-4000-8000-0000000003{n:02d}", "date": "2001",
+                 "media": [{"track-count": 9 if n == 30 else 12}]} for n in range(40)]
+
+    def get_json(url, _agent, **_kwargs):
+        if "/release?" in url:
+            limit = int(parse_qs(urlparse(url).query)["limit"][0])
+            return {"releases": editions[:limit]}, OK
+        return {"media": [{"tracks": [{"title": "Song", "length": 1000}]}]}, OK
+
+    client = MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)
+
+    assert client.release_group_tracks(group, track_count=9)["release_id"] == editions[30]["id"]
+    assert len(client.release_group_editions(group)["releases"]) == 40

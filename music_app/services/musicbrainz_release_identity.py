@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta, timezone
 
+from music_app.services.musicbrainz_album_credit_match import credit_names_artist
 from music_app.services.musicbrainz_evidence import (
     TITLE_RANK,
     album_level,
@@ -42,13 +43,16 @@ from music_app.services.musicbrainz_enrichment import (
     retry_delay,
 )
 from music_app.services.musicbrainz_discogs_fallback import search_certain_release
-from music_app.services.musicbrainz_track_order import pair_tracks, same_track_title
+from music_app.services.musicbrainz_track_order import pair_tracks, same_track_title, same_tracklist
 from music_app.services.track_transliteration import needs_transliteration, transliteration_media
 from music_app.services.tracklist_sections import (
     discogs_sections,
+    local_disc_number,
     local_discs,
+    local_medium,
     musicbrainz_sections,
     section_retry_at,
+    untagged_disc,
     wants_discogs_sections,
 )
 
@@ -72,6 +76,7 @@ DIAGNOSTICS = {
     "no_title_match": "No release of this artist on MusicBrainz has this album's title.",
     "tracks_differ": "A release with this title exists, but its tracks differ from this album's.",
     "title_only": "Only the title agrees; the year, track count and tracks do not confirm it.",
+    "artist_differs": "A release with this title exists, but MusicBrainz credits it to another artist.",
     "budget_exhausted": "MusicBrainz was not asked about this album yet; it is retried on the next sync.",
 }
 
@@ -239,7 +244,7 @@ def _resolve_by_credit(albums: list[dict[str, object]], local_name: str, mirror:
 
 def _credited_release(album: dict[str, object], local_name: str,
                       mirror: _Mirror) -> tuple[dict[str, object], dict[str, object] | None]:
-    hits = []
+    hits, others = [], []
     for credit_name, phrase in _CREDIT_SEARCHES:
         found = mirror.call("search_releases", album["title"], credit_name=local_name if credit_name else None,
                             phrase=phrase)
@@ -252,12 +257,20 @@ def _credited_release(album: dict[str, object], local_name: str,
             agreements = {title_agreement(album["title"], title, credited)
                           for title in (release.get("title"), release.get("release_group_title")) if title}
             agreement = next((level for level in ("exact", "fuzzy") if level in agreements), None)
-            if agreement and release.get("id") and release.get("release_group_id"):
+            if not (agreement and release.get("id") and release.get("release_group_id")):
+                continue
+            # MusicBrainz found a credited-name hit by that name; the title-alone search also
+            # finds other artists' releases of the same songs.
+            if credit_name or credit_names_artist(local_name, release.get("credits") or []):
                 hits.append((release, agreement))
+            else:
+                others.append((release, agreement))
         if hits:
             break
     if not hits:
-        return _unresolved(album, "no_title_match"), None
+        if not others:
+            return _unresolved(album, "no_title_match"), None
+        return _other_artists_release(album, others, mirror)
     count = len(album.get("tracks") or [])
     hits.sort(key=lambda hit: (abs(int(hit[0].get("track_count") or 0) - count), TITLE_RANK[hit[1]]))
     best, best_release = None, None
@@ -284,11 +297,37 @@ def _credited_release(album: dict[str, object], local_name: str,
     return result, best_release if result["state"] == "release" else None
 
 
+def _other_artists_release(album: dict[str, object], others: list[tuple[dict[str, object], str]],
+                           mirror: _Mirror) -> tuple[dict[str, object], dict[str, object] | None]:
+    """Another artist's release found by title alone is this album's only with every song and
+    every length the same; the local artist tag is then wrong for this album, so the decision is
+    flagged "artist_differs" and is never evidence of the local artist's own identity."""
+    tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
+    for release, agreement in others[:_MAX_CREDIT_RELEASES]:
+        found = mirror.call("lookup_release_tracklist", release["id"])
+        if found is None:
+            return _unresolved(album, "budget_exhausted"), None
+        full = found.get("release")
+        remote = [track for medium in (full or {}).get("media") or [] for track in medium.get("tracks") or []]
+        if not full or not same_tracklist(tracks, remote):
+            continue
+        signals = album_signals(album, {"first_release_date": release.get("date"), "tracks": remote})
+        result = _decision(album, {"title": agreement, "group": {"id": release["release_group_id"]},
+                                   "signals": signals | {"artist_differs"}, "level": album_level(agreement, signals),
+                                   "release_id": release["id"], "disc": None})
+        if result["state"] == "release":
+            return result, full
+    return _unresolved(album, "artist_differs"), None
+
+
 def _unresolved(album: dict[str, object], diagnostic: str) -> dict[str, object]:
     return {"local_album_id": album.get("id"), "local_title": album.get("title"), "local_year": album.get("year"),
             "state": "unresolved",
             "release_group_mbid": None, "release_mbid": None, "disc_position": None, "signals": [],
             "diagnostic": diagnostic}
+
+
+_TRACK_EVIDENCE = frozenset({"track_list", "durations"})
 
 
 def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str, object]:
@@ -299,6 +338,9 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
     if "tracks_differ" in signals and level is None:
         return _unresolved(album, "tracks_differ")
     if level not in {"strong", "agree"}:
+        return _unresolved(album, "title_only")
+    if evidence.get("disc") and not signals & _TRACK_EVIDENCE:
+        # One disc of a larger release is decided on its own tracks, as a whole album is.
         return _unresolved(album, "title_only")
     certain = level == "strong" and _CERTAIN_SIGNALS <= signals and evidence.get("release_id")
     return {"local_album_id": album.get("id"), "local_title": album.get("title"), "local_year": album.get("year"),
@@ -390,21 +432,23 @@ def display_track_artists(local_tracks: list[dict[str, object]], release: dict[s
     paired = {(int(item["disc_number"]), int(item["track_number"])): (item["release_disc"], item["release_position"])
               for item in pairing or []}
     shown = []
+    disc_numbers = [track.get("disc_number") for track in local_tracks]
+    untagged = untagged_disc(disc_numbers)
     for track in local_tracks:
         if not _LOST_TEXT.match(str(track.get("artist") or "")):
             continue
-        local = (int(track.get("disc_number") or 1), int(track.get("track_number") or 0))
+        local = (local_disc_number(track.get("disc_number"), untagged), int(track.get("track_number") or 0))
         if paired:
             remote = by_position.get(paired.get(local))
         else:
-            remote = by_position.get(local)
+            remote = by_position.get((local_medium(local[0], disc_numbers) + 1, local[1]))
             if remote and not same_track_title(track.get("title"), remote.get("title")):
                 continue
         if not remote:
             continue
         text = credit_text(remote.get("artist_credit") or [])
         if text:
-            shown.append({"disc_number": int(track.get("disc_number") or 1),
+            shown.append({"disc_number": local[0],
                           "track_number": int(track.get("track_number") or 0), "artist": text,
                           "artist_mbids": [part["artist_mbid"] for part in remote.get("artist_credit") or []]})
     return shown
@@ -478,7 +522,8 @@ class MusicBrainzAlbumReleaseProcessor:
         self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", classification="complete",
                                 observed_at=observed_at)
         self._size_new_series(observed_at)
-        return {"processed": True, "state": "succeeded", "job_id": job_id}
+        return {"processed": True, "state": "succeeded", "job_id": job_id,
+                "local_artist_id": job.get("local_artist_id")}
 
     def _add_discogs_sections(self, context: dict[str, object], outcome: dict[str, object]) -> None:
         """A certainly matched album titled "A / B" whose MusicBrainz release names no media

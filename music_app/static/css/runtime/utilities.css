@@ -2192,5 +2192,7 @@
 .edits-queue-sections { margin-top: 4px; }
 .edits-queue-kind { display: flex; flex-direction: column; gap: 8px; }
 .edits-queue-kind-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.edits-queue-entry { align-items: flex-start; cursor: default; }
-.edits-queue-entry .version-picker-option-meta { flex: 1 1 auto; }
+.edits-queue-list { display: flex; flex-direction: column; gap: 8px; }
+.edits-queue-entry { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.edits-queue-entry-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.edits-queue-entry-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }

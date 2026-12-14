@@ -98,3 +98,63 @@ def test_a_cover_lookup_the_owner_starts_never_steps_aside(monkeypatch):
     monkeypatch.setattr(foreground_requests, "step_aside", lambda: (_ for _ in ()).throw(AssertionError()))
 
     cover_provider_http._wait_for_service_slot("musicbrainz", "manual")
+
+
+def _run_middleware_request(app):
+    import asyncio
+
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    middleware = foreground_requests.ForegroundRequestMiddleware(app)
+    asyncio.run(middleware({"type": "http", "method": "GET", "path": "/view-data",
+                            "query_string": b"gallery_anchor_artist=Private"}, receive, send))
+    return sent
+
+
+def test_a_slow_request_is_logged_with_the_time_of_each_step(monkeypatch, caplog):
+    import logging
+
+    from starlette.concurrency import run_in_threadpool
+
+    monkeypatch.setattr(foreground_requests, "SLOW_REQUEST_LOG_SECONDS", 0.05)
+
+    def handler():
+        foreground_requests.mark_request_step("handler_started")
+        time.sleep(0.06)
+        foreground_requests.mark_request_step("handler_finished")
+
+    async def app(scope, receive, send):
+        foreground_requests.mark_request_step("authenticated")
+        foreground_requests.mark_request_step("threadpool_queued")
+        await run_in_threadpool(handler)  # the marks of threadpool work reach the request's own steps
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    with caplog.at_level(logging.WARNING, logger=foreground_requests.__name__):
+        _run_middleware_request(app)
+    [record] = [r for r in caplog.records if r.name == foreground_requests.__name__]
+    message = record.getMessage()
+    assert message.startswith("Slow request GET /view-data status=200 total_ms=")
+    assert "Private" not in message, "the query is never logged"
+    for step in ("authenticated", "threadpool_queued", "handler_started", "handler_finished", "response_started"):
+        assert f"'{step}'" in message
+    assert int(message.split("'handler_finished': ")[1].split(",")[0]) >= 50
+
+
+def test_a_request_answered_within_the_limit_is_not_logged(caplog):
+    import logging
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    with caplog.at_level(logging.WARNING, logger=foreground_requests.__name__):
+        _run_middleware_request(app)
+    assert not [r for r in caplog.records if r.name == foreground_requests.__name__]
+    foreground_requests.mark_request_step("authenticated")  # outside a request it notes nothing, and never fails

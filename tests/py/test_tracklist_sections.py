@@ -373,3 +373,19 @@ def test_a_retry_that_ends_in_a_definitive_miss_stops_retrying():
                  for entry in FIXTURE["discogs_searches"]]
     _result, stored = _retry(FAILED, FAILED + timedelta(hours=1), _discogs(searches=only_1995))
     assert (stored[0]["track_sections"], stored[0]["retry_at"]) == ([], None)
+
+
+def test_local_extras_rows_are_named_and_marked_by_file():
+    album = {"track_rows": [{"path": "a/1", "track_number": 1}, {"path": "b/1", "track_number": 1}]}
+    rows = _apply_track_sections(album, [{"path": "b/1", "section": "LOCAL EXTRAS", "local_extra": True},
+                                         {"disc_number": 1, "track_number": 1, "section": "Bonus EP"}])["track_rows"]
+    # The position heading never lands on an extra; the table moves the marked rows last.
+    assert [(row["path"], row.get("section"), row.get("local_extra")) for row in rows] == [
+        ("a/1", "Bonus EP", None), ("b/1", "LOCAL EXTRAS", True)]
+
+
+def test_an_edition_disc_row_is_marked_with_its_disc_and_gets_no_position_heading():
+    album = {"track_rows": [{"path": "live/1", "track_number": 1}]}
+    rows = _apply_track_sections(album, [{"path": "live/1", "edition_disc": {"number": 2, "title": "Live"}},
+                                         {"disc_number": 1, "track_number": 1, "section": "Bonus EP"}])["track_rows"]
+    assert rows == [{"path": "live/1", "track_number": 1, "edition_disc": {"number": 2, "title": "Live"}}]

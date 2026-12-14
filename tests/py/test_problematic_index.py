@@ -403,7 +403,7 @@ def test_loose_tracks_problem_icon_names_the_track_reasons_its_group_still_lists
         "L/01.mp3": {"key": "loose::legacy", "problem_reasons": ["Missing album"]},
         "A/01.mp3": {"key": "a::b", "problem_reasons": ["Missing cover art"]},
     }
-    page, _reasons = problematic_index._read(repository, limit=None, after=None, needle="", reasons=(),
+    page, _reasons, _revision = problematic_index._read(repository, limit=None, after=None, needle="", reasons=(),
                                              with_reason_types=False)
     assert all("track_problem_reasons" not in item for item in page)
 
@@ -452,7 +452,7 @@ def test_a_page_read_while_the_pass_holds_a_saves_mark_shows_the_album_as_its_ro
     monkeypatch.setattr(rule_state_postgres, "pending_ignored_repairs", lambda _connection, _identities=None: None)
     monkeypatch.setattr(library_browse_postgres, "_lay_pending_ignored_repairs", lambda rows, _connection: rows)
 
-    page, _reasons = problematic_index._read(repository, limit=50, after=None, needle="", reasons=(),
+    page, _reasons, _revision = problematic_index._read(repository, limit=50, after=None, needle="", reasons=(),
                                              with_reason_types=False)
 
     if marked_album_id is None:
@@ -517,7 +517,7 @@ def test_a_page_read_while_the_pass_holds_a_new_albums_mark_lists_that_album(
     monkeypatch.setattr(rule_state_postgres, "pending_ignored_repairs", lambda _connection, _identities=None: None)
     monkeypatch.setattr(library_browse_postgres, "_lay_pending_ignored_repairs", lambda rows, _connection: rows)
 
-    page, _reasons = problematic_index._read(repository, limit=limit, after=after, needle=needle, reasons=(),
+    page, _reasons, _revision = problematic_index._read(repository, limit=limit, after=after, needle=needle, reasons=(),
                                              with_reason_types=False)
 
     assert [item["key"] for item in page] == listed

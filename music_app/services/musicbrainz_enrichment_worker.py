@@ -21,6 +21,7 @@ from music_app.services.musicbrainz_lookup_queue_postgres import (
     MusicBrainzLookupQueuePostgresRepository,
 )
 from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumReleaseProcessor
+from music_app.services.musicbrainz_original_year_repair import OriginalYearRepair
 from music_app.services.musicbrainz_release_identity_postgres import (
     MusicBrainzReleaseIdentityPostgresRepository,
 )
@@ -146,18 +147,20 @@ class MusicBrainzEnrichmentWorker:
 
 
 class MusicBrainzEnrichmentChain:
-    """Artists first (Delivery 1), then their albums (Delivery 2), then the Discogs fallback
+    """Artists first (Delivery 1), then their albums (Delivery 2), then the one-time original-year
+    repair while it runs, then the Discogs fallback
     for artists MusicBrainz lacks, then the Wikipedia introductions of the library's series,
     in one enrichment queue. The owner's manual lookups (S5)
     go first: each step starts the due lookup queue and settles finished lookups, manual
     album jobs run before the artist backlog, and manual artist jobs lead it by priority."""
 
     def __init__(self, artist_processor, album_processor, fallback_processor=None, lookups=None,
-                 now: Callable[[], datetime] | None = None, series_processor=None) -> None:
+                 now: Callable[[], datetime] | None = None, series_processor=None, year_repair=None) -> None:
         self._artists = artist_processor
         self._albums = album_processor
         self._fallback = fallback_processor
         self._series = series_processor
+        self._year_repair = year_repair
         self._lookups = lookups
         self._now = now or (lambda: datetime.now(timezone.utc))
 
@@ -166,7 +169,7 @@ class MusicBrainzEnrichmentChain:
             self._lookups.advance(observed_at=self._now())
             result = self._albums.process_next(worker_id=worker_id, min_priority=MANUAL_LOOKUP_PRIORITY)
             if result.get("processed"):
-                return result
+                return self._after_albums(result)
         result = self._artists.process_next(worker_id=worker_id)
         if result.get("processed"):
             if result.get("state") == "succeeded" and result.get("local_artist_id"):
@@ -174,12 +177,21 @@ class MusicBrainzEnrichmentChain:
             return result
         result = self._albums.process_next(worker_id=worker_id)
         if result.get("processed"):
-            return result
-        for idle_step in (self._fallback, self._series):
+            return self._after_albums(result)
+        for idle_step in (self._year_repair, self._fallback, self._series):
             if idle_step is not None:
                 result = idle_step.process_next(worker_id=worker_id)
                 if result.get("processed"):
                     return result
+        return result
+
+    def _after_albums(self, result: dict[str, object]) -> dict[str, object]:
+        """Albums that all credit one MusicBrainz artist match their artist, whose albums are
+        then compared again under that match, as after any artist check."""
+        local_artist_id = result.get("local_artist_id")
+        if result.get("state") == "succeeded" and local_artist_id:
+            if self._artists.match_from_album_credits(local_artist_id=int(local_artist_id)):
+                self._albums.queue_artist(int(local_artist_id))
         return result
 
 
@@ -205,6 +217,7 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
         MusicBrainzLookupQueuePostgresRepository(config),
         series_processor=SeriesWikipediaProcessor(repository=SeriesWikipediaPostgresRepository(config),
                                                   musicbrainz=client),
+        year_repair=OriginalYearRepair(MusicBrainzReleaseIdentityPostgresRepository(config)),
     )
     return MusicBrainzEnrichmentWorker(
         processor=processor,

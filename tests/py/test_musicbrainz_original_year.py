@@ -10,8 +10,8 @@ from music_app.services.musicbrainz_original_year import album_years
 MIGRATION = Path(__file__).resolve().parents[2] / "migrations" / "postgres" / "0280_add_album_original_years.sql"
 
 
-def _years(first="1977-10-28", release=None, title="Fixture Album", tag_year=None, secondary=()):
-    group = {"first_release_date": first, "secondary_types": list(secondary)}
+def _years(first="1977-10-28", release=None, title="Fixture Album", tag_year=None, secondary=(), group_title=None):
+    group = {"first_release_date": first, "secondary_types": list(secondary), "title": group_title or title}
     return album_years(group, release, album_title=title, tag_year=tag_year)
 
 
@@ -146,3 +146,19 @@ def test_a_manual_decision_gets_only_its_years_written():
     assert "decision.decision_source = 'manual'" in update_sql
     assert json.loads(update_params["rows"]) == [{"library_id": 1, "album_key": "a", "original_year": 1977,
                                                   "edition_year": 2011, "edition_kind": "remaster"}]
+
+
+def test_a_compilation_group_gives_no_original_year():
+    """A compilation's first release is not the album's original (Space Oddity 1969, matched
+    to a 1983 compilation)."""
+    assert _years(first="1983", secondary=["Compilation"], title="Space Oddity") == (None, None, None)
+
+
+@pytest.mark.parametrize("group_title", ["Cookin' / Relaxin'", "Cookin' + Relaxin'", "Relaxin' / Cookin'"])
+def test_a_two_in_one_group_gives_no_original_year(group_title):
+    assert _years(first="2008", title="Cookin'", group_title=group_title) == (None, None, None)
+
+
+def test_an_album_titled_with_a_slash_keeps_its_own_groups_year():
+    title = "Fixture / Album"
+    assert _years(first="1977", title=title, group_title=title) == (1977, None, None)

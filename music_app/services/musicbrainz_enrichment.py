@@ -7,7 +7,11 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from music_app.services.musicbrainz_album_credit_match import credited_artist
 from music_app.services.musicbrainz_evidence import (
+    has_non_latin_letters,
+    name_relation,
+    same_collaboration,
     SPECIAL_PURPOSE_ARTISTS,
     album_folders,
     decide_by_folder,
@@ -132,6 +136,32 @@ class MusicBrainzArtistEnrichmentProcessor:
         self._jitter = jitter
         self._lease_duration = lease_duration
         self._max_attempts = max(1, int(max_attempts))
+
+    def match_from_album_credits(self, *, local_artist_id: int) -> bool:
+        """After the artist's albums were compared: when every album matched to a release
+        credits one MusicBrainz artist, store that artist as this artist's match, with those
+        albums as its evidence. False when nothing changed or MusicBrainz did not answer."""
+        evidence = self._repository.load_album_credit_evidence(local_artist_id=local_artist_id)
+        found = credited_artist(evidence["match"], evidence["albums"])
+        # The owner undid this match: it is not made again (nor asked about).
+        if found is None or found["artist_mbid"] == evidence.get("undone_mbid"):
+            return False
+        lookup = self._client.lookup_artist(found["artist_mbid"])
+        artist = lookup.get("artist") if lookup.get("classification") == "matched" else None
+        # A merged artist answers under another MBID: not the credited artist.
+        if not artist or str(artist.get("mbid") or "").lower() != found["artist_mbid"]:
+            return False
+        # A local collaboration is never matched to one of its participants: a credit naming them
+        # all is split per participant (S2); MusicBrainz's own artist for it, by its name ("Godley &
+        # Creme"; a sort name "Soule, Jeremy" names one artist), is it.
+        if (name_relation(evidence["local_name"], artist) == "collaboration"
+                and not same_collaboration(evidence["local_name"], artist.get("canonical_name"))):
+            return False
+        row = self._repository.record_automatic_outcome(
+            local_artist_id=local_artist_id, state="matched", artist=artist, confidence=1,
+            evidence_summary="Every album matched to a MusicBrainz release credits this artist.",
+            observed_at=self._now(), album_evidence=found["album_evidence"], from_album_credits=True)
+        return not (row or {}).get("protected")
 
     def process_next(self, *, worker_id: str) -> dict[str, object]:
         observed_at = self._now()
@@ -1043,16 +1073,38 @@ def _audio_track_count_may_be(release: dict[str, object], count: int) -> bool:
     return total - data_tracks <= count <= total
 
 
+def _fetch_disc_tracks(evidence: dict[str, object], album: dict[str, object], mirror) -> bool | None:
+    """A disc matched by its title, count and year alone ("Rümplugged", disc 2 of "Sunset on
+    the Golden Age") is compared with that disc's own tracks, as a whole album is."""
+    if not evidence.get("release_id") or not album.get("tracks") or evidence["remote"].get("tracks"):
+        return False
+    found = mirror.call("lookup_release_tracklist", evidence["release_id"])
+    if found is None:
+        return None
+    medium = next((part for part in (found.get("release") or {}).get("media") or []
+                   if int(part.get("position") or 0) == int(evidence["disc"])), None)
+    if not (medium or {}).get("tracks"):
+        return False
+    remote = {**evidence["remote"], "tracks": medium["tracks"]}
+    signals = album_signals(album, remote)
+    evidence.update(remote=remote, signals=signals, level=album_level(evidence["title"], signals))
+    return True
+
+
 def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror) -> bool | None:
-    """Compare one album with the tracks of its release group's closest release.
-    None when the budget is spent; False when there is nothing to compare."""
-    if evidence.get("disc") or not evidence.get("group") or not evidence["group"].get("id") \
+    """Compare one album with the tracks of its release group's closest release, or of its
+    own disc of a larger release. None when the budget is spent; False when there is
+    nothing to compare."""
+    if evidence.get("disc"):
+        return _fetch_disc_tracks(evidence, album, mirror)
+    if not evidence.get("group") or not evidence["group"].get("id") \
             or not album.get("tracks") or evidence["remote"].get("tracks"):
         return False
     current, best, tried = evidence, None, []
+    non_latin = has_non_latin_letters(album.get("title"), *(track.get("title") for track in album["tracks"]))
     while True:
         tracks = mirror.call("release_group_tracks", current["group"]["id"], track_count=len(album["tracks"]),
-                             exclude=tuple(tried))
+                             exclude=tuple(tried), non_latin=non_latin)
         if tracks is None:
             break
         if tracks.get("tracks"):

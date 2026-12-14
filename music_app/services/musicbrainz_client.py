@@ -565,14 +565,16 @@ class MusicBrainzClient:
         return {"classification": "complete" if releases else "not_found", "releases": releases}
 
     def release_group_tracks(self, release_group_id: object, *, track_count: int = 0,
-                             exclude: tuple[str, ...] = ()) -> JsonDict:
-        """The tracks of the release in a release group closest to ``track_count``.
+                             exclude: tuple[str, ...] = (), non_latin: bool = False) -> JsonDict:
+        """The tracks of the release in a release group closest to ``track_count``: an
+        original before its pseudo-release (a transliteration), and for an album titled in a
+        non-Latin script (``non_latin``) a release in its script before a Latin edition.
 
         ``exclude`` skips releases already compared."""
         group = _valid_mbid(release_group_id)
         if not group:
             return {"classification": "invalid_request", "tracks": []}
-        query = urllib.parse.urlencode({"release-group": group, "inc": "media", "fmt": "json", "limit": 25})
+        query = urllib.parse.urlencode({"release-group": group, "inc": "media", "fmt": "json", "limit": 100})
         payload, transport = self.get_json(f"{self.base_url}/release?{query}", self.user_agent)
         if not isinstance(payload, dict):
             return {"classification": _transport_classification(transport), "tracks": [], "transport": transport}
@@ -586,7 +588,13 @@ class MusicBrainzClient:
         remaining = [release for release in releases if _valid_mbid(release.get("id")) not in exclude]
         if not remaining:
             return {"classification": "not_found", "tracks": []}
-        best = min(remaining, key=lambda release: (abs(count(release) - int(track_count or 0)), _text(release.get("date")) or "9999"))
+        def latin(release: JsonDict) -> bool:
+            representation = release.get("text-representation")
+            return isinstance(representation, dict) and _text(representation.get("script")) == "Latn"
+
+        best = min(remaining, key=lambda release: (
+            abs(count(release) - int(track_count or 0)), _text(release.get("status")) == "Pseudo-Release",
+            bool(non_latin) and latin(release), _text(release.get("date")) or "9999"))
         others = len(remaining) > 1
         release_id = _valid_mbid(best.get("id"))
         if not release_id:
@@ -608,7 +616,7 @@ class MusicBrainzClient:
         group = _valid_mbid(release_group_id)
         if not group:
             return {"classification": "invalid_request"}
-        query = urllib.parse.urlencode({"release-group": group, "inc": "media", "fmt": "json", "limit": 25})
+        query = urllib.parse.urlencode({"release-group": group, "inc": "media", "fmt": "json", "limit": 100})
         payload, transport = self.get_json(f"{self.base_url}/release?{query}", self.user_agent)
         if not isinstance(payload, dict):
             return {"classification": _transport_classification(transport), "transport": transport}

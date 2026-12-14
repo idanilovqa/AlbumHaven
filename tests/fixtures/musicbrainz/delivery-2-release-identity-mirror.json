@@ -3431,7 +3431,7 @@
 }
 ]
 },
-"/release?release-group=76ed743a-fd4b-4db9-ab63-94996135cd12&inc=media&fmt=json&limit=25": {
+"/release?release-group=76ed743a-fd4b-4db9-ab63-94996135cd12&inc=media&fmt=json&limit=100": {
 "release-count": 1,
 "release-offset": 0,
 "releases": [

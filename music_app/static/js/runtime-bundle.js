@@ -5783,10 +5783,21 @@ function buildAlbumAdditionalArtboxHtml(album, activeIndex = 0) {
   return '';
 }
 
+const ALBUM_ADDITIONAL_ARTBOX_FRONT_IMAGE = '.track-modal-cover-button img:not(.album-details-cover-stack__stand-in)';
+
+// The decoded picture the second artbox shows at its front, kept for the same album drawn again.
+function collectAlbumAdditionalArtboxPicture(coverElement) {
+  const image = coverElement?.querySelector?.(`.track-modal-additional-artbox ${ALBUM_ADDITIONAL_ARTBOX_FRONT_IMAGE}`);
+  return image?.complete && image.naturalWidth > 0 ? image : null;
+}
+
 // Draws the second artbox at the end of the cover column, or in its place when it is already shown. After a step in
 // its own stack (shuffled: captureAlbumDetailsCoverStack of the stack before it), it redraws alone: its rear cards
 // and the cover brought forward keep their decoded pictures, and the album cover is never touched (owner 2026-12-11).
-function renderAlbumAdditionalArtbox(coverElement, album, shuffled = null) {
+// Drawn again for the same album (keptPicture: collectAlbumAdditionalArtboxPicture before the redraw), a front that
+// shows the same address keeps that picture, as the album cover keeps its own: the details loaded again after this
+// tab's own Save put a new image there, which reloaded it (FTC-COVERS-073).
+function renderAlbumAdditionalArtbox(coverElement, album, shuffled = null, keptPicture = null) {
   if (!coverElement?.querySelectorAll) return;
   const shownIndex = typeof getTrackModalSelectedCoverIndex === 'function'
     ? getTrackModalSelectedCoverIndex(album, ALBUM_ADDITIONAL_ARTBOX_SLOT) : 0;
@@ -5810,6 +5821,11 @@ function renderAlbumAdditionalArtbox(coverElement, album, shuffled = null) {
     raised.removeAttribute('loading');
     raised.alt = front.alt;
     front.replaceWith(raised);
+  }
+  const drawnFront = !raised && keptPicture ? artbox.querySelector(ALBUM_ADDITIONAL_ARTBOX_FRONT_IMAGE) : null;
+  if (drawnFront && drawnFront.getAttribute('src') === keptPicture.getAttribute('src')) {
+    keptPicture.alt = drawnFront.alt;
+    drawnFront.replaceWith(keptPicture);
   }
   if (shown) shown.replaceWith(artbox);
   else coverElement.append(artbox);
@@ -21976,6 +21992,16 @@ async function takeOverAtConfirmedPlace() {
       if (!started) await discardPlaybackClaim(result);
     }
   }
+  // A press here still waiting for its own answer holds its loaded song silent until this tab is granted. This
+  // grant is the taken-over song's: that press goes no further, and its song is paused before the grant lets it
+  // sound. Hosted FTC-PLAYBACK-TAKEOVER-006: a switch pressed while playback moved away answered late under load,
+  // and the next Play here sounded that song from 0:00 instead of the paused one at its place.
+  if (typeof cancelPendingPlayerSelection === 'function') cancelPendingPlayerSelection();
+  if (typeof pauseStreamingPlayback === 'function') await Promise.resolve(pauseStreamingPlayback()).catch(() => {});
+  if (version !== ownership.requestVersion) {
+    await discardPlaybackClaim(result);
+    return false;
+  }
   // The reference is renewed with the first heartbeat: its expiry was never told here.
   acceptPlaybackClaim(result, { path: result.path, track: result.track,
     referenceExpiresAt: new Date(0).toISOString() });
@@ -31833,8 +31859,6 @@ async function pollStatus() {
   );
   const knownInventoryRevision = Number(knownStatus.inventory_mutation_revision || 0);
   const knownGalleryRevision = knownStatus.gallery_publication_revision;
-  // A list read while the index pass runs answers from the index as it was (FTC-UTIL-PROBLEMS-014).
-  const knownProblematicIndexBusy = knownStatus.problematic_index_in_progress === true;
   const knownBusy = Boolean(
     knownStatus.scan_in_progress
     || knownStatus.relations_in_progress
@@ -31920,12 +31944,17 @@ async function pollStatus() {
     const utility = state.utility;
     const healthChanged = knownWatcherHealth !== null
       && knownWatcherHealth !== watcherHealthRefreshSignature(normalizedStatus);
-    const problematicIndexSettled = knownProblematicIndexBusy
-      && normalizedStatus.problematic_index_in_progress !== true;
+    // A list read while an evaluation held the index answers from the index as it was; the evaluation moves
+    // the index revision, and only that reads the list again (FTC-UTIL-PROBLEMS-014).
+    const listedIndexRevision = utility.problematicIndexRevision ?? null;
+    const currentIndexRevision = normalizedStatus.problematic_index_revision ?? null;
+    const problematicIndexMoved = utility.loaded && !utility.loading
+      && listedIndexRevision !== null && currentIndexRevision !== null
+      && currentIndexRevision !== listedIndexRevision;
     if (typeof refreshLooseTrackProblemFlagsOnIndexIdle === 'function') {
       refreshLooseTrackProblemFlagsOnIndexIdle(normalizedStatus);
     }
-    if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged || problematicIndexSettled)) {
+    if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged || problematicIndexMoved)) {
       utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
     }
     const requestedRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0);
@@ -37820,11 +37849,15 @@ function replaceProblematicEntries(items, originalKey, originalPaths, updatedAlb
 // A list read can come from the index before it evaluated a save (a read never waits for the evaluator that
 // holds the index): such an album's item says `pending`, and the save's own answer stays in its place until a
 // read shows the album evaluated (FTC-UTIL-PROBLEMS-017).
+// A held answer (a Problem exclusion the server may apply later, ignored_repair_intents.drain) also outlasts
+// reads that show the album unchanged or leave it out (FTC-UTIL-PROBLEMS-001). `hold` is 'request' while its
+// request is out (a pending row then can be an earlier change's) and 'intent' once the server kept it: its
+// first pending row shows it applied, and from then on it ends as a save's does.
 const MAX_SETTLED_PROBLEMATIC_SAVES = 20;
 
-function rememberSettledProblematicSave(originalKey, originalPaths, answer) {
+function rememberSettledProblematicSave(originalKey, originalPaths, answer, { hold = null } = {}) {
   const saves = (state.utility.problematicSettledSaves || []).filter((save) => save.originalKey !== originalKey);
-  saves.push({ originalKey: String(originalKey || ''), originalPaths, answer: answer || null });
+  saves.push({ originalKey: String(originalKey || ''), originalPaths, answer: answer || null, hold });
   state.utility.problematicSettledSaves = saves.slice(-MAX_SETTLED_PROBLEMATIC_SAVES);
 }
 
@@ -37833,15 +37866,17 @@ function keepSettledProblematicSaves(items, { complete = false } = {}) {
   const saves = state.utility.problematicSettledSaves || [];
   if (!saves.length) return items;
   let kept = items;
-  state.utility.problematicSettledSaves = saves.filter((save) => {
+  state.utility.problematicSettledSaves = saves.flatMap((save) => {
     const answerKey = String(save.answer?.key || '');
     const matching = kept.filter((item) => item.key === save.originalKey
       || (answerKey && item.key === answerKey) || albumsShareTrackPath(item, save.originalPaths));
-    if (matching.some((item) => item.pending === true)) {
+    const pending = matching.some((item) => item.pending === true);
+    if (pending || (save.hold && matching.length)) {
       kept = replaceProblematicEntries(kept, save.originalKey, save.originalPaths, save.answer).items;
-      return true;
     }
-    return !matching.length && !complete;
+    if (save.hold === 'request' || (save.hold && !pending)) return [save];
+    if (pending) return [{ ...save, hold: null }];
+    return !matching.length && !complete ? [save] : [];
   });
   return kept;
 }
@@ -38189,17 +38224,28 @@ function getSelectedUtilityRule() {
   return (state.utility.rules || []).find((item) => item.key === state.utility.selectedRuleKey) || null;
 }
 
-function getProblematicAlbumForTrackPath(trackPath) {
+// The first album in list order that holds the track. A `pending` item is the index's row from before a change
+// it has not evaluated yet, so another album holding the track (where a save moved it) wins (FTC-TAGS-020).
+function findProblematicAlbumHoldingTrack(items, trackPath) {
   const normalized = String(trackPath || '');
-  return getAllProblematicItems().find((album) =>
-    (Array.isArray(album.problematic_track_paths) && album.problematic_track_paths.includes(normalized))
-    || (Array.isArray(album.track_paths) && album.track_paths.includes(normalized))
-  ) || null;
+  let pendingHolder = null;
+  for (const album of items || []) {
+    const holds = (Array.isArray(album?.problematic_track_paths) && album.problematic_track_paths.includes(normalized))
+      || (Array.isArray(album?.track_paths) && album.track_paths.includes(normalized));
+    if (!holds) continue;
+    if (album.pending !== true) return album;
+    pendingHolder ||= album;
+  }
+  return pendingHolder;
+}
+
+function getProblematicAlbumForTrackPath(trackPath) {
+  return findProblematicAlbumHoldingTrack(getAllProblematicItems(), trackPath);
 }
 
 // One pass for a whole track list: per-row lookups scanned every problematic
 // album, so a long Loose Tracks list multiplied into millions of comparisons.
-// Matches getProblematicAlbumForTrackPath: the first album in list order wins.
+// Matches getProblematicAlbumForTrackPath.
 function buildProblematicAlbumTrackPathIndex() {
   const index = new Map();
   for (const album of getAllProblematicItems()) {
@@ -38207,7 +38253,7 @@ function buildProblematicAlbumTrackPathIndex() {
       if (!Array.isArray(paths)) continue;
       for (const path of paths) {
         const key = String(path || '');
-        if (!index.has(key)) index.set(key, album);
+        if (!index.has(key) || (index.get(key).pending === true && album?.pending !== true)) index.set(key, album);
       }
     }
   }
@@ -38258,6 +38304,7 @@ async function openUtilityModalForTrack(trackPath) {
           detail_loading_deferred: optimisticAlbum.detail_loaded !== true,
         },
       ];
+      state.utility.pinnedProblematicKey = optimisticKey;
       state.utility.loaded = true;
       state.utility.loading = false;
       state.utility.selectedProblematicKey = optimisticKey;
@@ -38551,10 +38598,18 @@ function getMusicBrainzArtistProblemView(detail = {}) {
   return 'provider';
 }
 
+// A match its albums' release credits made: matched, yet still to confirm.
+function hasMusicBrainzUnconfirmedCurrentMatch(detail = {}) {
+  return getMusicBrainzArtistProblemView(detail) === 'multiple' && detail.match_state === 'matched'
+    && Boolean(detail.artist_mbid);
+}
+
 function getMusicBrainzArtistProblemIdentityRows(detail = {}) {
   const view = getMusicBrainzArtistProblemView(detail);
   const candidates = Array.isArray(detail.candidates) ? detail.candidates : [];
-  if (view !== 'conflict' || !detail.artist_mbid) return candidates.map((candidate) => ({ ...candidate, role: 'candidate' }));
+  if ((view !== 'conflict' && !hasMusicBrainzUnconfirmedCurrentMatch(detail)) || !detail.artist_mbid) {
+    return candidates.map((candidate) => ({ ...candidate, role: 'candidate' }));
+  }
   const current = {
     artist_mbid: detail.artist_mbid,
     canonical_name: detail.canonical_name || detail.local_artist_name,
@@ -38717,8 +38772,9 @@ function buildMusicBrainzArtistProblemDetail(item) {
   } else if (view === 'multiple' || view === 'conflict') {
     body = `<h4 class="utility-detail-section-title">${view === 'conflict' ? 'Identity comparison' : 'Candidate artists'}</h4>
       <div class="utility-detected-table">${buildMusicBrainzArtistProblemTableHtml(detail, ui)}</div>`;
-    const canAssign = Boolean(ui.selectedMbid) && ui.selectedMbid !== (view === 'conflict' ? detail.artist_mbid : null);
-    actions = `${view === 'conflict' && detail.artist_mbid ? ButtonComponent.renderButton({ label: 'Keep current MBID', disabled: !actionsAvailable || ui.busy, attributes: { 'data-musicbrainz-keep-current': '1' } }) : ''}
+    const hasCurrent = view === 'conflict' || hasMusicBrainzUnconfirmedCurrentMatch(detail);
+    const canAssign = Boolean(ui.selectedMbid) && ui.selectedMbid !== (hasCurrent ? detail.artist_mbid : null);
+    actions = `${hasCurrent && detail.artist_mbid ? ButtonComponent.renderButton({ label: 'Keep current MBID', disabled: !actionsAvailable || ui.busy, attributes: { 'data-musicbrainz-keep-current': '1' } }) : ''}
       ${ButtonComponent.renderButton({ label: 'Assign MBID', variant: 'primary', disabled: !actionsAvailable || !canAssign || ui.busy, attributes: { 'data-musicbrainz-assign': '1' } })}`;
   } else {
     body = buildMusicBrainzProviderStatusHtml(detail, view);
@@ -39652,6 +39708,10 @@ async function queueProblemExclusionCreate({ album, items }) {
     },
   });
   applyOptimisticProblemExclusionCard(album, projection.updatedAlbum);
+  // Until a read shows the server applied it, its answer stands over reads of the album (FTC-UTIL-PROBLEMS-001).
+  const albumKey = String(album?.key || '');
+  const answer = projection.updatedAlbum || null;
+  rememberSettledProblematicSave(albumKey, getAlbumTrackPaths(album), answer, { hold: 'request' });
   state.utility.rules = mergePendingProblemExclusionRules(currentRules);
   renderUtilityModalContent();
   closeRepairConfirmModal();
@@ -39671,11 +39731,17 @@ async function queueProblemExclusionCreate({ album, items }) {
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.ok) throw new Error(data.error || 'Problem exclusion failed');
+      // Kept as an intent, it is applied later; stored now, a read from here on shows the album pending until
+      // it is evaluated.
+      updateOwnProblemExclusionAnswer(albumKey, answer, (save) => ({
+        ...save, hold: data.status === 'pending' ? 'intent' : null,
+      }));
       settleProblemExclusionMutation(operation, data.applied_items || []);
       renderUtilityModalContent();
     } catch (error) {
       console.error('[AlbumHaven][Utilities] Failed to save problem exclusion.', error);
       await waitForProblematicUtilityRenderFrame();
+      updateOwnProblemExclusionAnswer(albumKey, answer, () => null);
       rollbackProblemExclusionMutation(operation);
       renderUtilityModalContent();
       showToast('Failed to save problem exclusion', 'error', 3200);
@@ -39683,8 +39749,21 @@ async function queueProblemExclusionCreate({ album, items }) {
   });
 }
 
+// The kept answer of this album's exclusion, if a later change has not replaced it: `change` returns the new
+// entry, or null to drop it.
+function updateOwnProblemExclusionAnswer(albumKey, answer, change) {
+  state.utility.problematicSettledSaves = (state.utility.problematicSettledSaves || []).flatMap((save) => (
+    save.originalKey === albumKey && save.answer === answer ? [change(save)].filter(Boolean) : [save]
+  ));
+}
+
 async function queueProblemExclusionRevert(item) {
   const ruleItem = cloneProblemExclusionValue(item || {});
+  // A reverted exclusion's album comes back with its next read, pending row included.
+  const revertedPath = String(ruleItem.path || '');
+  state.utility.problematicSettledSaves = (state.utility.problematicSettledSaves || []).filter((save) => (
+    save.originalKey !== String(ruleItem.album_key || '') && !(revertedPath && save.originalPaths?.has?.(revertedPath))
+  ));
   const operation = beginProblemExclusionMutation({
     kind: 'revert',
     items: [ruleItem],
@@ -41436,13 +41515,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
 
   if (selectedProblematicMissing) {
     const focusedTrackPath = String(state.utility.focusedTrackPath || '');
-    const focusedAlbum = focusedTrackPath
-      ? items.find((item) => (
-        (Array.isArray(item?.problematic_track_paths)
-          && item.problematic_track_paths.includes(focusedTrackPath))
-        || (Array.isArray(item?.track_paths) && item.track_paths.includes(focusedTrackPath))
-      )) || null
-      : null;
+    const focusedAlbum = focusedTrackPath ? findProblematicAlbumHoldingTrack(items, focusedTrackPath) : null;
     // The selected album left the list (owner, round 12): nothing is selected and the list stays where
     // it is. Only a freshly opened list selects its first album.
     if (!focusedAlbum && (state.utility.selectedProblematicKey || state.utility.problematicSelectionCleared)) {
@@ -43862,7 +43935,11 @@ async function loadProblematicFiles(force = false, options = {}) {
         const pinCandidate = pinnedKey && !summaryItems.some((item) => item.key === pinnedKey)
           ? state.utility.problematicFiles.find((item) => item.key === pinnedKey) || null
           : null;
-        const pinnedAlbum = pageMayHold(pinCandidate) ? pinCandidate : null;
+        // Nor can a read say anything of an album a save still running makes (a read right after its commit can
+        // come from the index before it evaluated the save, FTC-TAGS-020).
+        const awaitsItsSave = (album) => Boolean(album) && Object.values(state.utility.pendingProblematicSaveTasks || {})
+          .some((entry) => (entry?.optimisticAlbums || []).some((optimistic) => optimistic?.key === album.key));
+        const pinnedAlbum = pageMayHold(pinCandidate) || awaitsItsSave(pinCandidate) ? pinCandidate : null;
         if (!pinnedAlbum) state.utility.pinnedProblematicKey = '';
         state.utility.problematicFiles = summaryItems.map((item) => {
           if (initialDetailKey && String(item?.key || '').trim() === initialDetailKey) {
@@ -43901,6 +43978,8 @@ async function loadProblematicFiles(force = false, options = {}) {
       state.utility.problematicHasMore = data.has_more === true
         || (data.has_more === undefined && data.complete === false);
       state.utility.problematicNextCursor = String(data.next_cursor || '');
+      // The index revision this page was read at: the status poll reads the list again once it moves.
+      state.utility.problematicIndexRevision = data.index_revision ?? null;
       settleInitialSummary(state.utility.problematicFiles);
       // Track navigation paints the page it waits on even when this load draws nothing else.
       if (shouldRenderInitialPage()) {
@@ -56353,7 +56432,7 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
 const MUSICBRAINZ_PER_ALBUM_ONLY = new Set(['track_artist_renamed', 'track_artist_joined', 'album_artist_renamed',
   'album_artist_joined', 'whole_album']);
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
-  applied: 'Applied', undone: 'Undone', pending: 'Waiting for approval', skipped: 'Skipped' });
+  applied: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
 
 function describeMusicBrainzCorrection(correction) {
   const auto = Number(correction.auto_count || 0);
@@ -56395,8 +56474,10 @@ function buildMusicBrainzCorrectionHtml(album, { heading = false } = {}) {
   const correction = album.musicbrainz_correction;
   const rows = Array.isArray(correction?.corrections) ? correction.corrections : [];
   if (!rows.length) return '';
-  const summary = { ...correction, auto_count: rows.filter((row) => row.mode === 'auto').length,
-    review_count: rows.filter((row) => row.mode === 'review').length };
+  // An undone change is listed with its row Undone, and counts as neither applied nor waiting.
+  const shown = rows.filter((row) => row.state !== 'undone');
+  const summary = { ...correction, auto_count: shown.filter((row) => row.mode === 'auto').length,
+    review_count: shown.filter((row) => row.mode === 'review').length };
   return `<div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_DATA_CORRECTION_LABEL })}</div>
     ${heading ? '<h4 class="utility-detail-section-title">Detected problems</h4>' : ''}
     <p class="utility-detail-meta">${escapeHtml(describeMusicBrainzCorrection(summary))}</p>
@@ -56450,21 +56531,17 @@ function formatEditsQueueTime(value) {
     ? `today ${time}` : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 }
 
-// The album-versions list (E1/E2): cover, name and one line, then the entry's own actions.
-function buildEditsQueueEntryHtml({ title, subtitle, album = null, attributes = {}, actionsHtml = '', bodyHtml = '' }) {
+// An Edits Queue entry (E1/E2): the shared wide NavigationTree item (cover, name, one line), which opens it, then
+// the entry's own actions and, below, its changes.
+function buildEditsQueueEntryHtml({ key, title, subtitle, album = null, attributes = {}, openAttributes, actionsHtml = '', bodyHtml = '' }) {
+  const label = `Artwork for ${title}`;
   // Responses name covers by reference (cover_ref), never by path.
-  const cover = album?.cover_ref
-    ? buildUtilityAlbumArtbox(album, { label: `Artwork for ${title}` })
-    : '<span class="version-picker-option-cover-placeholder">No cover</span>';
-  return `<div class="version-picker-option edits-queue-entry" ${Object.entries(attributes)
-    .map(([name, value]) => `${name}="${escapeHtml(value)}"`).join(' ')}>
-    <span class="version-picker-option-cover">${cover}</span>
-    <span class="version-picker-option-meta">
-      <span class="version-picker-option-name">${escapeHtml(title)}</span>
-      <span class="version-picker-option-subtitle">${escapeHtml(subtitle)}</span>
-      ${bodyHtml}
-    </span>
-    <span class="version-picker-option-actions">${actionsHtml}</span>
+  const artworkHtml = album?.cover_ref ? buildUtilityAlbumArtbox(album, { label }) : buildAlbumArtboxHtml({ state: 'missing', label });
+  const item = window.NavigationTree.renderItem({ variant: 'wide', action: true, key, label: title, subtitle, artworkHtml,
+    attributes: openAttributes });
+  return `<div class="edits-queue-entry" ${Object.entries(attributes).map(([name, value]) => `${name}="${escapeHtml(value)}"`).join(' ')}>
+    <div class="edits-queue-entry-head">${item}<span class="edits-queue-entry-actions">${actionsHtml}</span></div>
+    ${bodyHtml}
   </div>`;
 }
 
@@ -56476,11 +56553,12 @@ function buildEditsQueueAlbumHtml(album, section, kind) {
   const applied = album.rows.some((row) => row.state === 'applied');
   const actions = section === 'applied'
     ? (applied ? button('undo', 'Undo') : '')
-    : `${button('approve', 'Approve', 'primary')}${button('skip', 'Skip')}`;
+    : `${button('approve', 'Approve', 'primary')}${button('undo', 'Undo')}`;
   return buildEditsQueueEntryHtml({
-    title: album.album_title || 'Unknown Album', album,
+    key: album.album_key, title: album.album_title || 'Unknown Album', album,
     subtitle: [album.artist_name, album.year].filter(Boolean).join(' · '),
     attributes: { 'data-edits-queue-album-row': album.album_key },
+    openAttributes: { 'data-open-edits-queue-album': album.album_key },
     actionsHtml: actions,
     bodyHtml: buildMusicBrainzCorrectionTableHtml(album.rows, `edits-queue-${section}-${kind}-${album.album_key}`),
   });
@@ -56493,7 +56571,7 @@ function buildEditsQueueKindHtml(section, group) {
     ? ButtonComponent.renderButton({ label: 'Approve kind', variant: 'primary', size: 'small', disabled: editsQueue.busy,
       attributes: { 'data-edits-queue-approve-kind': group.kind } }) : '';
   const albums = open && page
-    ? `<div class="version-picker-list">${page.albums.map((album) => buildEditsQueueAlbumHtml(album, section, group.kind)).join('')}</div>
+    ? `<div class="navigation-tree edits-queue-list">${page.albums.map((album) => buildEditsQueueAlbumHtml(album, section, group.kind)).join('')}</div>
       ${page.nextAfter !== null ? ButtonComponent.renderButton({ label: 'Show more', disabled: editsQueue.busy,
     attributes: { 'data-edits-queue-more': group.kind } }) : ''}`
     : open ? '<div class="utility-empty-state">Loading…</div>' : '';
@@ -56517,7 +56595,7 @@ function buildEditsQueueCorrectionsHtml() {
     .map(([key, label]) => `<button type="button" role="tab" aria-selected="${key === section}" data-edits-queue-section="${key}">${label}</button>`).join('')}</div>`;
   const intro = section === 'applied'
     ? 'Trivial changes (case, spacing, punctuation, accents, small typos) are shown in place of your tags automatically. Your files are unchanged until Bulk Correction writes them. Undo an album to show its tags again.'
-    : 'These changes wait for you. Approve a whole kind, or approve or skip album by album; artist changes are approved per album only.';
+    : 'These changes wait for you. Approve a whole kind, or approve or undo album by album; artist changes are approved per album only.';
   return `${sections}<p class="utility-detail-meta">${escapeHtml(intro)}</p>
     <div class="utility-detected-actions edits-queue-controls">
       <div class="edits-queue-auto-submit">
@@ -56540,7 +56618,7 @@ function buildEditsQueueLookupsHtml() {
     ? 'Queued look ups start together an hour after the oldest was added. When you run Library → MusicBrainz sync, they go first.'
     : 'No MusicBrainz look ups are waiting. Queue one from an album’s menu or from Problematic Files.';
   return `<p class="utility-detail-meta">${escapeHtml(intro)}</p>
-    <div class="version-picker-list">${items.map((item) => {
+    <div class="navigation-tree edits-queue-list">${items.map((item) => {
     const album = item.target_kind === 'album';
     const facts = album ? ['Release', item.artist_name, item.year] : ['Artist'];
     const when = [`queued ${formatEditsQueueTime(item.requested_at)}`, startsAt ? `starts by itself at ${startsAt}` : '']
@@ -56549,8 +56627,8 @@ function buildEditsQueueLookupsHtml() {
     const title = (album ? item.album_title : item.artist_name) || 'Unknown';
     const entry = { 'data-edits-queue-lookup': String(item.request_id) };
     return buildEditsQueueEntryHtml({
-      title, album: cover, subtitle: `${facts.filter(Boolean).join(' · ')} — ${when}`,
-      attributes: { ...entry, 'data-open-edits-queue-lookup': '1' },
+      key: String(item.request_id), title, album: cover, subtitle: `${facts.filter(Boolean).join(' · ')} — ${when}`,
+      attributes: entry, openAttributes: { ...entry, 'data-open-edits-queue-lookup': '1' },
       actionsHtml: `${ButtonComponent.renderActionButton({ ariaLabel: `Open ${title}`, title: 'Open', icon: 'external',
         presentation: 'bare', attributes: { ...entry, 'data-open-edits-queue-lookup': '1' } })}
         ${ButtonComponent.renderActionButton({ ariaLabel: `Remove ${title} from the queue`, title: 'Remove from queue',
@@ -56666,11 +56744,12 @@ async function setEditsQueueAutoSubmit(on) {
   renderUtilityEditsQueue();
 }
 
-// Undo, approve or skip one album; approve a whole kind (never artist kinds). Remembered.
+// Approve or undo one album (Undo clears the section on screen); approve a whole kind (never artist kinds). Remembered.
 async function decideEditsQueueAlbum(action, albumKey) {
+  const body = action === 'undo' ? { album_key: albumKey, section: editsQueue.section } : { album_key: albumKey };
   const done = await sendEditsQueueChange(`/api/musicbrainz/corrections/albums/${action}`,
-    { method: 'POST', body: JSON.stringify({ album_key: albumKey }) }, 'The change could not be saved.');
-  if (done) showToast({ undo: 'Undone: the tags show again.', approve: 'Approved.', skip: 'Skipped.' }[action], 'info', 2400);
+    { method: 'POST', body: JSON.stringify(body) }, 'The change could not be saved.');
+  if (done) showToast({ undo: 'Undone: the tags show again.', approve: 'Approved.' }[action], 'info', 2400);
   await loadUtilityEditsQueue(true);
 }
 
@@ -56702,6 +56781,12 @@ function openEditsQueueLookup(id) {
   }
 }
 
+// An album listed under a kind opens in album details, as an album look up does.
+function openEditsQueueAlbum(key) {
+  const album = Object.values(editsQueue.pages || {}).flatMap((page) => page.albums).find((entry) => entry.album_key === key);
+  if (album) openTrackModal({ key, name: album.album_title, album_artist: album.artist_name, year: album.year, preview_only: true, tracks: [] });
+}
+
 function handleMusicBrainzCorrectionEvent(event) {
   const target = event.target;
   if (!target?.closest?.('.edits-queue')) return false;
@@ -56727,6 +56812,7 @@ function handleMusicBrainzCorrectionEvent(event) {
     }],
     ['[data-remove-edits-queue-lookup]', (node) => { if (!node.disabled) void removeEditsQueueLookup(node.getAttribute('data-edits-queue-lookup')); }],
     ['[data-open-edits-queue-lookup]', (node) => openEditsQueueLookup(node.getAttribute('data-edits-queue-lookup'))],
+    ['[data-open-edits-queue-album]', (node) => openEditsQueueAlbum(node.getAttribute('data-open-edits-queue-album'))],
   ];
   for (const [selector, run] of actions) {
     const node = control(selector);
@@ -59602,6 +59688,10 @@ function renderTrackModalRelease(album) {
   const previousRearPictures = [!previousCoverStack, !albumCoverStepOnly].map((redrawn, artbox) => (
     redrawn && sameAlbumShown ? collectAlbumDetailsRearPictures(trackModalArtboxCoverStack(els.cover, artbox)) : null
   ));
+  // The second artbox's front keeps its picture too when the same album is drawn again (FTC-COVERS-073).
+  const previousSecondArtboxPicture = !albumCoverStepOnly && sameAlbumShown
+    && typeof collectAlbumAdditionalArtboxPicture === 'function'
+    ? collectAlbumAdditionalArtboxPicture(els.cover) : null;
   const keptRearPicture = previousCoverStack && typeof albumDetailsShuffleKeptPicture === 'function'
     ? (rear) => albumDetailsShuffleKeptPicture(previousCoverStack, rear)
     : previousRearPictures[0] && typeof albumDetailsRedrawKeptPicture === 'function'
@@ -59918,7 +60008,7 @@ function renderTrackModalRelease(album) {
     `);
   }
   if (!albumCoverStepOnly && !albumMissing && typeof renderAlbumAdditionalArtbox === 'function') {
-    renderAlbumAdditionalArtbox(els.cover, album);
+    renderAlbumAdditionalArtbox(els.cover, album, null, previousSecondArtboxPicture);
   }
   // The art quality alert sits in the album cover's artbox on a desktop, so it is drawn with it.
   if (typeof renderAlbumArtQualityAlert === 'function') renderAlbumArtQualityAlert(els.cover, albumMissing ? null : album);
@@ -59974,10 +60064,8 @@ function renderTrackModalRelease(album) {
     }
   }
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(album);
-  const duplicateReview = !albumMissing && duplicateSources.length < 2 && album.duplicate_copy_review?.length > 1
-    ? buildDuplicateCopyReviewHtml(album, 'album-duplicate-review')
-    : '';
-  els.list.innerHTML = albumMissing ? '' : buildTrackListHtml(tracks, album, totalLength) + duplicateReview;
+  // Duplicate copies show as the alert and copy tabs only; their review table lives in Problematic Files (owner 2026-12-13).
+  els.list.innerHTML = albumMissing ? '' : buildTrackListHtml(tracks, album, totalLength);
   if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(els.list);
   if (!albumMissing && typeof requestSearchHighlights === 'function') {
     refreshAlbumTrackSearchHighlights(els.list, tracks, album);
@@ -60169,6 +60257,38 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
   }).catch(() => {});
 }
 
+// Song sets the album's matched release lacks, as the server marks their rows: a set on another edition
+// (edition_disc) is that edition's disc, placed in disc order and never naming the edition; a set found nowhere
+// (local_extra) closes the last disc under its own "LOCAL EXTRAS" heading. Both leave the disc their tags name.
+function placeLeftoverSets(groups, trackRowByPath) {
+  const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
+  const isLocalExtra = (track) => Boolean(rowOf(track)?.local_extra);
+  const editionDisc = (track) => Number(rowOf(track)?.edition_disc?.number) || 0;
+  const moved = (track) => isLocalExtra(track) || editionDisc(track) > 0;
+  const tracks = groups.flatMap((group) => group.tracks);
+  if (!tracks.some(moved)) return groups;
+  let placed = groups.map((group) => ({ ...group, tracks: group.tracks.filter((track) => !moved(track)) }))
+    .filter((group) => group.tracks.length);
+  const editionDiscs = new Map();
+  tracks.filter((track) => !isLocalExtra(track) && editionDisc(track)).forEach((track) => {
+    const number = editionDisc(track);
+    if (!editionDiscs.has(number)) {
+      editionDiscs.set(number, { discNumber: number, discLabel: `CD${number}`, isBonus: true, tracks: [],
+        discSubtitle: String(rowOf(track).edition_disc.title || '').trim() });
+    }
+    editionDiscs.get(number).tracks.push(track);
+  });
+  [...editionDiscs.values()].sort((left, right) => left.discNumber - right.discNumber).forEach((disc) => {
+    const at = placed.findIndex((group) => (group.discNumber || 0) > disc.discNumber);
+    placed = at < 0 ? [...placed, disc] : [...placed.slice(0, at), disc, ...placed.slice(at)];
+  });
+  const extras = tracks.filter(isLocalExtra);
+  if (!extras.length) return placed;
+  if (!placed.length) return [{ ...groups[0], tracks: extras }];
+  const last = placed[placed.length - 1];
+  return [...placed.slice(0, -1), { ...last, tracks: [...last.tracks, ...extras] }];
+}
+
 function buildTrackListHtml(tracks, album = null, totalLength = null) {
   const grouped = groupAlbumTracks(tracks, album);
   const playback = getPlayerPlaybackSnapshot();
@@ -60193,7 +60313,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     (Array.isArray(albumPreference.disc_ratings) ? albumPreference.disc_ratings : [])
       .map((discRating) => [discRating?.disc_key, discRating?.rating])
   );
-  const componentGroups = grouped.groups.map((group) => {
+  const discGroups = placeLeftoverSets(grouped.groups, trackRowByPath);
+  const componentGroups = discGroups.map((group) => {
     let discLabel = String(group.discLabel || '').trim();
     if (!discLabel && Number.isInteger(group.discNumber) && group.discNumber > 0) {
       discLabel = `CD ${group.discNumber}`;
@@ -60291,7 +60412,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     groups: componentGroups,
     albumRating: albumPreference.rating ?? null,
 
-    multiDisc: grouped.multiDisc,
+    multiDisc: discGroups.length > 1,
     perDiscLengths: hasNamedLaterDisc,
     totalLength: totalLength ?? (album?.total_duration_display || formatAlbumDuration(album?.total_duration_seconds)),
     mainLength: hasMainAndBonusDiscs && durationForGroups(false) > 0 ? (formatTrackDuration(durationForGroups(false)) || formatAlbumDuration(durationForGroups(false))) : '',

@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
 from music_app.services.musicbrainz_matching import romanized_name
 from music_app.services.postgres_connections import pooled_connection
 
@@ -654,10 +655,13 @@ class MusicBrainzEnrichmentPostgresRepository:
         identity_artists: list[dict[str, object]] | None = None,
         album_suggestions: list[dict[str, object]] | None = None,
         album_suggestions_unchecked: list[object] | None = None,
+        from_album_credits: bool = False,
     ) -> dict[str, object]:
         """``album_identities`` are the albums a MusicBrainz artist certainly holds;
         ``identity_artists`` names those artists (a split's). ``album_suggestions`` are only
-        proposed for albums left undecided; ``album_suggestions_unchecked`` albums keep theirs."""
+        proposed for albums left undecided; ``album_suggestions_unchecked`` albums keep theirs.
+        ``from_album_credits``: a match its albums' release credits made, kept unconfirmed for the
+        owner's review with the match row as it was, for Undo; one the owner undid is not made again."""
         projection = _artist_projection(artist)
         aliases = projection["aliases"] if projection else []
         tags = projection["tags"] if projection else []
@@ -680,8 +684,16 @@ class MusicBrainzEnrichmentPostgresRepository:
                 connection.execute(_ARTIST_ENRICHMENT_LOCK_SQL, params)
                 if params["artist_mbid"]:
                     connection.execute(_MUSICBRAINZ_ENTITY_LOCK_SQL, params)
+                if from_album_credits:
+                    before = _row_mapping(connection.execute(_ALBUM_CREDIT_PRIOR_SQL, params).fetchone())
+                    if before.get("undone"):
+                        return {"protected": True}
                 row = _row_mapping(connection.execute(_automatic_outcome_sql(), params).fetchone())
                 connection.execute(_mark_matcher_version_sql(), params)
+                if from_album_credits and not row.get("protected"):
+                    connection.execute(_RECORD_ALBUM_CREDIT_MATCH_SQL, {
+                        **params, "prior_match": json.dumps(before.get("prior_match"), default=str)
+                        if before.get("prior_match") is not None else None})
                 if not row.get("protected"):
                     connection.execute(_upsert_identity_artists_sql(), {
                         **params, "identity_artists": json.dumps([
@@ -701,6 +713,20 @@ class MusicBrainzEnrichmentPostgresRepository:
                     local_artist_id=params["local_artist_id"], observed_at=params["observed_at"],
                 ))
         return row
+
+    def load_album_credit_evidence(self, *, local_artist_id: int) -> dict[str, object]:
+        """The artist's name, match row (None if never checked) and the MBID the owner undid for
+        it, and each of its albums matched to a MusicBrainz release, with that release's credit."""
+        params = {"local_artist_id": _positive_id(local_artist_id)}
+        with self._connect(self._database_url) as connection:
+            rows = [_row_mapping(row) for row in connection.execute(_album_credit_evidence_sql(), params).fetchall()]
+        first = rows[0] if rows else {}
+        return {"match": ({"state": first["match_state"], "decision_source": first["decision_source"]}
+                          if first.get("match_state") else None),
+                "undone_mbid": first.get("undone_mbid"), "local_name": first.get("local_name"),
+                "albums": [{"local_album_id": row["local_album_id"], "local_title": row["local_title"],
+                            "release_group_mbid": row["release_group_mbid"], "release_mbid": row["release_mbid"],
+                            "credits": list(row["credits"] or [])} for row in rows if row.get("local_album_id")]}
 
     def assign_manual_match(
         self,
@@ -730,10 +756,7 @@ class MusicBrainzEnrichmentPostgresRepository:
             _manual_aliases_sql(),
             _manual_country_sql(),
             _manual_tags_sql(),
-            _manual_match_sql(),
-            _manual_job_completion_sql(),
-            _manual_assertion_sql(),
-            _manual_audit_sql(),
+            *_manual_decision_sql(),
         )
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
@@ -746,6 +769,60 @@ class MusicBrainzEnrichmentPostgresRepository:
                         local_artist_id=params["local_artist_id"], observed_at=params["observed_at"],
                     ))
         return bool(result.get("assigned"))
+
+    def list_album_credit_matches(self, *, limit: int = 100, after_artist_id: int = 0) -> list[dict[str, object]]:
+        """Unconfirmed artist matches made from album release credits, one page in artist order."""
+        params = {"limit": max(1, min(int(limit), _ALBUM_CREDIT_BATCH)), "after": max(0, int(after_artist_id))}
+        with self._connect(self._database_url) as connection:
+            rows = connection.execute(_album_credit_list_sql(), params).fetchall()
+        return [_row_mapping(row) for row in rows]
+
+    def keep_album_credit_matches(self, *, local_artist_ids: list[int], actor_account_id: int,
+                                  observed_at: datetime, request_ref: str) -> list[int]:
+        """The owner keeps these unconfirmed album-credit matches: each becomes the owner's own
+        assignment of the same MBID, as Keep in Problematic Files does. Returns the artists kept."""
+        kept = []
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                rows = connection.execute(_ALBUM_CREDIT_PENDING_SQL, {
+                    "local_artist_ids": _artist_batch(local_artist_ids)}).fetchall()
+                for row in map(_row_mapping, rows):
+                    params = {
+                        "local_artist_id": int(row["local_artist_id"]), "artist_mbid": row["artist_mbid"],
+                        "actor_account_id": _positive_id(actor_account_id), "confidence": 1.0,
+                        "evidence_summary": "Owner kept the MusicBrainz artist its albums credit.",
+                        "observed_at": _aware_utc(observed_at),
+                        "request_ref": _bounded_text(request_ref, 512, required=True),
+                    }
+                    connection.execute(_ARTIST_ENRICHMENT_LOCK_SQL, params)
+                    cursors = [connection.execute(sql, params) for sql in _manual_decision_sql()]
+                    if _row_mapping(cursors[-1].fetchone()).get("assigned"):
+                        connection.execute(_sync_problem_sql(), _problem_params(
+                            local_artist_id=params["local_artist_id"], observed_at=params["observed_at"]))
+                        kept.append(params["local_artist_id"])
+        return kept
+
+    def undo_album_credit_matches(self, *, local_artist_ids: list[int], observed_at: datetime) -> list[int]:
+        """Undo these unconfirmed album-credit matches: each artist's match row returns to what
+        it was (none if it had none) and the same match is never made again. A match changed
+        since (a re-check, the owner's choice) is left alone. Returns the artists undone."""
+        undone = []
+        observed = _aware_utc(observed_at)
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                rows = connection.execute(_ALBUM_CREDIT_PENDING_SQL, {
+                    "local_artist_ids": _artist_batch(local_artist_ids)}).fetchall()
+                for row in map(_row_mapping, rows):
+                    params = {"local_artist_id": int(row["local_artist_id"]), "observed_at": observed}
+                    connection.execute(_ARTIST_ENRICHMENT_LOCK_SQL, params)
+                    if not connection.execute(_UNDO_ALBUM_CREDIT_MATCH_SQL, params).fetchone():
+                        continue
+                    connection.execute(_REMOVE_ALBUM_CREDIT_MATCH_SQL, params)
+                    connection.execute(_RESTORE_PRIOR_MATCH_SQL, params)
+                    connection.execute(_sync_problem_sql(), _problem_params(
+                        local_artist_id=params["local_artist_id"], observed_at=observed))
+                    undone.append(params["local_artist_id"])
+        return undone
 
     def refresh_artist_projection(
         self,
@@ -783,10 +860,13 @@ class MusicBrainzEnrichmentPostgresRepository:
         return [_attention_row(row) for row in rows]
 
     def list_album_attention(self, *, album_key: str | None = None) -> list[dict[str, object]]:
-        """Present albums MusicBrainz has no info on (an automatic contribution flag, S5),
-        all or one: the owner's Problematic Files "MusicBrainz has no info" album rows."""
+        """Present albums MusicBrainz has no info on (an automatic contribution flag, S5) or with
+        a song set it has on no release (0288), all or one, each with its labels: the owner's
+        Problematic Files album rows."""
         with self._connect(self._database_url) as connection:
-            rows = connection.execute(_ALBUM_ATTENTION_SQL, {"album_key": album_key}).fetchall()
+            rows = connection.execute(_ALBUM_ATTENTION_SQL, {
+                "album_key": album_key, "no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL,
+                "extra": EXTRA_LOCAL_TRACKS_LABEL}).fetchall()
         return [_row_mapping(row) for row in rows]
 
     def get_artist_problem(self, *, local_artist_id: int) -> dict[str, object] | None:
@@ -890,6 +970,159 @@ class MusicBrainzEnrichmentPostgresRepository:
 
 def _connect(database_url: str) -> Any:
     return pooled_connection(database_url, workload="background")
+
+
+# One artist: its name and match row, then each album the release stage matched to a release,
+# with that release's artist credit in credit order.
+def _album_credit_evidence_sql() -> str:
+    return _active_library_cte() + """
+    select artists.name as local_name, matches.state as match_state, matches.decision_source,
+           undone.artist_mbid::text as undone_mbid,
+           albums.id as local_album_id, albums.title as local_title,
+           decisions.release_group_mbid::text as release_group_mbid, decisions.release_mbid::text as release_mbid,
+           coalesce((select json_agg(json_build_object(
+                       'artist_mbid', credits.artist_mbid::text, 'name', credits.credited_name,
+                       'artist_name', credits.artist_name, 'join_phrase', credits.join_phrase)
+                       order by credits.position)
+                     from library.local_album_musicbrainz_credits credits
+                     where credits.library_id = decisions.library_id and credits.album_key = decisions.album_key),
+                    '[]'::json) as credits
+    from active_library
+    join library.local_artists artists
+      on artists.library_id = active_library.library_id and artists.id = %(local_artist_id)s
+    left join library.local_artist_musicbrainz_matches matches
+      on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+    left join library.local_artist_musicbrainz_album_credit_matches undone
+      on undone.library_id = artists.library_id and undone.local_artist_id = artists.id and undone.status = 'undone'
+    left join library.local_albums albums
+      on albums.library_id = artists.library_id and albums.artist_id = artists.id
+    -- An album matched to another artist's release has a wrong artist tag: no evidence here.
+    left join library.local_album_musicbrainz_releases decisions
+      on decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
+     and decisions.state = 'release' and not ('artist_differs' = any(decisions.signals))
+    where albums.id is null or decisions.album_key is not null
+    order by albums.id
+"""
+
+
+# An album-credit match: whether the owner undid this MBID for this artist, and the match row as
+# it is before the match is made (Undo restores it).
+_ALBUM_CREDIT_PRIOR_SQL = """
+    select exists (
+             select 1 from library.local_artist_musicbrainz_album_credit_matches credit
+             where credit.local_artist_id = %(local_artist_id)s and credit.status = 'undone'
+               and credit.artist_mbid = %(artist_mbid)s::uuid) as undone,
+           (select to_jsonb(matches) from library.local_artists artists
+            join library.local_artist_musicbrainz_matches matches
+              on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+            where artists.id = %(local_artist_id)s) as prior_match
+"""
+
+_RECORD_ALBUM_CREDIT_MATCH_SQL = """
+    insert into library.local_artist_musicbrainz_album_credit_matches (
+      library_id, local_artist_id, artist_mbid, album_evidence, status, prior_match, matched_at
+    )
+    select artists.library_id, artists.id, %(artist_mbid)s::uuid, %(album_evidence)s::jsonb, 'unconfirmed',
+           %(prior_match)s::jsonb, %(observed_at)s
+    from library.local_artists artists
+    where artists.id = %(local_artist_id)s
+    on conflict (library_id, local_artist_id) do update
+    set artist_mbid = excluded.artist_mbid, album_evidence = excluded.album_evidence, status = 'unconfirmed',
+        prior_match = excluded.prior_match, matched_at = excluded.matched_at, reviewed_at = null
+"""
+
+
+_ALBUM_CREDIT_BATCH = 200
+
+
+def _artist_batch(local_artist_ids: list[int]) -> list[int]:
+    """One bounded batch of distinct artist ids."""
+    ids = sorted({_positive_id(value) for value in local_artist_ids})
+    if len(ids) > _ALBUM_CREDIT_BATCH:
+        raise ValueError(f"At most {_ALBUM_CREDIT_BATCH} artists at once.")
+    return ids
+
+
+def _album_credit_list_sql() -> str:
+    return _active_library_cte() + """
+        select credit.local_artist_id, artists.name as local_artist_name, credit.artist_mbid::text as artist_mbid,
+               remote.canonical_name, credit.album_evidence, credit.matched_at
+        from active_library
+        join library.local_artist_musicbrainz_album_credit_matches credit
+          on credit.library_id = active_library.library_id and credit.status = 'unconfirmed'
+        join library.local_artists artists
+          on artists.library_id = credit.library_id and artists.id = credit.local_artist_id
+        -- Still the artist's match: a later check or the owner may have changed it.
+        join library.local_artist_musicbrainz_matches matches
+          on matches.library_id = credit.library_id and matches.local_artist_id = credit.local_artist_id
+         and matches.state = 'matched' and matches.decision_source = 'automatic'
+         and matches.artist_mbid = credit.artist_mbid
+        left join integration.musicbrainz_artists remote on remote.mbid = credit.artist_mbid
+        where credit.local_artist_id > %(after)s
+        order by credit.local_artist_id
+        limit %(limit)s
+    """
+
+
+# The batch's artists whose album-credit match is still unconfirmed and still their match.
+_ALBUM_CREDIT_PENDING_SQL = """
+    select credit.local_artist_id, credit.artist_mbid::text as artist_mbid
+    from library.local_artists artists
+    join library.local_artist_musicbrainz_album_credit_matches credit
+      on credit.library_id = artists.library_id and credit.local_artist_id = artists.id
+    join library.local_artist_musicbrainz_matches matches
+      on matches.library_id = credit.library_id and matches.local_artist_id = credit.local_artist_id
+    where artists.id = any(%(local_artist_ids)s::bigint[])
+      and credit.status = 'unconfirmed' and matches.state = 'matched'
+      and matches.decision_source = 'automatic' and matches.artist_mbid = credit.artist_mbid
+    order by credit.local_artist_id
+"""
+
+
+def _album_credit_reviewed_sql() -> str:
+    """The owner decided this artist's match: an unconfirmed album-credit match is kept when the
+    owner chose the same MBID, else it is undone and never made again."""
+    return _authorized_artist_cte() + """
+        update library.local_artist_musicbrainz_album_credit_matches credit
+        set status = case when credit.artist_mbid = %(artist_mbid)s::uuid then 'kept' else 'undone' end,
+            reviewed_at = %(observed_at)s
+        from authorized_artist
+        where credit.library_id = authorized_artist.library_id
+          and credit.local_artist_id = authorized_artist.local_artist_id
+          and credit.status = 'unconfirmed';
+    """
+
+
+_UNDO_ALBUM_CREDIT_MATCH_SQL = """
+    update library.local_artist_musicbrainz_album_credit_matches credit
+    set status = 'undone', reviewed_at = %(observed_at)s
+    from library.local_artists artists
+    join library.local_artist_musicbrainz_matches matches
+      on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+    where artists.id = %(local_artist_id)s
+      and credit.library_id = artists.library_id and credit.local_artist_id = artists.id
+      and credit.status = 'unconfirmed' and matches.state = 'matched'
+      and matches.decision_source = 'automatic' and matches.artist_mbid = credit.artist_mbid
+    returning credit.local_artist_id
+"""
+
+# Undo: the album-credit match row goes, and the match row as it was before returns (with its
+# own id); none when the artist had none.
+_REMOVE_ALBUM_CREDIT_MATCH_SQL = """
+    delete from library.local_artist_musicbrainz_matches matches
+    using library.local_artists artists
+    where artists.id = %(local_artist_id)s
+      and matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+"""
+
+_RESTORE_PRIOR_MATCH_SQL = """
+    insert into library.local_artist_musicbrainz_matches overriding system value
+    select (jsonb_populate_record(null::library.local_artist_musicbrainz_matches, credit.prior_match)).*
+    from library.local_artists artists
+    join library.local_artist_musicbrainz_album_credit_matches credit
+      on credit.library_id = artists.library_id and credit.local_artist_id = artists.id
+    where artists.id = %(local_artist_id)s and credit.prior_match is not null
+"""
 
 
 def _transaction(connection: Any) -> Any:
@@ -1188,13 +1421,28 @@ _ATTENTION_FIELDS = (
 
 
 _ALBUM_ATTENTION_SQL = _active_library_cte() + """
+    , flagged as (
+      -- "MusicBrainz has no info": no release of the artist has the album's title (S5).
+      select flags.library_id, flags.album_key, %(no_info)s::text as label
+      from active_library
+      join library.musicbrainz_contribution_flags flags
+        on flags.library_id = active_library.library_id and flags.target_kind = 'album'
+       and flags.source = 'automatic' and flags.reason = 'missing_from_musicbrainz'
+       and (%(album_key)s::text is null or flags.album_key = %(album_key)s::text)
+      union
+      -- "MBID: Extra local tracks": a song set MusicBrainz has on no release (0288).
+      select leftovers.library_id, leftovers.album_key, %(extra)s::text
+      from active_library
+      join library.local_album_musicbrainz_leftovers leftovers
+        on leftovers.library_id = active_library.library_id and leftovers.outcome = 'none'
+       and (%(album_key)s::text is null or leftovers.album_key = %(album_key)s::text)
+    ), labelled as (
+      select library_id, album_key, array_agg(label order by label = %(no_info)s::text desc, label) as labels
+      from flagged group by library_id, album_key
+    )
     select albums.album_key, albums.title as album_title, albums.release_year as year, albums.cover_path,
-           artists.id as local_artist_id, artists.name as artist_name
-    from active_library
-    join library.musicbrainz_contribution_flags flags
-      on flags.library_id = active_library.library_id and flags.target_kind = 'album'
-     and flags.source = 'automatic' and flags.reason = 'missing_from_musicbrainz'
-     and (%(album_key)s::text is null or flags.album_key = %(album_key)s::text)
+           artists.id as local_artist_id, artists.name as artist_name, flags.labels
+    from labelled flags
     join library.local_albums albums on albums.library_id = flags.library_id and albums.album_key = flags.album_key
     join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
     where exists (select 1 from library.local_tracks tracks
@@ -1628,6 +1876,8 @@ def _sync_problem_sql() -> str:
               when matches.state = 'ambiguous' then 'musicbrainz_artist_ambiguous'
               when matches.state = 'conflict' then 'musicbrainz_artist_metadata_conflict'
               when matches.state = 'manual_review' then 'musicbrainz_manual_review_required'
+              -- A match its albums' release credits made stays to confirm until the owner keeps it.
+              when album_credit.unconfirmed then 'musicbrainz_manual_review_required'
               when matches.state is null or matches.state = 'pending'
                 then %(provider_reason)s::text
               else null
@@ -1635,6 +1885,7 @@ def _sync_problem_sql() -> str:
             left(
               case
                 when matches.state in ('not_found', 'ambiguous', 'conflict', 'manual_review')
+                     or album_credit.unconfirmed
                   then matches.evidence_summary
                 else %(provider_context)s
               end,
@@ -1653,6 +1904,17 @@ def _sync_problem_sql() -> str:
           left join library.local_artist_musicbrainz_matches matches
             on matches.library_id = active_library.library_id
            and matches.local_artist_id = artists.id
+          cross join lateral (
+            select exists (
+              select 1 from library.local_artist_musicbrainz_album_credit_matches credit
+              where credit.library_id = active_library.library_id
+                and credit.local_artist_id = artists.id
+                and credit.status = 'unconfirmed'
+                and matches.state = 'matched'
+                and matches.decision_source = 'automatic'
+                and credit.artist_mbid = matches.artist_mbid
+            ) as unconfirmed
+          ) album_credit
         ), resolved as (
           update library.metadata_enrichment_problems problems
           set lifecycle_state = 'resolved',
@@ -2291,6 +2553,13 @@ def _manual_tags_sql() -> str:
           returning 1
         )
     """ + _insert_artist_tags_sql(source="authorized_artist", barrier="removed")
+
+
+def _manual_decision_sql() -> tuple[str, ...]:
+    """The owner's assignment of an artist already stored: the match, its job, assertion,
+    album-credit review and audit (last; it answers whether the assignment was made)."""
+    return (_manual_match_sql(), _manual_job_completion_sql(), _manual_assertion_sql(),
+            _album_credit_reviewed_sql(), _manual_audit_sql())
 
 
 def _manual_match_sql() -> str:

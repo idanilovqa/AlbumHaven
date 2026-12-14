@@ -71,8 +71,8 @@ class Corrections:
                    "rows": [{**CORRECTION, "private": "x"}]} for number in range(3)]
         return [album for album in albums if after is None or (album["sort_title"], album["album_key"]) > after][:limit]
 
-    def _decide(self, name, album_key, actor_account_id):
-        self.calls.append((name, {"album_key": album_key, "actor_account_id": actor_account_id}))
+    def _decide(self, name, album_key, actor_account_id, **section):
+        self.calls.append((name, {"album_key": album_key, **section, "actor_account_id": actor_account_id}))
         if self.fail:
             raise RuntimeError("database unavailable")
         return 2 if album_key == "lumor" else 0
@@ -83,8 +83,6 @@ class Corrections:
     def approve_album(self, **kwargs):
         return self._decide("approve_album", **kwargs)
 
-    def skip_album(self, **kwargs):
-        return self._decide("skip_album", **kwargs)
 
     def approve_kind(self, *, kind, actor_account_id):
         self.calls.append(("approve_kind", {"kind": kind, "actor_account_id": actor_account_id}))
@@ -124,7 +122,7 @@ def test_routes_are_registered_with_the_musicbrainz_owner_capabilities():
     ("GET", "/api/musicbrainz/corrections?album_key=lumor", None),
     ("GET", "/api/musicbrainz/corrections/edits?section=applied", None),
     ("GET", "/api/musicbrainz/corrections/edits/case?section=applied", None),
-    ("POST", "/api/musicbrainz/corrections/albums/undo", {"album_key": "lumor"}),
+    ("POST", "/api/musicbrainz/corrections/albums/undo", {"album_key": "lumor", "section": "applied"}),
     ("POST", "/api/musicbrainz/corrections/kinds/edition_suffix/approve", {}),
     ("PUT", "/api/musicbrainz/corrections/settings", {"auto_submit_bulks": True}),
     ("DELETE", "/api/musicbrainz/lookups/9", None),
@@ -140,22 +138,29 @@ def test_a_member_who_is_not_the_library_owner_is_refused_and_nothing_runs(metho
     assert corrections.calls == [] and lookups.calls == []
 
 
-@pytest.mark.parametrize("action,method", [("undo", "undo_album"), ("approve", "approve_album"),
-                                           ("skip", "skip_album")])
-def test_album_decisions_name_only_the_album_and_the_actor_comes_from_the_session(action, method):
+@pytest.mark.parametrize("action,body,call", [
+    ("undo", {"album_key": "lumor", "section": "applied"}, ("undo_album", {"section": "applied"})),
+    ("undo", {"album_key": "lumor", "section": "review"}, ("undo_album", {"section": "review"})),
+    ("approve", {"album_key": "lumor"}, ("approve_album", {})),
+])
+def test_album_decisions_name_only_the_album_and_the_actor_comes_from_the_session(action, body, call):
     corrections = Corrections()
 
     status, payload = request(app(corrections=corrections), "POST", f"/api/musicbrainz/corrections/albums/{action}",
-                              json_body={"album_key": "lumor"})
+                              json_body=body)
 
     assert (status, payload) == (200, {"decided": 2})
-    assert corrections.calls == [(method, {"album_key": "lumor", "actor_account_id": 7})]
+    assert corrections.calls == [(call[0], {"album_key": "lumor", **call[1], "actor_account_id": 7})]
 
 
 @pytest.mark.parametrize("path,body", [
     ("/api/musicbrainz/corrections/albums/undo", {}),
-    ("/api/musicbrainz/corrections/albums/undo", {"album_key": 5}),
-    ("/api/musicbrainz/corrections/albums/undo", {"album_key": "lumor", "rows": []}),
+    ("/api/musicbrainz/corrections/albums/undo", {"album_key": 5, "section": "applied"}),
+    ("/api/musicbrainz/corrections/albums/undo", {"album_key": "lumor"}),
+    ("/api/musicbrainz/corrections/albums/undo", {"album_key": "lumor", "section": "kept"}),
+    ("/api/musicbrainz/corrections/albums/undo", {"album_key": "lumor", "section": "applied", "rows": []}),
+    ("/api/musicbrainz/corrections/albums/approve", {"album_key": "lumor", "section": "review"}),
+    ("/api/musicbrainz/corrections/albums/skip", {"album_key": "lumor"}),
     ("/api/musicbrainz/corrections/albums/delete", {"album_key": "lumor"}),
 ])
 def test_album_decisions_reject_anything_but_one_album_key_and_a_known_action(path, body):
@@ -166,7 +171,7 @@ def test_album_decisions_reject_anything_but_one_album_key_and_a_known_action(pa
 
 
 def test_an_album_with_nothing_to_change_is_not_found():
-    assert request(app(), "POST", "/api/musicbrainz/corrections/albums/skip", json_body={"album_key": "other"})[0] == 404
+    assert request(app(), "POST", "/api/musicbrainz/corrections/albums/approve", json_body={"album_key": "other"})[0] == 404
 
 
 @pytest.mark.parametrize("kind", ["track_artist_renamed", "track_artist_joined", "album_artist_renamed",
@@ -232,7 +237,8 @@ def test_auto_submit_bulks_is_saved_by_the_session_actor():
 
 def test_a_failing_store_is_unavailable_not_an_error_page():
     status, payload = request(app(corrections=Corrections(fail=True)), "POST",
-                              "/api/musicbrainz/corrections/albums/undo", json_body={"album_key": "lumor"})
+                              "/api/musicbrainz/corrections/albums/undo",
+                              json_body={"album_key": "lumor", "section": "applied"})
 
     assert status == 503 and payload["detail"] == "MusicBrainz corrections are unavailable."
 

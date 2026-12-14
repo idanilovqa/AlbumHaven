@@ -27,12 +27,40 @@ _RETRIES_END_AFTER = timedelta(days=7)
 _DISC_NAME = re.compile(r"^\s*(?:cd|dis[ck])\s*(?:\d+|[ivx]+)\b", re.IGNORECASE)
 
 
+def untagged_disc(disc_numbers) -> int:
+    """The disc a track with no disc tag (none or 0) is addressed as: disc 1, unless another
+    track of its album carries a disc tag; then its own disc 0, so the untagged tracks are
+    never mixed into the tagged disc 1."""
+    return 0 if any(_tag(number) for number in disc_numbers) else 1
+
+
+def local_disc_number(disc_number: object, untagged: int) -> int:
+    """A track's disc address: its disc tag, or ``untagged`` (``untagged_disc``) without one."""
+    return _tag(disc_number) or untagged
+
+
+def local_medium(disc: int, disc_numbers) -> int:
+    """Which medium a local disc is, counted from the album's first (0): a tagged disc N is the
+    Nth; the untagged disc 0 follows the highest tagged disc."""
+    return disc - 1 if disc else max((_tag(number) for number in disc_numbers), default=0)
+
+
+def _tag(disc_number: object) -> int:
+    try:
+        return max(0, int(disc_number or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def local_discs(tracks: list[dict[str, object]]) -> list[list[dict[str, object]]]:
-    """The album's tracks grouped by disc number (an untagged disc counts as disc 1), in order."""
+    """The album's tracks grouped by disc address (``local_disc_number``), tagged discs in
+    order and the untagged disc 0 after them, each in track order."""
+    untagged = untagged_disc(track.get("disc_number") for track in tracks)
     discs: dict[int, list[dict[str, object]]] = {}
     for track in tracks:
-        discs.setdefault(int(track.get("disc_number") or 1), []).append(track)
-    return [sorted(discs[number], key=lambda track: int(track.get("track_number") or 0)) for number in sorted(discs)]
+        discs.setdefault(local_disc_number(track.get("disc_number"), untagged), []).append(track)
+    return [sorted(discs[number], key=lambda track: int(track.get("track_number") or 0))
+            for number in sorted(discs, key=lambda number: (number == 0, number))]
 
 
 def _sections(discs: list[list[dict[str, object]]], remote: list[list[str | None]]) -> list[dict[str, object]]:
@@ -42,13 +70,14 @@ def _sections(discs: list[list[dict[str, object]]], remote: list[list[str | None
     if len(discs) != len(remote) or any(len(local) != len(names) for local, names in zip(discs, remote)):
         return []
     found = []
+    untagged = untagged_disc(track.get("disc_number") for local in discs for track in local)
     for local, names in zip(discs, remote):
         opening = names[0] if names else None
         for track, name in zip(local, names):
             if name != opening:
                 opening = None
             if name and opening is None and not _DISC_NAME.match(name):
-                found.append({"disc_number": int(track.get("disc_number") or 1),
+                found.append({"disc_number": local_disc_number(track.get("disc_number"), untagged),
                               "track_number": int(track.get("track_number") or 0), "section": name})
     return found
 

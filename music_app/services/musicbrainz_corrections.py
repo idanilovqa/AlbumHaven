@@ -2,8 +2,8 @@
 
 Problematic Files labels an album "Data Correction Needed" when its tags differ from the
 release it certainly is. Trivial changes apply automatically and the Edits Queue lists them as
-"Applied automatically", with Undo per album; the rest wait there for approval (per kind, per
-album, or skip; artist changes per album only). "Applied" is display only until Bulk Correction
+"Applied automatically", with Undo per album; the rest wait there for approval (per kind or per
+album; artist changes per album only) or undone. "Applied" is display only until Bulk Correction
 (which depends on PR 65) writes tags; nothing here writes tags.
 """
 from __future__ import annotations
@@ -75,15 +75,15 @@ class MusicBrainzCorrectionService:
         albums = self._repository.kind_page(section=section, kind=kind, after=after, limit=limit)
         return [{**album, "rows": label_rows(album["rows"])} for album in albums]
 
-    def undo_album(self, *, album_key: str, actor_account_id: int | None) -> int:
-        """Show the album's tags again in place of its applied changes; remembered."""
-        return self._decide("undone", "applied", album_key=album_key, actor_account_id=actor_account_id)
+    def undo_album(self, *, album_key: str, section: str, actor_account_id: int | None) -> int:
+        """Show the album's tags again in place of the changes of one Edits Queue section (applied or
+        waiting); remembered."""
+        _section(section)
+        return self._decide("undone", "applied" if section == "applied" else "pending", album_key=album_key,
+                            actor_account_id=actor_account_id)
 
     def approve_album(self, *, album_key: str, actor_account_id: int | None) -> int:
         return self._decide("approved", "pending", album_key=album_key, actor_account_id=actor_account_id)
-
-    def skip_album(self, *, album_key: str, actor_account_id: int | None) -> int:
-        return self._decide("skipped", "pending", album_key=album_key, actor_account_id=actor_account_id)
 
     def approve_kind(self, *, kind: str, actor_account_id: int | None) -> int:
         """Approve every waiting change of one kind; never artist kinds, never albums under

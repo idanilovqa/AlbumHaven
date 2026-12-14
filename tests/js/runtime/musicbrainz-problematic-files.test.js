@@ -161,6 +161,25 @@ test('an unconfirmed single name match is offered as a candidate to confirm, not
   assert.ok(!requests.some(([method]) => method === 'PUT'), 'nothing is assigned until the owner clicks Assign MBID');
 });
 
+test('a match its albums credits made stays to confirm, with the current artist and Keep', async () => {
+  const item = artistItem({ problem_reasons: ['MBID: Unconfirmed match'] });
+  const promoted = detail({
+    problem_reason_code: 'musicbrainz_manual_review_required', unresolved_reason: 'MBID: Unconfirmed match',
+    match_state: 'matched', artist_mbid: TRANCE, canonical_name: 'ARIA', musicbrainz_url: `https://musicbrainz.org/artist/${TRANCE}`,
+    evidence_summary: 'Every album matched to a MusicBrainz release credits this artist.',
+    candidates: [{ artist_mbid: GERMAN, canonical_name: 'Ария', evidence_summary: '0 of 2 albums agree',
+      musicbrainz_url: `https://musicbrainz.org/artist/${GERMAN}` }],
+  });
+  const { context } = loadContext({ item, responses: { 'GET /api/musicbrainz/artists/7': { status: 200, body: { artist: promoted } } } });
+  await context.loadMusicBrainzArtistProblemDetail(item, { render: false });
+
+  const html = context.buildMusicBrainzArtistProblemDetail(item);
+  assert.match(html, /Candidate artists/);
+  assert.match(html, /Currently assigned: ARIA/);
+  assert.match(html, /Suggested: Ария/);
+  assert.match(html, /<button[^>]*data-musicbrainz-keep-current="1"[^>]*>/);
+});
+
 test('not found offers manual search, a gated artist-page link and verified assignment only', async () => {
   const item = artistItem({ problem_reasons: ['MBID: Not found'] });
   const notFound = detail({ problem_reason_code: 'musicbrainz_artist_not_found', unresolved_reason: 'MBID: Not found', candidates: [] });

@@ -255,6 +255,22 @@ export class NavigationPanel extends BasePage {
     });
   }
 
+  // Listens for the shell's next artist-tree-settled event, sent once a fold's edge has stopped and the gallery has
+  // drawn its final layout. Start it before the toggle; waitForArtistTreeSettled returns the event's detail.
+  async startArtistTreeSettledObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- listen for the production settle event without touching application state
+    return this.page.evaluateHandle(() => ({
+      settled: new Promise((resolve) => {
+        window.addEventListener('album-haven:artist-tree-settled', (event) => resolve(event.detail), { once: true });
+      }),
+    }));
+  }
+
+  async waitForArtistTreeSettled(observation) {
+    // parity-check: allow-read-only-measurement-evaluate -- await the settle event observed above
+    return observation.evaluate((handle) => handle.settled);
+  }
+
   async readReducedMotionState() {
     // parity-check: allow-read-only-measurement-evaluate -- read settled reduced-motion CSS only
     return this.page.locator('html').evaluate((root) => ({

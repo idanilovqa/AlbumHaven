@@ -28,6 +28,7 @@ from music_app.routes.api_rules_helpers import (
     text_problem_reason,
     year_problem_reason,
 )
+from music_app.services.album_local_extras import LOCAL_EXTRAS_SECTION
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService, valid_tag_rating_sql
 from music_app.services.artist_family_links import (
     AlbumArtistFamily, family_related_albums_sql, load_album_artist_family,
@@ -97,6 +98,7 @@ from music_app.services.non_album_view_payloads import (
 from music_app.services import problematic_index
 from music_app.services.runtime_shutdown import create_daemon_executor
 from music_app.services.track_transliteration import latin_search_key
+from music_app.services.tracklist_sections import local_disc_number, untagged_disc
 from music_app.services.utility_rule_fallbacks import fallback_version_album_payload
 from music_app.services.utils import (
     MOJIBAKE_CANDIDATE_PATTERN,
@@ -4032,8 +4034,9 @@ class PostgresLibraryBrowseRepository:
         phase_ms = self.last_problematic_page_phase_ms = {}
         if opening:
             read = problematic_index.read_first_page(self, limit=limit, phase_ms=phase_ms)
-            items, reason_types = read if read is not None else (None, [])
+            items, reason_types, index_revision = read if read is not None else (None, [], None)
         else:
+            index_revision = None
             items = problematic_index.read_page(self, limit=limit, after=after, needle=needle, reasons=reasons)
         if items is None:
             return self._problematic_indexing_payload()
@@ -4062,6 +4065,8 @@ class PostgresLibraryBrowseRepository:
             "total_candidate_count": None,
             "projection_cache_status": "indexed",
             "problem_reason_types": reason_types if opening else _problematic_filter_reason_types(items),
+            # The index revision the first page was read at: an open list reads again once /status reports another.
+            "index_revision": index_revision,
             "persistence_backend": PERSISTENCE_BACKEND_POSTGRES,
             "persistence_seam": _LIBRARY_BROWSE_SEAM_ID,
             "view_data_source": _SOURCE_TELEMETRY,
@@ -11733,7 +11738,23 @@ def _album_release_pages(connection: Any, album_id: object) -> tuple[list[dict[s
         select coalesce(case when decision.state = 'release' then nullif(decision.track_sections, '[]'::jsonb) end,
                         discogs.track_sections) as track_sections,
                decision.state, decision.release_mbid::text, decision.release_group_mbid::text,
-               discogs.discogs_release_id
+               discogs.discogs_release_id,
+               (select coalesce(jsonb_agg(jsonb_build_object(
+                         'path', files.private_path, 'outcome', leftovers.outcome,
+                         'disc_position', leftovers.disc_position, 'disc_title', medium.title)
+                         order by files.private_path), '[]'::jsonb)
+                from library.local_album_musicbrainz_leftovers leftovers
+                cross join lateral unnest(leftovers.track_ids) as leftover(track_id)
+                join library.local_track_files files
+                  on files.track_id = leftover.track_id and files.scan_cache_stale is false
+                left join integration.musicbrainz_releases edition
+                  on leftovers.outcome = 'edition_disc' and edition.mbid = leftovers.release_mbid
+                left join lateral (
+                  select nullif(btrim(item ->> 'title'), '') as title
+                  from jsonb_array_elements(edition.media) as media(item)
+                  where item ->> 'position' = leftovers.disc_position::text limit 1) medium on true
+                where leftovers.library_id = album.library_id and leftovers.album_key = album.album_key
+                  and leftovers.outcome in ('none', 'edition_disc')) as leftover_rows
         from library.local_albums album
         left join library.local_album_musicbrainz_releases decision
           on decision.library_id = album.library_id and decision.album_key = album.album_key
@@ -11747,6 +11768,15 @@ def _album_release_pages(connection: Any, album_id: object) -> tuple[list[dict[s
     sections = row.get("track_sections")
     if isinstance(sections, str):
         sections = json.loads(sections)
+    leftovers = row.get("leftover_rows") or []
+    if isinstance(leftovers, str):
+        leftovers = json.loads(leftovers)
+    # Song sets the matched release lacks (0288). One found nowhere stays in the album under LOCAL EXTRAS, which
+    # the table lists last; one on another edition shows as that edition's disc, the edition itself unnamed.
+    placed = [{"path": item["path"], "section": LOCAL_EXTRAS_SECTION, "local_extra": True}
+              if item["outcome"] == "none" else
+              {"path": item["path"], "edition_disc": {"number": item["disc_position"], "title": item["disc_title"] or ""}}
+              for item in leftovers]
     links = []
     if row.get("state") == "release" and row.get("release_mbid"):
         links.append({"provider": "musicbrainz", "url": f"https://musicbrainz.org/release/{row['release_mbid']}"})
@@ -11755,7 +11785,8 @@ def _album_release_pages(connection: Any, album_id: object) -> tuple[list[dict[s
                       "url": f"https://musicbrainz.org/release-group/{row['release_group_mbid']}"})
     if row.get("discogs_release_id"):
         links.append({"provider": "discogs", "url": f"https://www.discogs.com/release/{row['discogs_release_id']}"})
-    return [item for item in sections or [] if isinstance(item, Mapping) and item.get("section")], links
+    sections = [item for item in sections or [] if isinstance(item, Mapping) and item.get("section")]
+    return sections + placed, links
 
 
 def _title_form(value: object) -> str:
@@ -11942,13 +11973,16 @@ def _apply_musicbrainz_track_artists(album: dict[str, object] | None) -> dict[st
     nothing when it is the album artist, the credit otherwise. Track rows only, so the
     tag editor still sees the tags as they are."""
     release = (album or {}).get("musicbrainz_release") or {}
-    credits = {(int(item.get("disc_number") or 1), int(item.get("track_number") or 0)): str(item["artist"])
+    credits = {(int(item.get("disc_number") or 0), int(item.get("track_number") or 0)): str(item["artist"])
                for item in release.get("track_artists") or []}
     if not credits:
         return album
     album_artist = str(album.get("album_artist") or "").strip().casefold()
-    for row in album.get("track_rows") or []:
-        credit = credits.get((_positive_number(row.get("disc_number")) or 1, _positive_number(row.get("track_number")) or 0))
+    rows = album.get("track_rows") or []
+    untagged = untagged_disc(row.get("disc_number") for row in rows)
+    for row in rows:
+        credit = credits.get((local_disc_number(row.get("disc_number"), untagged),
+                              _positive_number(row.get("track_number")) or 0))
         if credit is not None:
             row["secondary_artist"] = None if credit.strip().casefold() == album_artist else credit
     return album
@@ -11958,12 +11992,22 @@ def _apply_track_sections(album: dict[str, object] | None,
                           sections: list[dict[str, object]]) -> dict[str, object] | None:
     """Name each track row's sub-section heading ("Bonus EP"); the track table
     shows it between rows inside the disc. Track rows only: tags never change."""
-    by_position = {(int(item.get("disc_number") or 1), int(item.get("track_number") or 0)): str(item["section"])
-                   for item in sections}
-    if not album or not by_position:
+    by_path = {str(item["path"]): item for item in sections if item.get("path")}  # leftover sets (0288)
+    by_position = {(int(item.get("disc_number") or 0), int(item.get("track_number") or 0)): str(item["section"])
+                   for item in sections if not item.get("path")}
+    if not album or not (by_position or by_path):
         return album
-    for row in album.get("track_rows") or []:
-        section = by_position.get((_positive_number(row.get("disc_number")) or 1,
+    rows = album.get("track_rows") or []
+    untagged = untagged_disc(row.get("disc_number") for row in rows)
+    for row in rows:
+        leftover = by_path.get(str(row.get("path") or ""))
+        if leftover:
+            if leftover.get("local_extra"):
+                row["section"], row["local_extra"] = str(leftover["section"]), True
+            else:
+                row["edition_disc"] = dict(leftover["edition_disc"])
+            continue
+        section = by_position.get((local_disc_number(row.get("disc_number"), untagged),
                                    _positive_number(row.get("track_number")) or 0))
         if section:
             row["section"] = section

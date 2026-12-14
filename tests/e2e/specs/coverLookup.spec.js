@@ -855,7 +855,8 @@ test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, an
     const frames = await lookup.startLocalCoverOrderObservation();
     await failHeldPastedCoverSave(test.info());
     expect((await saveResponse).status()).toBe(500);
-    await expect(lookup.errorToasts.filter({ hasText: 'could not be written' })).toBeVisible();
+    // The save's own answer to a failed cover.jpg write; it names no path or server detail.
+    await expect(lookup.errorToasts.filter({ hasText: 'Pasted cover art could not be saved. Try again.' })).toBeVisible();
     const deleted = await deleteResponse;
     expect(deleted.status(), 'the failed save wrote no cover.jpg').toBe(404);
     // The delete is this opening's own mutation: its controls come back once its answer is applied.

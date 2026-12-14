@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 from contextlib import contextmanager
 import json
+import threading
 from threading import RLock
 from types import SimpleNamespace
 
@@ -23,6 +24,7 @@ from music_app.services import scan_cache_persistence as persistence
 from music_app.services import user_cover_choice
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.cover_mutation import CoverMutationEffect
+from tests.e2e.support.isolatedLibraryApp import ProviderFixtureService, _ProviderFixtureServer
 from tests.py.cover_unit_safety import cover_unit_transports  # noqa: F401
 
 
@@ -389,6 +391,35 @@ def test_paste_late_errors_preserve_safe_status_without_private_diagnostics(
     assert paste_context.cover.read_bytes() == (b"pasted" if kind == "finalization" else b"previous cover")
     assert b"private-" not in response.body and b"postgresql://" not in response.body
     assert paste_context.source.read_bytes() == b"unchanged secondary"
+
+
+def test_e2e_failed_paste_release_fails_the_write_and_answers_the_saves_own_error(monkeypatch, paste_context):
+    """FTC-COVERS-028: the E2E fixture's failed release fails cover.jpg's write inside the real save, which rolls
+    back and answers its own JSON error; it never escapes the route as an unhandled server error."""
+    phases = []
+    def write(root, prepared, local_match=None):
+        phases.append("write")
+        (root / "cover.jpg").write_bytes(b"pasted")
+        return SimpleNamespace(cover_path=root / "cover.jpg", reserve_artifact=None, selection_lock=None, matched_existing=False)
+    monkeypatch.setattr(routes, "persist_cover_selection_for_tracks", recording_persist(phases))
+    monkeypatch.setattr(routes, "begin_prepared_remote_cover_promotion", write)
+    monkeypatch.setattr(routes, "apply_cover_path_for_tracks", lambda *args, **kwargs: ([], None))
+    monkeypatch.setattr(routes, "_save_pasted_cover", routes._save_pasted_cover)
+    gates = SimpleNamespace(pasted_cover_save_gate=threading.Event(), pasted_cover_save_fails=threading.Event())
+    gates.wait_for_pasted_cover_save = _ProviderFixtureServer.wait_for_pasted_cover_save.__get__(gates)
+    service = object.__new__(ProviderFixtureService)
+    service._server = gates
+    service.gate_pasted_cover_saves()
+    gates.pasted_cover_save_fails.set()  # fail-pasted-cover-save
+    gates.pasted_cover_save_gate.set()
+    response = asyncio.run(routes.utilities_cover_lookup_pasted_image_save(paste_context.request))
+    assert response.status_code == 500
+    assert json.loads(response.body) == {"ok": False, "error": "Pasted cover art could not be saved. Try again."}
+    assert phases == ["persist"] and paste_context.cover.read_bytes() == b"previous cover"
+    # The failure is consumed: the next release writes for real.
+    response = asyncio.run(routes.utilities_cover_lookup_pasted_image_save(paste_context.request))
+    assert response.status_code == 200
+    assert phases[-2:] == ["write", "commit"] and paste_context.cover.read_bytes() == b"pasted"
 
 
 def test_paste_preparation_validation_keeps_actionable_message_before_persistence(monkeypatch, paste_context):

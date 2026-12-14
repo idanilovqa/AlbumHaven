@@ -121,7 +121,7 @@ class NativePcmEngine(
     lastGeneration: Long = 0,
     /** Milliseconds on a monotonic clock. */
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
-    /** Decodes encoded streams; without it every stream is server-decoded PCM. */
+    /** Decodes the streams; without it no stream can play (raw audio is never sent). */
     private val decoders: EncodedDecoders? = null,
     /** The codecs each open offers the server. */
     private val codecs: () -> Set<AudioCodec> = { emptySet() },
@@ -780,32 +780,17 @@ class NativePcmEngine(
             staleMessages += 1
             return
         }
-        if (!stream.metadataAccepted) return fail("pcm-protocol-error", "PCM arrived before metadata")
-        val encoded = stream.encoded
-        when (frame) {
-            is AhpcPcmFrame -> {
-                if (encoded != null) return fail("pcm-protocol-error", "PCM arrived on an encoded stream")
-                if (frame.frameCount > stream.inFlightFrames) {
-                    return fail("pcm-protocol-error", "frame exceeds granted credit")
-                }
-                if (frame.frameCount > capacityFrames(stream.role) - ringFor(stream.role).bufferedFrames) {
-                    return fail("pcm-protocol-error", "frame exceeds inherited backing capacity")
-                }
-                stream.nextSequence += 1
-                acceptPcm(stream, frame.frameCount) { ring -> ring.appendLittleEndian(frame.bytes, frame.payloadOffset, frame.frameCount) }
-            }
-            is AhpcEncodedFrame -> {
-                if (encoded == null) return fail("pcm-protocol-error", "encoded audio arrived on a PCM stream")
-                if (frame.payloadLength > encoded.outstandingBytes) {
-                    return fail("pcm-protocol-error", "frame exceeds granted byte credit")
-                }
-                stream.nextSequence += 1
-                encoded.outstandingBytes -= frame.payloadLength
-                encoded.receivedBytes += frame.payloadLength
-                encoded.write(frame.bytes, frame.payloadOffset, frame.payloadLength)
-                refillEncodedBytes(stream)
-            }
+        if (!stream.metadataAccepted) return fail("pcm-protocol-error", "audio arrived before metadata")
+        // Accepted metadata always names a codec this client decodes.
+        val encoded = checkNotNull(stream.encoded)
+        if (frame.payloadLength > encoded.outstandingBytes) {
+            return fail("pcm-protocol-error", "frame exceeds granted byte credit")
         }
+        stream.nextSequence += 1
+        encoded.outstandingBytes -= frame.payloadLength
+        encoded.receivedBytes += frame.payloadLength
+        encoded.write(frame.bytes, frame.payloadOffset, frame.payloadLength)
+        refillEncodedBytes(stream)
     }
 
     /** Takes [frames] new frames of [stream], which [append] writes into its ring. */
@@ -1266,22 +1251,20 @@ class NativePcmEngine(
         val valid = event.role == stream.role.wire &&
             event.sampleRate == config.sampleRate.toLong() &&
             event.channels == 2L &&
-            (event.codec == null || (codec != null && (event.skipFrames ?: -1) >= 0 && (event.totalFrames ?: -1) >= 0 &&
-                (event.initialCreditBytes ?: -1) >= 0)) &&
+            codec != null && (event.skipFrames ?: -1) >= 0 && (event.totalFrames ?: -1) >= 0 &&
+            (event.initialCreditBytes ?: -1) >= 0 &&
             (event.provisionalTotalFrames ?: -1) >= 0 &&
             event.requestedStartFrame == stream.startFrame &&
             (event.timelineStartFrame ?: -1) >= 0
-        if (!valid) return fail("metadata-protocol-error", "Invalid streaming metadata")
+        if (!valid || codec == null) return fail("metadata-protocol-error", "Invalid streaming metadata")
         stream.metadataAccepted = true
-        if (codec != null) {
-            val encoded = EncodedStream(
-                stream, codec, checkNotNull(event.skipFrames), checkNotNull(event.totalFrames),
-                checkNotNull(event.initialCreditBytes).toInt(),
-            )
-            stream.encoded = encoded
-            encoded.keepBytes()
-            refillEncodedBytes(stream)
-        }
+        val encoded = EncodedStream(
+            stream, codec, checkNotNull(event.skipFrames), checkNotNull(event.totalFrames),
+            checkNotNull(event.initialCreditBytes).toInt(),
+        )
+        stream.encoded = encoded
+        encoded.keepBytes()
+        refillEncodedBytes(stream)
         if (stream.kind == StreamKind.START) events(PcmEngineEvent.StartAccepted(stream.streamId))
         if (stream.kind == StreamKind.SEEK) {
             val remaining = checkNotNull(event.provisionalTotalFrames) - checkNotNull(event.timelineStartFrame)
@@ -1493,17 +1476,12 @@ class NativePcmEngine(
             stream.inFlightFrames
         val serverAvailable = config.maxCreditFrames - stream.inFlightFrames
         val frames = minOf(requestedFrames, available, serverAvailable)
-        if (frames <= 0) return 0
+        // Frame credit is met from the stream's decoder; the server is credited bytes.
         val encoded = stream.encoded
-        if (encoded != null) {
-            // Frame credit for an encoded stream is met from its decoder, not asked of the server.
-            encoded.localCreditFrames += frames
-            stream.inFlightFrames += frames
-            pumpEncoded(stream)
-            return frames
-        }
-        if (!send(PcmClientControl.Credit(stream.generation, stream.streamId, frames))) return 0
+        if (frames <= 0 || encoded == null) return 0
+        encoded.localCreditFrames += frames
         stream.inFlightFrames += frames
+        pumpEncoded(stream)
         return frames
     }
 

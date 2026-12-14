@@ -109,6 +109,37 @@ def test_live_a_save_stores_both_albums_results_while_maintenance_is_held(librar
         )
 
 
+def test_live_a_saves_albums_carry_the_copy_count_its_commit_stored(library, monkeypatch):
+    """DUP-COUNT-01 after a save (FTC-TAGS-031P/032P): the updated albums a save returns read the duplicate
+    results the save stored before it committed. Forming a pair gives the album its copy count and breaking
+    it takes the count away, while the save's marks still wait and nothing evaluates them inline."""
+    from music_app.services import problematic_index
+
+    first, second = library.album("One", "Same Release"), library.album("Two", "Other Release")
+    library.seed(first, second)
+    monkeypatch.setattr(problematic_index, "refresh",
+                        lambda *_a, **_k: pytest.fail("a save's albums never evaluate marks inline"))
+
+    def saved_copy_counts():
+        albums = library.repository.build_album_payloads_by_track_paths({second["path"]})
+        return [album.get("copy_track_count") for album in albums]
+
+    def marks():
+        return library.sql("select count(*) from library.problematic_index_dirty_albums where album_id <> 0")[0][0]
+
+    assert saved_copy_counts() == [None]
+
+    library.save(second, album="Same Réléase")
+    assert marks(), "The save's marks still wait for the Problematic Files items."
+    assert library.marked(first, second) == [True, True]
+    assert saved_copy_counts() == [1], "The album the save formed a pair with counts one copy's track."
+
+    library.save(second, album="Other Release")
+    assert marks()
+    assert library.marked(first, second) == [False, False]
+    assert saved_copy_counts() == [None], "Breaking the pair takes the copy count away at once."
+
+
 def test_live_saved_results_equal_the_evaluators(library):
     entries = [library.album("One", "Same Release"), library.album("Two", "Other Release"),
                library.album("Three", "Same Release Three"), library.album("Four", "Same Réléase Three")]

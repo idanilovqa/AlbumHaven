@@ -71,6 +71,7 @@ export class GlobalPlayer extends BasePage {
     this.titleAndTime = page.locator('#player-title, #player-time');
     this.elsewhereOverlay = this.player.locator('[data-player-elsewhere]');
     this.blockedStartToast = page.locator('#toast-layer .toast.is-error').filter({ hasText: 'Playback is active in another tab.' });
+    this.playbackErrorToasts = page.locator('#toast-layer .toast.is-error').filter({ hasText: /playback/iu });
     this.listenHistoryAlert = page.locator('#toast-layer .toast').filter({ hasText: 'Listening history could not be saved' });
     this.readinessErrorToasts = page.locator('#toast-layer .toast.is-error.is-visible').filter({
       hasText: /readiness/i,
@@ -251,6 +252,24 @@ export class GlobalPlayer extends BasePage {
         renderedFrame: Number(streaming.renderedFrame || 0),
       };
     });
+  }
+
+  // What the waveform box holds now, for a failure report: canvas, peaks and the track they belong to.
+  async readWaveformState() {
+    // parity-check: allow-read-only-measurement-evaluate -- production waveform state for a failure report
+    return this.page.evaluate((canvasSelector) => {
+      const canvas = document.querySelector(canvasSelector);
+      const compactPeaks = state.player?.waveform?.compactPeaks;
+      return {
+        canvas: canvas ? { hidden: canvas.hidden, width: canvas.width, height: canvas.height } : null,
+        peaksPath: String(compactPeaks?.path || ''),
+        partial: Boolean(compactPeaks?.partial),
+        bins: Array.isArray(compactPeaks?.data?.left) ? compactPeaks.data.left.length : null,
+        maxPeak: Array.isArray(compactPeaks?.data?.left) ? Math.max(0, ...compactPeaks.data.left.map(Number)) : null,
+        currentPath: String(state.player?.current?.path || ''),
+        waveformClasses: String(canvas?.closest?.('[class*="waveform"]')?.className || ''),
+      };
+    }, this.waveformCanvasSelector);
   }
 
   async readRenderedWaveformCheckpoint() {

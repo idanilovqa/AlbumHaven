@@ -176,3 +176,92 @@ def test_startup_recovery_touches_only_the_journal_albums_at_any_library_size(wa
     print(f'[case56-recovery-counts] {sizes}', file=sys.__stderr__, flush=True)
     assert small.sql_statements == large.sql_statements, f'statements grew with the library: {sizes}'
     assert small.returned_rows == large.returned_rows, f'returned rows grew with the library: {sizes}'
+
+
+def _partial_intent(config, identity, paths):
+    from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
+
+    repository = PostgresTagEditIntentRepository(config)
+    intent_id = repository.prepare_intent(library_root_identity=identity, changes=[
+        {'path': path, 'old_values': {'genre': 'Rock'}, 'requested_values': {'genre': 'Jazz'}} for path in paths
+    ])
+    return repository, intent_id
+
+
+def _recorded(setup_url, intent_id):
+    from tests.e2e.support import isolatedPostgres
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        row = connection.execute('select status, changes from library.tag_edit_intents where id=%s',
+                                 (intent_id,)).fetchone()
+    return row['status'], [change['path'] for change in row['changes']]
+
+
+def test_a_partial_save_drops_its_unsaved_files_from_the_record_before_marking_files_verified(
+    watcher_repair_inventory,
+):
+    """EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08), real Postgres: the record drops the unsaved file on its own,
+    before the step that marks the files verified, so a stop between the two leaves only the saved files."""
+    paths = [f'C:/Music/Artist/Album/0{index} song.mp3' for index in range(1, 4)]
+    repository, intent_id = _partial_intent(watcher_repair_inventory.config, 'partial-save', paths)
+
+    repository.narrow_changes(intent_id, unsaved_paths=[paths[1]])
+
+    assert _recorded(watcher_repair_inventory.setup_url, intent_id) == ('prepared', [paths[0], paths[2]])
+    repository.mark_files_verified(intent_id)
+    assert _recorded(watcher_repair_inventory.setup_url, intent_id) == ('files_verified', [paths[0], paths[2]])
+
+
+@pytest.mark.parametrize('finish', ['complete', 'rolled_back', 'recovery_failed'])
+def test_every_step_that_finishes_the_record_drops_the_unsaved_files(watcher_repair_inventory, finish):
+    """Owner (2026-12-08), real Postgres: when the narrowing write failed, the step that finishes the record
+    (completed, put back, or failed recovery) drops the unsaved files in the same statement."""
+    paths = [f'C:/Music/Artist/Album/0{index} song.mp3' for index in range(1, 4)]
+    repository, intent_id = _partial_intent(watcher_repair_inventory.config, 'partial-finish', paths)
+
+    if finish == 'complete':
+        repository.complete(intent_id, unsaved_paths=[paths[1]])
+    elif finish == 'rolled_back':
+        repository.mark_terminal(intent_id, status='rolled_back', last_error='put back', unsaved_paths=[paths[1]])
+    else:
+        repository.mark_recovery_failed(intent_id, RuntimeError('stopped'), unsaved_paths=[paths[1]])
+
+    status, recorded = _recorded(watcher_repair_inventory.setup_url, intent_id)
+    assert status == {'complete': 'completed'}.get(finish, finish)
+    assert recorded == [paths[0], paths[2]]
+
+
+def test_startup_recovery_completes_a_partial_save_stopped_before_its_record_was_narrowed(
+    watcher_repair_inventory, monkeypatch,
+):
+    """Owner (2026-12-08), real Postgres: a partial save's narrowing write failed and the server stopped before
+    finishing. Startup recovery completes the saved file, keeps the cut file out of the record, and never marks
+    the record failed."""
+    from music_app.services import metadata
+    from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
+    from music_app.services.tag_edit_recovery import reconcile_unfinished_tag_edit_intents_on_startup
+    from music_app.services import library_roots
+
+    fixture = watcher_repair_inventory
+    kept = fixture.entry('Partial/Album/01.flac', artist='Partial', album='Partial album')
+    cut = fixture.entry('Partial/Album/02.flac', artist='Partial', album='Partial album')
+    fixture.seed(kept, cut)
+    Path(cut['path']).unlink()
+    identity = 'recovery-partial'
+    repository = PostgresTagEditIntentRepository(fixture.config)
+    intent_id = repository.prepare_intent(library_root_identity=identity, changes=[
+        {'path': entry['path'], 'old_values': {'title': entry['title']}, 'requested_values': {'title': 'Saved'}}
+        for entry in (kept, cut)
+    ])
+    monkeypatch.setattr(library_roots, 'library_root_cache_identity', lambda _config: identity)
+    monkeypatch.setattr(metadata, 'read_editable_tag_values', lambda _path, fields: {field: 'Saved' for field in fields})
+    monkeypatch.setattr(metadata, 'read_metadata_for_file', lambda _path: {**kept, 'title': 'Saved'})
+    monkeypatch.setattr(metadata, 'apply_text_repairs_to_file',
+                        lambda *_args: pytest.fail('a saved file is not rewritten in forward recovery'))
+
+    result = reconcile_unfinished_tag_edit_intents_on_startup(SimpleNamespace(
+        config=fixture.config, logger=logging.getLogger(__name__)))
+
+    assert result == {'completed': 1, 'rolled_back': 0, 'reconciled_external': 0, 'failed': 0}
+    assert _recorded(fixture.setup_url, intent_id) == ('completed', [kept['path']])
+    assert fixture.adapter.load_file_entries([kept['path']])[kept['path']]['title'] == 'Saved'

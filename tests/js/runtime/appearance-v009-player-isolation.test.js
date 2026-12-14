@@ -292,10 +292,12 @@ test('NavigationTree, editor tabs, and Save use non-player Appearance tokens', (
     );
   }
 
-  const saveRule = relevantRules.find(([_, selector]) => /\.editor-footer \.background-save\s*$/.test(selector))?.[2] || '';
-  assert.match(
-    saveRule,
-    /var\(--appearance-(?:primary-button|button-background)\)/,
-    'Save uses the Main-elements button token rather than the player palette or a fixed accent',
-  );
+  // The footer's Save is the shared primary Button, which takes the Main-elements button token; Appearance does not restyle it.
+  assert.equal(relevantRules.filter(([_, selector]) => /\.editor-footer[^,]*\.(?:button|background-save|ui-button)/.test(selector)).length, 0,
+    'Appearance must not restyle the shared footer buttons');
+  const buttonCss = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/button-component.css'), 'utf8');
+  assert.match(buttonCss, /\.ui-button--primary\s*\{[^}]*background:\s*var\(--appearance-primary-button,/s,
+    'Save uses the Main-elements button token rather than the player palette or a fixed accent');
+  const footer = fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/editor-page.js'), 'utf8');
+  assert.match(footer, /label: primary\.label \|\| 'Save', variant: 'primary'/);
 });

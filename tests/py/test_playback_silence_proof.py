@@ -60,7 +60,7 @@ class _Table:
 @pytest.fixture
 def player(monkeypatch):
     monkeypatch.setattr(claims, "require_playback_membership", lambda _connection, _actor: (1, 1))
-    monkeypatch.setattr(claims.PostgresPlaybackClaims, "_track", lambda _self, _actor, track: track)
+    monkeypatch.setattr(claims.PostgresPlaybackClaims, "_track", lambda _self, _actor, track, *, reference_issued=False: track)
     table = _Table()
     clock = [NOW]
 

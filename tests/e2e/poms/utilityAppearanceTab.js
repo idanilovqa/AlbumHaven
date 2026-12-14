@@ -30,12 +30,15 @@ export class UtilityAppearanceTab extends BasePage {
     this.mainBody = new UtilityMainBody(page, testInfo);
     this.detailScroller = this.mainBody.detail;
     this.editor = page.locator('.appearance-background-editor');
+    this.settingsModal = page.locator('#utility-modal');
     this.deviceControls = page.locator('.appearance-device-controls');
     this.deviceModeControls = page.locator('[data-appearance-device-mode]');
     this.deviceModeGroup = this.deviceControls.getByRole('group', { name: 'Appearance linking', includeHidden: true });
     this.followMobileMode = this.deviceControls.getByRole('button', { name: 'Follow Web / Desktop', exact: true });
     this.customMobileMode = this.deviceControls.getByRole('button', { name: 'Custom mobile', exact: true });
-    this.editorHeading = this.editor.getByRole('heading', { level: 3 });
+    // The section's own title (the h3 its aria-labelledby names): the Album page previews render real gallery
+    // cards with their own h3 album titles (owner 2026-11-21, 205a7ea02).
+    this.editorHeading = this.editor.locator('h3[id^="appearance-"][id$="-title"]');
     this.navigationTree = new NavigationTree(this.sidebar.list);
     this.visibleSectionButtons = this.sidebar.list.locator('[data-utility-appearance-key]:visible');
     this.searchEmpty = this.sidebar.list.locator('[data-appearance-search-empty]');
@@ -121,6 +124,13 @@ export class UtilityAppearanceTab extends BasePage {
     return this.page.locator(`[data-background-panel="${index}"]`);
   }
 
+  // The palette and panel the draft shows, as their pressed buttons name them.
+  async readPressedPalette() {
+    const palette = await this.page.locator('[data-background-palette][aria-pressed="true"]').getAttribute('data-background-palette');
+    const panel = await this.page.locator('[data-background-panel][aria-pressed="true"]').getAttribute('data-background-panel');
+    return { palette, panel: Number(panel) };
+  }
+
   playerThemeButton(themeId) {
     return this.page.locator(`[data-player-theme="${themeId}"]`);
   }
@@ -198,8 +208,9 @@ export class UtilityAppearanceTab extends BasePage {
     return this.editor.locator(`[data-album-preview-state="${state}"]`);
   }
 
-  albumPlayingRowAnimationButton(value) {
-    return this.editor.locator(`button[data-album-playing-row-animation="${value}"]`);
+  // A compact Text Switch (owner 2026-11-18): one button, pressed while the animation is enabled.
+  get albumPlayingRowAnimationSwitch() {
+    return this.editor.locator('button[data-album-playing-row-animation-switch]');
   }
 
   get albumPageLivePreview() {

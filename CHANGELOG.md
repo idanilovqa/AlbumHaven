@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.46 - 2026-12-13
+
+- Android app: coming back to the app no longer flashes a black screen before the library. Android throws away what the page has drawn while the app is in the background, so until the page drew again the screen showed the app's black background. The app now shows the page as you left it for that moment, and the live page replaces it as soon as it draws, within a second at most. Taps go straight to the page underneath, so nothing waits on the picture.
+
 ## 0.12.33 - 2026-12-13
 
 - Multi-root follow-on fixes from the Sandbox1 acceptance:

@@ -1,18 +1,33 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
-// Evidence for a browser that goes away in the middle of a test (FTC-ANCHOR-JOIN-001: Chrome closed during
-// page.screenshot twice in CI). The project launches Chrome with crash reporting off, so without this a failure
-// says only that the target closed. Everything here is collected after a failed test; a passing test only
-// records the page's close events in memory. Chrome for Testing (CI) writes the log; the headless shell that a
-// default local run uses writes none, and the attachment then says the log is unreadable.
-const chromeLogFile = path.join(os.tmpdir(), `album-haven-chrome-${process.pid}.log`);
+const {
+  chromeEvidenceDir,
+  extractBrowserProcess,
+  isBrowserClosedFailure,
+  listCrashDumps,
+  markerLine,
+  readLogTail,
+  removeEvidenceDir,
+} = createRequire(import.meta.url)('./chromeEvidence.cjs');
 
-const CHROME_LOG_TAIL_LINES = 200;
+// DIAGNOSTICS ONLY, no fix. Chrome has gone away in the middle of a test in CI (FTC-ANCHOR-JOIN-001 and -002:
+// "page.screenshot: Target page, context or browser has been closed"), and the failure said nothing about why.
+// playwright.config.js starts every functional browser with --enable-logging and a log file in this worker's
+// evidence folder. When a test fails because its browser, context or page closed, the shared fixture keeps
+// that folder, attaches the log tail, any crash dumps and the browser process's exit record to the test
+// result, and prints one marked line. A passing test costs two event listeners. Chrome for Testing (CI) writes
+// the log; the headless shell of a default local run may write none, and the attachment then says so.
+const evidenceDir = chromeEvidenceDir();
+const chromeLog = path.join(evidenceDir, 'chrome.log');
+const crashDumpsDir = path.join(evidenceDir, 'crash-dumps');
 // Application Error (1000), Windows Error Reporting (1001), Application Hang (1002), low memory (2004).
 const WINDOWS_EVENT_IDS = '1000,1001,1002,2004';
+
+// Set once a worker kept evidence, so its teardown leaves the folder in place.
+let evidenceKept = false;
 
 function runPowerShell(script) {
   try {
@@ -22,14 +37,6 @@ function runPowerShell(script) {
     });
   } catch (error) {
     return `unavailable: ${String(error?.message || error).slice(0, 300)}`;
-  }
-}
-
-function chromeLogTail() {
-  try {
-    return fs.readFileSync(chromeLogFile, 'utf8').split(/\r?\n/).slice(-CHROME_LOG_TAIL_LINES).join('\n');
-  } catch (error) {
-    return `unreadable: ${error.message}`;
   }
 }
 
@@ -46,47 +53,60 @@ function windowsEvidence(since) {
   ].join('\n');
 }
 
-function createChromeFailureDiagnostics() {
-  const startedAt = Date.now();
-  const lifecycle = [];
-  const note = (event) => lifecycle.push({ event, atMs: Date.now() - startedAt, wall: new Date().toISOString() });
-  return {
-    // The page the test drives: when its renderer, context or browser goes away, relative to the test start.
-    watch(page) {
-      page.on('crash', () => note('page-crash'));
-      page.on('close', () => note('page-close'));
-      page.context().on('close', () => note('context-close'));
-      page.context().browser()?.on('disconnected', () => note('browser-disconnected'));
-    },
-    async attachOnFailure(testInfo) {
-      if (testInfo.status === testInfo.expectedStatus) return;
-      const body = [
-        `--- page lifecycle (test started ${new Date(startedAt).toISOString()}) ---`,
-        JSON.stringify(lifecycle, null, 2),
-        windowsEvidence(startedAt),
-        `--- chrome log tail (${chromeLogFile}) ---`,
-        chromeLogTail(),
-      ].join('\n');
-      await testInfo.attach('chrome-failure-diagnostics.txt', { body: Buffer.from(body), contentType: 'text/plain' });
-    },
-  };
+async function attachEvidence(testInfo, { startedAt, lifecycle }) {
+  const dumps = listCrashDumps(crashDumpsDir, startedAt);
+  const processRecord = extractBrowserProcess(testInfo.errors);
+  const logTail = readLogTail(chromeLog);
+  const body = [
+    `--- page lifecycle (test started ${new Date(startedAt).toISOString()}) ---`,
+    JSON.stringify(lifecycle, null, 2),
+    `--- browser process (from Playwright's error text) --- ${JSON.stringify(processRecord)}`,
+    `--- crash dumps (${crashDumpsDir}) --- ${JSON.stringify(dumps)}`,
+    windowsEvidence(startedAt),
+    `--- chrome log tail (${chromeLog}) ---`,
+    logTail,
+  ].join('\n');
+  await testInfo.attach('chrome-failure-diagnostics.txt', { body: Buffer.from(body), contentType: 'text/plain' });
+  for (const dump of dumps.filter((file) => file.attachable)) {
+    await testInfo.attach(`chrome-crash-dump-${path.basename(dump.path)}`, { path: dump.path, contentType: 'application/octet-stream' });
+  }
+  evidenceKept = true;
+  process.stdout.write(`${markerLine({
+    test: testInfo.titlePath.slice(1).join(' > ').slice(0, 200),
+    events: lifecycle.map((entry) => entry.event),
+    browserPid: processRecord.pid,
+    browserExit: processRecord.exit,
+    crashDumps: dumps.length,
+    logLines: logTail.startsWith('unreadable:') ? 0 : logTail.split('\n').length,
+    logTailLast: logTail.split('\n').filter(Boolean).slice(-1)[0]?.slice(0, 240) ?? null,
+  })}\n`);
 }
 
-// A spec opts in with test.use({ launchOptions: chromeLoggingLaunchOptions }), so its browsers log to
-// chromeLogFile in a worker of their own and no other spec's browser pays for it (only test.use may replace an
-// option the project config sets), and with base.extend(chromeFailureDiagnosticsFixtures) to watch its page.
-export const chromeLoggingLaunchOptions = [async ({ launchOptions }, use) => {
-  await use({
-    ...launchOptions,
-    args: [...(launchOptions?.args || []), '--enable-logging', '--v=0', `--log-file=${chromeLogFile}`],
-  });
-  if (fs.existsSync(chromeLogFile)) fs.unlinkSync(chromeLogFile);
-}, { scope: 'worker' }];
-
 export const chromeFailureDiagnosticsFixtures = {
-  chromeFailureDiagnostics: async ({}, use, testInfo) => {
-    const diagnostics = createChromeFailureDiagnostics();
-    await use(diagnostics);
-    await diagnostics.attachOnFailure(testInfo);
-  },
+  // Every test: record when its page, context or browser closes, and on a closed-browser failure keep the evidence.
+  chromeFailureDiagnostics: [async ({ browser, page }, use, testInfo) => {
+    const startedAt = Date.now();
+    const lifecycle = [];
+    let disconnected = false;
+    const note = (event) => lifecycle.push({ event, atMs: Date.now() - startedAt, wall: new Date().toISOString() });
+    const onCrash = () => note('page-crash');
+    const onPageClose = () => note('page-close');
+    const onContextClose = () => note('context-close');
+    const onDisconnected = () => { disconnected = true; note('browser-disconnected'); };
+    page.on('crash', onCrash);
+    page.on('close', onPageClose);
+    page.context().on('close', onContextClose);
+    browser.on('disconnected', onDisconnected);
+    await use();
+    browser.off('disconnected', onDisconnected);
+    if (testInfo.status === testInfo.expectedStatus) return;
+    if (!isBrowserClosedFailure(testInfo.errors, disconnected || lifecycle.some((entry) => entry.event === 'page-crash'))) return;
+    await attachEvidence(testInfo, { startedAt, lifecycle });
+  }, { auto: true }],
+  // Worker teardown, after its browser has closed: removes the evidence folder unless a failure kept it. A file
+  // Chrome still holds open is reported on stderr and never fails the run.
+  chromeEvidenceCleanup: [async ({}, use) => {
+    await use();
+    if (!evidenceKept && fs.existsSync(evidenceDir)) removeEvidenceDir(evidenceDir);
+  }, { scope: 'worker', auto: true }],
 };

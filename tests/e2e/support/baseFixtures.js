@@ -64,6 +64,7 @@ import { createAppearancePreferenceIsolation } from '../helpers/appearancePrefer
 import { withArtistTreePreference } from './artistTreeStorageState.js';
 import { createLayoutPreferenceIsolation, restoreLayoutPreferencesAfterTest } from '../helpers/layoutPreferenceIsolation.js';
 import { openWorkerAccountReset } from '../helpers/workerAccountReset.js';
+import { chromeFailureDiagnosticsFixtures } from '../helpers/chromeFailureDiagnostics.js';
 
 export const PHONE_USER_AGENT = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
 
@@ -363,6 +364,7 @@ const functionalBrowserWarmupFixtures = (
 );
 
 export const test = base.extend({
+  ...chromeFailureDiagnosticsFixtures,
   // First, and with no dependencies, so it captures before anything acts and restores after every
   // page and context of the test has closed (P9-CI-033 fix d; helpers/workerAccountReset.js).
   workerAccountReset: [async ({}, use, testInfo) => {

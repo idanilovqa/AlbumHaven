@@ -124,8 +124,9 @@ def test_a_set_found_nowhere_labels_the_album_and_shows_last_under_local_extras(
         sections = _album_track_sections(connection, harbour["id"])
         assert [(item["path"], item["section"], item["local_extra"]) for item in sections if item.get("path")] == [
             (harbour["paths"][1], LOCAL_EXTRAS_SECTION, True), (harbour["paths"][2], LOCAL_EXTRAS_SECTION, True)]
-        # A set filed under another release is not an extra.
-        assert not [item for item in _album_track_sections(connection, amber["id"]) if item.get("path")]
+        # A set filed under another release is not an extra: it shows under that release's heading.
+        assert [item.get("local_extra") for item in _album_track_sections(connection, amber["id"])
+                if item.get("path")] == [None]
 
     repository = MusicBrainzEnrichmentPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
@@ -162,3 +163,22 @@ def test_a_set_on_another_edition_shows_as_that_disc_with_its_medium_title(libra
     repository = MusicBrainzEnrichmentPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
     assert amber["album_key"] not in {row["album_key"] for row in repository.list_album_attention()}
+
+
+def test_a_set_of_another_release_shows_under_that_releases_title_and_type_and_is_no_extra(library):
+    setup_url, library_id, albums = library
+    amber = albums["Amber Cry"]
+    group, single, unstored = str(uuid4()), str(uuid4()), str(uuid4())
+    own = lambda folder, indexes, mbid: {**_none(amber, *indexes, folder=folder), "outcome": "own_release",
+                                         "release_mbid": mbid, "diagnostic": None}
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("""insert into integration.musicbrainz_release_groups (mbid, title, primary_type, refreshed_at)
+            values (%s, 'Breathe', 'Single', now())""", (group,))
+        connection.execute("""insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, refreshed_at)
+            values (%s, %s, 'Breathe', now())""", (single, group))
+        write_album_leftovers(connection, library_id, {amber["album_key"]: [
+            own("Amber Cry/Single", [1], single), own("Amber Cry/Other", [2], unstored)]})
+        sections = {item["path"]: item for item in _album_track_sections(connection, amber["id"]) if item.get("path")}
+    assert sections[amber["paths"][1]] == {"path": amber["paths"][1], "section": "Breathe • Single", "release_set": True}
+    # A release not stored yet still gets a heading of its own.
+    assert sections[amber["paths"][2]] == {"path": amber["paths"][2], "section": "Another release", "release_set": True}

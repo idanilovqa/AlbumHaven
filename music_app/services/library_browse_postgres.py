@@ -11734,20 +11734,23 @@ def _album_track_sections(connection: Any, album_id: object) -> list[dict[str, o
         select coalesce(nullif(decision.track_sections, '[]'::jsonb), discogs.track_sections) as track_sections,
                (select coalesce(jsonb_agg(jsonb_build_object(
                          'path', files.private_path, 'outcome', leftovers.outcome,
-                         'disc_position', leftovers.disc_position, 'disc_title', medium.title)
+                         'disc_position', leftovers.disc_position, 'disc_title', medium.title,
+                         'release_title', edition.title, 'release_type', release_group.primary_type)
                          order by files.private_path), '[]'::jsonb)
                 from library.local_album_musicbrainz_leftovers leftovers
                 cross join lateral unnest(leftovers.track_ids) as leftover(track_id)
                 join library.local_track_files files
                   on files.track_id = leftover.track_id and files.scan_cache_stale is false
-                left join integration.musicbrainz_releases edition
-                  on leftovers.outcome = 'edition_disc' and edition.mbid = leftovers.release_mbid
+                left join integration.musicbrainz_releases edition on edition.mbid = leftovers.release_mbid
+                left join integration.musicbrainz_release_groups release_group
+                  on leftovers.outcome = 'own_release' and release_group.mbid = edition.release_group_mbid
                 left join lateral (
                   select nullif(btrim(item ->> 'title'), '') as title
                   from jsonb_array_elements(edition.media) as media(item)
-                  where item ->> 'position' = leftovers.disc_position::text limit 1) medium on true
+                  where leftovers.outcome = 'edition_disc' and item ->> 'position' = leftovers.disc_position::text
+                  limit 1) medium on true
                 where leftovers.library_id = album.library_id and leftovers.album_key = album.album_key
-                  and leftovers.outcome in ('none', 'edition_disc')) as leftover_rows
+                  and leftovers.outcome in ('none', 'edition_disc', 'own_release')) as leftover_rows
         from library.local_albums album
         left join library.local_album_musicbrainz_releases decision
           on decision.library_id = album.library_id and decision.album_key = album.album_key
@@ -11766,11 +11769,9 @@ def _album_track_sections(connection: Any, album_id: object) -> list[dict[str, o
     if isinstance(leftovers, str):
         leftovers = json.loads(leftovers)
     # Song sets the matched release lacks (0288). One found nowhere stays in the album under LOCAL EXTRAS, which
-    # the table lists last; one on another edition shows as that edition's disc, the edition itself unnamed.
-    placed = [{"path": item["path"], "section": LOCAL_EXTRAS_SECTION, "local_extra": True}
-              if item["outcome"] == "none" else
-              {"path": item["path"], "edition_disc": {"number": item["disc_position"], "title": item["disc_title"] or ""}}
-              for item in leftovers]
+    # the table lists last; one on another edition shows as that edition's disc, the edition itself unnamed;
+    # one that is another release shows under that release's title and type (until it gets its own card).
+    placed = [_leftover_placement(item) for item in leftovers]
     return [item for item in sections or [] if isinstance(item, Mapping) and item.get("section")] + placed
 
 
@@ -11968,6 +11969,16 @@ def _apply_musicbrainz_track_artists(album: dict[str, object] | None) -> dict[st
     return album
 
 
+def _leftover_placement(item: Mapping[str, object]) -> dict[str, object]:
+    if item["outcome"] == "none":
+        return {"path": item["path"], "section": LOCAL_EXTRAS_SECTION, "local_extra": True}
+    if item["outcome"] == "edition_disc":
+        return {"path": item["path"], "edition_disc": {"number": item["disc_position"], "title": item["disc_title"] or ""}}
+    heading = " • ".join(str(part).strip() for part in (item.get("release_title"), item.get("release_type"))
+                         if str(part or "").strip())
+    return {"path": item["path"], "section": heading or "Another release", "release_set": True}
+
+
 def _apply_track_sections(album: dict[str, object] | None,
                           sections: list[dict[str, object]]) -> dict[str, object] | None:
     """Name each track row's sub-section heading ("Bonus EP"); the track table
@@ -11982,8 +11993,9 @@ def _apply_track_sections(album: dict[str, object] | None,
     for row in rows:
         leftover = by_path.get(str(row.get("path") or ""))
         if leftover:
-            if leftover.get("local_extra"):
-                row["section"], row["local_extra"] = str(leftover["section"]), True
+            if leftover.get("local_extra") or leftover.get("release_set"):
+                row["section"] = str(leftover["section"])
+                row["local_extra" if leftover.get("local_extra") else "release_set"] = True
             else:
                 row["edition_disc"] = dict(leftover["edition_disc"])
             continue

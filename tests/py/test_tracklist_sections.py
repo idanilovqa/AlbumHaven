@@ -378,3 +378,10 @@ def test_an_edition_disc_row_is_marked_with_its_disc_and_gets_no_position_headin
     rows = _apply_track_sections(album, [{"path": "live/1", "edition_disc": {"number": 2, "title": "Live"}},
                                          {"disc_number": 1, "track_number": 1, "section": "Bonus EP"}])["track_rows"]
     assert rows == [{"path": "live/1", "track_number": 1, "edition_disc": {"number": 2, "title": "Live"}}]
+
+
+def test_a_set_of_another_release_is_named_by_that_release_and_marked_by_file():
+    album = {"track_rows": [{"path": "single/1", "track_number": 1}]}
+    rows = _apply_track_sections(album, [{"path": "single/1", "section": "Breathe • Single", "release_set": True}])
+    assert rows["track_rows"] == [{"path": "single/1", "track_number": 1, "section": "Breathe • Single",
+                                   "release_set": True}]

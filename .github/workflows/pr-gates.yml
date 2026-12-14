@@ -1129,9 +1129,9 @@ jobs:
           ALBUM_HAVEN_FIXTURES_TOKEN: ${{ secrets.ALBUM_HAVEN_FIXTURES_TOKEN }}
         run: |
           & ".trusted-ci\scripts\ci\fetch-test-fixtures.ps1" `
-            -Release fixtures-v1.0.31 `
+            -Release fixtures-v1.0.32 `
             -Profile functional-core `
-            -ManifestSha256 AF90C68DDA9A2D311F755BCFD2C1D6EE5DA99BB5C095FD0B3FE3E448232CC93B
+            -ManifestSha256 85C6C50E0CF309FF0BA2863C8762BC3FF74F01A9624F6EB6FC973EA583E36E67
 
       - name: Set up Node.js
         uses: actions/setup-node@v4

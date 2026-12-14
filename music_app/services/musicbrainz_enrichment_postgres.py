@@ -732,7 +732,8 @@ class MusicBrainzEnrichmentPostgresRepository:
                 "local_name": first.get("local_name"),
                 "albums": [{"local_album_id": row["local_album_id"], "local_title": row["local_title"],
                             "release_group_mbid": row["release_group_mbid"], "release_mbid": row["release_mbid"],
-                            "credits": list(row["credits"] or [])} for row in rows if row.get("local_album_id")]}
+                            "songs": int(row["songs"] or 0), "credits": list(row["credits"] or [])}
+                           for row in rows if row.get("local_album_id")]}
 
     def settle_album_credit_match(self, *, local_artist_id: int, artist_mbid: str, evidence_summary: str,
                                   observed_at: datetime) -> bool:
@@ -1001,6 +1002,8 @@ def _album_credit_evidence_sql() -> str:
            undone.artist_mbid::text as undone_mbid, unconfirmed.artist_mbid::text as unconfirmed_mbid,
            albums.id as local_album_id, albums.title as local_title,
            decisions.release_group_mbid::text as release_group_mbid, decisions.release_mbid::text as release_mbid,
+           (select count(distinct lower(tracks.title)) from library.local_tracks tracks
+            where tracks.album_id = albums.id and tracks.library_id = albums.library_id) as songs,
            coalesce((select json_agg(json_build_object(
                        'artist_mbid', credits.artist_mbid::text, 'name', credits.credited_name,
                        'artist_name', credits.artist_name, 'join_phrase', credits.join_phrase)

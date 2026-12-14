@@ -601,6 +601,7 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         "title": row.get("title"), "artist_name": row.get("artist_name"),
         "release_title": row.get("release_title"),
         "release_credit": credited_album_artist(_json(row.get("artist_credit")) or []) or None,
+        "release_credit_parts": _json(row.get("artist_credit")) or [],
         "media": _json(row.get("media")) or [], "tracks": _json(row.get("tracks")) or [],
         "disc_position": row.get("disc_position"), "pairing": parse_track_pairing(row),
         "exceptions": exceptions, "approved": approved,

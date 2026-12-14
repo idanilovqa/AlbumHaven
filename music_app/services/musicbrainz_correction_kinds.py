@@ -12,6 +12,8 @@ import unicodedata
 from collections.abc import Mapping
 
 from music_app.services.filename_evidence import is_placeholder
+from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID
+from music_app.services.musicbrainz_evidence import collaboration_participants, name_keys
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title
 from music_app.services.tracklist_sections import local_disc_number, local_medium, untagged_disc
@@ -179,6 +181,23 @@ def credited_album_artist(credit: list[dict[str, object]]) -> str:
     return main if main and classify("album_artist", credited, main) in _SPELLING_KINDS else credited
 
 
+def _various_artists_only(credit: list[dict[str, object]]) -> bool:
+    return bool(credit) and all(str(part.get("artist_mbid") or "").lower() == VARIOUS_ARTISTS_MBID
+                                or comparable(part.get("name")).strip().casefold() == "various artists"
+                                for part in credit)
+
+
+def _credited_form_of(local_artist: object, credit: list[dict[str, object]]) -> bool:
+    """Whether a release credits the local artist alone under another credited form ("Robin's
+    Ensemble" for "Ensemble"): shown on the album, never written to its tag (owner, 2026-12-14)."""
+    if len(credit) != 1 or _placeholder("album_artist", str(local_artist or "")):
+        return False
+    name, main = (str(credit[0].get(key) or "").strip() for key in ("name", "artist_name"))
+    # A spelling-only credit ("EX-AM" for "EX/AM") is the main name: that stays a tag change.
+    return bool(name and main and credited_album_artist(credit) != main) and any(
+        name_keys(part) & name_keys(main) for part in [local_artist, *collaboration_participants(local_artist)])
+
+
 def _differs(current: object, proposed: object) -> bool:
     return bool(str(proposed or "").strip()) and comparable(current) != comparable(proposed)
 
@@ -278,7 +297,11 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                          "kind": kind or classify(field, current, proposed), "kept": change in exceptions})
 
     add("album", 0, 0, album.get("title"), album.get("release_title"))
-    add("album_artist", 0, 0, album.get("artist_name"), album.get("release_credit"))
+    # "Various Artists" fills an empty album artist and never replaces one (until the owner rules).
+    various = _various_artists_only([{"name": album.get("release_credit")}])
+    if not ((various and str(album.get("artist_name") or "").strip())
+            or _credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or [])):
+        add("album_artist", 0, 0, album.get("artist_name"), album.get("release_credit"))
     quality = (album.get("pairing") or {}).get("match_quality")
     # Copies of one song at one position are one track: the same change twice can't be decided
     # (one decision per exact change) and would weigh twice in the guard.
@@ -291,7 +314,10 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     compared_titles = len(pairs)
     for disc, number, local, remote in pairs:
         add("title", disc, number, local.get("title"), remote.get("title"))
-        add("artist", disc, number, local.get("artist"), credit_text(remote.get("artist_credit") or []))
+        credit = remote.get("artist_credit") or []
+        # Owner, 2026-12-14: "Various Artists" names no one; a track takes only its own artist.
+        if not _various_artists_only(credit):
+            add("artist", disc, number, local.get("artist"), credit_text(credit))
     for proposal, kind in proposals:
         add(proposal["field"], int(proposal.get("disc_number") or 0), int(proposal.get("track_number") or 0),
             proposal.get("current_value"), proposal.get("proposed_value"), kind)

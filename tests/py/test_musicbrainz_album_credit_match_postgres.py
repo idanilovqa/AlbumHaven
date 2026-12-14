@@ -50,7 +50,8 @@ def _set_match(connection, local_artist_id, state, source):
 
 
 class Client:
-    def __init__(self, canonical_name="Credited Artist"):
+    # A name with the local "Amberline" inside it: related, but not the same name (to confirm).
+    def __init__(self, canonical_name="Amberline Ensemble"):
         self.lookups, self.canonical_name = [], canonical_name
 
     def lookup_artist(self, mbid):
@@ -97,7 +98,7 @@ def test_a_never_checked_artist_whose_albums_credit_one_artist_is_matched_and_co
     with isolatedPostgres._connect(setup_url) as connection:
         _decide(connection, "rel-none", [(CREDITED, "Nobody")], 1)
 
-    client, match, queued = _run(setup_url, repository, ids["unmatched"])
+    client, match, queued = _run(setup_url, repository, ids["unmatched"], Client("Nobody Else"))
 
     assert client.lookups == [CREDITED]
     assert (match["state"], match["decision_source"], match["artist_mbid"]) == ("matched", "automatic", CREDITED)
@@ -150,6 +151,25 @@ def test_disagreeing_or_featured_credits_leave_the_artist_unchecked(monkeypatch,
         _decide(connection, "rel-harbor", credits[1], 2)
 
     client, match, queued = _run(setup_url, repository, ids["amber"])
+
+    assert client.lookups == [] and queued == 0
+    assert (match["state"], match["artist_mbid"]) == ("manual_review", None)
+
+
+def test_albums_of_one_song_each_never_match_an_artist(monkeypatch):
+    """Owner, 2026-12-14: one song (one title, one length) proves no artist, however many such albums."""
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_artist_musicbrainz_matches where local_artist_id = %s",
+                           (ids["amber"],))
+        _set_match(connection, ids["amber"], "manual_review", "automatic")
+        _decide(connection, "rel-cedar", [(CREDITED, "Amberline")], 1)
+        _decide(connection, "rel-harbor", [(CREDITED, "Amberline")], 2)
+        # A second copy of the one song, under another case, is still one song.
+        connection.execute("update library.local_tracks set title = 'SONG 1' where artist_id = %s and track_number = 2",
+                           (ids["amber"],))
+
+    client, match, queued = _run(setup_url, repository, ids["amber"], Client("Amberline"))
 
     assert client.lookups == [] and queued == 0
     assert (match["state"], match["artist_mbid"]) == ("manual_review", None)

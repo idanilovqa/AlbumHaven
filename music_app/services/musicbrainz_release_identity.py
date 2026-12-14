@@ -462,9 +462,13 @@ _LOST_TEXT = re.compile(r"^[\s?�]*$")
 
 
 def credit_text(credit: list[dict[str, object]]) -> str:
-    """An artist credit as MusicBrainz writes it: each name followed by its join phrase."""
-    return "".join(f"{part.get('name') or part.get('artist_name') or ''}{part.get('join_phrase') or ''}"
-                   for part in credit or []).strip()
+    """An artist credit as MusicBrainz writes it: each name followed by its join phrase. A name
+    the next one starts with, joined as there ("A и " before "A и Orchestra"), is said once."""
+    spoken = [f"{part.get('name') or part.get('artist_name') or ''}{part.get('join_phrase') or ''}"
+              for part in credit or []]
+    return "".join(text for text, part, following in zip(spoken, credit or [], [*spoken[1:], ""])
+                   if not (str(part.get("join_phrase") or "").strip()
+                           and following.casefold().startswith(text.casefold()))).strip()
 
 
 def release_type_label(primary_type: object, secondary_types: object) -> str | None:

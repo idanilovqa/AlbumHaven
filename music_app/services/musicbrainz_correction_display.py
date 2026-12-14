@@ -41,12 +41,15 @@ def _number(value: object, default: int = 0) -> int:
 
 
 def credited_artist_name(credit: object) -> str | None:
-    """The name to show for a release credited to one artist under another name than their main
-    one. None otherwise: a joint credit, or the main name itself, leaves the album as it is."""
+    """The name to show for a release: its own credit, joined as credited ("A & B’s Band"), or one
+    artist's credited name where it is not their main one. None for the main name itself, which
+    leaves the album as it is. Display only: the album artist tag keeps its general name."""
     if isinstance(credit, str):
         credit = json.loads(credit)
-    if not isinstance(credit, list) or len(credit) != 1:
+    if not isinstance(credit, list) or not credit:
         return None
+    if len(credit) > 1:
+        return credited_album_artist(credit) or None
     name, main = (str(credit[0].get(key) or "").strip() for key in ("name", "artist_name"))
     return credited_album_artist(credit) if name and main and name != main else None
 
@@ -111,7 +114,8 @@ _PAYLOAD_SQL = """
      and decision.state <> 'unresolved'
     left join integration.musicbrainz_releases releases
       on releases.mbid = decision.release_mbid and decision.state = 'release'
-     and releases.artist_credit -> 0 ->> 'name' is distinct from releases.artist_credit -> 0 ->> 'artist_name'
+     and (jsonb_array_length(releases.artist_credit) > 1
+          or releases.artist_credit -> 0 ->> 'name' is distinct from releases.artist_credit -> 0 ->> 'artist_name')
     left join library.local_album_latin_titles latin
       on latin.album_id = albums.id and latin.source_title = albums.title and latin.latin is not null
     where albums.album_key = any(%(album_keys)s::text[])

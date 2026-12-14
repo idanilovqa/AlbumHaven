@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from music_app.services.filename_evidence import is_placeholder
-from music_app.services.musicbrainz_album_credit_match import credited_artist
+from music_app.services.musicbrainz_album_credit_match import credited_artist, is_generic_artist
 from music_app.services.musicbrainz_evidence import (
     has_non_latin_letters,
     name_relation,
@@ -148,7 +148,7 @@ class MusicBrainzArtistEnrichmentProcessor:
         evidence = self._repository.load_album_credit_evidence(local_artist_id=local_artist_id)
         # "Unknown Artist" holds albums of many artists: each album takes its own release's artist
         # through Edits Queue, and the placeholder itself is never matched.
-        if is_placeholder("artist", evidence.get("local_name")):
+        if is_placeholder("artist", evidence.get("local_name")) or is_generic_artist(evidence.get("local_name")):
             return False
         if evidence.get("unconfirmed_mbid"):
             self._settle_same_name(local_artist_id, evidence["local_name"], str(evidence["unconfirmed_mbid"]))
@@ -162,15 +162,19 @@ class MusicBrainzArtistEnrichmentProcessor:
         # A merged artist answers under another MBID: not the credited artist.
         if not artist or str(artist.get("mbid") or "").lower() != found["artist_mbid"]:
             return False
+        relation = name_relation(evidence["local_name"], artist)
+        # Owner, 2026-12-14: a credit unrelated to the local name never makes its match (the
+        # release stage's rule for a credit, mirrored here).
+        if relation == "different":
+            return False
         # A local collaboration is never matched to one of its participants: a credit naming them
         # all is split per participant (S2); MusicBrainz's own artist for it, by its name ("Godley &
         # Creme"; a sort name "Soule, Jeremy" names one artist), is it.
-        if (name_relation(evidence["local_name"], artist) == "collaboration"
-                and not same_collaboration(evidence["local_name"], artist.get("canonical_name"))):
+        if relation == "collaboration" and not same_collaboration(evidence["local_name"], artist.get("canonical_name")):
             return False
         # Owner, 2026-12-14: credited under the local artist's own name (the matcher's name keys,
         # aliases included), the match is the matcher's alone; another name stays to confirm.
-        same_name = name_relation(evidence["local_name"], artist) == "same"
+        same_name = relation == "same"
         row = self._repository.record_automatic_outcome(
             local_artist_id=local_artist_id, state="matched", artist=artist, confidence=1,
             evidence_summary=_SAME_NAME_CREDITS if same_name else _CREDITS,

@@ -1118,7 +1118,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
       -- Cleared once the album resolves; the owner's own flags (source manual) stay.
       delete from library.musicbrainz_contribution_flags flags using stored
       where flags.library_id = stored.library_id and flags.album_key = stored.album_key
-        and flags.target_kind = 'album' and flags.source = 'automatic'
+        and flags.target_kind = 'album' and flags.source = 'automatic' and flags.reason = 'missing_from_musicbrainz'
         and stored.release_group_mbid is not null
       returning 1
     )

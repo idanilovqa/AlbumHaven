@@ -349,9 +349,10 @@ def test_a_correctly_credited_album_is_never_offered_the_artists_main_name(credi
     assert _album_artist_rows(credited, (credited, main, "")) == []
 
 
-def test_an_album_tagged_with_the_main_name_is_offered_the_credited_one():
-    assert _album_artist_rows("Fixture Folk Band", ("Fixture Duo", "Fixture Folk Band", "")) == [
-        ("Fixture Folk Band", "Fixture Duo")]
+def test_an_album_tagged_with_the_main_name_shows_the_credited_one_without_a_tag_change():
+    # Owner, 2026-12-14: the credited form is shown on the album; the tag keeps the main name, so
+    # the artist's albums stay together in the gallery.
+    assert _album_artist_rows("Fixture Folk Band", ("Fixture Duo", "Fixture Folk Band", "")) == []
 
 
 @pytest.mark.parametrize("credited,main", [("EX-AM", "EX/AM"), ("Example Oster Choir", "Example Öster Choir"),

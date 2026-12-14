@@ -6,8 +6,10 @@ from __future__ import annotations
 
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_corrections_postgres import _corrections, _rows
-from tests.py.test_musicbrainz_release_identity_postgres import NOW, RELEASE
+from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+from tests.py.test_musicbrainz_corrections_postgres import (
+    _corrections, _credit, _decide, _medium, _rows, _store_release)
+from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, RELEASE, _seed
 
 
 def _sql(url, statement, params=()):
@@ -145,3 +147,72 @@ def test_disc_numbers_can_be_kept_per_album_or_per_track_and_0271s_field_rule_is
                       "local_album_tag_exceptions_album_field_check", "local_album_tag_exceptions_track_field_check",
                       "local_album_tag_exceptions_user_value_check",
                       "local_album_tag_exceptions_musicbrainz_value_check"}
+
+
+def test_an_untagged_track_beside_a_tagged_disc_keeps_its_exception_on_disc_0(monkeypatch):
+    """The mixed-album rule (tracklist_sections.local_disc_number): a track with no disc tag is disc 0
+    when another track of its album has one, else disc 1. Reading, recording and matching a kept
+    change all address it the same way."""
+    from music_app.services.musicbrainz_tag_exceptions import KEPT_SQL, excepted_fields, record_removed_correction
+
+    url, _repository, _ids = _corrections(monkeypatch)
+    library_id = _library_id(url)
+    _sql(url, "update library.local_tracks set disc_number = null where track_key = 'rel-cedar-2'")
+
+    def kept(disc_number):
+        return _sql(url, f"select {KEPT_SQL} as kept from (values (%s::bigint, 'rel-cedar', 'title', %s, 2,"
+                         " 'Song 2', 'Song Two')) as correction(library_id, album_key, field, disc_number,"
+                         " track_number, current_value, proposed_value)", (library_id, disc_number))[0]["kept"]
+
+    with isolatedPostgres._connect(url) as connection:
+        assert not record_removed_correction(
+            connection, library_id, "rel-cedar", field="title", disc_number=1, track_number=2,
+            kept_value="Song 2", refused_value="Song Two", actor_account_id=None, now=NOW), "no disc 1 track 2"
+        assert record_removed_correction(
+            connection, library_id, "rel-cedar", field="title", disc_number=0, track_number=2,
+            kept_value="Song 2", refused_value="Song Two", actor_account_id=None, now=NOW)
+        connection.commit()
+        assert excepted_fields(connection, library_id, ["rel-cedar"]) == {
+            "rel-cedar": {("title", 0, 2, "Song 2", "Song Two"): "removed_correction"}}
+    assert (kept(0), kept(1)) == (True, False)
+
+    # With no disc tag anywhere on the album, the same track is disc 1 again.
+    _sql(url, "update library.local_tracks set disc_number = 0 where track_key = 'rel-cedar-1'")
+    with isolatedPostgres._connect(url) as connection:
+        assert excepted_fields(connection, library_id, ["rel-cedar"]) == {
+            "rel-cedar": {("title", 1, 2, "Song 2", "Song Two"): "removed_correction"}}
+    assert (kept(0), kept(1)) == (False, True)
+
+
+def test_a_removed_change_on_an_untagged_disc_beside_a_tagged_one_stays_kept_end_to_end(monkeypatch):
+    """Refresh proposes the change on disc 0 (the mixed-album rule); the Edits Queue's Remove keeps
+    it there, and the next refresh still finds it kept and shows the tag."""
+    from music_app.services.musicbrainz_tag_exceptions import record_removed_correction
+
+    url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(url) as connection:
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Amber Cedar', %s)", (GROUP, NOW))
+        connection.execute("update library.local_tracks set disc_number = 1 where track_key = 'rel-cedar-1'")
+        connection.execute("update library.local_tracks set disc_number = null, track_number = 1,"
+                           " title = 'score one' where track_key = 'rel-cedar-2'")
+        first = connection.execute("select title from library.local_tracks where track_key = 'rel-cedar-1'").fetchone()
+        album = connection.execute("select title from library.local_albums where album_key = 'rel-cedar'").fetchone()
+        _store_release(connection, RELEASE, album["title"], _credit("Amberline"),
+                       [_medium(1, (first["title"], "Amberline")), _medium(2, ("Score One", "Amberline"))])
+        _decide(connection, "rel-cedar")
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": url}, connect=lambda _url: isolatedPostgres._connect(url))
+    repository.refresh(observed_at=NOW)
+    assert _shown(url, "rel-cedar-2") == ("Score One", None)
+
+    with isolatedPostgres._connect(url) as connection:
+        assert record_removed_correction(
+            connection, _library_id(url), "rel-cedar", field="title", disc_number=0, track_number=1,
+            kept_value="score one", refused_value="Score One", actor_account_id=None, now=NOW)
+        connection.commit()
+    repository.refresh(observed_at=NOW)
+
+    assert [(row["disc_number"], row["track_number"], row["state"])
+            for row in repository.album_rows(album_key="rel-cedar")] == [(0, 1, "kept")]
+    assert _shown(url, "rel-cedar-2") == (None, None), "the tag is shown again"

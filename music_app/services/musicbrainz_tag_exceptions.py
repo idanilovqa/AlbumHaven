@@ -15,9 +15,17 @@ from typing import Any
 
 from music_app.services.musicbrainz_enrichment_postgres import _aware_utc, _row_mapping
 
+# A track's disc address (tracklist_sections.local_disc_number): its disc tag; without one, disc 0
+# when another track of its album has a disc tag, else disc 1.
+def _disc_sql(track: str) -> str:
+    return (f"case when {track}.disc_number > 0 then {track}.disc_number"
+            f" when exists (select 1 from library.local_tracks tagged"
+            f" where tagged.album_id = {track}.album_id and tagged.disc_number > 0) then 0 else 1 end")
+
+
 # Whether one correction row (aliased ``correction``) is a removed correction the user kept the
 # tag for. A track exception follows its track row, so renumbering keeps it.
-KEPT_SQL = """
+KEPT_SQL = f"""
     exists (
       select 1 from library.local_album_tag_exceptions exception
       left join library.local_tracks excepted_track on excepted_track.id = exception.local_track_id
@@ -26,15 +34,15 @@ KEPT_SQL = """
         and exception.user_value = correction.current_value
         and exception.musicbrainz_value = correction.proposed_value
         and ((exception.local_track_id is null and correction.track_number = 0)
-             or (coalesce(nullif(excepted_track.disc_number, 0), 1) = correction.disc_number
+             or (({_disc_sql("excepted_track")}) = correction.disc_number
                  and excepted_track.track_number = correction.track_number)))
 """
 
-_EXCEPTED_SQL = """
+_EXCEPTED_SQL = f"""
     select exception.album_key, exception.field, exception.origin, exception.user_value,
            exception.musicbrainz_value,
            case when exception.local_track_id is null then 0
-                else coalesce(nullif(track.disc_number, 0), 1) end as disc_number,
+                else {_disc_sql("track")} end as disc_number,
            coalesce(track.track_number, 0) as track_number
     from library.local_album_tag_exceptions exception
     left join library.local_tracks track on track.id = exception.local_track_id
@@ -44,7 +52,7 @@ _EXCEPTED_SQL = """
 # The Edits Queue's Remove: the tag stays, against the album's current match (its release, when it
 # has one: a release group match's year has none). A track field follows the track at the row's
 # position (copies at one position are one change).
-_RECORD_REMOVED_SQL = """
+_RECORD_REMOVED_SQL = f"""
     insert into library.local_album_tag_exceptions (
       library_id, album_key, field, local_track_id, user_value, musicbrainz_value, release_mbid, origin,
       created_by_account_id, created_at)
@@ -57,7 +65,7 @@ _RECORD_REMOVED_SQL = """
     left join lateral (
       select tracks.id from library.local_tracks tracks
       where %(track_number)s > 0 and tracks.album_id = albums.id
-        and coalesce(nullif(tracks.disc_number, 0), 1) = %(disc_number)s
+        and ({_disc_sql("tracks")}) = %(disc_number)s
         and tracks.track_number = %(track_number)s
       order by tracks.id limit 1
     ) track on true

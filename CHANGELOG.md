@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.62 - 2026-12-14
+
+- Tests only: the expired-session test (FTC-PERMISSIONS-007) checks that the browser shows "Authentication required." at /account, and reads the 401 from the same HTML request sent with the page's cookies. It no longer relies on page.goto handing back the document's response, which it once did not.
+
 ## 0.12.43 - 2026-12-13
 
 - Tests: when the wait for an idle scan and cover refresh, or for a finished incremental scan, times out, the failure now shows the last server status. It used to print the source code of the function meant to build that message (FTC-ALBUM-DETAILS-023).

@@ -214,9 +214,14 @@ test('FTC-PERMISSIONS-007 rejects expired sessions across HTML, API, and media w
   await signIn(page);
   await databaseAction('expire-owner-sessions');
 
-  const html = await page.goto('/account');
-  expect(html.status()).toBe(401);
+  // The page shows the rejection at its own address. Its status is read from the same request, sent with
+  // the page's cookies: page.goto can settle without handing back the document's response (it returned
+  // null on run 49229381009 while the browser showed this 401).
+  await page.goto('/account');
+  await expect(page).toHaveURL(/\/account$/);
   await expect(page.getByText('Authentication required.')).toBeVisible();
+  const html = await page.request.get('/account', { headers: { Accept: 'text/html' } });
+  expect(html.status()).toBe(401);
   const api = await page.request.get('/status');
   expect(api.status()).toBe(401);
   const privatePath = 'C:\\Private Music\\secret.flac';

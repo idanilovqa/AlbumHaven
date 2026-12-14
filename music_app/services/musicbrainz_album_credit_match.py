@@ -31,12 +31,15 @@ def is_generic_artist(name: object) -> bool:
     return bool(name_keys(name) & _GENERIC_NAMES)
 
 
+_LONG_TRACK_SECONDS = 600
+
+
 def credited_artist(match: Mapping[str, object] | None,
                     albums: Sequence[Mapping[str, object]]) -> dict[str, object] | None:
     """The one MusicBrainz artist every credited album names, with those albums as evidence;
     None when the match is not open to it or the credits do not all agree (a "feat." or duet
     credit names two artists), or when no credited album has two songs: one song (one title,
-    one length) proves no artist (owner, 2026-12-14). The album stage already accepted only
+    one length) proves no artist (owner, 2026-12-14); one track over ten minutes is an album. The album stage already accepted only
     releases whose credit names this artist (``credit_names_artist``)."""
     if match is not None and (match.get("decision_source") != "automatic"
                               or match.get("state") not in PROMOTABLE_STATES):
@@ -44,8 +47,7 @@ def credited_artist(match: Mapping[str, object] | None,
     credited = [album for album in albums if any(part.get("artist_mbid") for part in album.get("credits") or [])]
     mbids = {str(part["artist_mbid"]).lower() for album in credited for part in album["credits"]
              if part.get("artist_mbid")}
-    if len(mbids) != 1 or VARIOUS_ARTISTS_MBID in mbids or not any(
-            int(album.get("songs") or 0) > 1 for album in credited):
+    if len(mbids) != 1 or VARIOUS_ARTISTS_MBID in mbids or not any(map(_more_than_one_song, credited)):
         return None
     return {"artist_mbid": mbids.pop(), "album_evidence": [
         {key: album.get(key) for key in ("local_album_id", "local_title", "release_group_mbid", "release_mbid")}
@@ -62,7 +64,9 @@ def collaboration_credit(local_name: object, match: Mapping[str, object] | None,
                               or match.get("state") not in PROMOTABLE_STATES):
         return {"reason": "not_open"}
     participants = collaboration_participants(local_name)
-    if not participants:
+    # Two surnames without a join ("North South") name two artists; the credit decides below.
+    words = str(local_name or "").split()
+    if not participants and len(words) < 2:
         return {"reason": "not_a_collaboration"}
     credited = [album for album in albums if any(part.get("artist_mbid") for part in album.get("credits") or [])]
     if not credited:
@@ -72,13 +76,14 @@ def collaboration_credit(local_name: object, match: Mapping[str, object] | None,
         return {"reason": "credits_differ"}
     credit = list({str(part["artist_mbid"]).lower(): part for part in credited[0]["credits"]}.values())
     if len(credit) == 1:
-        return {"reason": "one_artist"}
-    if not any(int(album.get("songs") or 0) > 1 for album in credited):
+        return {"reason": "one_artist"} if participants else {"reason": "not_a_collaboration"}
+    if not any(map(_more_than_one_song, credited)):
         return {"reason": "one_song"}
-    named = [[index for index, part in enumerate(credit)
-              if name_keys(name) & _keys([part.get("name"), part.get("artist_name")])] for name in participants]
-    # Each part names exactly one credited artist, and no two parts the same one.
-    if any(len(indexes) != 1 for indexes in named) or sorted(sum(named, [])) != list(range(len(credit))):
+    keys = [_part_keys(part) for part in credit]
+    named = [[index for index, part_keys in enumerate(keys) if name_keys(name) & part_keys]
+             for name in participants or words]
+    # Every part names its own credited artist, and every credited artist is named.
+    if len(named) != len(credit) or not _assigned(named):
         return {"reason": "names_differ"}
     return {"credit": [{"artist_mbid": str(part["artist_mbid"]).lower(), "name": part.get("name"),
                         "artist_name": part.get("artist_name"), "join_phrase": part.get("join_phrase") or ""}
@@ -86,6 +91,43 @@ def collaboration_credit(local_name: object, match: Mapping[str, object] | None,
             "album_evidence": [{key: album.get(key) for key in
                                 ("local_album_id", "local_title", "release_group_mbid", "release_mbid")}
                                for album in credited]}
+
+
+def _more_than_one_song(album: Mapping[str, object]) -> bool:
+    """Two songs, or a track over ten minutes: a long single-track album is an album, not one song."""
+    return int(album.get("songs") or 0) > 1 or float(album.get("longest_track_seconds") or 0) > _LONG_TRACK_SECONDS
+
+
+def _assigned(named: Sequence[Sequence[int]]) -> bool:
+    """Whether each part can take its own credited artist ("Wakeman with Wakeman": two of one name).
+    Augmenting paths (Kuhn), so it stays polynomial in the at most 32 parts."""
+    owner: dict[int, int] = {}
+
+    def take(part: int, seen: set[int]) -> bool:
+        for index in named[part]:
+            if index not in seen:
+                seen.add(index)
+                if index not in owner or take(owner[index], seen):
+                    owner[index] = part
+                    return True
+        return False
+
+    return all(take(part, set()) for part in range(len(named)))
+
+
+def _surname(name: object) -> str:
+    words = str(name or "").split()
+    return words[-1] if len(words) > 1 else ""
+
+
+def _part_keys(part: Mapping[str, object]) -> set[str]:
+    """The names a part of a local collaboration may call a credited artist by (owner, 2026-12-14):
+    its credited and main names, its MusicBrainz aliases, its surname, and its sort name's surname
+    ("Nordh, Ada"). Name keys compare without spaces, so "AdaNorth" is "Ada North"."""
+    sort_name = str(part.get("sort_name") or "")
+    return _keys([part.get("name"), part.get("artist_name"), *(part.get("aliases") or []),
+                  _surname(part.get("name")), _surname(part.get("artist_name")),
+                  sort_name.split(",")[0] if "," in sort_name else ""])
 
 
 def _keys(names: Iterable[object]) -> set[str]:

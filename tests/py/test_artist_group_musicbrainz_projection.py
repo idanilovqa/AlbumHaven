@@ -77,3 +77,17 @@ def test_a_release_credit_match_carries_the_credited_name():
     assert projection["canonical_name"] == "Chris Buck"
     assert projection["credited_as"] == "3 Crows"
     assert "credited_as" not in browse._artist_musicbrainz_projection(_row("Angra", "5a5a5a5a-5a5a-4a5a-8a5a-5a5a5a5a5a5a"))
+
+
+def test_a_collaboration_projects_each_credited_member_with_its_own_musicbrainz_link():
+    """Owner, 2026-12-14: a settled collaboration has no single MBID; each member links on its own,
+    in credit order with the join phrases."""
+    ada, ben = "00000000-0000-4000-8000-0000000000b1", "00000000-0000-4000-8000-0000000000b2"
+    row = {**_row("Ada North & Ben South", None), "artist_collaboration": [
+        {"artist_mbid": ada, "name": "Ada North", "artist_name": "Ada North", "join_phrase": " & "},
+        {"artist_mbid": ben, "name": "Ben South", "artist_name": "Ben South", "join_phrase": ""}]}
+
+    assert browse._artist_musicbrainz_projection(row) == {"collaboration": [
+        {"name": "Ada North", "join_phrase": " & ", "musicbrainz_url": f"https://musicbrainz.org/artist/{ada}"},
+        {"name": "Ben South", "join_phrase": "", "musicbrainz_url": f"https://musicbrainz.org/artist/{ben}"}]}
+    assert browse._artist_musicbrainz_projection(_row("Ada North & Ben South", None)) is None

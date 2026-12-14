@@ -1386,7 +1386,21 @@ function buildGalleryArtistExternalLinksHtml(artistMusicBrainz, artist) {
 
 // A local name whose albums belong to several MusicBrainz artists (Amarok) lists each
 // with its albums and its own MusicBrainz link.
+// A settled collaboration (owner 2026-12-14) lists each credited member, in credit order with
+// its join phrase, with its own MusicBrainz link.
+function buildGalleryArtistCollaborationHtml(members) {
+  const items = members.map((member) => {
+    const link = ButtonComponent.renderExternalServiceLink({
+      service: 'musicbrainz', href: member.musicbrainz_url, subject: member.name,
+    });
+    return `<li class="artist-info-overlay__identity"><span>${escapeHtml(`${member.name}${member.join_phrase || ''}`.trim())}</span>${link}</li>`;
+  }).join('');
+  return `<div class="artist-info-overlay__identities" data-artist-info-identities><p class="artist-info-overlay__source">MusicBrainz credits this name as:</p><ul>${items}</ul></div>`;
+}
+
 function buildGalleryArtistIdentitiesHtml(artistMusicBrainz) {
+  const members = Array.isArray(artistMusicBrainz?.collaboration) ? artistMusicBrainz.collaboration : [];
+  if (members.length) return buildGalleryArtistCollaborationHtml(members);
   const identities = Array.isArray(artistMusicBrainz?.identities) ? artistMusicBrainz.identities : [];
   if (!identities.length) return '';
   const items = identities.map((identity) => {

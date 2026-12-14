@@ -387,3 +387,69 @@ def test_a_collaboration_not_named_part_by_part_is_left_for_review(local_name, a
 
     assert _processor(repository, Client({})).match_from_album_credits(local_artist_id=7) is False
     assert repository.recorded == []
+
+
+def _people(*parts):
+    """Credited artists: (MBID, credited name) or (MBID, credited name, sort name, aliases)."""
+    album = _album(1, *[(part[0], part[1]) for part in parts])
+    for credit, part in zip(album["credits"], parts):
+        if len(part) > 2:
+            credit["sort_name"], credit["aliases"] = part[2], list(part[3])
+    return album
+
+
+ADA, BEN = "00000000-0000-4000-8000-0000000000b1", "00000000-0000-4000-8000-0000000000b2"
+
+
+@pytest.mark.parametrize(("local_name", "parts"), [
+    # Owner, 2026-12-14: a part may be a credited artist's surname...
+    ("North & South", [(ADA, "Ada North"), (BEN, "Ben South")]),
+    ("North and Ben South", [(ADA, "Ada North"), (BEN, "Ben South")]),
+    # ...the surname of its sort name...
+    ("Nordh & South", [(ADA, "Ada N.", "Nordh, Ada", []), (BEN, "Ben South")]),
+    # ...one of its MusicBrainz aliases...
+    ("Ada of the North & Ben South", [(ADA, "Ada North", "North, Ada", ["Ada of the North"]), (BEN, "Ben South")]),
+    # ...or its name written without spaces.
+    ("AdaNorth & Ben South", [(ADA, "Ada North"), (BEN, "Ben South")]),
+    # Two surnames without a join between them name the two credited artists.
+    ("North South", [(ADA, "Ada North"), (BEN, "Ben South")]),
+])
+def test_a_collaboration_named_by_surnames_aliases_or_fused_names_is_settled(local_name, parts):
+    from music_app.services.musicbrainz_album_credit_match import collaboration_credit
+
+    settled = collaboration_credit(local_name, None, [_people(*parts)])
+
+    assert [part["artist_mbid"] for part in settled["credit"]] == [ADA, BEN]
+
+
+@pytest.mark.parametrize(("local_name", "reason"), [
+    ("North & South & Friends", "names_differ"),  # a part nobody is credited as
+    ("North & West", "names_differ"),
+    ("Ada South", "names_differ"),  # a first name is not a surname
+    ("North", "not_a_collaboration"),
+])
+def test_a_surname_or_word_that_names_no_credited_artist_stays_for_review(local_name, reason):
+    from music_app.services.musicbrainz_album_credit_match import collaboration_credit
+
+    assert collaboration_credit(local_name, None, [_people((ADA, "Ada North"), (BEN, "Ben South"))]) == {
+        "reason": reason}
+
+
+def test_two_parts_with_one_name_settle_two_credited_artists_of_that_name():
+    from music_app.services.musicbrainz_album_credit_match import collaboration_credit
+
+    settled = collaboration_credit("North with North", None, [_people((ADA, "North"), (BEN, "North"))])
+
+    assert [part["artist_mbid"] for part in settled["credit"]] == [ADA, BEN]
+
+
+@pytest.mark.parametrize(("seconds", "reason"), [(599, "one_song"), (601, None)])
+def test_a_long_single_track_album_is_more_than_one_song(seconds, reason):
+    """Orchestrator, 2026-12-14: one track over ten minutes is an album, not a single song."""
+    from music_app.services.musicbrainz_album_credit_match import collaboration_credit
+
+    album = {**_album(1, AMBERLINE, QUAY, songs=1), "longest_track_seconds": seconds}
+    settled = collaboration_credit("Amberline & Cedar Quay", None, [album])
+
+    assert settled.get("reason") == reason
+    assert (credited_artist(None, [{**_album(1, AMBERLINE, songs=1), "longest_track_seconds": seconds}]) is None) is bool(reason)

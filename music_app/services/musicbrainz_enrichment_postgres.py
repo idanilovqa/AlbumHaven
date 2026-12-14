@@ -745,7 +745,7 @@ class MusicBrainzEnrichmentPostgresRepository:
                 "local_name": first.get("local_name"),
                 "albums": [{"local_album_id": row["local_album_id"], "local_title": row["local_title"],
                             "release_group_mbid": row["release_group_mbid"], "release_mbid": row["release_mbid"],
-                            "songs": int(row["songs"] or 0), "credits": list(row["credits"] or [])}
+                            "songs": int(row["songs"] or 0), "longest_track_seconds": float(row["longest_track_seconds"] or 0), "credits": list(row["credits"] or [])}
                            for row in rows if row.get("local_album_id")]}
 
     def settle_album_credit_match(self, *, local_artist_id: int, artist_mbid: str, evidence_summary: str,
@@ -1037,11 +1037,19 @@ def _album_credit_evidence_sql() -> str:
            decisions.release_group_mbid::text as release_group_mbid, decisions.release_mbid::text as release_mbid,
            (select count(distinct lower(tracks.title)) from library.local_tracks tracks
             where tracks.album_id = albums.id and tracks.library_id = albums.library_id) as songs,
+           (select coalesce(max(tracks.duration_seconds), 0)::float from library.local_tracks tracks
+            where tracks.album_id = albums.id and tracks.library_id = albums.library_id) as longest_track_seconds,
+           -- With each looked-up artist's sort name and aliases: a collaboration's part may name it so.
            coalesce((select json_agg(json_build_object(
                        'artist_mbid', credits.artist_mbid::text, 'name', credits.credited_name,
-                       'artist_name', credits.artist_name, 'join_phrase', credits.join_phrase)
+                       'artist_name', credits.artist_name, 'join_phrase', credits.join_phrase,
+                       'sort_name', remote.sort_name,
+                       'aliases', array(select aliases.alias_name from integration.musicbrainz_artist_aliases aliases
+                                        where aliases.artist_mbid = credits.artist_mbid
+                                        order by aliases.alias_normalized limit 64))
                        order by credits.position)
                      from library.local_album_musicbrainz_credits credits
+                     left join integration.musicbrainz_artists remote on remote.mbid = credits.artist_mbid
                      where credits.library_id = decisions.library_id and credits.album_key = decisions.album_key),
                     '[]'::json) as credits
     from active_library

@@ -12100,6 +12100,15 @@ def _projected_identities(identities: object) -> list[dict[str, object]]:
     ] if isinstance(identities, list) else []
 
 
+def _projected_collaboration(credit: object) -> list[dict[str, object]]:
+    """A settled collaboration's members, in credit order, each with its join phrase and link."""
+    return [
+        {"name": str(part.get("name") or part.get("artist_name") or ""), "join_phrase": str(part.get("join_phrase") or ""),
+         "musicbrainz_url": f"https://musicbrainz.org/artist/{part.get('artist_mbid')}"}
+        for part in credit or [] if isinstance(part, Mapping) and part.get("artist_mbid")
+    ] if isinstance(credit, list) else []
+
+
 def _artist_musicbrainz_projection(
     row: Mapping[str, object],
 ) -> dict[str, object] | None:
@@ -12107,7 +12116,10 @@ def _artist_musicbrainz_projection(
     if not artist_mbid:
         identities = _projected_identities(row.get("artist_identities"))
         # A local name whose albums belong to several MusicBrainz artists.
-        return {"identities": identities} if identities else None
+        if identities:
+            return {"identities": identities}
+        members = _projected_collaboration(row.get("artist_collaboration"))
+        return {"collaboration": members} if members else None
     raw_genres = row.get("artist_genres")
     genres = (
         [
@@ -12980,6 +12992,7 @@ def _artist_musicbrainz_projection_columns_sql() -> str:
           musicbrainz_artist.discogs_artist_id as artist_discogs_artist_id,
           artist_match.credit_name as artist_credit_name,
           artist_identities.identities as artist_identities,
+          artist_collaboration.credit as artist_collaboration,
           coalesce(artist_country.country_name, artist_country.country_code)
             as artist_country,
           coalesce(artist_genres.names, array[]::text[]) as artist_genres,
@@ -13047,6 +13060,15 @@ def _artist_musicbrainz_projection_joins_sql(
             group by 1, 2, 3
           ) grouped
         ) artist_identities on true
+        -- A settled collaboration's credit (D2, 0399): each member links to MusicBrainz on its own.
+        left join library.local_artist_musicbrainz_matches collaboration_match
+          on collaboration_match.library_id = {library_id}
+         and collaboration_match.local_artist_id = {artist_id}
+         and collaboration_match.state = 'collaboration'
+        left join library.local_artist_musicbrainz_collaborations artist_collaboration
+          on artist_collaboration.library_id = collaboration_match.library_id
+         and artist_collaboration.local_artist_id = collaboration_match.local_artist_id
+         and artist_collaboration.status = 'auto'
     """.strip()
 
 

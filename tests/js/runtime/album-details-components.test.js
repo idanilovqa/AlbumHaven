@@ -685,6 +685,22 @@ test('a split artist\'s panel lists each MusicBrainz artist with its albums and 
   ] }), '');
 });
 
+test('a collaboration\'s panel links each credited member, in credit order with its join phrase', () => {
+  const context = loadComponents();
+  context.document = { querySelector: () => null, getElementById: () => null, addEventListener() {} };
+  vm.runInContext(
+    fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'gallery-main-interactions.js'), 'utf8'),
+    context,
+  );
+  const html = context.buildGalleryArtistIdentitiesHtml({ collaboration: [
+    { name: 'Ada North', join_phrase: ' & ', musicbrainz_url: 'https://musicbrainz.org/artist/00000000-0000-4000-8000-0000000000b1' },
+    { name: 'Ben South', join_phrase: '', musicbrainz_url: 'https://musicbrainz.org/artist/00000000-0000-4000-8000-0000000000b2' },
+  ] });
+
+  assert.match(html, /MusicBrainz credits this name as:/);
+  assert.match(html, /Ada North &amp;<.*href="https:\/\/musicbrainz\.org\/artist\/00000000-0000-4000-8000-0000000000b1".*Ben South<.*href="https:\/\/musicbrainz\.org\/artist\/00000000-0000-4000-8000-0000000000b2"/s);
+});
+
 test('Editorial Album Details wraps long titles without covering header actions', () => {
   const css = fs.readFileSync(
     path.join(repoRoot, 'music_app/static/css/runtime/album-details-components.css'),

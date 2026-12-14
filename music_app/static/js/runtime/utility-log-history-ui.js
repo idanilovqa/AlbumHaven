@@ -57,15 +57,25 @@ function getUtilityLogHistoryController() {
 function formatConsoleLogEvent(item) {
   const labels = { file_count: 'Files', processed: 'Processed', downloaded: 'Downloaded', not_touched: 'Not touched', skipped: 'Skipped', not_found: 'Not found', failed: 'Failed', updated: 'Updated', succeeded: 'Succeeded' };
   const outcomes = Object.entries(labels).filter(([key]) => Number.isFinite(item[key])).map(([key, label]) => `${label}: ${item[key]}`);
-  return [item.timestamp, item.action, item.source, [item.artist, item.album, item.title].filter(Boolean).join(' · '), ...outcomes, item.message, item.error].filter(Boolean).join('  ');
+  // Owner (2026-12-07): a failed save names its files, by name only (the server keeps no folder in them).
+  // EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): and says why each file was not saved, when the save recorded it.
+  const fileNames = Array.isArray(item.failed_files) && item.failed_files.length
+    ? `Not saved: ${item.failed_files.map(file => (file.reason ? `${file.name} (${file.reason})` : file.name)).join(', ')}`
+    : Array.isArray(item.file_names) && item.file_names.length ? `File names: ${item.file_names.join(', ')}` : '';
+  return [item.timestamp, item.action, item.source, [item.artist, item.album, item.title].filter(Boolean).join(' · '), ...outcomes, fileNames, item.message, item.error].filter(Boolean).join('  ');
+}
+
+// Owner (2026-12-07): newest on top, as the server pages them.
+function orderConsoleLogItems(items) {
+  return (items || []).slice().sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')) || String(b.id).localeCompare(String(a.id)));
 }
 
 function getConsoleLogText(items) {
-  return (items || []).slice().sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')) || String(a.id).localeCompare(String(b.id))).map(formatConsoleLogEvent).join('\n');
+  return orderConsoleLogItems(items).map(formatConsoleLogEvent).join('\n');
 }
 
 function buildConsoleLog(items, { label = 'Console log' } = {}) {
-  const ordered = (items || []).slice().sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')) || String(a.id).localeCompare(String(b.id)));
+  const ordered = orderConsoleLogItems(items);
   return `<section class="console-log" aria-label="${escapeHtml(label)}"><div class="console-log__heading"><span>${escapeHtml(label)} · ${ordered.length} events</span>${window.ButtonComponent.renderActionButton({ icon: 'copy', ariaLabel: 'Copy log', attributes: { 'data-log-history-action': 'copy' } })}</div><pre class="console-log__lines" tabindex="0">${ordered.length ? ordered.map(item => {
     const success = item.level === 'success' || (!item.error && /succeeded|completed|saved/i.test(item.action || ''));
     const text = formatConsoleLogEvent(item);
@@ -106,16 +116,29 @@ async function retryRelationCatchUp() {
 function buildUtilityLogHistoryConsole(value) {
   const selected = value.items.find(item => String(item.id) === value.selectedEventId);
   const title = selected ? escapeHtml(selected.action || 'Log entry') : value.temporaryRowId ? 'Logs for selected period' : 'Recent activity';
-  return `<div class="utility-log-console-detail"><div class="utility-log-toolbar"><h3>${title}</h3>${canExportUtilityLogHistory() ? utilityLogButton('Export all logs', 'export-draft') : ''}</div>
+  return `<div class="utility-log-console-detail" aria-busy="${value.loading ? 'true' : 'false'}"><div class="utility-log-toolbar"><h3>${title}</h3>${canExportUtilityLogHistory() ? utilityLogButton('Export all logs', 'export-draft') : ''}</div>
     ${selected ? `<p>${escapeHtml([formatLogHistoryTimestamp(selected.timestamp), selected.source, selected.artist, selected.album, selected.title].filter(Boolean).join(' · '))}</p>` : value.temporaryRowId ? `<p>${escapeHtml(value.periodLabel || '')}</p>` : ''}
     ${canRetryRelationCatchUp(selected) ? buildRelationCatchUpRetry() : ''}
     ${value.stale ? buildOnPageAlertHtml({ severity: 'info', role: 'status', message: 'New activity is available. Refresh to capture it.' }) : ''}
     ${value.error ? buildOnPageAlertHtml({ severity: 'error', title: 'Log history unavailable', message: value.error }) : ''}
-    ${buildConsoleLog(value.items)}
-    <div class="utility-log-toolbar">${utilityLogButton(value.loading ? 'Loading…' : 'Refresh', 'refresh', { disabled: value.loading })}
-    ${value.nextCursor ? utilityLogButton('Load more', 'more', { disabled: value.loading || value.refreshRequired }) : ''}
-    ${value.temporaryRowId ? utilityLogButton('Clear period', 'clear') : ''}
-    ${canExportUtilityLogHistory() ? utilityLogButton('Export displayed logs', 'export-current', { disabled: !value.snapshot || value.loading }) : ''}</div></div>`;
+    ${buildConsoleLog(value.items)}</div>`;
+}
+
+// Owner (2026-12-09): the page's actions sit in the Settings footer Appearance uses, always on screen. Refresh keeps
+// Library's label and place; an action this view lacks is not rendered (a single entry has no Refresh). The document
+// click handler routes them.
+function syncUtilityLogHistoryFooter(value) {
+  const selected = value.items.some(item => String(item.id) === value.selectedEventId);
+  const action = (key, label, disabled = false) => ({ key, label, disabled, attributes: { 'data-log-history-action': key } });
+  const leadingActions = selected ? [] : [action('refresh', value.loading ? 'Loading…' : 'Refresh', value.loading)];
+  const actions = [
+    ...(value.nextCursor ? [action('more', 'Load more', value.loading || value.refreshRequired)] : []),
+    ...(value.temporaryRowId ? [action('clear', 'Clear period')] : []),
+    ...(canExportUtilityLogHistory() ? [action('export-current', 'Export displayed logs', !value.snapshot || value.loading)] : []),
+  ];
+  // A view with no page actions shows no empty footer bar.
+  if (!leadingActions.length && !actions.length) { unmountUtilityPageFooter(); return; }
+  mountUtilityPageFooter('log-history', { showReset: false, secondary: false, primary: false, leadingActions, actions });
 }
 
 function reconcileUtilityLogHistoryTree(els, value) {

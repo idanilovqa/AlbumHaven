@@ -1,6 +1,6 @@
 from __future__ import annotations
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from copy import deepcopy
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -48,11 +48,17 @@ from music_app.services.track_rows import (
     build_track_rows,
 )
 from music_app.services.track_preferences import default_track_preference_overlay, strip_private_track_rows
-from music_app.services.utils import safe_int, format_duration, repair_display_text
+from music_app.services.utils import DISC_PART_FOLDER_WORDS, safe_int, format_duration, repair_display_text
 from music_app.services.metadata import normalize_exception_value
 
 _NON_ALBUM_ALBUM_VALUE_RE = re.compile(r"^[!\-\s\[\(]*non[\s\-_]*album(?:\b.*)?$", re.IGNORECASE)
 _DISC_FOLDER_RE = re.compile(r"(?<![A-Za-z0-9])(?:cd|disc|disk)\s*[-_.]?\s*(\d{1,2})(?![A-Za-z0-9])", re.IGNORECASE)
+# A folder named only by a disc ordinal ("2", "Part 2", "Часть 2", "Teil 2").
+# Such siblings form one album only when every track's disc tag matches.
+_DISC_ORDINAL_FOLDER_RE = re.compile(
+    rf"(?:(?:{DISC_PART_FOLDER_WORDS})\.?\s*[-_.]?\s*)?(\d{{1,2}})",
+    re.IGNORECASE,
+)
 _VARIOUS_ARTIST_KEYS = {"va", "v.a.", "various artists", "various artist", "various"}
 _FEATURE_ARTIST_SPLIT_RE = re.compile(r"\s+(?:feat\.?|featuring|with|vs|x)\s+", re.IGNORECASE)
 _SPLIT_ARTIST_SPLIT_RE = re.compile(
@@ -604,11 +610,11 @@ def _contextual_album_containers(
         normalized_path = os.path.normpath(raw_path)
         path = path_value if isinstance(path_value, Path) and str(path_value) == normalized_path else Path(normalized_path)
         folder = path.parent
-        folder_name = folder.name.strip()
-        if not folder_name.isdigit() or folder.parent == folder:
+        ordinal_match = _DISC_ORDINAL_FOLDER_RE.fullmatch(folder.name.strip())
+        if ordinal_match is None or folder.parent == folder:
             continue
 
-        ordinal = int(folder_name)
+        ordinal = int(ordinal_match.group(1))
         parent_path = str(folder.parent).strip()
         album_key, edition_key = _album_bucket_metadata(album_name, edition)
         group_key = (os.path.normcase(parent_path), album_key, edition_key)
@@ -643,7 +649,7 @@ def _contextual_album_containers(
 
 def _track_to_dict(track: Track) -> dict[str, object]:
     return {
-        "path": str(track.path),
+        "path": str(track.path) if track.path is not None else None,
         "title": track.title,
         "track_number": track.track_number,
         "disc_number": track.disc_number,
@@ -673,6 +679,8 @@ def _track_to_dict(track: Track) -> dict[str, object]:
         "remote_cover_width": getattr(track, "remote_cover_width", None),
         "remote_cover_height": getattr(track, "remote_cover_height", None),
         "duration_seconds": track.duration_seconds,
+        "cue_segment_ref": getattr(track, "cue_segment_ref", None),
+        "source_kind": getattr(track, "source_kind", None),
         "track_preference_overlay": getattr(track, "track_preference_overlay", None),
         "playback_state_overlay": getattr(track, "playback_state_overlay", None),
         "track_scrobble_count": getattr(track, "track_scrobble_count", None),
@@ -1324,7 +1332,7 @@ def get_album_duplicate_sources(album: Album) -> list[dict[str, object]]:
 
 # Owner, 2026-12-01 (FEAT-DUP-004 option A, widened the same day): in one album folder, two or more files
 # at the same disc, track number and title whose durations agree within this tolerance are copies of one
-# track, in any format and in any number. Each format is one copy (one Album Details "Files N · FORMAT" tab);
+# track, in any format and in any number. Each format is one copy (one Album Details "Copy N · FORMAT" tab);
 # several files of one format at one position belong to that format's copies in file-name order.
 COPY_DURATION_TOLERANCE_SECONDS = 2
 # An unnumbered file (or one titled as its album) whose duration equals a copy's total, within one tolerance
@@ -1455,16 +1463,20 @@ def _ordered_album_track_groups(tracks: list[Track]) -> list[tuple[str, list[Tra
     )
 
 
+def _duplicate_identity_text(value: object) -> str:
+    from music_app.services.view_search import fold_search_accents
+
+    # Matches library.duplicate_identity_text: case and Latin accents fold.
+    return " ".join(fold_search_accents(unicodedata.normalize("NFC", str(value or ""))).split())
+
+
 def _duplicate_album_identity_values(
     album_artist: object,
     album: object,
     year: object,
 ) -> tuple[str, str, int] | None:
-    from music_app.services.view_search import fold_search_accents
-
-    # Matches library.duplicate_identity_text: case and Latin accents fold.
-    artist = " ".join(fold_search_accents(unicodedata.normalize("NFC", str(album_artist or ""))).split())
-    title = " ".join(fold_search_accents(unicodedata.normalize("NFC", str(album or ""))).split())
+    artist = _duplicate_identity_text(album_artist)
+    title = _duplicate_identity_text(album)
     normalized_year = safe_int(year)
     if (
         not artist
@@ -1492,11 +1504,94 @@ def _duplicate_album_identity(tracks: list[Track]) -> tuple[str, str, int] | Non
 
 
 def _duplicate_track_groups_overlap(left: list[Track], right: list[Track]) -> bool:
-    titles = {
-        title for track in left
-        if (title := _normalized_duplicate_card_text(track.title)) and title != "unknown track"
-    }
-    return any(_normalized_duplicate_card_text(track.title) in titles for track in right)
+    """Containers are copies only when they share a titled track on the same disc.
+
+    Containers holding different discs are parts of one album, whatever their folders are called.
+    """
+    def disc_titles(tracks: list[Track]) -> set[tuple[int, str]]:
+        return {
+            (safe_int(track.disc_number) or 1, title) for track in tracks
+            if (title := _normalized_duplicate_card_text(track.title)) and title != "unknown track"
+        }
+
+    return not disc_titles(left).isdisjoint(disc_titles(right))
+
+
+def _duplicate_track_artist_identity(tracks: list[Track]) -> str | None:
+    """The one track artist every track of a container names, folded as the album identity is."""
+    artists = {_duplicate_identity_text(track.artist) for track in tracks}
+    return next(iter(artists)) if len(artists) == 1 and "" not in artists else None
+
+
+def _cross_artist_copies(
+    left_artist: str, left: list[Track], right_artist: str, right: list[Track],
+    related_artists: Collection[frozenset[str]] = frozenset(),
+) -> bool:
+    """Owner, 2026-12-06: two containers of one title and year under different album artists are copies
+    when one's album artist is the other's track artist (ДДТ's album credited to Юрий Шевчук on every
+    track, and Юрий Шевчук's own copy) and their track lists match: the same edition, the same disc and
+    track positions, every duration within the copy tolerance, and all but one title in ten alike.
+    Owner, 2026-12-07: or when the two album artists are related, a pair in ``related_artists`` (the
+    stored Artist Family: a band and its side project, a band and a member's solo name)."""
+    if not (_duplicate_track_artist_identity(left) == right_artist
+            or _duplicate_track_artist_identity(right) == left_artist
+            or frozenset((left_artist, right_artist)) in related_artists):
+        return False
+    if len(left) != len(right) or len(left) < 2:
+        return False
+    if ({_normalized_duplicate_card_text(track.edition) for track in left}
+            != {_normalized_duplicate_card_text(track.edition) for track in right}):
+        return False
+
+    def ordered(tracks: list[Track]) -> list[tuple[tuple[int, int], int, str]] | None:
+        rows = []
+        for track in tracks:
+            track_number, seconds = safe_int(track.track_number), _copy_seconds(track)
+            if track_number is None or seconds <= 0:
+                return None
+            rows.append(((safe_int(track.disc_number) or 1, track_number), seconds,
+                         _normalized_duplicate_card_text(track.title)))
+        return sorted(rows)
+
+    left_rows, right_rows = ordered(left), ordered(right)
+    if left_rows is None or right_rows is None:
+        return False
+    different_titles = 0
+    for (left_position, left_seconds, left_title), (right_position, right_seconds, right_title) in zip(
+        left_rows, right_rows,
+    ):
+        if left_position != right_position or abs(left_seconds - right_seconds) > COPY_DURATION_TOLERANCE_SECONDS:
+            return False
+        different_titles += left_title != right_title or not left_title
+    return different_titles * 10 <= len(left_rows)
+
+
+def _cross_artist_duplicate_aliases(
+    identities: dict[tuple[str, str, int], list[tuple[str, list[Track]]]],
+    related_artists: Collection[frozenset[str]] = frozenset(),
+) -> dict[tuple[str, str, int], tuple[str, str, int]]:
+    """Identity -> the identity it joins, for identities of one title and year whose containers are
+    cross-artist copies (``_cross_artist_copies``). Joined identities share the smallest one."""
+    by_release: dict[tuple[str, int], list[tuple[str, str, int]]] = {}
+    for identity in identities:
+        by_release.setdefault(identity[1:], []).append(identity)
+    joined: dict[tuple[str, str, int], tuple[str, str, int]] = {}
+
+    def root(identity: tuple[str, str, int]) -> tuple[str, str, int]:
+        while identity in joined:
+            identity = joined[identity]
+        return identity
+
+    for release in map(sorted, by_release.values()):
+        for index, left in enumerate(release):
+            for right in release[index + 1:]:
+                if root(left) != root(right) and any(
+                    _cross_artist_copies(left[0], left_tracks, right[0], right_tracks, related_artists)
+                    for _, left_tracks in identities[left] for _, right_tracks in identities[right]
+                ):
+                    first, second = sorted((root(left), root(right)))
+                    joined[second] = first
+    return {identity: root(identity) for identity in joined}
 
 
 def _duplicate_track_coverage_identity(track: Track) -> tuple[object, ...]:
@@ -1764,8 +1859,10 @@ def _link_duplicate_album_sources(
     *,
     defer_source_payloads: bool = False,
     cooperative: bool = False,
+    related_artists: Collection[frozenset[str]] = frozenset(),
 ) -> list[dict[str, object]]:
-    """Link physical copies across edition records without changing their queues."""
+    """Link physical copies across edition records without changing their queues. ``related_artists``:
+    the pairs of folded album artists the stored Artist Family links (``_cross_artist_copies``)."""
     containers: dict[str, dict[str, Track]] = {}
     folder_paths: dict[str, str] = {}
     album_folder_keys: list[list[str]] = []
@@ -1791,6 +1888,12 @@ def _link_duplicate_album_sources(
         folder_identities[folder] = identity
         if identity is not None:
             identities.setdefault(identity, []).append((folder_paths[folder], tracks))
+    if aliases := _cross_artist_duplicate_aliases(identities, related_artists):
+        joined_identities: dict[tuple[str, str, int], list[tuple[str, list[Track]]]] = {}
+        for identity, groups in identities.items():
+            joined_identities.setdefault(aliases.get(identity, identity), []).extend(groups)
+        identities = joined_identities
+        folder_identities = {folder: aliases.get(identity, identity) for folder, identity in folder_identities.items()}
     duplicate_groups_by_identity = {
         identity: sorted(
             [group for index, group in enumerate(groups) if any(

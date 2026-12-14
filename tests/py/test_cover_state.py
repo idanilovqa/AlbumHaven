@@ -217,7 +217,8 @@ def test_cover_gallery_hashes_local_duplicates_without_hashlib_file_digest(
     assert candidates[str(duplicate_cover)]["duplicate_of_cover_path"] == str(active_cover)
 
 
-def test_cover_gallery_hides_only_redundant_generated_backup(tmp_path: Path):
+def test_cover_gallery_lists_every_generated_backup(tmp_path: Path):
+    # Owner 2026-11-16: every real file is a choice, byte-identical copies included.
     album_root = (tmp_path / "Artist" / "Album").resolve()
     track_path = album_root / "song.mp3"
     active_cover = album_root / "image.jpg"
@@ -248,7 +249,7 @@ def test_cover_gallery_hides_only_redundant_generated_backup(tmp_path: Path):
     )
 
     paths = {item["candidate_cover_path"] for item in payload["local_covers"]}
-    assert paths == {str(active_cover), str(original_cover), str(unique_backup)}
+    assert paths == {str(active_cover), str(original_cover), str(redundant_backup), str(unique_backup)}
 
 
 def test_cover_gallery_keeps_selected_generated_backup(tmp_path: Path):
@@ -278,10 +279,10 @@ def test_cover_gallery_keeps_selected_generated_backup(tmp_path: Path):
     )
 
     assert payload["selected_source_cover_path"] == str(selected_backup)
-    # Owner (2026-11-15): one card per picture; the app's cover.jpg copy of the selected file is hidden.
-    assert [(item["candidate_cover_path"], item["is_active"]) for item in payload["local_covers"]] == [
-        (str(selected_backup), True),
-    ]
+    # Owner 2026-11-16: a selected cover is never hidden or replaced by an identical one; cover.jpg keeps its card.
+    assert sorted((item["candidate_cover_path"], item["is_active"]) for item in payload["local_covers"]) == sorted([
+        (str(active_cover), True), (str(selected_backup), False),
+    ])
 
 
 def test_cover_gallery_prefers_persisted_selected_local_source_when_duplicate_hashes_match(
@@ -403,7 +404,7 @@ def test_cover_gallery_trusts_the_saved_revision_while_the_index_still_hashes_th
     tmp_path: Path,
 ):
     # A save copied the selected file to cover.jpg before the index re-hashed cover.jpg: the file on disk
-    # matches the saved revision, so the selected file stays the one card for the picture.
+    # matches the saved revision, so the selected file stays the source. Both files keep a card (owner 2026-11-16).
     album_root = (tmp_path / "Artist" / "Album").resolve()
     track_path = album_root / "song.mp3"
     active_cover = album_root / "cover.jpg"
@@ -436,9 +437,9 @@ def test_cover_gallery_trusts_the_saved_revision_while_the_index_still_hashes_th
     )
 
     assert payload["selected_source_cover_path"] == str(selected_source)
-    assert [(item["candidate_cover_path"], item["is_active"]) for item in payload["local_covers"]] == [
-        (str(selected_source), True),
-    ]
+    assert sorted((item["candidate_cover_path"], item["is_active"]) for item in payload["local_covers"]) == sorted([
+        (str(active_cover), True), (str(selected_source), False),
+    ])
 
 
 def test_serialize_cover_gallery_payload_prefers_saved_remote_cover(tmp_path: Path):

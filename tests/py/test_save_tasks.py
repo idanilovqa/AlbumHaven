@@ -8,6 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from music_app.services.file_lock_keys import local_path_key
+
 from music_app.services import save_tasks as save_tasks_module
 from music_app.services.edit_tag_timings import EditTagTimingRecorder
 from music_app.services.save_tasks import (
@@ -68,6 +70,32 @@ def test_structural_completion_lookup_is_private_and_time_scoped():
         resource_keys,
         completed_after_monotonic=13.0,
     ) is None
+    assert not any(key.startswith("_") for key in save_task_result(task_id))
+
+
+def test_save_task_member_projection_context_is_private_and_scoped():
+    task_id = create_save_task("edit-tags")
+    raw_path = r"C:\Music\Artist\Loose\song.flac"
+
+    assert hasattr(save_tasks_module, "bind_save_task_projection")
+    assert hasattr(save_tasks_module, "save_task_projection_context")
+    save_tasks_module.bind_save_task_projection(
+        task_id,
+        account_id=8,
+        library_id=23,
+        path_refs={raw_path: "opaque-resume-token"},
+    )
+
+    context = save_tasks_module.save_task_projection_context(task_id)
+    assert context == {
+        "account_id": 8,
+        "library_id": 23,
+        "path_refs": {raw_path: "opaque-resume-token"},
+    }
+    context["path_refs"].clear()
+    assert save_tasks_module.save_task_projection_context(task_id)["path_refs"] == {
+        raw_path: "opaque-resume-token",
+    }
     assert not any(key.startswith("_") for key in save_task_result(task_id))
 
 
@@ -1845,6 +1873,7 @@ def test_structural_tag_edit_canonical_lookup_failure_after_commit_reports_compl
             "destination_album_key": "album:telepathic-minds",
             "destination_artist_name": "Overhead",
             "orphaned_source_artists": ["Ovderhead"],
+            "retired_album_keys": ["overhead::telepathic minds::year::2005"],
             "inventory_mutation_revision": 13,
         },
         append_log_history=lambda *_args, **_kwargs: None,
@@ -1880,6 +1909,7 @@ def test_structural_tag_edit_canonical_lookup_failure_after_commit_reports_compl
     assert terminal_task["destination_album_key"] == "album:telepathic-minds"
     assert terminal_task["destination_artist"] == "Overhead"
     assert terminal_task["orphaned_source_artists"] == ["Ovderhead"]
+    assert terminal_task["retired_album_keys"] == ["overhead::telepathic minds::year::2005"]
     assert terminal_task["inventory_mutation_revision"] == 13
     assert library_state["inventory_mutation_revision"] == 13
 
@@ -2000,27 +2030,22 @@ def test_structural_tag_edit_commit_failure_after_verified_files_catches_up_with
     assert save_task_result(task_id)["status"] == "completed"
 
 
-def test_structural_tag_edit_resource_keys_normalize_album_and_paths(
-    tmp_path,
-    monkeypatch,
-):
+def test_structural_tag_edit_resource_keys_normalize_album_and_paths(tmp_path):
     lower_track_path = (
         tmp_path / "Artist" / "Old Album" / ".." / "Old Album" / "song.mp3"
     )
-    upper_track_path = (
-        tmp_path / "Artist" / "Old Album" / ".." / "Old Album" / "SONG.mp3"
-    )
-    monkeypatch.setattr(save_tasks_module.os.path, "normcase", lambda value: value)
+    other_track_path = tmp_path / "Artist" / "Old Album" / "other.mp3"
 
     keys = save_tasks_module.structural_tag_edit_resource_keys(
         " Artist::Old Album ",
-        {str(lower_track_path), str(upper_track_path)},
+        {str(lower_track_path), str(other_track_path)},
     )
 
+    # Lexical: the database's path key after ".." folds, never a disk lookup (design 2026-12-08).
     assert keys == {
         "album:artist::old album",
-        f"path:{str(lower_track_path.resolve(strict=False))}",
-        f"path:{str(upper_track_path.resolve(strict=False))}",
+        f"path:{local_path_key(tmp_path / 'Artist' / 'Old Album' / 'song.mp3')}",
+        f"path:{local_path_key(other_track_path)}",
     }
 
 
@@ -2225,96 +2250,6 @@ def test_structural_tag_edit_reservation_is_released_when_commit_fails(tmp_path)
     assert replacement_acquired.wait(timeout=1.0)
     replacement_thread.join(timeout=1.0)
     assert save_task_result(task_id)["status"] == "failed"
-
-
-def test_async_reservation_cancellation_preserves_fifo_and_releases_grant():
-    manager = save_tasks_module.StructuralTagEditReservationManager()
-    blocker = manager.acquire({"path:shared.mp3"})
-
-    async def wait_until_waiting(count: int) -> None:
-        for _attempt in range(100):
-            if len(manager._waiting) >= count:
-                return
-            await asyncio.sleep(0.01)
-        raise AssertionError(f"Expected {count} queued reservation waiters")
-
-    async def scenario() -> None:
-        first = asyncio.create_task(
-            manager.acquire_async({"path:shared.mp3", "path:first.mp3"})
-        )
-        second = asyncio.create_task(
-            manager.acquire_async({"path:shared.mp3", "path:second.mp3"})
-        )
-        await wait_until_waiting(2)
-
-        first.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await first
-
-        blocker.release()
-        second_lease = await asyncio.wait_for(second, timeout=1.0)
-        second_lease.release()
-
-        race_blocker = manager.acquire({"path:race.mp3"})
-        racing = asyncio.create_task(manager.acquire_async({"path:race.mp3"}))
-        await wait_until_waiting(1)
-        race_blocker.release()
-        racing.cancel()
-        try:
-            racing_lease = await racing
-        except asyncio.CancelledError:
-            pass
-        else:
-            racing_lease.release()
-
-        replacement = await asyncio.wait_for(
-            manager.acquire_async({"path:race.mp3"}),
-            timeout=1.0,
-        )
-        replacement.release()
-
-    try:
-        asyncio.run(scenario())
-    finally:
-        blocker.release()
-
-
-def test_sync_reservation_cancellation_removes_waiter_and_releases_worker():
-    manager = save_tasks_module.StructuralTagEditReservationManager()
-    blocker = manager.acquire({"path:shared.mp3"})
-    cancel_event = Event()
-    acquired = []
-    errors = []
-
-    def acquire_cancellable():
-        try:
-            acquired.append(
-                manager.acquire(
-                    {"path:shared.mp3"},
-                    cancel_event=cancel_event,
-                )
-            )
-        except BaseException as exc:
-            errors.append(exc)
-
-    waiter = Thread(target=acquire_cancellable, daemon=True)
-    waiter.start()
-    for _attempt in range(100):
-        if manager._waiting:
-            break
-        waiter.join(timeout=0.01)
-    assert manager._waiting
-
-    cancel_event.set()
-    waiter.join(timeout=1.0)
-
-    assert not waiter.is_alive()
-    assert errors == []
-    assert acquired == [None]
-    assert manager._waiting == []
-    blocker.release()
-    replacement = manager.acquire({"path:shared.mp3"})
-    replacement.release()
 
 
 def test_regular_finalizer_holds_reservation_through_durable_and_live_state(

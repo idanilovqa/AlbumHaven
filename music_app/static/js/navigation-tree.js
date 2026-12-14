@@ -4,7 +4,7 @@
   if (window.NavigationTree) return;
   const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
   // HTML slots contain component-rendered markup; resource text uses escaped fields.
-  function renderItem({ label, href = '#', key = '', selected = false, icon = '', count = null, variant = 'artists', attributes = {}, action = false, artworkHtml = '', subtitle = '', year = '', countHidden = false, trailingHtml = '', draggable = false, className = '' } = {}) {
+  function renderItem({ label, href = '#', key = '', selected = false, icon = '', count = null, variant = 'artists', attributes = {}, action = false, artworkHtml = '', subtitle = '', year = '', countHidden = false, trailingHtml = '', draggable = false, className = '', disabled = false } = {}) {
     const template = document.getElementById('navigation-tree-item-template')?.textContent;
     if (!template) throw new Error('NavigationTreeItem template is missing.');
     const settings = variant === 'settings';
@@ -18,18 +18,37 @@
       'data-navigation-tree-key': key,
     };
     if (action) values.type = panel ? 'button' : 'submit';
-    else values.href = /^(?:\/(?!\/)|#)/.test(String(href)) ? href : '#';
+    else if (!disabled) values.href = /^(?:\/(?!\/)|#)/.test(String(href)) ? href : '#';
+    // A row with nothing behind it (a search's 0) cannot be opened (owner 2026-11-21): a button is disabled; a link
+    // loses its target and its tab stop.
+    if (disabled && action) values.disabled = 'disabled';
+    else if (disabled) Object.assign(values, { 'aria-disabled': 'true', tabindex: '-1' });
     if (draggable) values.draggable = 'true';
     for (const [name, value] of Object.entries(attributes)) {
       if (/^data-[a-z0-9-]+$/.test(name) && !name.startsWith('data-navigation-tree-')) values[name] = value;
     }
     if (selected) values['aria-current'] = settings ? 'page' : 'true';
+    // Rows keep one line and truncate (owner 2026-11-18); the full name shows on hover.
+    if (!wide && String(label || '').trim()) values.title = String(label);
     const attrs = Object.entries(values).map(([name, value]) => name + '="' + escape(value) + '"').join(' ');
     const identity = wide || (panel && (subtitle || year)) ? '<span class="utility-list-item-title">' + escape(label) + '</span><span class="utility-list-item-meta">' + (subtitle ? '<span class="utility-list-item-subtitle">' + escape(subtitle) + '</span>' : '') + (year ? '<span class="utility-list-item-year">' + escape(year) + '</span>' : '') + '</span>' : escape(label);
     const slots = [tag, attrs, wide ? '<span class="navigation-tree-artwork">' + artworkHtml + '</span>' : icon ? '<span class="navigation-tree-icon" aria-hidden="true">' + escape(icon) + '</span>' : '', identity,
       (count === null ? '' : '<span class="navigation-tree-count artist-count"' + (countHidden ? ' hidden' : '') + '>' + escape(count) + '</span>') + (wide ? trailingHtml : ''), tag];
     let index = 0;
     return template.replace(/%s/g, () => slots[index++]);
+  }
+  function renderSeparator({ label } = {}) {
+    return '<div class="navigation-tree-separator" role="separator" aria-label="' + escape(label) + '"></div>';
+  }
+  // A tree's own empty answer, set close under its leading row (owner 2026-11-21: "No match found").
+  function renderEmpty({ text } = {}) {
+    return '<p class="navigation-tree-empty" role="status">' + escape(text) + '</p>';
+  }
+  // Placeholder rows where items will appear while a tree's catalog is still loading.
+  function renderSkeleton({ count = 4 } = {}) {
+    const row = '<div class="navigation-tree-skeleton" data-navigation-tree-skeleton aria-hidden="true">'
+      + '<span class="navigation-tree-skeleton__label"></span><span class="navigation-tree-skeleton__count"></span></div>';
+    return '<div class="navigation-tree-skeletons" role="status" aria-label="Loading">' + row.repeat(Math.max(1, count)) + '</div>';
   }
   function setItemSelected(item, selected) {
     if (!item?.classList) return;
@@ -93,5 +112,5 @@
     root.toggleAttribute('data-navigation-tree-pending', Boolean(pending));
     root.setAttribute('aria-busy', pending ? 'true' : 'false');
   }
-  window.NavigationTree = { renderItem, renderItems: items => items.map(renderItem).join(''), updateItem, setItemSelected, setSelection, setPending };
+  window.NavigationTree = { renderItem, renderItems: items => items.map(renderItem).join(''), renderSeparator, renderEmpty, renderSkeleton, updateItem, setItemSelected, setSelection, setPending };
 })();

@@ -16,7 +16,7 @@ test(`large loose-track sections stay responsive and stable at ${width}px`, asyn
     window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
     window.ButtonComponent = { renderIconSvg: () => '<svg width="16" height="16"><path d="M2 2L14 8L2 14Z"/></svg>' };
   });
-  for (const file of ['compact-data-table.js', 'album-track-table.js']) {
+  for (const file of ['compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
   }
   await page.evaluate(() => {

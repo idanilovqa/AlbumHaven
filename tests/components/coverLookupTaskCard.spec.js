@@ -32,6 +32,8 @@ const buttonRuntimePath = path.join(
   'js',
   'button-component.js',
 );
+// The drawer's cards draw the Album Artbox's missing state (d4d4a4485), so the harness loads the Artbox as the page does.
+const artboxRuntimePath = path.join(repositoryRoot, 'music_app', 'static', 'js', 'runtime', 'album-artbox.js');
 const drawerRuntimePath = path.join(
   repositoryRoot,
   'music_app',
@@ -113,6 +115,7 @@ test(refreshWhilePressed
     window.scheduleBrowserTimeout = (callback, delay) => window.setTimeout(callback, delay);
   });
   await page.addScriptTag({ path: buttonRuntimePath });
+  await page.addScriptTag({ path: artboxRuntimePath });
   await page.addScriptTag({ path: drawerRuntimePath });
   await page.addScriptTag({ path: utilityHandlersPath });
   await page.evaluate(() => {
@@ -258,6 +261,7 @@ for (const viewport of [
       window.scheduleBrowserTimeout = (callback, delay) => window.setTimeout(callback, delay);
     });
     await page.addScriptTag({ path: buttonRuntimePath });
+    await page.addScriptTag({ path: artboxRuntimePath });
     await page.addScriptTag({ path: drawerRuntimePath });
     await page.evaluate(() => renderCoverLookupDrawer());
 

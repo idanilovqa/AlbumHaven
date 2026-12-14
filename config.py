@@ -13,6 +13,7 @@ from music_app.services.cover_provider_groups import (
 from music_app.services.cover_provider_deadline import (
     DEFAULT_COVER_LOOKUP_PROVIDER_DEADLINE_SECONDS,
 )
+from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS
 from version import RELEASE_VERSION
 
 
@@ -238,7 +239,9 @@ class Config:
         int(os.environ.get("MUSIC_BULK_COVER_JOB_WORKERS", "3")),
     )
     CACHE_MAX_AGE_SECONDS = int(os.environ.get("MUSIC_CACHE_MAX_AGE_SECONDS", "0"))
-    SUPPORTED_EXTENSIONS = {".mp3", ".flac", ".m4a", ".aac", ".ogg", ".wav"}
+    SUPPORTED_EXTENSIONS = set(LIBRARY_AUDIO_EXTENSIONS)
+    CUE_EXTENSIONS = {".cue"}
+    CUE_MAX_BYTES = 1024 * 1024
     IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
     COVER_PROVIDER_GROUPS = normalize_cover_provider_groups(
         os.environ.get("ALBUM_HAVEN_COVER_PROVIDER_GROUPS")

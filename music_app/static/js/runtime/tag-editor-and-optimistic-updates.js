@@ -3368,9 +3368,6 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
   );
 
   const query = String(state.view?.query || '').trim().toLocaleLowerCase();
-  const sectionTitleByFirstTrack = new Map((Array.isArray(album?.track_sections) ? album.track_sections : [])
-    .map((section) => [String(section?.first_track_path || '').trim(), String(section?.title || '').trim()])
-    .filter(([path, title]) => path && title));
   const albumPreference = album?.album_preference || {};
   // The literal search's own matcher marks rows; without it, the typed query matches title or shown artist.
   const rowMatchesSearch = typeof searchMatchesTrackRow === 'function'
@@ -3445,7 +3442,6 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         // A track whose title or shown artist the search matched is marked as a whole row, never its letters;
         // so is every track of a CD whose name the search matched.
         isSearchMatch: discMatchesSearch || rowMatchesSearch(displayTitle, secondaryArtist),
-        sectionTitle: sectionTitleByFirstTrack.get(trackPath) || '',
       };
     });
     const discSeconds = componentTracks.reduce((seconds, track) => (

@@ -237,14 +237,27 @@ def test_one_series_count_serves_every_album_and_a_failure_rests_the_rest():
     assert repository.stored == [("a", 22), ("b", None)]
 
 
-# The list-like name backstop in migration 0193, read from the migration
-# itself so there is one source; PostgreSQL's word bounds \\m and \\M are Python's \\b.
+# The list-like name backstop, read from the migration that last sets it (0287 keeps 0193's
+# rules and adds more) so there is one source; PostgreSQL's word bounds \\m and \\M are Python's \\b.
+MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+SERIES_KIND_MIGRATION = MIGRATIONS / "0287_widen_musicbrainz_series_list_names.sql"
+
 
 def _list_name_pattern():
-    sql = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
-           / "0193_create_musicbrainz_series.sql").read_text(encoding="utf-8")
-    pattern = re.search(r"when name ~\* '(.+?)' then 'featured_in'", sql).group(1).replace("''", "'")
-    return re.compile(pattern.replace("\\m", "\\b").replace("\\M", "\\b"), re.IGNORECASE)
+    sql = SERIES_KIND_MIGRATION.read_text(encoding="utf-8")
+    patterns = [found.replace("''", "'") for found in re.findall(r"when name ~\* '(.+?)' then 'featured_in'", sql)]
+    assert len(patterns) == 2
+    return re.compile("|".join(pattern.replace("\\m", "\\b").replace("\\M", "\\b") for pattern in patterns),
+                      re.IGNORECASE)
+
+
+def test_0287_keeps_every_0193_rule_in_order_and_adds_names_before_the_series_default():
+    sql = SERIES_KIND_MIGRATION.read_text(encoding="utf-8")
+    original = re.search(r"generated always as \(\n(    case\n.*?)      else 'series'",
+                         (MIGRATIONS / "0193_create_musicbrainz_series.sql").read_text(encoding="utf-8"), re.S).group(1)
+    assert sql.startswith("-- depends on: 0193_create_musicbrainz_series.sql\n")
+    assert "alter column computed_kind set expression as (\n" + original in sql
+    assert sql.count("else 'series'") == 1 and "owner_kind" not in sql.split("alter table", 1)[1]
 
 
 @pytest.mark.parametrize("name", [
@@ -260,7 +273,14 @@ def _list_name_pattern():
     "TheNeedleDrop: Honorable Mentions of 2023", "Honourable Mention", "Albums \u201cdisques d\u2019or\u201d",
     "Albums \u201cdisques de platine\u201d", "disques d'diamant", "RIAA certifications", "Platinum certified albums",
     "Music Canada Certified Double Diamond Albums", "certified Gold", "Gold Albums of Sweden", "Gold Vinyl",
-    "Clear Vinyl", "Pink Vinyl", "Purple Translucent Vinyl", "Red Opaque Vinyl", "Splatter vinyl series"])
+    "Clear Vinyl", "Pink Vinyl", "Purple Translucent Vinyl", "Red Opaque Vinyl", "Splatter vinyl series",
+    # Acceptance 2026-12-13 (0287): scores, ranking words in other languages, album counts and picks.
+    "Example Weekly: 10/10", "Nordavis: 30 beste plater", "Kestova Radio: Die besten Alben",
+    "Les meilleurs albums de l'été", "Los mejores discos de Cendrel", "Cendrel Weekly: Worst Albums of 2021",
+    "Ada North: Best of 98", "Ada North: Best of ’98", "Twelve Albums to Play on a Rainy Day",
+    "Example Radio: The 25 Most Important Records", "Ben South’s 8 Albums", "2,500 Recordings in One Box",
+    "Recordings to Hear Before You Die, Volume Two", "My Life in Music: Ada North",
+    "The Records That Changed My Life: Ben South", "Example Press Record Guide: Ambient", "Cendrel Album Guide"])
 def test_a_list_or_chart_name_is_featured_in(name):
     assert _list_name_pattern().search(name)
 
@@ -270,7 +290,10 @@ def test_a_list_or_chart_name_is_featured_in(name):
     "Over the Top Saga", "The Bestiary Saga", "King Crimson Collectors' Club", "Billboards and Bricks",
     "Pixar soundtracks", "Gold \u2013 The Albums", "Spandau Ballet: Gold", "Golden Earring Remasters",
     "Spider-Man 2", "PostWax Year 1", "The 7 Samurai Trilogy", "Tuonen Tyt\u00e4r II", "Album Series",
-    "Vinyl Classics", "Red Hot Chili Peppers Archive"])
+    "Vinyl Classics", "Red Hot Chili Peppers Archive",
+    "Worstead Sessions", "Bester Tapes", "Example 10/100 Project", "Recorded Live in Ten Cities",
+    "Albums of the Kestova Archive", "Cendrel Album Series", "Ada North: Best of the Early Years",
+    "Kestova Guide Records Trilogy", "Ten Years of Cendrel"])
 def test_a_band_series_or_a_lookalike_word_is_not(name):
     assert not _list_name_pattern().search(name)
 

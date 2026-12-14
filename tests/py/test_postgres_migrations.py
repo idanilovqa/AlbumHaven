@@ -626,6 +626,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0284_create_musicbrainz_album_credit_matches.sql",
         "0285_create_local_album_filename_evidence.sql",
         "0286_mark_musicbrainz_corrections_for_proposable_values.sql",
+        "0287_widen_musicbrainz_series_list_names.sql",
         "0288_create_album_musicbrainz_leftovers.sql",
         "0289_create_musicbrainz_original_year_repair.sql",
         "0290_index_user_cover_choices.sql",

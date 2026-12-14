@@ -908,33 +908,44 @@ function dissectionTracks() {
   }));
 }
 
-test('a sub-section is a disc heading between rows of one disc, with its own and the main length (Dissection)', () => {
+// Owner 2026-12-13: a sub-section inside a disc is a shaded heading row in the one continuous
+// table, like a named section, never a break that looks like another CD, and it has no length line.
+test('a sub-section is a shaded heading row inside the one continuous table, with no length line of its own', () => {
   const context = loadTrackTable();
   const html = context.buildAlbumTrackTableHtml({
     groups: [{ discNumber: 1, discLabel: 'CD 1', isBonus: false, tracks: dissectionTracks() }],
     multiDisc: false,
+    mainLength: '1h 5m',
     totalLength: '1h 5m',
   });
 
-  // One disc; the heading uses the disc-heading element and names the section alone.
-  assert.equal(html.match(/<section class="album-track-table__disc">/g).length, 1);
-  assert.equal(html.match(/<h4 class="album-track-table__disc-heading">/g).length, 1);
-  assert.match(html, /<h4 class="album-track-table__disc-heading">Where Dead Angels Lie<\/h4>/);
-  assert.doesNotMatch(html, /disc-heading">CD|namedSection|album-track-table__disc--named/);
-  // Track 8, the main length, the heading, tracks 9-13, the section length, then the total.
+  assert.equal(html.match(/class="compact-data-table"/g).length, 1, 'one table: the sub-section never breaks it');
+  assert.doesNotMatch(html, /<h4 class="album-track-table__disc-heading">/);
+  assert.doesNotMatch(html, /section-total|Where Dead Angels Lie Length/);
+  assert.equal(html.match(/album-track-table__section-row"/g).length, 1, 'one heading where the section starts');
   assert.match(html, new RegExp([
     'No Dreams Breed in Breathless Sleep',
-    '<div class="album-track-table__total"><div class="album-track-table__main-total">Total Main Album Length: 43:54</div></div>',
-    '<h4 class="album-track-table__disc-heading">Where Dead Angels Lie</h4><div class="compact-data-table" id="album-track-table-tracks-1-2"[^>]*aria-label="Album tracks — Where Dead Angels Lie"',
+    'album-track-table__section-row"[^>]*aria-label="Where Dead Angels Lie"',
     'Where Dead Angels Lie \\(demo version\\)',
     'Son of the Mourning',
-    '</section><div class="album-track-table__total"><div class="album-track-table__section-total">Where Dead Angels Lie Length: 21:06</div><div class="album-track-table__aggregate-total">Total Length: 1h 5m</div></div>',
   ].join('[\\s\\S]*')));
-  // Numbering continues across the heading, and only the first table has a column header.
   const numbers = [...html.matchAll(/album-track-table__number">(\d+)</g)].map((match) => Number(match[1]));
   assert.deepEqual(numbers, Array.from({ length: 13 }, (_, index) => index + 1));
-  assert.equal(html.match(/compact-data-table-header/g).length, 1);
-  assert.equal(html.match(/Total Main Album Length/g).length, 1);
+  assert.equal(html.match(/album-track-table__total"/g).length, 1, 'the album totals alone close the table');
+});
+
+test('a sub-section split across render batches keeps one heading at its first row', () => {
+  const context = loadTrackTable();
+  const { bodies, container, runFrames } = createProgressiveHarness(context);
+  const tracks = Array.from({ length: 12 }, (_, i) => ({
+    path: `/m/${i}.flac`, title: `T${i + 1}`, section: i >= 4 && i < 9 ? 'Kestova Suite' : (i >= 9 ? 'Cendrel Suite' : ''),
+  }));
+  context.renderAlbumTrackTableProgressively(container, { groups: [{ tracks }], idPrefix: 'parts' }, { initialRows: 6, batchRows: 3 });
+  runFrames();
+  const html = container.innerHTML + bodies.get('#parts-tracks-1 .compact-data-table-body').appended.join('');
+  const headings = [...html.matchAll(/section-row"[^>]*aria-label="([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(headings, ['Kestova Suite', 'Cendrel Suite']);
+  assert.ok(html.indexOf('aria-label="Cendrel Suite"') < html.indexOf('>T10<'));
 });
 
 test('a real CD 2 stays "CD 2 • Name" and tracks without a section add no length lines', () => {
@@ -952,13 +963,13 @@ test('a real CD 2 stays "CD 2 • Name" and tracks without a section add no leng
   assert.equal(html.match(/album-track-table__total"/g).length, 1);
 });
 
-test('a sub-section length line closes its rows like the album total does', () => {
+test('a disc length line closes its rows like the album total does, and no sub-section rule remains', () => {
   const css = fs.readFileSync(
     path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'),
     'utf8',
   );
   assert.match(css, /\.album-track-table__disc \.compact-data-table:has\(\+ \.album-track-table__total\),\s*\.album-track-table__frame:has/);
-  assert.match(css, /\.album-track-table__total \+ \.album-track-table__disc-heading\s*\{[^}]*margin-top:\s*14px/);
+  assert.doesNotMatch(css, /\.album-track-table__total \+ \.album-track-table__disc-heading/);
 });
 
 function createProgressiveHarness(context) {

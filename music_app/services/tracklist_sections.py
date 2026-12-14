@@ -91,7 +91,10 @@ def musicbrainz_names_media(release: dict[str, object] | None) -> bool:
 def musicbrainz_sections(discs: list[list[dict[str, object]]],
                          release: dict[str, object] | None) -> list[dict[str, object]]:
     """Titles of media that, in order, add up to one local disc. A medium that is a local disc
-    by itself is a CD ("CD 2 • Name"), never a section."""
+    by itself is a CD ("CD 2 • Name"), never a section. A local disc that repeats a track number
+    is two discs, one of them untagged: its media are CDs, never sections."""
+    if any(len({track.get("track_number") for track in local}) < len(local) for local in discs):
+        return []
     media = [medium for medium in (release or {}).get("media") or [] if isinstance(medium, dict)]
     remote, index = [], 0
     for local in discs:

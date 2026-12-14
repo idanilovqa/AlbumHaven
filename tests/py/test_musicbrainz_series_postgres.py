@@ -521,3 +521,25 @@ def test_one_job_counts_each_new_series_once_however_many_albums_share_it(monkey
     for _job in range(5):
         processor._size_new_series(NOW)
     assert asked == ["00000000-0000-4000-8000-000000000000"]
+
+
+def test_a_list_named_by_a_score_a_count_or_a_ranking_word_is_featured_in_and_the_owner_still_wins(monkeypatch):
+    """Acceptance 2026-12-13 (0287): lists MusicBrainz types like a real series, under 50 albums."""
+    setup_url, _library_id = _database(monkeypatch)
+    names = {"00000000-0000-4000-8000-000000000e01": ("Example Weekly: 10/10", "featured_in"),
+             "00000000-0000-4000-8000-000000000e02": ("Nordavis: 30 beste plater", "featured_in"),
+             "00000000-0000-4000-8000-000000000e03": ("Twelve Albums to Play on a Rainy Day", "featured_in"),
+             "00000000-0000-4000-8000-000000000e04": ("Cendrel Projects", "series")}
+    with isolatedPostgres._connect(setup_url) as connection:
+        for mbid, (name, _kind) in names.items():
+            connection.execute("insert into integration.musicbrainz_series (mbid, name, series_type, member_count,"
+                               " refreshed_at) values (%s, %s, 'Release group series', 12, %s)", (mbid, name, NOW))
+        stored = {str(row["mbid"]): row["computed_kind"] for row in connection.execute(
+            "select mbid, computed_kind from integration.musicbrainz_series where mbid = any(%s::uuid[])",
+            (list(names),)).fetchall()}
+        assert stored == {mbid: kind for mbid, (_name, kind) in names.items()}
+        # The owner's choice always wins over the computed kind.
+        connection.execute("update integration.musicbrainz_series set owner_kind = 'series' where mbid = %s",
+                           ("00000000-0000-4000-8000-000000000e01",))
+        assert connection.execute("select coalesce(owner_kind, computed_kind) as kind from integration.musicbrainz_series"
+                                  " where mbid = %s", ("00000000-0000-4000-8000-000000000e01",)).fetchone()["kind"] == "series"

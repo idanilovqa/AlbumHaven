@@ -30,7 +30,6 @@
 .album-track-table__disc-heading { display: block; margin: 0 0 7px; color: var(--album-track-accent); font-size: 0.86rem; font-weight: 750; }
 .album-track-table__disc-header { display: flex; align-items: center; gap: 12px; margin: 0 0 7px; }
 .album-track-table__disc-header > .album-track-table__disc-heading { margin: 0; }
-.album-track-table__total + .album-track-table__disc-heading { margin-top: 14px; }
 .album-track-table__disc-rating { width: 150px; }
 @media (max-width: 900px) {
   .album-track-table__disc-rating { width: auto; }
@@ -71,8 +70,7 @@
   background: var(--appearance-table-surface, color-mix(in srgb, var(--appearance-card, var(--panel, #101a29)) 94%, var(--appearance-ink, var(--text, #f3f6fa))));
   color: var(--appearance-ink, var(--text));
 }
-/* Each summary (main-album total and final total) receives the table edge handoff;
-   a sub-section's length line (S8) closes its rows the same way. */
+/* Each summary (a disc's length, main-album total and final total) receives the table edge handoff. */
 .album-track-table__disc .compact-data-table:has(+ .album-track-table__total),
 .album-track-table__frame:has(.album-track-table__total) .album-track-table__disc:is(:last-of-type, :has(> .album-track-table__total)) .compact-data-table {
   position: relative;

@@ -2976,7 +2976,9 @@ class PostgresLibraryBrowseRepository:
                                                          detail_album.get("tracks") or [])
         if musicbrainz_release:
             detail_album["musicbrainz_release"] = musicbrainz_release
-        track_sections = _album_track_sections(connection, first_row_payload.get("album_id"))
+        track_sections, release_links = _album_release_pages(connection, first_row_payload.get("album_id"))
+        if release_links:
+            detail_album["external_links"] = release_links
         musicbrainz_series = _album_musicbrainz_series(connection, first_row_payload.get("album_id"))
         if musicbrainz_series:
             detail_album["musicbrainz_series"] = musicbrainz_series
@@ -11724,14 +11726,19 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
     }
 
 
-def _album_track_sections(connection: Any, album_id: object) -> list[dict[str, object]]:
-    """The album's tracklist sub-sections (S8): the MusicBrainz release's, else the Discogs
-    fallback release's. Display only."""
+def _album_release_pages(connection: Any, album_id: object) -> tuple[list[dict[str, object]], list[dict[str, str]]]:
+    """The album's tracklist sub-sections (S8), the MusicBrainz release's else the Discogs
+    fallback release's, and the release pages shown under the album art: the matched
+    MusicBrainz release, or its release group when no single release is certain, then the
+    Discogs fallback release. Display only; one keyed read."""
     if not album_id:
-        return []
+        return [], []
     rows = connection.execute(
         """
-        select coalesce(nullif(decision.track_sections, '[]'::jsonb), discogs.track_sections) as track_sections,
+        select coalesce(case when decision.state = 'release' then nullif(decision.track_sections, '[]'::jsonb) end,
+                        discogs.track_sections) as track_sections,
+               decision.state, decision.release_mbid::text, decision.release_group_mbid::text,
+               discogs.discogs_release_id,
                (select coalesce(jsonb_agg(jsonb_build_object(
                          'path', files.private_path, 'outcome', leftovers.outcome,
                          'disc_position', leftovers.disc_position, 'disc_title', medium.title,
@@ -11754,7 +11761,6 @@ def _album_track_sections(connection: Any, album_id: object) -> list[dict[str, o
         from library.local_albums album
         left join library.local_album_musicbrainz_releases decision
           on decision.library_id = album.library_id and decision.album_key = album.album_key
-         and decision.state = 'release'
         left join library.local_album_discogs_releases discogs
           on discogs.library_id = album.library_id and discogs.album_key = album.album_key
         where album.id = %(album_id)s
@@ -11772,7 +11778,16 @@ def _album_track_sections(connection: Any, album_id: object) -> list[dict[str, o
     # the table lists last; one on another edition shows as that edition's disc, the edition itself unnamed;
     # one that is another release shows under that release's title and type (until it gets its own card).
     placed = [_leftover_placement(item) for item in leftovers]
-    return [item for item in sections or [] if isinstance(item, Mapping) and item.get("section")] + placed
+    links = []
+    if row.get("state") == "release" and row.get("release_mbid"):
+        links.append({"provider": "musicbrainz", "url": f"https://musicbrainz.org/release/{row['release_mbid']}"})
+    elif row.get("state") == "release_group" and row.get("release_group_mbid"):
+        links.append({"provider": "musicbrainz",
+                      "url": f"https://musicbrainz.org/release-group/{row['release_group_mbid']}"})
+    if row.get("discogs_release_id"):
+        links.append({"provider": "discogs", "url": f"https://www.discogs.com/release/{row['discogs_release_id']}"})
+    sections = [item for item in sections or [] if isinstance(item, Mapping) and item.get("section")]
+    return sections + placed, links
 
 
 def _title_form(value: object) -> str:
@@ -11782,16 +11797,21 @@ def _title_form(value: object) -> str:
 
 
 def _alternative_album_titles(local_title: object, titles: Iterable[object]) -> list[str]:
-    """Other names of the album (shown as "Title (a.k.a. Other title)"): the
-    matched release's and release group's titles that are not the local title spelled
-    differently, nor the local title with or without an edition suffix ("… (Live)")."""
+    """Other names of the album (shown as "Title (a.k.a. Other title)"): only MusicBrainz's
+    own titles, the matched release's and release group's. The local title must name one of
+    them (spelled differently, or with or without an edition suffix such as "… (Live)"); the
+    others are its alternatives. A tag that names none of them, a typo or a wrong match, has
+    no alternative title: that difference is a Data Correction, not another name."""
     local = _title_form(local_title)
-    alternatives: dict[str, str] = {}
+    others: dict[str, str] = {}
+    named = False
     for title in titles:
-        text, form = str(title or "").strip(), _title_form(title)
-        if form and local and form not in local and local not in form:
-            alternatives.setdefault(form, text)
-    return list(alternatives.values())
+        if form := _title_form(title):
+            if form in local or local in form:
+                named = True
+            else:
+                others.setdefault(form, str(title).strip())
+    return list(others.values()) if local and named else []
 
 
 _SERIES_TYPE_LABELS = {"Release group series": "Album series", "Release series": "Album series"}

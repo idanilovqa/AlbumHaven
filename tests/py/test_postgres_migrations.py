@@ -683,7 +683,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0395_allow_musicbrainz_track_order_kind.sql",
         "0396_create_musicbrainz_track_order_backfill.sql",
         "0397_settle_same_name_musicbrainz_album_credit_matches.sql",
-        "0399_allow_musicbrainz_credit_differs_flag.sql",
+        "0399_store_musicbrainz_collaborations.sql",
     ]
 
 

@@ -361,3 +361,29 @@ def test_an_owners_or_confident_match_leaves_a_collaboration_alone():
     for match in (_automatic("matched"), {"state": "manual_review", "decision_source": "manual"}):
         assert collaboration_credit("Amberline & Cedar Quay", match, [_album(1, AMBERLINE, QUAY)]) == {
             "reason": "not_open"}
+
+
+def test_a_collaboration_its_albums_credit_part_by_part_is_stored_as_that_credit_without_review():
+    repository = Repository((_automatic("ambiguous"), [_album(1, AMBERLINE, QUAY), _album(2, AMBERLINE, QUAY)]),
+                            local_name="Amberline & Cedar Quay")
+    client = Client({"classification": "matched", "artist": {"mbid": AMBER, "canonical_name": "Amberline"}})
+
+    # Nothing about the albums changes, so they are not compared again.
+    assert _processor(repository, client).match_from_album_credits(local_artist_id=7) is False
+
+    [recorded] = repository.recorded
+    assert client.lookups == [] and recorded["state"] == "collaboration" and recorded["artist"] is None
+    assert [part["artist_mbid"] for part in recorded["collaboration"]] == [AMBER, OTHER]
+    assert [album["local_album_id"] for album in recorded["album_evidence"]] == [1, 2]
+    assert "album_credit_status" not in recorded
+
+
+@pytest.mark.parametrize(("local_name", "albums"), [
+    ("Amberline & Cedar Quay & Friends", [_album(1, AMBERLINE, QUAY)]),
+    ("Amberline & Cedar Quay", [_album(1, AMBERLINE, QUAY, songs=1)]),
+])
+def test_a_collaboration_not_named_part_by_part_is_left_for_review(local_name, albums):
+    repository = Repository((_automatic("ambiguous"), albums), local_name=local_name)
+
+    assert _processor(repository, Client({})).match_from_album_credits(local_artist_id=7) is False
+    assert repository.recorded == []

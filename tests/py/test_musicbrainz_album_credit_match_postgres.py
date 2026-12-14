@@ -369,3 +369,105 @@ def test_an_unconfirmed_match_under_another_name_stays_to_confirm(monkeypatch):
     match, problems, credit = _state(setup_url, artist_id)
     assert credit == "unconfirmed" and problems == ["musicbrainz_manual_review_required"]
     assert [row["local_artist_id"] for row in repository.list_album_credit_matches()] == [artist_id]
+
+
+def _collaboration(monkeypatch, credits=None):
+    """"Nobody" renamed to a duo, left to review, its album matched to a release crediting each part."""
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    artist_id = ids["unmatched"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_artists set name = 'Ada North & Ben South' where id = %s", (artist_id,))
+        _set_match(connection, artist_id, "manual_review", "automatic")
+        _decide(connection, "rel-none", credits or [(CREDITED, "Ada North"), (FEATURED, "Ben South")], 1)
+    return setup_url, repository, artist_id
+
+
+def _collaboration_state(setup_url, local_artist_id):
+    match, problems, _credit = _state(setup_url, local_artist_id)
+    with isolatedPostgres._connect(setup_url) as connection:
+        row = connection.execute(
+            "select status, credit from library.local_artist_musicbrainz_collaborations where local_artist_id = %s",
+            (local_artist_id,)).fetchone()
+    return match, problems, row and (row["status"], [part["artist_mbid"] for part in row["credit"]])
+
+
+def test_a_collaboration_its_album_credits_part_by_part_is_settled_without_review(monkeypatch):
+    setup_url, repository, artist_id = _collaboration(monkeypatch)
+
+    client, _match, queued = _run(setup_url, repository, artist_id)
+
+    match, problems, stored = _collaboration_state(setup_url, artist_id)
+    assert client.lookups == [] and queued == 0
+    assert (match["state"], match["decision_source"], match["artist_mbid"]) == ("collaboration", "automatic", None)
+    assert problems == [] and stored == ("auto", [CREDITED, FEATURED])
+    assert _enrichment(setup_url).list_album_credit_matches() == []
+    # Its albums are still compared as a credited collaboration's.
+    AlbumJob(repository, artist_id).queue_artist(artist_id)
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select count(*) as n from ops.metadata_enrichment_jobs where local_artist_id = %s"
+                                  " and job_kind = %s", (artist_id, JOB_KIND)).fetchone()["n"] == 1
+
+
+def test_a_collaboration_whose_credit_lacks_a_part_stays_to_review(monkeypatch):
+    setup_url, repository, artist_id = _collaboration(monkeypatch, [(CREDITED, "Ada North"), (FEATURED, "Cy West")])
+
+    _run(setup_url, repository, artist_id)
+
+    match, _problems, stored = _collaboration_state(setup_url, artist_id)
+    assert match["state"] == "manual_review" and stored is None
+
+
+def test_a_settled_collaboration_survives_a_recheck_and_gives_way_to_the_owner(monkeypatch):
+    setup_url, repository, artist_id = _collaboration(monkeypatch)
+    _run(setup_url, repository, artist_id)
+    enrichment = _enrichment(setup_url)
+
+    _recheck(enrichment, artist_id)
+    assert _collaboration_state(setup_url, artist_id)[0]["state"] == "collaboration"
+
+    assert enrichment.assign_manual_match(
+        local_artist_id=artist_id, actor_account_id=_owner(setup_url),
+        artist={"mbid": CREDITED, "canonical_name": "Ada North"}, confidence=1,
+        evidence_summary="Owner chose one artist.", observed_at=NOW, request_ref="test")
+    _run(setup_url, repository, artist_id)
+
+    match, problems, _stored = _collaboration_state(setup_url, artist_id)
+    assert (match["state"], match["decision_source"], match["artist_mbid"]) == ("matched", "manual", CREDITED)
+    assert problems == []
+
+
+def test_undo_restores_the_collaborations_earlier_match_and_it_is_not_settled_again(monkeypatch):
+    setup_url, repository, artist_id = _collaboration(monkeypatch)
+    _run(setup_url, repository, artist_id)
+    enrichment = _enrichment(setup_url)
+
+    assert enrichment.undo_collaborations(local_artist_ids=[artist_id], observed_at=NOW) == [artist_id]
+    assert enrichment.undo_collaborations(local_artist_ids=[artist_id], observed_at=NOW) == []
+    _run(setup_url, repository, artist_id)
+
+    match, problems, stored = _collaboration_state(setup_url, artist_id)
+    assert (match["state"], match["evidence_summary"]) == ("manual_review", "none")
+    assert problems == ["musicbrainz_manual_review_required"] and stored[0] == "undone"
+
+
+def _migrate_0399(setup_url):
+    from pathlib import Path
+    sql = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0399_store_musicbrainz_collaborations.sql").read_text(encoding="utf-8")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(sql)
+        return [(row["local_artist_id"], row["reason"]) for row in connection.execute(
+            "select local_artist_id, reason from ops.metadata_enrichment_jobs where job_kind = %s and state = 'queued'"
+            " order by local_artist_id", (JOB_KIND,))]
+
+
+def test_0399_compares_again_only_open_collaborations_with_a_matched_album(monkeypatch):
+    setup_url, repository, artist_id = _collaboration(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+        # A matched artist, even one named as a duo, is never queued.
+        connection.execute("update library.local_artists set name = 'Amber & Line' where name = 'Amberline'")
+        _decide(connection, "rel-cedar", [(CREDITED, "Amber")], 2)
+
+    assert _migrate_0399(setup_url) == [(artist_id, "musicbrainz_collaboration")]
+    assert _migrate_0399(setup_url) == [(artist_id, "musicbrainz_collaboration")]

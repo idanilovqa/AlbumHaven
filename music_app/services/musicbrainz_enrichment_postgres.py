@@ -656,15 +656,21 @@ class MusicBrainzEnrichmentPostgresRepository:
         album_suggestions: list[dict[str, object]] | None = None,
         album_suggestions_unchecked: list[object] | None = None,
         album_credit_status: str | None = None,
+        collaboration: list[dict[str, object]] | None = None,
     ) -> dict[str, object]:
         """``album_identities`` are the albums a MusicBrainz artist certainly holds;
         ``identity_artists`` names those artists (a split's). ``album_suggestions`` are only
         proposed for albums left undecided; ``album_suggestions_unchecked`` albums keep theirs.
         ``album_credit_status``: a match its albums' release credits made, recorded with the match
         row as it was, for Undo: 'unconfirmed' stays for the owner's review, 'auto' (credited under
-        the local name) does not; one the owner undid is not made again."""
+        the local name) does not; one the owner undid is not made again. ``collaboration``: the
+        credit a local collaboration is settled as (state 'collaboration'), recorded the same way;
+        an undone one is not made again."""
         if album_credit_status not in {None, "unconfirmed", "auto"}:
             raise ValueError("Album-credit match status is invalid.")
+        if (collaboration is not None) != (state == "collaboration") or (collaboration is not None and not (
+                2 <= len(collaboration) <= 32 and all(_optional_mbid(part.get("artist_mbid")) for part in collaboration))):
+            raise ValueError("Collaboration credit is invalid.")
         projection = _artist_projection(artist)
         aliases = projection["aliases"] if projection else []
         tags = projection["tags"] if projection else []
@@ -687,17 +693,24 @@ class MusicBrainzEnrichmentPostgresRepository:
                 connection.execute(_ARTIST_ENRICHMENT_LOCK_SQL, params)
                 if params["artist_mbid"]:
                     connection.execute(_MUSICBRAINZ_ENTITY_LOCK_SQL, params)
-                if album_credit_status:
-                    before = _row_mapping(connection.execute(_ALBUM_CREDIT_PRIOR_SQL, params).fetchone())
+                if album_credit_status or collaboration:
+                    before = _row_mapping(connection.execute(
+                        _COLLABORATION_PRIOR_SQL if collaboration else _ALBUM_CREDIT_PRIOR_SQL, params).fetchone())
                     if before.get("undone"):
                         return {"protected": True}
                 row = _row_mapping(connection.execute(_automatic_outcome_sql(), params).fetchone())
                 connection.execute(_mark_matcher_version_sql(), params)
-                if album_credit_status and not row.get("protected"):
-                    connection.execute(_RECORD_ALBUM_CREDIT_MATCH_SQL, {
-                        **params, "credit_status": album_credit_status,
-                        "prior_match": json.dumps(before.get("prior_match"), default=str)
-                        if before.get("prior_match") is not None else None})
+                if (album_credit_status or collaboration) and not row.get("protected"):
+                    prior = (json.dumps(before.get("prior_match"), default=str)
+                             if before.get("prior_match") is not None else None)
+                    if collaboration:
+                        connection.execute(_RECORD_COLLABORATION_SQL, {
+                            **params, "prior_match": prior, "credit": json.dumps([
+                                {key: part.get(key) for key in ("artist_mbid", "name", "artist_name", "join_phrase")}
+                                for part in collaboration])})
+                    else:
+                        connection.execute(_RECORD_ALBUM_CREDIT_MATCH_SQL, {
+                            **params, "credit_status": album_credit_status, "prior_match": prior})
                 if not row.get("protected"):
                     connection.execute(_upsert_identity_artists_sql(), {
                         **params, "identity_artists": json.dumps([
@@ -844,6 +857,26 @@ class MusicBrainzEnrichmentPostgresRepository:
                     connection.execute(_sync_problem_sql(), _problem_params(
                         local_artist_id=params["local_artist_id"], observed_at=observed))
                     undone.append(params["local_artist_id"])
+        return undone
+
+    def undo_collaborations(self, *, local_artist_ids: list[int], observed_at: datetime) -> list[int]:
+        """Undo these settled collaborations: each artist's match row returns to what it was and the
+        same collaboration is never made again. One changed since (a re-check, the owner's choice)
+        is left alone. Returns the artists undone."""
+        undone = []
+        observed = _aware_utc(observed_at)
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                for local_artist_id in _artist_batch(local_artist_ids):
+                    params = {"local_artist_id": local_artist_id, "observed_at": observed}
+                    connection.execute(_ARTIST_ENRICHMENT_LOCK_SQL, params)
+                    if not connection.execute(_UNDO_COLLABORATION_SQL, params).fetchone():
+                        continue
+                    connection.execute(_REMOVE_ALBUM_CREDIT_MATCH_SQL, params)
+                    connection.execute(_RESTORE_COLLABORATION_PRIOR_SQL, params)
+                    connection.execute(_sync_problem_sql(), _problem_params(
+                        local_artist_id=local_artist_id, observed_at=observed))
+                    undone.append(local_artist_id)
         return undone
 
     def refresh_artist_projection(
@@ -1047,6 +1080,31 @@ _ALBUM_CREDIT_PRIOR_SQL = """
             where artists.id = %(local_artist_id)s) as prior_match
 """
 
+# A collaboration settled as its albums' credit: whether the owner undid one for this artist, and
+# the match row as it is before (Undo restores it).
+_COLLABORATION_PRIOR_SQL = """
+    select exists (
+             select 1 from library.local_artist_musicbrainz_collaborations collaboration
+             where collaboration.local_artist_id = %(local_artist_id)s and collaboration.status = 'undone') as undone,
+           (select to_jsonb(matches) from library.local_artists artists
+            join library.local_artist_musicbrainz_matches matches
+              on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+            where artists.id = %(local_artist_id)s) as prior_match
+"""
+
+_RECORD_COLLABORATION_SQL = """
+    insert into library.local_artist_musicbrainz_collaborations (
+      library_id, local_artist_id, credit, album_evidence, status, prior_match, matched_at
+    )
+    select artists.library_id, artists.id, %(credit)s::jsonb, coalesce(%(album_evidence)s::jsonb, '[]'), 'auto',
+           %(prior_match)s::jsonb, %(observed_at)s
+    from library.local_artists artists
+    where artists.id = %(local_artist_id)s
+    on conflict (library_id, local_artist_id) do update
+    set credit = excluded.credit, album_evidence = excluded.album_evidence, status = excluded.status,
+        prior_match = excluded.prior_match, matched_at = excluded.matched_at, reviewed_at = null
+"""
+
 _RECORD_ALBUM_CREDIT_MATCH_SQL = """
     insert into library.local_artist_musicbrainz_album_credit_matches (
       library_id, local_artist_id, artist_mbid, album_evidence, status, prior_match, matched_at
@@ -1175,6 +1233,29 @@ _RESTORE_PRIOR_MATCH_SQL = """
     join library.local_artist_musicbrainz_album_credit_matches credit
       on credit.library_id = artists.library_id and credit.local_artist_id = artists.id
     where artists.id = %(local_artist_id)s and credit.prior_match is not null
+"""
+
+# Undo a settled collaboration still the artist's match: never made again, and the match row as
+# it was before returns (none when the artist had none).
+_UNDO_COLLABORATION_SQL = """
+    update library.local_artist_musicbrainz_collaborations collaboration
+    set status = 'undone', reviewed_at = %(observed_at)s
+    from library.local_artists artists
+    join library.local_artist_musicbrainz_matches matches
+      on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+    where artists.id = %(local_artist_id)s
+      and collaboration.library_id = artists.library_id and collaboration.local_artist_id = artists.id
+      and collaboration.status = 'auto' and matches.state = 'collaboration' and matches.decision_source = 'automatic'
+    returning collaboration.local_artist_id
+"""
+
+_RESTORE_COLLABORATION_PRIOR_SQL = """
+    insert into library.local_artist_musicbrainz_matches overriding system value
+    select (jsonb_populate_record(null::library.local_artist_musicbrainz_matches, collaboration.prior_match)).*
+    from library.local_artists artists
+    join library.local_artist_musicbrainz_collaborations collaboration
+      on collaboration.library_id = artists.library_id and collaboration.local_artist_id = artists.id
+    where artists.id = %(local_artist_id)s and collaboration.prior_match is not null
 """
 
 
@@ -1588,7 +1669,7 @@ def _automatic_match_state(state: object, artist: dict[str, object] | None) -> s
     normalized = str(state or "").strip().casefold()
     if normalized == "matched" and artist:
         return "matched"
-    if normalized in {"ambiguous", "not_found", "conflict", "manual_review", "per_album"}:
+    if normalized in {"ambiguous", "not_found", "conflict", "manual_review", "per_album", "collaboration"}:
         return normalized
     return "pending"
 
@@ -1969,6 +2050,7 @@ def _sync_problem_sql() -> str:
                 when desired.match_state = 'matched'
                   then coalesce(desired.decision_source, 'automatic') || '_match'
                 when desired.match_state = 'per_album' then 'automatic_per_album'
+                when desired.match_state = 'collaboration' then 'automatic_collaboration'
                 else 'reclassified'
               end
           from desired
@@ -1977,7 +2059,7 @@ def _sync_problem_sql() -> str:
             and problems.target_kind = 'artist'
             and problems.lifecycle_state = 'active'
             and problems.reason_code is distinct from desired.reason_code
-            and (desired.match_state in ('matched', 'per_album') or desired.reason_code is not null)
+            and (desired.match_state in ('matched', 'per_album', 'collaboration') or desired.reason_code is not null)
           returning problems.id
         )
         insert into library.metadata_enrichment_problems (
@@ -2397,6 +2479,11 @@ def _automatic_outcome_sql() -> str:
               library.local_artist_musicbrainz_matches.state = 'matched'
               and library.local_artist_musicbrainz_matches.artist_mbid is not null
               and %(match_state)s not in ('matched', 'per_album')
+            )
+            -- A settled collaboration gives way only to a confident outcome.
+            and not (
+              library.local_artist_musicbrainz_matches.state = 'collaboration'
+              and %(match_state)s not in ('matched', 'per_album', 'collaboration')
             )
           returning 1
         )

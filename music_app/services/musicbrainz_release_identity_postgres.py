@@ -41,7 +41,9 @@ _STALE_AFTER = "30 days"
 # An artist the matcher left without an identity (a collaboration, a performer credited with
 # a composer, a display name such as "Various Artists"): its albums are found by their
 # release credits instead. Split artists' undecided albums and manual decisions are left alone.
-_CREDITED_ONLY_SQL = "(matches.decision_source = 'automatic' and matches.state in ('manual_review', 'ambiguous', 'not_found'))"
+# A settled collaboration (no single artist MBID) keeps its albums compared the same way.
+_CREDITED_ONLY_SQL = ("(matches.decision_source = 'automatic'"
+                      " and matches.state in ('manual_review', 'ambiguous', 'not_found', 'collaboration'))")
 # An artist whose albums are compared: an accepted match, per-album identities or credits.
 _ARTIST_WITH_IDENTITY_SQL = """
     exists (

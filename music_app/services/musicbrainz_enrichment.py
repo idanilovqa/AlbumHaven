@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from music_app.services.filename_evidence import is_placeholder
-from music_app.services.musicbrainz_album_credit_match import credited_artist, is_generic_artist
+from music_app.services.musicbrainz_album_credit_match import collaboration_credit, credited_artist, is_generic_artist
 from music_app.services.musicbrainz_evidence import (
     has_non_latin_letters,
     name_relation,
@@ -51,6 +51,7 @@ _TRANSIENT_CLASSIFICATIONS = frozenset(
 )
 # The decision notes of a match its albums' release credits made (the second under the local name).
 _CREDITS = "Every album matched to a MusicBrainz release credits this artist."
+_COLLABORATION_CREDITS = "Every album matched to a MusicBrainz release credits each artist this name joins."
 _SAME_NAME_CREDITS = "Every album matched to a MusicBrainz release credits this artist, under this name."
 # Outcomes that store their candidates for an owner decision. A single name
 # match without album agreement is "manual_review": not several matches.
@@ -154,8 +155,11 @@ class MusicBrainzArtistEnrichmentProcessor:
             self._settle_same_name(local_artist_id, evidence["local_name"], str(evidence["unconfirmed_mbid"]))
             return False
         found = credited_artist(evidence["match"], evidence["albums"])
+        if found is None:
+            self._settle_collaboration(local_artist_id, evidence)
+            return False
         # The owner undid this match: it is not made again (nor asked about).
-        if found is None or found["artist_mbid"] == evidence.get("undone_mbid"):
+        if found["artist_mbid"] == evidence.get("undone_mbid"):
             return False
         lookup = self._client.lookup_artist(found["artist_mbid"])
         artist = lookup.get("artist") if lookup.get("classification") == "matched" else None
@@ -181,6 +185,16 @@ class MusicBrainzArtistEnrichmentProcessor:
             observed_at=self._now(), album_evidence=found["album_evidence"],
             album_credit_status="auto" if same_name else "unconfirmed")
         return not (row or {}).get("protected")
+
+    def _settle_collaboration(self, local_artist_id: int, evidence: dict[str, object]) -> None:
+        """Owner, 2026-12-14: a local collaboration whose albums credit its parts, each one, is that
+        credit; nothing waits for review. Its albums show their own credit; nothing is compared again."""
+        settled = collaboration_credit(evidence["local_name"], evidence["match"], evidence["albums"])
+        if "credit" in settled:
+            self._repository.record_automatic_outcome(
+                local_artist_id=local_artist_id, state="collaboration", artist=None, confidence=1,
+                evidence_summary=_COLLABORATION_CREDITS, observed_at=self._now(),
+                album_evidence=settled["album_evidence"], collaboration=settled["credit"])
 
     def _settle_same_name(self, local_artist_id: int, local_name: object, artist_mbid: str) -> None:
         """A match the album credits made before the same-name rule leaves review once its

@@ -419,3 +419,20 @@ def test_a_release_title_match_keeps_the_groups_it_replaces_next_in_line():
     [evidence] = candidate["albums"]
     assert evidence["group"]["id"] == "live"
     assert [group["id"] for group, _title in evidence["alternatives"]] == ["single", "first part", "second part"]
+
+
+def test_a_partial_or_near_title_decides_an_album_only_with_strong_evidence():
+    # A wrong match is worse than none: a compilation whose title only contains the album's,
+    # agreeing on its tracklist alone (another year, another count), decides nothing.
+    from music_app.services.musicbrainz_release_identity import _decision
+
+    album = {"id": 1, "title": "Someday at Dawn", "year": 1961}
+    for title in ("partial", "typo", "fuzzy"):
+        one_signal = _evidence(title, "compilation", {"track_list"})
+        assert one_signal["level"] == "agree"
+        assert (_decision(album, one_signal)["state"], _decision(album, one_signal)["diagnostic"]) == (
+            "unresolved", "title_only"), title
+        strong = _evidence(title, "album", {"track_list", "durations", "year"})
+        assert _decision(album, strong)["state"] == "release_group", title
+    # An exact title still decides on one signal.
+    assert _decision(album, _evidence("exact", "album", {"year"}))["state"] == "release_group"

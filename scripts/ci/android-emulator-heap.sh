@@ -25,6 +25,7 @@ heap_limit_mb() {
     [ -z "$first" ] && first="$start"
     last="$end"
   done < <("$adb" shell 'grep "dalvik-main space" /proc/$(pidof system_server)/maps' | tr -d '\r')
+  # Unreadable mappings count as no heap, so the check fails rather than passes.
   if [ -z "$first" ]; then echo 0; return; fi
   echo $(( (16#$last - 16#$first) / 2 / 1048576 ))
 }
@@ -40,6 +41,10 @@ wait_for_boot() {
   done
 }
 
+# Reading system_server's mappings, like setting the property, needs a root shell.
+"$adb" root >/dev/null
+"$adb" wait-for-device
+
 actual="$(heapsize)"
 limit="$(heap_limit_mb)"
 echo "dalvik.vm.heapsize=${actual:-<unset>} (expected $expected); system_server heap limit: ${limit} MB"
@@ -48,8 +53,6 @@ if [ "$actual" = "$expected" ] && [ "$limit" = "$expected_mb" ]; then
 fi
 
 echo "::warning::The emulator booted with dalvik.vm.heapsize=${actual:-<unset>} and a ${limit} MB system_server heap; restarting its framework with $expected."
-"$adb" root >/dev/null
-"$adb" wait-for-device
 "$adb" shell setprop dalvik.vm.heapsize "$expected"
 # The framework sets sys.boot_completed again once it has restarted.
 "$adb" shell setprop sys.boot_completed 0

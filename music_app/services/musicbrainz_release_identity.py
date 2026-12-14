@@ -60,8 +60,12 @@ from music_app.services.tracklist_sections import (
 
 # 2: release groups and releases are looked up with the series they are part of (S6), so
 # decisions stored before that are made again. 3: tracklist sub-sections (S8). 4: the edition
-# whose track order matches the local files, and the track pairing.
-RELEASE_MATCHER_VERSION = 4
+# whose track order matches the local files, and the track pairing. 5: a partial or near title
+# the per-artist comparisons skipped is compared before its decision; a later pass never gives up
+# matching tracks for a near title, nor drops the groups it replaces; and a partial or near
+# title decides an album only on two signals (its tracklist need not be one), with matching
+# durations when it is only contained in a compilation or soundtrack.
+RELEASE_MATCHER_VERSION = 5
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
 _BASE_REQUESTS = 40
@@ -149,7 +153,7 @@ def _resolve(context: dict[str, object], albums: list[dict[str, object]], mirror
     # The artist matcher stops comparing an album once its year and track count agree; a
     # release is certain only on its tracks, so every titled album gets its tracklist.
     for album, evidence in zip(albums, candidate["albums"]):
-        if evidence.get("title") and evidence.get("level") and not (evidence.get("remote") or {}).get("tracks") \
+        if evidence.get("title") and not (evidence.get("remote") or {}).get("tracks") \
                 and _fetch_tracks(evidence, album, mirror) is None:
             break
 
@@ -383,6 +387,8 @@ def _unresolved(album: dict[str, object], diagnostic: str) -> dict[str, object]:
 
 
 _TRACK_EVIDENCE = frozenset({"track_list", "durations"})
+_NEAR_TITLES = frozenset({"fuzzy", "typo", "partial"})
+_DECIDING_SIGNALS = frozenset({"durations", "track_count", "track_list", "year"})
 
 
 def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str, object]:
@@ -392,6 +398,17 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
         return _unresolved(album, "no_title_match")
     if "tracks_differ" in signals and level is None:
         return _unresolved(album, "tracks_differ")
+    near = evidence.get("title") in _NEAR_TITLES
+    if near:
+        # A wrong match is worse than none (owner): a title that only contains the album's or is
+        # spelled near it decides on two signals, never on one; here its tracklist need not be one.
+        found = signals & _DECIDING_SIGNALS
+        contained_in_collection = evidence.get("title") == "partial" and any(
+            str(kind).casefold() in {"compilation", "soundtrack"}
+            for kind in evidence["group"].get("secondary_types") or ())
+        if "tracks_differ" in signals or len(found) < 2 or (contained_in_collection and "durations" not in found):
+            return _unresolved(album, "title_only")
+        level = "strong"  # two signals: what "strong" means, the tracklist aside
     if level not in {"strong", "agree"}:
         return _unresolved(album, "title_only")
     if evidence.get("disc") and not signals & _TRACK_EVIDENCE:

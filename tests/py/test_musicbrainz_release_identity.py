@@ -373,3 +373,93 @@ def test_a_decision_reached_through_file_names_is_flagged_so_it_never_promotes_t
 
     assert result["state"] == "release"
     assert ("file_names" in result["signals"]) is flagged
+
+
+# A partial title, and evidence never given up -----------------------------------------------
+
+def test_a_partial_title_the_per_artist_tracklist_cap_skipped_is_compared_before_the_decision(monkeypatch):
+    # The artist's first albums used up the comparisons: an album whose release group only
+    # contains its title has no level until its tracks are compared, and is still compared.
+    from music_app.services import musicbrainz_enrichment
+    monkeypatch.setattr(musicbrainz_enrichment, "_MAX_TRACKLISTS_PER_CANDIDATE", 0)
+    [album] = _resolve(_album("The Lantern Keeper"), titles=("Angra's New Production of the Lantern Keeper",))["albums"]
+    assert (album["state"], album["release_mbid"], album["diagnostic"]) == ("release", RELEASE_ID, None)
+    assert {"track_list", "durations"} <= set(album["signals"])
+
+
+def _evidence(title, group, signals, *, disc=None, alternatives=()):
+    from music_app.services.musicbrainz_evidence import album_level
+    return {"title": title, "group": {"id": group, "title": group, "first_release_date": "2000"},
+            "remote": {"first_release_date": "2000"}, "signals": set(signals), "level": album_level(title, set(signals)),
+            "release_id": None, "disc": disc, "alternatives": list(alternatives)}
+
+
+def test_matching_tracks_are_never_given_up_for_a_near_title_alone():
+    from music_app.services.musicbrainz_enrichment import _better_than
+    # The whole set, its disc 2 compared track by track, against disc 1 titled closer.
+    whole_set = _evidence("partial", "set", {"track_list", "durations", "year"})
+    first_disc = _evidence("fuzzy", "set", {"track_count", "year"}, disc=1)
+    assert (whole_set["level"], first_disc["level"]) == ("strong", "strong")
+    assert _better_than(first_disc, whole_set) is False
+    # An exact title still wins (the owner's "Contain Us 10"" rule), and so does a disc whose
+    # own tracks match as well.
+    assert _better_than(_evidence("exact", "set", {"track_count", "year"}, disc=7), whole_set) is True
+    assert _better_than(_evidence("fuzzy", "set", {"track_list", "durations", "track_count"}, disc=1), whole_set) is True
+
+
+def test_a_release_title_match_keeps_the_groups_it_replaces_next_in_line():
+    from music_app.services.musicbrainz_enrichment import _match_release_titles
+    # Not yet compared (the cap): the best group title is only partial, so a release whose own
+    # title agrees replaces it; if that release's tracks differ, the groups come next.
+    best = _evidence("partial", "single", {"year"}, alternatives=[
+        ({"id": "first part", "title": "first part"}, "partial"), ({"id": "second part", "title": "second part"}, "partial")])
+    candidate = {"albums": [best], "release_browse": [
+        {"id": "r-live", "title": "Lantern Keeper Live", "release_group_id": "live", "date": "2000", "discs": []}]}
+    _match_release_titles(candidate, [_album("Lantern Keeper Live (Recorded at Home)")], ("Angra",), mirror=None)
+    [evidence] = candidate["albums"]
+    assert evidence["group"]["id"] == "live"
+    assert [group["id"] for group, _title in evidence["alternatives"]] == ["single", "first part", "second part"]
+
+
+def test_a_partial_or_near_title_decides_an_album_only_with_strong_evidence():
+    # A wrong match is worse than none: a compilation whose title only contains the album's,
+    # agreeing on its tracklist alone (another year, another count), decides nothing.
+    from music_app.services.musicbrainz_release_identity import _decision
+
+    album = {"id": 1, "title": "Someday at Dawn", "year": 1961}
+    for title in ("partial", "typo", "fuzzy"):
+        one_signal = _evidence(title, "compilation", {"track_list"})
+        assert one_signal["level"] == "agree"
+        assert (_decision(album, one_signal)["state"], _decision(album, one_signal)["diagnostic"]) == (
+            "unresolved", "title_only"), title
+        strong = _evidence(title, "album", {"track_list", "durations", "year"})
+        assert _decision(album, strong)["state"] == "release_group", title
+    # An exact title still decides on one signal.
+    assert _decision(album, _evidence("exact", "album", {"year"}))["state"] == "release_group"
+
+
+def test_a_partial_title_decides_on_any_two_signals_without_its_tracklist():
+    from music_app.services.musicbrainz_release_identity import _decision
+
+    album = {"id": 1, "title": "Lantern Opera", "year": 1971}
+    for title in ("partial", "typo"):
+        lengths = _evidence(title, "complete lantern opera", {"durations", "track_count"})
+        assert lengths["level"] is None, "the shared level still asks for the tracklist"
+        assert _decision(album, lengths)["state"] == "release_group", title
+        assert _decision(album, _evidence(title, "lantern opera", {"track_count"}))["state"] == "unresolved", title
+        differs = _evidence(title, "lantern opera", {"durations", "track_count", "tracks_differ"})
+        assert _decision(album, differs)["state"] == "unresolved", title
+
+
+def test_a_compilation_or_soundtrack_only_containing_the_title_needs_matching_durations():
+    from music_app.services.musicbrainz_release_identity import _decision
+
+    album = {"id": 1, "title": "Lantern Opera", "year": 1971}
+    for kind in ("Compilation", "Soundtrack"):
+        def candidate(signals, title="partial"):
+            evidence = _evidence(title, "Lantern Opera and Other Pieces", signals)
+            evidence["group"]["secondary_types"] = [kind]
+            return evidence
+        assert _decision(album, candidate({"track_list", "track_count", "year"}))["state"] == "unresolved", kind
+        assert _decision(album, candidate({"durations", "track_count"}))["state"] == "release_group", kind
+        assert _decision(album, candidate({"track_list", "year"}, title="exact"))["state"] == "release_group", kind

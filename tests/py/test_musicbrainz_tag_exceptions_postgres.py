@@ -145,3 +145,38 @@ def test_disc_numbers_can_be_kept_per_album_or_per_track_and_0271s_field_rule_is
                       "local_album_tag_exceptions_album_field_check", "local_album_tag_exceptions_track_field_check",
                       "local_album_tag_exceptions_user_value_check",
                       "local_album_tag_exceptions_musicbrainz_value_check"}
+
+
+def test_an_untagged_track_beside_a_tagged_disc_keeps_its_exception_on_disc_0(monkeypatch):
+    """The mixed-album rule (tracklist_sections.local_disc_number): a track with no disc tag is disc 0
+    when another track of its album has one, else disc 1. Reading, recording and matching a kept
+    change all address it the same way."""
+    from music_app.services.musicbrainz_tag_exceptions import KEPT_SQL, excepted_fields, record_removed_correction
+
+    url, _repository, _ids = _corrections(monkeypatch)
+    library_id = _library_id(url)
+    _sql(url, "update library.local_tracks set disc_number = null where track_key = 'rel-cedar-2'")
+
+    def kept(disc_number):
+        return _sql(url, f"select {KEPT_SQL} as kept from (values (%s::bigint, 'rel-cedar', 'title', %s, 2,"
+                         " 'Song 2', 'Song Two')) as correction(library_id, album_key, field, disc_number,"
+                         " track_number, current_value, proposed_value)", (library_id, disc_number))[0]["kept"]
+
+    with isolatedPostgres._connect(url) as connection:
+        assert not record_removed_correction(
+            connection, library_id, "rel-cedar", field="title", disc_number=1, track_number=2,
+            kept_value="Song 2", refused_value="Song Two", actor_account_id=None, now=NOW), "no disc 1 track 2"
+        assert record_removed_correction(
+            connection, library_id, "rel-cedar", field="title", disc_number=0, track_number=2,
+            kept_value="Song 2", refused_value="Song Two", actor_account_id=None, now=NOW)
+        connection.commit()
+        assert excepted_fields(connection, library_id, ["rel-cedar"]) == {
+            "rel-cedar": {("title", 0, 2, "Song 2", "Song Two"): "removed_correction"}}
+    assert (kept(0), kept(1)) == (True, False)
+
+    # With no disc tag anywhere on the album, the same track is disc 1 again.
+    _sql(url, "update library.local_tracks set disc_number = 0 where track_key = 'rel-cedar-1'")
+    with isolatedPostgres._connect(url) as connection:
+        assert excepted_fields(connection, library_id, ["rel-cedar"]) == {
+            "rel-cedar": {("title", 1, 2, "Song 2", "Song Two"): "removed_correction"}}
+    assert (kept(0), kept(1)) == (False, True)

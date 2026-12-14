@@ -214,6 +214,7 @@
         "on-page-alert",
         "small-alert",
         "alert-label",
+        "alert-label-change",
         "ui-status-badge"
       ],
       "hostClasses": [],

@@ -149,7 +149,7 @@ test('AlbumDetails playback establishes animation through Appearance before asse
     utilityTabBarActions: { async openTab() {} },
     utilityAppearanceActions: {
       async waitForReady() {}, async openSection() {},
-      utilityAppearanceTab: { albumPlayingRowAnimationButton: () => ({ async getAttribute() { return 'false'; } }) },
+      utilityAppearanceTab: { albumPlayingRowAnimationSwitch: { async getAttribute() { return 'false'; } } },
       async setAlbumPlayingRowAnimation(enabled) { calls.push(['animation', enabled]); },
       async save() { calls.push(['save']); },
     },

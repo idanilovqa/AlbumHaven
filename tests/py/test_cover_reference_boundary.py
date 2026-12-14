@@ -352,4 +352,4 @@ def test_gated_fields_reach_only_actors_with_their_capability():
     assert listener == {"display_path": None, "scan_current_path": None, "covers_current_folder": None,
                         "open_directory_ref": None, "scan_current_file": "01 Opening.flac"}
     assert opener["open_directory_ref"] == [f"{TRACK}::0"] and opener["display_path"] is None
-    assert withhold_gated_fields(body, lambda action: True) == body
+    assert withhold_gated_fields(body, lambda action: True) is body  # nothing withheld: no pass over the body

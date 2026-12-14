@@ -2,6 +2,9 @@ import { expect } from '@playwright/test';
 import { decodeAudioSampleEvidence } from '../helpers/loopPlaybackEvidence.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 
+// The display preview edge the gallery's cover URLs ask for (DISPLAY_COVER_MAX_SIZE).
+const LOOP_ARTWORK_PREVIEW_SIZE = 480;
+
 function parseLoopTimeLabel(label) {
   const match = /^(?:(\d+):)?(\d+):([0-5]\d)\.(\d{3})$/.exec(String(label).trim());
   if (!match) return Number.NaN;
@@ -331,16 +334,42 @@ export class UtilityLoopsActions {
     }
   }
 
-  async verifySongArtworkAndYear(title, expectedYear) {
+  // [artworkRequests]: tab.recordLoopArtworkRequests(), started before Loops opened.
+  async verifySongArtworkAndYear(title, expectedYear, artworkRequests) {
     const tab = this.utilityLoopsTab;
     const song = tab.loopTree.groupButtonByTitle(title);
     await expect(tab.loopTree.metaForGroup(song)).toContainText(String(expectedYear));
     await expect(tab.headerArtbox).toHaveAttribute('data-album-artbox-state', 'ready');
+    // The small artboxes (the song's tree row and the detail header) show the display preview, never full size.
+    await expect.poll(async () => {
+      const images = await tab.readArtboxImageEvidence();
+      return images.length >= 2 && images.every((image) => image.complete && image.naturalWidth > 0);
+    }, { message: 'every Loops artbox image decodes' }).toBe(true);
+    const previews = await tab.readArtboxImageEvidence();
+    for (const preview of previews) {
+      expect(new URL(preview.src).searchParams.get('size'), preview.src).toBe(String(LOOP_ARTWORK_PREVIEW_SIZE));
+      expect(Math.max(preview.naturalWidth, preview.naturalHeight), preview.src)
+        .toBeLessThanOrEqual(LOOP_ARTWORK_PREVIEW_SIZE);
+    }
+    expect(artworkRequests.length, 'Loops requested its artwork').toBeGreaterThan(0);
+    expect(artworkRequests.filter((url) => (
+      new URL(url).searchParams.get('size') !== String(LOOP_ARTWORK_PREVIEW_SIZE)
+    )), 'every Loops artbox request is the preview variant').toEqual([]);
+    const fullSource = new URL(await tab.headerArtworkTrigger.getAttribute('data-cover-src'), previews[0].src).href;
+    expect(new URL(fullSource).searchParams.has('size'), fullSource).toBe(false);
     const retained = await song.elementHandle();
     try {
       await tab.headerArtworkTrigger.click();
       await expect(tab.lightbox).toBeVisible();
       await expect(tab.lightboxImage).toBeVisible();
+      // Enlarging loads the full-size artwork through the shared lightbox, at its exact URL.
+      await expect.poll(async () => {
+        const enlarged = await tab.readLightboxImageEvidence();
+        return enlarged.src === fullSource && enlarged.complete && enlarged.naturalWidth > 0;
+      }, { message: 'the lightbox decodes the full-size loop artwork' }).toBe(true);
+      expect(artworkRequests).toContain(fullSource);
+      expect((await tab.readLightboxImageEvidence()).naturalWidth)
+        .toBeGreaterThanOrEqual(Math.max(...previews.map((preview) => preview.naturalWidth)));
       await tab.lightboxClose.click();
       await expect(tab.lightbox).toBeHidden();
       expect(await tab.loopTree.isRetainedSelectedSong(retained)).toBe(true);

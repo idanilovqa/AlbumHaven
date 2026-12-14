@@ -95,8 +95,18 @@ test('mobile Problematic Files search, filters and exact exceptions survive relo
   await expect(search.problemFilterButton).not.toHaveClass(/\bis-active\b/u);
   await search.problemFilterButton.click();
   await search.searchInput.fill('Collected Skies 02');
-  await expect(problems.listItems).toHaveCount(1);
-  await problems.listItems.click();
+  // Owner "Approve changes", 2026-12-12: the search lists the Northlight family's five copies of Collected Skies 02,
+  // one per family artist, as the related-artist rule now does; the album with the defect is Aster Lane's.
+  const familyCopies = problems.listItems.filter({ hasText: 'Collected Skies 02' });
+  await expect(problems.listItems).toHaveCount(5);
+  await expect(familyCopies).toHaveCount(5);
+  for (const artist of ['Mira Vale', 'Juniper Coast', 'The Lumen Trio', 'Aster Lane', 'Orion Field']) {
+    await expect(familyCopies.filter({ hasText: artist }), `${artist}'s copy is listed once`).toHaveCount(1);
+  }
+  const intended = familyCopies.filter({ hasText: 'Aster Lane' });
+  await intended.click();
+  await expect(problems.detailTitle).toHaveText('Collected Skies 02');
+  await expect(problems.detailArtist).toContainText('Aster Lane');
   await expect(problems.detailOpenInExplorerButton).not.toBeVisible();
   await expect(problems.excludeProblemButton).toBeDisabled();
   const first = problems.detailProblemChips.first();

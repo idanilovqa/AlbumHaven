@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 import logging
+import os
 from pathlib import Path
 import sys
 from threading import Event, Lock
@@ -62,6 +63,12 @@ def _resolved_roots(
     return tuple(resolved)
 
 
+def _lexical_path(path: Path | str) -> Path:
+    """An event path made absolute and normalized without asking the disk (design 2026-12-08): the watcher
+    reports paths under the configured roots, which hold resolved paths."""
+    return Path(os.path.abspath(str(path)))
+
+
 def _root_for_path(
     path: Path,
     roots: tuple[tuple[str, Path], ...],
@@ -90,11 +97,11 @@ def normalize_library_event(
             normalized_kind = LibraryEventKind(str(kind))
         except ValueError:
             return None
-    source_path = Path(path).resolve(strict=False)
+    source_path = _lexical_path(path)
     root_definitions = _resolved_roots(roots)
     source_root = _root_for_path(source_path, root_definitions)
     destination_path = (
-        Path(destination).resolve(strict=False)
+        _lexical_path(destination)
         if destination is not None
         else None
     )
@@ -173,11 +180,9 @@ def publish_watchdog_event(
         return
     root_definitions = tuple(dict(root) for root in roots)
     observed_at = clock()
-    source_path = Path(getattr(event, "src_path", "")).resolve(strict=False)
+    source_path = _lexical_path(getattr(event, "src_path", ""))
     destination_value = getattr(event, "dest_path", None)
-    destination_path = (
-        Path(destination_value).resolve(strict=False) if destination_value else None
-    )
+    destination_path = _lexical_path(destination_value) if destination_value else None
     if is_library_watch_event_suppressed(source_path) or (
         destination_path is not None
         and is_library_watch_event_suppressed(destination_path)
@@ -287,7 +292,9 @@ class WatchdogLibraryEventSource:
         """Bridge failures before Watchdog discards their native evidence."""
         import os
 
-        watch_path = Path(emitter.watch.path).resolve(strict=False)
+        # The watch was scheduled at the root's configured path: matching it never asks the filesystem,
+        # which a failing disk answers with an error (WinError 1117, sandbox1 2026-12-07).
+        watch_path = Path(emitter.watch.path)
         watched_roots = tuple(
             (root_id, root_path)
             for root_id, root_path in _resolved_roots(self._roots)
@@ -389,7 +396,12 @@ class WatchdogLibraryEventSource:
         try:
             resolved_roots = _resolved_roots(roots)
             for root_id, root_path in resolved_roots:
-                if not root_path.is_dir():
+                try:
+                    readable = root_path.is_dir()
+                except OSError:
+                    # A device error (a failing disk) makes only this root unavailable.
+                    readable = False
+                if not readable:
                     publish(
                         LibraryEvent(
                             LibraryEventKind.ROOT_UNAVAILABLE,
@@ -506,11 +518,19 @@ class LibraryWatchService:
             return True
 
     def start(self) -> bool:
+        """False when already running or when the source failed to start: the app still serves, and the
+        supervisor restarts a requested watcher that is not alive (sandbox1, 2026-12-07)."""
         with self._lock:
             self._start_requested = True
             if self._started:
                 return False
-            self._event_source.start(self._on_event)
+            try:
+                self._event_source.start(self._on_event)
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Library watcher could not start; the supervisor will retry."
+                )
+                return False
             self._started = True
             return True
 

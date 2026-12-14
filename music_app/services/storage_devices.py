@@ -58,3 +58,72 @@ def physical_disk_key(path: Path | str) -> str:
         except OSError:
             continue
     return f"path:{candidate.anchor}"
+
+
+# Stored file identity (design 2026-12-08, migration 0358): a file's (volume, object) pair, read from the stat
+# the scan already makes. Stored only where the volume keeps file IDs stable across remounts and reboots; FAT,
+# exFAT and some network shares do not, so their files keep no identity and lock on their path instead.
+_FILE_SUPPORTS_OPEN_BY_FILE_ID = 0x01000000
+_UNSTABLE_POSIX_FILESYSTEMS = frozenset({"vfat", "msdos", "exfat", "fat", "fuseblk", "ntfs3", "cifs", "smb3", "9p"})
+# Per volume (st_dev), a property of the mounted filesystem, never app data: one lookup per volume per process.
+_PERSISTENT_FILE_ID_VOLUMES: dict[int, bool] = {}
+_SIGNED_64 = 1 << 63
+
+
+def _windows_volume_supports_file_ids(path: Path) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    root = ctypes.create_unicode_buffer(1024)
+    if not kernel32.GetVolumePathNameW(str(path), root, len(root)):
+        return False
+    flags = wintypes.DWORD()
+    if not kernel32.GetVolumeInformationW(root.value, None, 0, None, None, ctypes.byref(flags), None, 0):
+        return False
+    return bool(flags.value & _FILE_SUPPORTS_OPEN_BY_FILE_ID)
+
+
+def _posix_volume_supports_file_ids(device: int) -> bool:
+    # mountinfo names each mount's device ("major:minor") and filesystem type: no mount point is touched.
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8") as mounts:
+            lines = mounts.read().splitlines()
+    except OSError:
+        return True  # no mount table (macOS): APFS and HFS+ keep inode numbers
+    for line in lines:
+        fields, _, tail = line.partition(" - ")
+        parts = fields.split()
+        if len(parts) < 3 or not tail:
+            continue
+        major, _, minor = parts[2].partition(":")
+        if major.isdigit() and minor.isdigit() and os.makedev(int(major), int(minor)) == device:
+            return tail.split()[0].casefold() not in _UNSTABLE_POSIX_FILESYSTEMS
+    return True
+
+
+def volume_supports_file_ids(path: Path | str, device: int) -> bool:
+    """Whether the volume `device` (the st_dev of `path`) keeps persistent file IDs; read once per volume."""
+    known = _PERSISTENT_FILE_ID_VOLUMES.get(device)
+    if known is None:
+        try:
+            known = (
+                _windows_volume_supports_file_ids(Path(path)) if sys.platform == "win32"
+                else _posix_volume_supports_file_ids(device)
+            )
+        except Exception:
+            known = False
+        _PERSISTENT_FILE_ID_VOLUMES[device] = known
+    return known
+
+
+def file_identity(path: Path | str, stat_result: os.stat_result) -> tuple[int, int] | None:
+    """The stored identity (volume id, object id) of the file `path` stat'ed as `stat_result`, or None.
+
+    None when either value is zero (Windows directory listings report no file index) or the volume has no
+    persistent file IDs. The volume id is the st_dev folded into a signed 64-bit integer for its bigint column.
+    """
+    device, inode = int(stat_result.st_dev), int(stat_result.st_ino)
+    if device == 0 or inode <= 0 or not volume_supports_file_ids(path, device):
+        return None
+    return (device - (1 << 64) if device >= _SIGNED_64 else device), inode

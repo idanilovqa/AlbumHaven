@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { create, bind } = require('../../../music_app/static/js/surface-dismissal.js');
+const { create, bind, createActivationGuard, guardWindowActivation } = require('../../../music_app/static/js/surface-dismissal.js');
 
 function harness() {
   const inside = {}, anchor = {}, background = {};
@@ -153,15 +153,13 @@ test('binding uses capture and releases every listener on disposal', () => {
     assert.equal(capture, true); assert.equal(listeners.get(type), fn); listeners.delete(type);
   } };
   const dispose = bind(window, () => null);
-  assert.equal(listeners.size, 7); dispose(); assert.equal(listeners.size, 0);
+  assert.equal(listeners.size, 6); dispose(); assert.equal(listeners.size, 0);
 });
 
 
 function boundHarness() {
   const listeners = new Map();
-  const document = { visibilityState: 'visible' };
   const window = {
-    document,
     addEventListener(type, handler) { listeners.set(type, handler); },
     removeEventListener(type) { listeners.delete(type); },
   };
@@ -184,8 +182,7 @@ function boundHarness() {
     send('blur', focusedItem);
   } }; };
   openSurface();
-  const setVisibility = value => { document.visibilityState = value; send('visibilitychange', document); };
-  return { send, window, background, dispose, setVisibility, closes: () => closes,
+  return { send, window, background, dispose, closes: () => closes,
     closeSurface: () => { active = null; }, openSurface };
 }
 
@@ -206,37 +203,20 @@ for (const pointerType of ['touch', 'mouse', 'pen']) {
   });
 }
 
-test('the first backdrop click after losing window focus only restores app focus', () => {
+// Owner 2026-12-09: after minimizing another app the browser is back in view, and the first
+// backdrop click dismisses at once, whether the window was hidden meanwhile or not.
+test('the first backdrop click after the window regains focus dismisses and reaches nothing underneath', () => {
   const h = boundHarness();
   try {
     h.send('blur', h.window);
     for (const type of ['pointerdown', 'pointerup', 'click']) {
       const event = h.send(type);
       assert.equal(event.prevented, true, type);
-      assert.equal(event.stopped, true, type);
+      assert.equal(event.stopped, true, `${type} must not reach the background`);
     }
-    assert.equal(h.closes(), 0, 'refocusing the app must not dismiss the modal');
-
-    for (const type of ['pointerdown', 'pointerup', 'click']) h.send(type);
-    assert.equal(h.closes(), 1, 'the next deliberate backdrop click dismisses normally');
+    assert.equal(h.closes(), 1, 'the first click after returning to the window closes the modal');
   } finally { h.dispose(); }
 });
-
-for (const order of ['blur-then-hidden', 'hidden-then-blur']) {
-  test(`returning from another browser tab (${order}) dismisses on the first backdrop click`, () => {
-    const h = boundHarness();
-    try {
-      if (order === 'blur-then-hidden') { h.send('blur', h.window); h.setVisibility('hidden'); }
-      else { h.setVisibility('hidden'); h.send('blur', h.window); }
-      h.setVisibility('visible');
-      for (const type of ['pointerdown', 'pointerup', 'click']) {
-        const event = h.send(type);
-        assert.equal(event.stopped, true, `${type} must not reach the background`);
-      }
-      assert.equal(h.closes(), 1, 'the first click after a tab switch closes the modal');
-    } finally { h.dispose(); }
-  });
-}
 
 test('window refocus without an active surface does not reserve a later modal backdrop click', () => {
   const h = boundHarness();
@@ -277,4 +257,84 @@ test('nonblocking surfaces without a backdrop do not reserve outside activations
   h.setActive({ surface: { contains: () => false }, isBackdrop: undefined,
     dismiss() { throw new Error('Ordinary outside handlers own dismissal'); } });
   for (const type of ['pointerdown', 'pointerup', 'click']) assert.equal(h.send(type).stopped, false);
+});
+
+function activationHarness() {
+  let focused = true, hidden = false;
+  const guard = createActivationGuard({ hasFocus: () => focused, isHidden: () => hidden });
+  function send(type, extra = {}) {
+    const event = { isPrimary: true, button: 0, detail: 1, timeStamp: 0, prevented: false, stopped: false,
+      preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; }, ...extra };
+    guard[type](event);
+    return event;
+  }
+  const press = (timeStamp, extra = {}) => ['pointerdown', 'pointerup', 'click']
+    .map(type => send(type, { timeStamp, ...extra }));
+  return { send, press,
+    leaveForApp() { focused = false; send('blur'); },
+    leaveForTab() { hidden = true; focused = false; send('blur'); send('visibilitychange'); },
+    comeBack(timeStamp) { hidden = false; focused = true; send('visibilitychange'); send('focus', { timeStamp }); } };
+}
+
+test('the press that brings the window back from another app reaches nothing on the page', () => {
+  const h = activationHarness();
+  h.leaveForApp();
+  h.comeBack(1000);
+  // Chromium stamps the activating press before the window focus event.
+  for (const event of h.press(999)) assert.deepEqual([event.prevented, event.stopped], [true, true], event.type);
+  for (const event of h.press(1500)) assert.equal(event.stopped, false, `the next ${event.type} acts`);
+});
+
+test('a press arriving before the window focus event is the activating press', () => {
+  const h = activationHarness();
+  h.leaveForApp();
+  for (const event of h.press(999)) assert.equal(event.stopped, true, event.type);
+  h.comeBack(1000);
+  assert.equal(h.press(1500)[0].stopped, false);
+});
+
+test('once the window is back in front without a click, the very next click or key acts', () => {
+  const h = activationHarness();
+  h.leaveForApp();
+  h.comeBack(1000);
+  for (const event of h.press(1034)) assert.equal(event.stopped, false, event.type);
+  h.leaveForApp();
+  h.comeBack(2000);
+  h.send('keydown');
+  for (const event of h.press(2005)) assert.equal(event.stopped, false, `after a key, ${event.type}`);
+});
+
+test('returning from another browser tab never swallows a click (4c8557c2a)', () => {
+  const h = activationHarness();
+  h.leaveForTab();
+  h.comeBack(1000);
+  for (const event of h.press(999)) assert.equal(event.stopped, false, event.type);
+});
+
+test('focus moving into a frame of the page arms nothing', () => {
+  const h = activationHarness();
+  h.send('blur');
+  h.send('focus', { timeStamp: 1000 });
+  for (const event of h.press(999)) assert.equal(event.stopped, false, event.type);
+});
+
+test('a right-click that activates the window opens no menu, and a keyboard click is never eaten', () => {
+  const h = activationHarness();
+  h.leaveForApp();
+  h.comeBack(1000);
+  assert.equal(h.send('pointerdown', { button: 2, timeStamp: 999 }).stopped, true);
+  assert.equal(h.send('contextmenu').stopped, true);
+  assert.equal(h.send('click', { detail: 0 }).stopped, false);
+  h.send('keydown');
+  assert.equal(h.send('contextmenu').stopped, false);
+});
+
+test('the activation guard installs once per window and listens in capture', () => {
+  const listeners = [];
+  const window = { document: { hasFocus: () => true, visibilityState: 'visible' },
+    addEventListener(type, fn, options) { assert.equal(options.capture, true); listeners.push(type); } };
+  guardWindowActivation(window);
+  guardWindowActivation(window);
+  assert.deepEqual(listeners.sort(), ['auxclick', 'blur', 'click', 'contextmenu', 'focus', 'keydown',
+    'pointerdown', 'pointerup', 'visibilitychange']);
 });

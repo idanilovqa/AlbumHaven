@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Set as AbstractSet
 from dataclasses import dataclass, field, replace
 import os
 from pathlib import Path
@@ -14,10 +14,11 @@ from threading import Event, Lock
 from typing import Any
 
 from music_app.services.library_event_coordinator import _stat_signature
-from music_app.services.library_indexing import enrich_library_file_entry
+from music_app.services.library_indexing import discover_cue_sources, enrich_library_file_entry
+from music_app.services.folder_file_counts import FolderReading, utc_now
 from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers
 from music_app.services.library_roots import get_library_roots
-from music_app.services.metadata import read_metadata_for_file
+from music_app.services.metadata import entry_awaits_cue_album_tags, known_cue_sheets, read_metadata_for_file
 from music_app.services.save_tasks import structural_tag_edit_resource_keys
 
 
@@ -55,12 +56,19 @@ class TargetedLibraryReconciler:
         after_commit: Callable[[TargetedReconciliationResult], object] | None = None,
         reservation_acquirer: Callable[[set[str]], object] | None = None,
         publication_guard: Callable | None = None,
+        prepare_stable_file: Callable[
+            [Path, tuple[int, int], Callable[[], bool]], None
+        ] | None = None,
         stat_path: Callable[[Path], object] | None = None,
         wait: Callable[[float], object] | None = None,
         max_stable_attempts: int = 4,
         stable_sample_interval: float = 0.1,
+        folder_file_counts: Any = None,
     ) -> None:
+        """``folder_file_counts`` (a ``FolderFileCountStore``) keeps the stored folder file counts the Delete
+        dialog of a duplicate copy reads, from each request's own file events and the folders it walks anyway."""
         self._config = config
+        self._folder_file_counts = folder_file_counts
         self._repository = repository
         self._roots = tuple(root_definitions or get_library_roots(config))
         self._roots_lock = Lock()
@@ -71,6 +79,7 @@ class TargetedLibraryReconciler:
         self._reservation_acquirer = reservation_acquirer
         self._publication_guard = publication_guard
         self._stop_event = Event()
+        self._prepare_stable_file = prepare_stable_file
         self._stat_path = stat_path or Path.stat
         self._wait = wait or self._stop_event.wait
         self._max_stable_attempts = max(2, int(max_stable_attempts))
@@ -132,14 +141,90 @@ class TargetedLibraryReconciler:
             str(extension).casefold()
             for extension in self._config.get("SUPPORTED_EXTENSIONS", ())
         }
+        cue_extensions = {
+            str(extension).casefold()
+            for extension in self._config.get("CUE_EXTENSIONS", {".cue"})
+        }
 
         def is_supported_media(path: Path) -> bool:
             return not supported_extensions or path.suffix.casefold() in supported_extensions
 
+        normalization_extensions = supported_extensions | {
+            str(extension).casefold()
+            for extension in self._config.get("IMAGE_EXTENSIONS", ())
+        }
+        # A root added in Settings (require_stable_writes false) reads its files as a scan does: no watcher
+        # event says they are being written, so they are not prepared as incoming files either.
+        prepare_stable_file = self._prepare_stable_file if require_stable_writes else None
+        active_targets: list[tuple[Path, dict[str, object]]] = []
+        cue_paths: dict[str, tuple[Path, dict[str, object]]] = {}
+        normalization_paths: dict[str, Path] = {}
+        event_directories: set[tuple[str, str]] = set()
+        # The folders this pass walks anyway, counted as they are listed; no folder is listed for the counts.
+        folder_reading = FolderReading() if self._folder_file_counts is not None else None
+
+        def add_event_file(path: Path, root: dict[str, object]) -> None:
+            if is_supported_media(path):
+                active_targets.append((path, root))
+            elif path.suffix.casefold() in cue_extensions:
+                cue_paths[str(_library_path(path, root_path(root)))] = (path, root)
+                active_targets.extend(
+                    (media_path, root)
+                    for media_path in self._supported_album_media(path.parent)
+                    if belongs(media_path, root)
+                )
+            if (
+                prepare_stable_file is not None
+                and path.suffix.casefold() in normalization_extensions
+            ):
+                try:
+                    key = str(_library_path(path, root_path(root)))
+                except OSError:
+                    if is_supported_media(path):
+                        raise
+                    logging.getLogger(__name__).warning(
+                        "Unable to resolve an optional library image.", exc_info=True,
+                    )
+                    return
+                normalization_paths.setdefault(key, path)
+
+        def add_event_directory(path: Path, root: dict[str, object]) -> bool:
+            """Add the folder's files; False when ``interrupted`` stopped the walk (the pass defers)."""
+            # The caller has already placed the folder in the root; re-resolving it here costs a
+            # filesystem call per event folder, and the files it adds are deduplicated by library path.
+            key = (str(root.get("id") or ""), str(path))
+            if key in event_directories:
+                return True
+            event_directories.add(key)
+            extensions = set(
+                normalization_extensions
+                if prepare_stable_file is not None
+                else supported_extensions
+            )
+            extensions |= cue_extensions
+            descendants = self._supported_media_descendants(
+                path, yields, extensions=extensions, folder_reading=folder_reading,
+            )
+            if descendants is None:
+                return False
+            for candidate in descendants:
+                if yields():
+                    return False
+                if belongs(candidate, root):
+                    add_event_file(candidate, root)
+            return True
+
+        requested_deleted_paths = tuple(
+            Path(value) for value in getattr(request, "deleted_paths", ())
+        )
         deleted_paths = tuple(
             path
-            for path in (Path(value) for value in getattr(request, "deleted_paths", ()))
+            for path in requested_deleted_paths
             if is_supported_media(path)
+        )
+        deleted_cue_paths = tuple(
+            path for path in requested_deleted_paths
+            if path.suffix.casefold() in cue_extensions
         )
         deleted_subtrees = tuple(
             Path(path) for path in getattr(request, "deleted_subtrees", ())
@@ -151,24 +236,19 @@ class TargetedLibraryReconciler:
         if not root_healthy and (deleted_paths or deleted_subtrees or moves):
             return TargetedReconciliationResult(0, (), "root_unhealthy")
 
-        active_targets: list[tuple[Path, dict[str, object]]] = []
         for path in getattr(request, "paths", ()) or ():
             candidate = Path(path)
             if not belongs(candidate, primary_root):
                 return TargetedReconciliationResult(0, (), "invalid_path")
             if candidate.is_dir():
-                descendants = self._supported_media_descendants(candidate, yields)
-                if descendants is None:
+                if not add_event_directory(candidate, primary_root):
                     return TargetedReconciliationResult(0, (), "deferred")
-                for media_path in descendants:
-                    if yields():
-                        return TargetedReconciliationResult(0, (), "deferred")
-                    if belongs(media_path, primary_root):
-                        active_targets.append((media_path, primary_root))
-            elif is_supported_media(candidate):
-                active_targets.append((candidate, primary_root))
+            else:
+                add_event_file(candidate, primary_root)
         if not all(belongs(path, primary_root) for path in deleted_paths):
             return TargetedReconciliationResult(0, (), "invalid_path")
+        # A deleted CUE sheet outside the root is ignored, as before; nothing to re-evaluate.
+        deleted_cue_paths = tuple(path for path in deleted_cue_paths if belongs(path, primary_root))
         if not all(belongs(path, primary_root) for path in deleted_subtrees):
             return TargetedReconciliationResult(0, (), "invalid_path")
         if not all(belongs(path, primary_root) for path in preserved_subtrees):
@@ -188,6 +268,10 @@ class TargetedLibraryReconciler:
                     if belongs(path, primary_root):
                         active_targets.append((path, primary_root))
 
+        # Paths whose CUE sources a pass re-evaluates, by the root each was validated in.
+        cue_changed_paths_by_root: dict[str, set[str]] = {
+            root_id: {str(path) for path in (*deleted_cue_paths, *deleted_paths, *deleted_subtrees)},
+        }
         normalized_moves: list[dict[str, object]] = []
         source_subtrees = {root_id: {str(path) for path in deleted_subtrees}}
         for move in moves:
@@ -210,19 +294,14 @@ class TargetedLibraryReconciler:
             if is_directory:
                 deleted_subtrees += (source,)
                 source_subtrees.setdefault(source_root_id, set()).add(str(source))
-                descendants = self._supported_media_descendants(destination, yields)
-                if descendants is None:
+                cue_changed_paths_by_root.setdefault(source_root_id, set()).add(str(source))
+                if not add_event_directory(destination, destination_root):
                     return TargetedReconciliationResult(0, (), "deferred")
-                for media_path in descendants:
-                    if yields():
-                        return TargetedReconciliationResult(0, (), "deferred")
-                    if belongs(media_path, destination_root):
-                        active_targets.append((media_path, destination_root))
             else:
                 if is_supported_media(source):
                     deleted_paths += (source,)
-                if is_supported_media(destination):
-                    active_targets.append((destination, destination_root))
+                    cue_changed_paths_by_root.setdefault(source_root_id, set()).add(str(source))
+                add_event_file(destination, destination_root)
                 if not is_supported_media(source) and not is_supported_media(destination):
                     continue
             normalized_moves.append(
@@ -237,7 +316,13 @@ class TargetedLibraryReconciler:
 
         if self._stop_event.is_set():
             return TargetedReconciliationResult(0, (), "cancelled")
-        if not active_targets and not deleted_paths and not deleted_subtrees and not normalized_moves:
+        if self._folder_file_counts is not None:
+            # Every changed folder, including one where only a cover, CUE sheet or other non-audio file changed.
+            self._folder_file_counts.record_request(request, folder_reading)
+        has_inventory_work = bool(
+            active_targets or cue_paths or deleted_paths or deleted_cue_paths or deleted_subtrees or normalized_moves
+        )
+        if not has_inventory_work and not normalization_paths:
             return TargetedReconciliationResult(0, ())
 
         expanded_targets: list[tuple[Path, dict[str, object]]] = list(active_targets)
@@ -253,14 +338,25 @@ class TargetedLibraryReconciler:
                 (str(matched_root.get("id") or ""), album_directory),
                 (album_directory, matched_root),
             )
+        # Each listed folder's CUE sheets, so reading a file's CUE album tags lists no folder again.
+        folder_cue_sheets: dict[str, tuple[Path, ...]] = {}
         for album_directory, matched_root in affected_directories.values():
             if yields():
                 return TargetedReconciliationResult(0, (), "deferred")
+            listed_cue_sheets: dict[str, tuple[Path, ...]] = {}
             expanded_targets.extend(
                 (media_path, matched_root)
-                for media_path in self._supported_album_media(album_directory)
+                for media_path in self._supported_album_media(
+                    album_directory, cue_extensions=cue_extensions, cue_sheets=listed_cue_sheets,
+                )
                 if belongs(media_path, matched_root)
             )
+            folder_cue_sheets.update(listed_cue_sheets)
+            for cue_path in listed_cue_sheets.get(str(album_directory), ()):
+                if belongs(cue_path, matched_root):
+                    cue_paths.setdefault(
+                        str(_library_path(cue_path, root_path(matched_root))), (cue_path, matched_root),
+                    )
         active_targets = expanded_targets
 
         folder_cover_cache: dict[str, object] = {}
@@ -292,10 +388,33 @@ class TargetedLibraryReconciler:
             )
         prepared_ms = (perf_counter() - pass_started) * 1000
         try:
-            disposition = self._stable_targets_disposition(active_by_path) if require_stable_writes else (
-                "cancelled" if self._stop_event.is_set() else "ready")
+            if require_stable_writes:
+                disposition, stable_signatures = self._stable_targets_disposition(
+                    {*active_by_path, *cue_paths}, optional_paths=normalization_paths,
+                )
+            else:
+                disposition, stable_signatures = ("cancelled" if self._stop_event.is_set() else "ready"), {}
             if disposition != "ready":
                 return TargetedReconciliationResult(0, (), disposition)
+            if prepare_stable_file is not None:
+                for key, path in sorted(
+                    normalization_paths.items(), key=lambda item: item[0].casefold(),
+                ):
+                    if self._stop_event.is_set():
+                        return TargetedReconciliationResult(0, (), "cancelled")
+                    signature = stable_signatures.get(Path(key))
+                    if signature is None:
+                        continue
+                    try:
+                        prepare_stable_file(path, signature, self._stop_event.is_set)
+                    except Exception:
+                        logging.getLogger(__name__).warning(
+                            "Unable to prepare a stable library file.", exc_info=True,
+                        )
+                    if self._stop_event.is_set():
+                        return TargetedReconciliationResult(0, (), "cancelled")
+            if not has_inventory_work:
+                return TargetedReconciliationResult(0, ())
             exception_overrides = (
                 dict(self._exception_overrides_provider() or {})
                 if self._exception_overrides_provider is not None
@@ -318,8 +437,12 @@ class TargetedLibraryReconciler:
                 if interrupted is not None and interrupted():
                     return TargetedReconciliationResult(0, (), "deferred")
                 entry = _unchanged_persisted_entry(persisted_entries.get(str(path)), path)
+                if entry is not None and folder_cue_sheets.get(str(path.parent)) and entry_awaits_cue_album_tags(entry):
+                    # An untagged image indexed before its CUE sheet takes the sheet's album and artist (CUE-ARTIST-01).
+                    entry = None
                 if entry is None:
-                    entry = self._metadata_reader(path)
+                    with known_cue_sheets(folder_cue_sheets):
+                        entry = self._metadata_reader(path)
                 enriched = enrich_library_file_entry(
                     entry,
                     path=path,
@@ -372,6 +495,38 @@ class TargetedLibraryReconciler:
                     root_id=root_id,
                     conflicts=identity_conflicts,
                 )
+            cue_candidates_by_root: dict[str, list[object]] = {}
+            discovery_paths_by_root: dict[int, list[Path]] = {}
+            for cue_path, matched_root in cue_paths.values():
+                discovery_paths_by_root.setdefault(id(matched_root), []).append(cue_path)
+                cue_changed_paths_by_root.setdefault(str(matched_root.get("id") or ""), set()).add(str(cue_path))
+            for path in active_entries:
+                discovery_paths_by_root.setdefault(id(active_by_path[path][1]), []).append(Path(path))
+            for candidate_root in root_definitions:
+                discovery_paths = discovery_paths_by_root.get(id(candidate_root))
+                if not discovery_paths:
+                    continue
+                candidate_root_id = str(candidate_root.get("id") or "")
+                candidates = discover_cue_sources(
+                    root_path(candidate_root),
+                    discovery_paths,
+                    metadata_by_path=active_entries,
+                    supported_extensions=supported_extensions,
+                    max_bytes=int(self._config.get("CUE_MAX_BYTES", 1024 * 1024)),
+                    root_id=candidate_root_id,
+                    root_is_resolved=True,
+                )
+                if candidates:
+                    cue_candidates_by_root.setdefault(candidate_root_id, []).extend(candidates)
+            cue_changed_paths_by_root = {key: paths for key, paths in cue_changed_paths_by_root.items() if paths}
+            reconcile_cue_sources = getattr(self._repository, "reconcile_cue_sources", None)
+            if callable(reconcile_cue_sources):
+                for candidate_root_id in sorted(set(cue_candidates_by_root) | set(cue_changed_paths_by_root)):
+                    reconcile_cue_sources(
+                        root_id=candidate_root_id,
+                        candidates=tuple(cue_candidates_by_root.get(candidate_root_id, ())),
+                        changed_paths=tuple(sorted(cue_changed_paths_by_root.get(candidate_root_id, ()))),
+                    )
             result = TargetedReconciliationResult(
                 int(persisted.get("inventory_mutation_revision") or 0),
                 tuple(
@@ -416,28 +571,43 @@ class TargetedLibraryReconciler:
             if callable(release):
                 release()
 
-    def _stable_targets_disposition(self, paths: Iterable[str]) -> str:
-        targets = tuple(sorted((Path(path) for path in paths), key=lambda path: str(path).casefold()))
+    def _stable_targets_disposition(
+        self, paths: Iterable[str], *, optional_paths: Iterable[str] = (),
+    ) -> tuple[str, dict[Path, tuple[int, int]]]:
+        required = {Path(path) for path in paths}
+        targets = tuple(sorted(
+            required | {Path(path) for path in optional_paths},
+            key=lambda path: str(path).casefold(),
+        ))
         if not targets:
-            return "cancelled" if self._stop_event.is_set() else "ready"
+            return ("cancelled" if self._stop_event.is_set() else "ready"), {}
         previous: dict[Path, tuple[int, int]] = {}
+        stable: dict[Path, tuple[int, int]] = {}
         for attempt in range(self._max_stable_attempts):
             current: dict[Path, tuple[int, int]] = {}
             for path in targets:
                 if self._stop_event.is_set():
-                    return "cancelled"
+                    return "cancelled", {}
                 try:
                     current[path] = _stat_signature(self._stat_path(path))
                 except OSError:
-                    # Never turn a failed expansion read into a partial album
-                    # rebuild or a destructive move/deletion publication.
+                    # Required audio must remain a complete album snapshot.
+                    # Optional images never veto inventory publication.
                     continue
-            if len(current) == len(targets) and current == previous:
-                return "ready"
+            if self._stop_event.is_set():
+                return "cancelled", {}
+            stable = {
+                path: signature for path, signature in current.items()
+                if previous.get(path) == signature
+            }
+            if (required and required <= stable.keys()) or len(stable) == len(targets):
+                return "ready", stable
             previous = current
             if attempt + 1 < self._max_stable_attempts:
                 self._wait(self._stable_sample_interval)
-        return "cancelled" if self._stop_event.is_set() else "stable_write_unavailable"
+        if self._stop_event.is_set():
+            return "cancelled", {}
+        return ("stable_write_unavailable", {}) if required else ("ready", stable)
 
     def _root_by_id(
         self,
@@ -453,7 +623,15 @@ class TargetedLibraryReconciler:
             None,
         )
 
-    def _supported_album_media(self, directory: Path) -> tuple[Path, ...]:
+    def _supported_album_media(
+        self,
+        directory: Path,
+        *,
+        cue_extensions: AbstractSet[str] = frozenset(),
+        cue_sheets: dict[str, tuple[Path, ...]] | None = None,
+    ) -> tuple[Path, ...]:
+        """The album's media, disc folders included. With ``cue_sheets``, the same single listing
+        per folder also records each listed folder's CUE sheets there."""
         from music_app.services.library import _DISC_FOLDER_RE
 
         supported = {
@@ -463,31 +641,47 @@ class TargetedLibraryReconciler:
         if not supported or not directory.is_dir():
             return ()
         media_paths: list[Path] = []
-        for candidate in directory.iterdir():
-            if candidate.is_file() and candidate.suffix.casefold() in supported:
-                media_paths.append(candidate)
-            elif candidate.is_dir() and _DISC_FOLDER_RE.search(candidate.name):
-                media_paths.extend(
-                    media_path
-                    for media_path in candidate.iterdir()
-                    if media_path.is_file()
-                    and media_path.suffix.casefold() in supported
-                )
+
+        def list_folder(folder: Path, *, disc_folders: bool) -> None:
+            sheets: list[Path] = []
+            for candidate in folder.iterdir():
+                suffix = candidate.suffix.casefold()
+                if suffix in supported and candidate.is_file():
+                    media_paths.append(candidate)
+                elif suffix in cue_extensions and candidate.is_file():
+                    sheets.append(candidate)
+                elif disc_folders and candidate.is_dir() and _DISC_FOLDER_RE.search(candidate.name):
+                    list_folder(candidate, disc_folders=False)
+            if cue_sheets is not None:
+                cue_sheets[str(folder)] = tuple(sheets)
+
+        list_folder(directory, disc_folders=True)
         return tuple(media_paths)
 
     def _supported_media_descendants(
-        self, directory: Path, interrupted: Callable[[], bool] | None = None,
+        self,
+        directory: Path,
+        interrupted: Callable[[], bool] | None = None,
+        *,
+        extensions: set[str] | None = None,
+        folder_reading: FolderReading | None = None,
     ) -> tuple[Path, ...] | None:
-        """Every supported media file under ``directory``; None once ``interrupted`` says so,
-        never an empty result a caller could publish as the subtree's deletion."""
-        supported = {
+        """Every supported media file under ``directory`` (or every file with one of ``extensions``);
+        None once ``interrupted`` says so, never an empty result a caller could publish as the subtree's
+        deletion. ``folder_reading`` receives the audio and other files of each folder listed, and the
+        whole subtree once the walk finished."""
+        audio_extensions = {
             str(extension).casefold()
             for extension in self._config.get("SUPPORTED_EXTENSIONS", ())
         }
+        supported = extensions if extensions is not None else audio_extensions
+        optional_extensions = supported - audio_extensions if audio_extensions else set()
         if not supported or not directory.is_dir():
             return ()
         paths: list[Path] = []
         pending = [directory]
+        walk_started = utc_now()
+        uncounted = False
         while pending:
             if self._stop_event.is_set():
                 return ()
@@ -495,14 +689,43 @@ class TargetedLibraryReconciler:
             # subtree appear empty. Publication requires complete enumeration.
             if interrupted is not None and interrupted():
                 return None
-            with os.scandir(pending.pop()) as entries:
+            folder = pending.pop()
+            listed_at = utc_now()
+            audio = other = 0
+            counted = folder_reading is not None
+            with os.scandir(folder) as entries:
                 for entry in entries:
                     if self._stop_event.is_set():
                         return ()
                     if entry.is_dir(follow_symlinks=False):
                         pending.append(Path(entry.path))
-                    elif Path(entry.name).suffix.casefold() in supported and entry.is_file():
-                        paths.append(Path(entry.path))
+                        continue
+                    suffix = Path(entry.name).suffix.casefold()
+                    if counted:
+                        try:
+                            if entry.is_file(follow_symlinks=False):
+                                audio += suffix in audio_extensions
+                                other += suffix not in audio_extensions
+                        except OSError:
+                            # Not counted: the folder keeps its stored counts and its subtree its rows.
+                            counted = False
+                            uncounted = True
+                    if suffix in supported:
+                        try:
+                            is_file = entry.is_file()
+                        except OSError:
+                            if suffix not in optional_extensions:
+                                raise
+                            logging.getLogger(__name__).warning(
+                                "Unable to inspect an optional library image.", exc_info=True,
+                            )
+                            continue
+                        if is_file:
+                            paths.append(Path(entry.path))
+            if counted:
+                folder_reading.counts[str(folder)] = (audio, other, listed_at)
+        if folder_reading is not None and not uncounted:
+            folder_reading.replaced[str(directory)] = walk_started
         return tuple(paths)
 
 

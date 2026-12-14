@@ -27,7 +27,7 @@ def _credit(*names):
             for index, name in enumerate(names)]
 
 
-def _client(credited, *, by_name=False, remote=TRACKS):
+def _client(credited, *, by_name=False, remote=TRACKS, aliases=()):
     """MusicBrainz with one release credited to ``credited``, found by the title-alone search,
     or ``by_name`` by the search with the local name, which MusicBrainz matched on that name."""
     def get_json(url, _agent, **_kwargs):
@@ -46,18 +46,21 @@ def _client(credited, *, by_name=False, remote=TRACKS):
                          "recording": {"id": f"00000000-0000-4000-8000-0000000002{number:02d}", "title": title,
                                        "length": seconds * 1000}}
                         for number, (title, seconds) in enumerate(remote, start=1)]}]}, OK
+        if "/artist/" in parsed.path:
+            return {"id": parsed.path.rsplit("/", 1)[-1], "name": credited[0],
+                    "aliases": [{"name": alias, "primary": False} for alias in aliases]}, OK
         if parsed.path.endswith(f"/release-group/{GROUP}"):
             return {"id": GROUP, "title": "Don't Know Why", "primary-type": "Single", "first-release-date": "2002"}, OK
         raise AssertionError(f"unexpected request {url}")
     return MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)
 
 
-def _resolve(local_name, credited, *, by_name=False, remote=TRACKS):
+def _resolve(local_name, credited, *, by_name=False, remote=TRACKS, aliases=()):
     context = {"local_name": local_name, "artist_mbid": None, "albums": [{
         "id": 1, "title": "Don't Know Why", "year": 2002, "tracks": [
             {"title": title, "duration_seconds": seconds, "disc_number": 1, "track_number": number}
             for number, (title, seconds) in enumerate(TRACKS, start=1)]}]}
-    [album] = resolve_album_releases(context, client=_client(credited, by_name=by_name, remote=remote))["albums"]
+    [album] = resolve_album_releases(context, client=_client(credited, by_name=by_name, remote=remote, aliases=aliases))["albums"]
     return album
 
 
@@ -82,8 +85,14 @@ def test_another_artists_release_that_differs_in_any_song_or_length_is_never_acc
 
 
 def test_a_release_the_name_search_found_is_accepted_under_another_credited_name():
-    # The search with the name "Kitaro" found the release; its credit reads 喜多郎.
-    assert _resolve("Kitaro", ["喜多郎"], by_name=True)["state"] == "release"
+    # The search with the name "Kitaro" found the release; its credit reads 喜多郎, an artist
+    # MusicBrainz also knows as Kitaro.
+    assert _resolve("Kitaro", ["喜多郎"], by_name=True, aliases=["Kitaro"])["state"] == "release"
+
+
+def test_a_release_the_name_search_found_under_an_unrelated_credit_needs_every_song_and_length():
+    other = _resolve("Kitaro", ["Norah Jones"], by_name=True, remote=[TRACKS[0], ("Shoulder Moon", 199)])
+    assert (other["state"], other["diagnostic"]) == ("unresolved", "artist_differs")
 
 
 def test_a_release_credited_to_the_local_artist_is_accepted():

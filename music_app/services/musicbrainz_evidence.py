@@ -32,6 +32,8 @@ _EDITION_SUFFIX = re.compile(
     r"(?:\s+(?:\d+(?:th|st|nd|rd)?\s+anniversary|remaster(?:ed)?|deluxe|expanded|edition|reissue|"
     r"bonus\s+tracks?|special|limited|collector'?s?|version|\d{4}))+$"
 )
+# A trailing format word is no title difference: "Omnimantia" and "Omnimantia EP".
+_FORMAT_SUFFIX = re.compile(r"(?<=\S)\s+(?:ep|lp|single)$")
 _BRACKETS = re.compile(r"[\(\[\{「『【〈《]([^\)\]\}」』】〉》]*)[\)\]\}」』】〉》]")
 _SUBTITLE_SEPARATORS = (":", " - ", " – ", " — ", "～", "〜")
 _NUMBER_WORDS = {word: index for index, word in enumerate(
@@ -163,7 +165,7 @@ def title_keys(title: object, artist_names: tuple[str, ...] = ()) -> set[str]:
     keys: set[str] = set()
     for form in forms:
         folded = fold(form)
-        for text in {folded, _EDITION_SUFFIX.sub("", folded)}:
+        for text in {folded, _EDITION_SUFFIX.sub("", folded), _FORMAT_SUFFIX.sub("", folded)}:
             if not text:
                 continue
             found = {text, _numbers_as_digits(text)}
@@ -317,7 +319,7 @@ def ranked_title_matches(local_title: object, groups: list[tuple[dict, set[str]]
     return sorted(matches, key=lambda item: (TITLE_RANK[item[1]], fold(item[0].get("title")) != local_folded))
 
 
-def _year(value: object) -> int | None:
+def year_of(value: object) -> int | None:
     match = re.match(r"\s*(\d{4})", str(value or ""))
     return int(match.group(1)) if match else None
 
@@ -373,7 +375,7 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
     "tracks_differ" when its fetched tracks agree on neither titles nor lengths.
     """
     signals: set[str] = set()
-    local_year, remote_year = _year(local_album.get("year")), _year(remote.get("first_release_date"))
+    local_year, remote_year = year_of(local_album.get("year")), year_of(remote.get("first_release_date"))
     if local_year and remote_year and abs(local_year - remote_year) <= 1:
         signals.add("year")
     local_tracks = [track for track in local_album.get("tracks") or [] if isinstance(track, dict)]

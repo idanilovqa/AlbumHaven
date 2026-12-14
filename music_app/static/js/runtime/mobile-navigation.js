@@ -79,7 +79,7 @@ function syncMobilePageShell() {
     const summary = document.getElementById('mobile-page-summary');
     summary.textContent = active.subtitle;
     if (active.romanized) { const romanized = document.createElement('span'); romanized.className = 'mobile-page-romanized'; romanized.textContent = `(${active.romanized})`; summary.appendChild(romanized); }
-    if (active.genre) { const genre = document.createElement('span'); genre.className = 'ui-metadata-pill ui-metadata-pill--violet mobile-page-genre'; genre.textContent = active.genre; summary.append(' ', genre); }
+    if (active.genre) { const genre = document.createElement('span'); genre.className = 'ui-metadata-pill ui-metadata-pill--violet ui-metadata-pill--genre mobile-page-genre'; genre.textContent = active.genre; summary.append(' ', genre); }
     if (active.loopCount) { const count = document.createElement('span'); count.className = 'mobile-loop-count'; count.textContent = active.loopCount; summary.appendChild(count); }
   }
   syncAlbumHavenDocumentTitle();

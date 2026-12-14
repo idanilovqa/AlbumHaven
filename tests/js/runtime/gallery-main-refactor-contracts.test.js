@@ -877,17 +877,19 @@ test('current GalleryBar owner keeps desktop and mobile metadata to two lines wi
   assert.match(galleryMainInteractionsSource, /buildGalleryArtistInfoMetadataHtml\(group\.artist_musicbrainz\)/);
 
   assert.match(buttonComponentCssSource, /\.ui-metadata-pill\s*\{[^}]*display:\s*inline-flex/s);
-  assert.match(buttonComponentCssSource, /\.ui-metadata-pill--genre\s*\{[^}]*background:\s*#11202a[^}]*border[^;]*#4199c3[^}]*color:\s*#8bd9ff/is);
+  // Genre pills share the violet option (owner choice B); the genre class only marks them and has no colour.
+  assert.doesNotMatch(buttonComponentCssSource, /\.ui-metadata-pill--genre\s*\{/);
+  assert.doesNotMatch(buttonComponentCssSource, /#4199c3|#8bd9ff/);
   // Country pill: the owner-approved violet (2026-11-07), as tokens with a light-theme variant.
-  assert.match(buttonComponentCssSource, /\.ui-metadata-pill--country\s*\{[^}]*--ui-metadata-pill-country-fill:\s*#1c1730;[^}]*--ui-metadata-pill-country-border:\s*#8b6fd6;[^}]*--ui-metadata-pill-country-ink:\s*#cbb8ff;[^}]*background:\s*var\(--ui-metadata-pill-country-fill\)/s);
-  assert.match(buttonComponentCssSource, /:root\[data-appearance-mode='light'\] \.ui-metadata-pill--country\s*\{[^}]*--ui-metadata-pill-country-fill:\s*#f1ecfd;[^}]*--ui-metadata-pill-country-ink:\s*#4a2e99;/s);
+  assert.match(buttonComponentCssSource, /\.ui-metadata-pill--country,\s*\.ui-metadata-pill--violet\s*\{[^}]*--ui-metadata-pill-country-fill:\s*#1c1730;[^}]*--ui-metadata-pill-country-border:\s*#8b6fd6;[^}]*--ui-metadata-pill-country-ink:\s*#cbb8ff;[^}]*background:\s*var\(--ui-metadata-pill-country-fill\)/s);
+  assert.match(buttonComponentCssSource, /:root\[data-appearance-mode='light'\] :is\(\.ui-metadata-pill--country, \.ui-metadata-pill--violet\)\s*\{[^}]*--ui-metadata-pill-country-fill:\s*#f1ecfd;[^}]*--ui-metadata-pill-country-ink:\s*#4a2e99;/s);
   assert.doesNotMatch(galleryMainCssSource, /ui-metadata-pill--country/, 'no page-local country colour');
   assert.match(markup, /data-gallery-context-metadata><span class="gallery-bar__artist-country"><span class="ui-metadata-pill ui-metadata-pill--country">Russia<\/span><\/span><\/span>/,
     'the first line ends with the country pill');
   // Owner (ARTIST-HEADER-LABELS, 2026-11-24): the phone's second line is the count and only the top genre.
-  assert.match(markup, /data-gallery-context-mobile-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--genre">Heavy Metal<\/span><\/span><\/span><\/span>/,
+  assert.match(markup, /data-gallery-context-mobile-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--violet ui-metadata-pill--genre">Heavy Metal<\/span><\/span><\/span><\/span>/,
     'mobile line two carries the count and only the top genre');
-  assert.match(markup, /data-gallery-context-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--genre">Heavy Metal<\/span>/,
+  assert.match(markup, /data-gallery-context-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--violet ui-metadata-pill--genre">Heavy Metal<\/span>/,
     'desktop keeps count and ranked genres on its second line');
   assert.doesNotMatch(galleryMainCssSource, /\.gallery-bar__artist-country::before\s*\{[^}]*content:/s);
   // Owner (2026-12-01): one fat dot, owned by the genres group and shown only before a visible genre; no dot
@@ -1042,7 +1044,7 @@ test('GalleryBar shows no genre pill or text for an artist with no genre and nev
     assert.match(noGenre, /ui-metadata-pill--country">Finland</, 'the country pill still shows');
   }
   const withGenre = context.galleryArtistGenrePillsHtml({ genres: ['Genre unavailable', 'power metal'] }).join('');
-  assert.equal(withGenre, '<span class="ui-metadata-pill ui-metadata-pill--genre">power metal</span>');
+  assert.equal(withGenre, '<span class="ui-metadata-pill ui-metadata-pill--violet ui-metadata-pill--genre">power metal</span>');
 
   const family = buildGalleryBarHtml({
     contextKind: 'family', primaryArtist: 'Kipelov', artistCount: 2, albumCount: 6,

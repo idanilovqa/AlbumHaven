@@ -609,7 +609,7 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   const sourceMarkersHtml = String(config.sourceMarkersHtml || '');
   // The album's genre (the gallery card's value) beside its type, in the violet tone: blue is the type's.
   const genre = String(config.genre || '').trim();
-  const genreHtml = genre ? `<span class="ui-metadata-pill ui-metadata-pill--violet album-details-header__genre">${escapeHtml(genre)}</span>` : '';
+  const genreHtml = genre ? `<span class="ui-metadata-pill ui-metadata-pill--violet ui-metadata-pill--genre">${escapeHtml(genre)}</span>` : '';
   const tagHtml = sourceMarkersHtml + tagParts.join('');
   const compactIdentity = [artist, album, year].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
   const stackedPrimary = [artist, album].filter(Boolean).join(' <span aria-hidden="true">•</span> ');

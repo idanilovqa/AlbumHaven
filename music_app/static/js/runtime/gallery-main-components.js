@@ -73,7 +73,7 @@ function galleryArtistGenrePillsHtml(artistMusicBrainz) {
   return (Array.isArray(artistMusicBrainz?.genres) ? artistMusicBrainz.genres : [])
     .map((genre) => String(genre || '').trim())
     .filter((genre) => genre && genre !== 'Genre unavailable')
-    .map((genre) => `<span class="ui-metadata-pill ui-metadata-pill--genre">${escapeHtml(genre)}</span>`);
+    .map((genre) => `<span class="ui-metadata-pill ui-metadata-pill--violet ui-metadata-pill--genre">${escapeHtml(genre)}</span>`);
 }
 
 // The gallery bar wraps each pill for its header fit.
@@ -509,5 +509,5 @@ function buildGalleryCardInfoHtml(config = {}) {
   const title = config.openAttributes
     ? `<button class="album-open-trigger album-title-button" type="button" tabindex="-1" aria-label="${escapeHtml(config.title || '')}" ${config.openAttributes}><span data-gallery-metadata-text>${escapeHtml(config.title || '')}</span></button>`
     : escapeHtml(config.title || '');
-  return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row">${titleLatin ? `<div class="album-subtitle gallery-card__title-latin"><span class="gallery-artist-romanized">(${escapeHtml(titleLatin)})</span></div>` : ''}<div class="album-subtitle gallery-card__metadata"${romanized ? ` title="${escapeHtml(romanized)}"` : ''}>${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span><span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div>${genre ? `<div class="gallery-card__genre"><span class="ui-metadata-pill ui-metadata-pill--genre">${escapeHtml(genre)}</span></div>` : ''}</div>`;
+  return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row">${titleLatin ? `<div class="album-subtitle gallery-card__title-latin"><span class="gallery-artist-romanized">(${escapeHtml(titleLatin)})</span></div>` : ''}<div class="album-subtitle gallery-card__metadata"${romanized ? ` title="${escapeHtml(romanized)}"` : ''}>${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span><span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div>${genre ? `<div class="gallery-card__genre"><span class="ui-metadata-pill ui-metadata-pill--violet ui-metadata-pill--genre">${escapeHtml(genre)}</span></div>` : ''}</div>`;
 }

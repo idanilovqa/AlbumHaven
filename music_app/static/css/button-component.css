@@ -344,9 +344,8 @@ font-weight: 700;
 line-height: 1.2;
 white-space: nowrap;
 }
-.ui-metadata-pill--genre { background: #11202a; border: 1px solid #4199c3; color: #8bd9ff; }
-/* Country: owner-approved violet (2026-11-07). Text contrast 9.7:1 dark, 8.5:1 light. The violet tone also marks
-   an album's genre in Album Details, where blue is the album type's. */
+/* Country: owner-approved violet (2026-11-07). Text contrast 9.7:1 dark, 8.5:1 light. Every genre pill (gallery
+   cards and header, Artist Info, Album Details) takes this violet option too; blue is the album type's. */
 .ui-metadata-pill--country,
 .ui-metadata-pill--violet {
 --ui-metadata-pill-country-fill: #1c1730;

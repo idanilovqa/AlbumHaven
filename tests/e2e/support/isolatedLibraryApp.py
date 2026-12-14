@@ -3000,9 +3000,8 @@ def seed_functional_cover_search_cache(
             f"albums before startup; received {len(cache_rows)}."
         )
 
-    from music_app.services.cover_provider_cache import CoverSearchCache, cover_query_key
+    from music_app.services.cover_provider_cache import cover_query_key
 
-    cache = CoverSearchCache(setup_database_url, connect=connect, writable=False)
     seed_time = time.time() if updated_at is None else float(updated_at)
     seeded_keys: list[str] = []
     for artist, album, year, edition in cache_rows:
@@ -3010,23 +3009,27 @@ def seed_functional_cover_search_cache(
         if cache_key in seeded_keys:
             raise RuntimeError(f"functional cover-cache seed key is duplicated: {cache_key}")
         seeded_keys.append(cache_key)
-    # A miss an earlier start of this image seeded and that is still fresh is left as it is, so a
-    # start on a settled image rewrites nothing (P9-CI-033).
-    current = cache.get_many(seeded_keys)
+    # A fresh entry is left as it is, so a start on a settled image rewrites nothing (P9-CI-033) and a
+    # restart keeps what a case recorded (rememberRecentCoverMissesExcept). Only a plain miss for
+    # another edge than this start's automatic pass honours, or one the app recorded itself (its row's
+    # time is the write's, not the payload's, so a reset could not write it back), is the seed's to rewrite.
     seeded: dict[str, float] = {}
     stale: dict[str, float] = {}
-    for cache_key in seeded_keys:
-        entry = current.get(cache_key) or {}
-        seeded_at = entry.get("updated_at")
-        fresh = (
-            entry.get("missing") is True and set(entry) == {"updated_at", "missing"}
-            and isinstance(seeded_at, (int, float)) and 0 <= seed_time - seeded_at < FUNCTIONAL_COVER_MISS_FRESH_SECONDS
-        )
-        seeded[cache_key] = float(seeded_at) if fresh else seed_time
-        if not fresh:
-            stale[cache_key] = seed_time
-    if stale:
-        with connect(setup_database_url) as connection:
+    with connect(setup_database_url) as connection:
+        current = {str(row[0]): (row[1], bool(row[2])) for row in connection.execute(
+            _SELECT_FUNCTIONAL_COVER_ENTRIES_SQL, (seeded_keys,),
+        ).fetchall()}
+        for cache_key in seeded_keys:
+            entry, seed_written = current.get(cache_key) or ({}, False)
+            seeded_at = entry.get("updated_at")
+            fresh = (isinstance(seeded_at, (int, float))
+                     and 0 <= seed_time - seeded_at < FUNCTIONAL_COVER_MISS_FRESH_SECONDS)
+            if fresh and seed_written and entry == functional_cover_miss(seeded_at):
+                seeded[cache_key] = float(seeded_at)
+            elif not fresh or (entry.get("missing") is True
+                               and set(entry) <= {"updated_at", "missing", "minimum_cover_edge"}):
+                seeded[cache_key] = stale[cache_key] = seed_time
+        if stale:
             write_functional_cover_misses(connection, stale)
     return seeded
 
@@ -3046,6 +3049,23 @@ _WRITE_FUNCTIONAL_COVER_MISSES_SQL = """
 """
 
 
+# The seeded keys' unexpired entries, and whether each row is one the seed's writer wrote.
+_SELECT_FUNCTIONAL_COVER_ENTRIES_SQL = """
+    select cache_key, payload,
+           case when jsonb_typeof(payload->'updated_at') = 'number'
+                then updated_at = to_timestamp((payload->>'updated_at')::float8) else false end as seed_written
+    from library.cover_provider_cache_entries
+    where cache_key = any(%s) and (expires_at is null or expires_at > now())
+"""
+
+
+def functional_cover_miss(updated_at: float) -> dict[str, object]:
+    """A seeded "nothing found" that the app's automatic cover pass honours (cover_refresh_jobs._recent_miss)."""
+    from music_app.services.cover_refresh_policy import automatic_cover_repair_minimum_edge
+
+    return {"updated_at": updated_at, "missing": True, "minimum_cover_edge": automatic_cover_repair_minimum_edge()}
+
+
 def write_functional_cover_misses(connection, seeded: dict[str, float]) -> None:
     """Writes the functional seed's provider misses: start-up's seed and the fake provider's reset."""
     from psycopg.types.json import Jsonb
@@ -3053,7 +3073,7 @@ def write_functional_cover_misses(connection, seeded: dict[str, float]) -> None:
     from music_app.services.cover_provider_cache import _entry_expires_at
 
     keys = sorted(seeded)
-    payloads = [{"updated_at": seeded[key], "missing": True} for key in keys]
+    payloads = [functional_cover_miss(seeded[key]) for key in keys]
     connection.execute(_WRITE_FUNCTIONAL_COVER_MISSES_SQL, (
         keys, [Jsonb(payload) for payload in payloads],
         [_entry_expires_at(key, payload) for key, payload in zip(keys, payloads)],
@@ -4623,6 +4643,8 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
         # Owner (2026-11-15): Sandbox2 saves pasted covers slowly; a held gate replays that window for real.
         self.pasted_cover_save_gate = threading.Event()
         self.pasted_cover_save_gate.set()
+        # The next held pasted save fails instead of writing, as a save that breaks on the server does.
+        self.pasted_cover_save_fails = threading.Event()
         # Holds the complete Problematic Files list so a test can prove the bounded page works first.
         self.problematic_complete_list_gate = threading.Event()
         self.problematic_complete_list_gate.set()
@@ -4807,8 +4829,13 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
     def release_cover_lookup_candidate_images(self) -> None:
         self.cover_lookup_candidate_image_gate.set()
 
-    def wait_for_pasted_cover_save(self) -> None:
+    def wait_for_pasted_cover_save(self) -> bool:
+        """Waits for the held save's release; says whether it was released as a failure (and consumes that)."""
         self.pasted_cover_save_gate.wait()
+        if self.pasted_cover_save_fails.is_set():
+            self.pasted_cover_save_fails.clear()
+            return True
+        return False
 
     def wait_for_problematic_complete_list(self) -> None:
         self.problematic_complete_list_gate.wait()
@@ -5149,6 +5176,9 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
         elif action == "hold-pasted-cover-save":
             self.server.pasted_cover_save_gate.clear()
         elif action == "release-pasted-cover-save":
+            self.server.pasted_cover_save_gate.set()
+        elif action == "fail-pasted-cover-save":
+            self.server.pasted_cover_save_fails.set()
             self.server.pasted_cover_save_gate.set()
         elif action == "hold-problematic-complete-list":
             self.server.problematic_complete_list_gate.clear()
@@ -5951,16 +5981,29 @@ class ProviderFixtureService:
         self._thread.start()
 
     def gate_pasted_cover_saves(self) -> None:
-        # The real save still runs and writes the file; it only starts once the test releases the gate.
+        # The real save still runs and writes the file; it only starts once the test releases the gate. Released
+        # with fail-pasted-cover-save, its cover.jpg write fails inside the save's own transaction, so the save
+        # rolls back and answers its own error exactly as a real write failure does.
         from music_app.routes import api_wave_d_asgi_routes
 
         save = api_wave_d_asgi_routes._save_pasted_cover
+        write = api_wave_d_asgi_routes.begin_prepared_remote_cover_promotion
+        failing = threading.local()
 
         def gated_save(*args, **kwargs):
-            self._server.wait_for_pasted_cover_save()
-            return save(*args, **kwargs)
+            failing.write = self._server.wait_for_pasted_cover_save()
+            try:
+                return save(*args, **kwargs)
+            finally:
+                failing.write = False
+
+        def gated_write(*args, **kwargs):
+            if getattr(failing, "write", False):
+                raise OSError("The pasted cover could not be written (E2E fixture).")
+            return write(*args, **kwargs)
 
         api_wave_d_asgi_routes._save_pasted_cover = gated_save
+        api_wave_d_asgi_routes.begin_prepared_remote_cover_promotion = gated_write
 
     def gate_problematic_complete_list(self) -> None:
         # The real complete list is still built and returned; it only starts once the test releases it.

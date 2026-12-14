@@ -1,8 +1,14 @@
 # Changelog
 
-## 0.12.66 - 2026-12-13
+## 0.12.72 - 2026-12-13
 
 - The first tag save after the app starts is no longer slower than the ones after it. That save used to load the readers for every audio format while it wrote the files; the app now loads them in its start-up warm-up. The consecutive-saves timing test FTC-TAGS-032P also waits for that warm-up to finish before its first save, so the first save is not measured against start-up work.
+
+## 0.12.65 - 2026-12-13
+
+- Deleting a pasted cover right after Save, before the save finishes, now removes it for good. When you reopened Cover Look Up while the save was still running, the lookup sometimes knew the album by a different internal name than the save did, so the delete went out at once instead of waiting for the save. The server could not find the file that was not written yet, the delete failed, and the deleted card came back. A delete now always waits for that album's save, whichever way the lookup was reopened. This fixes the intermittent FTC-COVERS-028 failure (an extra cover.jpg card after the delete).
+- Deleting a pasted cover before its save finishes, when that save then fails, no longer brings the pasted card back. The delete waits for the save; after the failure there is no cover.jpg to delete, so the server answers "not found". The lookup used to put back the list from the moment you clicked Delete, pending pasted card included, and selected it again. Now "not found" means the delete stands: the card stays gone, the fallback card stays selected, and no delete error appears (you still see the save's own error). Any other delete failure brings back only the card of the file that is really there, in its old place, and selects it again only then; if the lookup does not know that file, it reads the folder once. The same "not found" rule applies to any delete of a file that is already gone: the card leaves and no error shows.
+- A deleted card no longer reappears while its delete is still waiting for the server. A folder listing that no longer named the file made the lookup forget the deletion, so a later listing that still named it (the folder index can lag) showed the card again. The lookup now forgets a deletion only once no delete of that file is waiting for its answer.
 
 ## 0.12.52 - 2026-12-13
 

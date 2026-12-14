@@ -4,7 +4,8 @@ from __future__ import annotations
 from music_app.services import series_tree_projection
 from music_app.worker import REGISTRY, load_registry
 
-CONFIG = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://series-tree.invalid/db"}
+CONFIG = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://series-tree.invalid/db",
+          series_tree_projection.ENABLED_KEY: "1"}
 
 
 def test_worker_mode_queues_one_keyed_job_on_the_projections_lane(monkeypatch):

@@ -200,6 +200,7 @@ def test_with_the_musicbrainz_worker_off_the_tree_fills_in_the_background_pass_a
     projections pass, which backfills it; the next read is the tree."""
     from music_app.services import series_tree_projection
 
+    monkeypatch.setenv(series_tree_projection.ENABLED_KEY, "1")  # conftest keeps it off elsewhere
     setup_url, _albums = _seed_library(monkeypatch)
     browse = _browse(setup_url)
     assert not browse._config.get("MUSICBRAINZ_ENRICHMENT_ENABLED")

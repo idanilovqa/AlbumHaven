@@ -17,6 +17,7 @@ MusicBrainz worker, which may be off.
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from functools import cache
@@ -33,6 +34,8 @@ BUILDER_VERSION = "1"
 INLINE_ALBUM_LIMIT = 50
 BATCH_SIZE = 500
 JOB_KIND = "series.tree_maintenance"
+# On unless set to 0 (tests: a pass queued by one test's scan must not run inside another's measurement).
+ENABLED_KEY = "ALBUM_HAVEN_SERIES_TREE_PASS_ENABLED"
 
 _EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-series-tree")
 _QUEUED_LOCK = Lock()
@@ -273,8 +276,11 @@ def backfill_batch(connection: Any, *, limit: int = BATCH_SIZE, observed_at: dat
         params = {"library_id": library_id, "builder_version": BUILDER_VERSION, "observed_at": observed_at}
         restarted = connection.execute(_START_BACKFILL_SQL, params).rowcount
         if restarted:
-            # One-time and visible: a new builder version replaces every stored row of the library.
+            # One-time and visible: a new builder version replaces every stored row of the library. It evaluates
+            # every decided album from here on, so the marks made before it are spent; a later change marks again.
             connection.execute("delete from library.series_tree_albums where library_id = %(library_id)s", params)
+            connection.execute("delete from library.series_tree_dirty_albums where library_id = %(library_id)s",
+                               params)
         state = _row(connection.execute(_CLAIM_BACKFILL_SQL, params).fetchone())
         if state.get("completed_at") is not None:
             return None
@@ -304,13 +310,17 @@ def maintain(config: Mapping[str, object], *, report: Callable[[dict[str, object
             checkpoint()
 
 
+def _enabled(config: Mapping[str, object]) -> bool:
+    return str(config.get(ENABLED_KEY, os.environ.get(ENABLED_KEY, "1"))).strip().casefold() not in {"0", "false", "no"}
+
+
 def queue_maintenance(config: Mapping[str, object]) -> None:
     """Queue the background pass: one keyed job upsert in worker mode (a waiting job absorbs this
     request), else this process's single thread, once per database while one waits. Constant work."""
     from music_app.worker import enqueue, web_runs_background
 
     database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
-    if not database_url or config.get("SHARED_LIBRARY_BROWSE_ONLY"):
+    if not database_url or config.get("SHARED_LIBRARY_BROWSE_ONLY") or not _enabled(config):
         return
     if not web_runs_background(config):
         try:

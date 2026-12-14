@@ -117,6 +117,7 @@
     "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-047 opens Edit Tags from the context menu of an album a save just created, with no frame left on its card": 11.6,
     "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-048 keeps every other search match on screen through a merge and an album rename saved from the results": 22.8,
     "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-053 a split and merge round trip opens the release chooser after each split and Cover Look Up after each merge on the first notification click before the files are written and Album Details lists each album with its own track numbers from the first frame": 36.9,
+    "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-065 a split that leaves a missing file unsaved opens the release chooser, and once merged back the notification opens Cover Look Up of the merged album": 30.0,
     "playwright.config.js | functional | ddtStudioRecordsRenderer.spec.js | FTC-TAGS-020 keeps the 60-album DDT gallery stable through Studio Records splits and restores": 132.8,
     "playwright.config.js | functional | duplicateTwinMarker.spec.js | FTC-TAGS-033 Editing an album's tags so its album artist, album and year match another album's shows the two copies as one album card with the Duplicate files marker at once; editing it back shows the two separate album cards again without the marker at once": 63.1,
     "playwright.config.js | functional | editTagsFinishingOverlay.spec.js | FTC-TAGS-043 a save that finishes while a scan holds the library shows its new album name immediately, still shows it after a reload, in a second tab and in Album Details, and keeps it once the library holds it": 75.5,
@@ -148,7 +149,7 @@
     "playwright.config.js | functional | instantReturnHeldConnections.spec.js | FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Offline. Can't load the details, check your network or try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload": 13.4,
     "playwright.config.js | functional | instantReturnOfflineData.spec.js | FTC-IAR-W20 after browsing online, an offline reload still opens every artist and album already seen, by the tree and by scrolling, and their details": 40.9,
     "playwright.config.js | functional | instantReturnRecovery.spec.js | FTC-IAR-W15 offline, album details, an artist and more albums say Offline, and each loads again by itself within 5 s of the network returning, without a reload": 4.9,
-    "playwright.config.js | functional | instantReturnRecovery.spec.js | FTC-IAR-W16 with the server down behind its tunnel (502), album details, an artist and more albums say Offline, and each loads again by itself within 5 s of the server answering, without a reload": 10.5,
+    "playwright.config.js | functional | instantReturnRecovery.spec.js | FTC-IAR-W16 with the server down behind its tunnel (502), album details, an artist and more albums say Server unavailable, and each loads again by itself within 5 s of the server answering, without a reload": 10.5,
     "playwright.config.js | functional | instantReturnSignIn.spec.js | FTC-IAR-W12 signed in and offline at once, a new tab shows the saved library, and more albums show 'Offline. Can't load more albums, check your network or try again later'": 3.6,
     "playwright.config.js | functional | instantReturnSignOut.spec.js | FTC-IAR-W02 signing out deletes the copy; the next start is the sign-in page, never the library": 5.1,
     "playwright.config.js | functional | lastfmProductionPath.spec.js | FTC-PLAYBACK-LASTFM-013 production UI connects and scrobbles through the signed Last.fm provider path": 41.5,
@@ -208,6 +209,7 @@
     "playwright.config.js | functional | looseTracksOwnerDefects.functional.spec.js | FTC-LOOSE-OWNER-004 only a loose track with a real problem shows the problem mark whose hover names the reason and which opens that entry": 5.1,
     "playwright.config.js | functional | looseTracksOwnerDefects.functional.spec.js | FTC-LOOSE-OWNER-005 Loose Tracks redraws as a page through phone and desktop widths while a loose track plays": 8.8,
     "playwright.config.js | functional | looseTracksOwnerDefects.functional.spec.js | FTC-LOOSE-OWNER-006 a loose track deleted on disk leaves the open Loose Tracks page and its count without a reload": 5.2,
+    "playwright.config.js | functional | looseTracksOwnerDefects.functional.spec.js | FTC-LOOSE-OWNER-007 reloading a search that matches albums and loose tracks restores that search and never opens Loose Tracks": 4.8,
     "playwright.config.js | functional | looseTracksScanNote.functional.spec.js | FTC-LOOSE-SCAN-NOTE-001 Loose Tracks notes that a running scan may add tracks and drops the note when it ends": 64.5,
     "playwright.config.js | functional | mobileHomeReset.functional.spec.js | FTC-MOBILE-HOME-001 mobile Home clears an active search and resets the Artists tree": 3.1,
     "playwright.config.js | functional | mobileHomeReset.functional.spec.js | FTC-MOBILE-HOME-002 mobile Home closes Loose Tracks and renders Home": 2,
@@ -362,6 +364,10 @@
     "playwright.cover-rescan.config.js | cover-rescan | coverLookup.spec.js | FTC-COVERS-011 selected local art remains authoritative after rescan and app restart": 78.9,
     "playwright.cover-rescan.config.js | cover-rescan | coverLookup.spec.js | FTC-COVERS-035 persisted notification candidates remain visible and save after app restart": 34.5,
     "playwright.lastfm-auto-timezone.config.js | lastfm-auto-timezone | lastfmAutoTimezone.spec.js | FTC-PLAYBACK-LASTFM-015 browser timezone is auto-detected and persisted exactly once": 4.2,
-    "playwright.non-album-rescan.config.js | non-album-rescan | nonAlbumRarity.spec.js | FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and Album Details": 35
+    "playwright.non-album-rescan.config.js | non-album-rescan | nonAlbumRarity.spec.js | FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and Album Details": 35,
+    "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-066 after a split that leaves a missing file unsaved, choosing Ремиксы2 in the chooser opens Cover Look Up of Ремиксы2": 30.0,
+    "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-067 a lookup on the split album Ремиксы2, merged back, opens Cover Look Up of the merged Ремиксы from its notification on a fresh page": 30.0,
+    "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-068 after a split the chooser lists Ремиксы before Ремиксы2, and once Ремиксы is chosen its notification opens Cover Look Up of Ремиксы again on the same and a fresh page, whose header opens Album Details of Ремиксы": 30.0,
+    "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-069 after a split the chooser lists Ремиксы before Ремиксы2, and once Ремиксы2 is chosen its notification opens Cover Look Up of Ремиксы2 again on the same and a fresh page, whose header opens Album Details of Ремиксы2": 30.0
   }
 }

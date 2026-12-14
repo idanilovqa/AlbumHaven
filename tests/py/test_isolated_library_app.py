@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import ast
 import hashlib
 import http.client
@@ -10,7 +9,6 @@ import math
 import os
 import shutil
 from pathlib import Path, PurePosixPath, PureWindowsPath
-import struct
 import sys
 import threading
 import time
@@ -32,11 +30,12 @@ from music_app.services.cover_provider_matching import album_name_in_alt
 from music_app.services.library import build_albums_from_file_cache
 from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_enrichment import resolve_artist
+from music_app.services.playback_encoded import open_encoded_stream
 from music_app.services.playback_pcm import (
-    PcmDecoderProcess,
     PcmOpenCommand,
     read_native_sample_rate,
 )
+from tests.py.encoded_playback_testing import client_samples
 
 
 LAUNCHER_PATH = Path("tests/e2e/support/isolatedLibraryApp.py")
@@ -386,7 +385,9 @@ def test_a_start_leaves_fresh_seeded_misses_and_rewrites_stale_or_real_answers()
     now = 100_000.0
     fresh = {key: {"updated_at": now - 60, "missing": True} for key in keys}
     seeded, statements, written = _seed_functional_cover_cache(_BASELINE_COVERLESS_ROWS, existing=fresh, updated_at=now)
-    assert seeded == 12 and written == {}
+    assert len(seeded) == 12 and written == {}
+    # A fresh miss keeps its own seed time, which a reset writes back.
+    assert set(seeded.values()) == {now - 60}
     assert not any("insert into" in statement for statement in statements)
 
     mixed = {
@@ -415,7 +416,7 @@ def test_functional_core_seeds_only_the_normal_negative_cover_cache():
         _BASELINE_COVERLESS_ROWS + _PROVIDER_SCENARIO_ROWS, updated_at=1234.5,
     )
 
-    assert seeded == 12
+    assert len(seeded) == 12
     assert len(statements) == 3
     assert statements[0].lstrip().casefold().startswith("select")
     assert not any(token in statements[0].casefold() for token in ("update ", "insert ", "delete "))
@@ -434,7 +435,7 @@ def test_functional_core_cover_cache_accepts_shared_wave_growth():
         updated_at=1234.5,
     )
 
-    assert seeded == 13
+    assert len(seeded) == 13
     assert len(written) == 13
     assert "new destination artist::new coverless album::::2026" in written
     assert "mastodon::crack the skye fixture 07::::2009" not in written
@@ -446,7 +447,7 @@ def test_functional_core_cover_cache_includes_provider_scenarios_for_non_album_r
         _BASELINE_COVERLESS_ROWS + _PROVIDER_SCENARIO_ROWS, updated_at=1234.5, preserve_provider_scenarios=False,
     )
 
-    assert seeded == 14
+    assert len(seeded) == 14
     assert "mastodon::crack the skye fixture 07::::2009" in written
     assert "mastodon::crack the skye fixture 08::::2009" in written
 
@@ -473,38 +474,25 @@ def test_functional_core_cover_cache_rejects_missing_baseline_rows():
 
 
 def decode_sample_probe(path: Path, *, frame_count: int = 256) -> dict[str, object]:
-    async def scenario() -> dict[str, object]:
-        decoder = await PcmDecoderProcess.start(
-            PcmOpenCommand(
-                generation=1,
-                stream_id=1,
-                role="current",
-                path=path,
-                start_frame=0,
-                sample_rate=read_native_sample_rate(path),
-                provisional_duration_seconds=60.0,
-            )
-        )
-        decoder.grant_credit(frame_count)
-        pcm = bytearray()
-        try:
-            while len(pcm) < frame_count * 8:
-                chunk = await decoder.read_credited_frames(
-                    max_frames=frame_count - (len(pcm) // 8)
-                )
-                if chunk.frame_count == 0:
-                    break
-                pcm.extend(chunk.pcm)
-        finally:
-            await decoder.cancel()
-        samples = struct.unpack(f"<{len(pcm) // 4}f", pcm)
-        return {
-            "frame_count": len(samples) // 2,
-            "samples": samples,
-            "peak": max((abs(sample) for sample in samples), default=0.0),
-        }
-
-    result = asyncio.run(scenario())
+    command = PcmOpenCommand(
+        generation=1,
+        stream_id=1,
+        role="current",
+        path=path,
+        start_frame=0,
+        sample_rate=read_native_sample_rate(path),
+        provisional_duration_seconds=60.0,
+        end_frame=frame_count,
+    )
+    _stream, decoded = client_samples(
+        open_encoded_stream(command, codecs=frozenset({"flac"}), quality="original")
+    )
+    samples = tuple(decoded)
+    result = {
+        "frame_count": len(samples) // 2,
+        "samples": samples,
+        "peak": max((abs(sample) for sample in samples), default=0.0),
+    }
     assert result["frame_count"] == frame_count
     assert all(math.isfinite(sample) for sample in result["samples"])
     assert result["peak"] > 0.001
@@ -1765,9 +1753,11 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
             _cover_specs,
             *,
             cover_cache_database_url=None,
+            cover_cache_seeded=None,
             derivative_root=None,
         ):
             assert cover_cache_database_url == "setup"
+            assert isinstance(cover_cache_seeded, dict)
             assert derivative_root == temp_root / "provider-artwork"
             events.append("provider.create")
 
@@ -1782,6 +1772,9 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
 
         def gate_cover_lookup_gallery(self):
             events.append("provider.gate-cover-lookup-gallery")
+
+        def defer_library_loose_tracks_answers(self):
+            events.append("provider.defer-library-loose-tracks-answers")
 
         def stop(self):
             events.append("provider.stop")
@@ -1910,6 +1903,7 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
             "app.prepare-to-serve",
             "provider.gate-problematic-complete-list",
             "provider.gate-cover-lookup-gallery",
+            "provider.defer-library-loose-tracks-answers",
             "server.run",
             "provider.stop",
             "database.reset",
@@ -1993,9 +1987,11 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
             cover_specs,
             *,
             cover_cache_database_url=None,
+            cover_cache_seeded=None,
             derivative_root=None,
         ):
             assert cover_cache_database_url == "setup"
+            assert isinstance(cover_cache_seeded, dict)
             assert derivative_root == temp_root / "provider-artwork"
             events.append("provider.create")
             provider_specs.extend(dict(spec) for spec in cover_specs)
@@ -2011,6 +2007,9 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
 
         def gate_cover_lookup_gallery(self):
             events.append("provider.gate-cover-lookup-gallery")
+
+        def defer_library_loose_tracks_answers(self):
+            events.append("provider.defer-library-loose-tracks-answers")
 
         def stop(self):
             events.append("provider.stop")
@@ -2159,6 +2158,7 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
             "app.prepare-to-serve",
             "provider.gate-problematic-complete-list",
             "provider.gate-cover-lookup-gallery",
+            "provider.defer-library-loose-tracks-answers",
             "server.run",
             "provider.stop",
             "lock.release",
@@ -2181,6 +2181,7 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
             "app.prepare-to-serve",
             "provider.gate-problematic-complete-list",
             "provider.gate-cover-lookup-gallery",
+            "provider.defer-library-loose-tracks-answers",
             "server.run",
             "provider.stop",
             "lock.release",
@@ -4863,11 +4864,16 @@ def test_provider_fixture_mode_change_invalidates_the_scenario_cover_cache(tmp_p
     cover_path.write_bytes(b"fixture-image")
     other_art_path = tmp_path / "fixture-other-art.jpg"
     other_art_path.write_bytes(b"fixture-other-art-image")
-    statements: list[tuple[str, str]] = []
+    statements: list[str] = []
+    written: list[dict] = []
+    seeded = {"seeded::miss::::2026": 1.5}
+    frozen = [("seeded::miss::::2026", '{"missing": true, "updated_at": 1.5}', "updated", "expires")]
+    stored = list(frozen)
+    scope_holds_seeded_key = {"on": False}
 
     class Connection:
-        def __init__(self, url):
-            self.url = url
+        def __init__(self, _url):
+            pass
 
         def __enter__(self):
             return self
@@ -4875,8 +4881,16 @@ def test_provider_fixture_mode_change_invalidates_the_scenario_cover_cache(tmp_p
         def __exit__(self, *_args):
             return False
 
-        def execute(self, statement):
-            statements.append((self.url, statement))
+        def execute(self, statement, params=None):
+            statements.append(statement)
+            if statement.startswith("delete"):
+                if not scope_holds_seeded_key["on"]:
+                    stored.clear()
+            elif "insert into library.cover_provider_cache_entries" in statement:
+                keys, payloads, _expiries = params
+                written.append({key: payload.obj for key, payload in zip(keys, payloads)})
+                stored[:] = list(frozen)
+            return type("Result", (), {"fetchall": lambda _self: list(stored)})()
 
     import psycopg
 
@@ -4894,17 +4908,37 @@ def test_provider_fixture_mode_change_invalidates_the_scenario_cover_cache(tmp_p
             "height": 1200,
         }],
         cover_cache_database_url="postgresql://fixture-setup",
+        cover_cache_seeded=seeded,
     )
 
     service.start()
     try:
+        delete = ("delete from library.cover_provider_cache_entries"
+                  " where (payload->>'e2e_rescan_scope') is distinct from 'true'")
+        statements.clear()
         service._server.set_cover_lookup_mode("automatic-scan")
         # Every provider answer goes, except the "nothing found" a case recorded to keep its rescans on its own albums.
-        assert statements == [(
-            "postgresql://fixture-setup",
-            "delete from library.cover_provider_cache_entries"
-            " where (payload->>'e2e_rescan_scope') is distinct from 'true'",
-        )]
+        assert statements == [delete]
+        assert written == []
+        # A reset to the start mode writes the seed's misses back through the seed's own writer, then checks
+        # the rows equal those the fixture started with.
+        service._server.set_cover_lookup_mode("no-results")
+        assert statements[1] == delete
+        assert statements[2].startswith("select cache_key from library.cover_provider_cache_entries")
+        assert statements[3] == isolatedLibraryApp._WRITE_FUNCTIONAL_COVER_MISSES_SQL
+        assert statements[4].startswith("select cache_key, payload::text")
+        assert written == [{"seeded::miss::::2026": {"updated_at": 1.5, "missing": True}}]
+        # A seeded key a case's rescan scope still holds (its row survives the delete) is left alone.
+        statements.clear()
+        scope_holds_seeded_key["on"] = True
+        service._server.set_cover_lookup_mode("no-results")
+        scope_holds_seeded_key["on"] = False
+        assert isolatedLibraryApp._WRITE_FUNCTIONAL_COVER_MISSES_SQL not in statements
+        assert len(written) == 1
+        # Rows that came back different fail the reset.
+        frozen[0] = ("seeded::miss::::2026", '{"missing": true, "updated_at": 9.9}', "updated", "expires")
+        with pytest.raises(RuntimeError, match="differ from the start's rows"):
+            service._server.set_cover_lookup_mode("no-results")
     finally:
         service.stop()
 

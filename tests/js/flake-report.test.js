@@ -13,6 +13,7 @@ const {
   buildReport,
   collectRunResults,
   readZipEntries,
+  toMarkdown,
 } = require(scriptPath);
 
 // Writes a zip with deflated entries (CRC is not checked by the reader).
@@ -67,12 +68,13 @@ function blob(tests) {
         },
       },
     },
-    ...tests.map(({ id, status, message }) => ({
+    ...tests.map(({ id, status, message, retry = 0 }) => ({
       method: 'onTestEnd',
       params: {
         test: { testId: id, expectedStatus: 'passed' },
         result: {
           status,
+          retry,
           errors: message
             ? [{ message: `Error: \u001b[2mexpect(\u001b[22mlocator).toBeHidden() failed\n\nLocator:  ${message}\n` }]
             : [],
@@ -208,6 +210,37 @@ test('names failing tests seen failing on other branches and tests that passed o
   assert.deepEqual(rename.otherBranches, []);
   const pytest = report.failing.find((entry) => entry.identity.startsWith('pytest'));
   assert.equal(pytest.passedInLaterAttempt, false);
+});
+
+test('a functional rerun blob reaches the report beside its failed attempt, and a rerun pass is flaky', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flake-report-rerun-'));
+  // The shard runner's failed attempt and its rerun from restored state (validate-functional-shards.cjs).
+  write(root, 'functional-blob-functional-4-1/wave-01-03-playwright-config-js.zip', blob([
+    { id: 'a', title: 'renames the album', status: 'failed', message: "locator('#a')" },
+    { id: 'b', title: 'keeps the destination', status: 'failed', message: "locator('#b')" },
+  ]));
+  write(root, 'functional-blob-functional-4-1/wave-01-03-playwright-config-js-retry.zip', blob([
+    { id: 'a', title: 'renames the album', status: 'passed' },
+    { id: 'b', title: 'keeps the destination', status: 'failed', message: "locator('#b')" },
+  ]));
+  // Playwright's own retry inside one blob counts the same way.
+  write(root, 'functional-blob-functional-5-1/wave-01-01-playwright-config-js.zip', blob([
+    { id: 'c', title: 'reorders the tracks', status: 'failed', message: "locator('#c')" },
+    { id: 'c', title: 'reorders the tracks', status: 'passed', retry: 1 },
+  ]));
+  const collected = collectRunResults(root);
+  const rename = 'playwright: albumTagRename.spec.js › Rename › renames the album';
+  assert.deepEqual(collected.results.filter((result) => result.identity === rename)
+    .map((result) => [result.status, result.retry, result.attempt]).sort(), [['failed', 0, 1], ['passed', 1, 1]]);
+  const report = buildReport(collected, { tests: {} }, { runId: '99', branch: 'mine' });
+  const byTitle = (title) => report.failing.filter((entry) => entry.identity.endsWith(title));
+  assert.deepEqual(byTitle('renames the album').map((entry) => [entry.passedOnRetry, entry.passedInLaterAttempt]), [[true, false]]);
+  assert.deepEqual(byTitle('keeps the destination').map((entry) => entry.passedOnRetry), [false]);
+  assert.deepEqual(byTitle('reorders the tracks').map((entry) => entry.passedOnRetry), [true]);
+  const markdown = toMarkdown(report);
+  assert.match(markdown, /3 failing, 2 seen failing elsewhere or passing on a rerun or retry/u);
+  assert.match(markdown, /\| playwright: albumTagRename\.spec\.js › Rename › renames the album \| 1 \| none \| no \| yes \|/u);
+  assert.match(markdown, /\| playwright: albumTagRename\.spec\.js › Rename › keeps the destination \| 1 \| none \| no \| no \|/u);
 });
 
 test('writes the report files and the step summary without failing on test failures', () => {

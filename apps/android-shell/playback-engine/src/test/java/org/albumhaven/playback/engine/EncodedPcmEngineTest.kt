@@ -12,7 +12,7 @@ class EncodedPcmEngineTest {
 
     @Test
     fun anEncodedStreamPlaysEveryKeptFrameOnceWithoutThePrimingOrPadding() {
-        val harness = PcmHarness(first, encoded = true)
+        val harness = PcmHarness(first)
         harness.engine.start(first.pcm)
         harness.playToEnd()
 
@@ -24,7 +24,7 @@ class EncodedPcmEngineTest {
 
     @Test
     fun aPreparedEncodedSuccessorFollowsWithoutAGap() {
-        val harness = PcmHarness(first, second, encoded = true)
+        val harness = PcmHarness(first, second)
         harness.engine.start(first.pcm)
         harness.engine.setQueuedNext(second.pcm)
         harness.playToEnd()
@@ -36,7 +36,7 @@ class EncodedPcmEngineTest {
 
     @Test
     fun aSeekReopensTheEncodedStreamAtTheExactFrame() {
-        val harness = PcmHarness(first, encoded = true)
+        val harness = PcmHarness(first)
         harness.engine.start(first.pcm)
         harness.playUntil { harness.sink.writtenFrames >= 4_096 }
         val heard = harness.sink.writtenFrames.toLong()
@@ -53,7 +53,7 @@ class EncodedPcmEngineTest {
     @Test
     fun encodedAudioKeepsBufferingWhilePausedWithoutDecodingIt() {
         val long = SyntheticTrack(tag = 3, frames = 48_000L * 60)
-        val harness = PcmHarness(long, encoded = true)
+        val harness = PcmHarness(long)
         harness.server.decoding = false
         harness.engine.start(long.pcm)
         harness.deliver()
@@ -69,7 +69,7 @@ class EncodedPcmEngineTest {
 
     @Test
     fun aFailedDecoderNamesItsCodecAndStopsTheEngine() {
-        val harness = PcmHarness(first, encoded = true)
+        val harness = PcmHarness(first)
         harness.decoding = false
         harness.engine.start(first.pcm)
         harness.deliver()
@@ -85,7 +85,7 @@ class EncodedPcmEngineTest {
     @Test
     fun theReplacedStreamsDecoderIsClosed() {
         val long = SyntheticTrack(tag = 3, frames = 48_000L * 60)
-        val harness = PcmHarness(long, encoded = true)
+        val harness = PcmHarness(long)
         harness.engine.start(long.pcm)
         harness.deliver()
         harness.engine.start(long.pcm, startFrame = 10_000)
@@ -96,14 +96,14 @@ class EncodedPcmEngineTest {
 
     @Test
     fun metadataNamingACodecThatWasNotOfferedFails() {
-        // Without decoders nothing is offered, so encoded metadata is a protocol error.
+        // The harness offers only MP3, so FLAC metadata is a protocol error.
         val harness = PcmHarness(first)
         harness.engine.start(first.pcm)
-        assertEquals(emptyList<String>(), harness.sent<PcmClientControl.Open>().single().codecs)
+        assertEquals(listOf("mp3"), harness.sent<PcmClientControl.Open>().single().codecs)
         harness.server.outbox.clear()
         harness.engine.onServerText(
             """{"type":"metadata","generation":1,"streamId":1,"role":"current","sampleRate":48000,"channels":2,""" +
-                """"provisionalTotalFrames":30000,"requestedStartFrame":0,"timelineStartFrame":0,"codec":"mp3",""" +
+                """"provisionalTotalFrames":30000,"requestedStartFrame":0,"timelineStartFrame":0,"codec":"flac",""" +
                 """"skipFrames":0,"totalFrames":30000,"initialCreditBytes":65536}""",
         )
 
@@ -113,7 +113,7 @@ class EncodedPcmEngineTest {
     @Test
     fun aTrackHeardWholeIsKeptAndItsReplayAsksNothingOfTheServer() {
         val cache = MemoryTrackCache()
-        val harness = PcmHarness(first, encoded = true, cache = cache)
+        val harness = PcmHarness(first, cache = cache)
         harness.engine.start(first.pcm)
         harness.playToEnd()
         assertEquals(setOf("key-1"), cache.tracks.keys)
@@ -133,14 +133,14 @@ class EncodedPcmEngineTest {
     fun aSuccessorFetchedAheadIsKeptOnlyOnceItIsHeard() {
         val cache = MemoryTrackCache()
         val long = SyntheticTrack(tag = 3, frames = 48_000L * 30)
-        val skipped = PcmHarness(long, second, encoded = true, cache = cache)
+        val skipped = PcmHarness(long, second, cache = cache)
         skipped.engine.start(long.pcm)
         skipped.engine.setQueuedNext(second.pcm)
         skipped.playUntil { skipped.sent<PcmClientControl.Open>().size == 2 && skipped.server.outbox.isEmpty() && skipped.sink.writtenFrames > 48_000 }
         // The successor arrived whole but was never heard.
         assertEquals(false, "key-2" in cache.tracks.keys)
 
-        val heard = PcmHarness(first, second, encoded = true, cache = cache)
+        val heard = PcmHarness(first, second, cache = cache)
         heard.engine.start(first.pcm)
         heard.engine.setQueuedNext(second.pcm)
         heard.playToEnd()
@@ -150,11 +150,11 @@ class EncodedPcmEngineTest {
     @Test
     fun aCachedSuccessorFollowsWithoutAGapOrAServerPromote() {
         val cache = MemoryTrackCache()
-        PcmHarness(second, encoded = true, cache = cache).apply {
+        PcmHarness(second, cache = cache).apply {
             engine.start(second.pcm)
             playToEnd()
         }
-        val harness = PcmHarness(first, second, encoded = true, cache = cache)
+        val harness = PcmHarness(first, second, cache = cache)
         harness.engine.start(first.pcm)
         harness.engine.setQueuedNext(second.pcm)
         harness.playToEnd()
@@ -174,12 +174,12 @@ class EncodedPcmEngineTest {
     @Test
     fun aCachedSuccessorOpenedWhileTheCurrentTrackDeliversAudioFollowsIt() {
         val cache = MemoryTrackCache()
-        PcmHarness(second, encoded = true, cache = cache).apply {
+        PcmHarness(second, cache = cache).apply {
             engine.start(second.pcm)
             playToEnd()
         }
         val long = SyntheticTrack(tag = 3, frames = 48_000L * 30)
-        val harness = PcmHarness(long, second, encoded = true, cache = cache)
+        val harness = PcmHarness(long, second, cache = cache)
         // Whole FLAC blocks: the playing stream holds decoded audio past its credit, so the credit its first
         // heard frames free delivers audio at once, and the successor is opened inside that delivery.
         harness.decoders.blockFrames = 4_096
@@ -202,7 +202,7 @@ class EncodedPcmEngineTest {
     @Test
     fun aSuccessorWhoseFirstCreditWaitedForTheCurrentTrackFollowsIt() {
         val long = SyntheticTrack(tag = 3, frames = 48_000L * 30)
-        val harness = PcmHarness(long, second, encoded = true)
+        val harness = PcmHarness(long, second)
         harness.decoders.blockFrames = 4_096
         harness.engine.start(long.pcm)
         harness.playUntil { harness.sink.writtenFrames >= 48_000 * 2 }
@@ -233,7 +233,7 @@ class EncodedPcmEngineTest {
     @Test
     fun aStartPartWayThroughAKeptTrackIsStreamed() {
         val cache = MemoryTrackCache()
-        val harness = PcmHarness(first, encoded = true, cache = cache)
+        val harness = PcmHarness(first, cache = cache)
         harness.engine.start(first.pcm)
         harness.playToEnd()
         harness.engine.start(first.pcm, startFrame = 10_000)
@@ -246,12 +246,12 @@ class EncodedPcmEngineTest {
     @Test
     fun anEarlySkipToACachedSuccessorClosesTheServerStreamItLeaves() {
         val cache = MemoryTrackCache()
-        PcmHarness(second, encoded = true, cache = cache).apply {
+        PcmHarness(second, cache = cache).apply {
             engine.start(second.pcm)
             playToEnd()
         }
         val long = SyntheticTrack(tag = 3, frames = 48_000L * 60)
-        val harness = PcmHarness(long, second, encoded = true, cache = cache)
+        val harness = PcmHarness(long, second, cache = cache)
         harness.engine.start(long.pcm)
         harness.engine.setQueuedNext(second.pcm)
         harness.playUntil { harness.sink.writtenFrames > 48_000 }
@@ -269,7 +269,7 @@ class EncodedPcmEngineTest {
     @Test
     fun aSeekIntoReceivedAudioPlaysTheExactFrameWithoutTheServer() {
         val long = SyntheticTrack(tag = 3, frames = 48_000L * 30)
-        val harness = PcmHarness(long, encoded = true)
+        val harness = PcmHarness(long)
         harness.engine.start(long.pcm)
         harness.playUntil { harness.sink.writtenFrames >= 48_000 }
         val heard = harness.sink.writtenFrames.toLong()
@@ -290,7 +290,7 @@ class EncodedPcmEngineTest {
     @Test
     fun aLostSocketPlaysOnFromTheReceivedAudioAndTheNextSocketTakesOverWithoutAGap() {
         val long = SyntheticTrack(tag = 3, frames = 48_000L * 60)
-        val harness = PcmHarness(long, second, encoded = true)
+        val harness = PcmHarness(long, second)
         harness.engine.start(long.pcm)
         harness.engine.setQueuedNext(second.pcm)
         harness.playUntil { harness.sink.writtenFrames >= 48_000 }
@@ -318,7 +318,7 @@ class EncodedPcmEngineTest {
     fun aLostSocketAfterTheWholeSongArrivedPlaysItToTheEndAndTheNextSocketPreparesWhatFollows() {
         // Two seconds of the fake codec is far less than the minutes the engine keeps ahead.
         val whole = SyntheticTrack(tag = 4, frames = 96_000)
-        val harness = PcmHarness(whole, second, encoded = true)
+        val harness = PcmHarness(whole, second)
         harness.engine.start(whole.pcm)
         harness.engine.setQueuedNext(second.pcm)
         harness.playUntil { harness.sink.writtenFrames >= 24_000 }
@@ -343,11 +343,11 @@ class EncodedPcmEngineTest {
     fun aLostSocketWhileACachedSongPlaysPlaysItToTheEndAndTheNextSocketPreparesWhatFollows() {
         val whole = SyntheticTrack(tag = 4, frames = 96_000)
         val cache = MemoryTrackCache()
-        PcmHarness(whole, encoded = true, cache = cache).apply {
+        PcmHarness(whole, cache = cache).apply {
             engine.start(whole.pcm)
             playToEnd()
         }
-        val harness = PcmHarness(whole, second, encoded = true, cache = cache)
+        val harness = PcmHarness(whole, second, cache = cache)
         harness.engine.start(whole.pcm)
         harness.engine.setQueuedNext(second.pcm)
         harness.playUntil { harness.sink.writtenFrames >= 24_000 }
@@ -371,7 +371,7 @@ class EncodedPcmEngineTest {
     @Test
     fun aSeekPastWhatIsOnTheDeviceWhileOfflineRunsOnTheNextSocket() {
         val whole = SyntheticTrack(tag = 4, frames = 96_000)
-        val harness = PcmHarness(whole, encoded = true)
+        val harness = PcmHarness(whole)
         harness.engine.start(whole.pcm)
         harness.playUntil { harness.sink.writtenFrames >= 24_000 }
         harness.server.disconnect()
@@ -398,7 +398,7 @@ class EncodedPcmEngineTest {
     @Test
     fun aSeekBackIntoReceivedAudioWhileOfflinePlaysThereAndTheNextSocketTakesOverAtTheSplice() {
         val long = SyntheticTrack(tag = 3, frames = 48_000L * 60)
-        val harness = PcmHarness(long, encoded = true)
+        val harness = PcmHarness(long)
         harness.engine.start(long.pcm)
         harness.playUntil { harness.sink.writtenFrames >= 48_000 }
         harness.server.disconnect()
@@ -429,7 +429,7 @@ class EncodedPcmEngineTest {
     @Test
     fun aSeekPastTheReceivedAudioWhileOfflineWaitsSilentlyThereUntilTheNextSocket() {
         val long = SyntheticTrack(tag = 3, frames = 48_000L * 300)
-        val harness = PcmHarness(long, encoded = true)
+        val harness = PcmHarness(long)
         harness.engine.start(long.pcm)
         harness.playUntil { harness.sink.writtenFrames >= 48_000 }
         harness.server.disconnect()
@@ -481,7 +481,7 @@ class EncodedPcmEngineTest {
     @Test
     fun aDetachedStreamOutOfReceivedAudioSaysOnceThatItAwaitsTheNextSocket() {
         val long = SyntheticTrack(tag = 3, frames = 48_000L * 60)
-        val harness = PcmHarness(long, encoded = true)
+        val harness = PcmHarness(long)
         harness.engine.start(long.pcm)
         harness.playUntil { harness.sink.writtenFrames >= 48_000 }
         harness.server.disconnect()
@@ -513,7 +513,7 @@ class EncodedPcmEngineTest {
 
     @Test
     fun aSocketLostBeforeAnyWholeSeekPointStopsAsBefore() {
-        val harness = PcmHarness(first, encoded = true)
+        val harness = PcmHarness(first)
         harness.server.decoding = false
         harness.engine.start(first.pcm)
         harness.deliver()
@@ -525,7 +525,7 @@ class EncodedPcmEngineTest {
     @Test
     fun aSeekPastTheReceivedAudioAsksTheServer() {
         val long = SyntheticTrack(tag = 3, frames = 48_000L * 300)
-        val harness = PcmHarness(long, encoded = true)
+        val harness = PcmHarness(long)
         harness.engine.start(long.pcm)
         harness.playUntil { harness.sink.writtenFrames >= 48_000 }
         // Five minutes of float audio is far more than the bytes credited so far.

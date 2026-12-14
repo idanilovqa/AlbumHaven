@@ -1,8 +1,48 @@
 # Changelog
 
-## 0.12.25 - 2026-12-13
+## 0.12.48 - 2026-12-13
 
 - Tests only, no change to the app: when the Data corrections test (FTC-LIBRARY-CORRECTIONS-001) fails to read an album's problems in Problematic Files, its failure now lists the detail answers the page received, the detail title, the selected entry as the page holds it, and the server's list answers. A first try once found no problem labels at all and left no way to tell which side lacked them.
+
+## 0.12.33 - 2026-12-13
+
+- Multi-root follow-on fixes from the Sandbox1 acceptance:
+  - Search: reloading the page during a search keeps its results on screen and never opens Loose Tracks. While a search lists artists, the Artists tree buttons carry the search dot, drawn in the player's main colour in every theme. Every indicator dot on a button (search matches, info, the Problematic Files filter) is one shared ActionButton dot, the same size and place on every button.
+  - Contributors: a CSS ownership check (`npm run check:component-css-ownership`) and a Claude Code edit hook stop page stylesheets from restyling shared components.
+  - Gallery: folding or unfolding the side panel keeps a scrolled gallery still. Cards keep their row height, covers stay sharp, labels keep their indent, and nothing jumps when the fold ends. The fold starts from where the settled gallery is scrolled and checks its first frame, so the cards stay still at the click, also near the gallery's end. Folding and unfolding many times in a row keeps the same top card in place, also when the panel is folded back mid-motion. Section headings that have not changed stay in place while the gallery measures its cards.
+  - Cover Look Up: a saved cover carries its art quality into the open Album Details, and after an ordered save the gallery card shows the new picture without downloading it again.
+  - Album Details: a library change that arrives while Album Details shows its kept copy only checks whether the album changed.
+  - Problematic Files: a later page of the list joins an album whose details a search already loaded.
+  - Album Details: the second artbox stores, stacks and browses up to three ordered covers of its own, through the same Cover Look Up as the first. Stepping one artbox never changes the other, and both show their front art at one size. A second artbox saved with no cover stays, empty, and the cover stack never blanks or reloads after a shuffle or a save.
+  - Problematic Files: a CUE sheet whose audio has no album is listed, with its path; owners can open its folder.
+  - Gallery: a resize that keeps the column count (even by one pixel) keeps a deep gallery on the card it shows.
+  - Player: after a reload, the restored song waits for the browser's decoder check before it streams, so it never stops on an unplayable format.
+  - Utility Loops: reopening the Loops tab right after a loop is saved shows the saved loops instead of staying on "Loading loops...".
+  - Gallery: the long-scroll memory test folds the Artist Tree first; slow requests (over 1 s to first byte) log where they waited.
+  - Player: Play here ends a press still waiting for its answer, so a song switched to during a takeover never sounds after it.
+  - Album Details: after a second-artbox save, the redraw keeps the second artbox's cover instead of reloading it.
+  - Saves: each track file's system identity is stored when it is indexed, and media writes hold Postgres reservations that check that identity before writing. A whole-root reservation holds a bounded number of locks.
+
+## 0.12.32 - 2026-12-13
+
+- Problematic Files: an album you exclude from Problems stays gone even when the server applies the exclusion a moment later. If the library was busy when you clicked Create Exception, the server kept the exclusion and applied it afterwards. Until the list was updated, reloading or searching brought the album back with the excluded problem. The page now keeps your exclusion over those reads, as it already does for tag edits.
+- Tests only: when the Problematic Files exclusion test (FTC-UTIL-PROBLEMS-001) times out waiting for "Nothing found.", its error now names the checks that failed and shows the page's search state.
+
+## 0.12.30 - 2026-12-13
+
+- Tests only, no change to the app: the phone check that the Admin page opens within 1 second (FTC-SETTINGS-NAV-002) no longer starts its clock while the "Just a sec" start-up screen is still on screen. It used to tap Settings and Admin as soon as Home existed under that screen, so the time it reported included the end of start-up, and once, when start-up ran long, it reported 1.6 seconds. It now waits until the start-up screen is gone, as the owner does, before it taps. The 1 second target and 1.4 second limit are unchanged.
+
+## 0.12.29 - 2026-12-13
+
+- Problematic Files: an album the library watcher adds while the list is open now always appears in it without a reload. The list refreshed as soon as the library changed, but if the background pass that checks the new album was still running at that moment, the list was read without it and, when that pass started and finished between two status checks, nothing read the list again. The index now keeps a revision that moves each time it checks albums; the status check reports it, and the open page reads the list again only when it moved since the page last read it, so a long scan that leaves changes waiting causes no extra reads.
+
+## 0.12.28 - 2026-12-13
+
+- Tests only, no change to the app: the check that an album rename reads the same amount at 2,001 and 6,001 albums no longer fails at random. The test now cleans up (vacuums) its seeded albums itself, as Postgres's background cleanup would. Before, that background cleanup ran at an unpredictable moment, before one measured save and not the other, so the two saves were measured against differently prepared tables. The 25-row limit is unchanged.
+
+## 0.12.22 - 2026-12-13
+
+- Problematic Files no longer jumps back to the old album when you open a track you just moved to another album while the save is still running. Right after a save, the list can still show the old album's entry from before the move, with the moved track still in it. The album you opened now stays listed and selected until the save is done, and an old entry like that no longer decides which album a track belongs to. This fixes the intermittent FTC-TAGS-020 failure ("Студийные записи5" showed "Студийные записи").
 
 ## 0.12.16 - 2026-12-12
 

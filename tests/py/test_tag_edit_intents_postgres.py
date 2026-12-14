@@ -110,6 +110,7 @@ def test_mark_terminal_in_transaction_uses_callers_connection_without_committing
         "intent_id": "intent-1",
         "status": "completed",
         "last_error": None,
+        "unsaved_paths": [],
     }
 
 
@@ -262,7 +263,9 @@ def test_intent_lease_uses_the_pages_save_id_so_a_resent_save_is_recognised():
     """Owner (2026-11-17): a save the page got no answer for is kept and sent again with the same id."""
     connection = LeaseConnection([FakeCursor(), FakeCursor(row={"id": SAVE_ID}), FakeCursor()])
     lease = lease_repository(connection).intent_lease(SAVE_ID)
+    assert lease.prepared_intent_id == ""
     assert lease.prepare_intent(library_root_identity="root", changes=changes()) == SAVE_ID
+    assert lease.prepared_intent_id == SAVE_ID
     assert connection.calls[1][1]["intent_id"] == SAVE_ID
     assert "on conflict (id) do nothing" in connection.calls[1][0]
     lease.release()
@@ -275,6 +278,8 @@ def test_a_resent_save_the_server_already_has_writes_nothing():
     lease = lease_repository(connection).intent_lease(SAVE_ID)
     with pytest.raises(DuplicateTagEditRequest):
         lease.prepare_intent(library_root_identity="root", changes=changes())
+    # The first request owns that intent: this one never settles it.
+    assert lease.prepared_intent_id == ""
     assert "pg_advisory_unlock" in connection.calls[-1][0]
     assert connection.events[-1] == "close"
 

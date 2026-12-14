@@ -378,6 +378,7 @@ function loadHelper(overrides = {}) {
 }
 
 test('reopening Problematic Files preserves the current query', () => {
+  // Main 754510f36; FTC-UTIL-PROBLEMS-001 reopens Settings and finds its search kept.
   const overlay = { hidden: true };
   const { context } = loadHelper({
     document: {
@@ -390,8 +391,11 @@ test('reopening Problematic Files preserves the current query', () => {
   context.state.utility.searchQuery = 'art';
 
   context.openUtilityModal({ forceLoad: false });
-
   assert.equal(context.state.utility.searchQuery, 'art');
+
+  overlay.hidden = true;
+  context.openUtilityModal({ forceLoad: false, resetSearch: true });
+  assert.equal(context.state.utility.searchQuery, '', 'a route that asks for a fresh list still gets one');
 });
 
 test('Problematic Files reads pages only: neither a background load nor an opened tab downloads the complete list', async () => {
@@ -416,6 +420,34 @@ test('Problematic Files reads pages only: neither a background load nor an opene
   await context.loadActiveUtilityTab(false);
   assert.deepEqual(requested, ['/utilities/problematic-files?limit=50'], 'the opened tab reuses its first page');
   assert.equal(context.state.utility.problematicFilesComplete, false, 'more pages remain to load as the list scrolls');
+});
+
+test('opening Problematic Files with its search emptied sends only paged requests, follow-on work included', async () => {
+  // Owner 2026-12-05 ("PF used to load instantaneous"): an unbounded /utilities/problematic-files costs 12 s and
+  // 2.2 MB on a production copy. With the search emptied, the first page, its
+  // Artist page and any server search that follow must each name a page limit.
+  const timers = [];
+  const requested = [];
+  const json = (body) => ({ ok: true, status: 200, async json() { return body; } });
+  const { context } = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: false } }; },
+    scheduleBrowserTimeout(callback) { timers.push(callback); return timers.length; },
+    async fetch(url) {
+      requested.push(String(url));
+      return json({ complete: false, has_more: true, next_cursor: 'next', items: [{ key: 'a', name: 'A', detail_loaded: false }] });
+    },
+  });
+  context.state.utility.searchQuery = '';
+
+  await context.loadActiveUtilityTab(true);
+  while (timers.length) {
+    timers.shift()();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.ok(requested.includes('/utilities/problematic-files?limit=50'), 'the first page');
+  assert.ok(requested.some((url) => url.includes('artists=true')), 'the follow-on Artist page ran');
+  const lists = requested.filter((url) => url.startsWith('/utilities/problematic-files') && !url.includes('/detail'));
+  assert.deepEqual(lists.filter((url) => !/[?&]limit=\d+/.test(url)), [], 'no unbounded list request');
 });
 
 test('a refresh re-reads the shown rows in one page and one commit, never a shorter page first', async () => {
@@ -1071,6 +1103,35 @@ test('a bounded continuation preserves selected MusicBrainz detail and manual va
 
   assert.equal(context.state.utility.problematicFiles[0], selected);
   assert.equal(context.state.utility.problematicFiles[0].musicbrainz_ui.validated.canonical_name, artist.name);
+});
+
+// FTC-DUPES-005: a search result's detail is open when the list's next page brings in the same album. The page's
+// copy joins with the loaded detail: the open entry never returns to Loading or reads its detail again.
+test('a later page joins an album whose detail the search results already loaded', async () => {
+  const response = (payload) => ({ ok: true, status: 200, async json() { return payload; } });
+  const searched = { key: 'solo::quiet light', name: 'Quiet Light', detail_loaded: false };
+  const { context } = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: true } }; },
+    async fetch(url) {
+      if (String(url).endsWith('?limit=50')) {
+        return response({ complete: false, has_more: true, next_cursor: 'page-2', items: [{ key: 'first', detail_loaded: false }] });
+      }
+      return response({ complete: true, has_more: false, next_cursor: '', items: [{ ...searched }] });
+    },
+  });
+
+  await context.loadProblematicFiles(true);
+  const loaded = {
+    ...searched, detail_loaded: true, problem_reasons: ['Duplicate files'], album_problem_rows: [{ reason: 'Duplicate files' }],
+  };
+  context.state.utility.problematicServerSearchItems = [loaded];
+  context.state.utility.selectedProblematicKey = searched.key;
+
+  await context.loadNextProblematicFilesPage();
+
+  const listed = context.state.utility.problematicFiles.find((item) => item.key === searched.key);
+  assert.equal(listed.detail_loaded, true);
+  assert.deepEqual([...listed.problem_reasons], ['Duplicate files']);
 });
 
 test('bounded page schedules a separate nonblocking owner Artist page', async () => {
@@ -3213,6 +3274,52 @@ test('pending tag save settles before preview navigation uses refreshed canonica
   }
 });
 
+// FTC-TAGS-020 (12-13, runs 49075972246 and 49076496242): a track moved by a split is opened from its new
+// album while the save runs. The save's own refresh reads the list right after the commit, while the index
+// still serves the source album's row from before the move (`pending`, still listing the moved track).
+test('a list read before the index evaluated a split keeps the moved track on its opened album', async () => {
+  const h = createTargetNavigationHarness();
+  const moved = '/synthetic/source/moved.flac';
+  const remaining = '/synthetic/source/remaining.flac';
+  const source = { key: 'source', name: 'Source', detail_loaded: false,
+    track_paths: [moved, remaining], problematic_track_paths: [moved, remaining] };
+  const split = { key: 'source5', name: 'Source5', detail_loaded: false,
+    track_paths: [moved], problematic_track_paths: [moved] };
+  const save = createDeferred();
+  h.context.fetch = async (url) => {
+    h.requests.push(String(url));
+    const key = new URL(String(url), 'http://synthetic.test').searchParams.get('album_key');
+    if (key) {
+      return h.response({ ...(key === split.key ? split : source), detail_loaded: true,
+        tracks: [{ path: moved, title: 'Moved' }], repair_preview_rows: [], track_problem_rows: [] });
+    }
+    // The row the save changed, as the index held it before evaluating the change.
+    return h.response({ complete: true, has_more: false, items: [{ ...source, pending: true }] });
+  };
+  Object.assign(h.context.state.utility, {
+    loaded: true,
+    problematicFilesComplete: true,
+    problematicFiles: [source],
+    pendingProblematicSaveTasks: {
+      edit: { promise: save.promise, acceptedPromise: Promise.resolve(), trackPaths: [moved], optimisticAlbums: [split] },
+    },
+  });
+
+  const navigation = h.context.openUtilityModalForTrack(moved);
+  assert.equal(h.context.state.utility.selectedProblematicKey, split.key);
+  // The save completed: its refresh commits the read.
+  await h.context.loadProblematicFiles(true, { render: false });
+  assert.equal(h.context.state.utility.selectedProblematicKey, split.key);
+  assert.ok(h.context.state.utility.problematicFiles.some((item) => item.key === split.key),
+    'a read from before the save evaluated cannot drop the album the save moved the track to');
+  save.resolve();
+  await navigation;
+
+  assert.equal(h.context.state.utility.selectedProblematicKey, split.key,
+    'the pending row of the source album does not take the moved track back');
+  assert.ok(h.opens.every((open) => open.key === split.key), JSON.stringify(h.opens));
+});
+
 test('full summary continuation retains an in-flight target detail when summary content is unchanged', async () => {
   const h = createTargetNavigationHarness();
   const detailResponse = createDeferred();
@@ -3569,6 +3676,39 @@ test('a filter page that adds no shown row still lets the list at its end ask fo
     '/utilities/problematic-files?limit=50&reason=Missing+year&cursor=2',
   ]);
   assert.equal(context.state.utility.problematicServerSearchHasMore, false);
+});
+
+test('a background refresh keeps the open detail whose album row did not change, and reads a changed one again (owner, 12-08)', async () => {
+  // Sandbox1: every inventory change elsewhere (four a second) read the open album's detail again, so the
+  // Duplicate files detail of one album reloaded constantly. Only the album's own changed row may reload it.
+  const requested = [];
+  let rowName = 'Прекрасная Любовь';
+  const { context } = loadHelper({ async fetch(url) {
+    requested.push(String(url));
+    if (String(url).includes('album_key=')) {
+      return { ok: true, status: 200, async json() {
+        return { key: 'love', name: rowName, detail_loaded: true, tracks: [],
+          repair_preview_rows: [], track_problem_rows: [], problematic_track_paths: [] };
+      } };
+    }
+    return { ok: true, status: 200, async json() {
+      return { items: [{ key: 'other', name: 'Other', detail_loaded: false },
+        { key: 'love', name: rowName, problem_reasons: ['Duplicate files'], detail_loaded: false }] };
+    } };
+  } });
+  Object.assign(context.state.utility, { loaded: true, selectedProblematicKey: 'love',
+    problematicFiles: [{ key: 'love', name: rowName, problem_reasons: ['Duplicate files'], detail_loaded: true }] });
+  const background = { preserveSelectedDetail: true, keepUnchangedDetail: true };
+  await context.loadProblematicFiles(true, background); // the first refresh records the rows it read
+  const detailReads = () => requested.filter((url) => url.includes('album_key=')).length;
+  const afterFirst = detailReads();
+  for (let change = 0; change < 5; change += 1) await context.loadProblematicFiles(true, background);
+  assert.equal(detailReads(), afterFirst, 'an unchanged album row must not read its open detail again');
+  assert.equal(context.state.utility.problematicFiles.find((item) => item.key === 'love').detail_loaded, true,
+    'the open detail stays shown');
+  rowName = 'Прекрасная Любовь (renamed)';
+  await context.loadProblematicFiles(true, background);
+  assert.equal(detailReads(), afterFirst + 1, "the album's own changed row reads its detail again");
 });
 
 test('a reload keeps a settled save over its album\'s pending index row until a read shows the album evaluated (FTC-UTIL-PROBLEMS-017)', async () => {

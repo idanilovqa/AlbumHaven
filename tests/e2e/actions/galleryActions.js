@@ -663,7 +663,8 @@ export class GalleryActions {
       const activeLink = document.querySelector(selectors.activeSidebarLinkSelector);
       const activeText = (activeLink?.textContent || '').trim();
       const hasMatchingHeading = headings.includes(selectors.expectedArtist);
-      const hasArtistParam = location.search.includes(`artist=${encodeURIComponent(selectors.expectedArtist)}`);
+      // The address may spell a space as + (the server's /albums redirect) or %20; read the parameter, not its spelling.
+      const hasArtistParam = new URLSearchParams(location.search).get('artist') === selectors.expectedArtist;
       const hasMatchingSidebarSelection = activeText.includes(selectors.expectedArtist);
       const hasDerivedSearchSelection = Boolean(location.search.includes(`q=${encodeURIComponent(selectors.queryValue)}`) && hasMatchingHeading);
       // A deferred artist page shows its heading before its albums; the gallery is shown once cards render.
@@ -1465,9 +1466,12 @@ export class GalleryActions {
 
     }
     if (lastViewportState?.attached && !lastViewportState.intersects) {
+      // The card's and the gallery's geometry where the traversal stopped, so a hosted failure names its cause.
+      const finalScrollState = await this.readGalleryScrollState();
       throw new Error(
         `Expected album "${albumName}" under heading "${artistName}" to intersect the gallery `
-        + `after ${scrollActions} scroll actions. Last target state: ${JSON.stringify(lastViewportState)}`,
+        + `after ${scrollActions} scroll actions (target ${JSON.stringify(lastViewportState)}; `
+        + `gallery ${JSON.stringify(finalScrollState)}).`,
       );
     }
     throw new Error(
@@ -1828,6 +1832,7 @@ export class GalleryActions {
   async openAlbumContextMenu(albumName) {
     const card = this.galleryPage.albumCard.cardByAlbumName(albumName).first();
     await expect(card).toBeVisible();
+    await this.revealInGalleryByWheel(card);
     // The menu closes on any scroll, so a gallery still settling its position after a navigation can
     // close it right away; the right-click is repeated until the menu stays open.
     await expect(async () => {

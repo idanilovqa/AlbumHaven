@@ -6,12 +6,12 @@ const vm = require('node:vm');
 
 const repoRoot = path.join(__dirname, '..', '..', '..');
 
-test('loop artwork uses the scoped public cover URL for preview and enlargement without path fallbacks', () => {
+test('loop artwork shows the shared display preview and enlarges the shared full-size URL', () => {
   const context = loadAlbumArtbox();
-  context.buildAlbumDisplayCoverUrl = () => '';
-  context.buildAlbumLightboxCoverUrl = () => '';
+  context.buildAlbumDisplayCoverUrl = (album) => `${album.cover_url}&size=480`;
+  context.buildAlbumLightboxCoverUrl = (album) => album.cover_url;
   const html = context.buildUtilityAlbumArtbox({ id: 'owned-loop', cover_url: '/cover?loop_id=owned-loop' }, { interactive: true });
-  assert.match(html, /src="\/cover\?loop_id=owned-loop"/);
+  assert.match(html, /<img[^>]+\ssrc="\/cover\?loop_id=owned-loop&amp;size=480"/);
   assert.match(html, /data-cover-src="\/cover\?loop_id=owned-loop"/);
 });
 
@@ -79,6 +79,14 @@ test('AlbumArtbox renders the same crossed-disc artwork for an ordinary empty co
   assert.doesNotMatch(html, /album-artbox__action/);
 });
 
+test('a compact missing AlbumArtbox draws the same crossed disc from the stylesheet in one short element', () => {
+  const context = loadAlbumArtbox();
+  const html = context.buildAlbumArtboxHtml({ state: 'missing', compact: true, className: 'host-slot' });
+  assert.equal(html, '<span class="album-artbox-compact host-slot"></span>');
+  const css = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/runtime/album-artbox-and-gallery-card.css'), 'utf8');
+  assert.match(css, /\.album-artbox-compact::before \{[^}]*mask:[^}]*M22 22 74 74/);
+});
+
 test('AlbumArtbox preserves supplied cover markup for present albums', () => {
   const context = loadAlbumArtbox();
   const html = context.buildAlbumArtboxHtml({
@@ -111,6 +119,15 @@ test('AlbumArtbox CSS makes every state square', () => {
     'utf8',
   );
   assert.match(css, /\.album-artbox\s*\{[^}]*aspect-ratio:\s*1\s*\/\s*1/s);
+  // Owner 2026-11-18: a flex row (a long CUE path beside Edit Tags artwork) never squeezes an artbox.
+  assert.match(css, /\.album-artbox\s*\{[^}]*flex-shrink:\s*0/s);
+  const utilitiesCss = fs.readFileSync(
+    path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'utilities.css'),
+    'utf8',
+  );
+  const tagEditorArtwork = utilitiesCss.match(/\.tag-editor-artwork img,\s*\.tag-editor-artwork-placeholder\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(tagEditorArtwork, /flex:\s*0 0 52px;/);
+  assert.match(tagEditorArtwork, /aspect-ratio:\s*1\s*\/\s*1/);
 });
 
 test('album artwork stretches into every fixed display box without cropping or bars', () => {

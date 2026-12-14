@@ -9,10 +9,12 @@
 //
 // A page the worker answered from its copy is marked `content="cache"`. It asks the server which
 // account is signed in: another account, or none, deletes the copy and loads the page again; no
-// answer makes the copy read-only, with its Offline notice and every write hidden, until one comes.
-// The notice means unreachable (no answer, a gateway error, or the device offline), never slow. Each
-// answer lets the runtime bring the view up to date in place (onServerAnswer). In every tab, however
-// it started, the notice also follows the runtime's reachability (setServerUnreachable).
+// answer makes the copy read-only, with every write hidden, until one comes. Its notice shows only
+// when the server cannot be reached: the device offline ("Offline"), or, online, a check that fails
+// to connect, a gateway failure, or no answer for NO_ANSWER_MS twice in a row ("Server unavailable";
+// owner, 2026-12-06). Never for a slow answer or the server's own 5xx. Each answer lets the runtime
+// bring the view up to date in place (onServerAnswer). In every tab, however it started, the notice
+// also follows the runtime's reachability (setServerUnreachable).
 (function appCopy(root) {
   'use strict';
 
@@ -20,13 +22,20 @@
   const ACCOUNT_URL = '/app-copy/account';
   const WEB_WORKER_URL = `${WORKER_URL}?mode=web`;
   // While the server cannot be reached, it is asked again every few seconds, each check given up
-  // after a few more, so a tunnel holding the request never stalls the return.
+  // after NO_ANSWER_MS, the runtime's one threshold for no answer (pending-projection-fetch.js), so a
+  // tunnel holding the request never stalls the return.
   const RETRY_DELAY_MS = 2500;
-  const ACCOUNT_CHECK_TIMEOUT_MS = 4000;
+  const NO_ANSWER_MS = 10000;
   const WEB_SAVE_INTERVAL_MS = 10 * 60 * 1000;
-  // How long the server must stay unreachable before the Offline line shows: a brief network drop,
-  // which playback and loading ride out, never flashes it.
+  // How long the server must stay unreachable before the line shows: a brief network drop, which
+  // playback and loading ride out, never flashes it.
   const OFFLINE_NOTICE_GRACE_MS = 10000;
+  // A gateway answering for a server it got no answer from (502, its own 503 page, 504, 520-530);
+  // the app's own 503 is JSON. As isGatewayFailure in pending-projection-fetch.js.
+  const isGatewayFailure = (response) => {
+    if (response.status === 503) return /^text\//i.test(response.headers?.get?.('Content-Type') || '');
+    return response.status === 502 || response.status === 504 || (response.status >= 520 && response.status <= 530);
+  };
 
   function createAppCopyClient({
     document, window, navigator, location, fetch, setTimeout, clearTimeout, capabilities, MessageChannel,
@@ -46,6 +55,8 @@
     // the device going offline.
     let serverUnreachable = false;
     let noticeTimer = 0;
+    // The last account check got no answer at all within NO_ANSWER_MS: one more confirms it.
+    let lastCheckSilent = false;
     let answered = false;
     let retryTimer = 0;
     // A browser's last save; a page the worker loaded from the server is already kept.
@@ -90,10 +101,25 @@
       location.reload();
     }
 
-    // The Offline notice, shown only while the server cannot be reached, never for a slow answer.
+    // The notice, shown only while the server cannot be reached, never for a slow answer, and worded
+    // for why: the device offline, or the server unavailable to a device that is online (the template
+    // gives both wordings as data-offline-* and data-server-*).
     function showNotice(on) {
       const notice = document.getElementById('app-copy-offline-notice');
-      if (notice) notice.hidden = !on;
+      if (!notice) return;
+      if (on) wordNotice(notice);
+      notice.hidden = !on;
+    }
+
+    function wordNotice(notice = document.getElementById('app-copy-offline-notice')) {
+      if (!notice?.setAttribute) return;
+      const reason = navigator.onLine === false ? 'offline' : 'server';
+      notice.setAttribute('data-reason', reason);
+      for (const length of ['full', 'short']) {
+        const text = notice.querySelector(`.app-bar-offline__${length} .offline-notice__text`);
+        const words = notice.getAttribute(`data-${reason}-${length}`);
+        if (text && words) text.textContent = words;
+      }
     }
 
     // The server is unreachable or answers again, in any tab: the line follows. A short drop never
@@ -123,21 +149,28 @@
     async function confirmAccount() {
       clearTimeout(retryTimer);
       const controller = new AbortController();
-      const giveUp = setTimeout(() => controller.abort(), ACCOUNT_CHECK_TIMEOUT_MS);
+      let timedOut = false;
+      const giveUp = setTimeout(() => { timedOut = true; controller.abort(); }, NO_ANSWER_MS);
       let response;
+      let unreachable = false;
       try {
         response = await fetch(ACCOUNT_URL, {
           credentials: 'same-origin', cache: 'no-store', redirect: 'manual', headers: { Accept: 'application/json' },
           signal: controller.signal,
         });
+        unreachable = isGatewayFailure(response);
       } catch (_error) {
         response = null;
+        // No answer for NO_ANSWER_MS counts once the next check gets none either.
+        unreachable = !timedOut || lastCheckSilent;
       } finally {
         clearTimeout(giveUp);
       }
+      lastCheckSilent = timedOut;
       if (!response || response.status >= 500) {
+        // Unconfirmed, the copy stays read-only and asks again; only an unreachable server shows the line.
         setReadOnly(true);
-        showNotice(true);
+        if (unreachable || navigator.onLine === false) showNotice(true);
         retryTimer = setTimeout(confirmAccount, RETRY_DELAY_MS);
         return;
       }
@@ -202,7 +235,11 @@
       else if (shell && !readOnly) void tell({ type: 'save', url: location.href });
     });
     if (inBrowser) window.addEventListener('pagehide', saveInBrowser);
-    window.addEventListener('online', () => { if (readOnly) void confirmAccount(); });
+    window.addEventListener('online', () => {
+      wordNotice();
+      if (readOnly) void confirmAccount();
+    });
+    window.addEventListener('offline', () => wordNotice());
     // A browser shows its copy only when the server could not answer, so the copy starts read-only.
     // The notice waits for the account check unless the device itself is offline or the server
     // already gave no answer for the worker's whole wait.

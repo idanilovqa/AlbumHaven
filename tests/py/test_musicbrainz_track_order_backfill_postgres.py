@@ -22,10 +22,12 @@ SWAPPED = [{"disc_number": 1, "track_number": 1, "release_disc": 1, "release_pos
 def _decide(connection, album_key, quality, pairing=(), *, state="release"):
     connection.execute(
         "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
-        " release_mbid, decision_source, matcher_version, observed_at, match_quality, track_pairing)"
-        " select library_id, album_key, %s, %s, %s, 'automatic', 4, %s, %s, %s::jsonb from library.local_albums"
+        " release_mbid, decision_source, matcher_version, observed_at, match_quality, track_pairing,"
+        " track_order_differs)"
+        " select library_id, album_key, %s, %s, %s, 'automatic', 4, %s, %s, %s::jsonb, %s from library.local_albums"
         " where album_key = %s",
-        (state, GROUP, RELEASE if state == "release" else None, NOW, quality, json.dumps(list(pairing)), album_key))
+        (state, GROUP, RELEASE if state == "release" else None, NOW, quality, json.dumps(list(pairing)),
+         quality in {"reordered", "ambiguous"}, album_key))
 
 
 def _seeded(monkeypatch):

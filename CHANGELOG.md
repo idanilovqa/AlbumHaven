@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.37 - 2026-12-13
+## 0.12.51 - 2026-12-13
 
 - Tests only, no change to the app: the year-split Edit Tags test (FTC-TAGS-013) no longer runs out of time finding its album after a library scan. When the album started just above the screen, the gallery scroll helper searched downward first, crossing the whole gallery and back. It now starts toward the row where the gallery's own layout places the album.
 ## 0.12.43 - 2026-12-13

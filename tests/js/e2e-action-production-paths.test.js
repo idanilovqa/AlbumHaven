@@ -4630,6 +4630,7 @@ test('gallery album scroll accepts a target that intersects after the final atta
   let targetLookups = 0;
   let viewportReads = 0;
   const actions = new GalleryActions({
+    readModeledAlbumDirection: async () => 0,
     async waitForGalleryScrollMovement(previousScrollTop, direction) {
       movementWaits.push([previousScrollTop, direction]);
     },
@@ -4699,6 +4700,7 @@ test('gallery album scroll observes an exact target after the final explicit whe
   let scrollTop = 0;
   let targetLookups = 0;
   const actions = new GalleryActions({
+    readModeledAlbumDirection: async () => 0,
     async waitForGalleryScrollMovement(previousScrollTop, direction) {
       movementWaits.push([previousScrollTop, direction]);
     },
@@ -4753,6 +4755,7 @@ test('gallery album scroll reaches an exact target beyond sixteen virtual window
   let scrollTop = 0;
   let targetLookups = 0;
   const actions = new GalleryActions({
+    readModeledAlbumDirection: async () => 0,
     async waitForGalleryScrollMovement(previousScrollTop, direction) {
       movementWaits.push([previousScrollTop, direction]);
       assert.ok(scrollTop > previousScrollTop);
@@ -4809,6 +4812,7 @@ test('gallery album scroll stops after exhausting the measured scroll boundary',
   let scrollTop = 0;
   let targetLookups = 0;
   const actions = new GalleryActions({
+    readModeledAlbumDirection: async () => 0,
     async waitForGalleryScrollMovement(previousScrollTop, direction) {
       movementWaits.push([previousScrollTop, direction]);
       assert.ok(scrollTop > previousScrollTop);
@@ -5161,6 +5165,7 @@ test('gallery traversal reverses from a settled virtual boundary instead of poll
     },
   };
   const actions = new GalleryActions({
+    readModeledAlbumDirection: async () => 0,
     async readAlbumTargetState() {
       return {
         activeLoader: false,
@@ -6678,6 +6683,7 @@ test('gallery traversal waits for a pending root page before treating the loaded
   let boundaryWaits = 0;
   const target = { count: async () => pageArrived ? 1 : 0 };
   const actions = new GalleryActions({
+    readModeledAlbumDirection: async () => 0,
     sectionByArtistHeading: () => ({ getByRole: () => ({ first: () => target }) }),
     async waitForRootGalleryBoundaryProgress(previous) {
       boundaryWaits += 1;
@@ -6859,6 +6865,7 @@ test('direct gallery traversal preserves finite deadlines across boundary reconc
     await assert.rejects(method.call({
       galleryPage: {
         sectionByArtistHeading: () => ({ getByRole: () => ({ first: () => ({ count: async () => 0 }) }) }),
+        readModeledAlbumDirection: async () => 0,
         readAlbumTargetState: async () => ({ busy: true }),
       },
       async readGalleryScrollState() {

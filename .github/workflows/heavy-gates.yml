@@ -122,7 +122,7 @@ jobs:
             }
             # As in PR Gates, functional-core comes from the release with a file for every seeded track (P9-CI-033).
             if ($profile -eq 'functional-core') {
-              $release = @{ Release = 'fixtures-v1.0.32'; Profile = $profile; ManifestSha256 = '85C6C50E0CF309FF0BA2863C8762BC3FF74F01A9624F6EB6FC973EA583E36E67' }
+              $release = @{ Release = 'fixtures-v1.0.33'; Profile = $profile; ManifestSha256 = '7FA139F2F7DA5E7BD0852C60DFACC2A09E42585A66B7F4936047ACF48E8487D4' }
             }
             & ".trusted-ci\scripts\ci\fetch-test-fixtures.ps1" @release -GithubEnv $exports
             $prefix = "ALBUM_HAVEN_FIXTURE_ROOT="

@@ -289,14 +289,31 @@ function seriesInfo(series) {
   return overlay;
 }
 
-test('batch 3, 4: a series i shows only its Wikipedia introduction and the Wikipedia link', () => {
-  const overlay = seriesInfo({ ...SERIES, kind: 'featured_in', album_count: 15, musicbrainz_url: `https://musicbrainz.org/series/${CENDREL}`, wikipedia: WIKI });
+const MUSICBRAINZ_LINK = `<a class="ui-external-link ui-external-link--musicbrainz" href="https://musicbrainz.org/series/${CENDREL}" target="_blank" rel="noopener noreferrer" aria-label="Open Cendrel Projects on MusicBrainz"><span class="ui-external-link__icon" aria-hidden="true"></span><span class="ui-external-link__text">MusicBrainz</span></a>`;
+
+test('a series i shows its kind, name, MusicBrainz facts, then the Wikipedia introduction and both links', () => {
+  const overlay = seriesInfo({ ...SERIES, kind: 'series', album_count: 3, disambiguation: 'piano <works>', member_count: 22,
+    musicbrainz_url: `https://musicbrainz.org/series/${CENDREL}`, wikipedia: WIKI });
   assert.equal(overlay.attributes['aria-label'], 'Information about Cendrel Projects');
-  assert.match(overlay.innerHTML, /<header><div><h2>Cendrel Projects<\/h2><\/div><\/header>/);
-  assert.match(overlay.innerHTML, /<p data-series-info-summary>A reference book of one thousand and one albums &lt;chosen&gt; by critics\.<\/p>/);
-  assert.match(overlay.innerHTML, /<div class="artist-info-overlay__links"><div class="ui-external-link-list"><a class="ui-external-link ui-external-link--wikipedia" href="https:\/\/en\.wikipedia\.org\/wiki\/1001_Albums_You_Must_Hear_Before_You_Die" target="_blank" rel="noopener noreferrer" aria-label="Open on Wikipedia"><span class="ui-external-link__text">Wikipedia<\/span><\/a><\/div><\/div>/);
-  // Not the type, count, kind label or MusicBrainz page.
-  assert.doesNotMatch(overlay.innerHTML, /Album series|Featured In|15 albums|musicbrainz/i);
+  assert.match(overlay.innerHTML, /<header><div><span>Album series<\/span><h2>Cendrel Projects<\/h2><\/div><\/header>/);
+  const body = overlay.innerHTML.slice(overlay.innerHTML.indexOf('artist-info-overlay__body'));
+  const facts = body.indexOf('<p class="artist-info-overlay__source" data-series-info-facts>piano &lt;works&gt; · You have 3 of 22</p>');
+  const summary = body.indexOf('<p data-series-info-summary>A reference book of one thousand and one albums &lt;chosen&gt; by critics.</p>');
+  const links = body.indexOf(`<div class="artist-info-overlay__links"><div class="ui-external-link-list">${MUSICBRAINZ_LINK}<a class="ui-external-link ui-external-link--wikipedia"`);
+  assert.ok(facts > 0 && summary > facts && links > summary, 'MusicBrainz facts first, then Wikipedia, then the links');
+  assert.match(body, /ui-external-link--wikipedia"[^>]*><span class="ui-external-link__icon" aria-hidden="true"><\/span><span class="ui-external-link__text">Wikipedia<\/span><\/a><\/div><\/div>/);
+});
+
+test('a series without Wikipedia or a known size shows its album count and only the MusicBrainz link', () => {
+  const overlay = seriesInfo({ ...SERIES, kind: 'featured_in', type_label: 'Featured In', album_count: 1, disambiguation: null,
+    member_count: null, musicbrainz_url: `https://musicbrainz.org/series/${CENDREL}` });
+  assert.match(overlay.innerHTML, /<span>Featured In<\/span><h2>Cendrel Projects<\/h2>/);
+  assert.match(overlay.innerHTML, /<p class="artist-info-overlay__source" data-series-info-facts>1 album<\/p>/);
+  assert.match(overlay.innerHTML, new RegExp(`<div class="ui-external-link-list">${MUSICBRAINZ_LINK.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}</div>`));
+  assert.doesNotMatch(overlay.innerHTML, /data-series-info-summary|wikipedia/i);
+  // A size below what the library holds is not a total: the album count shows instead.
+  const over = seriesInfo({ ...SERIES, album_count: 4, member_count: 3, musicbrainz_url: `https://musicbrainz.org/series/${CENDREL}` });
+  assert.match(over.innerHTML, /data-series-info-facts>4 albums<\/p>/);
 });
 
 test('a series with no picture of its own shows no art box in its info panel', () => {
@@ -304,17 +321,17 @@ test('a series with no picture of its own shows no art box in its info panel', (
   assert.doesNotMatch(overlay.innerHTML, /artist-info-overlay__image|♪/);
 });
 
-test('batch 3, 4: only a series with a stored Wikipedia page has an i; artists always keep theirs', () => {
+test('every series has an i, with or without Wikipedia; artists always keep theirs', () => {
   const { gallerySeriesHasInfo, buildFamilyArtistHeaderHtml } = components();
-  assert.equal(gallerySeriesHasInfo({ ...SERIES, wikipedia: WIKI }), true);
-  for (const series of [SERIES, { ...SERIES, wikipedia: null }, { ...SERIES, wikipedia: { url: WIKI.url } }, { ...SERIES, wikipedia: { extract: WIKI.extract } }, null]) {
-    assert.equal(gallerySeriesHasInfo(series), false);
+  for (const series of [SERIES, { ...SERIES, wikipedia: WIKI }, { ...SERIES, wikipedia: null }]) {
+    assert.equal(gallerySeriesHasInfo(series), true);
   }
+  assert.equal(gallerySeriesHasInfo(null), false);
   assert.match(buildFamilyArtistHeaderHtml({ artist: 'Cendrel Projects', series: { ...SERIES, wikipedia: WIKI }, albumCount: 2 }), /data-artist-info-trigger/);
-  assert.doesNotMatch(buildFamilyArtistHeaderHtml({ artist: 'Genius Rock Opera', series: SERIES, albumCount: 3 }), /data-artist-info-trigger/);
+  assert.match(buildFamilyArtistHeaderHtml({ artist: 'Genius Rock Opera', series: SERIES, albumCount: 3 }), /data-artist-info-trigger/);
   assert.match(buildFamilyArtistHeaderHtml({ artist: 'Avlen', albumCount: 3 }), /data-artist-info-trigger/);
   const chrome = fs.readFileSync(runtime('gallery-main-interactions.js'), 'utf8');
-  assert.match(chrome, /if \(!gallerySeriesHasInfo\(series\)\) oldInfo\?\.remove\(\);/, 'the Series header drops its i without a page');
+  assert.match(chrome, /if \(!gallerySeriesHasInfo\(series\)\) oldInfo\?\.remove\(\);/, 'the Series header drops its i only without a series');
   const grid = fs.readFileSync(runtime('virtual-artist-grid.js'), 'utf8');
   assert.equal((grid.match(/buildFamilyArtistHeaderHtml\(\{[^)]*series: (?:safeG|g)roup\.series,/g) || []).length, 2);
 });

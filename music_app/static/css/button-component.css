@@ -377,8 +377,9 @@ outline: none;
 .ui-external-link__icon { flex: 0 0 auto; width: 16px; height: 16px; background: var(--ui-external-link-icon) center / 16px 16px no-repeat; }
 .ui-external-link--musicbrainz { --ui-external-link-icon: url("/static/images/icons/musicbrainz-favicon-32.png"); }
 .ui-external-link--discogs { --ui-external-link-icon: url("/static/images/icons/discogs-favicon-32.png"); }
-/* Discogs' black record disappears on dark surfaces, so dark themes (including the default) show it in white. */
-:root:not([data-appearance-mode='light']) .ui-external-link--discogs .ui-external-link__icon { filter: invert(1); }
+.ui-external-link--wikipedia { --ui-external-link-icon: url("/static/images/icons/wikipedia-favicon-32.png"); }
+/* Discogs' black record and Wikipedia's black W disappear on dark surfaces, so dark themes (including the default) show them in white. */
+:root:not([data-appearance-mode='light']) .ui-external-link--discogs .ui-external-link__icon, :root:not([data-appearance-mode='light']) .ui-external-link--wikipedia .ui-external-link__icon { filter: invert(1); }
 
 /* Explicit compound fields share focus ownership; embedded actions own their own focus. */
 :root .ui-input-action:has(> input:focus):not(:has(button:active, .trigger-anchor-open, > input[aria-expanded="true"])) {

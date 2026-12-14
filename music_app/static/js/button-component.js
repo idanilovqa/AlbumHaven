@@ -115,12 +115,12 @@
   }
 
   // External services shown as an icon and plain text, like MusicBrainz's own links list.
-  // Each accepts only its own public page URL shape (an artist page; any Wikipedia article).
-  // Wikipedia has no favicon in the app, so it is text only (approved D2 batch 3, 4).
+  // Each accepts only its own public page URL shape (a MusicBrainz artist or series, a Discogs
+  // artist, any Wikipedia article).
   const externalServices = Object.freeze({
-    musicbrainz: { label: 'MusicBrainz', href: /^https:\/\/musicbrainz\.org\/artist\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ },
+    musicbrainz: { label: 'MusicBrainz', href: /^https:\/\/musicbrainz\.org\/(?:artist|series)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ },
     discogs: { label: 'Discogs', href: /^https:\/\/www\.discogs\.com\/artist\/[1-9][0-9]{0,11}$/ },
-    wikipedia: { label: 'Wikipedia', href: /^https:\/\/[a-z0-9-]+\.wikipedia\.org\/wiki\/[^\s"<>]+$/, textOnly: true },
+    wikipedia: { label: 'Wikipedia', href: /^https:\/\/[a-z0-9-]+\.wikipedia\.org\/wiki\/[^\s"<>]+$/ },
   });
 
   function renderExternalServiceLink(options = {}) {
@@ -131,7 +131,7 @@
     const subject = String(options.subject || '').trim();
     const ariaLabel = subject ? `Open ${subject} on ${service.label}` : `Open on ${service.label}`;
     return `<a class="ui-external-link ui-external-link--${escape(options.service)}" href="${escape(href)}" target="_blank" rel="noopener noreferrer" aria-label="${escape(ariaLabel)}">`
-      + (service.textOnly ? '' : '<span class="ui-external-link__icon" aria-hidden="true"></span>')
+      + '<span class="ui-external-link__icon" aria-hidden="true"></span>'
       + `<span class="ui-external-link__text">${escape(service.label)}</span></a>`;
   }
 

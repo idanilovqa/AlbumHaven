@@ -257,6 +257,7 @@ def test_a_series_view_lists_its_albums_chronologically_with_the_number_breaking
     assert payload["selected_series"] == CENDREL
     assert payload["series"] == {"mbid": CENDREL, "name": "Cendrel Projects", "type": "Release group series",
                                  "kind": "series", "type_label": "Album series", "album_count": 4,
+                                 "disambiguation": None, "member_count": None,
                                  "musicbrainz_url": f"https://musicbrainz.org/series/{CENDREL}"}
     [group] = payload["artist_groups"]
     assert group["artist"] == "Cendrel Projects"
@@ -285,6 +286,23 @@ def test_all_series_shows_every_series_and_an_unknown_series_shows_nothing(monke
     missing = browse.build_series_payload(query_params={"series": "00000000-0000-4000-8000-000000000000"})
     assert (missing["series"], missing["artist_groups"], missing["album_count"]) == (None, [], 0)
 
+
+
+def test_a_series_carries_its_stored_disambiguation_and_size_for_its_info_panel(monkeypatch):
+    """The i of every series shows MusicBrainz's disambiguation and how many releases it
+    has; both come from the stored series row, and an unknown one is None."""
+    setup_url, _albums = _seed_library(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update integration.musicbrainz_series set disambiguation = 'piano works',"
+                           " member_count = 22 where mbid = %s", (CENDREL,))
+        connection.execute("update integration.musicbrainz_series set disambiguation = '  ' where mbid = %s",
+                           (CORVA,))
+    browse = _browse(setup_url)
+    one = browse.build_series_payload(query_params={"series": CENDREL})["series"]
+    assert (one["disambiguation"], one["member_count"]) == ("piano works", 22)
+    every = {group["series"]["mbid"]: (group["series"]["disambiguation"], group["series"]["member_count"])
+             for group in browse.build_series_payload(query_params={"series": "all"})["artist_groups"]}
+    assert every == {CENDREL: ("piano works", 22), CORVA: (None, None), METAL_LIST: (None, 100)}
 
 # Series or Featured In ------------------------------------------------
 

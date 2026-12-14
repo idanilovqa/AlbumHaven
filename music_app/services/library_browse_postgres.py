@@ -3153,12 +3153,14 @@ class PostgresLibraryBrowseRepository:
                 _series_album_rows_sql(), _root_sidebar_params(_root_sidebar_view_state(params))).fetchall()]
             shown = sorted({str(row["series_mbid"]) for row in rows
                             if series_mbid is None or str(row["series_mbid"]) == series_mbid})
-            # Only a stored Wikipedia introduction; a page load never asks Wikipedia.
-            wikipedia = {str(row["series_mbid"]): {"extract": row["extract"], "url": row["url"]}
-                         for row in map(_row_mapping, connection.execute(
-                             "select series_mbid::text as series_mbid, extract, url"
-                             " from integration.musicbrainz_series_wikipedia where series_mbid = any(%(mbids)s::uuid[])",
-                             {"mbids": shown}).fetchall())} if shown else {}
+            # The shown series' stored MusicBrainz facts and Wikipedia introduction, per key; a page
+            # load never asks MusicBrainz or Wikipedia.
+            info = {str(row["series_mbid"]): row for row in map(_row_mapping, connection.execute(
+                "select series.mbid::text as series_mbid, nullif(btrim(series.disambiguation), '') as disambiguation,"
+                " series.member_count, wikipedia.extract, wikipedia.url"
+                " from integration.musicbrainz_series series"
+                " left join integration.musicbrainz_series_wikipedia wikipedia on wikipedia.series_mbid = series.mbid"
+                " where series.mbid = any(%(mbids)s::uuid[])", {"mbids": shown}).fetchall())} if shown else {}
         grouped = _group_series_rows(rows)
         artist_groups = []
         for mbid, series_rows in grouped.items():
@@ -3169,8 +3171,10 @@ class PostgresLibraryBrowseRepository:
             albums = sorted(_root_album_browse_album_payloads(series_rows, series["name"],
                                                               include_total_duration_seconds=True),
                             key=lambda album: order.get(album["album_id"], len(order)))
-            if mbid in wikipedia:
-                series["wikipedia"] = wikipedia[mbid]
+            stored = info.get(mbid, {})
+            series.update(disambiguation=stored.get("disambiguation"), member_count=stored.get("member_count"))
+            if stored.get("extract") and stored.get("url"):
+                series["wikipedia"] = {"extract": stored["extract"], "url": stored["url"]}
             artist_groups.append({"artist": series["name"], "artist_display": series["name"], "albums": albums,
                                   "sections": [], "series": {**series, "album_count": len(albums)}})
         return {

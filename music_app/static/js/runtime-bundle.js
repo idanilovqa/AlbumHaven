@@ -18297,6 +18297,8 @@ function acceptPlaybackClaim(result, prepared) {
     const { path: _named, ...track } = prepared.track;
     claimed = { path: prepared.path, referenceExpiresAt: result.referenceExpiresAt,
       track: { ...track, playbackRef: result.playbackRef } };
+    // The saved player names this song by its resume token from now on (player-saved-tokens.js).
+    if (typeof rememberPlaybackResumeToken === 'function') rememberPlaybackResumeToken(prepared.path, result.resumeToken);
   }
   const claim = { ...claimed, claimToken: result.claimToken, leaseDeadline, scrobblingAvailable,
     soundDeadline: result.sentAt + PLAYBACK_SOUND_WITHOUT_SERVER_MS,
@@ -27288,8 +27290,6 @@ async function pollStatus() {
     'inventory_mutation_revision',
   );
   const knownInventoryRevision = Number(knownStatus.inventory_mutation_revision || 0);
-  // A list read while the index pass runs answers from the index as it was (FTC-UTIL-PROBLEMS-014).
-  const knownProblematicIndexBusy = knownStatus.problematic_index_in_progress === true;
   const knownBusy = Boolean(
     knownStatus.scan_in_progress
     || knownStatus.relations_in_progress
@@ -27357,12 +27357,17 @@ async function pollStatus() {
     const utility = state.utility;
     const healthChanged = knownWatcherHealth !== null
       && knownWatcherHealth !== watcherHealthRefreshSignature(normalizedStatus);
-    const problematicIndexSettled = knownProblematicIndexBusy
-      && normalizedStatus.problematic_index_in_progress !== true;
+    // A list read while an evaluation held the index answers from the index as it was; the evaluation moves
+    // the index revision, and only that reads the list again (FTC-UTIL-PROBLEMS-014).
+    const listedIndexRevision = utility.problematicIndexRevision ?? null;
+    const currentIndexRevision = normalizedStatus.problematic_index_revision ?? null;
+    const problematicIndexMoved = utility.loaded && !utility.loading
+      && listedIndexRevision !== null && currentIndexRevision !== null
+      && currentIndexRevision !== listedIndexRevision;
     if (typeof refreshLooseTrackProblemFlagsOnIndexIdle === 'function') {
       refreshLooseTrackProblemFlagsOnIndexIdle(normalizedStatus);
     }
-    if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged || problematicIndexSettled)) {
+    if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged || problematicIndexMoved)) {
       utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
     }
     const requestedRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0);
@@ -32719,17 +32724,28 @@ function getSelectedUtilityRule() {
   return (state.utility.rules || []).find((item) => item.key === state.utility.selectedRuleKey) || null;
 }
 
-function getProblematicAlbumForTrackPath(trackPath) {
+// The first album in list order that holds the track. A `pending` item is the index's row from before a change
+// it has not evaluated yet, so another album holding the track (where a save moved it) wins (FTC-TAGS-020).
+function findProblematicAlbumHoldingTrack(items, trackPath) {
   const normalized = String(trackPath || '');
-  return getAllProblematicItems().find((album) =>
-    (Array.isArray(album.problematic_track_paths) && album.problematic_track_paths.includes(normalized))
-    || (Array.isArray(album.track_paths) && album.track_paths.includes(normalized))
-  ) || null;
+  let pendingHolder = null;
+  for (const album of items || []) {
+    const holds = (Array.isArray(album?.problematic_track_paths) && album.problematic_track_paths.includes(normalized))
+      || (Array.isArray(album?.track_paths) && album.track_paths.includes(normalized));
+    if (!holds) continue;
+    if (album.pending !== true) return album;
+    pendingHolder ||= album;
+  }
+  return pendingHolder;
+}
+
+function getProblematicAlbumForTrackPath(trackPath) {
+  return findProblematicAlbumHoldingTrack(getAllProblematicItems(), trackPath);
 }
 
 // One pass for a whole track list: per-row lookups scanned every problematic
 // album, so a long Loose Tracks list multiplied into millions of comparisons.
-// Matches getProblematicAlbumForTrackPath: the first album in list order wins.
+// Matches getProblematicAlbumForTrackPath.
 function buildProblematicAlbumTrackPathIndex() {
   const index = new Map();
   for (const album of getAllProblematicItems()) {
@@ -32737,7 +32753,7 @@ function buildProblematicAlbumTrackPathIndex() {
       if (!Array.isArray(paths)) continue;
       for (const path of paths) {
         const key = String(path || '');
-        if (!index.has(key)) index.set(key, album);
+        if (!index.has(key) || (index.get(key).pending === true && album?.pending !== true)) index.set(key, album);
       }
     }
   }
@@ -32788,6 +32804,7 @@ async function openUtilityModalForTrack(trackPath) {
           detail_loading_deferred: optimisticAlbum.detail_loaded !== true,
         },
       ];
+      state.utility.pinnedProblematicKey = optimisticKey;
       state.utility.loaded = true;
       state.utility.loading = false;
       state.utility.selectedProblematicKey = optimisticKey;
@@ -35809,13 +35826,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
 
   if (selectedProblematicMissing) {
     const focusedTrackPath = String(state.utility.focusedTrackPath || '');
-    const focusedAlbum = focusedTrackPath
-      ? items.find((item) => (
-        (Array.isArray(item?.problematic_track_paths)
-          && item.problematic_track_paths.includes(focusedTrackPath))
-        || (Array.isArray(item?.track_paths) && item.track_paths.includes(focusedTrackPath))
-      )) || null
-      : null;
+    const focusedAlbum = focusedTrackPath ? findProblematicAlbumHoldingTrack(items, focusedTrackPath) : null;
     // The selected album left the list (owner, round 12): nothing is selected and the list stays where
     // it is. Only a freshly opened list selects its first album.
     if (!focusedAlbum && (state.utility.selectedProblematicKey || state.utility.problematicSelectionCleared)) {
@@ -38125,7 +38136,11 @@ async function loadProblematicFiles(force = false, options = {}) {
         const pinCandidate = pinnedKey && !summaryItems.some((item) => item.key === pinnedKey)
           ? state.utility.problematicFiles.find((item) => item.key === pinnedKey) || null
           : null;
-        const pinnedAlbum = pageMayHold(pinCandidate) ? pinCandidate : null;
+        // Nor can a read say anything of an album a save still running makes (a read right after its commit can
+        // come from the index before it evaluated the save, FTC-TAGS-020).
+        const awaitsItsSave = (album) => Boolean(album) && Object.values(state.utility.pendingProblematicSaveTasks || {})
+          .some((entry) => (entry?.optimisticAlbums || []).some((optimistic) => optimistic?.key === album.key));
+        const pinnedAlbum = pageMayHold(pinCandidate) || awaitsItsSave(pinCandidate) ? pinCandidate : null;
         if (!pinnedAlbum) state.utility.pinnedProblematicKey = '';
         state.utility.problematicFiles = summaryItems.map((item) => {
           if (initialDetailKey && String(item?.key || '').trim() === initialDetailKey) {
@@ -38162,6 +38177,8 @@ async function loadProblematicFiles(force = false, options = {}) {
       state.utility.problematicHasMore = data.has_more === true
         || (data.has_more === undefined && data.complete === false);
       state.utility.problematicNextCursor = String(data.next_cursor || '');
+      // The index revision this page was read at: the status poll reads the list again once it moves.
+      state.utility.problematicIndexRevision = data.index_revision ?? null;
       settleInitialSummary(state.utility.problematicFiles);
       // Track navigation paints the page it waits on even when this load draws nothing else.
       if (shouldRenderInitialPage()) {

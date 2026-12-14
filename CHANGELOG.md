@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.12.30 - 2026-12-13
+
+- Tests only, no change to the app: the phone check that the Admin page opens within 1 second (FTC-SETTINGS-NAV-002) no longer starts its clock while the "Just a sec" start-up screen is still on screen. It used to tap Settings and Admin as soon as Home existed under that screen, so the time it reported included the end of start-up, and once, when start-up ran long, it reported 1.6 seconds. It now waits until the start-up screen is gone, as the owner does, before it taps. The 1 second target and 1.4 second limit are unchanged.
+
+## 0.12.29 - 2026-12-13
+
+- Problematic Files: an album the library watcher adds while the list is open now always appears in it without a reload. The list refreshed as soon as the library changed, but if the background pass that checks the new album was still running at that moment, the list was read without it and, when that pass started and finished between two status checks, nothing read the list again. The index now keeps a revision that moves each time it checks albums; the status check reports it, and the open page reads the list again only when it moved since the page last read it, so a long scan that leaves changes waiting causes no extra reads.
+
+## 0.12.28 - 2026-12-13
+
+- Tests only, no change to the app: the check that an album rename reads the same amount at 2,001 and 6,001 albums no longer fails at random. The test now cleans up (vacuums) its seeded albums itself, as Postgres's background cleanup would. Before, that background cleanup ran at an unpredictable moment, before one measured save and not the other, so the two saves were measured against differently prepared tables. The 25-row limit is unchanged.
+
+## 0.12.22 - 2026-12-13
+
+- Problematic Files no longer jumps back to the old album when you open a track you just moved to another album while the save is still running. Right after a save, the list can still show the old album's entry from before the move, with the moved track still in it. The album you opened now stays listed and selected until the save is done, and an old entry like that no longer decides which album a track belongs to. This fixes the intermittent FTC-TAGS-020 failure ("Студийные записи5" showed "Студийные записи").
+
+## 0.12.16 - 2026-12-12
+
+- Tests only, no change to the app: the Cover Look Up test FTC-COVERS-028 no longer misses a reopen that appears at once. Its frame recorders now wait for one more painted frame before they stop, so a screen drawn from cached results is still checked.
+
+## 0.12.15 - 2026-12-12
+
+- Tests only, no change to the app: the Artist Family test (FTC-ARTIST-FAMILY-019) no longer gives up on a visible album right after opening an artist. The gallery scroll helper now decides whether the gallery is already at its top or bottom from the same layout it measured the album in. It used to check a later one, after the gallery had jumped back to the top.
+
+## 0.12.14 - 2026-12-12
+
+- Tests only, no change to the app: the long loop test (FTC-UTIL-LOOPS-021) measures the bottom player and the saved-loop buttons only after their animations end, and it deletes the loops it saved even when it fails, so a retry starts from an empty Loops tab.
+
+## 0.12.13 - 2026-12-11
+
+- Cover Look Up: after the library watcher finds a new album and looks up its cover automatically, the first Cover Look Up opening shows the found cover's card from the image the lookup already downloaded, instead of downloading it from the provider again. This also makes the browser test FTC-COVERS-018 stable.
+- Player: a song you start and then leave right away (reload or close the page) is still restored when you come back.
+- Edit Tags: while the editor opens, its title names the album you are opening, never the one it showed last.
+
 ## 0.12.12 - 2026-12-11
 
 - Tests only, no change to the app: two browser tests that failed now and then are stable. The Problematic Files exclusion test (FTC-UTIL-PROBLEMS-001) no longer waits forever for a "saving" state that can end before the test looks. The cover lookup test (FTC-COVERS-007) waits for a cancel to be accepted before it lets the held provider answer.

@@ -1,6 +1,7 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { LibraryHomeFromSettings } from '../poms/libraryHomeFromSettings.js';
+import { StartupProgress } from '../poms/startupProgress.js';
 import { framesFrom, startFrameStateRecorder } from '../helpers/frameStateRecorder.js';
 import { observeNavigationWork } from '../helpers/navigationWorkTrace.js';
 import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
@@ -392,6 +393,9 @@ test.describe('phone owner regressions', () => {
     await stepLogger.step('ADMIN-SLOW: the Admin page opens within budget', async () => {
       await galleryActions.goto('/');
       await expect(mobileLayout.home).toBeVisible();
+      // The owner taps Settings once the start-up screen has released the page, so the Admin clock
+      // times opening Admin, not the end of start-up still running under that screen.
+      await expect(new StartupProgress(page).overlay).toBeHidden();
       await mobileLayout.settingsButton.tap();
       await expect(mobileLayout.adminLink).toBeVisible();
       const recorder = await startFrameStateRecorder(page, settings.settingsProbes);

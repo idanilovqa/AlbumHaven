@@ -4437,7 +4437,7 @@
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#scheduleStatusPoll",
-      "action": "Reschedule the self-rescheduling library status poll; an unchanged status does no presentation or library work, and an unchanged MusicBrainz artist status is a bodiless revision match",
+      "action": "Reschedule the self-rescheduling library status poll; an unchanged status does no presentation or library work, an unchanged MusicBrainz artist status is a bodiless revision match, and an open Problematic Files list is read again only when the index revision moves",
       "entrypoints": [
         "js:music_app/static/js/runtime/gallery-refresh-and-status.js#scheduleStatusPoll:timer:scheduleBrowserTimeout"
       ],
@@ -4472,7 +4472,7 @@
       "command": "node --test --test-concurrency=1 tests/js/runtime/gallery-refresh-and-status.test.js",
       "testIdentity": "BI an unchanged status poll does no presentation or library work at production scale",
       "performanceTargets": [],
-      "rollback": "Revert the stored MusicBrainz pending flag and the artist status revision; every status poll then walks every owner-only artist repair state again and every due artist status read downloads every artist, with no data or API change."
+      "rollback": "Revert the stored MusicBrainz pending flag and the artist status revision; every status poll then walks every owner-only artist repair state again and every due artist status read downloads every artist, with no data or API change. Reverting the Problematic Files index revision makes an open list wait for a pass it may never see run again (FTC-UTIL-PROBLEMS-014)."
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#triggerLibraryRefresh",
@@ -16342,6 +16342,22 @@
         "BI-08"
       ],
       "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/process_state_registry.py#start_timer.<locals>.run",
+      "action": "Run a delayed callback started through start_timer, then forget its timer; each caller's callback is its own entrypoint",
+      "entrypoints": [
+        "py:music_app/services/process_state_registry.py#start_timer.<locals>.run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/process_state_registry.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
       "proof": "static"
     },
     {

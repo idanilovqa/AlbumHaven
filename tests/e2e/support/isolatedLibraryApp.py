@@ -473,6 +473,8 @@ GAPLESS_PLAYBACK_TRACK_FIXTURES = (
     {"filename": "11 - Untagged Chain A.mp3", "title": "Untagged Chain A", "duration_seconds": 6.0, "kind": "untagged-chain-a", "sample": 0.09375},
     {"filename": "12 - Untagged Chain B.mp3", "title": "Untagged Chain B", "duration_seconds": 6.0, "kind": "untagged-chain-b", "sample": -0.15625},
 )
+# The fake cover provider's mode when the fixture starts, and after each case's reset.
+COVER_LOOKUP_START_MODE = "no-results"
 LASTFM_FAKE_API_KEY = "album-haven-e2e-api-key"
 LASTFM_FAKE_API_SECRET = "album-haven-e2e-api-secret"
 LASTFM_FAKE_USERNAME = "fixture_listener"
@@ -2855,41 +2857,48 @@ def persist_preloaded_fixture_library_root(
         raise RuntimeError("Preloaded fixture has no persisted main-library root.")
 
     rebase_preloaded_fixture_paths(database_url, media_root)
-    save_library_root_settings(
-        config,
-        {
-            **current_settings,
-            "main_library_roots": [
-                {
-                    **current_main_roots[0],
-                    "path": str(media_root),
-                    "layout_mode": "artist",
-                },
-                *current_main_roots[1:],
-            ]
-        },
-    )
+    main_root = {**current_main_roots[0], "path": str(media_root), "layout_mode": "artist"}
+    # Each write below is skipped when an earlier start of this image already made it (P9-CI-033).
+    if main_root != current_main_roots[0]:
+        save_library_root_settings(
+            config,
+            {**current_settings, "main_library_roots": [main_root, *current_main_roots[1:]]},
+        )
     with connect(database_url) as connection:
         row = connection.execute(
             """
-            update library.libraries
-            set metadata = jsonb_set(
-              coalesce(library.libraries.metadata, '{}'::jsonb),
-              '{scan_cache,library_root_identity}',
-              to_jsonb(%(root_identity)s::text),
-              true
+            with local_library as (
+              select library.libraries.id
+              from library.libraries
+              join app.bootstrap_owners
+                on app.bootstrap_owners.account_id = library.libraries.owner_account_id
+              where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+                and library.libraries.name = 'Local Library'
+                and library.libraries.library_kind = 'local'
+            ), updated as (
+              update library.libraries
+              set metadata = jsonb_set(
+                coalesce(library.libraries.metadata, '{}'::jsonb),
+                '{scan_cache,library_root_identity}',
+                to_jsonb(%(root_identity)s::text),
+                true
+              )
+              from local_library
+              where library.libraries.id = local_library.id
+                and library.libraries.metadata #>> '{scan_cache,library_root_identity}'
+                    is distinct from %(root_identity)s::text
             )
-            from app.bootstrap_owners
-            where app.bootstrap_owners.account_id = library.libraries.owner_account_id
-              and app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
-              and library.libraries.name = 'Local Library'
-              and library.libraries.library_kind = 'local'
-            returning library.libraries.id
+            select id from local_library
             """,
             {"root_identity": library_root_cache_identity(config)},
         ).fetchone()
         if row is None:
             raise RuntimeError("Preloaded fixture has no bootstrap local library.")
+
+
+# How old a seeded verified miss may be and still stand for this start: far under the app's negative
+# cache lifetime, and longer than any functional shard runs.
+FUNCTIONAL_COVER_MISS_FRESH_SECONDS = 6 * 60 * 60
 
 
 def seed_functional_cover_search_cache(
@@ -2898,8 +2907,9 @@ def seed_functional_cover_search_cache(
     connect=None,
     updated_at: float | None = None,
     preserve_provider_scenarios: bool = True,
-) -> int:
-    """Seed verified provider misses so each functional invocation starts independently."""
+) -> dict[str, float]:
+    """Seed verified provider misses so each functional invocation starts independently. Returns each
+    seeded key's seed time, which the fake provider's reset writes back (write_functional_cover_misses)."""
     if connect is None:
         try:
             import psycopg
@@ -2992,17 +3002,62 @@ def seed_functional_cover_search_cache(
 
     from music_app.services.cover_provider_cache import CoverSearchCache, cover_query_key
 
-    cache = CoverSearchCache(setup_database_url, connect=connect)
+    cache = CoverSearchCache(setup_database_url, connect=connect, writable=False)
     seed_time = time.time() if updated_at is None else float(updated_at)
-    seeded_keys: set[str] = set()
+    seeded_keys: list[str] = []
     for artist, album, year, edition in cache_rows:
         cache_key = cover_query_key(artist, album, edition or None, year)
         if cache_key in seeded_keys:
             raise RuntimeError(f"functional cover-cache seed key is duplicated: {cache_key}")
-        seeded_keys.add(cache_key)
-        cache.set(cache_key, {"updated_at": seed_time, "missing": True})
-    cache.save()
-    return len(seeded_keys)
+        seeded_keys.append(cache_key)
+    # A miss an earlier start of this image seeded and that is still fresh is left as it is, so a
+    # start on a settled image rewrites nothing (P9-CI-033).
+    current = cache.get_many(seeded_keys)
+    seeded: dict[str, float] = {}
+    stale: dict[str, float] = {}
+    for cache_key in seeded_keys:
+        entry = current.get(cache_key) or {}
+        seeded_at = entry.get("updated_at")
+        fresh = (
+            entry.get("missing") is True and set(entry) == {"updated_at", "missing"}
+            and isinstance(seeded_at, (int, float)) and 0 <= seed_time - seeded_at < FUNCTIONAL_COVER_MISS_FRESH_SECONDS
+        )
+        seeded[cache_key] = float(seeded_at) if fresh else seed_time
+        if not fresh:
+            stale[cache_key] = seed_time
+    if stale:
+        with connect(setup_database_url) as connection:
+            write_functional_cover_misses(connection, stale)
+    return seeded
+
+
+# One row per seeded miss, every column a function of its key and seed time, so a reset that writes the
+# same seed rewrites the rows the image froze exactly. The expiry follows the app's own rule.
+_WRITE_FUNCTIONAL_COVER_MISSES_SQL = """
+    insert into library.cover_provider_cache_entries (cache_key, payload, updated_at, expires_at)
+    select entry.cache_key, entry.payload, to_timestamp((entry.payload->>'updated_at')::float8),
+           to_timestamp(entry.expires_at)
+    from unnest(%s::text[], %s::jsonb[], %s::float8[]) as entry(cache_key, payload, expires_at)
+    on conflict (cache_key) do update
+      set payload = excluded.payload, updated_at = excluded.updated_at, expires_at = excluded.expires_at
+      where (library.cover_provider_cache_entries.payload, library.cover_provider_cache_entries.updated_at,
+             library.cover_provider_cache_entries.expires_at)
+            is distinct from (excluded.payload, excluded.updated_at, excluded.expires_at)
+"""
+
+
+def write_functional_cover_misses(connection, seeded: dict[str, float]) -> None:
+    """Writes the functional seed's provider misses: start-up's seed and the fake provider's reset."""
+    from psycopg.types.json import Jsonb
+
+    from music_app.services.cover_provider_cache import _entry_expires_at
+
+    keys = sorted(seeded)
+    payloads = [{"updated_at": seeded[key], "missing": True} for key in keys]
+    connection.execute(_WRITE_FUNCTIONAL_COVER_MISSES_SQL, (
+        keys, [Jsonb(payload) for payload in payloads],
+        [_entry_expires_at(key, payload) for key, payload in zip(keys, payloads)],
+    ))
 
 
 def build_preloaded_synthetic_provider_cover_specs(
@@ -3175,9 +3230,38 @@ def seed_cover_lookup_local_inventory(database_url, library_root):
     if root is None:
         raise RuntimeError("Canonical cover fixture must resolve to an album root before startup")
     repository = LocalCoverInventoryRepository(inventory_config)
+    candidates = discover_local_cover_inventory(root, inventory_config)
+    published = repository.get(root)
+    if (
+        published and published["available"] and published["complete"] and not published["error"]
+        and published["candidates"] == candidates and repository.root_for_tracks(paths) == root
+    ):
+        # An earlier start of this image published exactly this inventory (P9-CI-033).
+        return
+    pending_before = _pending_relation_marks(database_url)
     repository.request_context(paths, foreground=False)
     repository.publish_context(context_key(paths), 1, root, foreground=False)
-    repository.publish(root, 1, discover_local_cover_inventory(root, inventory_config))
+    repository.publish(root, 1, candidates)
+    # Publishing records the cover's hash on the album row, whose trigger marks the album's relations
+    # dirty. On an image with no pending marks (ready) the seed drains the ones it made, through the app's
+    # keyed replay, so the app does not start with work its first start may stop before draining (a
+    # pending mark frozen into the started image, P9-CI-033). An image that ships pending marks
+    # (missing, deploy) keeps them all for the app's first start.
+    if not pending_before and _pending_relation_marks(database_url):
+        from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
+
+        ensure_pending_relation_projection_ready({"ALBUM_HAVEN_APP_DATABASE_URL": database_url}, keyed_only=True)
+        if _pending_relation_marks(database_url):
+            raise RuntimeError("The cover inventory seed left pending relation marks after its keyed replay")
+
+
+def _pending_relation_marks(database_url):
+    import psycopg
+
+    with psycopg.connect(database_url) as connection:
+        return connection.execute(
+            "select exists (select 1 from library.local_relation_dirty_albums)",
+        ).fetchone()[0]
 
 
 def ensure_provider_storage_policy_cover_spec(
@@ -3315,57 +3399,75 @@ def persist_provider_storage_policy_candidates(
     candidates = build_candidates(target_artist, target_album, target_year)
 
     with psycopg.connect(setup_database_url) as connection:
-        result = connection.execute(
+        # Rewrites the snapshot only when it differs, so a start on an image an earlier start already
+        # seeded changes nothing (P9-CI-033); the album count is read apart from the upsert.
+        resolved = connection.execute(
             """
-            insert into library.local_album_cover_candidate_snapshots (
-                album_id,
-                search_generation,
-                search_kind,
-                status,
-                revision,
-                candidates,
-                best_candidate_id,
-                started_at,
-                updated_at,
-                finished_at
-            )
-            select
-                library.local_albums.id,
-                '00000000-0000-0000-0000-000000000010'::uuid,
-                'manual',
-                'completed',
-                1,
-                %s::jsonb,
-                %s,
-                now(),
-                now(),
-                now()
-            from library.local_albums
-            join library.local_artists
-              on library.local_artists.id = library.local_albums.artist_id
-            where library.local_artists.name = %s
-              and library.local_albums.title = %s
-              and library.local_albums.release_year = %s
-            on conflict (album_id) do update
-            set candidates = excluded.candidates,
-                best_candidate_id = excluded.best_candidate_id,
-                revision = excluded.revision,
-                status = excluded.status,
-                updated_at = excluded.updated_at,
-                finished_at = excluded.finished_at;
-            """,
-            (
-                json.dumps(candidates),
-                candidates[0]["id"],
-                target_artist,
-                target_album,
-                target_year,
+            with album as (
+                select library.local_albums.id
+                from library.local_albums
+                join library.local_artists
+                  on library.local_artists.id = library.local_albums.artist_id
+                where library.local_artists.name = %(artist)s
+                  and library.local_albums.title = %(album)s
+                  and library.local_albums.release_year = %(year)s
             ),
-        )
-    if result.rowcount != 1:
+            upserted as (
+                insert into library.local_album_cover_candidate_snapshots (
+                    album_id,
+                    search_generation,
+                    search_kind,
+                    status,
+                    revision,
+                    candidates,
+                    best_candidate_id,
+                    started_at,
+                    updated_at,
+                    finished_at
+                )
+                select
+                    album.id,
+                    '00000000-0000-0000-0000-000000000010'::uuid,
+                    'manual',
+                    'completed',
+                    1,
+                    %(candidates)s::jsonb,
+                    %(best)s,
+                    now(),
+                    now(),
+                    now()
+                from album
+                on conflict (album_id) do update
+                set candidates = excluded.candidates,
+                    best_candidate_id = excluded.best_candidate_id,
+                    revision = excluded.revision,
+                    status = excluded.status,
+                    updated_at = excluded.updated_at,
+                    finished_at = excluded.finished_at
+                where (
+                    library.local_album_cover_candidate_snapshots.candidates,
+                    library.local_album_cover_candidate_snapshots.best_candidate_id,
+                    library.local_album_cover_candidate_snapshots.revision,
+                    library.local_album_cover_candidate_snapshots.status
+                ) is distinct from (
+                    excluded.candidates, excluded.best_candidate_id, excluded.revision, excluded.status
+                )
+                returning 1
+            )
+            select count(*) from album
+            """,
+            {
+                "candidates": json.dumps(candidates),
+                "best": candidates[0]["id"],
+                "artist": target_artist,
+                "album": target_album,
+                "year": target_year,
+            },
+        ).fetchone()[0]
+    if resolved != 1:
         raise RuntimeError(
             "The provider storage-policy fixture must resolve "
-            f"1 owned local album; resolved {result.rowcount}."
+            f"1 owned local album; resolved {resolved}."
         )
 
 
@@ -4281,6 +4383,7 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
         cover_specs: list[dict[str, Any]],
         *,
         cover_cache_database_url: str | None = None,
+        cover_cache_seeded: dict[str, float] | None = None,
         derivative_root: Path | None = None,
         itunes_search_delay_seconds: float = 0,
     ) -> None:
@@ -4526,9 +4629,13 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
         # Owner (round 13): holds the real Cover Look Up gallery answer, so a test can prove the lookup opens first.
         self.cover_lookup_gallery_gate = threading.Event()
         self.cover_lookup_gallery_gate.set()
-        self.cover_lookup_mode = "no-results"
+        self.cover_lookup_mode = COVER_LOOKUP_START_MODE
         self.cover_lookup_mode_lock = threading.Lock()
         self.cover_cache_database_url = cover_cache_database_url
+        # The functional seed's misses, written back through the seed's own writer whenever the mode
+        # returns to the start mode, and the rows the fixture started with, which they must equal (P9-CI-033).
+        self.cover_cache_seeded = dict(cover_cache_seeded or {})
+        self.cover_cache_start_rows = self._read_seeded_cover_cache_rows()
         self.cover_lookup_evidence_lock = threading.Lock()
         self.cover_lookup_evidence = {
             "apple_search_requests": 0,
@@ -4761,6 +4868,37 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
                     "delete from library.cover_provider_cache_entries"
                     " where (payload->>'e2e_rescan_scope') is distinct from 'true'"
                 )
+                # Back in the start mode, the app holds the misses it started with, row for row, so a
+                # case's reset leaves the fixture's rows as the image froze them. A seeded key a case's
+                # rescan scope holds keeps that row until the case restores it.
+                restored = {}
+                if normalized_mode == COVER_LOOKUP_START_MODE and self.cover_cache_seeded:
+                    held = {str(row[0]) for row in connection.execute(
+                        "select cache_key from library.cover_provider_cache_entries where cache_key = any(%s)",
+                        (sorted(self.cover_cache_seeded),),
+                    ).fetchall()}
+                    restored = {key: at for key, at in self.cover_cache_seeded.items() if key not in held}
+                    if restored:
+                        write_functional_cover_misses(connection, restored)
+            if restored:
+                start_rows = [row for row in self.cover_cache_start_rows if row[0] in restored]
+                if (rows := self._read_seeded_cover_cache_rows(restored)) != start_rows:
+                    differing = sorted({row[0] for row in set(rows) ^ set(start_rows)})
+                    raise RuntimeError(f"the reset's seeded cover misses differ from the start's rows: {differing[:5]}")
+
+    def _read_seeded_cover_cache_rows(self, keys=None) -> list[tuple]:
+        """The seeded keys' rows (or ``keys``'), as the reset compares them."""
+        wanted = sorted(self.cover_cache_seeded if keys is None else keys)
+        if not self.cover_cache_database_url or not wanted:
+            return []
+        import psycopg
+
+        with psycopg.connect(self.cover_cache_database_url) as connection:
+            return [tuple(row) for row in connection.execute(
+                "select cache_key, payload::text, updated_at, expires_at from library.cover_provider_cache_entries"
+                " where cache_key = any(%s) order by cache_key",
+                (wanted,),
+            ).fetchall()]
 
     def get_cover_lookup_mode(self) -> str:
         with self.cover_lookup_mode_lock:
@@ -5772,6 +5910,7 @@ class ProviderFixtureService:
         cover_specs: list[dict[str, Any]],
         *,
         cover_cache_database_url: str | None = None,
+        cover_cache_seeded: dict[str, float] | None = None,
         derivative_root: Path | None = None,
         itunes_search_delay_seconds: float = 0,
     ) -> None:
@@ -5779,6 +5918,7 @@ class ProviderFixtureService:
             port,
             cover_specs,
             cover_cache_database_url=cover_cache_database_url,
+            cover_cache_seeded=cover_cache_seeded,
             derivative_root=derivative_root,
             itunes_search_delay_seconds=itunes_search_delay_seconds,
         )
@@ -6059,8 +6199,9 @@ def main() -> None:
         _prepare_timing("fixture-staged-and-locked")
         if is_preloaded_fixture:
             persist_preloaded_fixture_library_root(setup_database_url, library_root)
+        cover_cache_seeded: dict[str, float] = {}
         if fixture_profile == "functional-core":
-            seed_functional_cover_search_cache(
+            cover_cache_seeded = seed_functional_cover_search_cache(
                 setup_database_url,
                 preserve_provider_scenarios=not args.seed_all_functional_cover_misses,
             )
@@ -6102,6 +6243,7 @@ def main() -> None:
             provider_port,
             cover_specs,
             cover_cache_database_url=setup_database_url,
+            cover_cache_seeded=cover_cache_seeded,
             derivative_root=temp_root / "provider-artwork",
         )
         provider_service.start()

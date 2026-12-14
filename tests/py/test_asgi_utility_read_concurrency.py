@@ -43,7 +43,7 @@ def test_blocking_postgres_utility_reads_do_not_block_the_asgi_event_loop(
             started.set()
             assert release.wait(2), "test release timer did not unblock the repository"
 
-        def build_problematic_files_payload(self):
+        def build_problematic_files_page(self, **_kwargs):
             self._block()
             return {"ok": True, "items": [], "initial_detail": None}
 
@@ -53,6 +53,9 @@ def test_blocking_postgres_utility_reads_do_not_block_the_asgi_event_loop(
 
     monkeypatch.setattr(module, selector_name, lambda *_args, **_kwargs: True)
     monkeypatch.setattr(module, "PostgresLibraryBrowseRepository", BlockingPostgresBrowseRepository)
+    # The Problematic Files first page reads its Artist rows alongside the album page; none here.
+    if hasattr(module, "load_problematic_artist_items"):
+        monkeypatch.setattr(module, "load_problematic_artist_items", lambda *_args, **_kwargs: [])
 
     async def exercise_concurrent_status_request() -> tuple[float, int, int]:
         release_timer = Timer(0.75, release.set)

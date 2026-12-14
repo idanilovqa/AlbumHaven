@@ -282,7 +282,8 @@ def claim_app(handover_app, monkeypatch):
             seen.issued.append(tracks)
             on_media("media")
             return {"protocol": 1, "expiresAt": "2099-01-01T00:00:00+00:00",
-                    "tracks": [{"clientKey": tracks[0]["clientKey"], "playbackRef": "issued"}]}
+                    "tracks": [{"clientKey": tracks[0]["clientKey"], "playbackRef": "issued",
+                                "resumeToken": "resume"}]}
 
     async def reference_call(_request, call):
         return call(References())
@@ -323,6 +324,7 @@ def test_a_start_claims_in_one_request_and_is_answered_before_lastfm_is_looked_u
     assert claimed["track"] == {**SOUNDING, "playbackRef": "issued"}, "no path is stored"
     assert claimed["silences_itself"] is True
     assert (answer["playbackRef"], answer["referenceExpiresAt"]) == ("issued", "2099-01-01T00:00:00+00:00")
+    assert answer["resumeToken"] == "resume", "the saved player names the song by it from the start (FTC-PLAYER-015)"
     assert claim_app.prepared == ["media"], "its stream is prepared as by the reference request"
     assert claim_app.looked_up == []
     assert "scrobbling" not in answer, "not said, so writes use their own answer until the renewal says"

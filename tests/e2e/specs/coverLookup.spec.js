@@ -1836,6 +1836,16 @@ test('FTC-COVERS-013 partial cover results survive drawer reopen, save cancellat
     expect(await coverLookupActions.readRemoteCandidateIds()).toEqual(partialCandidateIds);
     await coverLookupActions.expectNoPostgresConflictError();
 
+    // The replaced cover.jpg had no other copy, so exactly one backup keeps it for reselection. A folder
+    // still being re-listed after the save answers with its previous listing first (owner, 2026-11-18),
+    // and the page shows the new listing once it is complete. Inspect the modal on that listing: its heading and
+    // cards are read one after another, and the swap between them would mix two listings (2 vs 3 images).
+    await expect.poll(async () => (await coverLookupActions.readLocalCoverNames())
+      .filter((name) => /^cover-existing-/i.test(name)), {
+      message: 'the replaced cover.jpg is listed once as its backup after the save',
+      timeout: 15000,
+    }).toHaveLength(1);
+
     const persistedSelectedRemoteCover = await coverLookupActions.readRemoteCandidateEvidence(
       selectedRemoteCandidateId,
     );
@@ -1874,14 +1884,6 @@ test('FTC-COVERS-013 partial cover results survive drawer reopen, save cancellat
     expect(modal.activeLocalCover.coverPath).toBe(selectedCoverPath);
     expect(persistedSelectedRemoteCover.sha256).toBe(selectedRemoteCover.sha256);
     expect(persistedCandidateSummary?.selected).toBe(false);
-    // The replaced cover.jpg had no other copy, so exactly one backup keeps it for reselection. A folder
-    // still being re-listed after the save answers with its previous listing first (owner, 2026-11-18),
-    // and the page shows the new listing once it is complete.
-    await expect.poll(async () => (await coverLookupActions.readLocalCoverNames())
-      .filter((name) => /^cover-existing-/i.test(name)), {
-      message: 'the replaced cover.jpg is listed once as its backup after the save',
-      timeout: 15000,
-    }).toHaveLength(1);
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
   });
 });
@@ -3744,6 +3746,10 @@ test('FTC-COVERS-018 a new album the watcher finds gets an automatic lookup that
       expect(automaticCandidate).toBeTruthy();
       expect(candidates.every((candidate) => candidate.source.length > 0)).toBe(true);
       expect(await coverLookupActions.readSelectedRemoteCandidateId()).toBe('');
+      // The card's image is shown and decoded before the provider evidence is read, so a provider download
+      // made for this card is always counted instead of only when it outruns the read.
+      const automaticCardImage = await coverLookupActions.readRemoteCandidateEvidence(automaticCandidate.id);
+      expect(automaticCardImage.sha256).not.toBe('');
       const evidenceAfterOpen = await coverLookupActions.readProviderFixtureEvidence();
       expect(evidenceAfterOpen).toEqual(evidenceBeforeOpen);
       expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);

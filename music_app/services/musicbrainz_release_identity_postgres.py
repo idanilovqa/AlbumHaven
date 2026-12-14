@@ -42,6 +42,18 @@ _STALE_AFTER = "30 days"
 # a composer, a display name such as "Various Artists"): its albums are found by their
 # release credits instead. Split artists' undecided albums and manual decisions are left alone.
 _CREDITED_ONLY_SQL = "(matches.decision_source = 'automatic' and matches.state in ('manual_review', 'ambiguous', 'not_found'))"
+
+
+def _job_albums_sql(job: str) -> str:
+    """A job's albums: an artist job's own albums, or an album job's one album with no local
+    artist (a job names exactly one of the two, 0403)."""
+    return (f"(albums.artist_id = {job}.local_artist_id"
+            f" or (albums.id = {job}.local_album_id and albums.artist_id is null))")
+
+
+# An album with no local artist is compared only with two songs or more.
+_TWO_SONGS_SQL = """(select count(*) from library.local_tracks tracks
+                    where tracks.library_id = albums.library_id and tracks.album_id = albums.id) >= 2"""
 # An artist whose albums are compared: an accepted match, per-album identities or credits.
 _ARTIST_WITH_IDENTITY_SQL = """
     exists (
@@ -134,15 +146,21 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                                  local_artist_ids=None if local_artist_id is None else [local_artist_id])
         return int(self._one(_ENQUEUE_ALBUMS, params).get("enqueued") or 0)
 
+    def artistless_progress(self) -> tuple[int, int]:
+        """How many albums with no local artist are compared and how many still wait."""
+        row = self._one(_ARTISTLESS_PROGRESS, {})
+        return int(row.get("compared") or 0), int(row.get("waiting") or 0)
+
     def load_context(self, *, job_id: int, worker_id: str) -> list[dict[str, object]]:
         """The leased artist's albums with tracks, grouped by the MusicBrainz artist each
-        belongs to (none for albums found by their credits): one resolver context per group.
+        belongs to (none for albums found by their credits): one resolver context per group. An
+        album job (an album with no local artist) is one context, named by its album artist.
         Placeholder tags are read through the albums' file-name evidence (0285), refreshed first for
         this artist's albums only; each filled field is flagged derived."""
         params = {"job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
                   "job_kind": JOB_KIND}
         sql = _active_library_cte() + """
-            select artists.id as local_artist_id, artists.name as local_name,
+            select artists.id as local_artist_id, coalesce(artists.name, albums.metadata->>'album_artist') as local_name,
                    coalesce(identities.artist_mbid,
                             case when matches.state = 'matched' then matches.artist_mbid end)::text as artist_mbid,
                    remote.canonical_name,
@@ -156,8 +174,8 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
             join ops.metadata_enrichment_jobs jobs
               on jobs.library_id = active_library.library_id and jobs.id = %(job_id)s
              and jobs.job_kind = %(job_kind)s and jobs.state = 'leased' and jobs.lease_owner = %(worker_id)s
-            join library.local_artists artists on artists.library_id = jobs.library_id and artists.id = jobs.local_artist_id
-            join library.local_albums albums on albums.library_id = artists.library_id and albums.artist_id = artists.id
+            join library.local_albums albums on albums.library_id = jobs.library_id and """ + _job_albums_sql("jobs") + """
+            left join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
             left join library.local_album_artist_identities identities
               on identities.library_id = albums.library_id and identities.album_key = albums.album_key
             left join library.local_album_filename_evidence evidence
@@ -192,8 +210,8 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
               on remote.mbid = coalesce(identities.artist_mbid,
                                         case when matches.state = 'matched' then matches.artist_mbid end)
             where coalesce(identities.artist_mbid, case when matches.state = 'matched' then matches.artist_mbid end)
-                  is not null or """ + _CREDITED_ONLY_SQL + """
-            group by artists.id, artists.name, 3, remote.canonical_name
+                  is not null or """ + _CREDITED_ONLY_SQL + """ or jobs.target_kind = 'album'
+            group by artists.id, 2, 3, remote.canonical_name
             order by 3;
         """
         with self._connect(self._database_url) as connection:
@@ -823,8 +841,43 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
       on conflict (library_id, local_artist_id, job_kind) where state in ('queued', 'leased', 'retry_wait')
       do nothing
       returning 1
+    ), albums_due as (
+      -- The sweep also queues each album with no local artist whose decision is due, one job each.
+      select albums.library_id, albums.id as local_album_id
+      from active_library
+      join library.local_albums albums on albums.library_id = active_library.library_id and albums.artist_id is null
+      left join library.local_album_musicbrainz_releases releases
+        on releases.library_id = albums.library_id and releases.album_key = albums.album_key
+      where %(local_artist_ids)s::bigint[] is null
+        and """ + _TWO_SONGS_SQL + """
+        and (releases.album_key is null
+             or (releases.decision_source = 'automatic'
+                 and (releases.matcher_version < %(matcher_version)s
+                      or releases.diagnostic = 'budget_exhausted'
+                      or releases.observed_at < %(observed_at)s - interval '""" + _STALE_AFTER + """')))
+    ), albums_inserted as (
+      insert into ops.metadata_enrichment_jobs (
+        library_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at, created_at, updated_at)
+      select library_id, local_album_id, 'album', %(job_kind)s, %(reason)s, 'queued',
+             %(observed_at)s, %(observed_at)s, %(observed_at)s
+      from albums_due
+      on conflict (library_id, local_album_id, job_kind)
+        where state in ('queued', 'leased', 'retry_wait') and local_album_id is not null
+      do nothing
+      returning 1
     )
-    select count(*)::integer as enqueued from inserted;
+    select ((select count(*) from inserted) + (select count(*) from albums_inserted))::integer as enqueued;
+"""
+
+# Albums with no local artist, compared and still waiting: the album jobs' progress.
+_ARTISTLESS_PROGRESS = _active_library_cte() + """
+    select count(*) filter (where releases.album_key is not null)::integer as compared,
+           count(*) filter (where releases.album_key is null)::integer as waiting
+    from active_library
+    join library.local_albums albums on albums.library_id = active_library.library_id and albums.artist_id is null
+    left join library.local_album_musicbrainz_releases releases
+      on releases.library_id = albums.library_id and releases.album_key = albums.album_key
+    where """ + _TWO_SONGS_SQL + """;
 """
 
 
@@ -1046,7 +1099,8 @@ _UPSERT_RELEASE = """
 # per-album identity or the accepted match), else the album keeps no artist link.
 _REPLACE_ALBUMS = _active_library_cte() + """
     , job as (
-      select jobs.library_id, jobs.local_artist_id from ops.metadata_enrichment_jobs jobs
+      select jobs.library_id, jobs.local_artist_id, jobs.local_album_id, jobs.target_kind
+      from ops.metadata_enrichment_jobs jobs
       join active_library on active_library.library_id = jobs.library_id
       where jobs.id = %(job_id)s and jobs.job_kind = %(job_kind)s and jobs.state = 'leased'
         and jobs.lease_owner = %(worker_id)s
@@ -1061,7 +1115,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
         match_quality text, track_pairing jsonb, track_order_differs boolean,
         original_year smallint, edition_year smallint, edition_kind text)
       join library.local_albums albums
-        on albums.library_id = job.library_id and albums.artist_id = job.local_artist_id
+        on albums.library_id = job.library_id and """ + _job_albums_sql("job") + """
        and albums.id = rows.local_album_id
     ), stored as (
       insert into library.local_album_musicbrainz_releases (

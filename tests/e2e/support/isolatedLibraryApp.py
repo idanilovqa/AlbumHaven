@@ -4643,6 +4643,8 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
         # Owner (2026-11-15): Sandbox2 saves pasted covers slowly; a held gate replays that window for real.
         self.pasted_cover_save_gate = threading.Event()
         self.pasted_cover_save_gate.set()
+        # The next held pasted save fails instead of writing, as a save that breaks on the server does.
+        self.pasted_cover_save_fails = threading.Event()
         # Holds the complete Problematic Files list so a test can prove the bounded page works first.
         self.problematic_complete_list_gate = threading.Event()
         self.problematic_complete_list_gate.set()
@@ -4827,8 +4829,13 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
     def release_cover_lookup_candidate_images(self) -> None:
         self.cover_lookup_candidate_image_gate.set()
 
-    def wait_for_pasted_cover_save(self) -> None:
+    def wait_for_pasted_cover_save(self) -> bool:
+        """Waits for the held save's release; says whether it was released as a failure (and consumes that)."""
         self.pasted_cover_save_gate.wait()
+        if self.pasted_cover_save_fails.is_set():
+            self.pasted_cover_save_fails.clear()
+            return True
+        return False
 
     def wait_for_problematic_complete_list(self) -> None:
         self.problematic_complete_list_gate.wait()
@@ -5169,6 +5176,9 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
         elif action == "hold-pasted-cover-save":
             self.server.pasted_cover_save_gate.clear()
         elif action == "release-pasted-cover-save":
+            self.server.pasted_cover_save_gate.set()
+        elif action == "fail-pasted-cover-save":
+            self.server.pasted_cover_save_fails.set()
             self.server.pasted_cover_save_gate.set()
         elif action == "hold-problematic-complete-list":
             self.server.problematic_complete_list_gate.clear()
@@ -5971,16 +5981,29 @@ class ProviderFixtureService:
         self._thread.start()
 
     def gate_pasted_cover_saves(self) -> None:
-        # The real save still runs and writes the file; it only starts once the test releases the gate.
+        # The real save still runs and writes the file; it only starts once the test releases the gate. Released
+        # with fail-pasted-cover-save, its cover.jpg write fails inside the save's own transaction, so the save
+        # rolls back and answers its own error exactly as a real write failure does.
         from music_app.routes import api_wave_d_asgi_routes
 
         save = api_wave_d_asgi_routes._save_pasted_cover
+        write = api_wave_d_asgi_routes.begin_prepared_remote_cover_promotion
+        failing = threading.local()
 
         def gated_save(*args, **kwargs):
-            self._server.wait_for_pasted_cover_save()
-            return save(*args, **kwargs)
+            failing.write = self._server.wait_for_pasted_cover_save()
+            try:
+                return save(*args, **kwargs)
+            finally:
+                failing.write = False
+
+        def gated_write(*args, **kwargs):
+            if getattr(failing, "write", False):
+                raise OSError("The pasted cover could not be written (E2E fixture).")
+            return write(*args, **kwargs)
 
         api_wave_d_asgi_routes._save_pasted_cover = gated_save
+        api_wave_d_asgi_routes.begin_prepared_remote_cover_promotion = gated_write
 
     def gate_problematic_complete_list(self) -> None:
         # The real complete list is still built and returned; it only starts once the test releases it.

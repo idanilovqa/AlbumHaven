@@ -472,6 +472,36 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 "repaired": int(progress["repaired_decisions"]), "requeued": int(progress["requeued_decisions"]),
                 "completed": progress["completed_at"] is not None}
 
+    def backfill_track_order_proposals(self, *, limit: int = 500, observed_at: datetime) -> dict[str, object] | None:
+        """One keyed batch of the one-time track-order backfill (0396): the library's album
+        decisions, whatever their source, get the track-order proposals the matcher now writes
+        when it decides (``_replace_track_order_proposals``); a new proposal marks its album for
+        the corrections refresh. No MusicBrainz request. The batch and its cursor commit
+        together. Its progress, or None once the completion marker is set."""
+        observed = _aware_utc(observed_at)
+        params = {"limit": max(1, min(int(limit), 1000)), "observed_at": observed}
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                connection.execute(_START_TRACK_ORDER_BACKFILL, params)
+                state = _row_mapping(connection.execute(_CLAIM_TRACK_ORDER_BACKFILL, params).fetchone())
+                if not state or state.get("completed_at") is not None:
+                    return None
+                rows = [_row_mapping(row) for row in connection.execute(
+                    _TRACK_ORDER_BACKFILL_BATCH, {**params, "library_id": state["library_id"],
+                                                  "after": state.get("after_album_key")}).fetchall()]
+                album_ids = [row["album_id"] for row in rows]
+                proposed = 0
+                if album_ids:
+                    _replace_track_order_proposals(connection, album_ids, observed)
+                    proposed = _row_mapping(connection.execute(
+                        _PROPOSED_ORDER_ALBUMS, {"album_ids": album_ids}).fetchone())["albums"]
+                progress = _row_mapping(connection.execute(_ADVANCE_TRACK_ORDER_BACKFILL, {
+                    "library_id": state["library_id"], "checked": len(rows), "proposed": proposed,
+                    "after": rows[-1]["album_key"] if rows else state.get("after_album_key"),
+                    "completed": len(rows) < params["limit"], "observed_at": observed}).fetchone())
+        return {"checked": int(progress["checked_decisions"]), "total": int(progress["total_decisions"]),
+                "proposed": int(progress["proposed_albums"]), "completed": progress["completed_at"] is not None}
+
     def unsized_series(self, *, limit: int, now: datetime) -> list[str]:
         """Series whose size can still decide their kind, never counted or last counted more
         than 30 days ago, and not failed in the last day; never counted first. A series its
@@ -617,6 +647,58 @@ def _replace_track_order_proposals(connection, album_ids: list[int], observed_at
                                                 one_disc=row.get("disc_position") is not None)]
     connection.execute(_REPLACE_TRACK_ORDER_PROPOSALS, {"album_ids": album_ids, "rows": json.dumps(wanted),
                                                         "observed_at": observed_at})
+
+
+# How many of a backfill batch's albums have a proposed order.
+_PROPOSED_ORDER_ALBUMS = """
+    select count(*) as albums
+    from library.local_albums albums
+    where albums.id = any(%(album_ids)s::bigint[])
+      and exists (select 1 from library.local_album_musicbrainz_proposals proposal
+                  where proposal.library_id = albums.library_id and proposal.album_key = albums.album_key
+                    and proposal.kind = 'track_order')
+"""
+
+# The one-time track-order backfill (0396), on the original-year repair's pattern: its row is
+# started once, counting the library's album decisions; a completed row is its marker.
+_START_TRACK_ORDER_BACKFILL = _active_library_cte() + """
+    insert into library.musicbrainz_track_order_backfill (library_id, total_decisions, started_at)
+    select active_library.library_id,
+           (select count(*) from library.local_album_musicbrainz_releases decision
+            where decision.library_id = active_library.library_id),
+           %(observed_at)s
+    from active_library
+    where not exists (select 1 from library.musicbrainz_track_order_backfill backfill
+                      where backfill.library_id = active_library.library_id)
+    on conflict (library_id) do nothing
+"""
+
+_CLAIM_TRACK_ORDER_BACKFILL = _active_library_cte() + """
+    select backfill.library_id, backfill.after_album_key, backfill.completed_at
+    from library.musicbrainz_track_order_backfill backfill
+    join active_library on active_library.library_id = backfill.library_id
+    for update of backfill
+"""
+
+_TRACK_ORDER_BACKFILL_BATCH = """
+    select decision.album_key, albums.id as album_id
+    from library.local_album_musicbrainz_releases decision
+    join library.local_albums albums
+      on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+    where decision.library_id = %(library_id)s
+      and (%(after)s::text is null or decision.album_key > %(after)s::text)
+    order by decision.album_key
+    limit %(limit)s
+    for update of decision
+"""
+
+_ADVANCE_TRACK_ORDER_BACKFILL = """
+    update library.musicbrainz_track_order_backfill
+    set checked_decisions = checked_decisions + %(checked)s, proposed_albums = proposed_albums + %(proposed)s,
+        after_album_key = %(after)s, completed_at = case when %(completed)s then %(observed_at)s end
+    where library_id = %(library_id)s
+    returning total_decisions, checked_decisions, proposed_albums, completed_at
+"""
 
 
 def _pairing_list(pairing: object) -> list[dict[str, object]]:

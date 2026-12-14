@@ -1518,14 +1518,6 @@ def _mbid(value: object) -> str:
     return text
 
 
-def _optional_mbid(value: object) -> str | None:
-    """A secondary identifier (an artist's area): None when missing or malformed, never an error."""
-    try:
-        return _mbid(value) if value else None
-    except ValueError:
-        return None
-
-
 def _match_state(value: object) -> str:
     state = str(value or "").strip().casefold()
     if state not in {"pending", "matched", "ambiguous", "not_found", "conflict", "manual_review"}:
@@ -1830,6 +1822,7 @@ def _undecided_album_evidence(item: Mapping[str, object]) -> dict[str, object]:
 
 
 def _optional_mbid(value: object) -> str | None:
+    """A secondary identifier: None when missing or malformed, never an error."""
     try:
         return _mbid(value) if value else None
     except ValueError:

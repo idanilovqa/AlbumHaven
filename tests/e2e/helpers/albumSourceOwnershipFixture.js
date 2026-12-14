@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
-import { resolveWritableFixtureMediaRoot } from './fixtureMediaRoot.js';
+import { FIRST_AUDIBLE_MP3_PY, resolveWritableFixtureMediaRoot } from './fixtureMediaRoot.js';
 import { resolveIsolatedE2ESetupConnection } from './isolatedPostgresConnection.js';
 
 const require = createRequire(import.meta.url);
@@ -13,13 +13,14 @@ const execFileAsync = promisify(execFile);
 const GENERATE = `
 import json, shutil, sys
 from pathlib import Path
+${FIRST_AUDIBLE_MP3_PY}
 from mutagen.id3 import ID3, TALB, TPE1, TPE2, TIT2, TRCK, TPOS, TDRC, TXXX
 from PIL import Image
 root = Path(sys.argv[1]).resolve(strict=True)
 owner = root / sys.argv[2]
 if owner.exists():
     raise RuntimeError("Owned album membership fixture already exists")
-source = next(root.rglob("*.mp3"), None)
+source = first_audible_mp3(root)
 if source is None:
     raise RuntimeError("Album ownership fixture requires one generated MP3 source")
 owner.mkdir()

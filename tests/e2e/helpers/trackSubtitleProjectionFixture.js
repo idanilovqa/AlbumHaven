@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { resolveWritableFixtureMediaRoot } from './fixtureMediaRoot.js';
+import { FIRST_AUDIBLE_MP3_PY, resolveWritableFixtureMediaRoot } from './fixtureMediaRoot.js';
 
 const require = createRequire(import.meta.url);
 const { resolvePlaywrightPython } = require('../../../scripts/playwright-python.cjs');
@@ -16,6 +16,7 @@ import json
 import shutil
 import sys
 from pathlib import Path
+${FIRST_AUDIBLE_MP3_PY}
 
 from mutagen.id3 import ID3, TALB, TDRC, TIT2, TIT3, TPE1, TPE2, TPOS, TRCK, TXXX
 
@@ -25,14 +26,7 @@ owner = (media_root / owner_name).resolve()
 if owner.parent != media_root or owner.exists():
     raise RuntimeError("Track subtitle projection fixture ownership is invalid")
 
-source = next(
-    (
-        candidate
-        for candidate in media_root.rglob("*.mp3")
-        if owner_name not in candidate.parts
-    ),
-    None,
-)
+source = first_audible_mp3(media_root, exclude=owner_name)
 if source is None:
     raise RuntimeError("Track subtitle projection fixture requires one generated MP3 source")
 

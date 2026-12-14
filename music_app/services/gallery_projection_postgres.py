@@ -899,6 +899,7 @@ def drain_journaled_relations(config, *, connect=None, progress=None):
     from music_app.services.relation_reconciliation import request_relation_reconciliation
     from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
 
+    _drain_series_tree(config, connect)
     try:
         # By key only: proving the legacy contract is the reconciliation owner's one-time, parkable backfill.
         result = ensure_pending_relation_projection_ready(config, connect=connect, keyed_only=True, progress=progress)
@@ -910,6 +911,19 @@ def drain_journaled_relations(config, *, connect=None, progress=None):
     # the change log does not cover catches up in the background, batch by batch (0344).
     start_queued_gallery_catch_up(config, connect=connect)
     return result
+
+
+def _drain_series_tree(config, connect):
+    """The Series tree's marked albums (0398), one keyed batch; the MusicBrainz worker takes any
+    larger backlog. Never fails the drain that asked."""
+    from music_app.services import library_browse_postgres as browse
+    from music_app.services import series_tree_projection
+
+    try:
+        with browse.PostgresLibraryBrowseRepository(config, connect=connect)._connect_to_database() as connection:
+            series_tree_projection.drain(connection)
+    except Exception:
+        _LOGGER.warning("The Series tree marks could not be drained; the next drain retries.", exc_info=True)
 
 
 def refresh_gallery_after_quick_scan(config, *, connect=None):

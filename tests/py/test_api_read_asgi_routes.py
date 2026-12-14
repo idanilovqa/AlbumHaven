@@ -6816,7 +6816,7 @@ def test_asgi_series_tree_lists_the_series_alone_and_never_a_gallery(app, asgi_a
 
         def build_series_tree(self, *, query_params=None):
             calls.append(query_params.getlist("category"))
-            return tree
+            return {"series_sidebar": tree}
 
         def build_series_payload(self, **_kwargs):
             raise AssertionError("The tree never builds a gallery")

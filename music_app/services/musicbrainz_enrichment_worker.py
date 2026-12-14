@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 
 from music_app.services.gallery_projection_postgres import refresh_gallery_projection_if_out_of_date
+from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_enrichment import (
     MusicBrainzArtistEnrichmentProcessor,
@@ -27,6 +28,7 @@ from music_app.services.musicbrainz_release_identity_postgres import (
 )
 from music_app.services.musicbrainz_series_wikipedia import SeriesWikipediaProcessor
 from music_app.services.musicbrainz_series_wikipedia_postgres import SeriesWikipediaPostgresRepository
+from music_app.services.series_tree_projection import SeriesTreeWorkerStep
 
 
 class MusicBrainzEnrichmentWorker:
@@ -155,12 +157,14 @@ class MusicBrainzEnrichmentChain:
     album jobs run before the artist backlog, and manual artist jobs lead it by priority."""
 
     def __init__(self, artist_processor, album_processor, fallback_processor=None, lookups=None,
-                 now: Callable[[], datetime] | None = None, series_processor=None, decision_passes=None) -> None:
+                 now: Callable[[], datetime] | None = None, series_processor=None, decision_passes=None,
+                 series_tree=None) -> None:
         self._artists = artist_processor
         self._albums = album_processor
         self._fallback = fallback_processor
         self._series = series_processor
         self._decision_passes = decision_passes
+        self._series_tree = series_tree
         self._lookups = lookups
         self._now = now or (lambda: datetime.now(timezone.utc))
 
@@ -178,7 +182,7 @@ class MusicBrainzEnrichmentChain:
         result = self._albums.process_next(worker_id=worker_id)
         if result.get("processed"):
             return self._after_albums(result)
-        for idle_step in (self._decision_passes, self._fallback, self._series):
+        for idle_step in (self._decision_passes, self._series_tree, self._fallback, self._series):
             if idle_step is not None:
                 result = idle_step.process_next(worker_id=worker_id)
                 if result.get("processed"):
@@ -218,6 +222,7 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
         series_processor=SeriesWikipediaProcessor(repository=SeriesWikipediaPostgresRepository(config),
                                                   musicbrainz=client),
         decision_passes=OneTimeDecisionPasses(MusicBrainzReleaseIdentityPostgresRepository(config)),
+        series_tree=SeriesTreeWorkerStep(PostgresLibraryBrowseRepository(config)),
     )
     return MusicBrainzEnrichmentWorker(
         processor=processor,

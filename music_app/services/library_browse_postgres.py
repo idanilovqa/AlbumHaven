@@ -3183,13 +3183,14 @@ class PostgresLibraryBrowseRepository:
             "album_count": sum(len(group["albums"]) for group in artist_groups),
         }
 
-    def build_series_tree(self, *, query_params: Mapping[str, object] | None = None) -> list[dict[str, object]]:
-        """The Series tree alone, counted like the Series view, for the rail's Series button:
-        the tree switches without opening a gallery."""
+    def build_series_tree(self, *, query_params: Mapping[str, object] | None = None) -> dict[str, object]:
+        """The Series tree alone, counted like the Series view, for the Series mode, from its
+        persisted projection (``series_tree_projection``): the tree switches without opening a
+        gallery."""
+        from music_app.services import series_tree_projection
+
         with self._connect_to_database() as connection:
-            rows = [_row_mapping(row) for row in connection.execute(
-                _series_album_rows_sql(), _root_sidebar_params(_root_sidebar_view_state(query_params or {}))).fetchall()]
-        return _series_tree(_group_series_rows(rows))
+            return series_tree_projection.read_tree(connection, query_params)
 
     def build_search_payload(
         self,
@@ -11850,17 +11851,6 @@ def _group_series_rows(rows: list[Mapping[str, object]]) -> dict[str, list[Mappi
     for row in rows:
         grouped.setdefault(str(row["series_mbid"]), []).append(row)
     return grouped
-
-
-def _series_tree(grouped: Mapping[str, list[Mapping[str, object]]]) -> list[dict[str, object]]:
-    """Each series with its album count and kind, by name; the client groups them by kind
-    (4B); a manual choice, if any, lets its menu offer the
-    MusicBrainz default back (5B)."""
-    return [{"mbid": mbid, "name": series_rows[0]["series_name"],
-             "count": len({row["album_id"] for row in series_rows}),
-             "kind": _series_projection(series_rows[0])["kind"],
-             "owner_kind": series_rows[0]["series_owner_kind"]}
-            for mbid, series_rows in grouped.items()]
 
 
 def _album_musicbrainz_series(connection: Any, album_id: object) -> list[dict[str, object]]:

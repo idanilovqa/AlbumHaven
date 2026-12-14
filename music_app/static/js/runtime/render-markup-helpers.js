@@ -226,7 +226,13 @@ function resolveSeriesTreeItems() {
 function buildSeriesSidebarHtml(view = {}, collapsedGroups = state.ui?.seriesTreeCollapsedGroups || {}) {
   const tree = window.NavigationTree;
   const items = resolveSeriesTreeItems();
-  if (items === null) return tree.renderSkeleton?.({ count: 4 }) || '';
+  if (items === null) {
+    const indexing = state.ui?.seriesTreeIndexing;
+    const status = indexing?.total
+      ? `Preparing Series: ${Number(indexing.done).toLocaleString('en-US')} of ${Number(indexing.total).toLocaleString('en-US')} albums`
+      : (indexing ? 'Preparing Series…' : '');
+    return tree.renderSkeleton?.({ count: 4, status }) || '';
+  }
   const selected = String(view.selected_series || '');
   const browse = { surface_request: 'albums', visible_library_categories: view.visible_library_categories };
   const rows = (members) => members.map((item) => tree.renderItem({

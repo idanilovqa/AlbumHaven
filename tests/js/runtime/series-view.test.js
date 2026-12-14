@@ -165,6 +165,10 @@ test('every gallery shows the Series mode\'s own tree, a series gallery included
   assert.match(helpers.buildSeriesSidebarHtml({ selected_artist: 'Mavra' }, {}), /data-navigation-tree-skeleton/);
   helpers.state.ui = { seriesTree: [] };
   assert.equal(helpers.buildSeriesSidebarHtml({ selected_artist: 'Mavra' }, {}), '');
+  // While the projection first fills, its progress stands above the placeholder rows.
+  helpers.state.ui = { seriesTreeIndexing: { done: 500, total: 2000 } };
+  const preparing = helpers.buildSeriesSidebarHtml({ selected_artist: 'Mavra' }, {});
+  assert.match(preparing, /Preparing Series: 500 of 2,000 albums[^]*data-navigation-tree-skeleton/);
 });
 
 test('the Featured In heading carries the fold arrow of the artist tree', () => {

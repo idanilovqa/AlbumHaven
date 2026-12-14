@@ -873,16 +873,35 @@ function seriesTreeKey() {
 
 // Redraws asking for the same tree share one request; `fresh` (a saved series kind) always asks again.
 let seriesTreeRequest = null;
+// While the server first fills the Series tree it answers with progress; one pending re-ask follows while the
+// Series mode shows, and redraws meanwhile ask nothing.
+const SERIES_TREE_RETRY_MS = 3000;
+let seriesTreeRetry = null;
+
+function retrySeriesTree() {
+  if (seriesTreeRetry !== null) return;
+  seriesTreeRetry = setTimeout(() => {
+    seriesTreeRetry = null;
+    if (state.ui.libraryNavigationMode === 'series') loadSeriesTree();
+  }, SERIES_TREE_RETRY_MS);
+}
 
 function loadSeriesTree({ fresh = false } = {}) {
   const key = seriesTreeKey();
   if (!fresh && seriesTreeRequest?.key === key) return seriesTreeRequest.promise;
+  if (!fresh && seriesTreeRetry !== null) return Promise.resolve(false);
   const promise = (async () => {
     try {
       const response = await fetch(`/series-tree?${seriesTreeParams()}`, { headers: { Accept: 'application/json' } });
       if (!response.ok) return false;
-      state.ui.seriesTree = (await response.json()).series_sidebar || [];
-      state.ui.seriesTreeKey = key;
+      const body = await response.json();
+      state.ui.seriesTreeIndexing = body.series_sidebar ? null : (body.indexing || null);
+      if (state.ui.seriesTreeIndexing) {
+        retrySeriesTree();
+      } else {
+        state.ui.seriesTree = body.series_sidebar || [];
+        state.ui.seriesTreeKey = key;
+      }
     } catch (_error) {
       return false;
     } finally {

@@ -1723,6 +1723,41 @@ test('the tree follows a Series gallery like a collection page: a reload or link
   assert.deepEqual(modes, ['series', 'artists']);
 });
 
+test('while the Series projection first fills, the tree shows its progress and asks again once, until it is ready', async () => {
+  const { context, calls, expanded, pendingTimers } = loadSeriesMode();
+  const answers = [{ series_sidebar: null, indexing: { done: 500, total: 2000 } },
+    { series_sidebar: [{ mbid: 's1', name: 'Cendrel Projects', kind: 'series' }] }];
+  context.fetch = async (url) => { calls.fetch.push(url); const body = answers.shift(); return { ok: true, json: async () => body }; };
+  context.handleLibraryNavigationClick({ target: expanded[1], detail: 1, preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(context.state.ui.seriesTree, undefined, 'no tree yet');
+  assert.deepEqual({ ...context.state.ui.seriesTreeIndexing }, { done: 500, total: 2000 });
+  const retries = [...pendingTimers].filter(([, callback]) => callback.delay === 3000);
+  assert.equal(retries.length, 1, 'one pending re-ask');
+  // Redraws while it waits ask nothing more.
+  await context.setLibraryNavigationMode('series');
+  assert.equal(calls.fetch.length, 1);
+  const [[retryId, retry]] = retries;
+  pendingTimers.delete(retryId);
+  retry();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.fetch.length, 2);
+  assert.equal(context.state.ui.seriesTreeIndexing, null);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.state.ui.seriesTree)), [{ mbid: 's1', name: 'Cendrel Projects', kind: 'series' }]);
+  assert.equal([...pendingTimers.values()].filter((callback) => callback.delay === 3000).length, 0);
+});
+
+test('a re-ask that comes after the Series mode closed asks nothing', async () => {
+  const { context, calls, expanded, pendingTimers } = loadSeriesMode();
+  context.fetch = async (url) => { calls.fetch.push(url); return { ok: true, json: async () => ({ series_sidebar: null, indexing: { done: 0, total: 0 } }) }; };
+  context.handleLibraryNavigationClick({ target: expanded[1], detail: 1, preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  context.handleLibraryNavigationClick({ target: expanded[0], detail: 1, preventDefault() {} });
+  [...pendingTimers.values()].filter((callback) => callback.delay === 3000).forEach((callback) => callback());
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.fetch.length, 1);
+});
+
 test('a phone\'s drawer shows the Series mode like the other two', async () => {
   const { context, calls, expanded, pressed, navigationHeading } = loadSeriesMode({ isMobile: true });
   context.handleLibraryNavigationClick({ target: expanded[1], detail: 0, preventDefault() {} });
@@ -1808,6 +1843,39 @@ test('request capture: the first-paint collections catalog load sends one reques
       assert.deepEqual(sent.map(({ url }) => url), ['/library/custom-collections'],
         pass === 1 ? 'the background load, and no second request on open' : 'only the open after the library changed');
       return { requests: sent };
+    },
+  });
+});
+
+// Request-capture contract for the Series tree's re-ask while its projection first fills: any number of redraws
+// while it waits send nothing, and the one pending re-ask reads the finished tree.
+test('request capture: the Series tree asks once and re-asks once while its projection fills', async () => {
+  await measureInteractionContract('js:runtime/shell-navigation-drawer.js#retrySeriesTree', {
+    setup(calls) {
+      const mode = loadSeriesMode();
+      const requests = [];
+      mode.context.fetch = (url, options = {}) => {
+        requests.push({ url, method: options.method });
+        const ready = requests.length % 2 === 0;
+        return Promise.resolve({ ok: true, status: 200, json: async () => (ready
+          ? { series_sidebar: [{ mbid: 's1', name: 'Cendrel Projects', kind: 'series' }] }
+          : { series_sidebar: null, indexing: { done: 1, total: 2 } }) });
+      };
+      return { ...mode, requests, calls };
+    },
+    async act({ context, expanded, pendingTimers, requests, calls }, pass) {
+      const before = requests.length;
+      context.state.status.inventory_mutation_revision = pass;
+      context.handleLibraryNavigationClick({ target: expanded[1], detail: 1, preventDefault() {} });
+      await new Promise((resolve) => setImmediate(resolve));
+      for (let call = 0; call < calls; call += 1) await context.setLibraryNavigationMode('series');
+      const retries = [...pendingTimers].filter(([, callback]) => callback.delay === 3000);
+      assert.equal(retries.length, 1);
+      retries.forEach(([id, callback]) => { pendingTimers.delete(id); callback(); });
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(context.state.ui.seriesTree.length, 1, 'the re-ask reads the finished tree');
+      context.handleLibraryNavigationClick({ target: expanded[0], detail: 1, preventDefault() {} });
+      return { requests: requests.slice(before) };
     },
   });
 });

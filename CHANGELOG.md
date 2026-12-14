@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.48 - 2026-12-13
+
+Tests only, no change to the app: the Settings feedback contrast check no longer fails when the Library settings panel redraws while a button is being measured. It now re-reads the button until it is attached and has readable colors, keeps the same contrast threshold, and reports an unreadable color with a clear message instead of a crash.
+
 ## 0.12.33 - 2026-12-13
 
 - Multi-root follow-on fixes from the Sandbox1 acceptance:

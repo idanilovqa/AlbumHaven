@@ -2136,6 +2136,64 @@ def test_reference_listen_writes_store_the_same_history_as_path_writes(playback_
     assert len(provider) == 4 and provider[:2] == provider[2:], "provider calls must not depend on the track form"
 
 
+def _show_corrections(fixture, path, *, album, album_artist, title):
+    """The values a refresh derives from shown MusicBrainz corrections (None: none shown, or undone)."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        track_id = connection.execute("select track_id from library.local_track_files where private_path = %s",
+                                      (path,)).fetchone()["track_id"]
+        connection.execute("update library.local_tracks set corrected_title = %s where id = %s", (title, track_id))
+        connection.execute("update library.local_albums set corrected_title = %s, corrected_album_artist = %s"
+                           " where id = (select album_id from library.local_tracks where id = %s)",
+                           (album, album_artist, track_id))
+
+
+def test_listen_writes_send_and_store_the_names_the_app_shows_and_the_tag_once_undone(
+        playback_inventory, playback_app, monkeypatch):
+    # Owner rule: Last.fm and listen history get the corrected names, written to files or not. The track artist
+    # follows the shown album artist where it is the album artist's tag, as the player names it.
+    from music_app.routes import api_wave_b_asgi_routes as routes
+
+    fixture = playback_inventory
+    claims, reference, client_id, token = native_listen_claim(fixture, playback_app)
+    provider = []
+    monkeypatch.setattr(routes, "get_saved_lastfm_session", lambda *args, **kwargs: {"key": "test-session"})
+    monkeypatch.setattr(routes, "update_now_playing", lambda _config, normalized, **kwargs: provider.append(normalized))
+    monkeypatch.setattr(routes, "scrobble_track", lambda _config, normalized, **kwargs: provider.append(normalized))
+    shown = {"track": "Shown Track", "artist": "Shown Owner", "album": "Shown Album", "album_artist": "Shown Owner"}
+    tags = {"track": "Track", "artist": "Owner", "album": "Album", "album_artist": "Owner"}
+    sessions = {}
+
+    def listen(case, track):
+        sessions[case] = str(uuid4())
+        body = measured_listen_body(client_id, token, session_id=sessions[case], track=track)
+        for effect, sequence in (("now-playing", 0), ("scrobble", 1), ("complete", 2)):
+            status, _, raw = run_asgi_request(playback_app, "POST", "/playback/session/" + effect,
+                                              json_body={**body, "sequence": sequence, "finalized": effect == "complete"})
+            assert status == 200, (case, effect, decode_json(raw))
+
+    # The native reference names the second file, as issue() lists it first.
+    try:
+        _show_corrections(fixture, fixture.paths[1], album="Shown Album", album_artist="Shown Owner",
+                          title="Shown Track")
+        listen("shown-ref", {"playbackRef": reference})
+        listen("shown-path", {"path": fixture.paths[1]})
+        _show_corrections(fixture, fixture.paths[1], album=None, album_artist=None, title=None)
+        listen("undone", {"path": fixture.paths[1]})
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            stored = {row["session_id"]: row["metadata"]["source_payload"] for row in connection.execute(
+                "select session_id::text as session_id, metadata from integration.listen_history"
+                " where session_id::text = any(%s)", (list(sessions.values()),)).fetchall()}
+    finally:
+        claims.release(fixture.actor, client_id=client_id, claim_token=token)
+
+    sent = [{key: call[key] for key in shown} for call in provider]
+    assert sent == [shown] * 6 + [tags] * 3, "now-playing, scrobble and the completion's scrobble, per listen"
+    names = lambda case: {key: stored[sessions[case]][key] for key in ("title", "artist", "album", "album_artist")}
+    as_stored = {"title": shown["track"], **{key: shown[key] for key in ("artist", "album", "album_artist")}}
+    assert names("shown-ref") == names("shown-path") == as_stored, "the retry queue sends what is stored"
+    assert names("undone") == {"title": "Track", "artist": "Owner", "album": "Album", "album_artist": "Owner"}
+
+
 @pytest.mark.parametrize("endpoint", ["now-playing", "scrobble", "complete"])
 def test_reference_listen_writes_reject_mixed_invalid_and_unclaimed_tracks(
     playback_inventory, playback_app, monkeypatch, endpoint,

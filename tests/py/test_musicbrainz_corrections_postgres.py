@@ -122,6 +122,57 @@ def test_another_artists_release_with_the_same_recordings_proposes_its_artist_sh
     assert {row[-1] for row in _rows(repository, "rel-cedar")} == {"applied"}, "written only once approved"
 
 
+def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_change_is_undone(monkeypatch):
+    # Owner rule: scrobbles and listen history carry the corrected names, written to files or not. A waiting
+    # "artist renamed" change shows at once; once undone, the listen goes back to its tags.
+    from music_app.services.musicbrainz_correction_display import with_corrected_listen_names
+
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
+            (GROUP, NOW))
+        tracks = connection.execute(
+            "select tracks.id, tracks.title, tracks.library_id, artists.name as artist, albums.title as album"
+            " from library.local_tracks tracks join library.local_albums albums on albums.id = tracks.album_id"
+            " join library.local_artists artists on artists.id = albums.artist_id"
+            " where albums.album_key = 'rel-cedar' order by tracks.track_number").fetchall()
+        _store_release(connection, RELEASE, tracks[0]["album"], _credit("Robin Example"),
+                       [_medium(1, *((track["title"], "Robin Example") for track in tracks))])
+        _decide(connection, "rel-cedar", signals=("artist_differs",))
+        root_id = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+            " values (%s, 'C:\\fixture\\Listen', 'main_library', true) returning id",
+            (tracks[0]["library_id"],)).fetchone()["id"]
+        path = "C:\\fixture\\Listen\\Amber Cedar\\01.mp3"
+        connection.execute("insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+                           " values (%s, %s, %s, '{}'::jsonb)", (tracks[0]["id"], root_id, path))
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+    first, library_id = tracks[0], tracks[0]["library_id"]
+    tagged = {"title": first["title"], "artist": first["artist"], "album": first["album"],
+              "album_artist": first["artist"], "duration_seconds": 200}
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}
+    connect = lambda _url: isolatedPostgres._connect(setup_url)
+
+    def named(**track):
+        return with_corrected_listen_names(config, {**tagged, **track}, library_id=library_id, connect=connect)
+
+    shown = {**tagged, "artist": "Robin Example", "album_artist": "Robin Example"}
+    assert named(path=path) == {**shown, "path": path}
+    assert named(canonical_match={"library_track_id": str(first["id"])}) == {
+        **shown, "canonical_match": {"library_track_id": str(first["id"])}}
+    assert named(path=path, title="Edited Elsewhere")["title"] == "Edited Elsewhere", "no title correction: as sent"
+    assert with_corrected_listen_names(config, {**tagged, "path": path}, library_id=library_id + 1,
+                                       connect=connect) == {**tagged, "path": path}, "another library's track"
+
+    assert service.decide_rows(action="undo", section="review", rows=None, actor_account_id=None) == 2
+
+    assert named(path=path) == {**tagged, "path": path}, "an undone change sends the tag it was undone to"
+
+
 def test_an_untagged_album_matched_by_file_names_fills_its_placeholder_artists_automatically(monkeypatch):
     # No artist tags: the album artist is empty and one track says "[unknown]". MBID Info matched the album by
     # its file names ("file_names", which is not "artist_differs"). The release's artist fills the placeholders

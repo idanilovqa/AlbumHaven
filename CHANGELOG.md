@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.44 - 2026-12-13
+
+- Tests only, no change to the app: the check that scrolling loads every page of the All artists gallery (FTC-GALLERY-STARTUP-006) no longer waits 30 seconds after a scroll that stopped short. It scrolls to the bottom once room appears below, but that room can appear before the page just loaded is drawn. The page is then drawn under the scroll, which ends a whole page above the bottom, too far for the next page to be due, and the test used to wait without scrolling again. On PR #388's run the gallery stood at Mastodon, the end of the third page, with the fourth already loaded below. While no new page arrives, the test now keeps scrolling to the bottom, as a user would; at the bottom it does not scroll, so a gallery that loads nothing there still fails. A timeout now also reports the scroll position, the last artist drawn, and the last page requested.
+
 ## 0.12.32 - 2026-12-13
 
 - Problematic Files: an album you exclude from Problems stays gone even when the server applies the exclusion a moment later. If the library was busy when you clicked Create Exception, the server kept the exclusion and applied it afterwards. Until the list was updated, reloading or searching brought the album back with the excluded problem. The page now keeps your exclusion over those reads, as it already does for tag edits.

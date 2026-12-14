@@ -86,7 +86,7 @@ class _Library:
         if (paged and "offset %(offset)s" in sql
                 and tables == {"library.local_album_musicbrainz_correction_groups"}):
             return params["offset"] + params["limit"]  # an index walk, no table of summaries
-        if "where groups.section = %(section)s and groups.grouping <> all(%(skip)s::text[])" in sql:
+        if ", queued as (" in sql:
             return self.in_kind  # the queued albums of one section, by the page index
         return self.albums
 

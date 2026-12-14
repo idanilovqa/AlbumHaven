@@ -12,6 +12,7 @@ import pytest
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_artist_migration_postgres import leave_setup_database_migrated
+from tests.py.test_musicbrainz_corrections_postgres import _touched_albums
 from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, _seed
 
 pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
@@ -127,8 +128,11 @@ def _approve_rows(_connection, repository):
 
 
 def _approve_all(_connection, repository):
+    # Approve all stores again only the albums it approves (1-3), at every library size.
+    touched = _touched_albums(repository)
     assert repository.decide(decision="approved", from_states=("pending",), section="review",
-                             skip=("album_artist_renamed", "whole_album"), actor_account_id=None, observed_at=NOW) == 3
+                             actor_account_id=None, observed_at=NOW) == 3
+    assert touched == [("scale::1", "scale::2", "scale::3")]
 
 
 INTERACTIONS = (_refresh_after_one_edit, _totals, _first_page, _deep_page, _problem_labels, _problem_first_page,

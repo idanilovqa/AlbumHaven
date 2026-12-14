@@ -30,9 +30,6 @@ _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "
 # nor does an album's original year, which only the matcher proposes.
 AUTO_KINDS = _SPELLING_KINDS | {"leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc",
                                 "original_year"}
-# Wait for the owner; artist kinds are approved row by row, never all at once.
-ARTIST_KINDS = frozenset({"track_artist_renamed", "track_artist_joined", "album_artist_renamed",
-                          "album_artist_joined"})
 REVIEW_KINDS = frozenset(KINDS) - AUTO_KINDS
 # The Edits Queue review group of albums the guard (or an ambiguous pairing) sends to review whole.
 WHOLE_ALBUM_GROUP = "whole_album"

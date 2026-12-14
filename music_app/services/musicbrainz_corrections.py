@@ -14,8 +14,6 @@ import math
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 
-from music_app.services.musicbrainz_correction_kinds import ARTIST_KINDS, WHOLE_ALBUM_GROUP
-
 DATA_CORRECTION_LABEL = "Data Correction Needed"
 AUTO_SUBMIT_INTERVAL = timedelta(hours=1)
 SECTIONS = frozenset({"applied", "review"})
@@ -25,8 +23,6 @@ ROW_ACTIONS = {
     "unapprove": (None, {"review": ("approved",)}),
     "undo": ("undone", {"review": ("pending", "approved"), "applied": ("applied",)}),
 }
-# Approve all leaves these groups to row by row approval: artist changes, and albums under review whole.
-APPROVE_ALL_SKIPS = (*sorted(ARTIST_KINDS), WHOLE_ALBUM_GROUP)
 _FIELD_LABELS = {"album": "Album title", "album_artist": "Album artist", "title": "title", "artist": "artist",
                  "disc_number": "disc number", "disc_total": "disc total", "track_number": "track number",
                  "year": "Year"}
@@ -90,16 +86,13 @@ class MusicBrainzCorrectionService:
     def decide_rows(self, *, action: str, section: str, rows: list[Mapping[str, object]] | None,
                     actor_account_id: int | None) -> int:
         """Approve, unapprove or undo the picked ``rows`` of one Edits Queue section, or with None every
-        row of it (Approve all skips APPROVE_ALL_SKIPS); remembered."""
+        row of it; remembered. Only the albums of the decided rows are read and written."""
         _section(section)
         decision, states = ROW_ACTIONS[action]
         if section not in states:
             raise ValueError("This section has no such action.")
-        everything = rows is None
         return self._repository.decide(
-            decision=decision, from_states=states[section], rows=rows,
-            section=section if everything else None,
-            skip=APPROVE_ALL_SKIPS if everything and action == "approve" else (),
+            decision=decision, from_states=states[section], rows=rows, section=section if rows is None else None,
             actor_account_id=actor_account_id, observed_at=self._now())
 
     def save_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None) -> dict[str, object]:

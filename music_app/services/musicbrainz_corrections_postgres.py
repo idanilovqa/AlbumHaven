@@ -459,23 +459,18 @@ _CHOSEN_ROWS_SQL = _active_library_cte() + f"""
       where correction.album_key = any(%(album_keys)s::text[])
         and ({_QUEUE_STATE_SQL}) = any(%(from_states)s::text[])
 """
-# Every row of one Edits Queue section in one of the given states, outside the skipped groups (kinds, or
-# the review-whole group): the albums come from the page index.
+# Every row of one Edits Queue section in one of the given states: the albums come from the page index.
 _CHOSEN_SECTION_SQL = _active_library_cte() + f"""
     , queued as (
       select distinct groups.library_id, groups.album_key
       from library.local_album_musicbrainz_correction_groups groups
       join active_library on active_library.library_id = groups.library_id
-      where groups.section = %(section)s and groups.grouping <> all(%(skip)s::text[])
+      where groups.section = %(section)s
     ), chosen as ({_CHOSEN_COLUMNS_SQL}
       from queued
       join library.local_album_musicbrainz_correction_rows correction
         on correction.library_id = queued.library_id and correction.album_key = queued.album_key
-      join library.local_album_musicbrainz_corrections stored
-        on stored.library_id = correction.library_id and stored.album_key = correction.album_key
-      where correction.kind <> all(%(skip)s::text[])
-        and not (stored.review_whole and '{WHOLE_ALBUM_GROUP}' = any(%(skip)s::text[]))
-        and ({_QUEUE_STATE_SQL}) = any(%(from_states)s::text[])
+      where ({_QUEUE_STATE_SQL}) = any(%(from_states)s::text[])
 """
 
 # Write the shown values (applied or waiting for approval) beside the tag-derived ones
@@ -671,11 +666,11 @@ class MusicBrainzCorrectionsPostgresRepository:
                 for entry in page if (key := entry["album_key"]) in albums]
 
     def decide(self, *, decision: str | None, from_states: tuple[str, ...], actor_account_id: int | None,
-               observed_at: datetime, rows: list[Mapping[str, object]] | None = None, section: str | None = None,
-               skip: tuple[str, ...] = ()) -> int:
+               observed_at: datetime, rows: list[Mapping[str, object]] | None = None,
+               section: str | None = None) -> int:
         """Record ``decision`` ("approved" or "undone"), or with None clear an approval, for the picked
-        ``rows`` (each named by its change) or every row of one Edits Queue ``section`` outside the
-        ``skip`` groups, in one of ``from_states``. Returns how many rows were decided."""
+        ``rows`` (each named by its change) or every row of one Edits Queue ``section``, in one of
+        ``from_states``. Returns how many rows were decided."""
         if (decision is not None and decision not in DECISIONS) or (rows is None) == (section is None):
             raise ValueError("Name the rows or one section.")
         tail = _CLEAR_DECISION_SQL if decision is None else _RECORD_DECISION_SQL
@@ -687,7 +682,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                           album_keys=sorted({str(row["album_key"]) for row in rows}))
         else:
             statement = _CHOSEN_SECTION_SQL + tail
-            params.update(section=section, skip=list(skip))
+            params.update(section=section)
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
                 connection.execute(_LOCK_SQL)

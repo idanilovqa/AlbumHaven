@@ -117,9 +117,8 @@ def test_another_artists_release_with_the_same_recordings_proposes_its_artist_sh
         shown = connection.execute("select corrected_album_artist from library.local_albums"
                                    " where album_key = 'rel-cedar'").fetchone()
     assert shown["corrected_album_artist"] == "Robin Example", "shown at once"
-    assert service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None) == 0, \
-        "Approve all leaves artist changes to row by row approval"
-    assert decide_album(service, "approve", "rel-cedar", "review") == len(rows)
+    assert service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None) == len(rows), \
+        "Approve all approves artist changes too"
     assert {row[-1] for row in _rows(repository, "rel-cedar")} == {"applied"}, "written only once approved"
 
 
@@ -294,21 +293,49 @@ def test_undo_is_remembered_and_a_refresh_never_reapplies_it(monkeypatch):
     assert [row["title"] for row in tracks] == ["don't wander"], "nothing writes tags"
 
 
-def test_undoing_a_waiting_change_is_remembered_approval_applies_and_approve_all_leaves_artist_changes(
-        monkeypatch):
+def _touched_albums(repository):
+    """The albums each decision stores again, as the repository names them."""
+    touched = []
+    store = repository._store_derived
+    repository._store_derived = lambda connection, album_keys: (touched.append(tuple(album_keys)),
+                                                               store(connection, album_keys))[1]
+    return touched
+
+
+def _decided_albums(setup_url):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return {row["album_key"] for row in connection.execute(
+            "select distinct album_key from library.local_album_musicbrainz_correction_decisions").fetchall()}
+
+
+def test_approve_all_approves_every_waiting_row_and_touches_only_the_albums_it_approves(monkeypatch):
+    # Owner, 12-14: Approve all covers every waiting row, artist changes and albums under review whole
+    # included, and reads and writes only the albums it approves, nothing else in the library.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+    touched = _touched_albums(repository)
+
+    assert service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None) == 2, \
+        "Approve all approves the album title and the artist change"
+
+    assert touched == [("rel-cedar", "rel-harbor")], "only the two albums with a waiting row are stored again"
+    assert _decided_albums(setup_url) == {"rel-cedar", "rel-harbor"}, "and only they get decisions"
+    assert {row[3]: row[-1] for row in _rows(repository, "rel-cedar")} == {"case": "applied",
+                                                                           "track_artist_joined": "applied"}
+    assert _rows(repository, "rel-harbor")[0][-1] == "applied", "an album shows its approved rows as applied"
+
+
+def test_undoing_a_waiting_change_is_remembered_and_a_refresh_keeps_it(monkeypatch):
     _setup_url, repository, _ids = _corrections(monkeypatch)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
 
-    assert service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None) == 1, \
-        "Approve all approves the album title and leaves the artist change waiting"
     assert decide_album(service, "undo", "rel-cedar", "review") == 1
     repository.refresh(observed_at=NOW)
 
     assert {row[3]: row[-1] for row in _rows(repository, "rel-cedar")} == {"case": "applied", "track_artist_joined": "undone"}
-    assert _rows(repository, "rel-harbor")[0][-1] == "applied"
     assert "track_artist_joined" not in {group["kind"] for group in service.edits_queue(section="review")["kinds"]}
-
 
 
 def _queue(service, section, kind):
@@ -367,6 +394,12 @@ def test_the_guard_sends_an_album_to_review_whole_and_ambiguous_pairing_compares
     assert summaries["rel-cedar"]["review_whole"] is True
     assert _rows(repository, "rel-cedar") == [("album", "amber cedar", "Amber Cedar", "case", "review", "pending")]
     assert "whole_album" in {group["kind"] for group in service.edits_queue(section="review")["kinds"]}
+    touched = _touched_albums(repository)
+    assert service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None) == \
+        len(_rows(repository, "rel-harbor")) + 1, "Approve all approves albums under review whole too"
+    assert touched == [("rel-cedar", "rel-harbor")]
+    assert {row[-1] for key in ("rel-cedar", "rel-harbor") for row in _rows(repository, key)} == {"applied"}, \
+        "an album shows its approved rows as applied"
 
 
 def test_an_ambiguous_album_without_differences_refreshes_and_needs_no_correction(monkeypatch):

@@ -62,17 +62,15 @@ def test_row_decisions_record_what_they_change_and_from_which_states():
     service.decide_rows(action="undo", section="review", rows=None, actor_account_id=7)
     service.decide_rows(action="approve", section="review", rows=None, actor_account_id=7)
 
-    assert [(item["decision"], item["from_states"], item["rows"], item["section"], item["skip"])
+    assert [(item["decision"], item["from_states"], item["rows"], item["section"])
             for item in repository.decisions] == [
-        ("undone", ("applied",), [ROW], None, ()),
-        ("approved", ("pending",), [ROW], None, ()),
-        (None, ("approved",), [ROW], None, ()),
-        ("undone", ("pending", "approved"), None, "review", ()),
-        # Approve all leaves artist changes and albums under review whole to row by row approval.
-        ("approved", ("pending",), None, "review",
-         ("album_artist_joined", "album_artist_renamed", "track_artist_joined", "track_artist_renamed",
-          "whole_album")),
+        ("undone", ("applied",), [ROW], None),
+        ("approved", ("pending",), [ROW], None),
+        (None, ("approved",), [ROW], None),
+        ("undone", ("pending", "approved"), None, "review"),
+        ("approved", ("pending",), None, "review"),
     ]
+    assert all("skip" not in item for item in repository.decisions), "Approve all covers every waiting row"
     assert all(item["actor_account_id"] == 7 and item["observed_at"] == NOW for item in repository.decisions)
 
 

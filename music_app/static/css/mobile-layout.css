@@ -876,7 +876,7 @@
   .album-card .rating-row::after { display: none; }
   .album-card .gallery-card-info > .album-meta-row { grid-column: 1 / -1; grid-row: 2; }
   .album-card .gallery-card-info > .chip-row { display: contents; }
-  /* The genre line at the bottom (owner, 2026-12-14): a card's own row under tracks and length; a phone list row,
+  /* The genre line at the bottom: a card's own row under tracks and length; a phone list row,
      wide enough already, keeps its height with the pill at the right of its tracks line, left of the length. */
   .album-card .gallery-card-info > .gallery-card__genre { grid-column: 1 / -1; margin-top: 0; }
   .album-card[data-gallery-display="list"] .gallery-card-info > .gallery-card__genre { grid-column: 2; grid-row: 3; justify-self: end; max-width: 65%; }

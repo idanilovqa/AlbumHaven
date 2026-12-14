@@ -46,13 +46,13 @@ test('a card\'s genre pill sits on its bottom line and leaves artist and year wh
   await loadGalleryComponents(page);
   await page.evaluate(() => {
     const card = (genre) => `<section class="album-card" data-gallery-display="cards" style="width:252px">${buildGalleryCardInfoHtml({
-      title: 'Battlecry Under a Winter Sun', artist: '3 Inches of Blood', year: '2002', trackCount: 11, lengthDisplay: '36m 57s', genre })}</section>`;
+      title: 'Lanterns Over the Northern Gate', artist: '7 Shades of Ember', year: '2002', trackCount: 11, lengthDisplay: '36m 57s', genre })}</section>`;
     document.getElementById('host').innerHTML = card('heavy metal') + card('');
   });
   const [withGenre, without] = [page.locator('section.album-card').nth(0), page.locator('section.album-card').nth(1)];
   const artist = withGenre.locator('.gallery-card__artist');
   expect(await artist.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-  await expect(withGenre.locator('.gallery-card__metadata')).toHaveText(/^3 Inches of Blood\s*· 2002$/);
+  await expect(withGenre.locator('.gallery-card__metadata')).toHaveText(/^7 Shades of Ember\s*· 2002$/);
   const [meta, chips, pill] = await Promise.all(['.album-meta-row', '.chip-row', '.ui-metadata-pill--genre']
     .map((selector) => withGenre.locator(selector).boundingBox()));
   expect(pill.y).toBeGreaterThanOrEqual(chips.y + chips.height);

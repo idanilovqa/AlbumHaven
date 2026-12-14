@@ -6830,7 +6830,7 @@ function buildGalleryCardInfoHtml(config = {}) {
   const romanizedHtml = romanized && artist ? `<span class="gallery-artist-romanized gallery-card__romanized"> (${escapeHtml(romanized)})</span>` : '';
   const metadata = `${artist ? `<span class="gallery-card__artist"><span data-gallery-metadata-text>${escapeHtml(artist)}${romanizedHtml}</span></span>` : ''}${year ? `<span class="gallery-card__year">${artist ? '· ' : ''}${escapeHtml(year)}</span>` : ''}`;
   // The album's MusicBrainz genre (approved A2) on the card's bottom line, under tracks and length, where it cuts
-  // neither the title nor artist and year short (owner, 2026-12-14).
+  // neither the title nor artist and year short.
   const genre = String(config.genre || '').trim();
   // An album title's Latin form (0256): on phones a small dimmed line in parentheses under
   // the title, inside the same row height (approved b3-1d3); desktop shows nothing yet.

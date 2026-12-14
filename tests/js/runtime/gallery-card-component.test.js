@@ -181,7 +181,7 @@ test('hover year omits unknown values and safely renders supplied release years'
   assert.match(cards, /<span class="gallery-card__year">2005<\/span><\/div>/);
 });
 
-test('GalleryCardInfo shows the MusicBrainz genre pill on the card\'s bottom line, not beside artist and year (A2; owner, 2026-12-14)', () => {
+test('GalleryCardInfo shows the MusicBrainz genre pill on the card\'s bottom line, not beside artist and year (A2)', () => {
   const context = loadGalleryCard();
   const withGenre = context.buildGalleryCardInfoHtml({ title: 'Amber Cry', artist: 'Avlen', year: '1993', trackCount: 10, genre: 'power metal' });
   assert.match(withGenre,

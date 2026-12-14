@@ -3010,21 +3010,20 @@ def seed_functional_cover_search_cache(
         if cache_key in seeded_keys:
             raise RuntimeError(f"functional cover-cache seed key is duplicated: {cache_key}")
         seeded_keys.append(cache_key)
-    # A miss an earlier start of this image seeded and that is still fresh is left as it is, so a
-    # start on a settled image rewrites nothing (P9-CI-033).
+    # A fresh entry is left as it is, so a start on a settled image rewrites nothing (P9-CI-033) and a
+    # restart keeps what a case recorded (rememberRecentCoverMissesExcept). Only a plain miss for
+    # another edge than this start's automatic pass honours is the seed's to rewrite.
     current = cache.get_many(seeded_keys)
     seeded: dict[str, float] = {}
     stale: dict[str, float] = {}
     for cache_key in seeded_keys:
         entry = current.get(cache_key) or {}
         seeded_at = entry.get("updated_at")
-        fresh = (
-            entry.get("missing") is True and set(entry) == {"updated_at", "missing"}
-            and isinstance(seeded_at, (int, float)) and 0 <= seed_time - seeded_at < FUNCTIONAL_COVER_MISS_FRESH_SECONDS
-        )
-        seeded[cache_key] = float(seeded_at) if fresh else seed_time
-        if not fresh:
-            stale[cache_key] = seed_time
+        fresh = isinstance(seeded_at, (int, float)) and 0 <= seed_time - seeded_at < FUNCTIONAL_COVER_MISS_FRESH_SECONDS
+        if fresh and entry == functional_cover_miss(seeded_at):
+            seeded[cache_key] = float(seeded_at)
+        elif not fresh or (entry.get("missing") is True and set(entry) <= {"updated_at", "missing", "minimum_cover_edge"}):
+            seeded[cache_key] = stale[cache_key] = seed_time
     if stale:
         with connect(setup_database_url) as connection:
             write_functional_cover_misses(connection, stale)
@@ -3046,6 +3045,13 @@ _WRITE_FUNCTIONAL_COVER_MISSES_SQL = """
 """
 
 
+def functional_cover_miss(updated_at: float) -> dict[str, object]:
+    """A seeded "nothing found" that the app's automatic cover pass honours (cover_refresh_jobs._recent_miss)."""
+    from music_app.services.cover_refresh_policy import automatic_cover_repair_minimum_edge
+
+    return {"updated_at": updated_at, "missing": True, "minimum_cover_edge": automatic_cover_repair_minimum_edge()}
+
+
 def write_functional_cover_misses(connection, seeded: dict[str, float]) -> None:
     """Writes the functional seed's provider misses: start-up's seed and the fake provider's reset."""
     from psycopg.types.json import Jsonb
@@ -3053,7 +3059,7 @@ def write_functional_cover_misses(connection, seeded: dict[str, float]) -> None:
     from music_app.services.cover_provider_cache import _entry_expires_at
 
     keys = sorted(seeded)
-    payloads = [{"updated_at": seeded[key], "missing": True} for key in keys]
+    payloads = [functional_cover_miss(seeded[key]) for key in keys]
     connection.execute(_WRITE_FUNCTIONAL_COVER_MISSES_SQL, (
         keys, [Jsonb(payload) for payload in payloads],
         [_entry_expires_at(key, payload) for key, payload in zip(keys, payloads)],

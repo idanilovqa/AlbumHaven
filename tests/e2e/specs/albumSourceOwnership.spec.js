@@ -117,7 +117,7 @@ test.afterEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) =>
   const scope = coverPassScope;
   coverPassScope = null;
   try {
-    // What the case's own rescans searched, before the restart below seeds its misses over these.
+    // What the case's own rescans searched.
     if (scope) await scope.expectOnlyOwnedAlbumsSearched();
   } finally {
     await managedAppLifecycle.stop();
@@ -128,7 +128,6 @@ test.afterEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) =>
       await managedAppLifecycle.restart();
     }
     try {
-      if (scope) await scope.reapply();
       await galleryActions.goto();
       await galleryActions.waitForGalleryReady();
       await appBarActions.triggerFullRescanAndWait();
@@ -159,7 +158,6 @@ test('FTC-COVERS-025 a persisted inherited cover from a rejected mixed folder is
     } finally {
       await managedAppLifecycle.restart();
     }
-    await coverPassScope.reapply();
   });
   await stepLogger.step('Repair the inherited selection through the normal full scan control', async () => {
     await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(fixture.artist)}`);
@@ -527,7 +525,6 @@ test('FTC-COVERS-027 poor automatic in-folder cover upgrades to different adequa
     } finally {
       await managedAppLifecycle.restart();
     }
-    await coverPassScope.reapply();
     await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(fixture.artist)}`);
     await galleryActions.waitForGalleryReady();
     const opened = await galleryActions.selectAlbumDetailsByIdentityAndReadPayload(target);

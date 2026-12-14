@@ -92,20 +92,6 @@ cache.save()
 print(json.dumps({"entries": entries, "labels": labels, "previous": previous}))
 `;
 
-// An app start seeds its own provider misses over these keys (P9-CI-033), so a restart is followed by this.
-const REWRITE = `
-import json, os, sys, time
-sys.path.insert(0, sys.argv[1])
-from music_app.services.cover_provider_cache import CoverSearchCache
-entries = json.loads(sys.stdin.read())
-cache = CoverSearchCache(os.environ["ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL"])
-for key, value in entries.items():
-    value["updated_at"] = time.time()
-    cache.set(key, value)
-cache.save()
-print(json.dumps(entries))
-`;
-
 const READ = `
 import json, os, sys
 sys.path.insert(0, sys.argv[1])
@@ -144,20 +130,16 @@ async function runPython(script, input = null) {
 
 /**
  * Records a recent "nothing found" for every other album a rescan's cover lookup would search. Call it with the
- * app running, and `reapply` after each restart: a start rewrites these misses as its own seed. Before `restore`,
- * `expectOnlyOwnedAlbumsSearched` fails naming any other album a cover pass searched since.
+ * app running. Before `restore`, `expectOnlyOwnedAlbumsSearched` fails naming any other album a cover pass
+ * searched since.
  */
 export async function rememberRecentCoverMissesExcept({ trackPathPrefixes = [], albums = [] } = {}) {
   setupDatabaseUrl();
   const { stdout } = await execFileAsync(resolvePlaywrightPython(process.env), [
     '-c', REMEMBER, REPOSITORY_ROOT, JSON.stringify(trackPathPrefixes), JSON.stringify(albums),
   ], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
-  const { entries: written, labels, previous } = JSON.parse(stdout);
-  let entries = written;
+  const { entries, labels, previous } = JSON.parse(stdout);
   return {
-    async reapply() {
-      entries = JSON.parse(await runPython(REWRITE, entries));
-    },
     async expectOnlyOwnedAlbumsSearched() {
       const current = JSON.parse(await runPython(READ, Object.keys(entries)));
       const searched = Object.keys(entries)

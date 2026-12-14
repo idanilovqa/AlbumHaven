@@ -391,11 +391,12 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         index, count = pytest_shards.parse_shard(selection)
     except ValueError as error:
         raise pytest.UsageError(str(error)) from None
-    files = {item: item.path.relative_to(config.rootpath).as_posix() for item in items}
-    owners = pytest_shards.shard_owners(files.values(), pytest_shards.load_weights(), count)
-    deselected = [item for item in items if owners[files[item]] != index]
+    weights = pytest_shards.load_weights()
+    units = {item: pytest_shards.shard_unit(item.nodeid, weights) for item in items}
+    owners = pytest_shards.shard_owners(units.values(), weights, count)
+    deselected = [item for item in items if owners[units[item]] != index]
     config.hook.pytest_deselected(items=deselected)
-    items[:] = [item for item in items if owners[files[item]] == index]
+    items[:] = [item for item in items if owners[units[item]] == index]
 
 
 @pytest.hookimpl(trylast=True)

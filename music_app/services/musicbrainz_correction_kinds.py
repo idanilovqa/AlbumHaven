@@ -60,11 +60,20 @@ def _latin_only(text: str) -> bool:
 def is_proposable(field: str, current: object, proposed: object) -> bool:
     """Whether a MusicBrainz value may replace a tag at all: an original year never later than the
     tag's (a later release group is a reissue, compilation or two-in-one); never a special purpose
-    value; never a Latin value for one written in another script (a transliteration or foreign edition)."""
+    value; never a Latin value for one written in another script (a transliteration or foreign edition);
+    never a bilingual value in another script that holds a Latin tag's own text ("アンダー・ファイア = Under
+    Fire" for "Under Fire"), whose Latin half the tag already is. An original-script restoration of a
+    transliterated tag stays proposable."""
     current, proposed = str(current or "").strip(), str(proposed or "").strip()
     if field == "year":
         return current == "" or proposed < current
-    return not _SPECIAL_PURPOSE.match(proposed) and (_latin_only(current) or not _latin_only(proposed))
+    if _SPECIAL_PURPOSE.match(proposed):
+        return False
+    if not _latin_only(current):
+        return not _latin_only(proposed)
+    own = _letters(unaccented(comparable(current)))
+    return (_latin_only(proposed) or not own or _placeholder(field, current)
+            or own not in _letters(unaccented(comparable(proposed))))
 
 
 def _placeholder(field: str, value: str) -> bool:

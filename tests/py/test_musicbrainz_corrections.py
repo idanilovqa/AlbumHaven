@@ -463,7 +463,20 @@ def test_0391_only_marks_compared_albums_that_may_hold_a_placeholder_under_rules
     code = "\n".join(statements).lower()
     assert code.count(";") == 1 and not any(word in code for word in ("update ", "delete ", "alter ", "truncate"))
     assert "decision.state in ('release', 'release_group')" in code
-    assert COMPARE_RULES_VERSION == 6
+    assert COMPARE_RULES_VERSION >= 6
+
+
+def test_0394_only_marks_albums_with_unbacked_shown_values_or_another_script_proposed_under_rules_version_7():
+    from music_app.services.musicbrainz_corrections_postgres import COMPARE_RULES_VERSION
+
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0394_mark_musicbrainz_corrected_values_without_rows.sql").read_text(encoding="utf-8")
+    statements = [line for line in sql.splitlines() if line.strip() and not line.lstrip().startswith("--")]
+    assert sql.startswith("-- depends on: 0393_mark_musicbrainz_labels_for_problematic_index.sql")
+    code = "\n".join(statements).lower()
+    assert code.count("insert into library.musicbrainz_correction_refresh_marks (album_id)") == 2
+    assert code.count(";") == 2 and not any(word in code for word in ("update ", "delete ", "alter ", "truncate"))
+    assert COMPARE_RULES_VERSION == 7
 
 
 def test_0392_allows_the_write_group_and_marks_only_albums_with_stored_changes():

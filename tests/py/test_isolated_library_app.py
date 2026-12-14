@@ -345,7 +345,8 @@ def test_preloaded_fixture_rebases_persisted_track_and_cover_paths(tmp_path):
 
 def _seed_functional_cover_cache(coverless_rows, existing=None, **options):
     """Runs the seed against a recording connection: the inventory read, the cache entries already
-    there (`existing`), then the cover cache rows it upserts."""
+    there (`existing`, each a payload the seed wrote, or `(payload, False)` for one the app wrote), then
+    the cover cache rows it upserts."""
     statements: list[str] = []
     written: dict[str, dict] = {}
 
@@ -367,7 +368,9 @@ def _seed_functional_cover_cache(coverless_rows, existing=None, **options):
         def execute(statement, params=None):
             statements.append(statement)
             if statement.lstrip().startswith("select cache_key"):
-                return Result([(key, (existing or {})[key]) for key in params[0] if key in (existing or {})])
+                entries = {key: value if isinstance(value, tuple) else (value, True)
+                           for key, value in (existing or {}).items()}
+                return Result([(key, *entries[key]) for key in params[0] if key in entries])
             if params:
                 # The upsert's keys, payloads and expiries.
                 keys, payloads, _expiries = params
@@ -404,10 +407,12 @@ def test_a_start_keeps_fresh_entries_and_rewrites_stale_misses_or_misses_for_ano
         keys[3]: {**miss(now - 60), "minimum_cover_edge": 1200},
         keys[4]: recorded,
         keys[5]: {"updated_at": now - 60, "missing": True, "candidates": []},
+        # The app's own miss for an album a case added before a restart: the seed's payload, the app's row.
+        keys[6]: (miss(now - 60), False),
     }
     del mixed[keys[2]]
     seeded, _statements, written = _seed_functional_cover_cache(_BASELINE_COVERLESS_ROWS, existing=mixed, updated_at=now)
-    assert set(written) == {keys[0], keys[1], keys[2], keys[3]}
+    assert set(written) == {keys[0], keys[1], keys[2], keys[3], keys[6]}
     assert all(entry == miss(now) for entry in written.values())
     assert keys[4] not in seeded and keys[5] not in seeded and len(seeded) == 10
 

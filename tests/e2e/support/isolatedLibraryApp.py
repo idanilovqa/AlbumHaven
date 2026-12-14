@@ -3000,9 +3000,8 @@ def seed_functional_cover_search_cache(
             f"albums before startup; received {len(cache_rows)}."
         )
 
-    from music_app.services.cover_provider_cache import CoverSearchCache, cover_query_key
+    from music_app.services.cover_provider_cache import cover_query_key
 
-    cache = CoverSearchCache(setup_database_url, connect=connect, writable=False)
     seed_time = time.time() if updated_at is None else float(updated_at)
     seeded_keys: list[str] = []
     for artist, album, year, edition in cache_rows:
@@ -3012,20 +3011,25 @@ def seed_functional_cover_search_cache(
         seeded_keys.append(cache_key)
     # A fresh entry is left as it is, so a start on a settled image rewrites nothing (P9-CI-033) and a
     # restart keeps what a case recorded (rememberRecentCoverMissesExcept). Only a plain miss for
-    # another edge than this start's automatic pass honours is the seed's to rewrite.
-    current = cache.get_many(seeded_keys)
+    # another edge than this start's automatic pass honours, or one the app recorded itself (its row's
+    # time is the write's, not the payload's, so a reset could not write it back), is the seed's to rewrite.
     seeded: dict[str, float] = {}
     stale: dict[str, float] = {}
-    for cache_key in seeded_keys:
-        entry = current.get(cache_key) or {}
-        seeded_at = entry.get("updated_at")
-        fresh = isinstance(seeded_at, (int, float)) and 0 <= seed_time - seeded_at < FUNCTIONAL_COVER_MISS_FRESH_SECONDS
-        if fresh and entry == functional_cover_miss(seeded_at):
-            seeded[cache_key] = float(seeded_at)
-        elif not fresh or (entry.get("missing") is True and set(entry) <= {"updated_at", "missing", "minimum_cover_edge"}):
-            seeded[cache_key] = stale[cache_key] = seed_time
-    if stale:
-        with connect(setup_database_url) as connection:
+    with connect(setup_database_url) as connection:
+        current = {str(row[0]): (row[1], bool(row[2])) for row in connection.execute(
+            _SELECT_FUNCTIONAL_COVER_ENTRIES_SQL, (seeded_keys,),
+        ).fetchall()}
+        for cache_key in seeded_keys:
+            entry, seed_written = current.get(cache_key) or ({}, False)
+            seeded_at = entry.get("updated_at")
+            fresh = (isinstance(seeded_at, (int, float))
+                     and 0 <= seed_time - seeded_at < FUNCTIONAL_COVER_MISS_FRESH_SECONDS)
+            if fresh and seed_written and entry == functional_cover_miss(seeded_at):
+                seeded[cache_key] = float(seeded_at)
+            elif not fresh or (entry.get("missing") is True
+                               and set(entry) <= {"updated_at", "missing", "minimum_cover_edge"}):
+                seeded[cache_key] = stale[cache_key] = seed_time
+        if stale:
             write_functional_cover_misses(connection, stale)
     return seeded
 
@@ -3042,6 +3046,16 @@ _WRITE_FUNCTIONAL_COVER_MISSES_SQL = """
       where (library.cover_provider_cache_entries.payload, library.cover_provider_cache_entries.updated_at,
              library.cover_provider_cache_entries.expires_at)
             is distinct from (excluded.payload, excluded.updated_at, excluded.expires_at)
+"""
+
+
+# The seeded keys' unexpired entries, and whether each row is one the seed's writer wrote.
+_SELECT_FUNCTIONAL_COVER_ENTRIES_SQL = """
+    select cache_key, payload,
+           case when jsonb_typeof(payload->'updated_at') = 'number'
+                then updated_at = to_timestamp((payload->>'updated_at')::float8) else false end as seed_written
+    from library.cover_provider_cache_entries
+    where cache_key = any(%s) and (expires_at is null or expires_at > now())
 """
 
 

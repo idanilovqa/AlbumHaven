@@ -63,7 +63,8 @@ from music_app.services.tracklist_sections import (
 # whose track order matches the local files, and the track pairing. 5: a partial or near title
 # the per-artist comparisons skipped is compared before its decision; a later pass never gives up
 # matching tracks for a near title, nor drops the groups it replaces; and a partial or near
-# title decides an album only with strong evidence.
+# title decides an album only on two signals (its tracklist need not be one), with matching
+# durations when it is only contained in a compilation or soundtrack.
 RELEASE_MATCHER_VERSION = 5
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
@@ -387,6 +388,7 @@ def _unresolved(album: dict[str, object], diagnostic: str) -> dict[str, object]:
 
 _TRACK_EVIDENCE = frozenset({"track_list", "durations"})
 _NEAR_TITLES = frozenset({"fuzzy", "typo", "partial"})
+_DECIDING_SIGNALS = frozenset({"durations", "track_count", "track_list", "year"})
 
 
 def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str, object]:
@@ -396,11 +398,18 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
         return _unresolved(album, "no_title_match")
     if "tracks_differ" in signals and level is None:
         return _unresolved(album, "tracks_differ")
-    if level not in {"strong", "agree"}:
-        return _unresolved(album, "title_only")
-    if level != "strong" and evidence.get("title") in _NEAR_TITLES:
+    near = evidence.get("title") in _NEAR_TITLES
+    if near:
         # A wrong match is worse than none (owner): a title that only contains the album's or is
-        # spelled near it decides only with strong evidence, never on one signal.
+        # spelled near it decides on two signals, never on one; here its tracklist need not be one.
+        found = signals & _DECIDING_SIGNALS
+        contained_in_collection = evidence.get("title") == "partial" and any(
+            str(kind).casefold() in {"compilation", "soundtrack"}
+            for kind in evidence["group"].get("secondary_types") or ())
+        if "tracks_differ" in signals or len(found) < 2 or (contained_in_collection and "durations" not in found):
+            return _unresolved(album, "title_only")
+        level = "strong"  # two signals: what "strong" means, the tracklist aside
+    if level not in {"strong", "agree"}:
         return _unresolved(album, "title_only")
     if evidence.get("disc") and not signals & _TRACK_EVIDENCE:
         # One disc of a larger release is decided on its own tracks, as a whole album is.

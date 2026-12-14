@@ -436,3 +436,30 @@ def test_a_partial_or_near_title_decides_an_album_only_with_strong_evidence():
         assert _decision(album, strong)["state"] == "release_group", title
     # An exact title still decides on one signal.
     assert _decision(album, _evidence("exact", "album", {"year"}))["state"] == "release_group"
+
+
+def test_a_partial_title_decides_on_any_two_signals_without_its_tracklist():
+    from music_app.services.musicbrainz_release_identity import _decision
+
+    album = {"id": 1, "title": "Lantern Opera", "year": 1971}
+    for title in ("partial", "typo"):
+        lengths = _evidence(title, "complete lantern opera", {"durations", "track_count"})
+        assert lengths["level"] is None, "the shared level still asks for the tracklist"
+        assert _decision(album, lengths)["state"] == "release_group", title
+        assert _decision(album, _evidence(title, "lantern opera", {"track_count"}))["state"] == "unresolved", title
+        differs = _evidence(title, "lantern opera", {"durations", "track_count", "tracks_differ"})
+        assert _decision(album, differs)["state"] == "unresolved", title
+
+
+def test_a_compilation_or_soundtrack_only_containing_the_title_needs_matching_durations():
+    from music_app.services.musicbrainz_release_identity import _decision
+
+    album = {"id": 1, "title": "Lantern Opera", "year": 1971}
+    for kind in ("Compilation", "Soundtrack"):
+        def candidate(signals, title="partial"):
+            evidence = _evidence(title, "Lantern Opera and Other Pieces", signals)
+            evidence["group"]["secondary_types"] = [kind]
+            return evidence
+        assert _decision(album, candidate({"track_list", "track_count", "year"}))["state"] == "unresolved", kind
+        assert _decision(album, candidate({"durations", "track_count"}))["state"] == "release_group", kind
+        assert _decision(album, candidate({"track_list", "year"}, title="exact"))["state"] == "release_group", kind

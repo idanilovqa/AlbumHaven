@@ -785,6 +785,39 @@ def _propose(connection, album_key, field, current, proposed, kind, track=0):
         (field, 1 if track else 0, track, current, proposed, kind, NOW, album_key))
 
 
+def test_the_track_order_is_one_proposal_for_the_album_decided_from_any_of_its_rows(monkeypatch):
+    # Owner T2/Q2: a moved order waits for approval, and approving or undoing any of its rows decides the album's
+    # whole order, never its other changes. Rows name the song (T1).
+    _setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(_setup_url) as connection:
+        _propose(connection, "rel-cedar", "track_number", "1", "2", "track_order", track=1)
+        _propose(connection, "rel-cedar", "track_number", "2", "1", "track_order", track=2)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+
+    order = [row for row in repository.album_rows(album_key="rel-cedar") if row["kind"] == "track_order"]
+    assert [(row["track_number"], row["proposed_value"], row["mode"], row["state"]) for row in order] == [
+        (1, "2", "review", "pending"), (2, "1", "review", "pending")]
+    labels = {row["track_number"]: row["label"] for row in service.get_correction(album_key="rel-cedar")["corrections"]
+              if row["kind"] == "track_order"}
+    with isolatedPostgres._connect(_setup_url) as connection:
+        titles = {row["track_number"]: row["title"] for row in connection.execute(
+            "select track_number, title from library.local_tracks where track_key like 'rel-cedar-%'").fetchall()}
+    assert labels == titles
+    one = {key: order[1][key] for key in ("field", "disc_number", "track_number", "current_value", "proposed_value")}
+
+    assert service.decide_rows(action="approve", section="review", rows=[{**one, "album_key": "rel-cedar"}],
+                               actor_account_id=None) == 2
+    states = {(row["kind"], row["track_number"]): row["state"] for row in repository.album_rows(album_key="rel-cedar")}
+    assert states[("track_order", 1)] == states[("track_order", 2)] == "applied", "approved as one"
+    assert states[("track_artist_joined", 2)] == "pending", "the album's other changes stay as they were"
+
+    assert service.decide_rows(action="undo", section="review", rows=[{**one, "album_key": "rel-cedar"}],
+                               actor_account_id=None) == 2
+    assert {row["state"] for row in repository.album_rows(album_key="rel-cedar") if row["kind"] == "track_order"} == {
+        "undone"}
+
+
 def test_a_release_group_match_gets_its_original_year_and_nothing_else(monkeypatch):
     # The original year depends on the release group alone; every other field needs the release.
     setup_url, repository, _ids = _corrections(monkeypatch)

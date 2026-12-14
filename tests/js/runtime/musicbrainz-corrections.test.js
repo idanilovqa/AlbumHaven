@@ -215,6 +215,30 @@ test('a row decision sends the row by its change, updates it in place and reread
   ]);
 });
 
+test('a row of an album track order decides and updates the whole order, under its kind label', async () => {
+  // Owner T2/Q2: one proposal per album, decided from any of its rows with the existing row buttons.
+  const order = (track, from, to) => ({ field: 'track_number', disc_number: 1, track_number: track, current_value: from,
+    proposed_value: to, kind: 'track_order', mode: 'review', state: 'pending', track_title: `Song ${track}` });
+  const { context, detail, requests } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
+      kinds: [...REVIEW.kinds, { kind: 'track_order', albums: 1, rows: 2 }] } },
+    'GET /api/musicbrainz/corrections/edits/track_order?section=review&limit=50': { status: 200,
+      body: { albums: [{ ...ALBUM, rows: [order(1, '1', '2'), order(2, '2', '1')] }], next_after: null } },
+    'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 2 } } });
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  assert.match(text(detail.innerHTML), /MusicBrainz: track order differs 1 album, 2 changes/);
+  const rows = () => vm.runInContext("editsQueueListedRows().filter((entry) => entry.kind === 'track_order')", context);
+  const before = requests.length;
+
+  await context.decideEditsQueueRows('approve', [rows()[1]]);
+
+  assert.deepEqual(rows().map((row) => row.state), ['approved', 'approved']);
+  assert.deepEqual(requests[before].slice(0, 3), ['POST', '/api/musicbrainz/corrections/rows/approve',
+    { section: 'review', rows: [picked(order(2, '2', '1')), picked(order(1, '1', '2'))] }]);
+  assert.doesNotMatch(detail.innerHTML, /data-edits-queue-approve-kind|Approve kind/);
+});
+
 test('a selection larger than one request takes is sent in turns of 500 rows', async () => {
   const { context, requests } = queueContext({
     'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 500 } } });

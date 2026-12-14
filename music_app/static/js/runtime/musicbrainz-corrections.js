@@ -108,6 +108,8 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   album_artist_renamed: 'Album artist: a different name', album_artist_joined: 'Album artist: featured or joined credit',
   leading_the: 'Artist: a leading "The"', placeholder: 'Placeholder filled in', sequence_title: 'Title from the track list',
   disc_split: 'Disc of a split album', bonus_disc: 'Bonus disc of the edition', original_year: 'Original release year',
+  // Approved 2026-11-21; one proposal per album, decided from any of its rows (owner T2, Q2).
+  track_order: 'MusicBrainz: track order differs',
   whole_album: 'Whole albums to review',
 });
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
@@ -498,7 +500,17 @@ async function setEditsQueueAutoSubmit(on) {
 // The route takes at most EDITS_QUEUE_PICK_LIMIT rows a request; a larger selection goes in turns.
 const EDITS_QUEUE_PICK_LIMIT = 500;
 
-async function decideEditsQueueRows(action, rows = null) {
+// A row of an album's track order stands for the whole order (owner Q2): its listed rows go and update together.
+function editsQueueWithWholeOrders(rows) {
+  const orders = new Set(rows.filter((row) => row.kind === 'track_order').map((row) => row.album_key));
+  if (!orders.size) return rows;
+  const ids = new Set(rows.map((row) => row.id));
+  return [...rows, ...editsQueueListedRows().filter((row) => row.kind === 'track_order'
+    && orders.has(row.album_key) && !ids.has(row.id))];
+}
+
+async function decideEditsQueueRows(action, picked = null) {
+  const rows = picked && editsQueueWithWholeOrders(picked);
   const bodies = [];
   for (let start = 0; rows && start < rows.length; start += EDITS_QUEUE_PICK_LIMIT) {
     bodies.push({ rows: rows.slice(start, start + EDITS_QUEUE_PICK_LIMIT)

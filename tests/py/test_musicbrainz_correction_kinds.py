@@ -237,6 +237,23 @@ def _rows(album):
             for row in compare_album(album)["rows"]]
 
 
+def test_a_track_order_proposal_always_waits_for_approval():
+    # Owner T2: the Edits Queue proposes the edition's track order per album, never automatically. A track that
+    # moves to another disc also has a disc number row at its place.
+    from music_app.services.musicbrainz_correction_kinds import AUTO_KINDS
+
+    album = _album(["Sail Out", "Low Tide"], ["Low Tide", "Sail Out"], pairing=ORDER_EXACT, proposals=[
+        _proposal("track_number", "1", "2", "track_order", disc=1, track=1),
+        _proposal("track_number", "2", "1", "track_order", disc=1, track=2),
+        _proposal("disc_number", "1", "2", "track_order", disc=1, track=2),
+        _proposal("title", "Sail Out", "Sail Out", "track_order", disc=1, track=1)])
+    assert sorted(row for row in _rows(album) if row[3] == "track_order") == [
+        ("disc_number", 2, "2", "track_order", "review"),
+        ("track_number", 1, "2", "track_order", "review"),
+        ("track_number", 2, "1", "track_order", "review")], "never a tag field"
+    assert "track_order" not in AUTO_KINDS
+
+
 def test_an_original_year_proposal_applies_automatically():
     album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT,
                    proposals=[_proposal("year", "", "1977", "original_year")])

@@ -29,11 +29,14 @@ _FIELD_LABELS = {"album": "Album title", "album_artist": "Album artist", "title"
 
 
 def label_rows(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
-    """Each row with its label: "Album title", "Track 3 title", "Disc 2, track 1 artist"."""
+    """Each row with its label: "Album title", "Track 3 title", "Disc 2, track 1 artist"; a row of the
+    track order names its song alone ("Low Tide"), whose numbers are in their own columns (owner T1)."""
     rows = [dict(row) for row in rows]
     several_discs = len({row["disc_number"] for row in rows if row.get("track_number")}) > 1
     for row in rows:
-        if not row.get("track_number"):
+        if row.get("kind") == "track_order":
+            row["label"] = str(row.get("track_title") or "")
+        elif not row.get("track_number"):
             row["label"] = _FIELD_LABELS[row["field"]]
         else:
             place = f"Disc {row['disc_number']}, track" if several_discs else "Track"

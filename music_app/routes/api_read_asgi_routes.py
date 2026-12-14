@@ -63,7 +63,7 @@ from music_app.routes.bounded_json import read_bounded_json_object, JSONBodyTooL
 from music_app.services.view_search import build_search_highlights, collect_search_highlight_texts
 from music_app.routes.musicbrainz_enrichment_asgi import (
     _if_none_match_revisions,
-    load_problematic_album_items,
+    _is_current_library_owner,
     load_problematic_artist_items,
     project_album_problem_into_problematic_detail,
     project_album_problems_into_problematic_files,
@@ -1888,15 +1888,17 @@ def _problematic_artist_page(
     }
 
 
-def _project_musicbrainz_album_problems(request: Request, payload: object, album_items, *, add_unlisted: bool) -> None:
-    """The owner's MusicBrainz album rows (S5): every page labels the albums it lists; only the first
-    unfiltered page and the full list add the flagged albums they do not list, so cursor pages and
-    searches never repeat them."""
-    if add_unlisted or not isinstance(payload, dict):
-        project_album_problems_into_problematic_files(request, payload, album_items)
+def _project_musicbrainz_album_problems(request: Request, payload: object, *, add_unlisted: bool) -> None:
+    """The owner's MusicBrainz album rows (S5) and correction labels, for a list the index did not serve (the
+    index stores them in its items, 0393): every page labels the albums it lists; only the first unfiltered
+    page and the full list add the flagged albums they do not list, so cursor pages and searches never repeat
+    them."""
+    if isinstance(payload, dict) and payload.get("projection_cache_status") == "indexed":
         return
     # Labels change the listed rows in place; rows it would add stay in the throwaway wrapper.
-    project_album_problems_into_problematic_files(request, {"items": payload.get("items")}, album_items)
+    project_album_problems_into_problematic_files(
+        request, payload if add_unlisted or not isinstance(payload, dict) else {"items": payload.get("items")})
+    project_correction_problems_into_problematic_files(request, payload)
 
 
 @router.get("/utilities/problematic-files")
@@ -1910,6 +1912,7 @@ def utilities_problematic_files(
 ) -> JSONResponse:
     # Problem filters, as the filter menu names them: only albums with one of them.
     reasons = tuple(sorted({value.strip() for value in reason if value.strip()}))
+    owner = _is_current_library_owner(getattr(request.state, "current_actor", None))
     if _is_postgres_utility_projection_request(request):
         if artists:
             artist_page = _problematic_artist_page(load_problematic_artist_items(request), limit=limit, cursor=cursor)
@@ -1931,19 +1934,18 @@ def utilities_problematic_files(
 
             # The first page also carries the first page of Artist rows, so their filters arrive
             # with the album filters; the client keeps one row per key when Artist paging repeats them.
-            # The owner's MusicBrainz album rows load beside the page, adding no readiness time.
+            # The owner's MusicBrainz album labels come with the indexed items (0393).
             first_page = not (cursor or reasons)
-            with ThreadPoolExecutor(max_workers=2) as pool:
+            with ThreadPoolExecutor(max_workers=1) as pool:
                 artist_items = pool.submit(load_problematic_artist_items, request) if first_page else None
-                album_items = pool.submit(load_problematic_album_items, request)
                 try:
-                    payload = repository.build_problematic_files_page(limit=limit, cursor=cursor, reasons=reasons)
+                    payload = repository.build_problematic_files_page(limit=limit, cursor=cursor, reasons=reasons,
+                                                                      musicbrainz_owner=owner)
                 except ValueError as error:
                     return JSONResponse({"error": str(error)}, status_code=422)
                 phase_done("page")
                 payload = _project_album_payload_for_request(request, payload)
-                _project_musicbrainz_album_problems(request, payload, album_items.result(), add_unlisted=first_page)
-                project_correction_problems_into_problematic_files(request, payload)
+                _project_musicbrainz_album_problems(request, payload, add_unlisted=first_page)
                 phase_done("project")
                 if artist_items is not None:
                     first_artists = _problematic_artist_page(artist_items.result(), limit=limit, cursor="")
@@ -1962,9 +1964,8 @@ def utilities_problematic_files(
             return response
         # Artist rows have their own bounded client owner. Search combines those
         # already-loaded rows locally, keeping this request on the SQL search path.
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=1) as pool:
             artist_items = None if q.strip() else pool.submit(load_problematic_artist_items, request)
-            album_items = pool.submit(load_problematic_album_items, request)
             if q.strip():
                 try:
                     payload = repository.build_problematic_files_search(
@@ -1972,14 +1973,14 @@ def utilities_problematic_files(
                         limit=limit or 50,
                         cursor=cursor,
                         reasons=reasons,
+                        musicbrainz_owner=owner,
                     )
                 except ValueError as error:
                     return JSONResponse({"error": str(error)}, status_code=422)
             else:
-                payload = repository.build_problematic_files_payload()
+                payload = repository.build_problematic_files_payload(musicbrainz_owner=owner)
             payload = _project_album_payload_for_request(request, payload)
-            _project_musicbrainz_album_problems(request, payload, album_items.result(), add_unlisted=not q.strip())
-            project_correction_problems_into_problematic_files(request, payload)
+            _project_musicbrainz_album_problems(request, payload, add_unlisted=not q.strip())
             if artist_items is not None:
                 project_artist_problems_into_problematic_files(request, payload, artist_items.result())
         return JSONResponse(_attach_library_watch_health(request, payload), headers={"Cache-Control": "private, no-store"})

@@ -95,7 +95,7 @@ from music_app.services.non_album_view_payloads import (
     has_meaningful_album_name,
     is_loose_track_album_value,
 )
-from music_app.services import problematic_index
+from music_app.services import musicbrainz_problem_labels, problematic_index
 from music_app.services.runtime_shutdown import create_daemon_executor
 from music_app.services.track_transliteration import latin_search_key
 from music_app.services.tracklist_sections import local_disc_number, untagged_disc
@@ -3889,13 +3889,14 @@ class PostgresLibraryBrowseRepository:
                     _UTILITY_PROJECTION_SINGLEFLIGHT.pop(cache_key, None)
                     flight.set()
 
-    def build_problematic_files_payload(self) -> dict[str, object]:
-        """The complete list, read from the persisted index (or its indexing state).
+    def build_problematic_files_payload(self, *, musicbrainz_owner: bool = False) -> dict[str, object]:
+        """The complete list, read from the persisted index (or its indexing state); the index's MusicBrainz
+        labels are the library owner's alone (``musicbrainz_owner``).
 
         A repository that does not use the index (its own connections: tools and
         tests) evaluates the library directly; the server never does.
         """
-        indexed = self._indexed_problematic_list()
+        indexed = self._indexed_problematic_list(musicbrainz_owner=musicbrainz_owner)
         if indexed is not None:
             return indexed
         payload = self._build_problematic_files_payload_uncached()
@@ -3914,12 +3915,13 @@ class PostgresLibraryBrowseRepository:
         return payload
 
     def build_problematic_files_page(
-        self, *, limit: int, cursor: str = "", reasons: tuple[str, ...] = (),
+        self, *, limit: int, cursor: str = "", reasons: tuple[str, ...] = (), musicbrainz_owner: bool = False,
     ) -> dict[str, object]:
         """A page of the list; with ``reasons``, only albums with one of those filter reasons."""
         if limit < 1 or limit > 200:
             raise ValueError("Problematic Files page limit must be between 1 and 200.")
-        indexed = self._indexed_problematic_page(limit=limit, cursor=cursor, reasons=reasons)
+        indexed = self._indexed_problematic_page(limit=limit, cursor=cursor, reasons=reasons,
+                                                 musicbrainz_owner=musicbrainz_owner)
         if indexed is not None:
             return indexed
         return self._evaluated_problematic_page(limit=limit, cursor=cursor, reasons=reasons)
@@ -3993,12 +3995,12 @@ class PostgresLibraryBrowseRepository:
             "view_data_source": _SOURCE_TELEMETRY,
         }
 
-    def _indexed_problematic_list(self) -> dict[str, object] | None:
+    def _indexed_problematic_list(self, *, musicbrainz_owner: bool = False) -> dict[str, object] | None:
         """The complete list from the persisted index, with the first item's detail."""
-        items = problematic_index.read_page(self, limit=None, after=None)
+        items = problematic_index.read_page(self, limit=None, after=None, musicbrainz_owner=musicbrainz_owner)
         if items is None:
             return self._problematic_indexing_payload()
-        initial_detail = self.build_problematic_file_detail_payload(items[0]["key"]) if items else None
+        initial_detail = self._indexed_initial_detail(items[0]) if items else None
         return {
             "items": items,
             "count": len(items),
@@ -4015,8 +4017,14 @@ class PostgresLibraryBrowseRepository:
             "view_data_source": _SOURCE_TELEMETRY,
         }
 
+    def _indexed_initial_detail(self, item: Mapping[str, object]) -> dict[str, object] | None:
+        """The opened first item's detail, with the MusicBrainz labels its row carries."""
+        detail = self.build_problematic_file_detail_payload(item["key"])
+        return musicbrainz_problem_labels.carry_labels(item, detail) if isinstance(detail, dict) else detail
+
     def _indexed_problematic_page(
         self, *, limit: int, cursor: str, needle: str = "", reasons: tuple[str, ...] = (),
+        musicbrainz_owner: bool = False,
     ) -> dict[str, object] | None:
         """A page (or search page) read from the persisted index; None until it is ready."""
         scope = _problematic_cursor_scope(needle, reasons)
@@ -4032,12 +4040,15 @@ class PostgresLibraryBrowseRepository:
         opening = after is None and not scope
         # The first page's phases, for the route's timing line (owner, 2026-12-09: "PF is still seconds").
         phase_ms = self.last_problematic_page_phase_ms = {}
+        answer: dict[str, object] = {}
         if opening:
-            read = problematic_index.read_first_page(self, limit=limit, phase_ms=phase_ms)
+            read = problematic_index.read_first_page(self, limit=limit, phase_ms=phase_ms,
+                                                     musicbrainz_owner=musicbrainz_owner, answer=answer)
             items, reason_types, index_revision = read if read is not None else (None, [], None)
         else:
             index_revision = None
-            items = problematic_index.read_page(self, limit=limit, after=after, needle=needle, reasons=reasons)
+            items = problematic_index.read_page(self, limit=limit, after=after, needle=needle, reasons=reasons,
+                                                musicbrainz_owner=musicbrainz_owner)
         if items is None:
             return self._problematic_indexing_payload()
         has_more = len(items) > limit
@@ -4052,9 +4063,10 @@ class PostgresLibraryBrowseRepository:
         # The first page opens on its first album's detail (no separate detail request), and names every
         # filter reason of the list, which no client holds in full.
         detail_started = perf_counter()
-        initial_detail = self.build_problematic_file_detail_payload(items[0]["key"]) if items and opening else None
+        initial_detail = self._indexed_initial_detail(items[0]) if items and opening else None
         phase_ms["initial_detail"] = round((perf_counter() - detail_started) * 1000, 2)
         return {
+            **answer,
             "items": items,
             "count": len(items),
             "initial_detail": initial_detail,
@@ -4079,6 +4091,7 @@ class PostgresLibraryBrowseRepository:
         limit: int = 50,
         cursor: str = "",
         reasons: tuple[str, ...] = (),
+        musicbrainz_owner: bool = False,
     ) -> dict[str, object]:
         """Every problematic album whose summary text contains ``query`` (and, with ``reasons``, that has one
         of those filter reasons), a page at a time."""
@@ -4087,7 +4100,8 @@ class PostgresLibraryBrowseRepository:
             raise ValueError("Problematic Files search needs a query.")
         if limit < 1 or limit > 200:
             raise ValueError("Problematic Files search limit must be between 1 and 200.")
-        page = self._indexed_problematic_page(limit=limit, cursor=cursor, needle=needle, reasons=reasons)
+        page = self._indexed_problematic_page(limit=limit, cursor=cursor, needle=needle, reasons=reasons,
+                                              musicbrainz_owner=musicbrainz_owner)
         if page is None:
             page = self._evaluated_problematic_page(limit=limit, cursor=cursor, needle=needle, reasons=reasons)
         page.update(query=query, search_truncated=False)
@@ -4263,8 +4277,10 @@ class PostgresLibraryBrowseRepository:
 
     def build_problematic_file_detail_payload(self, album_key: object) -> dict[str, object] | None:
         normalized_album_key = str(album_key or "")
-        if normalized_album_key.startswith(problematic_index.CUE_SHEET_KEY_PREFIX):
-            # A CUE sheet without album has no album to build a detail from: the client shows its entry.
+        if normalized_album_key.startswith((problematic_index.CUE_SHEET_KEY_PREFIX,
+                                            musicbrainz_problem_labels.ALBUM_ITEM_KEY_PREFIX)):
+            # A CUE sheet without album, or an album listed by its MusicBrainz labels alone, has no problem
+            # detail to build: the client shows its entry.
             return None
         if _is_problematic_loose_tracks_key(normalized_album_key) and problematic_index.refresh(self):
             # While the index can be read it alone answers a loose group: the fallback below reads every

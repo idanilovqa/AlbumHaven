@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from threading import Lock
 from typing import Any, NoReturn
 
+from music_app.services import musicbrainz_problem_labels
 from music_app.services.artist_family_links import AlbumArtistFamily, family_related_albums_sql, load_library_artist_family
 from music_app.services.library_inventory_postgres import read_without_sequential_scans
 from music_app.services.runtime_shutdown import create_daemon_executor
@@ -51,7 +52,9 @@ _LOGGER = logging.getLogger(__name__)
 # card also names its folder in the path's own letter case, not the folded group key (owner, 2026-12-11).
 # 11: a CUE sheet entry stores the sheet's path, whose folder the list shows and opens for path readers only (owner,
 # 2026-12-11: "you need to put path to the cue sheet, so user can open it").
-BUILDER_VERSION = "11"
+# 12: an album's item holds the owner's MusicBrainz labels, and an album flagged with no other problem is an item of
+# its own (migration 0393); a page no longer lays them over its items.
+BUILDER_VERSION = "12"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
 # 3: cross-artist copies of one release (owner, 2026-12-06). 4: copies under related album artists, linked in the
@@ -406,7 +409,7 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
         repository._load_missing_album_rows(connection=connection, album_keys=album_keys)
         if album_keys else []
     )
-    if not rows and not missing_rows:
+    if not rows and not missing_rows and not existing_ids:
         return [], duplicate_rows, scoped_ids
     payload = repository._build_problematic_files_payload_from_rows(
         connection=connection,
@@ -425,7 +428,7 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
         if path := _value(row, "file_private_path"):
             album_id_by_path[str(path)] = int(album_id)
     albums = payload.get(browse._PROBLEMATIC_PAGE_ALBUMS_KEY) or {}
-    index_rows = []
+    entries: list[tuple[int | None, dict[str, object]]] = []
     for item in payload.get("items") or []:
         key = str(item.get("key") or "")
         album = albums.get(key) or {}
@@ -446,6 +449,12 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
                 for row in browse._problematic_track_problem_rows(album, include_repair_metadata=False)
                 if row.get("path") and row.get("reasons")
             }}
+        entries.append((album_id, item))
+    # The owner's MusicBrainz labels, read for the evaluated albums in one statement (0393).
+    labels = musicbrainz_problem_labels.read_album_labels(connection, library_id, existing_ids)
+    index_rows = []
+    for album_id, item in musicbrainz_problem_labels.labelled_items(entries, labels):
+        key = str(item.get("key") or "")
         sort_name, sort_artist, sort_year, sort_key = browse._problematic_summary_sort_key(item)
         index_rows.append({
             "library_id": library_id,
@@ -842,7 +851,10 @@ def _backfill(repository: Any, connection: Any, library_id: int,
             int(album_id) for row in repository._load_missing_album_rows(connection=connection)
             if (album_id := _value(row, "album_id")) is not None
         })
-        album_ids = sorted({*candidate_ids, *missing_ids})
+        # Albums listed by a MusicBrainz label alone (0393).
+        labelled_ids = [int(_value(row, "album_id")) for row in connection.execute(
+            musicbrainz_problem_labels.LABELLED_ALBUM_IDS_SQL, {"library_id": library_id}).fetchall()]
+        album_ids = sorted({*candidate_ids, *missing_ids, *labelled_ids})
         _PROGRESS[repository._database_url] = {"done": 0, "total": len(album_ids)}
         index_rows: list[dict[str, object]] = []
         for start in range(0, max(len(album_ids), 1), BACKFILL_BATCH):
@@ -1540,7 +1552,8 @@ _PAGE_FILTER = """
           and (%(needle)s = '' or strpos(items.search_text, %(needle)s) > 0)
           and (cardinality(%(reasons)s::text[]) = 0 or exists (
             select 1 from jsonb_array_elements_text(coalesce(items.item -> 'problem_reasons', '[]'::jsonb)) reason
-            where """ + _FILTER_REASON_SQL.format(reason="reason") + """ = any(%(reasons)s::text[])))"""
+            where """ + _FILTER_REASON_SQL.format(reason="reason") + """ = any(%(reasons)s::text[])))""" \
+    + musicbrainz_problem_labels.PAGE_OWNER_FILTER
 # The index's revision: moved by every evaluation and backfill (``_write``, ``_backfill``); one keyed read.
 _REVISION_OF = """
     select (extract(epoch from updated_at) * 1000000)::bigint::text as revision from library.problematic_index_state
@@ -1603,7 +1616,11 @@ _READ_PAGE_SQL = f"""
            -- And the index revision, in this statement's snapshot: an evaluation committing after it moves the
            -- revision /status then reports (FTC-UTIL-PROBLEMS-014).
            case when %(with_reason_types)s then ({_REVISION_OF.format(library="select library_id from library_scope")})
-             end as index_revision
+             end as index_revision,
+           -- The owner's first page counts the albums needing a MusicBrainz correction (0393).
+           case when %(with_reason_types)s and %(musicbrainz_owner)s then {
+             musicbrainz_problem_labels.CORRECTION_ALBUM_COUNT_SQL.format(library="select library_id from library_scope")}
+             end as musicbrainz_correction_album_count
     -- An empty page still answers one row, which carries the unlisted marks.
     from (select) as answer
     left join page on true
@@ -1612,14 +1629,17 @@ _READ_PAGE_SQL = f"""
 
 
 def read_page(repository: Any, *, limit: int | None, after: tuple[str, str, str, str] | None,
-              needle: str = "", reasons: tuple[str, ...] = ()) -> list[dict[str, object]] | None:
+              needle: str = "", reasons: tuple[str, ...] = (), musicbrainz_owner: bool = False,
+              ) -> list[dict[str, object]] | None:
     """Up to ``limit + 1`` items (every item when None) after ``after`` matching ``needle`` and, when
-    ``reasons`` are given, having one of those filter reasons.
+    ``reasons`` are given, having one of those filter reasons. The MusicBrainz labels are the library
+    owner's alone (``musicbrainz_owner``).
 
     None when no ready index exists yet. Items under an inactive root are not served (a read applies
     root activity, case 55).
     """
-    read = _read(repository, limit=limit, after=after, needle=needle, reasons=reasons, with_reason_types=False)
+    read = _read(repository, limit=limit, after=after, needle=needle, reasons=reasons, with_reason_types=False,
+                 musicbrainz_owner=musicbrainz_owner)
     return None if read is None else read[0]
 
 
@@ -1640,18 +1660,20 @@ def revision(repository: Any) -> str | None:
 
 
 def read_first_page(repository: Any, *, limit: int, phase_ms: dict[str, float] | None = None,
+                    musicbrainz_owner: bool = False, answer: dict[str, object] | None = None,
                     ) -> tuple[list[dict[str, object]], list[str], str | None] | None:
     """The first ``limit + 1`` items, every filter reason of the list (the filter menu offers only those,
     and no client holds the whole list) and the index revision it was read at; None until a ready index exists.
     ``phase_ms`` receives the time the index refresh (with any inline evaluation of marked albums) and the page
-    read took."""
+    read took; for the owner, ``answer`` receives ``musicbrainz_correction_album_count``."""
     return _read(repository, limit=limit, after=None, needle="", reasons=(), with_reason_types=True,
-                 phase_ms=phase_ms)
+                 phase_ms=phase_ms, musicbrainz_owner=musicbrainz_owner, answer=answer)
 
 
 def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str] | None, needle: str,
           reasons: tuple[str, ...], with_reason_types: bool,
-          phase_ms: dict[str, float] | None = None,
+          phase_ms: dict[str, float] | None = None, musicbrainz_owner: bool = False,
+          answer: dict[str, object] | None = None,
           ) -> tuple[list[dict[str, object]], list[str], str | None] | None:
     started = time.perf_counter()
     ready = refresh(repository)
@@ -1662,20 +1684,26 @@ def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str
     started = time.perf_counter()
     try:
         return _read_ready(repository, limit=limit, after=after, needle=needle, reasons=reasons,
-                           with_reason_types=with_reason_types)
+                           with_reason_types=with_reason_types, musicbrainz_owner=musicbrainz_owner,
+                           answer=answer)
     finally:
         if phase_ms is not None:
             phase_ms["read"] = round((time.perf_counter() - started) * 1000, 2)
 
 
 def _read_ready(repository: Any, *, limit: int | None, after: tuple[str, str, str, str] | None, needle: str,
-                reasons: tuple[str, ...], with_reason_types: bool,
+                reasons: tuple[str, ...], with_reason_types: bool, musicbrainz_owner: bool = False,
+                answer: dict[str, object] | None = None,
                 ) -> tuple[list[dict[str, object]], list[str], str | None]:
+    asked = musicbrainz_problem_labels.owner_reasons(reasons, musicbrainz_owner)
+    if reasons and not asked:
+        # Only the owner can ask for a MusicBrainz label.
+        return [], [], None
     with repository._browse_connection_context() as connection:
         rows = connection.execute(
             _READ_PAGE_SQL,
             {"after": list(after) if after is not None else None, "needle": needle,
-             "reasons": list(reasons), "with_reason_types": with_reason_types,
+             "reasons": asked, "with_reason_types": with_reason_types, "musicbrainz_owner": musicbrainz_owner,
              "limit": None if limit is None else limit + 1},
         ).fetchall()
         # A loose group's per-track reasons serve Loose Tracks alone; the list never sends them.
@@ -1684,13 +1712,17 @@ def _read_ready(repository: Any, *, limit: int | None, after: tuple[str, str, st
         for row in rows:
             if (item := _value(row, "item")) is None:
                 continue
-            items.append({key: value for key, value in (json.loads(item) if isinstance(item, str) else dict(item)).items()
-                          if key != "track_problem_reasons"})
+            items.append(musicbrainz_problem_labels.owner_view({
+                key: value for key, value in (json.loads(item) if isinstance(item, str) else dict(item)).items()
+                if key != "track_problem_reasons"}, musicbrainz_owner))
             if (album_id := _value(row, "marked_album_id")) is not None:
                 marked[str(items[-1].get("key") or "")] = int(album_id)
         # The client keeps a settled save's own answer in place of a pending item (FTC-UTIL-PROBLEMS-017).
         pending_keys = set(marked)
-        reason_types = sorted(str(reason) for reason in (_value(rows[0], "reason_types") or []) if reason) if rows else []
+        reason_types = musicbrainz_problem_labels.owner_reasons(sorted(
+            str(reason) for reason in (_value(rows[0], "reason_types") or []) if reason), musicbrainz_owner) if rows else []
+        if answer is not None and rows and (count := _value(rows[0], "musicbrainz_correction_album_count")) is not None:
+            answer["musicbrainz_correction_album_count"] = int(count)
         read_at = _value(rows[0], "index_revision") if rows else None
         marks = list(_value(rows[0], "marked_unlisted_album_ids") or []) if rows else []
         # As many as a read evaluates inline (refresh); more (a library scan's) are the background pass's.
@@ -1772,10 +1804,14 @@ def _with_pending_ignores(repository: Any, connection: Any, items: list[dict[str
     if not album_ids:
         return items
     rebuilt_by_key = _rebuilt_items(repository, connection, list(album_ids.values()))
+    # A rebuilt item keeps its stored MusicBrainz labels, and an item listed by its labels alone stays as stored,
+    # until the pass that holds the mark evaluates the album.
     return [
-        rebuilt_by_key[key] if key in album_ids and key in rebuilt_by_key else item
+        musicbrainz_problem_labels.carry_labels(item, rebuilt_by_key[key])
+        if key in album_ids and key in rebuilt_by_key else item
         for item in items
         if (key := str(item.get("key") or "")) not in album_ids or key in rebuilt_by_key
+        or item.get("entity_kind") == musicbrainz_problem_labels.ALBUM_ENTITY_KIND
     ]
 
 

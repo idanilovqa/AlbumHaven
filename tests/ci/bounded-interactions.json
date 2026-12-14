@@ -15840,22 +15840,6 @@
       "proof": "static"
     },
     {
-      "id": "py:routes/musicbrainz_enrichment_asgi.py#load_problematic_album_items",
-      "action": "Run background load_problematic_album_items",
-      "entrypoints": [
-        "py:music_app/routes/musicbrainz_enrichment_asgi.py#load_problematic_album_items:background:executor"
-      ],
-      "owners": [
-        "music_app/routes/musicbrainz_enrichment_asgi.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "background-batch",
-      "proof": "static"
-    },
-    {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#load_problematic_artist_items",
       "action": "Load the owner's unresolved MusicBrainz artist rows for Problematic Files on an executor",
       "entrypoints": [

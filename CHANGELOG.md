@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.62 - 2026-12-14
+## 0.12.63 - 2026-12-14
 
 - Diagnostics only, no change to how saves behave: the Edit Tags save-timings log line now also reports garbage-collector pauses (full passes and their milliseconds) during the save and in the step they fell in, so the slow first save after start (FTC-TAGS-031P) can be traced to its cause.
 

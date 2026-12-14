@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.31 - 2026-12-13
+## 0.12.33 - 2026-12-13
 
 - Multi-root follow-on fixes from the Sandbox1 acceptance:
   - Search: reloading the page during a search keeps its results on screen and never opens Loose Tracks. While a search lists artists, the Artists tree buttons carry the search dot, drawn in the player's main colour in every theme. Every indicator dot on a button (search matches, info, the Problematic Files filter) is one shared ActionButton dot, the same size and place on every button.
@@ -18,6 +18,11 @@
   - Player: Play here ends a press still waiting for its answer, so a song switched to during a takeover never sounds after it.
   - Album Details: after a second-artbox save, the redraw keeps the second artbox's cover instead of reloading it.
   - Saves: each track file's system identity is stored when it is indexed, and media writes hold Postgres reservations that check that identity before writing. A whole-root reservation holds a bounded number of locks.
+
+## 0.12.32 - 2026-12-13
+
+- Problematic Files: an album you exclude from Problems stays gone even when the server applies the exclusion a moment later. If the library was busy when you clicked Create Exception, the server kept the exclusion and applied it afterwards. Until the list was updated, reloading or searching brought the album back with the excluded problem. The page now keeps your exclusion over those reads, as it already does for tag edits.
+- Tests only: when the Problematic Files exclusion test (FTC-UTIL-PROBLEMS-001) times out waiting for "Nothing found.", its error now names the checks that failed and shows the page's search state.
 
 ## 0.12.30 - 2026-12-13
 

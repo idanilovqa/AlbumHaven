@@ -37289,11 +37289,15 @@ function replaceProblematicEntries(items, originalKey, originalPaths, updatedAlb
 // A list read can come from the index before it evaluated a save (a read never waits for the evaluator that
 // holds the index): such an album's item says `pending`, and the save's own answer stays in its place until a
 // read shows the album evaluated (FTC-UTIL-PROBLEMS-017).
+// A held answer (a Problem exclusion the server may apply later, ignored_repair_intents.drain) also outlasts
+// reads that show the album unchanged or leave it out (FTC-UTIL-PROBLEMS-001). `hold` is 'request' while its
+// request is out (a pending row then can be an earlier change's) and 'intent' once the server kept it: its
+// first pending row shows it applied, and from then on it ends as a save's does.
 const MAX_SETTLED_PROBLEMATIC_SAVES = 20;
 
-function rememberSettledProblematicSave(originalKey, originalPaths, answer) {
+function rememberSettledProblematicSave(originalKey, originalPaths, answer, { hold = null } = {}) {
   const saves = (state.utility.problematicSettledSaves || []).filter((save) => save.originalKey !== originalKey);
-  saves.push({ originalKey: String(originalKey || ''), originalPaths, answer: answer || null });
+  saves.push({ originalKey: String(originalKey || ''), originalPaths, answer: answer || null, hold });
   state.utility.problematicSettledSaves = saves.slice(-MAX_SETTLED_PROBLEMATIC_SAVES);
 }
 
@@ -37302,15 +37306,17 @@ function keepSettledProblematicSaves(items, { complete = false } = {}) {
   const saves = state.utility.problematicSettledSaves || [];
   if (!saves.length) return items;
   let kept = items;
-  state.utility.problematicSettledSaves = saves.filter((save) => {
+  state.utility.problematicSettledSaves = saves.flatMap((save) => {
     const answerKey = String(save.answer?.key || '');
     const matching = kept.filter((item) => item.key === save.originalKey
       || (answerKey && item.key === answerKey) || albumsShareTrackPath(item, save.originalPaths));
-    if (matching.some((item) => item.pending === true)) {
+    const pending = matching.some((item) => item.pending === true);
+    if (pending || (save.hold && matching.length)) {
       kept = replaceProblematicEntries(kept, save.originalKey, save.originalPaths, save.answer).items;
-      return true;
     }
-    return !matching.length && !complete;
+    if (save.hold === 'request' || (save.hold && !pending)) return [save];
+    if (pending) return [{ ...save, hold: null }];
+    return !matching.length && !complete ? [save] : [];
   });
   return kept;
 }
@@ -39037,6 +39043,10 @@ async function queueProblemExclusionCreate({ album, items }) {
     },
   });
   applyOptimisticProblemExclusionCard(album, projection.updatedAlbum);
+  // Until a read shows the server applied it, its answer stands over reads of the album (FTC-UTIL-PROBLEMS-001).
+  const albumKey = String(album?.key || '');
+  const answer = projection.updatedAlbum || null;
+  rememberSettledProblematicSave(albumKey, getAlbumTrackPaths(album), answer, { hold: 'request' });
   state.utility.rules = mergePendingProblemExclusionRules(currentRules);
   renderUtilityModalContent();
   closeRepairConfirmModal();
@@ -39056,11 +39066,17 @@ async function queueProblemExclusionCreate({ album, items }) {
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.ok) throw new Error(data.error || 'Problem exclusion failed');
+      // Kept as an intent, it is applied later; stored now, a read from here on shows the album pending until
+      // it is evaluated.
+      updateOwnProblemExclusionAnswer(albumKey, answer, (save) => ({
+        ...save, hold: data.status === 'pending' ? 'intent' : null,
+      }));
       settleProblemExclusionMutation(operation, data.applied_items || []);
       renderUtilityModalContent();
     } catch (error) {
       console.error('[AlbumHaven][Utilities] Failed to save problem exclusion.', error);
       await waitForProblematicUtilityRenderFrame();
+      updateOwnProblemExclusionAnswer(albumKey, answer, () => null);
       rollbackProblemExclusionMutation(operation);
       renderUtilityModalContent();
       showToast('Failed to save problem exclusion', 'error', 3200);
@@ -39068,8 +39084,21 @@ async function queueProblemExclusionCreate({ album, items }) {
   });
 }
 
+// The kept answer of this album's exclusion, if a later change has not replaced it: `change` returns the new
+// entry, or null to drop it.
+function updateOwnProblemExclusionAnswer(albumKey, answer, change) {
+  state.utility.problematicSettledSaves = (state.utility.problematicSettledSaves || []).flatMap((save) => (
+    save.originalKey === albumKey && save.answer === answer ? [change(save)].filter(Boolean) : [save]
+  ));
+}
+
 async function queueProblemExclusionRevert(item) {
   const ruleItem = cloneProblemExclusionValue(item || {});
+  // A reverted exclusion's album comes back with its next read, pending row included.
+  const revertedPath = String(ruleItem.path || '');
+  state.utility.problematicSettledSaves = (state.utility.problematicSettledSaves || []).filter((save) => (
+    save.originalKey !== String(ruleItem.album_key || '') && !(revertedPath && save.originalPaths?.has?.(revertedPath))
+  ));
   const operation = beginProblemExclusionMutation({
     kind: 'revert',
     items: [ruleItem],

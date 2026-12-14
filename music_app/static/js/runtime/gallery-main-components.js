@@ -499,7 +499,8 @@ function buildGalleryCardInfoHtml(config = {}) {
   const year = String(config.year ?? '').trim();
   const romanizedHtml = romanized && artist ? `<span class="gallery-artist-romanized gallery-card__romanized"> (${escapeHtml(romanized)})</span>` : '';
   const metadata = `${artist ? `<span class="gallery-card__artist"><span data-gallery-metadata-text>${escapeHtml(artist)}${romanizedHtml}</span></span>` : ''}${year ? `<span class="gallery-card__year">${artist ? '· ' : ''}${escapeHtml(year)}</span>` : ''}`;
-  // The album's MusicBrainz genre (approved A2), beside artist and year.
+  // The album's MusicBrainz genre (approved A2) on the card's bottom line, under tracks and length, where it cuts
+  // neither the title nor artist and year short (owner, 2026-12-14).
   const genre = String(config.genre || '').trim();
   // An album title's Latin form (0256): on phones a small dimmed line in parentheses under
   // the title, inside the same row height (approved b3-1d3); desktop shows nothing yet.
@@ -508,5 +509,5 @@ function buildGalleryCardInfoHtml(config = {}) {
   const title = config.openAttributes
     ? `<button class="album-open-trigger album-title-button" type="button" tabindex="-1" aria-label="${escapeHtml(config.title || '')}" ${config.openAttributes}><span data-gallery-metadata-text>${escapeHtml(config.title || '')}</span></button>`
     : escapeHtml(config.title || '');
-  return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row">${titleLatin ? `<div class="album-subtitle gallery-card__title-latin"><span class="gallery-artist-romanized">(${escapeHtml(titleLatin)})</span></div>` : ''}<div class="album-subtitle gallery-card__metadata"${romanized ? ` title="${escapeHtml(romanized)}"` : ''}>${metadata}</div>${genre ? `<span class="ui-metadata-pill ui-metadata-pill--genre">${escapeHtml(genre)}</span>` : ''}</div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span><span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div></div>`;
+  return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row">${titleLatin ? `<div class="album-subtitle gallery-card__title-latin"><span class="gallery-artist-romanized">(${escapeHtml(titleLatin)})</span></div>` : ''}<div class="album-subtitle gallery-card__metadata"${romanized ? ` title="${escapeHtml(romanized)}"` : ''}>${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span><span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div>${genre ? `<div class="gallery-card__genre"><span class="ui-metadata-pill ui-metadata-pill--genre">${escapeHtml(genre)}</span></div>` : ''}</div>`;
 }

@@ -181,11 +181,13 @@ test('hover year omits unknown values and safely renders supplied release years'
   assert.match(cards, /<span class="gallery-card__year">2005<\/span><\/div>/);
 });
 
-test('GalleryCardInfo shows the MusicBrainz genre pill beside artist and year (approved A2)', () => {
+test('GalleryCardInfo shows the MusicBrainz genre pill on the card\'s bottom line, not beside artist and year (A2; owner, 2026-12-14)', () => {
   const context = loadGalleryCard();
   const withGenre = context.buildGalleryCardInfoHtml({ title: 'Amber Cry', artist: 'Avlen', year: '1993', trackCount: 10, genre: 'power metal' });
   assert.match(withGenre,
-    /<div class="album-meta-row"><div class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist"><span data-gallery-metadata-text>Avlen<\/span><\/span><span class="gallery-card__year">· 1993<\/span><\/div><span class="ui-metadata-pill ui-metadata-pill--genre">power metal<\/span><\/div>/);
+    /<div class="album-meta-row"><div class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist"><span data-gallery-metadata-text>Avlen<\/span><\/span><span class="gallery-card__year">· 1993<\/span><\/div><\/div>/);
+  assert.match(withGenre,
+    /<div class="chip-row">.*?<\/div><div class="gallery-card__genre"><span class="ui-metadata-pill ui-metadata-pill--genre">power metal<\/span><\/div><\/div>$/);
   const escaped = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genre: '<b>' });
   assert.match(escaped, /ui-metadata-pill--genre">&lt;b&gt;</);
   const without = context.buildGalleryCardInfoHtml({ title: 'Amber Cry', artist: 'Avlen', year: '1993', trackCount: 10 });

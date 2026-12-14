@@ -295,11 +295,6 @@ grid-template-columns: minmax(0, 1fr) auto;
 gap: 8px;
 align-items: start;
 }
-/* A gallery card's genre pill takes its own line under artist · year, so it never cuts that line short (owner,
-   2026-12-14). Phones keep their measured one-line rows (mobile-layout.css). */
-@media (min-width: 901px) {
-  .album-card[data-gallery-display="cards"] .album-meta-row { grid-template-columns: minmax(0, 1fr); row-gap: 4px; justify-items: start; }
-}
 /* Shared subsection label: gallery release-type groups and Settings subsections. */
 .artist-subsection-label,
 .subsection-label {
@@ -401,6 +396,13 @@ grid-template-columns: minmax(0, 1fr) auto;
 align-items: center;
 gap: 8px;
 margin-top: 0;
+}
+/* The card's genre line, last in the card: the pill keeps its own width and never pushes the text above it. */
+.gallery-card__genre {
+display: flex;
+min-width: 0;
+overflow: hidden;
+margin-top: 6px;
 }
 .album-footer-line {
 margin-top: 6px;

@@ -578,7 +578,7 @@ test('the Artist info panel shows the artist pills main shows: its country, then
   vm.runInContext(read('music_app/static/js/runtime/gallery-main-components.js'), context);
   const panel = context.buildGalleryArtistInfoMetadataHtml;
   const country = (name) => `<span class="ui-metadata-pill ui-metadata-pill--country">${name}</span>`;
-  const genre = (name) => `<span class="ui-metadata-pill ui-metadata-pill--violet ui-metadata-pill--genre">${name}</span>`;
+  const genre = (name) => `<span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">${name}</span>`;
 
   assert.equal(typeof panel, 'function', 'the panel has its own pill builder');
   assert.equal(panel({ country: 'FI', genres: ['Genre unavailable'] }), country('Finland'), 'no pill for no genre');

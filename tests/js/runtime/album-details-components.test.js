@@ -231,11 +231,11 @@ test('Album Details headers never render library source markers', () => {
   assert.match(html, /album-details-header__actions/);
 });
 
-test('the header shows the album genre beside its type in the shared violet tone', () => {
+test('the header shows the album genre beside its type in the shared gold tone', () => {
   const context = loadComponents();
   for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
     const header = context.buildAlbumDetailsHeaderHtml({ layout, artist: 'Sandy Alex G', album: 'Rocket', year: '2017', releaseType: 'Album', genre: 'indie <rock>' });
-    assert.match(header, /album-details-header__release-type">Album<\/span><span class="ui-metadata-pill ui-metadata-pill--violet ui-metadata-pill--genre">indie &lt;rock&gt;<\/span>/, layout);
+    assert.match(header, /album-details-header__release-type">Album<\/span><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">indie &lt;rock&gt;<\/span>/, layout);
     assert.doesNotMatch(context.buildAlbumDetailsHeaderHtml({ layout, album: 'Rocket', releaseType: 'Album', genre: '  ' }), /ui-metadata-pill--genre/, layout);
   }
 });

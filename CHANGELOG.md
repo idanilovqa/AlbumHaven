@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.58 - 2026-12-14
+
+- Tests only, no change to the app: when a browser test fails because Chrome closed or crashed in the middle of it, the result now keeps the evidence. Every functional browser logs to a file of its own; on such a failure the tail of that log, any crash dumps, and the browser's exit code or signal are attached to the test result, and one `[chrome-crash-evidence]` line is printed so it shows in the CI log. This only explains the next crash; it does not fix it. It also stops the cleanup error ("EBUSY ... unlink album-haven-chrome-N.log") that hid the real failure when Chrome still held its log open: cleanup is now best effort and reports a locked file on stderr instead of failing the test.
+
 ## 0.12.43 - 2026-12-13
 
 - Tests: when the wait for an idle scan and cover refresh, or for a finished incremental scan, times out, the failure now shows the last server status. It used to print the source code of the function meant to build that message (FTC-ALBUM-DETAILS-023).

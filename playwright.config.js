@@ -1,3 +1,4 @@
+const fs = require('node:fs');
 const path = require('node:path');
 const { defineConfig } = require('@playwright/test');
 const {
@@ -5,6 +6,7 @@ const {
   resolveRuntimeFlags,
 } = require('./scripts/playwright-runtime-flags.cjs');
 const { buildAndAssertProviderWriteSafeEnv } = require('./scripts/playwright-provider-safety.cjs');
+const { chromeEvidenceArgs, chromeEvidenceDir } = require('./tests/e2e/helpers/chromeEvidence.cjs');
 const { resolvePlaywrightPython } = require('./scripts/playwright-python.cjs');
 const { FAILURE_ONLY_CAPTURE, FAILURE_ONLY_TRACE } = require('./scripts/playwright-trace-options.cjs');
 
@@ -29,6 +31,13 @@ const isHeadless = runtimeFlags.headlessOverride ?? true;
 const selectedBrowser = runtimeFlags.browser;
 const browserProjectUse = resolveBrowserProjectUse(selectedBrowser);
 const isolatedFunctionalTitles = /FTC-COVERS-011|FTC-COVERS-035|FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and Album Details/;
+// Diagnostics only (see tests/e2e/helpers/chromeFailureDiagnostics.js): each worker's Chrome logs to a folder of its own,
+// which the shared fixture attaches when a test fails because the browser closed. Workers set TEST_WORKER_INDEX; the
+// runner process that also loads this file creates nothing.
+const chromeEvidenceFolder = chromeEvidenceDir();
+if (process.env.TEST_WORKER_INDEX !== undefined) {
+  fs.mkdirSync(path.join(chromeEvidenceFolder, 'crash-dumps'), { recursive: true });
+}
 const managedBrowserProjectUse = {
   ...browserProjectUse,
   launchOptions: {
@@ -36,6 +45,7 @@ const managedBrowserProjectUse = {
     args: [
       '--disable-gpu',
       '--enable-features=PerformanceMeasureMemory',
+      ...chromeEvidenceArgs(chromeEvidenceFolder),
     ],
   },
 };

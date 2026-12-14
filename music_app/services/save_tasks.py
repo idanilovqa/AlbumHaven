@@ -1153,9 +1153,9 @@ def finalize_structural_tag_edit_save_task(
         if timing_recorder is not None and callable(log_info):
             snapshot = timing_recorder.snapshot()
             log_info(
-                "Edit Tags save timings files=%d phases=%s postgres_commit_stages=%s",
+                "Edit Tags save timings files=%d phases=%s postgres_commit_stages=%s gc_pause_ms=%s",
                 len(changed_paths), snapshot["phase_timings_ms"],
-                snapshot["postgres_commit_stages_ms"],
+                snapshot["postgres_commit_stages_ms"], timing_recorder.gc_pause_report(),
             )
     finally:
         release = getattr(structural_tag_edit_reservation, "release", None)

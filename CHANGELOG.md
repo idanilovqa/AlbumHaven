@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.57 - 2026-12-14
+
+- Tests only: the playback tests' CPU load keeps a busy thread on every core but one, so a hosted runner with few cores gets the same load as a desktop. The page's own 4x CPU slowdown and every timing budget are unchanged (FTC-PLAYBACK-SEEK-001).
+
 ## 0.12.43 - 2026-12-13
 
 - Tests: when the wait for an idle scan and cover refresh, or for a finished incremental scan, times out, the failure now shows the last server status. It used to print the source code of the function meant to build that message (FTC-ALBUM-DETAILS-023).

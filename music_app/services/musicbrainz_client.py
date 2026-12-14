@@ -611,7 +611,7 @@ class MusicBrainzClient:
         return {"classification": "complete", "tracks": tracks, "release_id": release_id, "other_releases": others}
 
     def release_group_editions(self, release_group_id: object) -> JsonDict:
-        """The group's releases with their audio track counts and dates (the editions the
+        """The group's releases with their audio track counts, dates and titles (the editions the
         track-order choice compares), from the same browse ``release_group_tracks`` reads."""
         group = _valid_mbid(release_group_id)
         if not group:
@@ -623,7 +623,8 @@ class MusicBrainzClient:
         return {"classification": "complete", "releases": [
             {"id": _valid_mbid(release.get("id")), "date": _text(release.get("date")) or None,
              "track_count": sum(_integer(medium.get("track-count")) for medium in release.get("media") or []
-                                if isinstance(medium, dict) and _is_audio_medium(medium))}
+                                if isinstance(medium, dict) and _is_audio_medium(medium)),
+             "title": _text(release.get("title"))}
             for release in payload.get("releases") or []
             if isinstance(release, dict) and _valid_mbid(release.get("id"))]}
 

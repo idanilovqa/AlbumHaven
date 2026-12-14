@@ -98,6 +98,14 @@ def _reads_in_latin(title: object, latin: object) -> bool:
     return bool(reading) and reading in (latin_search_key(group) for group in groups)
 
 
+# Loanwords cutlet's English spellings read as another word, in their music sense: a track,
+# not a truck; a bass, not a base; an intro, not an "Introduction". Whole words only: cutlet
+# applies an exception to a word its dictionary splits out.
+_LOANWORD_SPELLINGS = {"トラック": "track", "ベース": "bass", "イントロ": "intro"}
+# A middle dot (・ or its half-width form) reads as a space, not cutlet's "/".
+_MIDDLE_DOT = re.compile("[・･]")
+
+
 @lru_cache(maxsize=1)
 def _cutlet():
     try:
@@ -106,7 +114,10 @@ def _cutlet():
         return None
     try:
         # The defaults the approved mockup was generated with (Hepburn, foreign spellings).
-        return cutlet.Cutlet()
+        katsu = cutlet.Cutlet()
+        for word, latin in _LOANWORD_SPELLINGS.items():
+            katsu.add_exception(word, latin)
+        return katsu
     except Exception:  # A missing dictionary: no fallback rather than a failed album page.
         logging.getLogger(__name__).warning("cutlet is installed but could not start; no Japanese fallback.")
         return None
@@ -124,6 +135,7 @@ def _romaji(title: str) -> str | None:
     katsu = _cutlet()
     if katsu is None:
         return None
+    title = _MIDDLE_DOT.sub(" ", title)
     pieces, end = [], 0
     for run in _JAPANESE_RUN.finditer(title):
         latin = str(katsu.romaji(run.group()) or "").strip()

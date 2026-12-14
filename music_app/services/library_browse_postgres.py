@@ -98,7 +98,7 @@ from music_app.services.non_album_view_payloads import (
 from music_app.services import musicbrainz_problem_labels, problematic_index
 from music_app.services.runtime_shutdown import create_daemon_executor
 from music_app.services.track_transliteration import latin_search_key
-from music_app.services.tracklist_sections import local_disc_number, untagged_disc
+from music_app.services.tracklist_sections import local_disc_number, repeats_track_number, untagged_disc
 from music_app.services.utility_rule_fallbacks import fallback_version_album_payload
 from music_app.services.utils import (
     MOJIBAKE_CANDIDATE_PATTERN,
@@ -12018,7 +12018,9 @@ def _leftover_placement(item: Mapping[str, object]) -> dict[str, object]:
 def _apply_track_sections(album: dict[str, object] | None,
                           sections: list[dict[str, object]]) -> dict[str, object] | None:
     """Name each track row's sub-section heading ("Bonus EP"); the track table
-    shows it between rows inside the disc. Track rows only: tags never change."""
+    shows it between rows inside the disc. Track rows only: tags never change.
+    A disc whose own rows (leftover sets are placed apart) repeat a track number has no
+    by-position sections, even ones stored before that rule (``repeats_track_number``)."""
     by_path = {str(item["path"]): item for item in sections if item.get("path")}  # leftover sets (0288)
     by_position = {(int(item.get("disc_number") or 0), int(item.get("track_number") or 0)): str(item["section"])
                    for item in sections if not item.get("path")}
@@ -12026,6 +12028,12 @@ def _apply_track_sections(album: dict[str, object] | None,
         return album
     rows = album.get("track_rows") or []
     untagged = untagged_disc(row.get("disc_number") for row in rows)
+    discs: dict[int, list[dict[str, object]]] = {}
+    for row in rows:
+        if str(row.get("path") or "") not in by_path:
+            discs.setdefault(local_disc_number(row.get("disc_number"), untagged), []).append(row)
+    repeating = {disc for disc, disc_rows in discs.items() if repeats_track_number(disc_rows)}
+    by_position = {key: section for key, section in by_position.items() if key[0] not in repeating}
     for row in rows:
         leftover = by_path.get(str(row.get("path") or ""))
         if leftover:

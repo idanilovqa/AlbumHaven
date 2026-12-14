@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { startFrameStateRecorder } from '../helpers/frameStateRecorder.js';
 
 export function evaluateMountedAlbumWindowTransition({
   editedAlbumNames,
@@ -2411,6 +2412,34 @@ export class GalleryActions {
       String(expected.artist || '').trim(),
       String(expected.album || '').trim(),
     ).count();
+  }
+
+  /** Records every painted frame of the gallery's place and header until `finish` checks them. */
+  async startPaintedPlacementRecorder() {
+    return startFrameStateRecorder(this.galleryPage.page, this.galleryPage.galleryPlacementProbes, { afterPaint: true });
+  }
+
+  /**
+   * The first painted frame of an artist's newly selected gallery shows it from the top, under that artist's
+   * own header: never the previous gallery's place under another section's header (FTC-ALBUM-DETAILS-021).
+   */
+  async expectSelectedGalleryFirstPaintedAtTop(recorder, artist) {
+    const frames = await recorder.finish();
+    const header = (frame) => String(frame.state.context?.text || '');
+    const shownBefore = header(frames[0]);
+    const firstNew = frames.find((frame) => frame.state.scroller?.clientHeight > 0
+      && header(frame) && header(frame) !== shownBefore);
+    const timeline = frames.map((frame) => `${frame.at} ms top ${frame.state.scroller?.scrollTop} of a `
+      + `${frame.state.scroller?.clientHeight} px view: "${header(frame)}"`).join('; ');
+    if (!firstNew) {
+      // The gallery already showed this artist: no new gallery was painted.
+      expect(shownBefore, `no painted frame changed the gallery header (${timeline})`).toContain(artist);
+      return;
+    }
+    expect(header(firstNew), `the first painted frame of the new gallery names its artist (${timeline})`)
+      .toContain(artist);
+    expect(firstNew.state.scroller.scrollTop, `the first painted frame of the new gallery is at its top (${timeline})`)
+      .toBe(0);
   }
 
   async expectAlbumAbsentFromSettledGallery(expected) {

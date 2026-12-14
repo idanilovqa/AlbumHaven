@@ -1761,7 +1761,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -6628,7 +6631,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -8013,7 +8019,13 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences",
+      "app.saved_loops",
+      "app.saved_loop_orders"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -27213,7 +27225,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.saved_loops",
+      "app.saved_loop_orders"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -27830,7 +27846,13 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences",
+      "app.saved_loops",
+      "app.saved_loop_orders"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -28073,7 +28095,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.saved_loops",
+      "app.saved_loop_orders"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -28319,7 +28345,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.saved_loops",
+      "app.saved_loop_orders"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -28563,7 +28593,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.saved_loops",
+      "app.saved_loop_orders"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -28914,7 +28948,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -29114,7 +29152,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -29359,7 +29401,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -34008,7 +34054,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -34152,7 +34201,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -34438,7 +34490,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -34581,7 +34636,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -35746,7 +35804,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -43454,7 +43515,10 @@
         "providers": [],
         "process": "restart"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -45036,7 +45100,10 @@
         ],
         "process": "restart"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -45702,7 +45769,12 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences",
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.component.config.js",
@@ -46301,7 +46373,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.component.config.js",
@@ -47920,7 +47995,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -49367,7 +49445,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.saved_loops",
+      "app.saved_loop_orders"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -66922,7 +67004,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -69686,7 +69771,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -70094,7 +70182,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -86936,7 +87027,10 @@
         "providers": [],
         "process": "restart"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.component.config.js",
@@ -87951,7 +88045,10 @@
         "providers": [],
         "process": "restart"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -91584,7 +91681,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -92831,7 +92931,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -93446,7 +93549,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.synthetic-large-library.config.cjs",
@@ -95392,7 +95498,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -95600,7 +95710,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -95795,7 +95909,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -96560,7 +96678,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -97117,7 +97238,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -97471,7 +97595,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -98166,7 +98293,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_appearance_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -99535,7 +99665,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -99682,7 +99815,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -101895,7 +102031,10 @@
         "providers": [],
         "process": "restart"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -103155,7 +103294,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",

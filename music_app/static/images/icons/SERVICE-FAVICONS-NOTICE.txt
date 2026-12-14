@@ -11,8 +11,8 @@ Files:
 
 Source: the musicbrainz-server static assets of the local musicbrainz-docker mirror,
 commit 5d91d1f4df996e3c593d290d28d89f03f1c10536 (2026-08-04). The files are unmodified;
-on dark themes the button component shows the black Discogs record and Wikipedia W inverted to
-white with a CSS filter so they stay visible.
+on dark themes the button component shows the black Discogs record inverted to white with a
+CSS filter so it stays visible; Wikipedia's white tile shows unchanged.
 
 Terms: musicbrainz-server is distributed under the GNU General Public License,
 version 2 or later (COPYING.md); its attribution.txt lists no separate licence for

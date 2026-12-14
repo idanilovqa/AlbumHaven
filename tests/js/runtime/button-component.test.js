@@ -285,9 +285,9 @@ test('external service link CSS uses panel text, a non-colour cue and the real s
   assert.ok(fs.existsSync(path.join(icons, 'SERVICE-FAVICONS-NOTICE.txt')), 'the trademark and licence note stays next to the icons');
   assert.ok(!fs.existsSync(path.join(icons, 'simple-icons-musicbrainz.svg')) && !fs.existsSync(path.join(icons, 'simple-icons-discogs.svg')));
 
-  assert.match(rule(":root:not([data-appearance-mode='light']) .ui-external-link--discogs .ui-external-link__icon, :root:not([data-appearance-mode='light']) .ui-external-link--wikipedia .ui-external-link__icon"),
-    /^\s*filter:\s*invert\(1\);\s*$/, 'dark themes, including the default, show the black Discogs record and Wikipedia W in white');
-  assert.equal((css.match(/invert\(/g) || []).length, 1, 'only the dark Discogs and Wikipedia icons are inverted');
+  assert.match(rule(":root:not([data-appearance-mode='light']) .ui-external-link--discogs .ui-external-link__icon"), /^\s*filter:\s*invert\(1\);\s*$/,
+    'dark themes, including the default, show the Discogs record in white');
+  assert.equal((css.match(/invert\(/g) || []).length, 1, 'only the dark Discogs icon is inverted; the white Wikipedia tile shows on every theme');
   for (const [selector, body] of externalLinkRules.filter(([selector]) => selector.includes('--musicbrainz'))) {
     assert.doesNotMatch(body, /filter/, `${selector}: the MusicBrainz hexagon is never recoloured`);
   }

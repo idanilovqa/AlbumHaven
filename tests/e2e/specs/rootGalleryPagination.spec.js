@@ -11,7 +11,13 @@ const CASE = 'FTC-GALLERY-STARTUP-006 preserves authoritative root metadata and 
 const occurrences = view => (view.artist_groups || []).flatMap(group =>
   (group.albums || []).map(album => `${group.artist}\u0000${album.key}`));
 
-test.use({ reuseAuthentication: false, viewport: { width: 1024, height: 480 } });
+// The first page must fill more than eight screens, so no idle continuation runs before the test scrolls.
+// 028f63352 widened the window by the library rail's 80 px to keep main's gallery width (two cards a row).
+// a4088f5d1 (one size per width) lets a full row shrink cards to 94% of 240 px, so a 728 px gallery takes three
+// short cards and the first page no longer filled eight screens. The gallery is the window less 376 px; two
+// cards a row need 467-708 px; a 964 px window gives 588 px, mid-band (cards about 286 px). Those cards are shorter
+// than main's, so a 420 px window (214 px of gallery) keeps the first page about 1.6 screens above eight.
+test.use({ reuseAuthentication: false, viewport: { width: 964, height: 420 } });
 
 test(CASE, { tag: '@area:gallery-search' }, async ({ page, galleryActions, testArtifacts }) => {
   const ui = new GalleryRegressions(page);
@@ -172,9 +178,10 @@ test(CASE, { tag: '@area:gallery-search' }, async ({ page, galleryActions, testA
   testArtifacts.queuePathAttachment('root-gallery-pagination.png', screenshot, 'image/png');
 });
 
-test('FTC-GALLERY-STARTUP-006M mobile native scrolling prefetches before and advances beyond the first full-page boundary', { tag: '@area:gallery-search' }, async ({ page, galleryActions, testArtifacts }) => {
+test('FTC-GALLERY-STARTUP-006M mobile native scrolling prefetches before and advances beyond the first full-page boundary', { tag: '@area:gallery-search' }, async ({ page, galleryActions, navigationPanelActions, testArtifacts }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const mobile = new MobileLayoutPage(page);
+  const navigation = navigationPanelActions.navigationPanel;
   const requests = [];
   page.on('request', request => {
     const url = new URL(request.url());
@@ -192,6 +199,25 @@ test('FTC-GALLERY-STARTUP-006M mobile native scrolling prefetches before and adv
   await documentResponse;
   await mobile.libraryButton.click();
   await expect(mobile.artistRail).toHaveAttribute('aria-hidden', 'false');
+  const artistsModeButton = mobile.artistRail.getByRole('button', { name: 'Artists', exact: true });
+  await expect(artistsModeButton).toHaveAttribute('aria-pressed', 'true');
+  await expect(artistsModeButton).toHaveClass(/is-active/);
+  const libraryViewsBar = navigation.libraryViewsBar;
+  const libraryViewsAnchor = mobile.artistRail.getByRole('button', { name: 'Show library views' });
+  await expect(libraryViewsBar).toBeVisible();
+  await page.waitForTimeout(3800);
+  await expect(libraryViewsBar).toBeVisible();
+  await expect(libraryViewsAnchor).toBeHidden();
+  const navigationGeometry = await navigation.readLibraryViewsBarGeometry();
+  expect(navigationGeometry.direction).toBe('row');
+  expect(navigationGeometry.justify).toBe('flex-start');
+  expect(navigationGeometry.separatorImage).toContain('linear-gradient');
+  // The phone rail is at most 75% of the screen (owner, 2026-12-07): 292.5 px at 390 px.
+  expect(navigationGeometry.railWidth).toBeCloseTo(Math.min(320, 390 * 0.75), 0);
+  expect(navigationGeometry.listBottom).toBeLessThanOrEqual(navigationGeometry.top);
+  expect(navigationGeometry.left).toBeGreaterThanOrEqual(navigationGeometry.railLeft);
+  expect(navigationGeometry.right).toBeLessThanOrEqual(navigationGeometry.railRight);
+  expect(navigationGeometry.bottom).toBeLessThanOrEqual(navigationGeometry.railBottom);
   await mobile.allArtists.click();
   await expect(mobile.home).toBeHidden();
   await galleryActions.waitForGalleryReady();

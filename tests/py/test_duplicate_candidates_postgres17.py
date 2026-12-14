@@ -50,7 +50,33 @@ def test_keyed_duplicate_candidates_run_on_every_server_version(monkeypatch):
                         lambda _connection: pytest.fail("PostgreSQL 17 must not load the whole-library index"))
     repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "duplicate-pg17-keyed"})
     assert browse._load_duplicate_candidate_album_ids(Connection(), ["one"], repository=repository) == [1, 2]
-    assert len(statements) == 2 and "album_key = any(%(album_keys)s::text[])" in statements[1]
+    keyed = [statement for statement in statements if "album_key = any(%(album_keys)s::text[])" in statement]
+    assert len(keyed) == 1 and len(statements) == 2
+
+
+def test_keyed_duplicate_candidates_never_start_parallel_workers(monkeypatch):
+    """The keyed read is a few index lookups, but its PostgreSQL 17 arm's whole-table regex scan, left behind a
+    one-time filter on 18, was planned as a parallel Gather: every Problematic Files detail (the first page
+    included) waited 100-900 ms on a loaded Windows server for two worker processes that did nothing. The
+    connection's known server version writes the arm's filter as a constant, so 18 plans no Gather, in the
+    read's one statement."""
+    import music_app.services.library_browse_postgres as browse
+
+    for server_version, arm in ((180002, "false"), (170005, "true")):
+        statements = []
+
+        class Connection:
+            info = type("Info", (), {"server_version": server_version})()
+
+            def execute(self, sql, params=None):
+                statements.append(" ".join(sql.split()))
+                rows = [{"album_id": 1, "pg17_superset": False}]
+                return type("Cursor", (), {"fetchone": lambda _self: rows[0], "fetchall": lambda _self: rows})()
+
+        assert browse._load_duplicate_candidate_album_ids_for_keys(Connection(), ["one"]) == [1]
+        assert len(statements) == 1 and "album_key = any(%(album_keys)s::text[])" in statements[0]
+        assert "server_version_num" not in statements[0]
+        assert f"where {arm} " in statements[0]
 
 
 class _ProbeCountingConnection:
@@ -164,9 +190,10 @@ def library(request, watcher_repair_inventory, monkeypatch):  # noqa: F811
     generate = browse._duplicate_candidate_album_ids_for_keys_sql
     fixture.emulated = emulated
 
-    def keyed_sql(*, arm=True):
-        sql = generate()
-        return sql.replace(ARM_GATE, "true") if emulated and arm else sql
+    def keyed_sql(*, arm=True, pg17=None):
+        if emulated and arm:
+            return generate().replace(ARM_GATE, "true")
+        return generate(pg17=pg17)
 
     fixture.keyed_sql = keyed_sql
     monkeypatch.setattr(browse, "_duplicate_candidate_album_ids_for_keys_sql", keyed_sql)

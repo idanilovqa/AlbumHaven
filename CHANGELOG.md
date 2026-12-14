@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.12.33 - 2026-12-13
+
+- Multi-root follow-on fixes from the Sandbox1 acceptance:
+  - Search: reloading the page during a search keeps its results on screen and never opens Loose Tracks. While a search lists artists, the Artists tree buttons carry the search dot, drawn in the player's main colour in every theme. Every indicator dot on a button (search matches, info, the Problematic Files filter) is one shared ActionButton dot, the same size and place on every button.
+  - Contributors: a CSS ownership check (`npm run check:component-css-ownership`) and a Claude Code edit hook stop page stylesheets from restyling shared components.
+  - Gallery: folding or unfolding the side panel keeps a scrolled gallery still. Cards keep their row height, covers stay sharp, labels keep their indent, and nothing jumps when the fold ends. The fold starts from where the settled gallery is scrolled and checks its first frame, so the cards stay still at the click, also near the gallery's end. Folding and unfolding many times in a row keeps the same top card in place, also when the panel is folded back mid-motion. Section headings that have not changed stay in place while the gallery measures its cards.
+  - Cover Look Up: a saved cover carries its art quality into the open Album Details, and after an ordered save the gallery card shows the new picture without downloading it again.
+  - Album Details: a library change that arrives while Album Details shows its kept copy only checks whether the album changed.
+  - Problematic Files: a later page of the list joins an album whose details a search already loaded.
+  - Album Details: the second artbox stores, stacks and browses up to three ordered covers of its own, through the same Cover Look Up as the first. Stepping one artbox never changes the other, and both show their front art at one size. A second artbox saved with no cover stays, empty, and the cover stack never blanks or reloads after a shuffle or a save.
+  - Problematic Files: a CUE sheet whose audio has no album is listed, with its path; owners can open its folder.
+  - Gallery: a resize that keeps the column count (even by one pixel) keeps a deep gallery on the card it shows.
+  - Player: after a reload, the restored song waits for the browser's decoder check before it streams, so it never stops on an unplayable format.
+  - Utility Loops: reopening the Loops tab right after a loop is saved shows the saved loops instead of staying on "Loading loops...".
+  - Gallery: the long-scroll memory test folds the Artist Tree first; slow requests (over 1 s to first byte) log where they waited.
+  - Player: Play here ends a press still waiting for its answer, so a song switched to during a takeover never sounds after it.
+  - Album Details: after a second-artbox save, the redraw keeps the second artbox's cover instead of reloading it.
+  - Saves: each track file's system identity is stored when it is indexed, and media writes hold Postgres reservations that check that identity before writing. A whole-root reservation holds a bounded number of locks.
+
 ## 0.12.32 - 2026-12-13
 
 - Problematic Files: an album you exclude from Problems stays gone even when the server applies the exclusion a moment later. If the library was busy when you clicked Create Exception, the server kept the exclusion and applied it afterwards. Until the list was updated, reloading or searching brought the album back with the excluded problem. The page now keeps your exclusion over those reads, as it already does for tag edits.

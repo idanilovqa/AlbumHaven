@@ -164,13 +164,21 @@ function currentTrackAwaitsSound(playback, track) {
   return Boolean(playback.src && track.src && playback.src !== track.src);
 }
 
+const UNPLAYABLE_TRACK_LABEL = 'Playback unavailable for this track';
+
+// The server found no file for this song when it was pressed (its claim answered 404).
+function isUnplayablePlayerTrack(track) {
+  return Boolean(state.player.unplayableTrackPath && track?.path === state.player.unplayableTrackPath);
+}
+
 // The current song once it sounds. Until then the song shown before it, at the time it last showed,
-// or running on while it still sounds (a switch that hands over at a boundary).
+// or running on while it still sounds (a switch that hands over at a boundary). A song that cannot
+// sound shows at once.
 function resolveShownPlayerTrack(playback) {
   const current = state.player.current || null;
   const shown = state.player.shown || null;
   const track = shown && current && playerTrackKey(shown.track) !== playerTrackKey(current)
-    && currentTrackAwaitsSound(playback, current) ? shown.track : current;
+    && currentTrackAwaitsSound(playback, current) && !isUnplayablePlayerTrack(current) ? shown.track : current;
   if (!track) {
     state.player.shown = null;
     return null;
@@ -202,9 +210,12 @@ function resolvePlayerUiStatus(playback) {
   const shownTrack = resolveShownPlayerTrack(playback)?.track || null;
   const displayTrack = mirroredTrack || shownTrack;
   const playingElsewhere = lockedByAnotherTab && !playbackUnavailable;
+  const trackUnplayable = !lockedByAnotherTab && isUnplayablePlayerTrack(shownTrack);
   return {
     lockedByAnotherTab,
     playbackUnavailable,
+    // The player's message says so, with Play disabled and no waveform box.
+    trackUnplayable,
     // The overlay dims the other device's song under its status, whether or not it can be taken over.
     playingElsewhere,
     // Only where it can be taken over is Play pressable above the overlay.
@@ -212,12 +223,12 @@ function resolvePlayerUiStatus(playback) {
     blockedLabel: playbackUnavailable ? 'Playback unavailable' : 'Playing in another tab',
     displayTrack,
     shownTrack,
-    hasTrack: Boolean(displayTrack && (lockedByAnotherTab || playback.src || state.player.current?.src)),
+    hasTrack: Boolean(displayTrack && (lockedByAnotherTab || trackUnplayable || playback.src || state.player.current?.src)),
   };
 }
 
 // The seek position and its time label: all that a timeline drag preview changes.
-function renderPlayerTimelinePosition(els, playback, { hasTrack, lockedByAnotherTab, playingElsewhere, blockedLabel }) {
+function renderPlayerTimelinePosition(els, playback, { hasTrack, lockedByAnotherTab, playingElsewhere, trackUnplayable, blockedLabel }) {
   // A song shown while another starts keeps its own time and length with its title: never the started
   // song's clock under it.
   const shown = resolveShownPlayerTrack(playback);
@@ -231,10 +242,10 @@ function renderPlayerTimelinePosition(els, playback, { hasTrack, lockedByAnother
     els.timeline.max = String(Math.max(duration, 0.1));
     els.timeline.value = String(Math.min(current, duration || current));
     els.timeline.style?.setProperty('--player-seek-progress', `${duration > 0 ? Math.max(0, Math.min(100, current / duration * 100)) : 0}%`);
-    els.timeline.disabled = !hasTrack || lockedByAnotherTab;
+    els.timeline.disabled = !hasTrack || lockedByAnotherTab || trackUnplayable;
   }
   if (els.time) {
-    els.time.hidden = !hasTrack || playingElsewhere;
+    els.time.hidden = !hasTrack || playingElsewhere || trackUnplayable;
     els.time.textContent = lockedByAnotherTab
       ? blockedLabel
       : state.player.loopActive
@@ -248,16 +259,26 @@ function updatePlayerUi() {
   const els = getPlayerElements();
   const playback = getPlayerPlaybackSnapshot();
   const status = resolvePlayerUiStatus(playback);
-  const { lockedByAnotherTab, playbackUnavailable, playingElsewhere, canPlayHere, blockedLabel, displayTrack, shownTrack, hasTrack } = status;
+  const { lockedByAnotherTab, playbackUnavailable, playingElsewhere, trackUnplayable, canPlayHere, blockedLabel, displayTrack, shownTrack, hasTrack } = status;
   els.player?.classList?.toggle('is-playing-elsewhere', playingElsewhere);
-  if (els.elsewhere) els.elsewhere.hidden = !playingElsewhere;
+  els.player?.classList?.toggle('is-track-unplayable', trackUnplayable);
+  // Nothing playing (owner 2026-12-05): the same full-player label and gradient as "Playing in another tab",
+  // with no box around it. A song with no file to play (owner 2026-12-09) says so the same way.
+  if (els.elsewhere) {
+    els.elsewhere.hidden = !playingElsewhere && !trackUnplayable && hasTrack;
+    const label = els.elsewhere.querySelector?.('.player-elsewhere-label');
+    if (label) {
+      label.textContent = playingElsewhere ? 'Playing in another tab'
+        : trackUnplayable ? UNPLAYABLE_TRACK_LABEL : 'Nothing is playing';
+    }
+  }
   state.player.lastKnownWasPlaying = Boolean(!lockedByAnotherTab && !playback.paused && !playback.ended);
   els.player?.classList?.toggle('is-empty', !hasTrack);
   const emptyMessage = els.player?.querySelector?.('[data-player-empty-message]');
   if (emptyMessage) emptyMessage.hidden = hasTrack;
   const { duration, current } = renderPlayerTimelinePosition(els, playback, status);
   els.loopActions?._loopActionController?.update({
-    enabled: Boolean(!lockedByAnotherTab && (getPlayerPlaybackSnapshot().src || state.player.current?.src)),
+    enabled: Boolean(!lockedByAnotherTab && !trackUnplayable && (getPlayerPlaybackSnapshot().src || state.player.current?.src)),
     canCreate: state.loopCreateAllowed === true,
     contextKey: state.player.current?.path || state.player.current?.src || '',
     active: state.player.loopActive,
@@ -267,11 +288,14 @@ function updatePlayerUi() {
     renderGlobalPlayerPlayGlyph(els.play, playback.paused);
     els.play.setAttribute('aria-label', canPlayHere ? 'Play here'
       : lockedByAnotherTab ? (playbackUnavailable ? blockedLabel : 'Playback locked in another tab')
+      : trackUnplayable ? UNPLAYABLE_TRACK_LABEL
       : (playback.paused ? 'Play' : 'Pause'));
     els.play.title = canPlayHere ? 'Play in this tab instead' : '';
-    els.play.disabled = (lockedByAnotherTab && !canPlayHere) || !hasTrack;
+    els.play.disabled = (lockedByAnotherTab && !canPlayHere) || !hasTrack || trackUnplayable;
   }
-  if (typeof syncCompactPlayerUi === 'function') syncCompactPlayerUi({ displayTrack, playback, hasTrack, lockedByAnotherTab });
+  if (typeof syncCompactPlayerUi === 'function') {
+    syncCompactPlayerUi({ displayTrack, playback, hasTrack, lockedByAnotherTab, trackUnplayable });
+  }
   els.timeline?.parentElement?.classList.toggle('is-looping', state.player.loopActive);
   if (els.timeline?.parentElement) {
     els.timeline.parentElement.classList.toggle('is-idle', !hasTrack);
@@ -453,6 +477,19 @@ function mayStartBeforeTheAnswer() {
     || (typeof holdsPlaybackClaim === 'function' && holdsPlaybackClaim());
 }
 
+// The server found no file for this pressed song (its claim answered 404). The press goes no further, whatever
+// its stream did meanwhile, and the song becomes the player's, which says it cannot play it.
+function showUnplayablePlayerTrack(track) {
+  const path = String(track?.path || '');
+  if (!path) return;
+  state.player.unplayableTrackPath = path;
+  playerTrackSelectionToken += 1;
+  pendingPlayerStart = null;
+  clearSelectedTrack();
+  if (String(state.player.current?.path || '') === path) updatePlayerUi();
+  else setCurrentPlayerTrack(track);
+}
+
 async function playTrackFromPayload(track, options = {}) {
   const selectionToken = ++playerTrackSelectionToken;
   const shouldAutoplay = options.autoplay !== false;
@@ -487,7 +524,12 @@ async function playTrackFromPayload(track, options = {}) {
     return false;
   };
   if (pendingClaim === false) return refused();
-  const asksBeforeLoading = pendingClaim !== true && (knownElsewhere || !mayStartBeforeTheAnswer());
+  // An opaque or CUE track streams by the reference its claim brings: it loads only once granted.
+  const needsClaimReference = shouldAutoplay
+    && Boolean(String(track?.mediaRef || track?.media_ref || track?.cueSegmentRef || track?.cue_segment_ref || ''))
+    && !(track.playbackRef && Date.parse(track.playbackRefExpiresAt || '') > Date.now());
+  const asksBeforeLoading = pendingClaim !== true
+    && (needsClaimReference || knownElsewhere || !mayStartBeforeTheAnswer());
   if (asksBeforeLoading) {
     if (!knownElsewhere && options.takeover !== true && track?.path) {
       showSelectedTrackImmediately(track, shouldAutoplay, Math.max(0, Number(options.startSeconds) || 0));
@@ -495,6 +537,12 @@ async function playTrackFromPayload(track, options = {}) {
     const granted = await pendingClaim;
     if (selectionToken !== playerTrackSelectionToken) return false;
     if (!granted) return refused();
+  }
+  let streamTrack = track;
+  if (needsClaimReference) {
+    const playbackRef = String(getPlaybackOwnershipState?.().activeClaim?.track?.playbackRef || '');
+    if (!playbackRef) return refused();
+    streamTrack = { ...track, playbackRef };
   }
   if (shouldAutoplay && typeof startSelectedTrackWaveformPeaks === 'function') {
     // The waveform builds while the stream opens, not after it.
@@ -512,7 +560,7 @@ async function playTrackFromPayload(track, options = {}) {
   if (typeof startStreamingTrack !== 'function') {
     throw new Error('Streaming playback engine is unavailable');
   }
-  showSelectedTrackImmediately(track, shouldAutoplay, startSeconds);
+  showSelectedTrackImmediately(streamTrack, shouldAutoplay, startSeconds);
   const pendingStart = shouldAutoplay
     ? { path: requestedTrackPath, selectionToken, pressedAtMs: performance.now(), settled: false }
     : null;
@@ -525,7 +573,7 @@ async function playTrackFromPayload(track, options = {}) {
   // Loading while it waits for the server, a stream may die with the network that keeps the answer away.
   const waitsForGrant = pendingClaim !== true && !asksBeforeLoading
     && !(typeof holdsPlaybackClaim === 'function' && holdsPlaybackClaim());
-  const start = () => startStreamingTrack(track, {
+  const start = () => startStreamingTrack(streamTrack, {
     startSeconds,
     autoplay: shouldAutoplay,
     allowSuspendedAutoplayFallback: options.allowSuspendedAutoplayFallback === true,
@@ -546,7 +594,7 @@ async function playTrackFromPayload(track, options = {}) {
   }
   if (selectionToken !== playerTrackSelectionToken) return false;
   const startedTrackPath = String(startedRole?.track?.path || '');
-  if (!diedWaiting && (startedRole === null || (startedTrackPath && startedTrackPath !== String(track.path)))) {
+  if (!diedWaiting && (startedRole === null || (startedTrackPath && startedTrackPath !== String(streamTrack.path)))) {
     pendingPlayerStart = null;
     clearSelectedTrack();
     throw new Error(startedRole === null
@@ -556,7 +604,7 @@ async function playTrackFromPayload(track, options = {}) {
   if (pendingStart) pendingStart.settled = true;
   // The pressed song becomes the current one before the pending choice clears, so the player never
   // shows the song it replaced in between.
-  setCurrentPlayerTrack(track, { previousPlaybackSnapshot });
+  setCurrentPlayerTrack(streamTrack, { previousPlaybackSnapshot });
   clearSelectedTrack();
   if (pendingClaim !== true && !await pendingClaim) {
     if (selectionToken === playerTrackSelectionToken) {
@@ -601,7 +649,7 @@ async function playTrackFromPayload(track, options = {}) {
     }
   }
   if (shouldAutoplay) {
-    beginStreamingPlayerListenSession(track, startSeconds);
+    beginStreamingPlayerListenSession(streamTrack, startSeconds);
   }
   updatePlayerUi();
   return true;
@@ -1170,6 +1218,10 @@ function togglePlayerPlayback(options = {}) {
         return Boolean(await startStreamingTrack(track, { startSeconds: Number(held.currentTime) || 0 }));
       }
       if (playback.mode === 'stopped') {
+        if (typeof cueTrackNeedsPlaybackRef === 'function' && cueTrackNeedsPlaybackRef(track)) {
+          await attachCuePlaybackRef(track);
+          if (track !== state.player.current || selectionToken !== playerTrackSelectionToken) return false;
+        }
         return Boolean(await startStreamingTrack(track, {
           startSeconds: playback.ended ? 0 : (Number(playback.currentTime) || 0),
         }));
@@ -1419,8 +1471,13 @@ function activateSharedTrackButton(btn, { restart = false, focusTimeline = false
   const playbackStart = playTrackFromPayload({
     src,
     path: trackPath,
+    mediaRef: btn.getAttribute('data-media-ref') || '',
+    cueSegmentRef: btn.getAttribute('data-cue-segment-ref') || '',
+    playbackRef: btn.getAttribute('data-playback-ref') || '',
+    playbackRefExpiresAt: btn.getAttribute('data-playback-ref-expires-at') || '',
     trackId: btn.getAttribute('data-track-id') || '',
     fileFormat: btn.getAttribute('data-track-format') || '',
+    sampleRate: Number(btn.getAttribute('data-track-sample-rate')) || 0,
     title: btn.getAttribute('data-track-title') || 'Track',
     artist: btn.getAttribute('data-track-artist') || '',
     albumArtist: btn.getAttribute('data-track-album-artist') || '',

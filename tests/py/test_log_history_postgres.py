@@ -47,10 +47,18 @@ def test_keyset_same_timestamp_has_no_gaps_and_export_uses_identical_snapshot(lo
     for key in ['c','a','b']: adapter.append(entry(log_store,key),scope=scope)
     first=adapter.page(scope=scope,query=query(),page_size=2)
     second=adapter.page(scope=scope,query=query(),page_size=2,cursor=first['next_cursor'],snapshot=first['snapshot'])
-    assert ids(first)+ids(second)==['a','b','c']
+    assert ids(first)+ids(second)==['c','b','a'], 'newest first (owner, 2026-12-07); same-time events keep a stable keyset'
     assert not second['next_cursor']
     exported=adapter.export(scope=scope,query=query(),snapshot=first['snapshot'])
     assert ids(exported)==ids(first)+ids(second) and exported['count']==3
+
+def test_the_first_page_holds_the_newest_events(log_store):
+    """Owner (2026-12-07): Log History shows the newest on top, so a full first page never hides the latest event."""
+    adapter,scope=subject(log_store)
+    for key,offset in [('older',-60),('newest',60),('middle',0)]: adapter.append(entry(log_store,key,offset),scope=scope)
+    first=adapter.page(scope=scope,query=query(),page_size=1)
+    rest=adapter.page(scope=scope,query=query(),page_size=2,cursor=first['next_cursor'],snapshot=first['snapshot'])
+    assert ids(first)==['newest'] and ids(rest)==['middle','older'] and not rest['next_cursor']
 
 def test_backdated_arrivals_and_same_id_updates_cannot_change_captured_snapshot(log_store):
     adapter,scope=subject(log_store)
@@ -61,8 +69,8 @@ def test_backdated_arrivals_and_same_id_updates_cannot_change_captured_snapshot(
     old=adapter.export(scope=scope,query=query(),snapshot=snapshot)
     assert ids(old)==['same'] and old['items'][0]['message']=='First summary'
     latest=adapter.export(scope=scope,query=query())
-    assert ids(latest)==['backdated','same']
-    assert latest['items'][1]['message']=='Updated summary'
+    assert ids(latest)==['same','backdated'], 'newest first (owner, 2026-12-07)'
+    assert latest['items'][0]['message']=='Updated summary'
     assert ids(adapter.export(scope=scope,query=query(text='First summary')))==[], 'filter after selecting the latest visible version'
 
 def test_normalized_half_open_filter_is_identical_for_page_and_export(log_store):

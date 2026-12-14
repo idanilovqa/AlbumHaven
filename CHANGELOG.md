@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.42 - 2026-12-13
+## 0.12.52 - 2026-12-13
 
 - Tests only, no change to the app: the Problematic Files exclusion test (FTC-UTIL-PROBLEMS-001) no longer types its search while the reopened tab is redrawing the search box. When the two overlapped, the box kept the old search and added the new one ("??" instead of "?"), so the test waited a full minute for a search nobody ran. The test now types again until the box holds exactly its search.
 ## 0.12.43 - 2026-12-13

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.61 - 2026-12-14
+
+- Tests only: the Problematic Files mutation test (FTC-UTIL-PROBLEMS-007) starts watching the list only once the list has been read at the index revision the server reports. The exclusion made just before moves that revision, and the status poll then reads the list again. That read could land while the test was still editing tags, before the save began, and was counted as a list change during the save.
+
 ## 0.12.43 - 2026-12-13
 
 - Tests: when the wait for an idle scan and cover refresh, or for a finished incremental scan, times out, the failure now shows the last server status. It used to print the source code of the function meant to build that message (FTC-ALBUM-DETAILS-023).

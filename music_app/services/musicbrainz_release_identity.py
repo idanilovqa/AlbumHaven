@@ -211,8 +211,15 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
 _MAX_EDITIONS = 3
 
 
-def _edition_rank(paired: dict[str, object]) -> tuple[bool, bool, int]:
-    return paired["quality"] == "order_exact", paired["quality"] != "ambiguous", paired["aligned"]
+def _title_fits(album_title: object, edition_title: object) -> bool:
+    """Whether an edition's title is in the script of the album's title: a Latin album is
+    not shown a Japanese edition's title, nor an album titled in another script a Latin one."""
+    return has_non_latin_letters(edition_title) == has_non_latin_letters(album_title)
+
+
+def _edition_rank(paired: dict[str, object], fits: bool) -> tuple[bool, bool, int, bool]:
+    """Track order first; then a title that fits the album's script."""
+    return paired["quality"] == "order_exact", paired["quality"] != "ambiguous", paired["aligned"], fits
 
 
 def _ask_once(asked: dict[tuple[str, str], object], mirror: _Mirror, method: str, mbid: str):
@@ -238,10 +245,9 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
     choice is not in the local order or its title does not fit. One disc of a larger release is
     compared with its own medium and keeps its release."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
-    non_latin = has_non_latin_letters(album.get("title"))
 
     def fits(edition: dict[str, object]) -> bool:
-        return has_non_latin_letters(edition.get("title")) == non_latin
+        return _title_fits(album.get("title"), edition.get("title"))
 
     def settled(paired: dict[str, object], edition: dict[str, object]) -> bool:
         return paired["quality"] == "order_exact" and fits(edition)
@@ -264,8 +270,7 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
             if not candidate or not _CERTAIN_SIGNALS <= album_signals({"tracks": tracks}, {"tracks": remote}):
                 continue
             paired = pair_tracks(tracks, candidate)
-            # Track order first; then a title in the script of the album's title.
-            if (*_edition_rank(paired), fits(candidate)) > (*_edition_rank(best), fits(best_release)):
+            if _edition_rank(paired, fits(candidate)) > _edition_rank(best, fits(best_release)):
                 best_release, best = candidate, paired
             if settled(best, best_release):
                 break

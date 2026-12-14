@@ -11707,7 +11707,8 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
         """
         select decision.state, decision.release_group_mbid::text, decision.release_mbid::text,
                decision.main_disc_count, decision.main_disc_source, decision.track_artists,
-               decision.original_year, decision.edition_year, release_group.primary_type, release_group.secondary_types, release.artist_credit,
+               decision.original_year, decision.edition_year,
+               release_group.primary_type, release_group.secondary_types, release.artist_credit,
                album.title as local_title, release.title as release_title, release_group.title as group_title
         from library.local_albums album
         join library.local_album_musicbrainz_releases decision

@@ -19,7 +19,8 @@ def test_cards_and_album_details_show_the_second_year_beside_the_original_year(m
         _years(connection, "rel-cedar", 1993, 2001)  # a release decision; the tag year is the original
         _years(connection, "rel-else", 1993, 2004)   # a release group decision
         _years(connection, "rel-harbor", 1977, 2011)  # the shown tag year is not the original
-        album_id = connection.execute("select id from library.local_albums where album_key = 'rel-cedar'").fetchone()["id"]
+        album_id = connection.execute(
+            "select id from library.local_albums where album_key = 'rel-cedar'").fetchone()["id"]
         details = {"name": "Amber Cedar", "album_artist": "Amberline", "year": "1993", "tracks": [],
                    "musicbrainz_release": _album_musicbrainz_release(connection, album_id, [])}
         apply_correction_display(connection, details, album_id=album_id)

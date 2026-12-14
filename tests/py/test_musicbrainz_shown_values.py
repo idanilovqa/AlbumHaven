@@ -1,5 +1,6 @@
-"""An album's second year: a remaster or remix year shown in parentheses after its original
-year, "1976 (2001)", on cards and in Album Details. Display only; never written."""
+"""What cards and Album Details show from MusicBrainz, display only: a remaster or remix year
+in parentheses after the original year, "1976 (2001)"; and the files' own track order while a
+new order waits to be written."""
 from __future__ import annotations
 
 from music_app.services import musicbrainz_correction_display
@@ -90,3 +91,15 @@ def test_album_details_without_the_original_year_shown_show_no_second_year(monke
     album = _details(monkeypatch, {"name": "Album", "album_artist": "Band", "year": "2011", "tracks": [],
                                    "musicbrainz_release": {"original_year": 1977, "edition_year": 2011}})
     assert "display_edition_year" not in album
+
+
+def test_an_approved_track_order_leaves_album_details_in_the_files_order_until_written(monkeypatch):
+    # Owner, 2026-12-14 (Q1): the files' order shows until the new order is written.
+    tracks = [{"disc_number": 1, "track_number": 1, "title": "Opening"},
+              {"disc_number": 1, "track_number": 2, "title": "Closing"}]
+    album = _details(monkeypatch, {"name": "Album", "album_artist": "Band", "year": "1976",
+                                   "tracks": [dict(track) for track in tracks]},
+                     [{"field": "track_number", "disc_number": 1, "track_number": 1, "proposed_value": "2"},
+                      {"field": "track_number", "disc_number": 1, "track_number": 2, "proposed_value": "1"},
+                      {"field": "disc_number", "disc_number": 1, "track_number": 2, "proposed_value": "2"}])
+    assert album["tracks"] == tracks

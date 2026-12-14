@@ -283,6 +283,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     proposed_places = {(proposal["field"], int(proposal.get("disc_number") or 0),
                         int(proposal.get("track_number") or 0)) for proposal, _kind in proposals}
 
+    # Where the release came from (owner, 2026-12-14): Discogs-only albums compare on this same path.
+    source = str(album.get("source") or "musicbrainz")
+
     def add(field, disc, track, current, proposed, kind=None):
         if kind is None and (field, disc, track) in proposed_places:
             return
@@ -294,7 +297,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             seen_changes.add(change)
             rows.append({"field": field, "disc_number": disc, "track_number": track,
                          "current_value": str(current or ""), "proposed_value": str(proposed).strip(),
-                         "kind": kind or classify(field, current, proposed), "kept": change in exceptions})
+                         "kind": kind or classify(field, current, proposed), "kept": change in exceptions,
+                         "source": source})
 
     add("album", 0, 0, album.get("title"), album.get("release_title"))
     # "Various Artists" is proposed like any album artist (owner, 2026-12-14); tracks keep their own.

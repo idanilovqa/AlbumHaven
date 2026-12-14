@@ -1,0 +1,44 @@
+"""The owner's MusicBrainz labels as the Problematic Files index stores them in its items (0393)."""
+from __future__ import annotations
+
+from music_app.services import musicbrainz_problem_labels as labels
+
+NO_INFO, EXTRA, CORRECTION = "MusicBrainz has no info", "MBID: Extra local tracks", "Data Correction Needed"
+
+
+def _album(album_id, *flags, needs_correction=False, has_tracks=True):
+    return {"album_id": album_id, "album_key": f"key-{album_id}", "album_title": f"Album {album_id}",
+            "artist_name": "Band", "year": 1999, "cover_path": None, "local_artist_id": 4, "labels": list(flags),
+            "needs_correction": needs_correction, "has_tracks": has_tracks, "correction_count": 3, "auto_count": 1,
+            "review_count": 2, "review_whole": False}
+
+
+def test_a_listed_album_gains_its_labels_after_its_own_problems_and_a_flagged_one_is_listed_alone():
+    items = [(1, {"key": "key-1", "problem_reasons": ["Missing cover art"]}),
+             (None, {"key": "loose:1", "entity_kind": "loose_tracks", "problem_reasons": ["Loose"]})]
+    albums = {1: _album(1, NO_INFO, needs_correction=True), 2: _album(2, NO_INFO, EXTRA),
+              3: _album(3, needs_correction=True), 4: _album(4, NO_INFO, has_tracks=False)}
+
+    result = dict((item["key"], item) for _album_id, item in labels.labelled_items(items, albums))
+
+    assert result["key-1"]["problem_reasons"] == ["Missing cover art", NO_INFO, CORRECTION]
+    assert result["key-1"]["musicbrainz_album_key"] == "key-1"
+    assert result["key-1"]["musicbrainz_correction"] == {"album_key": "key-1", "correction_count": 3, "auto_count": 1,
+                                                         "review_count": 2, "review_whole": False}
+    assert result["loose:1"]["problem_reasons"] == ["Loose"], "only album items carry labels"
+    assert result["musicbrainz-album:key-2"]["problem_reasons"] == [NO_INFO, EXTRA]
+    assert result["musicbrainz-album:key-2"]["entity_kind"] == "musicbrainz_album"
+    assert set(result) == {"key-1", "loose:1", "musicbrainz-album:key-2"}, \
+        "a correction alone lists no album, nor does a flag on an album without tracks"
+
+
+def test_only_the_owner_sees_the_labels_and_the_opened_detail_keeps_its_rows():
+    [(_id, item)] = labels.labelled_items([(1, {"key": "key-1", "problem_reasons": ["Missing cover art"]})],
+                                          {1: _album(1, NO_INFO, needs_correction=True)})
+
+    assert labels.owner_view(item, True) is item
+    assert labels.owner_view(item, False) == {"key": "key-1", "problem_reasons": ["Missing cover art"]}
+    assert labels.owner_reasons(["Missing cover art", NO_INFO, CORRECTION], False) == ["Missing cover art"]
+    detail = labels.carry_labels(item, {"key": "key-1", "problem_reasons": ["Missing cover art"], "tracks": []})
+    assert detail["problem_reasons"] == ["Missing cover art", NO_INFO, CORRECTION]
+    assert detail["musicbrainz_correction"]["review_count"] == 2 and detail["tracks"] == []

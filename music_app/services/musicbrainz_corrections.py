@@ -2,9 +2,11 @@
 
 Problematic Files labels an album "Data Correction Needed" when its tags differ from the
 release it certainly is. Trivial changes apply automatically and the Edits Queue lists them as
-"Applied automatically", with Undo per album; the rest wait there for approval (per kind or per
-album; artist changes per album only) or undone. "Applied" is display only until Bulk Correction
-(which depends on PR 65) writes tags; nothing here writes tags.
+"Applied automatically", with Undo; the rest wait there for approval, and an approved row stays
+there until it is written. Rows are decided one by one, as a selection, or all of a section at once
+(Approve all never approves artist changes or albums under review whole: those are approved by
+row). "Applied" is display only until Bulk Correction (which depends on PR 65) writes tags; nothing
+here writes tags.
 """
 from __future__ import annotations
 
@@ -12,11 +14,15 @@ import math
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 
-from music_app.services.musicbrainz_correction_kinds import ARTIST_KINDS, REVIEW_KINDS
-
 DATA_CORRECTION_LABEL = "Data Correction Needed"
 AUTO_SUBMIT_INTERVAL = timedelta(hours=1)
 SECTIONS = frozenset({"applied", "review"})
+# What each Edits Queue action records (None clears an approval) and the states it decides, by section.
+ROW_ACTIONS = {
+    "approve": ("approved", {"review": ("pending",)}),
+    "unapprove": (None, {"review": ("approved",)}),
+    "undo": ("undone", {"review": ("pending", "approved"), "applied": ("applied",)}),
+}
 _FIELD_LABELS = {"album": "Album title", "album_artist": "Album artist", "title": "title", "artist": "artist",
                  "disc_number": "disc number", "disc_total": "disc total", "track_number": "track number",
                  "year": "Year"}
@@ -64,9 +70,11 @@ class MusicBrainzCorrectionService:
         return {"album_key": album_key, "corrections": label_rows(rows)} if rows else None
 
     def edits_queue(self, *, section: str) -> dict[str, object]:
-        """The "Applied automatically" history or the rows waiting for approval, by kind."""
+        """The "Applied automatically" history or the rows waiting for approval, by kind, and how many
+        rows Write to files writes."""
         _section(section)
-        return {"section": section, "kinds": self._repository.kinds(section=section),
+        kinds, write_count = self._repository.kinds(section=section)
+        return {"section": section, "kinds": kinds, "write_count": write_count,
                 "settings": self._settings_payload(self._repository.settings())}
 
     def edits_queue_page(self, *, section: str, kind: str, after: tuple[str, str] | None,
@@ -75,27 +83,17 @@ class MusicBrainzCorrectionService:
         albums = self._repository.kind_page(section=section, kind=kind, after=after, limit=limit)
         return [{**album, "rows": label_rows(album["rows"])} for album in albums]
 
-    def undo_album(self, *, album_key: str, section: str, actor_account_id: int | None) -> int:
-        """Show the album's tags again in place of the changes of one Edits Queue section (applied or
-        waiting); remembered."""
+    def decide_rows(self, *, action: str, section: str, rows: list[Mapping[str, object]] | None,
+                    actor_account_id: int | None) -> int:
+        """Approve, unapprove or undo the picked ``rows`` of one Edits Queue section, or with None every
+        row of it; remembered. Only the albums of the decided rows are read and written."""
         _section(section)
-        return self._decide("undone", "applied" if section == "applied" else "pending", album_key=album_key,
-                            actor_account_id=actor_account_id)
-
-    def approve_album(self, *, album_key: str, actor_account_id: int | None) -> int:
-        return self._decide("approved", "pending", album_key=album_key, actor_account_id=actor_account_id)
-
-    def approve_kind(self, *, kind: str, actor_account_id: int | None) -> int:
-        """Approve every waiting change of one kind; never artist kinds, never albums under
-        review whole."""
-        if kind not in REVIEW_KINDS or kind in ARTIST_KINDS:
-            raise ValueError("This kind is approved per album only.")
-        return self._decide("approved", "pending", kind=kind, actor_account_id=actor_account_id)
-
-    def _decide(self, decision: str, from_state: str, *, actor_account_id: int | None,
-                album_key: str | None = None, kind: str | None = None) -> int:
-        return self._repository.decide(decision=decision, from_state=from_state, album_key=album_key, kind=kind,
-                                       actor_account_id=actor_account_id, observed_at=self._now())
+        decision, states = ROW_ACTIONS[action]
+        if section not in states:
+            raise ValueError("This section has no such action.")
+        return self._repository.decide(
+            decision=decision, from_states=states[section], rows=rows, section=section if rows is None else None,
+            actor_account_id=actor_account_id, observed_at=self._now())
 
     def save_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None) -> dict[str, object]:
         return self._settings_payload(self._repository.save_settings(

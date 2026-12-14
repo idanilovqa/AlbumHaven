@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 from music_app.services.musicbrainz_correction_kinds import (
-    ARTIST_KINDS,
     AUTO_KINDS,
     classify,
     compare_album,
@@ -72,8 +71,6 @@ def test_an_original_year_is_a_four_digit_year_replacing_another_or_none(current
 def test_trivial_kinds_apply_automatically_and_the_rest_wait_for_the_owner():
     assert AUTO_KINDS == {"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit", "leading_the",
                           "placeholder", "sequence_title", "disc_split", "bonus_disc", "original_year"}
-    assert ARTIST_KINDS == {"track_artist_renamed", "track_artist_joined", "album_artist_renamed",
-                            "album_artist_joined"}
 
 
 def _album(tracks, remote, **extra):
@@ -366,6 +363,12 @@ def test_a_change_that_keeps_the_original_script_is_still_compared(current, prop
     ("title", "Untitled", "[untitled]", False),
     ("title", "Тихая река", "Tikhaya reka", False),
     ("title", "Tikhaya reka", "Тихая река", True),
+    # A bilingual title holding the tag's own Latin text: the tag is already its Latin half.
+    ("album", "Under Fire", "アンダー・ファイア = Under Fire (Original Motion Picture Sound Track)", False),
+    ("album", "under fire!", "アンダー・ファイア = Under Fire", False),
+    ("album", "Under Fire", "Under Fire (Original Motion Picture Soundtrack)", True),
+    ("album", "Unknown Album", "未知のアルバム = Unknown Album", True),
+    ("album", "", "アンダー・ファイア = Under Fire", True),
 ])
 def test_what_may_replace_a_tag(field, current, proposed, proposable):
     from music_app.services.musicbrainz_correction_kinds import is_proposable

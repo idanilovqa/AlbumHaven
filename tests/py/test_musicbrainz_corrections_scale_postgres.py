@@ -12,6 +12,7 @@ import pytest
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_artist_migration_postgres import leave_setup_database_migrated
+from tests.py.test_musicbrainz_corrections_postgres import _touched_albums
 from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, _seed
 
 pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
@@ -94,7 +95,8 @@ def _refresh_after_one_edit(connection, repository):
 
 
 def _totals(_connection, repository):
-    assert {row["kind"] for row in repository.kinds(section="applied")} == {"case"}
+    kinds, write_count = repository.kinds(section="applied")
+    assert {row["kind"] for row in kinds} == {"case"} and write_count > 0
 
 
 def _first_page(_connection, repository):
@@ -115,18 +117,26 @@ def _problem_first_page(_connection, repository):
     assert repository.list_summaries(limit=5)["items"]
 
 
-def _approve_album(_connection, repository):
-    assert repository.decide(decision="approved", from_state="pending", album_key="scale::1", kind=None,
+# Album 1's waiting edition suffix, as its Edits Queue row names it.
+_SCALE_ONE = {"album_key": "scale::1", "field": "album", "disc_number": 0, "track_number": 0,
+              "current_value": "album 1", "proposed_value": "album 1 (Deluxe)"}
+
+
+def _approve_rows(_connection, repository):
+    assert repository.decide(decision="approved", from_states=("pending",), rows=[_SCALE_ONE],
                              actor_account_id=None, observed_at=NOW) == 1
 
 
-def _approve_kind(_connection, repository):
-    assert repository.decide(decision="approved", from_state="pending", album_key=None, kind="edition_suffix",
+def _approve_all(_connection, repository):
+    # Approve all stores again only the albums it approves (1-3), at every library size.
+    touched = _touched_albums(repository)
+    assert repository.decide(decision="approved", from_states=("pending",), section="review",
                              actor_account_id=None, observed_at=NOW) == 3
+    assert touched == [("scale::1", "scale::2", "scale::3")]
 
 
 INTERACTIONS = (_refresh_after_one_edit, _totals, _first_page, _deep_page, _problem_labels, _problem_first_page,
-                _approve_album, _approve_kind)
+                _approve_rows, _approve_all)
 
 
 def test_corrections_read_only_changed_albums_and_one_page_at_production_album_count(monkeypatch):
@@ -154,16 +164,19 @@ def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch)
 
     def totals():
         return {(section, row["kind"]): (row["albums"], row["rows"])
-                for section in ("applied", "review") for row in repository.kinds(section=section)}
+                for section in ("applied", "review") for row in repository.kinds(section=section)[0]}
 
     assert totals() == {("applied", "case"): (7, 7), ("review", "edition_suffix"): (3, 3)}
+    assert repository.kinds(section="review")[1] == 7, "Write to files counts the automatic rows"
 
-    repository.decide(decision="approved", from_state="pending", album_key="scale::1", kind=None,
+    repository.decide(decision="approved", from_states=("pending",), rows=[_SCALE_ONE],
                       actor_account_id=None, observed_at=NOW)
-    repository.decide(decision="undone", from_state="pending", album_key="scale::2", kind=None,
-                      actor_account_id=None, observed_at=NOW)
-    assert totals() == {("applied", "case"): (7, 7), ("applied", "edition_suffix"): (1, 1),
-                        ("review", "edition_suffix"): (1, 1)}
+    repository.decide(decision="undone", from_states=("pending",), rows=[
+        {**_SCALE_ONE, "album_key": "scale::2", "current_value": "album 2", "proposed_value": "album 2 (Deluxe)"}],
+        actor_account_id=None, observed_at=NOW)
+    assert totals() == {("applied", "case"): (7, 7), ("review", "edition_suffix"): (2, 2)}, \
+        "an approved row waits until it is written; an undone one leaves the queue"
+    assert repository.kinds(section="review")[1] == 8, "and Write to files counts it"
 
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update library.local_albums set title = 'Album 5' where album_key = 'scale::5'")

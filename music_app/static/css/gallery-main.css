@@ -88,6 +88,7 @@
 .gallery-switch[aria-checked="true"] .gallery-switch__knob,
 .gallery-switch__input:checked + .gallery-switch__track .gallery-switch__knob { transform: translateX(16px); }
 .gallery-switch[hidden], .gallery-menu-action[hidden] { display: none; }
+.gallery-switch--inline { width: auto; }
 /* Three-position variant: 0 (left, off), 1 (middle, palette accent), 2 (right, on). */
 .gallery-switch--tri .gallery-switch__track { width: 54px; flex-basis: 54px; }
 .gallery-switch--tri[data-switch-position="0"] { color: var(--appearance-muted, var(--muted)); }

@@ -8,7 +8,7 @@ from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionServ
 from tests.e2e.support import isolatedPostgres
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from tests.py.test_musicbrainz_corrections_postgres import (
-    _corrections, _credit, _decide, _medium, _rows, _store_release)
+    _corrections, _credit, _decide, _medium, _rows, _store_release, decide_album)
 from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, RELEASE, _seed
 
 
@@ -91,7 +91,7 @@ def test_a_removed_correction_is_a_suggestion_that_is_never_shown_queued_or_appl
     queued = {group["kind"] for section in ("applied", "review")
               for group in service.edits_queue(section=section)["kinds"]}
     assert "case" not in queued, "neither applied nor waiting in the Edits Queue"
-    assert service.approve_album(album_key="rel-cedar", actor_account_id=None) == 1, "only the waiting artist row"
+    assert decide_album(service, "approve", "rel-cedar", "review") == 1, "only the waiting artist row"
     assert _shown(url, "rel-cedar-1") == (None, None)
 
     _sql(url, "delete from library.local_album_tag_exceptions")

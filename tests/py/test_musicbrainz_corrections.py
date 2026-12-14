@@ -41,46 +41,56 @@ class Repository:
         return {"auto_submit_bulks": True, "changed_at": NOW - timedelta(minutes=30)}
 
     def kinds(self, *, section):
-        return [{"kind": "case", "albums": 1, "rows": 2}]
+        return [{"kind": "case", "albums": 1, "rows": 2}], 9
 
     def decide(self, **kwargs):
         self.decisions.append(kwargs)
         return 1
 
 
-def test_album_decisions_record_what_they_change_and_from_which_state():
+ROW = {"album_key": "a", "field": "title", "disc_number": 1, "track_number": 2, "current_value": "x",
+       "proposed_value": "X"}
+
+
+def test_row_decisions_record_what_they_change_and_from_which_states():
     repository = Repository()
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
 
-    service.undo_album(album_key="a", section="applied", actor_account_id=7)
-    service.approve_album(album_key="b", actor_account_id=7)
-    service.undo_album(album_key="c", section="review", actor_account_id=7)
-    service.approve_kind(kind="edition_suffix", actor_account_id=7)
+    service.decide_rows(action="undo", section="applied", rows=[ROW], actor_account_id=7)
+    service.decide_rows(action="approve", section="review", rows=[ROW], actor_account_id=7)
+    service.decide_rows(action="unapprove", section="review", rows=[ROW], actor_account_id=7)
+    service.decide_rows(action="undo", section="review", rows=None, actor_account_id=7)
+    service.decide_rows(action="approve", section="review", rows=None, actor_account_id=7)
 
-    assert [(item["decision"], item["from_state"], item["album_key"], item["kind"]) for item in repository.decisions] == [
-        ("undone", "applied", "a", None), ("approved", "pending", "b", None), ("undone", "pending", "c", None),
-        ("approved", "pending", None, "edition_suffix")]
-    assert not hasattr(service, "skip_album"), "a change is approved or undone; there is no skip"
-    with pytest.raises(ValueError):
-        service.undo_album(album_key="d", section="elsewhere", actor_account_id=7)
+    assert [(item["decision"], item["from_states"], item["rows"], item["section"])
+            for item in repository.decisions] == [
+        ("undone", ("applied",), [ROW], None),
+        ("approved", ("pending",), [ROW], None),
+        (None, ("approved",), [ROW], None),
+        ("undone", ("pending", "approved"), None, "review"),
+        ("approved", ("pending",), None, "review"),
+    ]
+    assert all("skip" not in item for item in repository.decisions), "Approve all covers every waiting row"
+    assert all(item["actor_account_id"] == 7 and item["observed_at"] == NOW for item in repository.decisions)
 
 
-@pytest.mark.parametrize("kind", ["track_artist_renamed", "track_artist_joined", "album_artist_renamed",
-                                  "album_artist_joined", "case", "whole_album"])
-def test_artist_and_automatic_kinds_are_never_approved_as_a_kind(kind):
+@pytest.mark.parametrize("action,section", [("approve", "applied"), ("unapprove", "applied"),
+                                            ("undo", "elsewhere"), ("skip", "review")])
+def test_automatic_rows_are_only_undone_and_there_is_no_other_action(action, section):
     repository = Repository()
 
-    with pytest.raises(ValueError):
-        MusicBrainzCorrectionService(repository).approve_kind(kind=kind, actor_account_id=7)
+    with pytest.raises((ValueError, KeyError)):
+        MusicBrainzCorrectionService(repository).decide_rows(action=action, section=section, rows=[ROW],
+                                                             actor_account_id=7)
     assert repository.decisions == []
 
 
-def test_the_edits_queue_names_its_next_run_and_the_hourly_run_writes_nothing_yet():
+def test_the_edits_queue_names_its_next_run_and_what_write_to_files_writes():
     service = MusicBrainzCorrectionService(Repository(), now=lambda: NOW)
 
     assert service.edits_queue(section="applied") == {"section": "applied", "kinds": [
-        {"kind": "case", "albums": 1, "rows": 2}], "settings": {"auto_submit_bulks": True,
-                                                              "next_run_at": NOW + timedelta(minutes=30)}}
+        {"kind": "case", "albums": 1, "rows": 2}], "write_count": 9,
+        "settings": {"auto_submit_bulks": True, "next_run_at": NOW + timedelta(minutes=30)}}
     with pytest.raises(ValueError):
         service.edits_queue(section="everything")
     assert service.submit_due_bulk_corrections() == 0
@@ -453,4 +463,28 @@ def test_0391_only_marks_compared_albums_that_may_hold_a_placeholder_under_rules
     code = "\n".join(statements).lower()
     assert code.count(";") == 1 and not any(word in code for word in ("update ", "delete ", "alter ", "truncate"))
     assert "decision.state in ('release', 'release_group')" in code
-    assert COMPARE_RULES_VERSION == 6
+    assert COMPARE_RULES_VERSION >= 6
+
+
+def test_0394_only_marks_albums_with_unbacked_shown_values_or_another_script_proposed_under_rules_version_7():
+    from music_app.services.musicbrainz_corrections_postgres import COMPARE_RULES_VERSION
+
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0394_mark_musicbrainz_corrected_values_without_rows.sql").read_text(encoding="utf-8")
+    statements = [line for line in sql.splitlines() if line.strip() and not line.lstrip().startswith("--")]
+    assert sql.startswith("-- depends on: 0393_mark_musicbrainz_labels_for_problematic_index.sql")
+    code = "\n".join(statements).lower()
+    assert code.count("insert into library.musicbrainz_correction_refresh_marks (album_id)") == 2
+    assert code.count(";") == 2 and not any(word in code for word in ("update ", "delete ", "alter ", "truncate"))
+    assert COMPARE_RULES_VERSION == 7
+
+
+def test_0392_allows_the_write_group_and_marks_only_albums_with_stored_changes():
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0392_store_musicbrainz_corrections_to_write.sql").read_text(encoding="utf-8")
+    code = " ".join(line for line in sql.lower().splitlines() if line.strip() and not line.lstrip().startswith("--"))
+    assert sql.startswith("-- depends on: 0391_mark_musicbrainz_corrections_for_placeholder_tags.sql")
+    assert code.count(";") == 2 and not any(word in code for word in ("update ", "delete ", "truncate", "drop table"))
+    assert "check (section in ('applied', 'review', 'needed', 'write'))" in " ".join(code.split())
+    assert "insert into library.musicbrainz_correction_refresh_marks (album_id)" in code
+    assert "where stored.correction_count > 0" in code

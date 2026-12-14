@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from music_app.services import musicbrainz_problem_labels
 from music_app.services.current_actor_asgi import current_actor_from_request
 from music_app.services.musicbrainz_enrichment_postgres import (
     APP_PROBLEM_LABELS,
@@ -333,7 +334,8 @@ def load_problematic_album_items(request: Request, *, album_key: str | None = No
         logger = getattr(request.app.state, "logger", logging.getLogger(__name__))
         logger.warning("MusicBrainz album problems were unavailable for Problematic Files.")
         return []
-    return [_problematic_album_item(row) for row in rows if isinstance(row, Mapping) and row.get("album_key")]
+    return [musicbrainz_problem_labels.album_item(row) for row in rows
+            if isinstance(row, Mapping) and row.get("album_key")]
 
 
 def project_album_problems_into_problematic_files(
@@ -380,32 +382,10 @@ def _problematic_album_key(key: object) -> str:
     return re.sub(r"::year::\d{4}$", "", str(key or ""))
 
 
-def _album_labels(row: Mapping[str, object]) -> list[str]:
-    # "MusicBrainz has no info" and "MBID: Extra local tracks"; a row without labels is the former.
-    return [str(label) for label in row.get("labels") or [MUSICBRAINZ_HAS_NO_INFO_LABEL]]
-
-
 def _label_flagged_album(item: dict[str, object], album_key: str, labels: list[str]) -> None:
     reasons = list(item.get("problem_reasons") or [])
     item["problem_reasons"] = [*reasons, *(label for label in labels if label not in reasons)]
     item["musicbrainz_album_key"] = album_key
-
-
-def _problematic_album_item(row: Mapping[str, object]) -> dict[str, object]:
-    album_key = str(row["album_key"])
-    return {
-        "key": f"musicbrainz-album:{album_key}",
-        "entity_kind": "musicbrainz_album",
-        "musicbrainz_album_key": album_key,
-        "local_artist_id": row.get("local_artist_id"),
-        "name": str(row.get("album_title") or "").strip() or "Unknown Album",
-        "album_artist": str(row.get("artist_name") or "").strip() or "Unknown Artist",
-        "year": row.get("year"),
-        "cover_path": row.get("cover_path") or None,
-        "problem_reasons": _album_labels(row),
-        # A summary row like every other; its detail is the row itself.
-        "detail_loaded": False,
-    }
 
 
 def _problematic_artist_item(row: Mapping[str, object]) -> dict[str, object]:

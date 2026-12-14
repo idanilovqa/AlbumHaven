@@ -12,6 +12,9 @@ Album keys, sorting and the tag editor keep the real tags; search matches both
 An album also keeps the name its release credits it to, shown as ``display_artist`` unless a
 correction is applied: the credited name, never the artist's main one.
 
+A listen (Last.fm now-playing and scrobbles, and each new listen history row, which the retry
+queue sends as stored) names its track as the player shows it: ``with_corrected_listen_names``.
+
 The same read gives gallery cards ``title_latin``, the stored Latin form of an album title in
 another script (0256), which phone album rows show under the title (approved b3-1d3); never
 beside a corrected title, which it was not made from.
@@ -162,3 +165,54 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
             album["display_year"] = str(year)
         _apply_edition_year(album, row.get("original_year"), row.get("edition_year"))
     return payload
+
+
+_LISTEN_SQL = """
+    select tracks.corrected_title as title, tracks.corrected_artist as artist, albums.corrected_title as album,
+           albums.corrected_album_artist as album_artist, releases.artist_credit
+    from library.local_tracks tracks
+    join library.local_albums albums on albums.id = tracks.album_id and albums.library_id = %(library_id)s
+    left join library.local_album_musicbrainz_releases decision
+      on decision.library_id = albums.library_id and decision.album_key = albums.album_key and decision.state = 'release'
+    left join integration.musicbrainz_releases releases
+      on releases.mbid = decision.release_mbid
+     and releases.artist_credit -> 0 ->> 'name' is distinct from releases.artist_credit -> 0 ->> 'artist_name'
+    where tracks.id = coalesce(%(track_id)s::bigint, (
+      select files.track_id from library.local_track_files files where files.private_path = %(path)s));
+"""
+
+
+def with_corrected_listen_names(config: Mapping[str, object], payload: dict, *, library_id: object,
+                                connect=None) -> dict:
+    """A listen write's payload with its track named as the player shows it: the shown (applied or
+    waiting) corrections of the track and its album, written to files or not, and the album's
+    credited name; the track artist follows the shown album artist where it is the album artist's
+    tag. A field nothing corrects, and an undone change, keep the tags the payload sent. The track
+    is the resolved ``path`` or CUE ``canonical_match``, read by key in ``library_id`` with one
+    indexed statement; a failure changes nothing."""
+    match = payload.get("canonical_match") if isinstance(payload.get("canonical_match"), Mapping) else {}
+    track_id = str(match.get("library_track_id") or "").strip()
+    path = str(payload.get("path") or "").strip()
+    database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+    if not (track_id.isdigit() or path) or not database_url or not library_id:
+        return payload
+    try:
+        with (connect or _connect)(database_url) as connection:
+            row = connection.execute(_LISTEN_SQL, {"library_id": library_id, "path": path or None,
+                                                   "track_id": int(track_id) if track_id.isdigit() else None}
+                                     ).fetchone()
+    except Exception:
+        return payload
+    if not row:
+        return payload
+    row = _row_mapping(row)
+    album_artist = row.get("album_artist") or credited_artist_name(row.get("artist_credit"))
+    tag_album_artist = str(payload.get("album_artist") or payload.get("albumArtist") or "").strip()
+    names = {key: row[key] for key in ("title", "album") if row.get(key)}
+    if album_artist:
+        names["album_artist"] = album_artist
+    if row.get("artist"):
+        names["artist"] = row["artist"]
+    elif album_artist and str(payload.get("artist") or "").strip() == tag_album_artist:
+        names["artist"] = album_artist
+    return {**payload, **names} if names else payload

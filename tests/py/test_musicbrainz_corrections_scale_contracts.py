@@ -86,8 +86,8 @@ class _Library:
         if (paged and "offset %(offset)s" in sql
                 and tables == {"library.local_album_musicbrainz_correction_groups"}):
             return params["offset"] + params["limit"]  # an index walk, no table of summaries
-        if "where groups.section = 'review' and groups.grouping = %(kind)s" in sql:
-            return self.in_kind
+        if ", queued as (" in sql:
+            return self.in_kind  # the queued albums of one section, by the page index
         return self.albums
 
     def execute(self, sql, params=None):
@@ -104,7 +104,7 @@ class _Library:
             "album_id": 1, "library_id": 1, "album_key": "album-1", "album_title": "Album 1", "title": "Album 1",
             "release_title": "Album 1", "artist_name": None, "year": 1999, "cover_path": None, "sort_title": "album 1",
             "signature": "new", "stored_signature": "old", "release_mbid": None, "rows": [], "kind": "case",
-            "albums": 1, "total": 1, "decided": 1, "album_keys": ["album-1"], "auto_submit_bulks": False,
+            "albums": 1, "total": 1, "decided": 1, "album_keys": ["album-1"], "auto_submit_bulks": False, "section": "applied",
             "changed_at": None,
         }])
 
@@ -185,14 +185,16 @@ def test_edits_queue_page_contract_reads_one_page_at_production_album_count():
                        **_registered("py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_page"))
 
 
-def test_decide_album_contract_touches_one_album_at_production_album_count():
-    measure_scale_pair(run=_route("POST", "/api/musicbrainz/corrections/albums/approve", {"album_key": "album-1"}),
-                       **_registered("py:routes/musicbrainz_corrections_asgi.py#decide_album"))
+PICKED = {"album_key": "album-1", "field": "album", "disc_number": 0, "track_number": 0, "current_value": "album 1",
+          "proposed_value": "Album 1"}
 
 
-def test_approve_kind_contract_touches_only_the_kinds_albums_at_production_album_count():
-    measure_scale_pair(run=_route("POST", "/api/musicbrainz/corrections/kinds/edition_suffix/approve", {}),
-                       **_registered("py:routes/musicbrainz_corrections_asgi.py#approve_kind"))
+def test_decide_rows_contract_touches_only_the_picked_rows_or_the_queued_albums_at_production_album_count():
+    contract = _registered("py:routes/musicbrainz_corrections_asgi.py#decide_rows")
+    measure_scale_pair(run=_route("POST", "/api/musicbrainz/corrections/rows/approve",
+                                  {"section": "review", "rows": [PICKED]}), **contract)
+    measure_scale_pair(run=_route("POST", "/api/musicbrainz/corrections/rows/approve",
+                                  {"section": "review", "all": True}), **contract)
 
 
 def test_correction_albums_contract_reads_one_page_and_the_stored_total_at_production_album_count():

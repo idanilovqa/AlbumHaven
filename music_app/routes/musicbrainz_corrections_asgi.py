@@ -2,9 +2,8 @@
 
 Owner-only, like every MusicBrainz action.
 Problematic Files labels an album "Data Correction Needed" and shows its changes; Settings →
-Edits Queue lists the automatic ones ("Applied automatically", Undo per album) and those
-waiting for approval (per kind or per album; artist changes per album only) or undone. Nothing
-here writes tags.
+Edits Queue lists the automatic ones ("Applied automatically", Undo) and those waiting for
+approval, decided row by row, as a selection or all at once. Nothing here writes tags.
 """
 from __future__ import annotations
 
@@ -22,9 +21,9 @@ from music_app.routes.musicbrainz_enrichment_asgi import (
     _request_object,
     _require_current_library_owner,
 )
-from music_app.services.musicbrainz_correction_kinds import ARTIST_KINDS, REVIEW_KINDS
 from music_app.services.musicbrainz_corrections import (
     DATA_CORRECTION_LABEL,
+    ROW_ACTIONS,
     SECTIONS,
     build_musicbrainz_correction_service,
 )
@@ -35,9 +34,12 @@ _UNAVAILABLE = "MusicBrainz corrections are unavailable."
 _PAGE_LIMIT = 200
 _ROW_FIELDS = ("field", "label", "disc_number", "track_number", "current_value", "proposed_value", "kind", "mode",
                "state")
-# An album's changes are approved or undone; Undo names the Edits Queue section it clears.
-_ALBUM_ACTIONS = {"undo": ("undo_album", {"album_key", "section"}), "approve": ("approve_album", {"album_key"})}
-_SECTIONS = ("applied", "review")
+# An Edits Queue row also names its track.
+_QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "track_title")
+# A picked row is named by its change; a decision names at most a page of them.
+_PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
+_PICKED_NUMBERS = ("disc_number", "track_number")
+_PICKED_LIMIT = 500
 
 
 @router.get("")
@@ -78,6 +80,7 @@ async def get_edits_queue(request: Request, section: str = "applied"):
     settings = result.get("settings") or {}
     return {"section": section,
             "kinds": [{field: row.get(field) for field in ("kind", "albums", "rows")} for row in result.get("kinds") or ()],
+            "write_count": int(result.get("write_count") or 0),
             "settings": {"auto_submit_bulks": settings.get("auto_submit_bulks") is True,
                          "next_run_at": settings.get("next_run_at")}}
 
@@ -93,7 +96,7 @@ async def get_edits_queue_page(kind: str, request: Request, section: str = "appl
     albums = await _call(request, "edits_queue_page", section=section, kind=kind, after=cursor, limit=limit + 1)
     return {"albums": [{**{field: album.get(field) for field in ("album_key", "album_title", "artist_name", "year",
                                                                   "cover_path")},
-                        "rows": _rows(album.get("rows"))} for album in albums[:limit]],
+                        "rows": _rows(album.get("rows"), _QUEUE_ROW_FIELDS)} for album in albums[:limit]],
             "next_after": json.dumps([albums[limit - 1]["sort_title"], albums[limit - 1]["album_key"]],
                                      ensure_ascii=False) if len(albums) > limit else None}
 
@@ -108,30 +111,34 @@ def _page_cursor(after: str) -> tuple[str, str] | None:
     return None
 
 
-@router.post("/albums/{action}")
-async def decide_album(action: str, request: Request):
-    """Undo an album's applied or waiting changes, or approve its waiting ones; remembered."""
+@router.post("/rows/{action}")
+async def decide_rows(action: str, request: Request):
+    """Approve, unapprove or undo the picked rows of one Edits Queue section ({"section", "rows"}), or
+    every row of it ({"section", "all": true}); remembered."""
     actor = await _require_current_library_owner(request)
     body = await _request_object(request)
-    method, fields = _ALBUM_ACTIONS.get(action, (None, None))
-    chosen = dict(body) if method and isinstance(body, Mapping) and set(body) == fields else {}
-    album_key = chosen.get("album_key")
-    if not isinstance(album_key, str) or not 0 < len(album_key.strip()) <= 1024 \
-            or ("section" in chosen and chosen["section"] not in _SECTIONS):
+    section = body.get("section") if isinstance(body, Mapping) and isinstance(body.get("section"), str) else None
+    rows = _picked_rows(body.get("rows")) if isinstance(body, Mapping) and set(body) == {"section", "rows"} else None
+    everything = isinstance(body, Mapping) and set(body) == {"section", "all"} and body["all"] is True
+    if action not in ROW_ACTIONS or section not in ROW_ACTIONS[action][1] or (rows is None and not everything):
         raise HTTPException(400, "Invalid data correction request.")
-    decided = await _call(request, method, **chosen, actor_account_id=actor.account_id)
-    if not decided:
-        raise HTTPException(404, "Nothing to change for this album.")
-    return {"decided": decided}
+    return {"decided": await _call(request, "decide_rows", action=action, section=section, rows=rows,
+                                   actor_account_id=actor.account_id)}
 
 
-@router.post("/kinds/{kind}/approve")
-async def approve_kind(kind: str, request: Request):
-    """Approve every waiting change of one kind. Artist changes are refused: per album only."""
-    actor = await _require_current_library_owner(request)
-    if kind not in REVIEW_KINDS or kind in ARTIST_KINDS or await _request_object(request) != {}:
-        raise HTTPException(400, "This kind is approved per album only.")
-    return {"decided": await _call(request, "approve_kind", kind=kind, actor_account_id=actor.account_id)}
+def _picked_rows(value: object) -> list[dict[str, object]] | None:
+    if not isinstance(value, list) or not 0 < len(value) <= _PICKED_LIMIT:
+        return None
+    picked = []
+    for row in value:
+        if not isinstance(row, Mapping) or set(row) != {*_PICKED_TEXT, *_PICKED_NUMBERS} \
+                or not all(isinstance(row[name], str) and len(row[name]) <= 4096 and "\x00" not in row[name]
+                           for name in _PICKED_TEXT) \
+                or not all(type(row[name]) is int and 0 <= row[name] <= 9999 for name in _PICKED_NUMBERS) \
+                or not row["album_key"].strip():
+            return None
+        picked.append(dict(row))
+    return picked
 
 
 @router.put("/settings")
@@ -225,8 +232,8 @@ def _problematic_correction_item(album: Mapping[str, object]) -> dict[str, objec
     }
 
 
-def _rows(value: object) -> list[dict[str, object]]:
-    return [{field: item.get(field) for field in _ROW_FIELDS}
+def _rows(value: object, fields: tuple[str, ...] = _ROW_FIELDS) -> list[dict[str, object]]:
+    return [{field: item.get(field) for field in fields}
             for item in value or () if isinstance(item, Mapping)] if isinstance(value, (list, tuple)) else []
 
 

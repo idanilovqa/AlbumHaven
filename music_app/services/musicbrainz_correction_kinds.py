@@ -30,10 +30,9 @@ _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "
 # nor does an album's original year, which only the matcher proposes.
 AUTO_KINDS = _SPELLING_KINDS | {"leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc",
                                 "original_year"}
-# Wait for the owner; artist kinds only ever per album, never per kind or all at once.
-ARTIST_KINDS = frozenset({"track_artist_renamed", "track_artist_joined", "album_artist_renamed",
-                          "album_artist_joined"})
 REVIEW_KINDS = frozenset(KINDS) - AUTO_KINDS
+# The Edits Queue review group of albums the guard (or an ambiguous pairing) sends to review whole.
+WHOLE_ALBUM_GROUP = "whole_album"
 SUBSTANTIAL_TITLE_KINDS = frozenset({"track_title", "album_title"})
 # More than this share of an album's titles changing substantially sends it to review whole.
 GUARD_SHARE = 0.30
@@ -61,11 +60,20 @@ def _latin_only(text: str) -> bool:
 def is_proposable(field: str, current: object, proposed: object) -> bool:
     """Whether a MusicBrainz value may replace a tag at all: an original year never later than the
     tag's (a later release group is a reissue, compilation or two-in-one); never a special purpose
-    value; never a Latin value for one written in another script (a transliteration or foreign edition)."""
+    value; never a Latin value for one written in another script (a transliteration or foreign edition);
+    never a bilingual value in another script that holds a Latin tag's own text ("アンダー・ファイア = Under
+    Fire" for "Under Fire"), whose Latin half the tag already is. An original-script restoration of a
+    transliterated tag stays proposable."""
     current, proposed = str(current or "").strip(), str(proposed or "").strip()
     if field == "year":
         return current == "" or proposed < current
-    return not _SPECIAL_PURPOSE.match(proposed) and (_latin_only(current) or not _latin_only(proposed))
+    if _SPECIAL_PURPOSE.match(proposed):
+        return False
+    if not _latin_only(current):
+        return not _latin_only(proposed)
+    own = _letters(unaccented(comparable(current)))
+    return (_latin_only(proposed) or not own or _placeholder(field, current)
+            or own not in _letters(unaccented(comparable(proposed))))
 
 
 def _placeholder(field: str, value: str) -> bool:

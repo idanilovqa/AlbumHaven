@@ -1,11 +1,12 @@
 // MusicBrainz data corrections and Settings → Edits Queue (Delivery 2, S4).
 // Problematic Files shows an album's "Data Correction Needed" label and
-// its changes. Trivial ones apply to the display automatically ("Applied automatically", Undo per
-// album); the rest wait for approval. Display only: nothing here writes tags (Bulk Correction needs PR 65).
+// its changes. Trivial ones apply to the display automatically ("Applied automatically", Undo); the rest wait
+// for approval. Display only: nothing here writes tags (Bulk Correction needs PR 65).
 const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 const EDITS_QUEUE_TABS = { 'data-correction': 'Data Correction', 'musicbrainz-lookup': 'MusicBrainz Look Up' };
-const editsQueue = { tab: 'data-correction', section: 'applied', kinds: null, pages: {}, openKind: null,
-  settings: null, lookups: null, queueStartsAt: null, loading: null, failed: false, lookupsFailed: false, busy: false };
+const editsQueue = { tab: 'data-correction', section: 'applied', kinds: null, pages: {}, writeCount: 0,
+  selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, failed: false,
+  lookupsFailed: false, busy: false };
 
 // Albums listed only for a correction show only under the "Data Correction
 // Needed" filter; true shows them by default.
@@ -98,8 +99,7 @@ function canReviewMusicBrainzCorrections() {
   return window.AlbumHavenCapabilities?.allows?.('library.metadata_matches.review') === true;
 }
 
-// The kinds, how they are named, and which are
-// approved per album only (artist changes, and albums sent to review whole).
+// The kinds and how they are named.
 const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   case: 'Case only', spacing: 'Spacing only', case_spacing: 'Case and spacing', punctuation: 'Punctuation and symbols',
   accents: 'Accents', small_edit: 'Small edit (2 letters or fewer)', edition_suffix: 'Edition or version suffix',
@@ -110,8 +110,6 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   disc_split: 'Disc of a split album', bonus_disc: 'Bonus disc of the edition', original_year: 'Original release year',
   whole_album: 'Whole albums to review',
 });
-const MUSICBRAINZ_PER_ALBUM_ONLY = new Set(['track_artist_renamed', 'track_artist_joined', 'album_artist_renamed',
-  'album_artist_joined', 'whole_album']);
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
   applied: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
 
@@ -226,44 +224,90 @@ function buildEditsQueueEntryHtml({ key, title, subtitle, album = null, attribut
   </div>`;
 }
 
-function buildEditsQueueAlbumHtml(album, section, kind) {
-  const busy = editsQueue.busy || !canReviewMusicBrainzCorrections();
-  const button = (action, label, variant = 'secondary') => ButtonComponent.renderButton({
-    label, variant, size: 'small', disabled: busy,
-    attributes: { 'data-edits-queue-album-action': action, 'data-edits-queue-album': album.album_key } });
-  const applied = album.rows.some((row) => row.state === 'applied');
-  const actions = section === 'applied'
-    ? (applied ? button('undo', 'Undo') : '')
-    : `${button('approve', 'Approve', 'primary')}${button('undo', 'Undo')}`;
-  return buildEditsQueueEntryHtml({
-    key: album.album_key, title: album.album_title || 'Unknown Album', album,
-    subtitle: [album.artist_name, album.year].filter(Boolean).join(' · '),
-    attributes: { 'data-edits-queue-album-row': album.album_key },
-    openAttributes: { 'data-open-edits-queue-album': album.album_key },
-    actionsHtml: actions,
-    bodyHtml: buildMusicBrainzCorrectionTableHtml(album.rows, `edits-queue-${section}-${kind}-${album.album_key}`),
+// Data Correction (owner, round 4, 2026-12-13): a table per kind under the track table's section headers. Each row
+// names its artist, album and track, the Change cell old → new. Rows are decided one by one, as a selection (hold a
+// row, then click others, as in the track tables), or all at once. An approved row waits, its Approve solid, until
+// Write to files writes it.
+const EDITS_QUEUE_ROW_KEYS = ['album_key', 'field', 'disc_number', 'track_number', 'current_value', 'proposed_value'];
+const editsQueueRowId = (row) => JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) => row[key]));
+const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
+  disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year' };
+
+function editsQueueListedRows() {
+  return (editsQueue.kinds || []).flatMap((group) => editsQueue.pages[`${editsQueue.section}:${group.kind}`]?.rows || []);
+}
+
+function editsQueueSelectedRows() {
+  return editsQueueListedRows().filter((row) => editsQueue.selected.has(row.id));
+}
+
+// Every row of the section is listed and approved: Approve all shows solid, and clicking it clears the approvals.
+function editsQueueAllApproved() {
+  const groups = editsQueue.kinds || [];
+  return groups.length > 0 && groups.every((group) => {
+    const page = editsQueue.pages[`${editsQueue.section}:${group.kind}`];
+    return page && page.nextAfter === null && page.rows.length === group.rows
+      && page.rows.every((row) => row.state === 'approved');
   });
 }
 
-function buildEditsQueueKindHtml(section, group) {
-  const open = editsQueue.openKind === group.kind;
+function buildEditsQueueApproveHtml(label, approved, attributes) {
+  return ButtonComponent.renderButton({ label, variant: approved ? 'primary' : 'tonal', size: 'small',
+    disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(), attributes: { ...attributes, 'aria-pressed': String(approved) } });
+}
+
+// The one Approve / Undo pair: all of the section, or the selection with its count and a reset.
+function buildEditsQueueTopActionsHtml() {
+  if (!(editsQueue.kinds || []).length) return '';
+  const picked = editsQueueSelectedRows();
+  const scope = picked.length ? 'selected' : 'all';
+  const approved = picked.length ? picked.every((row) => row.state === 'approved') : editsQueueAllApproved();
+  return `${picked.length ? `<span class="edits-queue-selected-count">${picked.length} selected</span>` : ''}${
+    editsQueue.section === 'review' ? buildEditsQueueApproveHtml(`Approve ${scope}`, approved, { 'data-edits-queue-top-action': 'approve' }) : ''}${
+    ButtonComponent.renderButton({ label: `Undo ${scope}`, size: 'small', disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(),
+      attributes: { 'data-edits-queue-top-action': 'undo' } })}${
+    picked.length ? ButtonComponent.renderActionButton({ ariaLabel: 'Clear selection', title: 'Clear selection', icon: 'close',
+      size: 'small', presentation: 'bare', attributes: { 'data-edits-queue-clear-selection': '1' } }) : ''}`;
+}
+
+function buildEditsQueueRowActionsHtml(row) {
+  if (row.state === 'undone') return '';
+  const approve = editsQueue.section === 'review' ? buildEditsQueueApproveHtml('Approve', row.state === 'approved',
+    { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id }) : '';
+  return `<span class="edits-queue-row-actions">${approve}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
+    disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(),
+    attributes: { 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id } })}</span>`;
+}
+
+function buildEditsQueueKindTableHtml(section, group) {
   const page = editsQueue.pages[`${section}:${group.kind}`];
-  const approveKind = section === 'review' && !MUSICBRAINZ_PER_ALBUM_ONLY.has(group.kind) && canReviewMusicBrainzCorrections()
-    ? ButtonComponent.renderButton({ label: 'Approve kind', variant: 'primary', size: 'small', disabled: editsQueue.busy,
-      attributes: { 'data-edits-queue-approve-kind': group.kind } }) : '';
-  const albums = open && page
-    ? `<div class="navigation-tree edits-queue-list">${page.albums.map((album) => buildEditsQueueAlbumHtml(album, section, group.kind)).join('')}</div>
-      ${page.nextAfter !== null ? ButtonComponent.renderButton({ label: 'Show more', disabled: editsQueue.busy,
-    attributes: { 'data-edits-queue-more': group.kind } }) : ''}`
-    : open ? '<div class="utility-empty-state">Loading…</div>' : '';
-  return `<section class="edits-queue-kind" data-edits-queue-kind-group="${escapeHtml(group.kind)}">
-    <div class="edits-queue-kind-heading">
-      ${ButtonComponent.renderButton({ label: `${MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind} · ${group.albums} album${group.albums === 1 ? '' : 's'}, ${group.rows} change${group.rows === 1 ? '' : 's'}`,
-    quiet: true, attributes: { 'data-edits-queue-open-kind': group.kind, 'aria-expanded': String(open) } })}
-      ${approveKind}
-    </div>
-    ${albums}
-  </section>`;
+  if (!page) return '<div class="utility-empty-state">Loading…</div>';
+  const change = (row) => window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
+  const table = buildCompactDataTable({
+    id: `edits-queue-${section}-${group.kind}`, ariaLabel: MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind,
+    columns: 'minmax(96px,.65fr) minmax(120px,.95fr) minmax(104px,.7fr) minmax(84px,.45fr) minmax(300px,2.1fr) 150px',
+    // Phones (Problematic Files' grouped tables): one cell holds the row's lines, the actions beside it.
+    columnsConfig: [{ key: 'artist', label: 'Artist', visibility: 'desktop' }, { key: 'album', label: 'Album', visibility: 'desktop' },
+      { key: 'track', label: 'Track', visibility: 'desktop' }, { key: 'field', label: 'Field', visibility: 'desktop' },
+      { key: 'change', label: 'Change', visibility: 'desktop' }, { key: 'summary', label: 'Change', visibility: 'mobile' },
+      { key: 'actions', label: '', header: 'absent', action: true }],
+    headers: 'visible', density: 'compact', overflow: 'local', mobile: 'grouped', mobileColumns: 'minmax(0,1fr) auto',
+    frame: 'outline',
+    rows: page.rows.map((row) => {
+      const selected = editsQueue.selected.has(row.id);
+      const track = row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ') : '';
+      const field = EDITS_QUEUE_FIELDS[row.field] || row.field;
+      return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
+        className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
+        cells: { artist: escapeHtml(row.artist_name || ''), album: escapeHtml(row.album_title || ''), track: escapeHtml(track),
+          field: escapeHtml(field), change: change(row),
+          summary: `<div>${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</div>`
+            + `<div class="edits-queue-row-field">${escapeHtml(field)}</div>${change(row)}`,
+          actions: buildEditsQueueRowActionsHtml(row) } };
+    }),
+  });
+  return `${table}${page.nextAfter !== null ? ButtonComponent.renderButton({ label: 'Show more', disabled: editsQueue.busy,
+    attributes: { 'data-edits-queue-more': group.kind } }) : ''}`;
 }
 
 function buildEditsQueueCorrectionsHtml() {
@@ -271,24 +315,24 @@ function buildEditsQueueCorrectionsHtml() {
   const nextRun = settings.auto_submit_bulks ? formatEditsQueueTime(settings.next_run_at) : '';
   const section = editsQueue.section;
   const groups = editsQueue.kinds || [];
+  const reviewer = canReviewMusicBrainzCorrections();
   const sections = `<div class="in-page-tabs edits-queue-sections" role="tablist" aria-label="Data Correction">${[
     ['applied', 'Applied automatically'], ['review', 'Waiting for approval']]
     .map(([key, label]) => `<button type="button" role="tab" aria-selected="${key === section}" data-edits-queue-section="${key}">${label}</button>`).join('')}</div>`;
-  const intro = section === 'applied'
-    ? 'Trivial changes (case, spacing, punctuation, accents, small typos) are shown in place of your tags automatically. Your files are unchanged until Bulk Correction writes them. Undo an album to show its tags again.'
-    : 'These changes wait for you. Approve a whole kind, or approve or undo album by album; artist changes are approved per album only.';
-  return `${sections}<p class="utility-detail-meta">${escapeHtml(intro)}</p>
+  const autoSubmit = settings.auto_submit_bulks ? `Runs every hour${nextRun ? `. Next run: ${nextRun}` : ''}.`
+    : 'Off: files are written only when you click Write to files.';
+  return `${sections}
     <div class="utility-detected-actions edits-queue-controls">
-      <div class="edits-queue-auto-submit">
-        ${buildGallerySwitchHtml({ id: 'edits-queue-auto-submit', label: 'Auto submit bulks',
-    checked: settings.auto_submit_bulks === true, disabled: editsQueue.busy || !canReviewMusicBrainzCorrections() })}
-        <span class="utility-detail-meta">${escapeHtml(settings.auto_submit_bulks
-    ? `Runs every hour${nextRun ? `. Next run: ${nextRun}` : ''}.` : 'Off: Bulk Correction runs only when you click it.')}</span>
-      </div>
-      <span title="Bulk Correction arrives soon.">${ButtonComponent.renderButton({
-    label: 'Bulk Correction', variant: 'primary', disabled: true, title: 'Bulk Correction arrives soon.' })}</span>
+      <span class="edits-queue-top-actions" data-edits-queue-top>${buildEditsQueueTopActionsHtml()}</span>
+      <span title="${escapeHtml(autoSubmit)}">${buildGallerySwitchHtml({ id: 'edits-queue-auto-submit',
+    label: 'Auto submit bulks', inline: true, checked: settings.auto_submit_bulks === true, disabled: editsQueue.busy || !reviewer })}</span>
+      <span title="Writing to files arrives with Bulk Correction.">${ButtonComponent.renderButton({
+    label: `Write to files (${editsQueue.writeCount})`, variant: 'primary', disabled: true })}</span>
     </div>
-    ${groups.length ? groups.map((group) => buildEditsQueueKindHtml(section, group)).join('')
+    ${groups.length ? `<div class="edits-queue-tables">${buildAlbumTrackSectionsHtml(groups.map((group) => ({
+    title: MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind,
+    count: `${group.albums} album${group.albums === 1 ? '' : 's'}, ${group.rows} change${group.rows === 1 ? '' : 's'}`,
+    bodyHtml: buildEditsQueueKindTableHtml(section, group), attributes: { 'data-edits-queue-kind-group': group.kind } })))}</div>`
     : `<div class="utility-empty-state">${section === 'applied' ? 'Nothing has been applied automatically.' : 'Nothing is waiting for approval.'}</div>`}`;
 }
 
@@ -341,7 +385,25 @@ function renderUtilityEditsQueue() {
   if (!els.overlay || !els.detail) return;
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'Edits Queue';
   if (els.list) els.list.innerHTML = '';
+  editsQueue.selection?.destroy();
+  editsQueue.selection = null;
   els.detail.innerHTML = buildEditsQueueHtml();
+  installEditsQueueSelection(els.detail.querySelector?.('.edits-queue-tables'));
+}
+
+// The track tables' selection over every kind's rows; a selection change relabels the top pair in place.
+function installEditsQueueSelection(root) {
+  if (!root || typeof TrackSelectionController !== 'function') return;
+  const listed = new Set(editsQueueListedRows().map((row) => row.id));
+  editsQueue.selected = new Set([...editsQueue.selected].filter((id) => listed.has(id)));
+  const selection = new TrackSelectionController(root, { rowKey: 'editsQueueRow', onChange: (ids) => {
+    if (editsQueue.selection !== selection) return;
+    editsQueue.selected = new Set(ids);
+    const top = getUtilityModalElements().detail?.querySelector?.('[data-edits-queue-top]');
+    if (top) top.innerHTML = buildEditsQueueTopActionsHtml();
+  } });
+  selection.sync([...editsQueue.selected]);
+  editsQueue.selection = selection;
 }
 
 const readEditsQueueJson = (url) => fetch(url, { headers: { Accept: 'application/json' } }).then(async (response) => {
@@ -363,11 +425,7 @@ async function loadUtilityEditsQueue(force = false) {
   ])
     .then(([queue, lookups]) => {
       editsQueue.failed = queue.status === 'rejected';
-      if (!editsQueue.failed) {
-        editsQueue.kinds = Array.isArray(queue.value.kinds) ? queue.value.kinds : [];
-        editsQueue.settings = queue.value.settings || {};
-        editsQueue.pages = {};
-      }
+      if (!editsQueue.failed) applyEditsQueueCounts(queue.value);
       editsQueue.lookupsFailed = lookups.status === 'rejected';
       if (!editsQueue.lookupsFailed) {
         editsQueue.lookups = Array.isArray(lookups.value.queued) ? lookups.value.queued : [];
@@ -380,10 +438,16 @@ async function loadUtilityEditsQueue(force = false) {
     });
   const loading = editsQueue.loading;
   await loading;
-  if (editsQueue.openKind && editsQueue.kinds?.some((group) => group.kind === editsQueue.openKind)) {
-    await loadEditsQueueKindPage(editsQueue.openKind);
-  }
+  // Each kind shows its first page: one read per kind.
+  await Promise.all((editsQueue.kinds || []).map((group) => loadEditsQueueKindPage(group.kind)));
   return loading;
+}
+
+function applyEditsQueueCounts(payload) {
+  editsQueue.kinds = Array.isArray(payload.kinds) ? payload.kinds : [];
+  editsQueue.writeCount = Number(payload.write_count || 0);
+  editsQueue.settings = payload.settings || {};
+  editsQueue.pages = {};
 }
 
 const EDITS_QUEUE_PAGE_SIZE = 50;
@@ -394,8 +458,11 @@ async function loadEditsQueueKindPage(kind, { more = false } = {}) {
   const after = previous?.nextAfter ? `&after=${encodeURIComponent(previous.nextAfter)}` : '';
   try {
     const payload = await readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${editsQueue.section}${after}&limit=${EDITS_QUEUE_PAGE_SIZE}`);
-    editsQueue.pages[key] = { albums: [...(previous?.albums || []), ...(payload.albums || [])],
-      nextAfter: payload.next_after ?? null };
+    const rows = (payload.albums || []).flatMap((album) => (album.rows || []).map((row) => {
+      const listed = { ...row, album_key: album.album_key, album_title: album.album_title, artist_name: album.artist_name };
+      return { ...listed, id: editsQueueRowId(listed) };
+    }));
+    editsQueue.pages[key] = { rows: [...(previous?.rows || []), ...rows], nextAfter: payload.next_after ?? null };
   } catch (error) {
     showToast(error?.message || 'Unable to load these changes.', 'error', 3200);
   }
@@ -425,21 +492,59 @@ async function setEditsQueueAutoSubmit(on) {
   renderUtilityEditsQueue();
 }
 
-// Approve or undo one album (Undo clears the section on screen); approve a whole kind (never artist kinds). Remembered.
-async function decideEditsQueueAlbum(action, albumKey) {
-  const body = action === 'undo' ? { album_key: albumKey, section: editsQueue.section } : { album_key: albumKey };
-  const done = await sendEditsQueueChange(`/api/musicbrainz/corrections/albums/${action}`,
-    { method: 'POST', body: JSON.stringify(body) }, 'The change could not be saved.');
-  if (done) showToast({ undo: 'Undone: the tags show again.', approve: 'Approved.' }[action], 'info', 2400);
-  await loadUtilityEditsQueue(true);
+// Approve (or, on a solid Approve, clear the approval) or undo rows: the given ones, or with none all of the
+// section. Remembered. A decision on given rows updates them in place and rereads only the counts; all of a
+// section reloads it.
+// The route takes at most EDITS_QUEUE_PICK_LIMIT rows a request; a larger selection goes in turns.
+const EDITS_QUEUE_PICK_LIMIT = 500;
+
+async function decideEditsQueueRows(action, rows = null) {
+  const bodies = [];
+  for (let start = 0; rows && start < rows.length; start += EDITS_QUEUE_PICK_LIMIT) {
+    bodies.push({ rows: rows.slice(start, start + EDITS_QUEUE_PICK_LIMIT)
+      .map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]]))) });
+  }
+  let sent = 0;
+  for (const body of rows ? bodies : [{ all: true }]) {
+    if (!await sendEditsQueueChange(`/api/musicbrainz/corrections/rows/${action}`, { method: 'POST',
+      body: JSON.stringify({ section: editsQueue.section, ...body }) }, 'The change could not be saved.')) {
+      // Turns already sent are saved: show what is stored.
+      if (sent) await loadUtilityEditsQueue(true);
+      else renderUtilityEditsQueue();
+      return;
+    }
+    sent += 1;
+  }
+  editsQueue.selected = new Set();
+  if (!rows) {
+    await loadUtilityEditsQueue(true);
+    return;
+  }
+  const ids = new Set(rows.map((row) => row.id));
+  const next = { approve: 'approved', unapprove: 'pending', undo: 'undone' }[action];
+  Object.values(editsQueue.pages).forEach((page) => {
+    page.rows = page.rows.flatMap((row) => {
+      if (!ids.has(row.id)) return [row];
+      // An undone waiting row leaves the queue; an undone automatic one stays in its history.
+      return next === 'undone' && editsQueue.section === 'review' ? [] : [{ ...row, state: next }];
+    });
+  });
+  try {
+    const counts = await readEditsQueueJson(`/api/musicbrainz/corrections/edits?section=${editsQueue.section}`);
+    editsQueue.kinds = Array.isArray(counts.kinds) ? counts.kinds : [];
+    editsQueue.writeCount = Number(counts.write_count || 0);
+  } catch (error) {
+    showToast(error?.message || 'Unable to load the Edits Queue.', 'error', 3200);
+  }
+  renderUtilityEditsQueue();
 }
 
-async function approveEditsQueueKind(kind) {
-  if (MUSICBRAINZ_PER_ALBUM_ONLY.has(kind)) return;
-  const done = await sendEditsQueueChange(`/api/musicbrainz/corrections/kinds/${encodeURIComponent(kind)}/approve`,
-    { method: 'POST', body: '{}' }, 'The kind could not be approved.');
-  if (done) showToast(`Approved ${done.decided} change${done.decided === 1 ? '' : 's'}.`, 'info', 2400);
-  await loadUtilityEditsQueue(true);
+// The top pair: the selection, or all of the section. Approve on a fully approved scope clears the approvals.
+function decideEditsQueueTop(action) {
+  const picked = editsQueueSelectedRows();
+  const approved = picked.length ? picked.every((row) => row.state === 'approved') : editsQueueAllApproved();
+  const decided = action === 'approve' && approved ? 'unapprove' : action;
+  return decideEditsQueueRows(decided, picked.length ? picked : null);
 }
 
 async function removeEditsQueueLookup(id) {
@@ -462,12 +567,6 @@ function openEditsQueueLookup(id) {
   }
 }
 
-// An album listed under a kind opens in album details, as an album look up does.
-function openEditsQueueAlbum(key) {
-  const album = Object.values(editsQueue.pages || {}).flatMap((page) => page.albums).find((entry) => entry.album_key === key);
-  if (album) openTrackModal({ key, name: album.album_title, album_artist: album.artist_name, year: album.year, preview_only: true, tracks: [] });
-}
-
 function handleMusicBrainzCorrectionEvent(event) {
   const target = event.target;
   if (!target?.closest?.('.edits-queue')) return false;
@@ -476,24 +575,20 @@ function handleMusicBrainzCorrectionEvent(event) {
     ['[data-edits-queue-tab]', (node) => { editsQueue.tab = node.getAttribute('data-edits-queue-tab'); renderUtilityEditsQueue(); }],
     ['[data-edits-queue-section]', (node) => {
       editsQueue.section = node.getAttribute('data-edits-queue-section');
-      editsQueue.openKind = null;
+      editsQueue.selected = new Set();
       void loadUtilityEditsQueue(true);
     }],
     ['#edits-queue-auto-submit', (node) => { if (!node.disabled) void setEditsQueueAutoSubmit(node.getAttribute('aria-checked') !== 'true'); }],
-    ['[data-edits-queue-open-kind]', (node) => {
-      const kind = node.getAttribute('data-edits-queue-open-kind');
-      editsQueue.openKind = editsQueue.openKind === kind ? null : kind;
-      renderUtilityEditsQueue();
-      if (editsQueue.openKind) void loadEditsQueueKindPage(kind);
-    }],
     ['[data-edits-queue-more]', (node) => { void loadEditsQueueKindPage(node.getAttribute('data-edits-queue-more'), { more: true }); }],
-    ['[data-edits-queue-approve-kind]', (node) => { void approveEditsQueueKind(node.getAttribute('data-edits-queue-approve-kind')); }],
-    ['[data-edits-queue-album-action]', (node) => {
-      void decideEditsQueueAlbum(node.getAttribute('data-edits-queue-album-action'), node.getAttribute('data-edits-queue-album'));
+    ['[data-edits-queue-top-action]', (node) => { if (!node.disabled) void decideEditsQueueTop(node.getAttribute('data-edits-queue-top-action')); }],
+    ['[data-edits-queue-clear-selection]', () => editsQueue.selection?.clear()],
+    ['[data-edits-queue-row-action]', (node) => {
+      const row = editsQueueListedRows().find((entry) => entry.id === node.getAttribute('data-edits-queue-row-id'));
+      const action = node.getAttribute('data-edits-queue-row-action');
+      if (row && !node.disabled) void decideEditsQueueRows(action === 'approve' && row.state === 'approved' ? 'unapprove' : action, [row]);
     }],
     ['[data-remove-edits-queue-lookup]', (node) => { if (!node.disabled) void removeEditsQueueLookup(node.getAttribute('data-edits-queue-lookup')); }],
     ['[data-open-edits-queue-lookup]', (node) => openEditsQueueLookup(node.getAttribute('data-edits-queue-lookup'))],
-    ['[data-open-edits-queue-album]', (node) => openEditsQueueAlbum(node.getAttribute('data-open-edits-queue-album'))],
   ];
   for (const [selector, run] of actions) {
     const node = control(selector);

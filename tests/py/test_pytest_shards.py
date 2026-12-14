@@ -71,7 +71,7 @@ def test_a_test_the_weights_list_by_node_id_is_its_own_unit_apart_from_its_file(
     assert owners["a.py"] != owners["a.py::test_long"]
 
 
-def test_refreshed_weights_give_only_tests_whose_median_passes_the_threshold_their_own_unit():
+def test_refreshed_weights_split_off_tests_by_median_and_weigh_each_unit_by_its_slowest_run():
     long_test, short_test = "tests/py/test_a.py::test_long", "tests/py/test_a.py::test_short"
     runs = [
         {long_test: 300.0, short_test: 2.0},
@@ -79,8 +79,8 @@ def test_refreshed_weights_give_only_tests_whose_median_passes_the_threshold_the
         {long_test: 200.0, short_test: 3.0, "tests/py/test_b.py::test_new": 1.0},
     ]
 
-    assert pytest_shards.median_weights(runs) == {
-        long_test: 200.0,
-        "tests/py/test_a.py": 3.0,
+    assert pytest_shards.slowest_weights(runs) == {
+        long_test: 300.0,
+        "tests/py/test_a.py": 4.0,
         "tests/py/test_b.py": 1.0,
     }

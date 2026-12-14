@@ -10,7 +10,8 @@ shard past the others.
 Refresh the weights from complete runs, one folder per run holding each shard's JUnit report once
 (``pytest-results.xml``, searched recursively), with
 ``python tests/py/pytest_shards.py <run-folder> [<run-folder> ...]``. Each unit
-weighs its median over the runs that measured it.
+weighs its slowest measured run: several files run at one of two speeds from run
+to run, and a median would plan their shard for the fast one.
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ import statistics
 import sys
 import xml.etree.ElementTree as ET
 from collections import Counter
-from collections.abc import Container, Iterable, Mapping
+from collections.abc import Callable, Container, Iterable, Mapping
 from pathlib import Path
 
 SHARD_ENV = "ALBUM_HAVEN_PYTEST_SHARD"
@@ -77,28 +78,28 @@ def junit_test_seconds(junit_paths: Iterable[Path]) -> dict[str, float]:
     return dict(seconds)
 
 
-def median_weights(runs: Iterable[Mapping[str, float]]) -> dict[str, float]:
+def slowest_weights(runs: Iterable[Mapping[str, float]]) -> dict[str, float]:
     """Unit weights from per-test seconds of complete runs: a test whose median passes ``OWN_UNIT_SECONDS`` is its
-    own unit, every other test counts toward its file; each unit weighs its median over the runs that measured it."""
+    own unit, every other test counts toward its file; each unit weighs its slowest run that measured it."""
     runs = list(runs)
-    own = {test for test, seconds in _medians(runs).items() if seconds > OWN_UNIT_SECONDS}
+    own = {test for test, seconds in _per_name(runs, statistics.median).items() if seconds > OWN_UNIT_SECONDS}
     unit_runs = []
     for run in runs:
         units: Counter[str] = Counter()
         for test, seconds in run.items():
             units[shard_unit(test, own)] += seconds
         unit_runs.append(units)
-    return {unit: round(seconds, 1) for unit, seconds in sorted(_medians(unit_runs).items())}
+    return {unit: round(seconds, 1) for unit, seconds in sorted(_per_name(unit_runs, max).items())}
 
 
-def _medians(runs: Iterable[Mapping[str, float]]) -> dict[str, float]:
+def _per_name(runs: Iterable[Mapping[str, float]], combine: Callable[[list[float]], float]) -> dict[str, float]:
     measured: dict[str, list[float]] = {}
     for run in runs:
         for name, seconds in run.items():
             measured.setdefault(name, []).append(seconds)
-    return {name: statistics.median(values) for name, values in measured.items()}
+    return {name: combine(values) for name, values in measured.items()}
 
 
 if __name__ == "__main__":
-    weights = median_weights(junit_test_seconds(Path(run).rglob("pytest-results.xml")) for run in sys.argv[1:])
+    weights = slowest_weights(junit_test_seconds(Path(run).rglob("pytest-results.xml")) for run in sys.argv[1:])
     WEIGHTS_PATH.write_text(json.dumps(weights, indent=2) + "\n", encoding="utf-8")

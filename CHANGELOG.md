@@ -2,7 +2,7 @@
 
 ## 0.12.73 - 2026-12-14
 
-- CI: the Python tests in PR Gates run on ten shards instead of five. The shard weights come from the median of five main runs, and any test that takes longer than two minutes (today, the 15,000-album journal replay and one production-size gallery refresh) gets a shard to itself instead of keeping its whole file's shard busy. Only shard 1 collects and checks the test inventory, which is the same on every shard; if it differs, shard 1 fails and so does the run. No test, timeout or budget changed.
+- CI: the Python tests in PR Gates run on ten shards instead of five. Each test file is weighed by its slowest of six measured runs (several files run at one of two speeds from run to run), and any test whose median passes two minutes (today, the 15,000-album journal replay, one production-size gallery refresh and one library-scale file-name search) is placed on its own instead of with its whole file. Only shard 1 collects and checks the test inventory, which is the same on every shard; if it differs, shard 1 fails and so does the run. No test, timeout or budget changed.
 
 ## 0.12.65 - 2026-12-13
 

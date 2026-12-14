@@ -1642,6 +1642,14 @@ test('PR gates run for pull requests and the merged head only and never expose h
   );
 });
 
+test('focused heavy gates fetch functional-core from the release PR Gates pins', () => {
+  const heavyGates = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'heavy-gates.yml'), 'utf8');
+  const pin = heavyGates.match(/if \(\$profile -eq 'functional-core'\) \{\s*\$release = @\{([^}]*)\}/)?.[1] || '';
+  assert.match(pin, new RegExp(`Release = '${FIXTURE_RELEASE.replaceAll('.', '\\.')}'`));
+  assert.match(pin, /Profile = \$profile/);
+  assert.match(pin, new RegExp(`ManifestSha256 = '${FIXTURE_MANIFEST_SHA256}'`));
+});
+
 test('functional workflow pins fixture and toolchain safety before one-worker execution', () => {
   const { workflow, job } = functionalJobSource();
   assert.match(job, new RegExp(FIXTURE_RELEASE.replaceAll('.', '\\.')));

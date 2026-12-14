@@ -120,6 +120,10 @@ jobs:
             if ($profile -eq 'synthetic-production-library') {
               $release = @{ Release = 'fixtures-v1.0.30-production-calibration'; Profile = 'synthetic-large-library'; ManifestSha256 = '8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97' }
             }
+            # As in PR Gates, functional-core comes from the release with a file for every seeded track (P9-CI-033).
+            if ($profile -eq 'functional-core') {
+              $release = @{ Release = 'fixtures-v1.0.31'; Profile = $profile; ManifestSha256 = 'AF90C68DDA9A2D311F755BCFD2C1D6EE5DA99BB5C095FD0B3FE3E448232CC93B' }
+            }
             & ".trusted-ci\scripts\ci\fetch-test-fixtures.ps1" @release -GithubEnv $exports
             $prefix = "ALBUM_HAVEN_FIXTURE_ROOT="
             $root = @(Get-Content -LiteralPath $exports | Where-Object { $_.StartsWith($prefix) })[-1].Substring($prefix.Length)

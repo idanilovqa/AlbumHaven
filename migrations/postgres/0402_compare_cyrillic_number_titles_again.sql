@@ -13,8 +13,12 @@ join library.local_albums albums
 where decision.state = 'unresolved' and decision.decision_source = 'automatic'
   and decision.diagnostic <> 'budget_exhausted' and albums.artist_id is not null
   and albums.title ~ '[А-Яа-яЁё]'
-  and (albums.title ~ '[0-9]' or lower(albums.title) ~ ('(^|[^а-яё])(один|два|три|четыре|пять|шесть|семь|восемь|девять|десять'
-       '|одиннадцать|двенадцать|тринадцать|четырнадцать|пятнадцать|шестнадцать|семнадцать|восемнадцать'
-       '|девятнадцать|двадцать|тридцать|сорок|пятьдесят|шестьдесят|семьдесят|восемьдесят|девяносто|сто)([^а-яё]|$)'))
+  -- Both letter cases are spelled out: lower() leaves Cyrillic alone under a C locale.
+  and (albums.title ~ '[0-9]' or albums.title ~ ('(^|[^А-Яа-яЁё])('
+       '[Оо]дин|[Дд]ва|[Тт]ри|[Чч]етыре|[Пп]ять|[Шш]есть|[Сс]емь|[Вв]осемь|[Дд]евять|[Дд]есять'
+       '|[Оо]диннадцать|[Дд]венадцать|[Тт]ринадцать|[Чч]етырнадцать|[Пп]ятнадцать|[Шш]естнадцать'
+       '|[Сс]емнадцать|[Вв]осемнадцать|[Дд]евятнадцать|[Дд]вадцать|[Тт]ридцать|[Сс]орок'
+       '|[Пп]ятьдесят|[Шш]естьдесят|[Сс]емьдесят|[Вв]осемьдесят|[Дд]евяносто|[Сс]то'
+       ')([^А-Яа-яЁё]|$)'))
 on conflict (library_id, local_artist_id, job_kind) where state in ('queued', 'leased', 'retry_wait')
 do nothing;

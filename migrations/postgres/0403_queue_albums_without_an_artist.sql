@@ -30,6 +30,7 @@ where albums.artist_id is null
   and (select count(*) from library.local_tracks tracks where tracks.album_id = albums.id) >= 2
   and not exists (select 1 from library.local_album_musicbrainz_releases decision
                   where decision.library_id = albums.library_id and decision.album_key = albums.album_key)
+order by albums.id
 on conflict (library_id, local_album_id, job_kind)
   where state in ('queued', 'leased', 'retry_wait') and local_album_id is not null
 do nothing;

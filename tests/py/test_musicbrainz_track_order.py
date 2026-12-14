@@ -344,3 +344,51 @@ def test_a_group_browse_reaches_the_edition_past_the_25th():
 
     assert client.release_group_tracks(group, track_count=9)["release_id"] == editions[30]["id"]
     assert len(client.release_group_editions(group)["releases"]) == 40
+
+
+def _pair(disc, number, release_disc, position):
+    return {"disc_number": disc, "track_number": number, "release_disc": release_disc, "release_position": position}
+
+
+def test_a_reordered_album_proposes_the_editions_number_for_each_moved_track_only():
+    from music_app.services.musicbrainz_track_order import track_order_proposals
+
+    pairing = [_pair(1, 8, 1, 8), _pair(1, 9, 1, 10), _pair(1, 10, 1, 11), _pair(1, 11, 1, 9)]
+    assert track_order_proposals(pairing, one_disc=False) == [
+        {"field": "track_number", "disc_number": 1, "track_number": 9, "current_value": "9", "proposed_value": "10"},
+        {"field": "track_number", "disc_number": 1, "track_number": 10, "current_value": "10", "proposed_value": "11"},
+        {"field": "track_number", "disc_number": 1, "track_number": 11, "current_value": "11", "proposed_value": "9"}]
+
+
+def test_a_track_moving_to_another_disc_also_gets_its_new_disc_in_the_same_album_proposal():
+    from music_app.services.musicbrainz_track_order import track_order_proposals
+
+    pairing = [_pair(1, 1, 1, 1), _pair(1, 2, 2, 1), _pair(2, 1, 1, 2), _pair(2, 2, 2, 2)]
+    assert track_order_proposals(pairing, one_disc=False) == [
+        {"field": "track_number", "disc_number": 1, "track_number": 2, "current_value": "2", "proposed_value": "1"},
+        {"field": "disc_number", "disc_number": 1, "track_number": 2, "current_value": "1", "proposed_value": "2"},
+        {"field": "track_number", "disc_number": 2, "track_number": 1, "current_value": "1", "proposed_value": "2"},
+        {"field": "disc_number", "disc_number": 2, "track_number": 1, "current_value": "2", "proposed_value": "1"}]
+
+
+def test_an_untagged_single_disc_album_moves_no_disc():
+    from music_app.services.musicbrainz_track_order import track_order_proposals
+
+    rows = track_order_proposals([_pair(0, 1, 1, 2), _pair(0, 2, 1, 1)], one_disc=False)
+    assert [row["field"] for row in rows] == ["track_number", "track_number"]
+    assert [row["disc_number"] for row in rows] == [0, 0], "the place is the local one"
+
+
+def test_one_disc_of_a_larger_release_is_reordered_within_its_disc_only():
+    from music_app.services.musicbrainz_track_order import track_order_proposals
+
+    rows = track_order_proposals([_pair(1, 1, 2, 2), _pair(1, 2, 2, 1)], one_disc=True)
+    assert [(row["field"], row["proposed_value"]) for row in rows] == [("track_number", "2"), ("track_number", "1")]
+
+
+def test_an_untagged_disc_beside_a_tagged_one_moves_no_disc():
+    # Disc 0 is its own disc there (0390): which release disc it stands for is not certain.
+    from music_app.services.musicbrainz_track_order import track_order_proposals
+
+    rows = track_order_proposals([_pair(0, 1, 2, 1), _pair(1, 1, 1, 1)], one_disc=False)
+    assert rows == []

@@ -95,3 +95,26 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
          "track_number": int(local_tracks[index].get("track_number") or 0),
          "release_disc": remote[other]["release_disc"], "release_position": remote[other]["release_position"]}
         for index, other in sorted(pairs.items())]}
+
+
+def track_order_proposals(pairing: list[dict[str, object]], *, one_disc: bool) -> list[dict[str, object]]:
+    """The changes that put a reordered album's files in its edition's order, at their local
+    places: each moved track's new number and, where the album spans discs, its new disc. One
+    disc of a larger release (``one_disc``) is reordered within that disc. An untagged disc
+    beside a tagged one is its own disc, so which release disc it stands for is not certain:
+    such an album moves no disc."""
+    local_discs = {int(item["disc_number"]) for item in pairing}
+    certain_discs = not one_disc and not (0 in local_discs and len(local_discs) > 1)
+    spans_discs = certain_discs and len({disc or 1 for disc in local_discs}
+                                        | {int(item["release_disc"]) for item in pairing}) > 1
+    rows = []
+    for item in pairing:
+        disc, number = int(item["disc_number"]), int(item["track_number"])
+        place = {"disc_number": disc, "track_number": number}
+        if int(item["release_position"]) != number:
+            rows.append({"field": "track_number", **place, "current_value": str(number),
+                         "proposed_value": str(item["release_position"])})
+        if spans_discs and int(item["release_disc"]) != (disc or 1):
+            rows.append({"field": "disc_number", **place, "current_value": str(disc),
+                         "proposed_value": str(item["release_disc"])})
+    return rows

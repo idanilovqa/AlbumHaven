@@ -6,6 +6,12 @@ const looseTracksPageKeySource = (() => {
   return source.slice(source.indexOf('const LOOSE_TRACKS_INTERVIEWS_KEY'), source.indexOf('function getVisibleNonAlbumTracks'));
 })();
 
+// The Series view rule is owned by the view-state module; run that exact function.
+const viewSeriesSource = (() => {
+  const source = fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime/view-state-helpers.js'), 'utf8');
+  const start = source.indexOf('function resolveViewSeries');
+  return source.slice(start, source.indexOf('\n}', start) + 2);
+})();
 const test = require('node:test');
 const vm = require('node:vm');
 
@@ -208,6 +214,7 @@ function loadHelper({ isMobile = false, artistTreeFolded = false, savedArtistTre
   vm.createContext(context);
   // The Interviews key and its helpers are owned by the Loose Tracks module; run that exact snippet.
   vm.runInContext(looseTracksPageKeySource, context);
+  vm.runInContext(viewSeriesSource, context);
   vm.runInContext(helperSource, context, { filename: helperPath });
   return {
     context,
@@ -1606,13 +1613,29 @@ test('a catalog load asks for no artwork; the shown tree draws its rows first, t
   assert.equal(context.state.ui.artistsDrawerOpen, false);
 }
 
-// The rail's Series and Artist Tree buttons switch the tree only; the gallery,
-// the URL and history stay, and no tree row is newly selected.
-function loadTreeSwitch({ view = { selected_artist: 'Mavra', selected_series: '' } } = {}) {
-  const helper = loadHelper({ artistTreeFolded: true });
+// Series is the third library navigation mode (owner 2026-12-14: "all the logic should follow how artist and
+// loose tracks tree operate"): one mode value drives both rails, the heading, the fold label and the tree.
+function modeButton(mode, { id = '', fold = false } = {}) {
+  const button = createElement();
+  button.id = id;
+  button.setAttribute('data-library-navigation-mode', mode);
+  if (fold) button.setAttribute('data-toggle-artist-tree-fold', '1');
+  button.closest = (selector) => (selector === '[data-library-navigation-mode]'
+    || (fold && selector === '[data-toggle-artist-tree-fold="1"]') ? button : null);
+  return button;
+}
+
+function loadSeriesMode({ isMobile = false, artistTreeFolded = false, view = { selected_artist: 'Mavra', selected_series: '' } } = {}) {
+  const helper = loadHelper({ isMobile, artistTreeFolded });
   const { context } = helper;
+  const expanded = ['artists', 'series', 'custom-collections'].map((mode) => modeButton(mode));
+  const compact = [modeButton('artists', { id: 'artist-tree-navigation-button', fold: true }),
+    modeButton('series', { fold: true }), modeButton('custom-collections', { fold: true })];
+  context.document.querySelectorAll = (selector) => (selector === '[data-library-navigation-mode]' ? [...expanded, ...compact] : []);
   const calls = { fetchAndRender: [], renderSidebar: 0, fetch: [], pushState: 0 };
+  context.state.ui.libraryNavigationMode = 'artists';
   context.state.view = { ...view, visible_library_categories: ['main_library', 'hoard'] };
+  context.state.status = { inventory_mutation_revision: 7 };
   context.fetchAndRender = (...args) => calls.fetchAndRender.push(args);
   context.renderSidebar = () => { calls.renderSidebar += 1; };
   context.history = { pushState: () => { calls.pushState += 1; }, replaceState: () => { calls.pushState += 1; } };
@@ -1621,16 +1644,35 @@ function loadTreeSwitch({ view = { selected_artist: 'Mavra', selected_series: ''
     calls.fetch.push(url);
     return { ok: true, json: async () => ({ series_sidebar: [{ mbid: 's1', name: 'Cendrel Projects', kind: 'series' }] }) };
   };
-  return { ...helper, calls };
+  const pressed = (buttons) => buttons.map((button) => [button.getAttribute('aria-pressed'), button.classList.contains('is-active')]);
+  return { ...helper, calls, expanded, compact, pressed };
 }
 
-(async () => {
-  const { context, calls, foldButton } = loadTreeSwitch();
-  context.openNavigationTree('series');
-  assert.equal(context.state.ui.navigationTree, 'series');
-  assert.equal(context.showsSeriesTree(), true);
+const ONLY_SERIES = [['false', false], ['true', true], ['false', false]];
+const ONLY_ARTISTS = [['true', true], ['false', false], ['false', false]];
+
+test('Series is a mode of both rails: its buttons alone are pressed, and the heading and fold label say Series', () => {
+  const { context, expanded, compact, pressed, navigationHeading, foldButton } = loadSeriesMode();
+  context.syncLibraryNavigationModePresentation('series');
+  assert.deepEqual(pressed(expanded), ONLY_SERIES);
+  assert.deepEqual(pressed(compact), ONLY_SERIES, 'the folded Artist Tree button is not selected while Series shows');
+  assert.equal(navigationHeading.textContent, 'Series');
   assert.equal(foldButton.getAttribute('aria-label'), 'Collapse Series Tree');
+  context.syncLibraryNavigationModePresentation('artists');
+  assert.deepEqual(pressed(expanded), ONLY_ARTISTS);
+  assert.deepEqual(pressed(compact), ONLY_ARTISTS);
+  assert.equal(navigationHeading.textContent, 'Artists');
+  assert.equal(foldButton.getAttribute('aria-label'), 'Collapse Artist Tree');
+});
+
+test('the expanded rail\'s Series button switches only the tree, and reads it once per library revision', async () => {
+  const { context, calls, expanded, pressed, artistList } = loadSeriesMode();
+  const click = (button) => context.handleLibraryNavigationClick({ target: button, detail: 1, preventDefault() {} });
+  assert.equal(click(expanded[1]), true);
   await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(context.state.ui.libraryNavigationMode, 'series');
+  assert.equal(artistList.dataset.navigationTree, 'series');
+  assert.deepEqual(pressed(expanded), ONLY_SERIES);
   assert.deepEqual(calls.fetch, ['/series-tree?category=main_library&category=hoard']);
   assert.deepEqual(JSON.parse(JSON.stringify(context.state.ui.seriesTree)),
     [{ mbid: 's1', name: 'Cendrel Projects', kind: 'series' }]);
@@ -1638,32 +1680,58 @@ function loadTreeSwitch({ view = { selected_artist: 'Mavra', selected_series: ''
   assert.deepEqual(calls.fetchAndRender, []);
   assert.equal(calls.pushState, 0);
   assert.equal(context.state.view.selected_artist, 'Mavra');
-  assert.equal(context.state.view.selected_series, '');
-  assert.ok(calls.renderSidebar >= 2);
+  assert.ok(calls.renderSidebar >= 2, 'drawn at once, then with the loaded tree');
 
-  context.openNavigationTree('artists');
-  assert.equal(context.showsSeriesTree(), false);
-  assert.equal(foldButton.getAttribute('aria-label'), 'Collapse Artist Tree');
+  click(expanded[0]);
+  assert.equal(context.state.ui.libraryNavigationMode, 'artists');
+  assert.equal(artistList.dataset.navigationTree, 'artists');
+  click(expanded[1]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.fetch.length, 1, 'the same library shows the tree it already read');
+  context.state.status.inventory_mutation_revision = 8;
+  click(expanded[0]);
+  click(expanded[1]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.fetch.length, 2, 'a changed library reads the tree again');
   assert.deepEqual(calls.fetchAndRender, []);
+});
+
+test('the folded rail\'s Series button opens the Series tree in place and unfolds it, as Custom Collections does', async () => {
+  const { context, calls, compact, pressed } = loadSeriesMode({ artistTreeFolded: true });
+  assert.equal(context.handleArtistsDrawerClick({ target: compact[1], preventDefault() {} }), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(context.state.ui.libraryNavigationMode, 'series');
+  assert.equal(context.state.ui.artistTreeFolded, false);
+  assert.deepEqual(pressed(compact), ONLY_SERIES);
+  assert.deepEqual(calls.fetchAndRender, []);
+});
+
+test('the tree follows a Series gallery like a collection page: a reload or link to a series opens the Series mode', () => {
+  const { context } = loadSeriesMode({ view: { selected_series: 's1', series_sidebar: [] } });
+  const modes = [];
+  context.setLibraryNavigationMode = async (mode) => { modes.push(mode); context.state.ui.libraryNavigationMode = mode; };
+  assert.equal(context.libraryNavigationModeForMainPanel(), 'series');
+  assert.equal(context.syncLibraryNavigationToMainPanel(), true);
+  assert.deepEqual(modes, ['series']);
+  // The rail may show another tree while the series stays on screen.
+  context.state.ui.libraryNavigationMode = 'artists';
+  assert.equal(context.syncLibraryNavigationToMainPanel(), false);
+  // An artist in the gallery brings the Artists tree back; the Series view itself is left alone.
+  context.state.ui.libraryNavigationMode = 'series';
+  context.state.view = { selected_artist: 'Mavra', selected_series: '' };
+  assert.equal(context.syncLibraryNavigationToMainPanel(), true);
+  assert.deepEqual(modes, ['series', 'artists']);
+});
+
+test('a phone\'s drawer shows the Series mode like the other two', async () => {
+  const { context, calls, expanded, pressed, navigationHeading } = loadSeriesMode({ isMobile: true });
+  context.handleLibraryNavigationClick({ target: expanded[1], detail: 0, preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(context.state.ui.libraryNavigationMode, 'series');
+  assert.equal(navigationHeading.textContent, 'Series');
+  assert.deepEqual(pressed(expanded), ONLY_SERIES);
   assert.equal(calls.fetch.length, 1);
-  assert.equal(context.state.view.selected_artist, 'Mavra');
-})();
-
-{
-  // A Series view open in the gallery stays open when the artists come back.
-  const { context, calls } = loadTreeSwitch({ view: { selected_series: 's1', series_sidebar: [] } });
-  context.state.ui.navigationTree = 'series';
-  context.openNavigationTree('artists');
-  assert.equal(context.state.view.selected_series, 's1');
-  assert.deepEqual(calls.fetchAndRender, []);
-}
-
-{
-  // A phone keeps its artists drawer whatever was chosen on a desktop.
-  const { context } = loadHelper({ isMobile: true });
-  context.state.ui.navigationTree = 'series';
-  assert.equal(context.showsSeriesTree(), false);
-}
+});
 
 // Request-capture contract (tests/ci/bounded-interactions.json): the catalog URL is built from the view, so the
 // guard cannot read it statically. Any number of concurrent redraws asking for one view share a single request to

@@ -977,6 +977,7 @@
         "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/trigger-anchor.js",
+        "js/runtime/view-state-helpers.js",
         "js/runtime/view-value-helpers.js"
       ],
       "hostReads": []

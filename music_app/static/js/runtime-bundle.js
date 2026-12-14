@@ -1274,7 +1274,6 @@ function resolveRuntimeSeriesFields(source, base) {
   return {
     selected_series: normalizeRuntimeString(from.selected_series, ''),
     series: isRuntimePlainObject(from.series) ? { ...from.series } : null,
-    series_sidebar: cloneRuntimeArray(from.series_sidebar, []),
   };
 }
 
@@ -5227,39 +5226,38 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
   return html;
 }
 
-// The Series tree (approved mockups 2 and 4B): the artist tree's own items in two groups,
-// Series then Featured In, each under a collapsible heading made from the same item and never
-// selected. A separator comes before Featured In where NavigationTree draws one.
-const SERIES_TREE_GROUPS = [['series', 'Series'], ['featured_in', 'Featured In']];
-
-// A Series view brings its own tree; any other gallery shows the one the Series button loaded.
-function resolveSeriesTreeItems(view = state.view) {
-  const items = String(view?.selected_series || '') ? view.series_sidebar : state.ui?.seriesTree;
-  return Array.isArray(items) ? items : [];
+// The Series tree (approved mockups 2 and 4B, owner 2026-12-14: one "Series" heading): the artist tree's own items,
+// the series directly under the panel's heading, then a separator (where NavigationTree draws one) and Featured In
+// under a collapsible heading made from the same item and never selected.
+// The tree is the Series mode's own read for every gallery, a series gallery included (null until it is read).
+function resolveSeriesTreeItems() {
+  return Array.isArray(state.ui?.seriesTree) ? state.ui.seriesTree : null;
 }
 
 function buildSeriesSidebarHtml(view = {}, collapsedGroups = state.ui?.seriesTreeCollapsedGroups || {}) {
   const tree = window.NavigationTree;
-  const series = resolveSeriesTreeItems(view);
+  const items = resolveSeriesTreeItems();
+  if (items === null) return tree.renderSkeleton?.({ count: 4 }) || '';
   const selected = String(view.selected_series || '');
-  // The artist tree's own fold arrow, turned to show whether a group is open.
-  const chevron = document.getElementById('artist-tree-fold-button')?.querySelector?.('svg')?.outerHTML || '';
   const browse = { surface_request: 'albums', visible_library_categories: view.visible_library_categories };
-  return SERIES_TREE_GROUPS.reduce((html, [kind, label]) => {
-    const members = series.filter((item) => (item.kind === 'featured_in' ? 'featured_in' : 'series') === kind);
-    if (!members.length) return html;
-    const collapsed = collapsedGroups[kind] === true;
-    const separator = html && typeof tree.renderSeparator === 'function' ? tree.renderSeparator({ label }) : '';
-    return html + separator + tree.renderItem({
-      label, key: `series-group:${kind}`, action: true, variant: 'panel', expanded: !collapsed,
-      className: 'navigation-tree-group-heading', attributes: { 'data-series-tree-group': kind },
+  const rows = (members) => members.map((item) => tree.renderItem({
+    label: item.name, href: buildUrl({ ...browse, selected_series: item.mbid }), key: `series:${item.mbid}`,
+    count: item.count, selected: item.mbid === selected,
+    attributes: { 'data-nav': '1', 'data-sidebar-series': item.mbid },
+  })).join('');
+  const series = rows(items.filter((item) => item.kind !== 'featured_in'));
+  const featured = items.filter((item) => item.kind === 'featured_in');
+  if (!featured.length) return series;
+  const collapsed = collapsedGroups.featured_in === true;
+  // The artist tree's own fold arrow, turned to show whether the group is open.
+  const chevron = document.getElementById('artist-tree-fold-button')?.querySelector?.('svg')?.outerHTML || '';
+  const label = 'Featured In';
+  return series + (series && typeof tree.renderSeparator === 'function' ? tree.renderSeparator({ label }) : '')
+    + tree.renderItem({
+      label, key: 'series-group:featured_in', action: true, variant: 'panel', expanded: !collapsed,
+      className: 'navigation-tree-group-heading', attributes: { 'data-series-tree-group': 'featured_in' },
       trailingHtml: chevron && `<span class="navigation-tree-group-heading__chevron">${chevron}</span>`,
-    }) + (collapsed ? '' : members.map((item) => tree.renderItem({
-      label: item.name, href: buildUrl({ ...browse, selected_series: item.mbid }), key: `series:${item.mbid}`,
-      count: item.count, selected: item.mbid === selected,
-      attributes: { 'data-nav': '1', 'data-sidebar-series': item.mbid },
-    })).join(''));
-  }, '');
+    }) + (collapsed ? '' : rows(featured));
 }
 
 // Sidebar artist lists are replaced, never edited in place, so each list's
@@ -8840,25 +8838,8 @@ function holdSearchPendingRail(searching) {
   }
 }
 
-// The Series tree replaces the artists once the rail chose it (approved mockup 2:
-// the tree switches, the gallery stays).
+// The Series mode's tree (approved mockup 2: the tree switches, the gallery stays).
 function renderSeriesSidebar(el, view) {
-  const series = typeof showsSeriesTree === 'function' && showsSeriesTree();
-  const kind = series ? 'series' : 'artists';
-  // The heading and fold button change only when the tree does; a scroll frame reads neither.
-  if (el.dataset.navigationTree !== kind) {
-    const heading = document.getElementById('library-navigation-heading');
-    const label = series ? 'Series' : 'Artists';
-    if (heading && heading.textContent !== label) heading.textContent = label;
-    const fold = document.getElementById('artist-tree-fold-button');
-    const foldLabel = series ? 'Collapse Series Tree' : 'Collapse Artist Tree';
-    if (fold && fold.getAttribute('aria-label') !== foldLabel) {
-      fold.setAttribute('aria-label', foldLabel);
-      fold.setAttribute('title', foldLabel);
-    }
-    el.dataset.navigationTree = kind;
-  }
-  if (!series) return false;
   const html = buildSeriesSidebarHtml(view);
   if (el.dataset.sidebarStructureSignature !== html) {
     el.innerHTML = html;
@@ -8866,7 +8847,6 @@ function renderSeriesSidebar(el, view) {
     el.dataset.sidebarStructureSignature = html;
     el.albumHavenSidebarVirtualWindow = null;
   }
-  return true;
 }
 
 function renderSidebar() {
@@ -8886,8 +8866,8 @@ function renderSidebar() {
     }
     return;
   }
-  // Series share the Artists tree's slot, so they render only while the Artists mode is shown.
-  if (renderSeriesSidebar(el, v)) {
+  if (state.ui.libraryNavigationMode === 'series') {
+    renderSeriesSidebar(el, v);
     if (!state.ui?.pendingGallerySearch) releaseSearchPendingRail();
     return;
   }
@@ -11292,15 +11272,14 @@ function openGalleryArtistInfo(anchor) {
   if (overlay) openGalleryMainSurface(`artist:${artist}`, anchor, overlay, 'left');
 }
 
-// A SERIES or FEATURED IN link in album details opens that series' gallery (approved 1B, 4A),
-// in the Series tree.
+// A SERIES or FEATURED IN link in album details opens that series' gallery (approved 1B, 4A); the side bar follows
+// it into the Series mode.
 function openSeriesGallery(mbid) {
-  state.ui.navigationTree = 'series';
   const navigate = () => {
     const view = state.view || {};
     // The series gallery already shown stays: only its tree is brought up.
     if (resolveViewSurface(view) === 'albums' && resolveViewSeries(view) === mbid && isMountedViewSettled()) {
-      renderSidebar();
+      void setLibraryNavigationMode('series');
       return;
     }
     fetchAndRender(buildUrl({
@@ -11321,8 +11300,8 @@ function openSeriesGallery(mbid) {
 }
 
 // The Series tree menu's choice (5B): Series, Featured In, or null for the
-// MusicBrainz default. Once saved the tree regroups in place: a Series view reloads (its
-// header names the kind), any other gallery stays and only the tree is read again.
+// MusicBrainz default. Once saved the tree is read again and regroups in place; a Series view
+// also reloads (its header names the kind), any other gallery stays.
 async function saveSeriesKind(mbid, kind) {
   try {
     const response = await fetch(`/api/musicbrainz/series/${encodeURIComponent(mbid)}/kind`, {
@@ -11334,9 +11313,10 @@ async function saveSeriesKind(mbid, kind) {
     showToast(error?.message || 'The series could not be saved.', 'error', 3200);
     return false;
   }
-  return String(state.view?.selected_series || '')
-    ? refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true })
-    : loadSeriesTree();
+  const tree = loadSeriesTree({ fresh: true });
+  if (!String(state.view?.selected_series || '')) return tree;
+  const [, reloaded] = await Promise.all([tree, refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true })]);
+  return reloaded;
 }
 
 // A click or drag release on the track picks the nearest position; elsewhere on the row it steps right, wrapping.
@@ -11590,7 +11570,6 @@ function initGalleryMain() {
 function openSeriesViewFromLocation() {
   const locationState = typeof parseBrowserUrlState === 'function' ? parseBrowserUrlState(window.location.href) : {};
   if (typeof resolveViewSeries === 'function' && resolveViewSeries(locationState) && !state.view.selected_series) {
-    state.ui.navigationTree = 'series';
     void fetchAndRender(buildUrl(locationState), false);
   }
 }
@@ -17718,22 +17697,30 @@ function installMobileLibraryModeRailGestures() {
   }, { passive: true });
 }
 
+// The library navigation modes: each names its tree's heading (MusicBrainz Series, D2 S6, is the third).
+const LIBRARY_NAVIGATION_MODE_HEADINGS = { artists: 'Artists', series: 'Series', 'custom-collections': 'Custom Collections' };
+
+function normalizeLibraryNavigationMode(mode) {
+  return Object.hasOwn(LIBRARY_NAVIGATION_MODE_HEADINGS, mode) ? mode : 'artists';
+}
+
+function libraryNavigationFoldLabel(mode = state.ui?.libraryNavigationMode) {
+  return mode === 'series' ? 'Collapse Series Tree' : 'Collapse Artist Tree';
+}
+
 function syncLibraryNavigationModePresentation(mode) {
-  const normalized = mode === 'custom-collections' ? mode : 'artists';
-  // A Series tree (MusicBrainz D2 S6) sits in the Artists mode's slot; the folded rail's Series button is then the
-  // selected one instead of Artist Tree.
-  const series = normalized === 'artists' && showsSeriesTree();
+  const normalized = normalizeLibraryNavigationMode(mode);
   const heading = document.getElementById('library-navigation-heading');
-  if (heading) heading.textContent = normalized === 'custom-collections' ? 'Custom Collections' : series ? 'Series' : 'Artists';
+  if (heading) heading.textContent = LIBRARY_NAVIGATION_MODE_HEADINGS[normalized];
+  const fold = document.getElementById('artist-tree-fold-button');
+  const foldLabel = libraryNavigationFoldLabel(normalized);
+  fold?.setAttribute('aria-label', foldLabel);
+  fold?.setAttribute('title', foldLabel);
   document.querySelectorAll?.('[data-library-navigation-mode]').forEach((button) => {
-    const selected = button.getAttribute('data-library-navigation-mode') === normalized
-      && !(series && button.id === 'artist-tree-navigation-button');
+    const selected = button.getAttribute('data-library-navigation-mode') === normalized;
     button.setAttribute('aria-pressed', selected ? 'true' : 'false');
     button.classList?.toggle?.('is-active', selected);
   });
-  const seriesButton = document.getElementById('series-tree-navigation-button');
-  seriesButton?.setAttribute('aria-pressed', series ? 'true' : 'false');
-  seriesButton?.classList?.toggle?.('is-active', series);
 }
 
 // The tree lists collection names and counts from their own bounded request. It never
@@ -17745,7 +17732,7 @@ const customCollectionCatalogs = new Map();
 const customCollectionCatalogRequests = new Map();
 let customCollectionCatalogGeneration = 0;
 
-function customCollectionInventoryRevision() {
+function libraryInventoryRevision() {
   const revision = Number(state.status?.inventory_mutation_revision);
   return Number.isSafeInteger(revision) ? revision : null;
 }
@@ -17938,7 +17925,7 @@ function loadCustomCollectionCatalog({ fresh = false, view = state.view || {} } 
   const cached = customCollectionCatalogs.get(key);
   if (!fresh && cached) return Promise.resolve(cached.collections);
   const generation = customCollectionCatalogGeneration;
-  const revision = customCollectionInventoryRevision();
+  const revision = libraryInventoryRevision();
   const promise = (async () => {
     let payload = null;
     // A search's tree waits while the server is still building the stored Loose Tracks list (owner 2026-11-21):
@@ -17983,19 +17970,23 @@ function libraryLooseTracksPageOpen() {
 }
 
 // Owner 2026-11-18: the side bar follows the main panel, from this one place. A Loose Tracks or collection page on
-// screen means the Custom Collections tree with that row selected (the Artists tree then selects nothing); the
-// gallery means the Artists tree with the gallery's artist selected. A search that found no artist keeps the tree
+// screen means the Custom Collections tree with that row selected (the Artists tree then selects nothing); a Series
+// gallery means the Series tree with that series selected; any other gallery means the Artists tree with the
+// gallery's artist selected. A search that found no artist keeps the tree
 // shown, because its best match may be a collection, which opens next. It acts only when the main panel changes,
 // so the rail buttons can still show the other tree until then.
 function libraryNavigationMainPanelKey(view = state.view || {}) {
   if (libraryLooseTracksPageOpen()) {
     return `page:${String(state.ui?.nonAlbumCollectionName || '').trim()}|${String(view.query || '').trim()}`;
   }
+  const series = resolveViewSeries(view);
+  if (series) return `series:${series}`;
   return `gallery:${String(view.query || '').trim()}|${String(view.selected_artist || '').trim()}|${view.all_artists_active ? 1 : 0}`;
 }
 
 function libraryNavigationModeForMainPanel(view = state.view || {}) {
   if (libraryLooseTracksPageOpen()) return 'custom-collections';
+  if (resolveViewSeries(view)) return 'series';
   const searchWithoutArtist = String(view.query || '').trim()
     && !String(view.selected_artist || '').trim()
     && !(Array.isArray(view.artists_sidebar) && view.artists_sidebar.length);
@@ -18110,14 +18101,20 @@ function renderCustomCollectionNavigation(collections, { failure = '' } = {}) {
 }
 
 async function setLibraryNavigationMode(mode) {
-  const normalized = mode === 'custom-collections' ? mode : 'artists';
+  const normalized = normalizeLibraryNavigationMode(mode);
   const switched = state.ui.libraryNavigationMode !== normalized;
   state.ui.libraryNavigationMode = normalized;
   syncLibraryNavigationModePresentation(normalized);
-  if (normalized === 'artists') {
+  if (normalized !== 'custom-collections') {
     const list = document.getElementById('sidebar-list');
-    if (list) list.dataset.navigationTree = 'artists';
+    if (list) list.dataset.navigationTree = normalized;
     renderSidebar();
+    // Like Custom Collections, only a switch shows the auto-hidden view rail, and the Series tree is read again only
+    // for other categories or a changed library.
+    if (normalized === 'series') {
+      if (switched) setDesktopLibraryModeRailVisible(true);
+      if (state.ui.seriesTreeKey !== seriesTreeKey()) await loadSeriesTree();
+    }
     return normalized;
   }
   const key = customCollectionCatalogUrl().search;
@@ -18126,7 +18123,7 @@ async function setLibraryNavigationMode(mode) {
   // Only a switch to this tree shows the auto-hidden view rail; redraws leave it as it is (audit 2026-11-18).
   if (switched) setDesktopLibraryModeRailVisible(true);
   // The server is asked again only when this search has no catalog or the library changed since it was loaded.
-  if (cached && cached.revision === customCollectionInventoryRevision()) {
+  if (cached && cached.revision === libraryInventoryRevision()) {
     prefetchShownCustomCollectionArtwork(cached.collections);
     return normalized;
   }
@@ -18157,8 +18154,6 @@ function handleLibraryNavigationClick(event) {
       setMobileLibraryModeRailVisible(true);
       if (Number(event.detail || 0) > 0) modeButton.blur?.();
     }
-    // A chosen view leaves a Series tree; only the rail's Series button opens one.
-    state.ui.navigationTree = 'artists';
     void setLibraryNavigationMode(modeButton.getAttribute('data-library-navigation-mode'));
     return true;
   }
@@ -18297,7 +18292,7 @@ function syncArtistTreeFoldVisibility(options = {}) {
   if (button) {
     button.hidden = !canFold || isFolded;
     button.setAttribute('aria-expanded', isFolded ? 'false' : 'true');
-    const label = showsSeriesTree() ? 'Collapse Series Tree' : 'Collapse Artist Tree';
+    const label = libraryNavigationFoldLabel();
     button.setAttribute('aria-label', label);
     button.setAttribute('title', label);
   }
@@ -18424,37 +18419,40 @@ function scheduleArtistTreeResizeAfterTransition(onSettled = null) {
   cancelPendingArtistTreeResize = cleanup;
 }
 
-// MusicBrainz Delivery 2, S6: the navigation tree lists series once the rail's Series button
-// (or a series opened from album details) chose it. A phone's drawer keeps its artists (how a
-// phone reaches the Series list is open).
-function showsSeriesTree() {
-  return state.ui.navigationTree === 'series' && !isArtistsDrawerMobileViewport();
-}
-
-// The folded rail's Series and Artist Tree buttons switch the tree and unfold it; the gallery
-// keeps what it shows and nothing in the tree is newly selected.
-function openNavigationTree(kind) {
-  state.ui.navigationTree = kind === 'series' ? 'series' : 'artists';
-  if (kind === 'series') void loadSeriesTree();
-  // Series share the Artists tree's slot: leaving Custom Collections redraws the tree and marks the rail buttons.
-  void setLibraryNavigationMode('artists');
-  syncArtistTreeFoldVisibility();
-  if (state.ui.artistTreeFolded) toggleArtistTreeFold();
-}
-
-// The Series tree for any gallery; a Series view brings its own.
-async function loadSeriesTree() {
+// The Series mode's tree, the same for every gallery: read for the shown categories and kept until they or the
+// library change.
+function seriesTreeParams() {
   const params = new URLSearchParams();
   (state.view?.visible_library_categories || []).forEach((category) => params.append('category', category));
-  try {
-    const response = await fetch(`/series-tree?${params}`, { headers: { Accept: 'application/json' } });
-    if (!response.ok) return false;
-    state.ui.seriesTree = (await response.json()).series_sidebar || [];
-  } catch (_error) {
-    return false;
-  }
-  if (showsSeriesTree()) renderSidebar();
-  return true;
+  return params;
+}
+
+function seriesTreeKey() {
+  return `${seriesTreeParams()}|${libraryInventoryRevision()}`;
+}
+
+// Redraws asking for the same tree share one request; `fresh` (a saved series kind) always asks again.
+let seriesTreeRequest = null;
+
+function loadSeriesTree({ fresh = false } = {}) {
+  const key = seriesTreeKey();
+  if (!fresh && seriesTreeRequest?.key === key) return seriesTreeRequest.promise;
+  const promise = (async () => {
+    try {
+      const response = await fetch(`/series-tree?${seriesTreeParams()}`, { headers: { Accept: 'application/json' } });
+      if (!response.ok) return false;
+      state.ui.seriesTree = (await response.json()).series_sidebar || [];
+      state.ui.seriesTreeKey = key;
+    } catch (_error) {
+      return false;
+    } finally {
+      if (seriesTreeRequest?.promise === promise) seriesTreeRequest = null;
+    }
+    if (state.ui.libraryNavigationMode === 'series') renderSidebar();
+    return true;
+  })();
+  seriesTreeRequest = { key, promise };
+  return promise;
 }
 
 // `instant` skips the rail animation: a search that opens the tree must not render its
@@ -18561,12 +18559,6 @@ function toggleArtistsDrawer() {
 }
 
 function handleArtistsDrawerClick(event) {
-  const seriesButton = event.target.closest('[data-open-series-tree="1"]');
-  if (seriesButton) {
-    event.preventDefault();
-    openNavigationTree('series');
-    return true;
-  }
   const modeRailAnchor = event.target.closest('[data-reveal-library-mode-rail="1"]');
   if (modeRailAnchor) {
     event.preventDefault();
@@ -18579,12 +18571,8 @@ function handleArtistsDrawerClick(event) {
   if (foldButton) {
     event.preventDefault();
     const mode = foldButton.getAttribute?.('data-library-navigation-mode');
-    // The folded rail's Artist Tree button turns a Series tree back into the artists (and unfolds it).
-    if (mode === 'artists' && showsSeriesTree()) openNavigationTree('artists');
-    else {
-      if (mode && typeof setLibraryNavigationMode === 'function') void setLibraryNavigationMode(mode);
-      toggleArtistTreeFold();
-    }
+    if (mode && typeof setLibraryNavigationMode === 'function') void setLibraryNavigationMode(mode);
+    toggleArtistTreeFold();
     return true;
   }
 
@@ -22327,7 +22315,7 @@ function showArtistTreeContextMenu(x, y, artist) {
 // Right-clicking a series in the Series tree (5B): Series or Featured In,
 // its current kind disabled; the MusicBrainz default comes back only after an owner's choice.
 function showSeriesTreeContextMenu(x, y, mbid) {
-  const series = resolveSeriesTreeItems().find((item) => item.mbid === mbid);
+  const series = (resolveSeriesTreeItems() || []).find((item) => item.mbid === mbid);
   if (!series) return false;
   const choice = (kind, label) => `<button type="button" class="album-card-context-menu-item" data-series-tree-kind="${kind}"${series.kind === kind ? ' disabled aria-disabled="true"' : ''}>${label}</button>`;
   openTreeContextMenu(x, y, choice('series', 'Mark as Series') + choice('featured_in', 'Mark as Featured In')

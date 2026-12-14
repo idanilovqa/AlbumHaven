@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.55 - 2026-12-13
+
+- Tests only, no change to the app: the offline check for an artist never opened (FTC-IAR-W10) now explains itself when it fails. Once in CI, opening such an artist offline showed the saved all-artists gallery instead of the Offline message, and the failure said only that the message was missing. Now, if that happens again, the test saves a small report of what the page was answered with: whether the browser was offline, which service worker ran, what the saved copy held for that address, which page the copy served, and what the gallery chose to show. The check itself is unchanged.
+
 ## 0.12.43 - 2026-12-13
 
 - Tests: when the wait for an idle scan and cover refresh, or for a finished incremental scan, times out, the failure now shows the last server status. It used to print the source code of the function meant to build that message (FTC-ALBUM-DETAILS-023).

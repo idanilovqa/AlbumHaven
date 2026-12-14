@@ -281,7 +281,8 @@ export class GalleryPage extends BasePage {
     this.appCopyNoticeShortText = this.appCopyOfflineNotice.locator('.app-bar-offline__short .offline-notice__text');
     // A view the server could not be reached for: its OfflineNotice in place of the albums, and the
     // line ending a kept gallery that cannot load more.
-    this.unreachable = page.locator('[data-gallery-unreachable] [data-offline-notice]');
+    this.unreachableView = page.locator('[data-gallery-unreachable]');
+    this.unreachable = this.unreachableView.locator('[data-offline-notice]');
     // v004: the centered message's "Offline" or "Server unavailable" title (with the small cloud) and
     // its detail line.
     this.unreachableTitle = this.unreachable.locator('.offline-notice__title');

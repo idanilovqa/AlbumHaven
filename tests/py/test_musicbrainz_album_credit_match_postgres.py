@@ -50,12 +50,12 @@ def _set_match(connection, local_artist_id, state, source):
 
 
 class Client:
-    def __init__(self):
-        self.lookups = []
+    def __init__(self, canonical_name="Credited Artist"):
+        self.lookups, self.canonical_name = [], canonical_name
 
     def lookup_artist(self, mbid):
         self.lookups.append(mbid)
-        return {"classification": "matched", "artist": {"mbid": mbid, "canonical_name": "Credited Artist",
+        return {"classification": "matched", "artist": {"mbid": mbid, "canonical_name": self.canonical_name,
                                                         "artist_type": "Group", "country_code": "DE"}}
 
 
@@ -73,8 +73,8 @@ class AlbumJob:
         self._real.queue_artist(local_artist_id)
 
 
-def _run(setup_url, release_repository, local_artist_id):
-    client = Client()
+def _run(setup_url, release_repository, local_artist_id, client=None):
+    client = client or Client()
     artists = MusicBrainzArtistEnrichmentProcessor(
         repository=MusicBrainzEnrichmentPostgresRepository(
             {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url)),
@@ -174,7 +174,7 @@ def _enrichment(setup_url):
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
 
 
-def _promoted(monkeypatch):
+def _promoted(monkeypatch, client=None):
     """Amberline, left to review with candidates, matched from its two albums' credits."""
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
@@ -187,7 +187,7 @@ def _promoted(monkeypatch):
         _decide(connection, "rel-cedar", [(CREDITED, "Amberline")], 1)
         _decide(connection, "rel-harbor", [(CREDITED, "Amberline")], 2)
     repository_d1 = _enrichment(setup_url)
-    _run(setup_url, repository, ids["amber"])
+    _run(setup_url, repository, ids["amber"], client)
     return setup_url, ids["amber"], repository_d1
 
 
@@ -281,3 +281,71 @@ def test_undo_leaves_a_match_changed_since_alone(monkeypatch):
     assert repository.list_album_credit_matches() == []
     match, problems, credit = _state(setup_url, artist_id)
     assert (match["decision_source"], match["artist_mbid"], credit) == ("manual", FEATURED, "undone")
+
+
+def test_an_artist_credited_under_its_own_name_is_matched_without_review(monkeypatch):
+    """Owner, 2026-12-14: the matcher's own match, with nothing left to confirm; its album-credit
+    row stays for Undo history."""
+    setup_url, artist_id, repository = _promoted(monkeypatch, Client("Amberline"))
+
+    match, problems, credit = _state(setup_url, artist_id)
+    assert (match["state"], match["decision_source"], match["artist_mbid"]) == ("matched", "automatic", CREDITED)
+    assert match["evidence_summary"].endswith("credits this artist, under this name.")
+    assert problems == [] and credit == "auto"
+    assert repository.list_album_credit_matches() == []
+    assert not [row for row in repository.list_artist_attention() if row["local_artist_id"] == artist_id]
+
+
+def test_the_owner_choosing_another_artist_undoes_a_same_name_match_for_good(monkeypatch):
+    setup_url, artist_id, repository = _promoted(monkeypatch, Client("Amberline"))
+    repository.assign_manual_match(
+        local_artist_id=artist_id, actor_account_id=_owner(setup_url),
+        artist={"mbid": FEATURED, "canonical_name": "Another"}, confidence=1, evidence_summary="Owner chose another.",
+        observed_at=NOW, request_ref="test")
+
+    match, _problems, credit = _state(setup_url, artist_id)
+    assert (match["decision_source"], match["artist_mbid"], credit) == ("manual", FEATURED, "undone")
+
+
+def _migrate_0397(setup_url):
+    from pathlib import Path
+    sql = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0397_settle_same_name_musicbrainz_album_credit_matches.sql").read_text(encoding="utf-8")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(sql)
+        return [(row["local_artist_id"], row["reason"]) for row in connection.execute(
+            "select local_artist_id, reason from ops.metadata_enrichment_jobs where job_kind = %s and state = 'queued'"
+            " order by local_artist_id", (JOB_KIND,))]
+
+
+def test_0397_compares_again_only_artists_with_a_match_still_to_confirm_and_then_settles_a_same_named_one(monkeypatch):
+    setup_url, artist_id, repository = _promoted(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+
+    assert _migrate_0397(setup_url) == [(artist_id, "album_credit_same_name")]
+    assert _migrate_0397(setup_url) == [(artist_id, "album_credit_same_name")]
+    assert _state(setup_url, artist_id)[2] == "unconfirmed"
+
+    # Its albums compared again: the credited artist now carries the local name.
+    client = Client("Amberline")
+    artists = MusicBrainzArtistEnrichmentProcessor(repository=repository, client=client,
+                                                   resolve_artist=lambda *a, **k: {}, now=lambda: NOW)
+    assert artists.match_from_album_credits(local_artist_id=artist_id) is False
+
+    match, problems, credit = _state(setup_url, artist_id)
+    assert client.lookups == [CREDITED] and credit == "auto" and problems == []
+    assert (match["state"], match["decision_source"], match["artist_mbid"]) == ("matched", "automatic", CREDITED)
+    assert match["evidence_summary"].endswith("under this name.")
+    assert repository.list_album_credit_matches() == []
+
+
+def test_an_unconfirmed_match_under_another_name_stays_to_confirm(monkeypatch):
+    setup_url, artist_id, repository = _promoted(monkeypatch)
+    artists = MusicBrainzArtistEnrichmentProcessor(repository=repository, client=Client(),
+                                                   resolve_artist=lambda *a, **k: {}, now=lambda: NOW)
+
+    assert artists.match_from_album_credits(local_artist_id=artist_id) is False
+    match, problems, credit = _state(setup_url, artist_id)
+    assert credit == "unconfirmed" and problems == ["musicbrainz_manual_review_required"]
+    assert [row["local_artist_id"] for row in repository.list_album_credit_matches()] == [artist_id]

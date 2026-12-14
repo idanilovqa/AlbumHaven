@@ -73,16 +73,22 @@ def test_a_collaboration_whose_albums_all_credit_one_member_matches_that_member(
 
 
 class Repository:
-    def __init__(self, evidence, undone_mbid=None, local_name="Amberline"):
+    def __init__(self, evidence, undone_mbid=None, local_name="Amberline", unconfirmed_mbid=None):
         self.evidence, self.undone_mbid, self.local_name, self.recorded = evidence, undone_mbid, local_name, []
+        self.unconfirmed_mbid, self.settled = unconfirmed_mbid, []
 
     def load_album_credit_evidence(self, *, local_artist_id):
         match, albums = self.evidence
-        return {"match": match, "albums": albums, "undone_mbid": self.undone_mbid, "local_name": self.local_name}
+        return {"match": match, "albums": albums, "undone_mbid": self.undone_mbid, "local_name": self.local_name,
+                "unconfirmed_mbid": self.unconfirmed_mbid}
 
     def record_automatic_outcome(self, **kwargs):
         self.recorded.append(kwargs)
         return {"protected": False}
+
+    def settle_album_credit_match(self, **kwargs):
+        self.settled.append(kwargs)
+        return True
 
 
 class Client:
@@ -232,3 +238,44 @@ def test_a_failed_album_job_matches_nothing():
     chain.process_next(worker_id="w")
 
     assert calls == ["artist", "album"]
+
+
+@pytest.mark.parametrize(("artist", "status"), [
+    # Owner, 2026-12-14: credited under the local artist's own name, the match is the matcher's alone.
+    ({"canonical_name": "Amberline"}, "auto"),
+    ({"canonical_name": "AMBERLINE!"}, "auto"),
+    ({"canonical_name": "Amberlijn", "aliases": [{"name": "Amberline"}]}, "auto"),
+    # Another name stays to confirm in Problematic Files.
+    ({"canonical_name": "Ambreline Ensemble"}, "unconfirmed"),
+])
+def test_a_credited_artist_named_as_the_local_artist_is_matched_without_review(artist, status):
+    repository = Repository((_automatic("manual_review"), [_album(1, AMBERLINE), _album(2, AMBERLINE)]))
+    client = Client({"classification": "matched", "artist": {"mbid": AMBER, **artist}})
+
+    assert _processor(repository, client).match_from_album_credits(local_artist_id=7) is True
+
+    [recorded] = repository.recorded
+    assert recorded["album_credit_status"] == status
+    assert ("under this name" in recorded["evidence_summary"]) is (status == "auto")
+
+
+def test_a_duo_credit_is_never_the_same_name_as_one_of_its_members():
+    repository = Repository((None, [_album(1, AMBERLINE)]), local_name="Amberline & Cedar Quay")
+    client = Client({"classification": "matched", "artist": {"mbid": AMBER, "canonical_name": "Amberline"}})
+
+    assert _processor(repository, client).match_from_album_credits(local_artist_id=7) is False
+    assert repository.recorded == []
+
+
+@pytest.mark.parametrize(("canonical_name", "settled"), [("Amberline", True), ("Ambreline Ensemble", False)])
+def test_an_unconfirmed_match_credited_under_the_artists_own_name_leaves_review(canonical_name, settled):
+    """A match the album credits made before the same-name rule: kept, and no longer to confirm
+    when its artist carries the local name; nothing is compared again (the match is unchanged)."""
+    repository = Repository((_automatic("matched"), [_album(1, AMBERLINE)]), unconfirmed_mbid=AMBER)
+    client = Client({"classification": "matched", "artist": {"mbid": AMBER, "canonical_name": canonical_name}})
+
+    assert _processor(repository, client).match_from_album_credits(local_artist_id=7) is False
+
+    assert repository.recorded == [] and client.lookups == [AMBER]
+    assert [(item["local_artist_id"], item["artist_mbid"]) for item in repository.settled] == (
+        [(7, AMBER)] if settled else [])

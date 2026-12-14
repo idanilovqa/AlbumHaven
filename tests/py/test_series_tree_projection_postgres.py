@@ -195,13 +195,27 @@ def test_a_new_builder_version_backfills_again(monkeypatch):
     assert _tree(setup_url)["series_sidebar"] == _live_tree(setup_url)
 
 
-def test_the_route_answers_with_the_projection_and_the_worker_step_fills_it(monkeypatch):
-    from music_app.services.series_tree_projection import SeriesTreeWorkerStep
+def test_with_the_musicbrainz_worker_off_the_tree_fills_in_the_background_pass_a_read_queues(monkeypatch):
+    """Owner default and Sandbox2: MusicBrainz enrichment is off. The tree's first read queues the
+    projections pass, which backfills it; the next read is the tree."""
+    from music_app.services import series_tree_projection
 
     setup_url, _albums = _seed_library(monkeypatch)
     browse = _browse(setup_url)
+    assert not browse._config.get("MUSICBRAINZ_ENRICHMENT_ENABLED")
+    assert not browse._config.get("MUSICBRAINZ_ENRICHMENT_WORKER_ENABLED")
     assert browse.build_series_tree(query_params=ALL) == {"series_sidebar": None, "indexing": {"done": 0, "total": 0}}
-    step = SeriesTreeWorkerStep(browse, now=lambda: datetime(2026, 12, 14, tzinfo=timezone.utc))
-    while step.process_next(worker_id="test").get("processed"):
-        pass
+    series_tree_projection.wait_for_background_work()
     assert browse.build_series_tree(query_params=ALL)["series_sidebar"] == _live_tree(setup_url)
+    # A large backlog of marks goes to the same pass, which leaves none.
+    monkeypatch.setattr(series_tree_projection, "INLINE_ALBUM_LIMIT", 0)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_release_group_series (release_group_mbid,"
+                           " series_mbid) values (%s, %s)", (PLAIN, CORVA))
+    assert _counts(setup_url)[CORVA] == 1
+    browse.build_series_tree(query_params=ALL)
+    series_tree_projection.wait_for_background_work()
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select count(*) as marks from library.series_tree_dirty_albums").fetchone()[
+            "marks"] == 0
+    assert _counts(setup_url)[CORVA] == 2

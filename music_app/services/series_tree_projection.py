@@ -9,21 +9,34 @@ gallery's own visibility and eligible-track rules, so a stored row equals what t
 counts. A series' name and kind are read live by key, so hiding or reclassifying one needs no mark.
 
 Before a builder version's one-time backfill completes, the tree answers with its progress. The
-backfill runs in keyed batches over the library's album decisions, as an idle step of the
-MusicBrainz worker, which also drains marks no read or save drain took.
+backfill runs in keyed batches over the library's album decisions in the background pass
+(``queue_maintenance``: the worker's projections lane, or this process's own thread), which then
+evaluates the marks no read took. A tree read or a save queues it; nothing waits on the
+MusicBrainz worker, which may be off.
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
-from functools import cache
 from datetime import datetime, timezone
+from functools import cache
+from threading import Lock
 from typing import Any
+
+from music_app.services.runtime_shutdown import create_daemon_executor
+
+_LOGGER = logging.getLogger(__name__)
 
 # Bump when a stored row changes for the same library data; a different version backfills again.
 BUILDER_VERSION = "1"
 # A read evaluates at most this many marked albums itself; a larger backlog is the drains'.
 INLINE_ALBUM_LIMIT = 50
 BATCH_SIZE = 500
+JOB_KIND = "series.tree_maintenance"
+
+_EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-series-tree")
+_QUEUED_LOCK = Lock()
+_QUEUED: set[str] = set()
 
 _LIBRARY_SQL = """
     select library.libraries.id as library_id
@@ -219,10 +232,12 @@ def _progress(state: Mapping[str, object]) -> dict[str, int]:
     return {"done": int(state.get("checked_albums") or 0), "total": int(state.get("total_albums") or 0)}
 
 
-def read_tree(connection: Any, query_params: Mapping[str, object] | None) -> dict[str, object]:
+def read_tree(connection: Any, query_params: Mapping[str, object] | None, *,
+              queue: Callable[[], None] = lambda: None) -> dict[str, object]:
     """The Series tree for the shown categories: ``{"series_sidebar": [...]}`` from the stored
-    counts, after evaluating the few albums marked since (a larger backlog is left to the drains);
-    before the backfill completes, ``{"series_sidebar": None, "indexing": progress}``."""
+    counts, after evaluating the few albums marked since (``queue`` hands a larger backlog to the
+    background pass); before the backfill completes, ``{"series_sidebar": None, "indexing":
+    progress}``, and the pass is queued."""
     from music_app.services.library_browse_postgres import _root_sidebar_params, _root_sidebar_view_state
 
     with connection.transaction():
@@ -231,9 +246,12 @@ def read_tree(connection: Any, query_params: Mapping[str, object] | None) -> dic
         if library_id is None:
             return {"series_sidebar": []}
         if not _ready(state):
+            queue()
             return {"series_sidebar": None, "indexing": _progress(state)}
         waiting = int(state.get("marks") or 0)
-        if 0 < waiting <= INLINE_ALBUM_LIMIT and _row(connection.execute(
+        if waiting > INLINE_ALBUM_LIMIT:
+            queue()
+        elif waiting and _row(connection.execute(
                 _TRY_LOCK_SQL, {"library_id": library_id}).fetchone()).get("locked"):
             _drain(connection, library_id, INLINE_ALBUM_LIMIT)
         rows = connection.execute(_TREE_SQL, {
@@ -271,21 +289,57 @@ def backfill_batch(connection: Any, *, limit: int = BATCH_SIZE, observed_at: dat
             "completed": progress["completed_at"] is not None}
 
 
-class SeriesTreeWorkerStep:
-    """The MusicBrainz worker's idle step: the backfill's next batch while it runs, then a batch
-    of the marks no read or save drain took."""
+def maintain(config: Mapping[str, object], *, report: Callable[[dict[str, object]], None] = lambda _step: None,
+             checkpoint: Callable[[], None] = lambda: None, now: Callable[[], datetime] | None = None) -> None:
+    """The background pass on one connection: the backfill's keyed batches until its completion
+    marker, then the marked albums, each batch its own transaction, until none wait."""
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
-    def __init__(self, repository: Any, *, now: Callable[[], datetime] | None = None,
-                 batch_size: int = BATCH_SIZE) -> None:
-        self._repository = repository
-        self._now = now or (lambda: datetime.now(timezone.utc))
-        self._batch_size = batch_size
+    clock = now or (lambda: datetime.now(timezone.utc))
+    with PostgresLibraryBrowseRepository(dict(config))._connect_to_database() as connection:
+        while (step := backfill_batch(connection, observed_at=clock())) is not None:
+            report(step)
+            checkpoint()
+        while drain(connection) >= BATCH_SIZE:
+            checkpoint()
 
-    def process_next(self, *, worker_id: str) -> dict[str, object]:
-        with self._repository._connect_to_database() as connection:
-            progress = backfill_batch(connection, limit=self._batch_size, observed_at=self._now())
-            if progress is not None:
-                return {"processed": True, "state": "succeeded", "series_tree_backfill": progress}
-            drained = drain(connection, limit=self._batch_size)
-        return {"processed": bool(drained), "state": "succeeded", "series_tree_drained": drained} if drained else {
-            "processed": False}
+
+def queue_maintenance(config: Mapping[str, object]) -> None:
+    """Queue the background pass: one keyed job upsert in worker mode (a waiting job absorbs this
+    request), else this process's single thread, once per database while one waits. Constant work."""
+    from music_app.worker import enqueue, web_runs_background
+
+    database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
+    if not database_url or config.get("SHARED_LIBRARY_BROWSE_ONLY"):
+        return
+    if not web_runs_background(config):
+        try:
+            enqueue(config, JOB_KIND, dedupe_key="local")
+        except Exception:
+            _LOGGER.warning("The Series tree pass could not be queued for the worker.", exc_info=True)
+        return
+    with _QUEUED_LOCK:
+        if database_url in _QUEUED:
+            return
+        _QUEUED.add(database_url)
+    _EXECUTOR.submit(_maintain_in_process, dict(config), database_url)
+
+
+def _maintain_in_process(config: dict[str, object], database_url: str) -> None:
+    with _QUEUED_LOCK:
+        _QUEUED.discard(database_url)  # from now on a request queues another pass for marks made meanwhile
+    try:
+        maintain(config)
+    except Exception:
+        _LOGGER.warning("The Series tree pass failed; the next tree read or save queues it again.", exc_info=True)
+
+
+def run_maintenance_job(context: Any) -> None:
+    """The worker's pass (worker mode), its backfill progress on the job row."""
+    maintain(context.config, checkpoint=context.checkpoint,
+             report=lambda step: context.progress(albums_done=step["checked"], albums_total=step["total"]))
+
+
+def wait_for_background_work(timeout: float = 600) -> None:
+    """Tests: wait until a queued in-process pass has finished."""
+    _EXECUTOR.submit(lambda: None).result(timeout=timeout)

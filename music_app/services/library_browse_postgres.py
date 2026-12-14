@@ -3190,7 +3190,8 @@ class PostgresLibraryBrowseRepository:
         from music_app.services import series_tree_projection
 
         with self._connect_to_database() as connection:
-            return series_tree_projection.read_tree(connection, query_params)
+            return series_tree_projection.read_tree(
+                connection, query_params, queue=lambda: series_tree_projection.queue_maintenance(self._config))
 
     def build_search_payload(
         self,

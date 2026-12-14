@@ -20974,6 +20974,38 @@
       "proof": "static"
     },
     {
+      "id": "py:services/series_tree_projection.py#_maintain_in_process",
+      "action": "The Series tree pass in this process: the one-time keyed backfill, then marked albums, a batch per transaction",
+      "entrypoints": [
+        "py:music_app/services/series_tree_projection.py#_maintain_in_process:background:executor"
+      ],
+      "owners": [
+        "music_app/services/series_tree_projection.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/series_tree_projection.py#run_maintenance_job",
+      "action": "The Series tree pass on the worker's projections lane: the one-time keyed backfill, then marked albums",
+      "entrypoints": [
+        "py:music_app/services/series_tree_projection.py#run_maintenance_job:worker:job:job dynamic"
+      ],
+      "owners": [
+        "music_app/services/series_tree_projection.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/state.py#_drain_watcher_cover_refresh_queue",
       "action": "Refresh covers for albums the watcher added, reading only the queued albums",
       "entrypoints": [

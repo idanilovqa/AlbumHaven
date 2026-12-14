@@ -16,6 +16,10 @@ const ARTIST = 'ДДТ';
 const ALBUM = 'Студийные записи';
 const TRACK_COUNT = 16;
 const TOUCHED_TRACKS = new Set([1, 2, 3, 4]);
+// Tracks 1-4 are 1990 in the mixed-year fixture; functional-core tags every dated track 1999 since
+// fixtures-v1.0.32, so its restore leaves the files as the started image has them (P9-CI-033).
+const MIXED_TOUCHED_TRACK_YEAR = 1990;
+const touchedTrackYearFor = (profile) => (profile === 'functional-core' ? 1999 : MIXED_TOUCHED_TRACK_YEAR);
 const YEARLESS_TRACKS = new Set([9, 10, 11, 16]);
 const TYPO_TRACKS = new Set([5, 6, 7, 8, 12]);
 const TYPO_ARTIST = 'Ovderhead';
@@ -89,11 +93,11 @@ for filename in sorted(expected):
 print(json.dumps(records, ensure_ascii=True))
 `;
 
-function expectedFixtureRows({ typoArtistAlbum = false } = {}) {
+function expectedFixtureRows({ typoArtistAlbum = false, touchedTrackYear } = {}) {
   return Array.from({ length: TRACK_COUNT }, (_, index) => {
     const trackNumber = index + 1;
     const year = TOUCHED_TRACKS.has(trackNumber)
-      ? 1990
+      ? touchedTrackYear
       : YEARLESS_TRACKS.has(trackNumber)
         ? null
         : 1999;
@@ -165,6 +169,7 @@ export async function restoreDdtStudioRecordsFixture(
     platform = process.platform,
     pythonCommand = resolvePlaywrightPython(env),
     typoArtistAlbum = false,
+    touchedTrackYear = touchedTrackYearFor(env.ALBUM_HAVEN_FIXTURE_PROFILE),
   } = {},
 ) {
   const albumDirectory = resolveFixtureAlbumDirectory(env);
@@ -176,7 +181,7 @@ export async function restoreDdtStudioRecordsFixture(
       '-c',
       RESTORE_PHYSICAL_TAGS_SCRIPT,
       albumDirectory,
-      JSON.stringify(expectedFixtureRows({ typoArtistAlbum })),
+      JSON.stringify(expectedFixtureRows({ typoArtistAlbum, touchedTrackYear })),
     ],
     { encoding: 'utf8', windowsHide: true },
   );

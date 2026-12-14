@@ -984,6 +984,10 @@ def _better_than(entry: dict[str, object], evidence: dict[str, object]) -> bool:
         return True
     if album_rank(entry)[0] < album_rank(evidence)[0]:
         return False
+    if entry["title"] != "exact" and album_rank(entry)[:3] < album_rank(evidence)[:3]:
+        # Matching tracks are given up only for an exact title (a box set's disc named like the
+        # album), never for a near one (disc 1 of a set whose disc 2 has this album's tracks).
+        return False
     return TITLE_RANK[entry["title"]] < TITLE_RANK[evidence["title"]] or album_rank(entry) > album_rank(evidence)
 
 
@@ -1030,8 +1034,17 @@ def _match_release_titles(candidate, albums, names, mirror) -> None:
         # soundtrack) wins over a group that only contains its title.
         entry = _release_evidence(albums[index], *ranked[0])
         if _better_than(entry, evidence):
-            candidate["albums"][index] = {**entry, "alternatives": [
-                (_as_group(other), agreement) for other, agreement in ranked[1:1 + _MAX_ALTERNATIVE_GROUPS]]}
+            # The groups it replaces stay next in line: a release whose tracks differ falls
+            # back to them, not to nothing.
+            replaced = ([(evidence["group"], evidence["title"])] if evidence.get("group") else []) \
+                + list(evidence.get("alternatives") or [])
+            alternatives, seen = [], {entry["group"].get("id")}
+            for group, agreement in replaced + [(_as_group(other), agreement)
+                                                for other, agreement in ranked[1:1 + _MAX_ALTERNATIVE_GROUPS]]:
+                if group.get("id") not in seen:
+                    seen.add(group.get("id"))
+                    alternatives.append((group, agreement))
+            candidate["albums"][index] = {**entry, "alternatives": alternatives}
 
 
 def _match_tracks_alone(candidate, albums, mirror) -> None:

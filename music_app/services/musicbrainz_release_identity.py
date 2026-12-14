@@ -60,8 +60,10 @@ from music_app.services.tracklist_sections import (
 
 # 2: release groups and releases are looked up with the series they are part of (S6), so
 # decisions stored before that are made again. 3: tracklist sub-sections (S8). 4: the edition
-# whose track order matches the local files, and the track pairing.
-RELEASE_MATCHER_VERSION = 4
+# whose track order matches the local files, and the track pairing. 5: a partial or near title
+# the per-artist comparisons skipped is compared before its decision; a later pass never gives up
+# matching tracks for a near title, nor drops the groups it replaces.
+RELEASE_MATCHER_VERSION = 5
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
 _BASE_REQUESTS = 40
@@ -149,7 +151,7 @@ def _resolve(context: dict[str, object], albums: list[dict[str, object]], mirror
     # The artist matcher stops comparing an album once its year and track count agree; a
     # release is certain only on its tracks, so every titled album gets its tracklist.
     for album, evidence in zip(albums, candidate["albums"]):
-        if evidence.get("title") and evidence.get("level") and not (evidence.get("remote") or {}).get("tracks") \
+        if evidence.get("title") and not (evidence.get("remote") or {}).get("tracks") \
                 and _fetch_tracks(evidence, album, mirror) is None:
             break
 

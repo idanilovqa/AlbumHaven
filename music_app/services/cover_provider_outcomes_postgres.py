@@ -9,6 +9,9 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from music_app.services.cover_mutation import guarded_cover_transaction
+from music_app.services.postgres_connections import tcp_keepalives
+
 try:
     import psycopg
     from psycopg.rows import dict_row
@@ -22,7 +25,7 @@ SOURCE_FAMILY = "automatic_cover_provider_outcomes_v1"
 def _connect(url: str):
     if psycopg is None:
         raise RuntimeError("psycopg is required for provider outcomes")
-    return psycopg.connect(url, row_factory=dict_row)
+    return psycopg.connect(url, row_factory=dict_row, **tcp_keepalives(url))
 
 
 def persist_cover_provider_outcomes(
@@ -32,6 +35,7 @@ def persist_cover_provider_outcomes(
     album_key: object,
     outcomes: Mapping[str, Mapping[str, object]],
     connect=None,
+    commit_guard=None,
 ) -> None:
     """Upsert current provider outcomes for one album, scoped to bootstrap library."""
     url = str((config or {}).get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
@@ -39,7 +43,7 @@ def persist_cover_provider_outcomes(
         return
     connector = connect or _connect
     with connector(url) as connection:
-        with connection.transaction():
+        with guarded_cover_transaction(connection.transaction(), commit_guard):
             for provider, outcome in outcomes.items():
                 provider_name = str(provider or "unknown").strip().lower() or "unknown"
                 task_key = f"{album_id}:{provider_name}"

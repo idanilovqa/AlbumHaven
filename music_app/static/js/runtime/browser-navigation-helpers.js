@@ -25,6 +25,15 @@ function pushBrowserViewState(view) {
   } else {
     window.history.pushState({}, '', buildUrl(view));
   }
+  keepOpenLibraryPageInHistory();
+}
+
+// A view kept under an open Loose Tracks or collection page (a search cleared there, owner COLL-SEARCH-CLEAR-01)
+// is still that page's entry: its address and history state name the page, so Back, Forward and reload return to it.
+function keepOpenLibraryPageInHistory() {
+  if (typeof mobilePageState === 'undefined' || mobilePageState.restoring) return;
+  const page = mobilePageState.pages.at(-1);
+  if (page?.kind === 'non-album' && page.libraryWide) writeMobilePageHistory('replace');
 }
 
 function historyNavigationState() {
@@ -35,6 +44,7 @@ function historyNavigationState() {
 
 function replaceBrowserViewState(view) {
   window.history.replaceState(historyNavigationState(), '', buildUrl(view));
+  keepOpenLibraryPageInHistory();
 }
 
 // An entry loaded again keeps only the keys above.

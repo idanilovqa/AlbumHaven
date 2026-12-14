@@ -51,7 +51,7 @@ class NetworkChangePlaybackTest {
 
     /** All of this one arrives in the first seconds. */
     private val arrived = SyntheticTrack(tag = 4, frames = 30L * RATE)
-    private val ahpc = FakeAhpcServer(listOf(arriving, arrived)).also { it.encoded = true }
+    private val ahpc = FakeAhpcServer(listOf(arriving, arrived))
     private val origin = DeviceOrigin(ahpc).start()
     private val sinks = Collections.synchronizedList(mutableListOf<ClockedSink>())
     private val events = Collections.synchronizedList(mutableListOf<NativePlaybackEvent>())
@@ -185,7 +185,7 @@ fun waitUntil(what: String, timeoutMs: Long = 60_000, condition: () -> Boolean) 
 }
 
 /**
- * The fake codec of [FakeAhpcServer]'s encoded streams (f32le frames), decoded as
+ * The fake codec of every [FakeAhpcServer] stream (f32le frames), decoded as
  * [org.albumhaven.playback.decode.ThreadedEncodedDecoders] decodes: on a thread of its own, as far
  * as requested, reporting each piece on the playback thread through [post].
  */

@@ -9,6 +9,7 @@ from music_app.services.cache import (
     schedule_cache_updates_save_for_config,
 )
 from music_app.services.covers import find_cover_image, image_dimensions
+from music_app.services.utils import DISC_PART_FOLDER_NAME_RE
 from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers
 from music_app.services.exception_overrides import apply_exception_override
 from music_app.services.library import build_albums_from_file_cache
@@ -26,7 +27,6 @@ from music_app.services.scan_cache_persistence import ScanCachePublicationSupers
 from music_app.services.separate_releases import load_separate_release_keys
 
 
-_DISC_FOLDER_NAMES = {"cd1", "cd 1", "cd2", "cd 2", "disc1", "disc 1", "disc2", "disc 2"}
 _HYDRATION_FILE_ERROR_PATH_LIMIT = 1024
 _HYDRATION_FILE_ERROR_MESSAGE_LIMIT = 1000
 
@@ -178,14 +178,16 @@ def _path_exists_in_cached_directory(
     return file_names is not None and file_name in file_names
 
 
-def find_cover_for_track_folder(folder: Path, image_extensions: set[str]) -> Path | None:
+def find_cover_for_track_folder(
+    folder: Path, image_extensions: set[str], *, listing: tuple[Path, ...] | None = None,
+) -> Path | None:
+    """``listing`` is ``folder``'s entries when the caller has already listed it."""
     if folder is None or not folder.exists() or not folder.is_dir():
         return None
-    cover = find_cover_image(folder, image_extensions)
+    cover = find_cover_image(folder, image_extensions, listing=listing)
     if cover:
         return cover
-    folder_name = folder.name.strip().casefold()
-    if folder_name in _DISC_FOLDER_NAMES:
+    if DISC_PART_FOLDER_NAME_RE.fullmatch(folder.name.strip()):
         return find_cover_image(folder.parent, image_extensions)
     return None
 

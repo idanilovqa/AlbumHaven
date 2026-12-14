@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.43 - 2026-12-13
+
+- Tests: when the wait for an idle scan and cover refresh, or for a finished incremental scan, times out, the failure now shows the last server status. It used to print the source code of the function meant to build that message (FTC-ALBUM-DETAILS-023).
+
 ## 0.12.33 - 2026-12-13
 
 - Multi-root follow-on fixes from the Sandbox1 acceptance:

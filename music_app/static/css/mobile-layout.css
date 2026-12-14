@@ -757,6 +757,8 @@
 #utility-modal.is-mobile-page .utility-modal-body { overflow: visible; }
 #utility-modal.is-mobile-page .utility-detail { overflow: visible; }
 .mobile-loop-count { display: block; }
+/* An album page's genre ends the header's second line; a long line clips the genre, never the artist or year. */
+.mobile-page-genre { flex: none; margin-left: 6px; }
 .mobile-page-romanized { display: block; color: var(--muted); }
 /* Stacked and Editorial show it in the body identity instead; their pinned bar keeps its two lines. */
 .mobile-page-header[data-inline-album-layout="true"] .mobile-page-romanized { display: none; }

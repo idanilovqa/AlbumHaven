@@ -7920,6 +7920,9 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     return `<span class="album-details-header__tag${missingClass}">${escapeHtml(label)}</span>`;
   });
   const sourceMarkersHtml = String(config.sourceMarkersHtml || '');
+  // The album's genre (the gallery card's value) beside its type, in the violet tone: blue is the type's.
+  const genre = String(config.genre || '').trim();
+  const genreHtml = genre ? `<span class="ui-metadata-pill ui-metadata-pill--violet album-details-header__genre">${escapeHtml(genre)}</span>` : '';
   const tagHtml = sourceMarkersHtml + tagParts.join('');
   const compactIdentity = [artist, album, year].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
   const stackedPrimary = [artist, album].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
@@ -7929,9 +7932,9 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   const secondaryParts = secondaryValues
     .filter((part) => part.value)
     .map((part) => `<span${part.releaseType ? ' class="album-details-header__release-type"' : ''}>${part.value}</span>`);
-  const secondaryHtml = [...secondaryParts, sourceMarkersHtml, ...tagParts].join('');
+  const secondaryHtml = [...secondaryParts, genreHtml, sourceMarkersHtml, ...tagParts].join('');
   const primary = layout === 'classic_bar' ? compactIdentity : (layout === 'editorial_canvas' ? album : stackedPrimary);
-  return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${primary}</h3></div>${buildAlbumDetailsRomanizedArtistHtml(artistRomanized)}${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
+  return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${primary}</h3></div>${buildAlbumDetailsRomanizedArtistHtml(artistRomanized)}${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${genreHtml}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
 }
 
 // UI-ARTQ: the poor-art warning sits on the album art's top-right corner (desktop) or the album page
@@ -59769,6 +59772,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     alternativeTitles: album.musicbrainz_release?.alternative_titles,
     year: albumShownYear(album),
     releaseType: albumDetailsReleaseType(album),
+    genre: album.musicbrainz_genre,
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
     tags: [versionTabs ? '' : album.edition || '', missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
@@ -75763,6 +75767,8 @@ function mobilePageDescriptor(kind, album = null, options = {}) {
     subtitle,
     // J3: the artist's romanized name on its own line under the album page header.
     romanized: kind === 'album' && album && typeof albumDetailsRomanizedArtist === 'function' ? albumDetailsRomanizedArtist(album) : '',
+    // The album's genre after artist, year and length, in the violet tone Album Details uses for it.
+    genre: kind === 'album' ? String(album?.musicbrainz_genre || '').trim() : '',
     coverSrc: album && typeof albumHasDisplayCover === 'function' && albumHasDisplayCover(album) ? buildAlbumDisplayCoverUrl(album) : '', tab: kind === 'utilities' ? state.utility.activeTab : '' };
 }
 // An entry an earlier build wrote may name an album by its track paths: the one being loaded is rewritten
@@ -75816,6 +75822,7 @@ function syncMobilePageShell() {
     const summary = document.getElementById('mobile-page-summary');
     summary.textContent = active.subtitle;
     if (active.romanized) { const romanized = document.createElement('span'); romanized.className = 'mobile-page-romanized'; romanized.textContent = `(${active.romanized})`; summary.appendChild(romanized); }
+    if (active.genre) { const genre = document.createElement('span'); genre.className = 'ui-metadata-pill ui-metadata-pill--violet mobile-page-genre'; genre.textContent = active.genre; summary.append(' ', genre); }
     if (active.loopCount) { const count = document.createElement('span'); count.className = 'mobile-loop-count'; count.textContent = active.loopCount; summary.appendChild(count); }
   }
   syncAlbumHavenDocumentTitle();

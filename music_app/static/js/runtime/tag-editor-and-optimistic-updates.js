@@ -2679,6 +2679,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     alternativeTitles: album.musicbrainz_release?.alternative_titles,
     year: albumShownYear(album),
     releaseType: albumDetailsReleaseType(album),
+    genre: album.musicbrainz_genre,
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
     tags: [versionTabs ? '' : album.edition || '', missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,

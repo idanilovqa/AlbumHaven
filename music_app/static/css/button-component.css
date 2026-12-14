@@ -345,8 +345,10 @@ line-height: 1.2;
 white-space: nowrap;
 }
 .ui-metadata-pill--genre { background: #11202a; border: 1px solid #4199c3; color: #8bd9ff; }
-/* Country: owner-approved violet (2026-11-07). Text contrast 9.7:1 dark, 8.5:1 light. */
-.ui-metadata-pill--country {
+/* Country: owner-approved violet (2026-11-07). Text contrast 9.7:1 dark, 8.5:1 light. The violet tone also marks
+   an album's genre in Album Details, where blue is the album type's. */
+.ui-metadata-pill--country,
+.ui-metadata-pill--violet {
 --ui-metadata-pill-country-fill: #1c1730;
 --ui-metadata-pill-country-border: #8b6fd6;
 --ui-metadata-pill-country-ink: #cbb8ff;
@@ -354,7 +356,7 @@ background: var(--ui-metadata-pill-country-fill);
 border: 1px solid var(--ui-metadata-pill-country-border);
 color: var(--ui-metadata-pill-country-ink);
 }
-:root[data-appearance-mode='light'] .ui-metadata-pill--country {
+:root[data-appearance-mode='light'] :is(.ui-metadata-pill--country, .ui-metadata-pill--violet) {
 --ui-metadata-pill-country-fill: #f1ecfd;
 --ui-metadata-pill-country-ink: #4a2e99;
 }

@@ -13459,6 +13459,7 @@ def _album_detail_sql() -> str:
           library.local_albums.cover_path as album_cover_path,
           library.local_albums.library_id as album_library_id,
           library.local_albums.metadata as album_metadata,
+          __ALBUM_GENRE__,
           __ARTIST_MUSICBRAINZ_COLUMNS__
           (select array_agg(release_key) from library.separate_releases
            where library_id = library.local_albums.library_id) as separate_release_keys,
@@ -13628,6 +13629,10 @@ def _album_detail_sql() -> str:
     return query.replace(
         "__SPLIT_ALBUM_GROUPS__",
         _split_album_groups_cte_sql(),
+    ).replace(
+        # The gallery card's genre, which the Album Details header shows too.
+        "__ALBUM_GENRE__",
+        _album_genre_sql("library.local_albums.id"),
     ).replace(
         "__ARTIST_MUSICBRAINZ_COLUMNS__",
         _artist_musicbrainz_projection_columns_sql(),

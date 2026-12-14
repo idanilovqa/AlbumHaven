@@ -231,6 +231,16 @@ test('Album Details headers never render library source markers', () => {
   assert.match(html, /album-details-header__actions/);
 });
 
+test('the header shows the album genre beside its type in the violet tone, never the type\'s blue', () => {
+  const context = loadComponents();
+  for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
+    const header = context.buildAlbumDetailsHeaderHtml({ layout, artist: 'Sandy Alex G', album: 'Rocket', year: '2017', releaseType: 'Album', genre: 'indie <rock>' });
+    assert.match(header, /album-details-header__release-type">Album<\/span><span class="ui-metadata-pill ui-metadata-pill--violet album-details-header__genre">indie &lt;rock&gt;<\/span>/, layout);
+    assert.doesNotMatch(header, /ui-metadata-pill--genre/, layout);
+    assert.doesNotMatch(context.buildAlbumDetailsHeaderHtml({ layout, album: 'Rocket', releaseType: 'Album', genre: '  ' }), /album-details-header__genre/, layout);
+  }
+});
+
 test('UI-ARTQ: the poor-art warning leaves the header and sits on the album art', () => {
   const context = loadComponents();
   const header = context.buildAlbumDetailsHeaderHtml({ layout: 'classic_bar', artist: 'Sandy Alex G', album: 'Rocket', year: '2017', poorArtQuality: true });

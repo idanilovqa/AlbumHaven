@@ -313,7 +313,13 @@ test('FTC-COVERS-030 keeps a usable preview and exposes Retry when local full-si
       await expect.poll(() => fullSizeRetryUrls().length).toBe(2);
       const manualRetryUrl = fullSizeRetryUrls().at(-1);
       await coverTraffic.waitForResponse(manualRetryUrl);
-      const recoveredCheckpoint = await readDecodedImageCheckpoint(trackModalActions.trackModal.lightboxImage);
+      // The lightbox keeps the preview on screen while it decodes the retried
+      // full-size image off-screen, then swaps src. Decoding before that swap
+      // races it, so wait until the visible image shows the retried source.
+      const lightboxImage = trackModalActions.trackModal.lightboxImage;
+      await expect.poll(async () => new URL(await lightboxImage.getAttribute('src') || '', page.url()).href)
+        .toBe(manualRetryUrl);
+      const recoveredCheckpoint = await readDecodedImageCheckpoint(lightboxImage);
       const recoveredUrl = new URL(recoveredCheckpoint.src, page.url());
       expect(recoveredUrl.pathname).toBe(expectedFullUrl.pathname);
       expect(recoveredUrl.searchParams.get('size')).toBeNull();

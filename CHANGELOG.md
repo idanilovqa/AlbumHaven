@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.54 - 2026-12-13
+
+- Tests only, no change to the app: the check that the full-size cover view keeps a usable preview and recovers through Retry (FTC-COVERS-030) no longer inspects the picture a moment too early. After Retry, the app keeps the small preview on screen while it loads the full-size cover out of sight, then swaps it in. The test used to read the picture as soon as the download finished, so it sometimes caught the preview at the instant of the swap, and the browser reported "The source image cannot be decoded". It now waits until the full-size cover is the one on screen before it checks it. Every check is unchanged.
+
 ## 0.12.43 - 2026-12-13
 
 - Tests: when the wait for an idle scan and cover refresh, or for a finished incremental scan, times out, the failure now shows the last server status. It used to print the source code of the function meant to build that message (FTC-ALBUM-DETAILS-023).

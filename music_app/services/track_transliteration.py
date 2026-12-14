@@ -102,7 +102,7 @@ def _reads_in_latin(title: object, latin: object) -> bool:
 # not a truck; a bass, not a base; an intro, not an "Introduction". Whole words only: cutlet
 # applies an exception to a word its dictionary splits out.
 _LOANWORD_SPELLINGS = {"トラック": "track", "ベース": "bass", "イントロ": "intro"}
-# A middle dot between Japanese words reads as the space between them, not cutlet's "/".
+# A middle dot (・ or its half-width form) reads as a space, not cutlet's "/".
 _MIDDLE_DOT = re.compile("[・･]")
 
 

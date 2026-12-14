@@ -231,14 +231,14 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
                     asked: dict[tuple[str, str], object]) -> dict[str, object]:
     """The edition whose track order best matches the local files: the
     certainly matched release unless another release of its group is certain too and keeps
-    the local order better, or keeps it as well with a title in the script of the album's own
-    titles (those read from file names included), where the first choice's is not: a Latin
-    album is not shown a Japanese edition's title. Then the existing choice. Only same-length
+    the local order better, or keeps it as well with a title in the script of the album's title
+    (read from its folder when the tag is a placeholder), where the first choice's is not: a
+    Latin album is not shown a Japanese edition's title. Then the existing choice. Only same-length
     editions' tracklists are fetched, those whose title fits first, and only when the first
     choice is not in the local order or its title does not fit. One disc of a larger release is
     compared with its own medium and keeps its release."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
-    non_latin = has_non_latin_letters(album.get("title"), *(track.get("title") for track in tracks))
+    non_latin = has_non_latin_letters(album.get("title"))
 
     def fits(edition: dict[str, object]) -> bool:
         return has_non_latin_letters(edition.get("title")) == non_latin
@@ -264,7 +264,7 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
             if not candidate or not _CERTAIN_SIGNALS <= album_signals({"tracks": tracks}, {"tracks": remote}):
                 continue
             paired = pair_tracks(tracks, candidate)
-            # Track order first; then a title in the script of the album's own titles.
+            # Track order first; then a title in the script of the album's title.
             if (*_edition_rank(paired), fits(candidate)) > (*_edition_rank(best), fits(best_release)):
                 best_release, best = candidate, paired
             if settled(best, best_release):

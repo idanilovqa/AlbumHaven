@@ -99,12 +99,12 @@ class _Mirror:
         raise AssertionError(method)
 
 
-def _decide(local, chosen, editions, tracklists, *, remaining=100):
-    result = {"local_album_id": 1, "local_title": "The Book of Heavy Metal", "state": "release",
+def _decide(local, chosen, editions, tracklists, *, remaining=100, title="The Book of Heavy Metal"):
+    result = {"local_album_id": 1, "local_title": title, "state": "release",
               "release_group_mbid": GROUP, "release_mbid": CHOSEN, "disc_position": None, "signals": [],
               "diagnostic": None}
     mirror = _Mirror(editions, tracklists, remaining)
-    outcome = _complete([{"id": 1, "title": "The Book of Heavy Metal", "tracks": local}], [result], mirror,
+    outcome = _complete([{"id": 1, "title": title, "tracks": local}], [result], mirror,
                         {CHOSEN: chosen})
     return outcome["albums"][0], mirror.calls, outcome["releases"]
 
@@ -152,11 +152,18 @@ def test_among_reordered_editions_the_latin_title_wins_for_a_latin_album():
 
 
 def test_an_album_titled_in_another_script_keeps_its_own_scripts_edition_at_no_extra_request():
-    local = [{**track, "title": f"曲{track['track_number']}"} for track in _local()]
-    chosen = _release(CHOSEN, titles=[f"曲{number}" for number in range(1, 13)], title=JAPANESE_TITLE)
-    result, calls, _releases = _decide(local, chosen, [_edition(SECOND)], {SECOND: _release(SECOND)})
+    result, calls, _releases = _decide(_local(), _release(CHOSEN, title=JAPANESE_TITLE), [_edition(SECOND)],
+                                       {SECOND: _release(SECOND)}, title="ブック・オブ・ヘヴィ・メタル")
     assert result["release_mbid"] == CHOSEN
     assert [call[0] for call in calls] == ["lookup_release_group"]
+
+
+def test_the_album_title_decides_the_script_not_a_track_title_in_another_one():
+    titles = ["The Book of Heavy Metal (鋼の書)", *TITLES[1:]]
+    result, _calls, _releases = _decide(
+        _local(titles=titles), _release(CHOSEN, titles=titles, title=JAPANESE_TITLE),
+        [_edition(CHOSEN, title=JAPANESE_TITLE), _edition(EXACT)], {EXACT: _release(EXACT, titles=titles)})
+    assert result["release_mbid"] == EXACT
 
 
 def test_an_exact_order_edition_is_preferred_over_the_reordered_one_first_chosen():

@@ -1648,7 +1648,7 @@ def test_live_a_page_read_lists_a_new_album_while_the_pass_holds_its_mark(watche
             (library_id,),
         ).fetchone()[0]
         assert marked, "The new album is marked."
-        items, _reasons = problematic_index.read_first_page(repository, limit=50)
+        items, _reasons, _revision = problematic_index.read_first_page(repository, limit=50)
         holder.execute("select pg_advisory_unlock(%s, %s)", (problematic_index._LOCK_NAMESPACE, library_id))
 
     assert [item["name"] for item in items] == ["Kept Album", "Watcher Rule Gone Album"]

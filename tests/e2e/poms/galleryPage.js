@@ -416,6 +416,14 @@ export class GalleryPage extends BasePage {
     return '#albums-scroll';
   }
 
+  /** What a painted frame shows of the gallery: its scroll place and the header naming the shown section. */
+  get galleryPlacementProbes() {
+    return {
+      scroller: { selector: this.galleryScrollSelector, properties: ['scrollTop', 'clientHeight'] },
+      context: { selector: '[data-gallery-bar-instance="gallery"] .gallery-bar__context', text: true },
+    };
+  }
+
   get allArtistsActiveSelector() {
     return '.artist-link.active[data-sidebar-all-artists="1"]';
   }

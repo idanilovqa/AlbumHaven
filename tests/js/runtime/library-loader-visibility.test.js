@@ -974,6 +974,19 @@ test('revealing the gallery resolves the gallery bar context it skipped while hi
   assert.deepEqual(resolved, [false], 'an already visible gallery does not resolve again');
 });
 
+// FTC-ALBUM-DETAILS-021 (owner): the grid applies a pending reset to the top when it resizes, so the
+// bar resolves its context from the new gallery's place, never the previous artist's.
+test('revealing the gallery resizes the grid before it resolves the gallery bar context', () => {
+  const {context, scroll} = createLoaderRenderFixture();
+  const calls = [];
+  context.virtualGrid = {onResize(){ calls.push('resize'); }};
+  context.updateGalleryMainScrollContext = () => calls.push('context');
+  scroll.hidden = true;
+  scroll.clientWidth = 1600;
+  context.renderLibraryLoader({});
+  assert.deepEqual(calls, ['resize', 'context']);
+});
+
 // FTC-OPS-014 (owner): a background view request in flight never greys out the scan page's Browse;
 // only Browse's own load does.
 test('scan page Browse stays enabled while a background view request is in flight', () => {

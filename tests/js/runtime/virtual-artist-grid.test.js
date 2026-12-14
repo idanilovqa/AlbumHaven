@@ -1590,6 +1590,93 @@ test('non-preserving gallery reset clears accumulated visual anchor phase', () =
   assert.equal(containerEl.style.translate, '');
 });
 
+function boxlessScrollerAt(scrollEl, scrollTop) {
+  // A scroller without a layout box keeps its offset and ignores a write, as Chrome does.
+  let offset = scrollTop;
+  let laidOut = false;
+  Object.defineProperty(scrollEl, 'scrollTop', {
+    configurable: true,
+    get: () => offset,
+    set: (value) => { if (laidOut) offset = Number(value); },
+  });
+  const layoutRect = scrollEl.getBoundingClientRect;
+  scrollEl.getBoundingClientRect = () => (laidOut
+    ? layoutRect.call(scrollEl)
+    : { top: 0, right: 0, bottom: 0, left: 0, width: 0, height: 0 });
+  return { layOut: () => { laidOut = true; } };
+}
+
+function fakeResizeObservers(context) {
+  const observers = [];
+  context.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; this.targets = new Set(); observers.push(this); }
+    observe(target) { this.targets.add(target); }
+    unobserve(target) { this.targets.delete(target); }
+    disconnect() { this.targets.clear(); }
+  };
+  // After layout and before paint, as the browser delivers them.
+  return { deliver: () => observers.forEach((observer) => observer.targets.size && observer.callback([], observer)) };
+}
+
+test('a new artist selected while the gallery scroller has no layout paints its first laid-out frame at the top', () => {
+  // FTC-ALBUM-DETAILS-021: the reset to the top fell on a scroller without a box, so the new artist's first
+  // frame painted at the previous artist's place (2816 of 3570) and jumped to the top 170 ms later.
+  const { context, scrollEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  virtualGrid.render = () => {};
+  virtualGrid.primeVisibleCoverImages = () => {};
+  virtualGrid.scheduleMeasureRows = () => {};
+  const layout = fakeResizeObservers(context);
+  const scroller = boxlessScrollerAt(scrollEl, 2816);
+
+  virtualGrid.setGroups([], [], [], { preserveScroll: false });
+  assert.equal(scrollEl.scrollTop, 2816, 'the box-less scroller ignored the reset');
+
+  scroller.layOut();
+  layout.deliver();
+
+  assert.equal(scrollEl.scrollTop, 0, 'the first laid-out frame is at the top');
+  scrollEl.scrollTop = 900;
+  layout.deliver();
+  assert.equal(scrollEl.scrollTop, 900, 'once applied, the reset never moves a later scroll');
+});
+
+test('a gallery revealed after a new artist was selected is at the top before its bar reads the place', () => {
+  // FTC-ALBUM-DETAILS-021 (owner): revealing the gallery resizes the grid and then resolves the bar from
+  // scrollTop. Read at the previous artist's place, the bar named the family's last member ("Control
+  // Signal Lead") in the first frame instead of the selected artist's family.
+  const { context, scrollEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  virtualGrid.render = () => {};
+  virtualGrid.primeVisibleCoverImages = () => {};
+  virtualGrid.scheduleMeasureRows = () => {};
+  fakeResizeObservers(context);
+  const scroller = boxlessScrollerAt(scrollEl, 2816);
+
+  virtualGrid.setGroups([], [], [], { preserveScroll: false });
+  scroller.layOut();
+  virtualGrid.onResize();
+
+  assert.equal(scrollEl.scrollTop, 0, 'the reveal reads the top, before any resize observation');
+});
+
+test('a preserved regroup before the scroller has layout cancels the pending reset to the top', () => {
+  const { context, scrollEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  virtualGrid.render = () => {};
+  virtualGrid.primeVisibleCoverImages = () => {};
+  virtualGrid.scheduleMeasureRows = () => {};
+  const layout = fakeResizeObservers(context);
+  const scroller = boxlessScrollerAt(scrollEl, 2816);
+
+  virtualGrid.setGroups([], [], [], { preserveScroll: false });
+  virtualGrid.setGroups([], [], [], { preserveScroll: true });
+  scroller.layOut();
+  layout.deliver();
+
+  assert.equal(scrollEl.scrollTop, 2816);
+});
+
 test('scroll anchoring keeps exact stable identity when the release metadata changes', () => {
   const { context, scrollEl } = createRuntimeContext();
   const virtualGrid = vm.runInContext('virtualGrid', context);

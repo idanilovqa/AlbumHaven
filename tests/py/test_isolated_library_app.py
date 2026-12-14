@@ -345,7 +345,8 @@ def test_preloaded_fixture_rebases_persisted_track_and_cover_paths(tmp_path):
 
 def _seed_functional_cover_cache(coverless_rows, existing=None, **options):
     """Runs the seed against a recording connection: the inventory read, the cache entries already
-    there (`existing`), then the cover cache rows it upserts."""
+    there (`existing`, each a payload the seed wrote, or `(payload, False)` for one the app wrote), then
+    the cover cache rows it upserts."""
     statements: list[str] = []
     written: dict[str, dict] = {}
 
@@ -367,7 +368,9 @@ def _seed_functional_cover_cache(coverless_rows, existing=None, **options):
         def execute(statement, params=None):
             statements.append(statement)
             if statement.lstrip().startswith("select cache_key"):
-                return Result([(key, (existing or {})[key]) for key in params[0] if key in (existing or {})])
+                entries = {key: value if isinstance(value, tuple) else (value, True)
+                           for key, value in (existing or {}).items()}
+                return Result([(key, *entries[key]) for key in params[0] if key in entries])
             if params:
                 # The upsert's keys, payloads and expiries.
                 keys, payloads, _expiries = params
@@ -380,25 +383,48 @@ def _seed_functional_cover_cache(coverless_rows, existing=None, **options):
     return seeded, statements, written
 
 
-def test_a_start_leaves_fresh_seeded_misses_and_rewrites_stale_or_real_answers():
+def test_a_start_keeps_fresh_entries_and_rewrites_stale_misses_or_misses_for_another_edge(monkeypatch):
+    from music_app.services import cover_refresh_policy
+
+    monkeypatch.setattr(cover_refresh_policy, "AUTOMATIC_COVER_REPAIR_MIN_EDGE", 2000)
+    miss = isolatedLibraryApp.functional_cover_miss
     keys = [f"fixture artist::naturally coverless {index:02d}::::2026" for index in range(1, 13)]
     now = 100_000.0
-    fresh = {key: {"updated_at": now - 60, "missing": True} for key in keys}
+    fresh = {key: miss(now - 60) for key in keys}
     seeded, statements, written = _seed_functional_cover_cache(_BASELINE_COVERLESS_ROWS, existing=fresh, updated_at=now)
     assert len(seeded) == 12 and written == {}
     # A fresh miss keeps its own seed time, which a reset writes back.
     assert set(seeded.values()) == {now - 60}
     assert not any("insert into" in statement for statement in statements)
 
+    # A case's recorded miss (rememberRecentCoverMissesExcept) and any other fresh answer survive a restart,
+    # and are not the seed's for a reset to write back.
+    recorded = {"updated_at": now - 60, "missing": True, "minimum_cover_edge": 1200, "e2e_rescan_scope": True}
     mixed = {
         **fresh,
-        keys[0]: {"updated_at": now - isolatedLibraryApp.FUNCTIONAL_COVER_MISS_FRESH_SECONDS, "missing": True},
-        keys[1]: {"updated_at": now - 60, "missing": True, "candidates": []},
+        keys[0]: miss(now - isolatedLibraryApp.FUNCTIONAL_COVER_MISS_FRESH_SECONDS),
+        keys[1]: {"updated_at": now - 60, "missing": True},
+        keys[3]: {**miss(now - 60), "minimum_cover_edge": 1200},
+        keys[4]: recorded,
+        keys[5]: {"updated_at": now - 60, "missing": True, "candidates": []},
+        # The app's own miss for an album a case added before a restart: the seed's payload, the app's row.
+        keys[6]: (miss(now - 60), False),
     }
     del mixed[keys[2]]
-    _seeded, _statements, written = _seed_functional_cover_cache(_BASELINE_COVERLESS_ROWS, existing=mixed, updated_at=now)
-    assert set(written) == set(keys[:3])
-    assert all(entry == {"updated_at": now, "missing": True} for entry in written.values())
+    seeded, _statements, written = _seed_functional_cover_cache(_BASELINE_COVERLESS_ROWS, existing=mixed, updated_at=now)
+    assert set(written) == {keys[0], keys[1], keys[2], keys[3], keys[6]}
+    assert all(entry == miss(now) for entry in written.values())
+    assert keys[4] not in seeded and keys[5] not in seeded and len(seeded) == 10
+
+
+def test_seeded_misses_stop_the_automatic_cover_pass_at_its_own_edge(monkeypatch):
+    from music_app.services import cover_refresh_policy
+    from music_app.services.cover_refresh_jobs import _recent_miss
+
+    for edge in (1200, 2000):
+        monkeypatch.setattr(cover_refresh_policy, "AUTOMATIC_COVER_REPAIR_MIN_EDGE", edge)
+        _seeded, _statements, written = _seed_functional_cover_cache(_BASELINE_COVERLESS_ROWS, updated_at=1234.5)
+        assert all(_recent_miss(entry, {"cover_selection_origin": None}, 1300.0) for entry in written.values())
 
 
 _BASELINE_COVERLESS_ROWS = [
@@ -423,7 +449,7 @@ def test_functional_core_seeds_only_the_normal_negative_cover_cache():
     assert statements[1].lstrip().startswith("select cache_key")
     assert "insert into library.cover_provider_cache_entries" in statements[2]
     assert len(written) == 12
-    assert all(entry == {"updated_at": 1234.5, "missing": True} for entry in written.values())
+    assert all(entry == isolatedLibraryApp.functional_cover_miss(1234.5) for entry in written.values())
     assert "mastodon::crack the skye fixture 07::::2009" not in written
     assert "mastodon::crack the skye fixture 08::::2009" not in written
 
@@ -4927,7 +4953,7 @@ def test_provider_fixture_mode_change_invalidates_the_scenario_cover_cache(tmp_p
         assert statements[2].startswith("select cache_key from library.cover_provider_cache_entries")
         assert statements[3] == isolatedLibraryApp._WRITE_FUNCTIONAL_COVER_MISSES_SQL
         assert statements[4].startswith("select cache_key, payload::text")
-        assert written == [{"seeded::miss::::2026": {"updated_at": 1.5, "missing": True}}]
+        assert written == [{"seeded::miss::::2026": isolatedLibraryApp.functional_cover_miss(1.5)}]
         # A seeded key a case's rescan scope still holds (its row survives the delete) is left alone.
         statements.clear()
         scope_holds_seeded_key["on"] = True

@@ -2287,14 +2287,18 @@ class VirtualArtistGrid {
   resetScrollAtFirstLayout() {
     this.cancelScrollResetAtFirstLayout();
     if (typeof ResizeObserver !== 'function') return;
-    const observer = new ResizeObserver(() => {
-      if (!this.hasMeasurableScrollSurface()) return;
-      this.cancelScrollResetAtFirstLayout();
-      this.applyScrollAnchorVisualPhase(0);
-      this.scrollEl.scrollTop = 0;
-    });
+    const observer = new ResizeObserver(() => this.applyScrollResetAtFirstLayout());
     this._scrollResetAtFirstLayout = observer;
     observer.observe(this.scrollEl);
+  }
+
+  // Revealing the gallery resizes the grid before the gallery bar reads scrollTop, so the reset lands
+  // there too: the bar names the selected artist from the first frame (FTC-ALBUM-DETAILS-021).
+  applyScrollResetAtFirstLayout() {
+    if (!this._scrollResetAtFirstLayout || !this.hasMeasurableScrollSurface()) return;
+    this.cancelScrollResetAtFirstLayout();
+    this.applyScrollAnchorVisualPhase(0);
+    this.scrollEl.scrollTop = 0;
   }
 
   cancelScrollResetAtFirstLayout() {
@@ -2974,6 +2978,7 @@ class VirtualArtistGrid {
   }
 
   onResize(options = {}) {
+    this.applyScrollResetAtFirstLayout();
     if (this._pinchPreview) {
       if (typeof cancelMobileGalleryPinch === 'function') cancelMobileGalleryPinch();
       this.finishPinchPreview(this.columns, { cancelled: true });

@@ -1604,6 +1604,25 @@ test('a new artist selected while the gallery scroller has no layout paints its 
   assert.equal(scrollEl.scrollTop, 900, 'once applied, the reset never moves a later scroll');
 });
 
+test('a gallery revealed after a new artist was selected is at the top before its bar reads the place', () => {
+  // FTC-ALBUM-DETAILS-021 (owner): revealing the gallery resizes the grid and then resolves the bar from
+  // scrollTop. Read at the previous artist's place, the bar named the family's last member ("Control
+  // Signal Lead") in the first frame instead of the selected artist's family.
+  const { context, scrollEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  virtualGrid.render = () => {};
+  virtualGrid.primeVisibleCoverImages = () => {};
+  virtualGrid.scheduleMeasureRows = () => {};
+  fakeResizeObservers(context);
+  const scroller = boxlessScrollerAt(scrollEl, 2816);
+
+  virtualGrid.setGroups([], [], [], { preserveScroll: false });
+  scroller.layOut();
+  virtualGrid.onResize();
+
+  assert.equal(scrollEl.scrollTop, 0, 'the reveal reads the top, before any resize observation');
+});
+
 test('a preserved regroup before the scroller has layout cancels the pending reset to the top', () => {
   const { context, scrollEl } = createRuntimeContext();
   const virtualGrid = vm.runInContext('virtualGrid', context);

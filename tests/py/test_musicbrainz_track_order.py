@@ -392,3 +392,12 @@ def test_an_untagged_disc_beside_a_tagged_one_moves_no_disc():
 
     rows = track_order_proposals([_pair(0, 1, 2, 1), _pair(1, 1, 1, 1)], one_disc=False)
     assert rows == []
+
+
+def test_an_album_whose_files_repeat_a_place_proposes_no_order():
+    from music_app.services.musicbrainz_track_order import track_order_proposals
+
+    # Two files tagged disc 1, track 3: a proposal could not say which of them it moves.
+    assert track_order_proposals([_pair(1, 3, 1, 1), _pair(1, 3, 1, 2), _pair(1, 1, 1, 3)], one_disc=False) == []
+    # An untagged disc beside a tagged one is another place, not a repeat.
+    assert len(track_order_proposals([_pair(0, 1, 1, 2), _pair(1, 1, 1, 1)], one_disc=False)) == 1

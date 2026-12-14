@@ -11,6 +11,7 @@ import re
 import unicodedata
 from collections.abc import Mapping
 
+from music_app.services.filename_evidence import is_placeholder
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title
 from music_app.services.tracklist_sections import local_disc_number, local_medium, untagged_disc
@@ -42,7 +43,6 @@ _TYPOGRAPHIC = str.maketrans("’‘ʼ`´“”„–—‐‑",
 _SUFFIX = re.compile(r"\s*([\(\[][^\)\]]*[\)\]]|\s-\s.*)$")
 _JOINED = re.compile(r"\b(feat\.?|ft\.?|featuring|with|vs\.?|x)\b|[&,;]| and ", re.IGNORECASE)
 _LEADING_THE = re.compile(r"^the\s+", re.IGNORECASE)
-_PLACEHOLDER_TITLE = re.compile(r"^(track\s*\d+|untitled)$")
 _YEAR = re.compile(r"^\d{4}$")
 # MusicBrainz's special purpose values ("[untitled]", "[silence]", "[unknown]", "[data track]"): no real value.
 _SPECIAL_PURPOSE = re.compile(r"^\[[^\[\]]+\]$")
@@ -69,13 +69,8 @@ def is_proposable(field: str, current: object, proposed: object) -> bool:
 
 
 def _placeholder(field: str, value: str) -> bool:
-    """An empty tag, "Unknown Artist", or a "Track 01" or "Untitled" title."""
-    text = _spaced(value).casefold()
-    if not text:
-        return True
-    if field in ("artist", "album_artist"):
-        return text == "unknown artist"
-    return field == "title" and bool(_PLACEHOLDER_TITLE.match(text))
+    """An empty tag, or the placeholders the matcher reads past ("[unknown]", "Unknown Album", "Track 01")."""
+    return is_placeholder("artist" if field in ("artist", "album_artist") else field, value)
 
 
 def comparable(value: object) -> str:

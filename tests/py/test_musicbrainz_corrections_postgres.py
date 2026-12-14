@@ -108,6 +108,58 @@ def test_another_artists_release_with_the_same_recordings_proposes_its_artist_sh
     assert {row[-1] for row in _rows(repository, "rel-cedar")} == {"applied"}, "written only once approved"
 
 
+def test_an_untagged_album_matched_by_file_names_fills_its_placeholder_artists_automatically(monkeypatch):
+    # No artist tags: the album artist is empty and one track says "[unknown]". MBID Info matched the album by
+    # its file names ("file_names", which is not "artist_differs"). The release's artist fills the placeholders
+    # automatically, on this album alone, and Problematic Files lists nothing.
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
+            (GROUP, NOW))
+        unknown = connection.execute(
+            "insert into library.local_artists (library_id, artist_key, name, metadata)"
+            " select library_id, 'rel-unknown', '[unknown]', '{}'::jsonb from library.local_albums"
+            " where album_key = 'rel-cedar' returning id").fetchone()["id"]
+        connection.execute("update library.local_albums set artist_id = null where album_key = 'rel-cedar'")
+        connection.execute("update library.local_tracks set artist_id = case when track_key = 'rel-cedar-1' then %s end"
+                           " where track_key like 'rel-cedar-%%'", (unknown,))
+        titles = [row["title"] for row in connection.execute(
+            "select tracks.title from library.local_tracks tracks join library.local_albums albums"
+            " on albums.id = tracks.album_id where albums.album_key = 'rel-cedar' order by tracks.track_number")]
+        album = connection.execute("select title from library.local_albums where album_key = 'rel-cedar'").fetchone()
+        _store_release(connection, RELEASE, album["title"], _credit("Amberline"),
+                       [_medium(1, *((title, "Amberline") for title in titles))])
+        _decide(connection, "rel-cedar", signals=("file_names",))
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+    assert repository.refresh(observed_at=NOW) == 1
+
+    rows = _rows(repository, "rel-cedar")
+    assert {(row[0], row[2], row[3], row[4], row[5]) for row in rows} == {
+        ("album_artist", "Amberline", "placeholder", "auto", "applied"),
+        ("artist", "Amberline", "placeholder", "auto", "applied")}
+    assert len([row for row in rows if row[0] == "artist"]) == len(titles), "every track artist, [unknown] or empty"
+    assert repository.list_summaries() == {"items": [], "total": 0}, "automatic: not a data correction"
+    with isolatedPostgres._connect(setup_url) as connection:
+        shown = connection.execute("select corrected_album_artist from library.local_albums"
+                                   " where album_key = 'rel-cedar'").fetchone()
+    assert shown["corrected_album_artist"] == "Amberline"
+
+    # 0391 marks the album with placeholder artists, not a compared album whose tags are all real.
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0391_mark_musicbrainz_corrections_for_placeholder_tags.sql").read_text(encoding="utf-8")
+    with isolatedPostgres._connect(setup_url) as connection:
+        _decide(connection, "rel-harbor")
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(sql)
+        marked = {row["album_key"] for row in connection.execute(
+            "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+            " join library.local_albums albums on albums.id = marks.album_id")}
+    assert marked == {"rel-cedar"}
+
+
 def test_an_untagged_track_beside_a_tagged_disc_is_disc_0_compared_with_the_next_medium_and_shown(monkeypatch):
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:

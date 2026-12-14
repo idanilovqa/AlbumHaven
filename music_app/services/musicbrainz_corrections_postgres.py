@@ -49,8 +49,9 @@ DECISIONS = frozenset({"undone", "approved"})
 # album is refreshed. A change here compares nothing by itself: only marked albums are refreshed, so
 # its migration marks the albums the new rules change (0260 for 2, credited album artists; 0278 for
 # 3, the automatic kinds and waiting changes shown at once; 0286 for 4, no later year, no special purpose
-# value and no Latin value for another script; 0390 for 5, untagged tracks beside a tagged disc are disc 0).
-COMPARE_RULES_VERSION = 5
+# value and no Latin value for another script; 0390 for 5, untagged tracks beside a tagged disc are disc 0;
+# 0391 for 6, the matcher's placeholders such as "[unknown]" and "Unknown Album" are filled automatically).
+COMPARE_RULES_VERSION = 6
 
 _DECISION_MATCH = """
     decision.library_id = correction.library_id and decision.album_key = correction.album_key

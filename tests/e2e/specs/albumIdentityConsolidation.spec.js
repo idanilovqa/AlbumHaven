@@ -5,6 +5,7 @@ import { readGeneratedMp3TagSnapshots } from '../helpers/physicalTagHelpers.js';
 import { queryPersistedAlbumIdentity } from '../helpers/postgresAlbumIdentityHelpers.js';
 import { withTrackPaths } from '../helpers/trackReferences.js';
 import { prepareConsolidatedProblematicRelease } from '../actions/albumIdentityProblemSetupActions.js';
+import { ALBUM_WITHOUT_YEAR } from '../poms/albumCard.js';
 import {
   captureRendererCheckpoint,
   findLogicalAlbum,
@@ -15,6 +16,8 @@ const ARTIST = 'ДДТ';
 const SOURCE_ALBUM = 'Студийные записи';
 const TEMPORARY_ALBUM = 'Студийные записи merge candidate';
 const FIXTURE_YEAR = '1999';
+// The seed's tracks name 1990 and 1999, so the settle Full Rescan leaves the album without a year.
+const SCANNED_YEAR = ALBUM_WITHOUT_YEAR;
 const YEAR = '1988';
 const ARTIST_VIEW_URL = `/?surface=albums&artist=${encodeURIComponent(ARTIST)}`;
 const TRACKS = Array.from({ length: 16 }, (_, index) => ({
@@ -71,7 +74,7 @@ test('FTC-TAGS-021 and FTC-ALBUM-DETAILS-018 consolidate one logical release', {
       expectedTrackCount: TRACKS.length,
       galleryActions,
       trackModalActions,
-      year: FIXTURE_YEAR,
+      year: SCANNED_YEAR,
     });
     await tagEditorActions.selectAllTracks();
     await tagEditorActions.setYear(YEAR);
@@ -270,7 +273,7 @@ test('FTC-UTIL-PROBLEMS-013 shows one logical album with exact scoped reasons an
   await prepareConsolidatedProblematicRelease({
     artist: ARTIST,
     artistViewUrl: ARTIST_VIEW_URL,
-    fixtureYear: FIXTURE_YEAR,
+    fixtureYear: SCANNED_YEAR,
     galleryActions,
     sourceAlbum: SOURCE_ALBUM,
     splitTracks: SPLIT_TRACKS,
@@ -358,7 +361,7 @@ test('FTC-UTIL-PROBLEMS-007 preserves the selected list during mutation and remo
   await prepareConsolidatedProblematicRelease({
     artist: ARTIST,
     artistViewUrl: ARTIST_VIEW_URL,
-    fixtureYear: FIXTURE_YEAR,
+    fixtureYear: SCANNED_YEAR,
     galleryActions,
     sourceAlbum: SOURCE_ALBUM,
     splitTracks: SPLIT_TRACKS,

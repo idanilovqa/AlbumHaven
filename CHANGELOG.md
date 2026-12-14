@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.43 - 2026-12-13
+
+- Problematic Files: an album the library watcher adds while the list is open no longer sometimes stays missing until a reload (intermittent FTC-UTIL-PROBLEMS-014). The open list reads again only after the background pass checks changed albums, so a change left waiting with no pass to check it was never shown. That could happen, for example, when the pass started while another check was still running: it stopped without checking the new album, and nothing started another pass. The status check, which the open page already makes every few seconds, now also sees when a change is waiting and starts the background pass for it. During a library scan it leaves this to the pass that runs when the scan ends.
+
 ## 0.12.32 - 2026-12-13
 
 - Problematic Files: an album you exclude from Problems stays gone even when the server applies the exclusion a moment later. If the library was busy when you clicked Create Exception, the server kept the exclusion and applied it afterwards. Until the list was updated, reloading or searching brought the album back with the excluded problem. The page now keeps your exclusion over those reads, as it already does for tag edits.

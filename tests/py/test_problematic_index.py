@@ -442,26 +442,47 @@ def test_a_first_page_names_its_index_revision_in_its_own_statement(monkeypatch)
 
 
 def test_the_status_index_revision_is_one_keyed_read_and_none_without_an_index(monkeypatch):
-    """/status reads the revision on every poll: one statement on the library's state row, never the marks."""
+    """/status reads the revision on every poll: one statement, on the library's state row and the keyed marks.
+    A change waiting with no pass queued for it goes to the background pass (FTC-UTIL-PROBLEMS-014), never during
+    a library scan, whose end queues it."""
     from contextlib import contextmanager
 
     statements = []
+    answer = {"revision": "7", "marked": False}
+    queued = []
 
     class Browse:
         def execute(self, sql, params=None):
             statements.append(sql)
-            return SimpleNamespace(fetchone=lambda: {"revision": "7"})
+            return SimpleNamespace(fetchone=lambda: dict(answer))
 
     @contextmanager
     def browse_lease():
         yield Browse()
 
+    monkeypatch.setattr(problematic_index, "queue_maintenance", queued.append)
     repository = SimpleNamespace(
         _config={problematic_index.ENABLED_KEY: "1"}, _use_shared_connection_pool=True,
         _database_url="postgresql://fixture/revision", _browse_connection_context=browse_lease,
     )
     assert problematic_index.revision(repository) == "7"
     assert statements == [problematic_index._REVISION_SQL]
-    assert "problematic_index_state" in statements[0] and "dirty" not in statements[0]
+    assert "problematic_index_state" in statements[0] and "problematic_index_dirty_albums" in statements[0]
+    assert queued == [], "nothing waits: no pass"
+
+    answer["marked"] = True
+    assert problematic_index.revision(repository) == "7"
+    assert queued == [repository], "a waiting change goes to the background pass"
+    assert len(statements) == 2, "still one statement per poll"
+
+    queued.clear()
+    with problematic_index.library_scan(SimpleNamespace(_database_url=repository._database_url)):
+        assert problematic_index.revision(repository) == "7"
+        assert queued == [], "a scan's end queues its pass"
+    queued.clear()
+
+    answer.update(revision=None, marked=True)
+    assert problematic_index.revision(repository) is None
+    assert queued == [], "no ready index: readiness owns the pass (in_progress)"
     monkeypatch.setattr(problematic_index, "_available", lambda _repository: False)
     assert problematic_index.revision(repository) is None

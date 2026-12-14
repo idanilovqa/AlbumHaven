@@ -424,6 +424,26 @@ def test_a_year_row_is_labelled_as_the_album_year():
     assert row["label"] == "Year"
 
 
+def test_a_track_order_row_is_named_by_its_song_title_alone():
+    # Owner T1: the numbers have their own columns, so the Tag cell names the song only.
+    from music_app.services.musicbrainz_corrections import label_rows
+
+    rows = label_rows([
+        {"field": "track_number", "disc_number": 1, "track_number": 2, "kind": "track_order", "track_title": "Low Tide"},
+        {"field": "disc_number", "disc_number": 2, "track_number": 1, "kind": "track_order", "track_title": "Sail Out"},
+        {"field": "title", "disc_number": 1, "track_number": 3, "kind": "case", "track_title": "quiet room"}])
+    assert [row["label"] for row in rows] == ["Low Tide", "Sail Out", "Disc 1, track 3 title"]
+
+
+def test_0395_only_lets_both_kind_checks_take_track_order():
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0395_allow_musicbrainz_track_order_kind.sql").read_text(encoding="utf-8")
+    assert sql.startswith("-- depends on: 0394_mark_musicbrainz_corrected_values_without_rows.sql")
+    code = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--")).lower()
+    assert code.count("'track_order'") == 2
+    assert not any(word in code for word in ("insert ", "update ", "delete ", "truncate", "drop table"))
+
+
 def test_0286_only_marks_albums_for_the_refresh_under_rules_version_4():
     from music_app.services.musicbrainz_corrections_postgres import COMPARE_RULES_VERSION
 

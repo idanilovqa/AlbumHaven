@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.56 - 2026-12-14
+
+- Tests only: the startup progress test (FTC-GALLERY-STARTUP-009) reads the overlay again when it catches a page that has parsed the overlay but not yet its progress bar. The reader no longer throws on the missing bar, and an overlay that never gets one fails with a message naming it.
+
 ## 0.12.43 - 2026-12-13
 
 - Tests: when the wait for an idle scan and cover refresh, or for a finished incremental scan, times out, the failure now shows the last server status. It used to print the source code of the function meant to build that message (FTC-ALBUM-DETAILS-023).

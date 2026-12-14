@@ -6,6 +6,8 @@ function readOverlaySnapshot() {
   const bar = root.querySelector('[role="progressbar"]');
   const fill = root.querySelector('.progress-fill');
   const label = root.querySelector('[data-startup-percent]');
+  // The parser has inserted the overlay but not yet its bar: no frame to judge until it has.
+  if (!bar || !fill || !label) return { path, overlayPresent: true, parsing: true };
   const overlayVisible = !root.hidden && getComputedStyle(root).display !== 'none';
   const rendered = (element) => {
     if (!overlayVisible || !element) return false;
@@ -35,6 +37,7 @@ function readOverlaySnapshot() {
 }
 
 const NAVIGATION_RACE = /Execution context was destroyed|Cannot find context|frame was detached|navigat/i;
+const PARSE_WAIT_MS = 5000;
 
 export class StartupProgress {
   constructor(page) {
@@ -42,7 +45,20 @@ export class StartupProgress {
     this.overlay = page.locator('[data-startup-progress]');
   }
 
+  // Reads one complete frame. A document still parsing its overlay is read again until its bar
+  // exists; an overlay that never gets one fails here.
   async readSample() {
+    const deadline = Date.now() + PARSE_WAIT_MS;
+    for (;;) {
+      const sample = await this.readSnapshot();
+      if (!sample.parsing) return sample;
+      if (Date.now() > deadline) {
+        throw new Error(`The startup overlay on ${sample.path} had no progress bar, fill or percent label for ${PARSE_WAIT_MS} ms.`);
+      }
+    }
+  }
+
+  async readSnapshot() {
     try {
       // parity-check: allow-read-only-measurement-evaluate -- reads the rendered overlay without driving it
       return await this.page.evaluate(readOverlaySnapshot);

@@ -35,6 +35,8 @@ def _seeded(monkeypatch):
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
                            " values (%s, 'Amber Cedar', %s)", (GROUP, NOW))
+        connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, refreshed_at)"
+                           " values (%s, %s, 'Amber Cedar', %s)", (RELEASE, GROUP, NOW))
         _decide(connection, "rel-cedar", "reordered", SWAPPED)
         _decide(connection, "rel-harbor", "reordered", SWAPPED)
         _decide(connection, "rel-else", "order_exact")

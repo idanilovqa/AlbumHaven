@@ -211,9 +211,8 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
 _MAX_EDITIONS = 3
 
 
-def _edition_rank(paired: dict[str, object], fits: bool) -> tuple[bool, bool, int, bool]:
-    """Track order first; then a title in the script of the album's own titles."""
-    return paired["quality"] == "order_exact", paired["quality"] != "ambiguous", paired["aligned"], fits
+def _edition_rank(paired: dict[str, object]) -> tuple[bool, bool, int]:
+    return paired["quality"] == "order_exact", paired["quality"] != "ambiguous", paired["aligned"]
 
 
 def _ask_once(asked: dict[tuple[str, str], object], mirror: _Mirror, method: str, mbid: str):
@@ -265,7 +264,8 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
             if not candidate or not _CERTAIN_SIGNALS <= album_signals({"tracks": tracks}, {"tracks": remote}):
                 continue
             paired = pair_tracks(tracks, candidate)
-            if _edition_rank(paired, fits(candidate)) > _edition_rank(best, fits(best_release)):
+            # Track order first; then a title in the script of the album's own titles.
+            if (*_edition_rank(paired), fits(candidate)) > (*_edition_rank(best), fits(best_release)):
                 best_release, best = candidate, paired
             if settled(best, best_release):
                 break

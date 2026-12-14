@@ -1244,17 +1244,67 @@ def mark_cover_lookup_task_notification_action_taken(
     task_id: str,
     *,
     config: Mapping[str, object] | None = None,
+    selected_candidate_id: str = "",
 ) -> dict[str, object] | None:
-    marked = mark_cover_lookup_tasks_notification_action_taken([task_id], config=config)
+    marked = mark_cover_lookup_tasks_notification_action_taken(
+        [task_id], config=config, selected_candidate_id=selected_candidate_id,
+    )
     return marked[0] if marked else None
+
+
+def bind_cover_lookup_task_to_album(
+    task_id: str,
+    album: Mapping[str, object],
+    track_paths: set[str],
+    *,
+    config: Mapping[str, object] | None = None,
+) -> dict[str, object] | None:
+    """The split release the user chose for a notification becomes its album, for good. Owner (2026-12-11):
+    reopening the notification, on any page, then opens that release's lookup; only a later split or merge of
+    those tracks asks again. Reads and writes this one task."""
+    task_id = str(task_id or "").strip()
+    paths = sorted(str(path) for path in track_paths if str(path or "").strip())
+    if not task_id or not paths:
+        return None
+    changes = {
+        "artist": str(album.get("album_artist") or ""),
+        "album": str(album.get("name") or album.get("album") or ""),
+        "year": album.get("year"),
+        "album_payload": dict(album),
+        "track_paths": paths,
+    }
+    task_revision = 0
+    local_task = None
+    with _COVER_LOOKUP_TASKS_LOCK:
+        task = _COVER_LOOKUP_TASKS.get(task_id)
+        if isinstance(task, dict):
+            task.update(changes)
+            task_revision = _COVER_LOOKUP_TASK_REVISIONS.get(task_id, 0) + 1
+            _COVER_LOOKUP_TASK_REVISIONS[task_id] = task_revision
+            local_task = dict(task)
+    persisted = load_cover_lookup_notification(dict(config), task_id) if config is not None else None
+    source_task = _merge_cover_lookup_task_with_notification(local_task, persisted)
+    if source_task is None:
+        return None
+    bound = _normalize_cover_lookup_persisted_task({**source_task, **changes})
+    if bound is None:
+        return None
+    if not task_revision:
+        with _COVER_LOOKUP_TASKS_LOCK:
+            task_revision = _COVER_LOOKUP_TASK_REVISIONS.get(task_id, 0) + 1
+            _COVER_LOOKUP_TASK_REVISIONS[task_id] = task_revision
+    _save_cover_lookup_notification_tasks([(bound, task_revision)], config=config, guard_search_generation=True)
+    return bound
 
 
 def mark_cover_lookup_tasks_notification_action_taken(
     task_ids: list[str],
     *,
     config: Mapping[str, object] | None = None,
+    selected_candidate_id: str = "",
 ) -> list[dict[str, object]]:
-    """Mark terminal tasks as acted on, reading and writing the store once."""
+    """Mark terminal tasks as acted on, reading and writing the store once, optionally naming the chosen candidate."""
+    chosen = {"selected_candidate_id": selected_candidate_id} if selected_candidate_id else {}
     normalized_task_ids = list(dict.fromkeys(
         task_id for value in task_ids if (task_id := str(value or "").strip())
     ))
@@ -1267,6 +1317,7 @@ def mark_cover_lookup_tasks_notification_action_taken(
             if not (isinstance(task, dict) and is_terminal_cover_lookup_task(task)):
                 continue
             task["notification_action_taken"] = True
+            task.update(chosen)
             if not str(task.get("notification_completed_at") or "").strip():
                 task["notification_completed_at"] = (
                     str(task.get("finished_at") or "").strip()
@@ -1292,6 +1343,7 @@ def mark_cover_lookup_tasks_notification_action_taken(
         merged = normalize_cover_lookup_notification_task(
             {
                 **source_task,
+                **chosen,
                 "notification_action_taken": True,
                 "notification_expires_at": "",
             }

@@ -86,6 +86,12 @@ test('disabled shared buttons are visibly inactive and pointer-hover checkbox ou
   assert.doesNotMatch(checkboxHover, /--appearance-accent|--appearance-interaction-outline/);
 });
 
+test('the Password page uses the shared Settings page frame, not its own insets', () => {
+  // Owner 2026-11-15: "Passwrod page, for example has too much padding on its own, and header is completely askeed."
+  const accountCss = fs.readFileSync(path.join(__dirname, '../../music_app/static/css/account.css'), 'utf8');
+  assert.doesNotMatch(accountCss, /\.account-main\s*\{[^}]*padding/);
+});
+
 test('UI-7: every Settings page script loads before settings navigation mounts the page, on both hosts', () => {
   // Settings navigation mounts the visible Settings page as soon as it runs; a page script loaded after it
   // left that page unmounted (the Server page's storage choices stayed disabled in the library document).

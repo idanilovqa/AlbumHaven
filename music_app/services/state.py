@@ -8,13 +8,16 @@ from dataclasses import dataclass, field
 import threading
 import time
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager
 from datetime import datetime
 from functools import partial
 from os.path import normcase
 from pathlib import Path
 
 from music_app.services.app_logging import log_app_event
+from music_app.services.library_root_overlaps import load_root_overlaps, without_held_roots
 from music_app.services.cover_refresh_execution import run_cover_jobs
+from music_app.services.folder_file_counts import record_scan as record_scan_folder_counts
 from music_app.services.cover_refresh_jobs import (
     log_cover_refresh_completion,
     select_background_cover_refresh_jobs,
@@ -51,7 +54,7 @@ from music_app.services.problematic_albums import (
 from music_app.services.utility_rules import invalidate_utility_rules_payload_cache
 from music_app.services.ignored_repairs import migrate_legacy_album_exclusions
 from music_app.services.startup_bootstrap import library_browse_postgres_is_effective
-from music_app.services.cache import save_cache_to_disk_for_config
+from music_app.services.cache import reconcile_scan_cue_candidates, save_cache_to_disk_for_config
 from music_app.services.library_roots import get_library_roots, iter_library_root_paths, library_root_cache_identity
 from music_app.services.local_mbid_assertions import (
     queue_post_scan_artist_mbid_assertion_follow_up,
@@ -74,6 +77,8 @@ from music_app.services.relation_projection_postgres import (
 )
 
 _CACHE_LOCK = threading.Lock()
+# How long a cover commit, holding its database and folder locks, may wait for the runtime lock.
+COVER_COMMIT_RUNTIME_LOCK_WAIT_SECONDS = 20.0
 _SCAN_EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-scan")
 _HYDRATE_EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-hydrate")
 _HYDRATION_REQUEST_LOCK = threading.Lock()
@@ -115,6 +120,25 @@ def _schedule_watcher_cover_refresh_retry(delay_seconds: float, callback: Callab
 _SCAN_FILE_ERROR_HISTORY_LIMIT = 50
 
 
+class RuntimeStateBusy(TimeoutError):
+    """The runtime state lock stayed held longer than a request may wait."""
+
+
+@contextmanager
+def _runtime_state_lock(timeout_seconds: float | None):
+    """Hold `_CACHE_LOCK`; a bounded caller fails readably instead of waiting forever."""
+    if timeout_seconds is None:
+        with _CACHE_LOCK:
+            yield
+        return
+    if not _CACHE_LOCK.acquire(timeout=timeout_seconds):
+        raise RuntimeStateBusy("The library is busy. Retry the same request.")
+    try:
+        yield
+    finally:
+        _CACHE_LOCK.release()
+
+
 def run_runtime_state_mutation_for_state(
     mutation_action: Callable[[], object],
 ) -> object:
@@ -130,12 +154,18 @@ def invalidate_targeted_library_projections(
     revision: int,
     affected_album_keys: tuple[str, ...],
     track_paths: tuple[str, ...] = (),
+    lock_timeout_seconds: float | None = None,
 ) -> None:
     """Invalidate only live projections affected by a committed watcher event.
 
     With the event's complete track paths, the Problematic Files list is
     patched for those files' albums instead of rebuilt for the whole library."""
-    _mark_targeted_albums(library_state, revision=revision, affected_album_keys=affected_album_keys)
+    _mark_targeted_albums(
+        library_state,
+        revision=revision,
+        affected_album_keys=affected_album_keys,
+        lock_timeout_seconds=lock_timeout_seconds,
+    )
     if str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
         # The mutation published its own albums, or journaled them when it could not: the journal's keyed
         # drain owns the rest. A request or watcher event never queues the whole-library gallery refresh.
@@ -193,8 +223,9 @@ def _mark_targeted_albums(
     *,
     revision: int,
     affected_album_keys: tuple[str, ...],
+    lock_timeout_seconds: float | None = None,
 ) -> None:
-    with _CACHE_LOCK:
+    with _runtime_state_lock(lock_timeout_seconds):
         browse_cache = library_state.get("_view_payload_root_browse_cache")
         if isinstance(browse_cache, dict):
             browse_cache.clear()
@@ -992,6 +1023,61 @@ def recover_runtime_library_persistence_on_startup(app) -> None:
 
     reconcile_unfinished_tag_edit_intents_on_startup(app)
     _migrate_startup_album_exclusions(app)
+    try:
+        repair_lost_text_credits_on_startup(app)
+    except Exception:
+        # The next start, or the next read or scan of those files, repairs them; warm-up continues.
+        app.logger.exception("Repairing stored credits with lost characters failed.")
+
+
+def repair_lost_text_credits_on_startup(app) -> int:
+    """Republish the files whose stored credits lost their characters ("??"), without reading them or scanning.
+
+    Reader 7 re-derives such a credit from the stored text (it falls back to the album artist), but an unchanged
+    file keeps its older entry until something publishes it, and a quick scan publishes only changed folders. The
+    candidates come from a partial index (0350), so a library already repaired costs one empty keyed read; each
+    root's repaired files go through the targeted publication, which journals only their albums. Returns the
+    number of files republished.
+    """
+    from music_app.services.metadata import repair_stored_entry_without_read
+
+    if app.config.get("SHARED_LIBRARY_BROWSE_ONLY") is True:
+        return 0
+    adapter = select_scan_cache_adapter(app.config)
+    load_candidates = getattr(adapter, "load_lost_text_candidate_entries", None)
+    publish = getattr(adapter, "persist_targeted_inventory_mutation", None)
+    if not callable(load_candidates) or not callable(publish):
+        return 0
+    repaired_by_root: dict[str, dict[str, dict[str, object]]] = {}
+    for path, entry in load_candidates().items():
+        root_id = str(entry.get("library_root_id") or "").strip()
+        if root_id and (repaired := repair_stored_entry_without_read(entry)) is not None:
+            repaired_by_root.setdefault(root_id, {})[path] = repaired
+    if not repaired_by_root:
+        return 0
+
+    def rederive_latest(latest: dict[str, dict[str, object]]) -> dict[str, dict[str, object]]:
+        # Re-derived from the entries stored under the inventory lock: a newer read or edit is never undone.
+        return {
+            path: repaired for path, entry in latest.items()
+            if (repaired := repair_stored_entry_without_read(entry)) is not None
+        }
+
+    total = sum(map(len, repaired_by_root.values()))
+    republished = 0
+    for root_id in sorted(repaired_by_root):
+        entries = repaired_by_root[root_id]
+        publish(
+            root_id=root_id,
+            active_file_entries=entries,
+            rebase_under_lock=rederive_latest,
+        )
+        republished += len(entries)
+        app.logger.info(
+            "Stored credits with lost characters republished root=%s files=%d progress=%d/%d",
+            root_id, len(entries), republished, total,
+        )
+    return republished
 
 
 def _migrate_startup_album_exclusions(app) -> None:
@@ -1386,6 +1472,9 @@ def refresh_relation_views_for_state(
                 commit_action,
             )
         )
+        snapshot_options["cue_candidates"] = tuple(
+            target_state.get("_cue_source_candidates") or ()
+        )
     elif guarded_live_repair:
         snapshot_options["publication_commit_guard"] = (
             lambda commit_action: _run_snapshot_commit_for_current_generation(
@@ -1494,7 +1583,8 @@ def finish_quick_scan_for_state(
     from music_app.services.gallery_projection_postgres import refresh_gallery_after_quick_scan
     from music_app.services.relation_reconciliation import relations_status_fields
 
-    finished = select_scan_cache_adapter(config).finish_quick_scan(
+    adapter = select_scan_cache_adapter(config)
+    finished = adapter.finish_quick_scan(
         missing_paths=set(previous_file_cache) - set(publication_state.get("file_cache") or {}),
         root_identity=publication_state.get("scan_root_identity") or library_root_cache_identity(config),
         last_scan=float(publication_state.get("last_scan") or 0.0),
@@ -1510,6 +1600,9 @@ def finish_quick_scan_for_state(
         progress=lambda update: library_state.update({**relations_status_fields(update), "relations_source": "local"}),
         after_missing_marks=_announce_missing_marks(library_state, config),
     )
+    # Its walk found every root's CUE sheets, a sheet beside an unchanged file included: they publish as at a full
+    # scan's end, or a sheet added beside a stored file never becomes an album.
+    reconcile_scan_cue_candidates(adapter, tuple(publication_state.get("_cue_source_candidates") or ()))
     # A startup preparation still running read the library before this scan (FTC-OPS-016): joined, then every
     # header still behind catches up by key (owner, 12-04: no whole-scope rebuild at a scan's end).
     refresh_gallery_after_quick_scan(config)
@@ -1550,6 +1643,17 @@ def _run_scan_publication_commit_for_current_generation(
         library_state["scan_committed_generation"] = expected_scan_generation
         return result
 
+
+def _held_overlapping_roots(config: dict[str, object], logger: object) -> dict[str, dict[str, str]]:
+    """Roots held because they overlap another root by folder identity (migration 0360): one query per scan."""
+    try:
+        return load_root_overlaps(config)
+    except Exception:
+        warning = getattr(logger, "warning", None)
+        if callable(warning):
+            warning("Overlapping library roots could not be read; every configured root is scanned.", exc_info=True)
+        return {}
+
 def scan_music_incremental(
     use_existing_cache: bool = True,
     *,
@@ -1567,13 +1671,19 @@ def scan_music_incremental(
     configured_roots = (
         [Path(str(root["path"])) for root in pinned_roots] if pinned_roots else iter_library_root_paths(cfg)
     )
+    root_definitions = pinned_roots or get_library_roots(cfg)
+    held_roots = _held_overlapping_roots(cfg, logger)
+    if held_roots:
+        # A root that is another root's folder under another path is not scanned; its rows stay as they are.
+        root_definitions = without_held_roots(root_definitions, held_roots)
+        held_paths = {normcase(str(Path(root["root_path"]))) for root in held_roots.values()}
+        configured_roots = [root for root in configured_roots if normcase(str(root)) not in held_paths]
     scan_roots = [root for root in configured_roots if root.exists()]
     if not scan_roots:
         raise FileNotFoundError(
             "No configured library roots are currently available: "
             + ", ".join([str(root) for root in configured_roots] or [str(cfg["MUSIC_DIR"])])
         )
-    root_definitions = pinned_roots or get_library_roots(cfg)
     available_paths = {
         normcase(str(Path(root).resolve(strict=False)))
         for root in scan_roots
@@ -1624,6 +1734,7 @@ def scan_music_incremental(
                         break
         base_record_file_error(action, **fields)
 
+    folder_readings: dict[str, object] = {}
     result = scan_library_file_cache(
         library_state,
         roots=scan_roots,
@@ -1637,9 +1748,21 @@ def scan_music_incremental(
         publish_partial_snapshot=publish_partial_snapshot,
         record_file_error=record_file_error,
         on_entries_ready=on_entries_ready,
+        folder_readings=folder_readings,
     )
     if publication_state is not None:
         _mark_empty_walk_roots_unreachable(cfg, logger, publication_state, result[0], traversal_failed_root_ids)
+    # Each root read whole replaces its stored folder file counts (migration 0362); a root the walk could not
+    # read whole, or that listed empty while it holds published files, only updates the folders it listed.
+    listed_ids = publication_state.get("observed_library_root_ids") if publication_state is not None else None
+    listed_whole = {
+        path for root_id, path in observed_roots.items()
+        if root_id not in traversal_failed_root_ids and (not isinstance(listed_ids, set) or root_id in listed_ids)
+    }
+    record_scan_folder_counts(
+        cfg, folder_readings, all_roots=[str(root) for root in configured_roots],
+        complete_roots=[root for root in folder_readings if Path(root).resolve(strict=False) in listed_whole],
+    )
     return result
 
 
@@ -1966,12 +2089,22 @@ def start_background_refresh_for_state(
 def run_authoritative_cover_commit_for_state(
     library_state: dict[str, object],
     commit_action: Callable[[], object],
+    *,
+    should_supersede_scan: Callable[[object], bool] | None = None,
 ) -> object:
-    """Commit a cover mutation and supersede prepared in-process scans."""
-    with _CACHE_LOCK:
+    """Commit under the runtime lock, superseding scans only for mutations.
+
+    The caller still holds its database and folder locks here, and other
+    threads hold the runtime lock across unbounded work (snapshot hydration,
+    relation builds). Waiting is therefore bounded: on timeout nothing has
+    committed and the caller's transaction rolls back.
+    """
+    with _runtime_state_lock(COVER_COMMIT_RUNTIME_LOCK_WAIT_SECONDS):
         interrupted_scan = bool(library_state.get("scan_in_progress"))
         interrupted_mode = str(library_state.get("scan_mode") or "background")
         result = commit_action()
+        if should_supersede_scan is not None and not should_supersede_scan(result):
+            return result
         library_state["scan_generation"] = int(
             library_state.get("scan_generation") or 0
         ) + 1

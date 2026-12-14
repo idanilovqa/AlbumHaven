@@ -62,13 +62,18 @@ function hideAlbumCardContextMenu() {
   menu.dataset.albumKey = '';
   menu.dataset.menuKind = '';
   menu.albumContext = null;
+  menu.dataset.originCardKey = '';
   menu.scrollOrigin = null;
+  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu');
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
 
-function showAlbumCardContextMenu(x, y, album) {
+// The card the menu was opened from keeps its hover frame while the menu is open: the menu acts on it.
+function showAlbumCardContextMenu(x, y, album, card = null) {
   if (isMobileClient() || usesMobilePageLayout()) { hideAlbumCardContextMenu(); return; }
   const menu = ensureAlbumCardContextMenu();
+  menu.dataset.originCardKey = card?.getAttribute('data-gallery-card-key') || '';
+  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu', menu.dataset.originCardKey);
   menu.dataset.albumKey = getAlbumIdentity(album);
   menu.dataset.menuKind = 'album';
   menu.albumContext = album || null;
@@ -133,6 +138,42 @@ function ensureArtistTreeContextMenu() {
   menu.innerHTML = '<button type="button" class="album-card-context-menu-item" data-artist-tree-action="scroll-to-artist">Scroll to this artist</button>';
   document.body.appendChild(menu);
   return menu;
+}
+
+// Owner 2026-11-16: right-clicking selected Loose Tracks offers Edit Tags in the album-card menu.
+function ensureLooseTracksContextMenu() {
+  let menu = document.getElementById('loose-tracks-context-menu');
+  if (menu) return menu;
+  menu = document.createElement('div');
+  menu.id = 'loose-tracks-context-menu';
+  menu.className = 'album-card-context-menu';
+  menu.hidden = true;
+  // The header Edit Tags button's own action, so both open the editor for the same selection.
+  menu.innerHTML = '<button type="button" class="album-card-context-menu-item" data-open-non-album-tag-editor="1">Edit Tags</button>';
+  document.body.appendChild(menu);
+  return menu;
+}
+
+function hideLooseTracksContextMenu() {
+  const menu = document.getElementById('loose-tracks-context-menu');
+  if (!menu || menu.hidden) return;
+  menu.hidden = true;
+  if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
+}
+
+function showLooseTracksContextMenu(event) {
+  if (isMobileClient() || usesMobilePageLayout()) return false;
+  // Edit Tags shows in the header only for accounts allowed to edit; the menu follows it.
+  if (!document.querySelector('#non-album-modal [data-open-non-album-tag-editor="1"]')) return false;
+  const controller = nonAlbumTrackSelectionController;
+  const path = controller?.pathForRow?.(controller.rowFromEvent?.(event));
+  if (!path) return false;
+  if (!controller.getSelectedPaths().includes(path)) controller.sync([path]);
+  const menu = ensureLooseTracksContextMenu();
+  menu.hidden = false;
+  placePointerMenu(menu, event.clientX, event.clientY);
+  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(menu, hideLooseTracksContextMenu);
+  return true;
 }
 
 function hideArtistTreeContextMenu() {
@@ -328,16 +369,41 @@ function openVersionPickerModal(album) {
   });
 }
 
+// Interviews are a Loose Tracks category, not a collection, but the Custom Collections tree lists them beside the
+// collections and they open the same page (owner 2026-11-21). One reserved key carries them through every place a
+// collection page is named (URL, history, tree selection, recounts); these two helpers are its only readers.
+const LOOSE_TRACKS_INTERVIEWS_KEY = '@interviews';
+
+function trackBelongsToLooseTracksPage(track, collectionKey) {
+  const exceptionType = String(track?.exception_type || '').trim();
+  if (collectionKey === LOOSE_TRACKS_INTERVIEWS_KEY) return exceptionType === 'Interview';
+  return exceptionType === 'Custom Collection'
+    && String(track?.custom_collection_name || '').trim() === collectionKey;
+}
+
+function looseTracksPageTitle(collectionKey) {
+  return collectionKey === LOOSE_TRACKS_INTERVIEWS_KEY ? 'Interviews' : collectionKey;
+}
+
 function getVisibleNonAlbumTracks(options = {}) {
   const view = state.view;
   // Library-wide Loose Tracks never narrow to the open artist: they are the
   // whole library's loose tracks for the active sources (and search, when the
   // search matched loose tracks). The hydrated scope key already encodes both.
+  // The side panel's Loose Tracks and collections are their own page: only the search scopes them, never the
+  // Artist tree or the gallery's selection and source toggles (owner 2026-11-16). An artist view replaces
+  // state.view and its list, so the hydration cache is their first source (owner 2026-11-16: back from an
+  // artist, every Loose Tracks item opened empty).
   if (options.libraryWide) {
-    return (hasHydratedLibraryNonAlbumTracks() || hasPartialLibraryNonAlbumTracks())
-      && Array.isArray(view.library_non_album_tracks)
-      ? view.library_non_album_tracks
-      : [];
+    const collectionName = String(options.collectionName || '').trim();
+    // A collection lists from the library-wide rows only once they are all read.
+    const pagesFollow = Boolean(collectionName) && libraryLooseTracksIncomplete(view);
+    const hydrated = !pagesFollow && (hasHydratedLibraryNonAlbumTracks() || hasPartialLibraryNonAlbumTracks());
+    const library = (pagesFollow ? null : currentLibraryLooseTracks(view))
+      || (hydrated && Array.isArray(view.library_non_album_tracks) ? view.library_non_album_tracks : null);
+    // A collection opened before the library-wide list was read shows the collection's own read.
+    const tracks = library || (collectionName && currentCollectionLooseTracks(collectionName, view)) || [];
+    return collectionName ? tracks.filter((track) => trackBelongsToLooseTracksPage(track, collectionName)) : tracks;
   }
   const mainState = state.gallery?.mainState;
   if (mainState) {
@@ -373,9 +439,7 @@ function getVisibleNonAlbumTracks(options = {}) {
   // artist identity (for example, "Family_Alias" and "Family Alias").
   const folderKey = (value) => artistKey(value)
     .replace(/ß/g, 'ss').replace(/ς/g, 'σ')
-    .replace(/['’]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
-    .split(/\s+/).map((word) => word.length > 3 && word.endsWith('s') ? word.slice(0, -1) : word)
-    .join(' ');
+    .replace(/['’]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const artistFolders = new Set([...artists].map(folderKey).filter(Boolean));
   return tracks.filter((track) => (
     artists.has(artistKey(track.album_artist || track.artist))
@@ -388,23 +452,18 @@ function getNonAlbumMenuLabel() {
   return state.view.selected_artist ? 'Non-album tracks' : 'Loose tracks';
 }
 
-// The library-wide request is the current browse scope without the open
-// artist or family selection, so every artist page shares one library result.
-// A search keeps its own view request: its loose tracks are query-scoped.
-// A search's library-wide Loose Tracks depend only on these: never on the
-// artist the search auto-selects, so the request can start with the search.
-const LIBRARY_NON_ALBUM_SEARCH_PARAMS = new Set(['surface', 'q', 'gallery_scope', 'category']);
-
+// The library-wide request is the current browse scope without the open artist or family selection, so
+// every artist page shares one library result. A search adds only its query: the server filters the stored
+// Loose Tracks list with the Gallery's search rule, never building a search page (owner 2026-11-16: a
+// searched collection took 5-7 s per request through the search route). A search's library-wide Loose Tracks
+// never depend on the artist the search auto-selects, so the request can start with the search.
 function buildLibraryNonAlbumSearchUrl(sourceUrl) {
   const source = new URL(sourceUrl, 'http://localhost');
-  const url = new URL(source.pathname, 'http://localhost');
-  for (const [key, value] of source.searchParams.entries()) {
-    if (LIBRARY_NON_ALBUM_SEARCH_PARAMS.has(key)) url.searchParams.append(key, value);
-  }
-  url.searchParams.set('omit_sidebar', '1');
-  url.searchParams.set('include_non_album', '1');
-  url.searchParams.set('include_library_wide_non_album', '1');
-  return url;
+  return buildLibraryNonAlbumRequestUrl({
+    query: source.searchParams.get('q') || '',
+    visible_library_categories: source.searchParams.getAll('category'),
+    gallery_scope: source.searchParams.get('gallery_scope') || '',
+  });
 }
 
 let libraryNonAlbumSearchPrefetch = null;
@@ -432,17 +491,103 @@ function fetchLibraryNonAlbumPayload(url) {
   return fetchNonAlbumPayload(url);
 }
 
-function buildLibraryNonAlbumRequestUrl(view = state.view || {}, { withQuery = true } = {}) {
-  const searching = withQuery && Boolean(String(view.query || '').trim());
-  if (searching) return buildLibraryNonAlbumSearchUrl(buildApiUrl(view, { omitSidebar: true }));
+// The Loose Tracks list's own revision (the server's loose_track_store.revision, carried by each status poll): it
+// moves only when the stored list changes, never for album-only work such as a cover lookup, which moves the
+// library's inventory revision several times a second (owner 2026-12-07: an open collection was read again,
+// 809 KB each time, on every such move).
+function looseTracksListRevision() {
+  const revision = state.status?.loose_tracks_revision;
+  return typeof revision === 'string' && revision ? revision : null;
+}
+
+function buildLibraryNonAlbumRequestUrl(view = state.view || {}, { withQuery = true, collection = '' } = {}) {
   // Loose Tracks alone: the all-artists view-data response also carried the whole gallery
   // (67 MB, minutes cold, on a full library) for a few hundred tracks.
   const url = new URL('/library/loose-tracks', 'http://localhost');
+  const query = withQuery ? String(view.query || '').trim() : '';
+  if (query) url.searchParams.set('q', query);
+  // One collection's page reads only that collection (its own keyed rows), never the whole list.
+  if (collection) url.searchParams.set('collection', collection);
   (view.visible_library_categories || []).forEach((category) => url.searchParams.append('category', category));
   if (view.gallery_scope) url.searchParams.set('gallery_scope', view.gallery_scope);
-  const inventoryRevision = Number(state.status?.inventory_mutation_revision);
-  if (Number.isSafeInteger(inventoryRevision)) url.searchParams.set('inventory_revision', String(inventoryRevision));
+  const revision = looseTracksListRevision();
+  if (revision) url.searchParams.set('loose_revision', revision);
   return url;
+}
+
+// The scope a library-wide answer was for: the revision it names when that differs from the one asked (the read
+// drained marked tracks), so the next status poll naming that revision asks nothing again.
+function answeredLooseTracksScopeKey(url, payload) {
+  const answered = new URL(url.href);
+  const revision = payload?.loose_tracks_revision;
+  if (typeof revision === 'string' && revision) answered.searchParams.set('loose_revision', revision);
+  return getDeferredNonAlbumScopeKey(answered);
+}
+
+function looseTracksScopeMatches(held, scopeKey) {
+  return Boolean(held) && (held.key === scopeKey || held.answeredKey === scopeKey);
+}
+
+// A collection opened before the library-wide list was read keeps its own read (one per collection at a time).
+let libraryNonAlbumCollectionCache = null;
+let libraryNonAlbumCollectionRequest = null;
+
+function getLibraryCollectionScopeKey(collectionName, view = state.view || {}) {
+  return getDeferredNonAlbumScopeKey(buildLibraryNonAlbumRequestUrl(view, { collection: collectionName }));
+}
+
+function currentCollectionLooseTracks(collectionName, view = state.view || {}) {
+  const held = libraryNonAlbumCollectionCache;
+  if (!held || held.collection !== collectionName) return null;
+  // Edits keep it while the list revision moves on (as the library-wide list); a newer read replaces it.
+  const listUrl = buildLibraryNonAlbumRequestUrl(view, { collection: collectionName });
+  listUrl.searchParams.delete('loose_revision');
+  if (held.listKey !== getDeferredNonAlbumScopeKey(listUrl)) return null;
+  return held.tracks.filter((track) => trackBelongsToLooseTracksPage(track, collectionName));
+}
+
+function hasHydratedCollectionLooseTracks(collectionName, view = state.view || {}) {
+  return looseTracksScopeMatches(libraryNonAlbumCollectionCache, getLibraryCollectionScopeKey(collectionName, view));
+}
+
+// A tag edit changes the held collection list as it changes the library-wide one.
+function updateCollectionLooseTracks(change) {
+  if (libraryNonAlbumCollectionCache) {
+    libraryNonAlbumCollectionCache = { ...libraryNonAlbumCollectionCache, tracks: change(libraryNonAlbumCollectionCache.tracks) };
+  }
+}
+
+// Reads one collection's tracks. A store that is still being prepared answers through the library-wide read, which
+// owns the preparing states (partial rows, bounded retries).
+function hydrateLibraryCollectionTracks(collectionName) {
+  const view = state.view || {};
+  const url = buildLibraryNonAlbumRequestUrl(view, { collection: collectionName });
+  const scopeKey = getDeferredNonAlbumScopeKey(url);
+  if (looseTracksScopeMatches(libraryNonAlbumCollectionCache, scopeKey)) {
+    return Promise.resolve(currentCollectionLooseTracks(collectionName, view) || []);
+  }
+  if (libraryNonAlbumCollectionRequest?.key === scopeKey) return libraryNonAlbumCollectionRequest.promise;
+  const request = { key: scopeKey, promise: null };
+  request.promise = fetchNonAlbumPayload(url).then((payload) => {
+    if (payload?.non_album_tracks_deferred || payload?.non_album_tracks_partial) {
+      return hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+    }
+    const listUrl = new URL(url.href);
+    listUrl.searchParams.delete('loose_revision');
+    libraryNonAlbumCollectionCache = {
+      key: scopeKey,
+      answeredKey: answeredLooseTracksScopeKey(url, payload),
+      listKey: getDeferredNonAlbumScopeKey(listUrl),
+      collection: collectionName,
+      tracks: Array.isArray(payload?.library_non_album_tracks) ? payload.library_non_album_tracks : [],
+    };
+    rerenderOpenLibraryNonAlbumModal();
+    return libraryNonAlbumCollectionCache.tracks;
+  }).finally(() => {
+    if (libraryNonAlbumCollectionRequest === request) libraryNonAlbumCollectionRequest = null;
+  });
+  libraryNonAlbumCollectionRequest = request;
+  return request.promise;
 }
 
 function buildArtistNonAlbumRequestUrl(view = state.view || {}, { availability = false } = {}) {
@@ -460,21 +605,67 @@ function getLibraryNonAlbumScopeKey(view = state.view || {}) {
   return getDeferredNonAlbumScopeKey(buildLibraryNonAlbumRequestUrl(view));
 }
 
+// The library-wide Loose Tracks list has one owner, the hydration cache (audit 2026-11-18): tag edits apply to it,
+// and the open page and the Custom Collections tree read it. It belongs to the same sources and search whatever
+// the inventory revision: a save moves the revision on, and the edited list must stay the one shown.
+function getLibraryLooseTracksListKey(view = state.view || {}) {
+  const url = buildLibraryNonAlbumRequestUrl(view);
+  url.searchParams.delete('loose_revision');
+  return getDeferredNonAlbumScopeKey(url);
+}
+
+// The library-wide list is current for the scope it was asked for, and for the revision its answer named.
+function isLibraryNonAlbumScopeHydrated(view, scopeKey) {
+  return Boolean(view.library_non_album_tracks_hydrated_scope)
+    && (view.library_non_album_tracks_hydrated_scope === scopeKey
+      || view.library_non_album_tracks_answered_scope === scopeKey);
+}
+
+// The rows of the library-wide list read so far: the whole list, or its first pages while more follow.
+function currentLibraryLooseTracks(view = state.view || {}) {
+  if (!libraryNonAlbumHydrationCache) return null;
+  return libraryNonAlbumHydrationCache.listKey === getLibraryLooseTracksListKey(view)
+    ? libraryNonAlbumHydrationCache.tracks
+    : null;
+}
+
+// The library-wide list is read a page at a time (owner, 2026-12-08): while pages follow, the held rows are not
+// the whole list, so a collection page, the tree's counts and anything else that needs every row reads its own.
+function libraryLooseTracksIncomplete(view = state.view || {}) {
+  return Boolean(currentLibraryLooseTracks(view) && libraryNonAlbumHydrationCache.after);
+}
+
+function completeLibraryLooseTracks(view = state.view || {}) {
+  return libraryLooseTracksIncomplete(view) ? null : currentLibraryLooseTracks(view);
+}
+
+function replaceCurrentLibraryLooseTracks(tracks, view = state.view || {}) {
+  if (libraryNonAlbumHydrationCache?.listKey !== getLibraryLooseTracksListKey(view)) return false;
+  libraryNonAlbumHydrationCache = { ...libraryNonAlbumHydrationCache, tracks };
+  // An edit made under a search may change rows the kept unsearched list still holds: that list is asked again.
+  libraryNonAlbumUnsearchedCache = String(view.query || '').trim() ? null : libraryNonAlbumHydrationCache;
+  return true;
+}
+
 function hasHydratedLibraryNonAlbumTracks() {
   const view = state.view || {};
-  return Boolean(view.library_non_album_tracks_hydrated_scope)
-    && view.library_non_album_tracks_hydrated_scope === getLibraryNonAlbumScopeKey(view);
+  return isLibraryNonAlbumScopeHydrated(view, getLibraryNonAlbumScopeKey(view));
 }
 
 // A search whose library-wide loose tracks are not known yet: a loose-only match may still open Loose Tracks, so
 // the gallery must not say "Nothing found" meanwhile (owner, SEARCH-DURING-SCAN 11-29).
 function isLibraryLooseTracksSearchPending(view = state.view || {}) {
-  if (!String(view.query || '').trim()) return false;
+  const query = String(view.query || '').trim();
+  if (!query) return false;
   const scopeKey = getLibraryNonAlbumScopeKey(view);
-  return view.library_non_album_tracks_hydrated_scope !== scopeKey
-    && view.library_non_album_search_probe_scope !== scopeKey
-    // A wait for a store still being prepared that ran out settles the search as well.
-    && !libraryNonAlbumWaitExhausted();
+  if (!isLibraryNonAlbumScopeHydrated(view, scopeKey)) {
+    return view.library_non_album_search_probe_scope !== scopeKey
+      // A wait for a store still being prepared that ran out settles the search as well.
+      && !libraryNonAlbumWaitExhausted();
+  }
+  // A loose-only match whose page the best-collection choice still has to open (openBestCustomCollectionForSearch
+  // settles the loader once it has chosen) is still searching too (FTC-LOOSE-OWNER-003).
+  return state.ui?.customCollectionSearchAutoOpenQuery === query && hasNonAlbumSearchMatches({ libraryWide: true });
 }
 
 // The gallery's loader shows "Searching" while a search's loose tracks are unknown; each answer that settles them
@@ -539,17 +730,26 @@ function syncLooseTracksPreparationNote() {
     const unfinished = libraryWide ? !hasHydratedLibraryNonAlbumTracks() : Boolean(state.view?.non_album_tracks_deferred);
     if (!unfinished) return;
     settleDeferredNonAlbumRetry(libraryWide ? 'library' : 'artist');
-    openNonAlbumModal({ libraryWide, syncNavigation: false });
+    repaintNonAlbumPage(libraryWide);
   }
 }
 
-// A watched change (owner LIB-011: a loose track deleted on disk) moves the inventory revision, so the open
-// library-wide page no longer holds its current scope: it asks once for it and repaints, with no reload.
+// A watched change (owner LIB-011: a loose track deleted on disk) moves the Loose Tracks list's own revision, so
+// the open library-wide page no longer holds its current scope: it asks once for it and repaints, with no reload.
+// Album-only work (cover lookups) moves only the inventory revision and asks nothing (owner 2026-12-07).
 function syncOpenLooseTracksToInventory() {
   const { overlay } = getNonAlbumModalElements();
   if (!overlay || overlay.hidden || state.ui?.nonAlbumLibraryWide !== true) return;
   if (looseTracksPreparationPercent() !== null || libraryNonAlbumHydrationRequest || deferredNonAlbumRetries.has('library')) return;
   const view = state.view || {};
+  const collectionName = String(state.ui?.nonAlbumCollectionName || '').trim();
+  if (collectionName && !completeLibraryLooseTracks(view) && libraryNonAlbumCollectionCache?.collection === collectionName) {
+    // The open collection was read on its own: only it is asked again.
+    if (libraryNonAlbumCollectionRequest || hasHydratedCollectionLooseTracks(collectionName, view)) return;
+    hydrateLibraryCollectionTracks(collectionName)
+      .catch((error) => console.warn('[AlbumHaven][Loose Tracks] Failed to refresh after a library change.', error));
+    return;
+  }
   if (!view.library_non_album_tracks_hydrated_scope || hasHydratedLibraryNonAlbumTracks()) return;
   hydrateLibraryNonAlbumTracks({ resolveLibrary: true })
     .catch((error) => console.warn('[AlbumHaven][Loose Tracks] Failed to refresh after a library change.', error));
@@ -599,7 +799,7 @@ async function refreshLooseTrackProblemFlags(paths) {
   });
   const overlay = getNonAlbumModalElements().overlay;
   if (changed && overlay && !overlay.hidden) {
-    openNonAlbumModal({ libraryWide: Boolean(state.ui?.nonAlbumLibraryWide), syncNavigation: false });
+    repaintNonAlbumPage();
   }
   return changed;
 }
@@ -636,30 +836,48 @@ function refreshLooseTrackProblemFlagsOnIndexIdle(status) {
   return true;
 }
 
+// A repaint keeps the open page (its scope, collection and navigation source) and never moves the navigation.
+function repaintNonAlbumPage(libraryWide = state.ui?.nonAlbumLibraryWide === true) {
+  openNonAlbumModal({
+    libraryWide,
+    collectionName: libraryWide ? state.ui?.nonAlbumCollectionName || '' : '',
+    navigationSource: state.ui?.nonAlbumNavigationSource,
+    syncNavigation: false,
+  });
+}
+
 function rerenderOpenLibraryNonAlbumModal() {
   const overlay = getNonAlbumModalElements().overlay;
-  if (overlay && !overlay.hidden && state.ui?.nonAlbumLibraryWide) {
-    openNonAlbumModal({ libraryWide: true, syncNavigation: false });
-  }
+  if (overlay && !overlay.hidden && state.ui?.nonAlbumLibraryWide) repaintNonAlbumPage(true);
 }
 
 // Owner (11-29): a search whose only matches are loose tracks opens Loose Tracks by itself, at the matching rows,
 // which carry the album tables' search-match highlight. Once per search; a search with albums opens nothing.
 // A search that showed albums stays that search: when a save then leaves it only loose tracks, nothing opens.
+// Only the search submitted on this page decides (state.ui.looseOnlySearchSubmittedQuery): a reload, direct load
+// or Back/Forward restores its search results and never opens Loose Tracks (owner 2026-12-11, Sandbox1).
 let looseOnlySearchOpenedScope = '';
 let looseOnlySearchWithAlbums = '';
 function openLooseTracksForLooseOnlySearch(scopeKey, matched = true) {
   const view = state.view || {};
   const query = String(view.query || '').trim();
-  if (!query) return;
+  if (!query || state.ui?.looseOnlySearchSubmittedQuery !== query) return;
   const search = `${Number(state.ui?.gallerySearchGeneration || 0)}:${query}`;
   if (Number(view.album_count) > 0 || (view.artist_groups || []).some((group) => group?.albums?.length)) {
     looseOnlySearchWithAlbums = search;
     return;
   }
   if (!matched || looseOnlySearchWithAlbums === search || looseOnlySearchOpenedScope === scopeKey) return;
+  // Owner 2026-11-18: the search's best collection opens once its catalog is in (openBestCustomCollectionForSearch,
+  // which brings the match into view), and a page that choice opened stays: All Loose Tracks never replaces it.
+  if (state.ui?.customCollectionSearchAutoOpenQuery === query) return;
   looseOnlySearchOpenedScope = scopeKey;
-  openNonAlbumModal({ libraryWide: true });
+  const overlay = getNonAlbumModalElements().overlay;
+  if (!overlay || overlay.hidden || !state.ui?.nonAlbumLibraryWide) openLooseTracksPage();
+  return revealLooseTracksSearchMatch();
+}
+
+function revealLooseTracksSearchMatch() {
   // Once every row is in the page (a long list adds its rows over several frames), in the frame after.
   return whenNonAlbumRowsRendered().then(() => scheduleBrowserAnimationFrame(() => {
     const match = getNonAlbumModalElements().table?.querySelector('[data-track-search-match="true"]');
@@ -686,6 +904,11 @@ function hasNonAlbumSearchMatches(options = {}) {
 }
 
 let deferredNonAlbumHydrationRequest = null;
+let libraryNonAlbumHydrationCache = null;
+// The whole library-wide list, kept while a search shows its matches: clearing the search on Loose Tracks shows every
+// row at once instead of placeholder rows while the list is read again (owner COLL-SEARCH-CLEAR-01, 2026-12-05).
+// Its key names the Loose Tracks list's revision, so a change of that list since it was read asks again.
+let libraryNonAlbumUnsearchedCache = null;
 
 function getDeferredNonAlbumScopeKey(url) {
   const entries = Array.from(url.searchParams.entries()).sort(([leftKey, leftValue], [rightKey, rightValue]) => (
@@ -695,6 +918,11 @@ function getDeferredNonAlbumScopeKey(url) {
     .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
     .join('&');
   return `${url.pathname}${query ? `?${query}` : ''}`;
+}
+
+function needsNonAlbumHydration(options = {}) {
+  if (options.libraryWide === true) return !hasHydratedLibraryNonAlbumTracks() && !hasPartialLibraryNonAlbumTracks();
+  return Boolean(state.view?.non_album_tracks_deferred);
 }
 
 let libraryNonAlbumHydrationRequest = null;
@@ -713,6 +941,13 @@ function clearDeferredNonAlbumRetryTimer(entry) {
 function scheduleDeferredNonAlbumRetry(kind, scopeKey, isCurrentScope, retry) {
   const previous = deferredNonAlbumRetries.get(kind);
   clearDeferredNonAlbumRetryTimer(previous);
+  // While the one-time build runs on an open page, the status poll owns the next ask: the page asks once when
+  // the build is done (syncLooseTracksPreparationNote), never on this back-off.
+  const { overlay } = getNonAlbumModalElements();
+  if (looseTracksPreparationPercent() !== null && overlay && !overlay.hidden) {
+    deferredNonAlbumRetries.delete(kind);
+    return;
+  }
   const attempt = previous?.scopeKey === scopeKey && previous.retrying ? previous.attempt + 1 : 0;
   const delay = DEFERRED_NON_ALBUM_RETRY_DELAYS_MS[attempt];
   if (delay === undefined) {
@@ -765,6 +1000,7 @@ async function fetchNonAlbumPayload(url) {
   if (!response.ok || payload?.ok === false) {
     throw new Error(payload?.error || `Loose tracks request failed: ${response.status}`);
   }
+  if (typeof rememberSearchHighlights === 'function') rememberSearchHighlights(payload?.search_highlights);
   return payload;
 }
 
@@ -826,7 +1062,7 @@ function hydrateArtistNonAlbumAvailability() {
         'artist', scopeKey,
         () => getDeferredNonAlbumScopeKey(buildArtistNonAlbumRequestUrl(state.view || {}, { availability: true })) === scopeKey,
         () => hydrateArtistNonAlbumAvailability().catch((error) => {
-          console.warn('[AlbumHaven][Loose Tracks] Failed to retry the deferred artist availability.', error);
+          console.warn('[AlbumHaven][Loose Tracks] Failed to retry a deferred list.', error);
         }),
       );
     }
@@ -838,8 +1074,14 @@ function hydrateArtistNonAlbumAvailability() {
 function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
   const view = state.view || {};
   const scopeKey = getLibraryNonAlbumScopeKey(view);
-  if (view.library_non_album_tracks_hydrated_scope === scopeKey) {
-    return Promise.resolve(view.library_non_album_tracks || []);
+  if (isLibraryNonAlbumScopeHydrated(view, scopeKey)) {
+    const cached = looseTracksScopeMatches(libraryNonAlbumHydrationCache, scopeKey) ? libraryNonAlbumHydrationCache : null;
+    const tracks = view.library_non_album_tracks?.length
+      ? view.library_non_album_tracks
+      : cached?.tracks || view.library_non_album_tracks || [];
+    view.library_non_album_tracks = tracks;
+    if (cached) view.library_non_album_tracks_search_matched = cached.searchMatched;
+    return Promise.resolve(tracks);
   }
   // A search that found no loose tracks only resolves the whole library when
   // Loose Tracks is actually opened; the search indicator never pays for it.
@@ -861,10 +1103,19 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     // answer at the price of a second search.
     const probed = view.library_non_album_search_probe_scope === scopeKey
       || (searching && view.library_non_album_search_match === false);
-    const payload = probed ? null : await fetchLibraryNonAlbumPayload(buildLibraryNonAlbumRequestUrl(view));
+    const kept = !searching && looseTracksScopeMatches(libraryNonAlbumUnsearchedCache, scopeKey)
+      ? libraryNonAlbumUnsearchedCache : null;
+    const requestUrl = buildLibraryNonAlbumRequestUrl(view);
+    const payload = probed ? null
+      : kept ? { library_non_album_tracks: kept.tracks, loose_tracks_page: { after: kept.after },
+        loose_tracks_totals: kept.totals }
+      : await fetchLibraryNonAlbumPayload(withShownLooseTracksPages(requestUrl, view));
     let tracks = libraryTracks(payload);
     const searchMatched = searching && tracks.length > 0;
-    if (getLibraryNonAlbumScopeKey(state.view || {}) !== scopeKey) return askCurrentScope();
+    // The revision the answer names (a read that drained marked tracks answers for the list after the drain).
+    const answeredKey = kept ? kept.answeredKey : answeredLooseTracksScopeKey(requestUrl, payload);
+    const currentKey = getLibraryNonAlbumScopeKey(state.view || {});
+    if (currentKey !== scopeKey && currentKey !== answeredKey) return askCurrentScope();
     if (payload?.non_album_tracks_deferred) {
       request.deferred = true;
       return tracks;
@@ -873,6 +1124,8 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
       // Shown now; the same bounded back-off keeps asking until more rows or the ready list replace them.
       state.view.library_non_album_tracks = tracks;
       state.view.library_non_album_tracks_partial_scope = scopeKey;
+      // The list's count so far, from the server's tallies: the header never counts only the rows of this page.
+      state.view.library_non_album_tracks_partial_totals = payload?.loose_tracks_totals || null;
       request.deferred = true;
       if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
       rerenderOpenLibraryNonAlbumModal();
@@ -889,16 +1142,22 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
         if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
         return [];
       }
-      // A search narrows Loose Tracks only when it found loose tracks.
-      tracks = libraryTracks(await fetchNonAlbumPayload(
-        buildLibraryNonAlbumRequestUrl(view, { withQuery: false }),
-      ));
-      if (getLibraryNonAlbumScopeKey(state.view || {}) !== scopeKey) return askCurrentScope();
+      // A search that matched no loose track lists none, as the tree's 0 says (owner 2026-11-21: the page showed every
+      // loose track while the tree said 0). It used to fall back to the whole library.
     }
     state.view.library_non_album_tracks = tracks;
     state.view.library_non_album_tracks_search_matched = searchMatched;
     state.view.library_non_album_tracks_hydrated_scope = scopeKey;
+    state.view.library_non_album_tracks_answered_scope = answeredKey;
     delete state.view.library_non_album_tracks_partial_scope;
+    delete state.view.library_non_album_tracks_partial_totals;
+    libraryNonAlbumHydrationCache = {
+      key: scopeKey, answeredKey, listKey: getLibraryLooseTracksListKey(state.view || {}), tracks, searchMatched,
+      // Where the next page starts while more follow, and the whole list's counts.
+      after: payload?.loose_tracks_page?.after || null,
+      totals: payload?.loose_tracks_totals || null,
+    };
+    if (!searching) libraryNonAlbumUnsearchedCache = libraryNonAlbumHydrationCache;
     settleDeferredNonAlbumRetry('library');
     if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     rerenderOpenLibraryNonAlbumModal();
@@ -914,7 +1173,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
         'library', scopeKey,
         () => getLibraryNonAlbumScopeKey(state.view || {}) === scopeKey,
         () => hydrateLibraryNonAlbumTracks({ resolveLibrary }).catch((error) => {
-          console.warn('[AlbumHaven][Loose Tracks] Failed to retry the deferred library tracks.', error);
+          console.warn('[AlbumHaven][Loose Tracks] Failed to retry a deferred list.', error);
         }),
       );
     }
@@ -923,8 +1182,143 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
   return request.promise;
 }
 
+// The tracks one page of the library-wide list holds (the server's loose_track_store.PAGE_SIZE), and the most one
+// read may ask for (its MAX_NON_ALBUM_CANDIDATE_LIMIT).
+const LOOSE_TRACKS_PAGE_ROWS = 200;
+const LOOSE_TRACKS_MAX_PAGE_ROWS = 5000;
+
+// An open list read again (its revision moved) asks for every row it already shows, so it keeps its place.
+function withShownLooseTracksPages(url, view = state.view || {}) {
+  const shown = currentLibraryLooseTracks(view)?.length || 0;
+  if (shown <= LOOSE_TRACKS_PAGE_ROWS || String(view.query || '').trim()) return url;
+  const sized = new URL(url.href);
+  sized.searchParams.set('page_size', String(Math.min(shown, LOOSE_TRACKS_MAX_PAGE_ROWS)));
+  return sized;
+}
+
+let libraryLooseTracksPageRequest = null;
+
+// The next page of the library-wide list (owner, 2026-12-08), added to the held rows and to the open page. One
+// request per page; nothing once every page is read. `through` (a track's path) makes it reach that track in whole
+// pages, so a cleared search's found track further down arrives in one read (LOOSE-SEARCH-CLEAR-01).
+function loadNextLibraryLooseTracksPage({ through = '' } = {}) {
+  const view = state.view || {};
+  const held = libraryNonAlbumHydrationCache;
+  if (!libraryLooseTracksIncomplete(view)) return Promise.resolve([]);
+  const asked = libraryLooseTracksPageRequest;
+  if (asked?.after === held.after) {
+    // A plain page already asked from here lands first; the read through the track follows unless it brought it.
+    return !through || asked.through === through ? asked.promise : asked.promise.then((tracks) => (
+      state.ui?.looseTracksPendingFound === through && !tracks.some((track) => track?.path === through)
+        ? loadNextLibraryLooseTracksPage({ through }) : []));
+  }
+  const url = buildLibraryNonAlbumRequestUrl(view);
+  url.searchParams.set('after', held.after);
+  if (through) url.searchParams.set('through', through);
+  const request = { after: held.after, through, promise: null };
+  request.promise = fetchNonAlbumPayload(url).then((payload) => {
+    const current = libraryNonAlbumHydrationCache;
+    // A newer read (the list changed, or another source or search) replaced the rows this page continues.
+    if (!current || current.key !== held.key || current.after !== request.after) return [];
+    const tracks = Array.isArray(payload?.library_non_album_tracks) ? payload.library_non_album_tracks : [];
+    libraryNonAlbumHydrationCache = {
+      ...current,
+      tracks: [...current.tracks, ...tracks],
+      after: payload?.loose_tracks_page?.after || null,
+      totals: payload?.loose_tracks_totals || current.totals,
+    };
+    if (libraryNonAlbumUnsearchedCache === current) libraryNonAlbumUnsearchedCache = libraryNonAlbumHydrationCache;
+    state.view.library_non_album_tracks = libraryNonAlbumHydrationCache.tracks;
+    appendLooseTracksPageRows(tracks);
+    return tracks;
+  }).finally(() => {
+    if (libraryLooseTracksPageRequest === request) libraryLooseTracksPageRequest = null;
+  });
+  libraryLooseTracksPageRequest = request;
+  return request.promise;
+}
+
+// The open library-wide page's sections, planned from the whole list's counts while pages follow: where each
+// section's rows are numbered from, and how many of them the page shows.
+let looseTracksOpenPages = null;
+
+function appendLooseTracksPageRows(tracks) {
+  const open = looseTracksOpenPages;
+  const { overlay, table } = getNonAlbumModalElements();
+  if (!open || !table || overlay?.hidden || table.dataset.enhancementRevision !== open.revision) return;
+  const bySection = new Map();
+  tracks.forEach((track) => {
+    // A section the counts did not name (an edit still being saved) shows with the next full redraw.
+    const groupIndex = open.groupIndexes.get(looseTrackSectionKey(track));
+    if (groupIndex === undefined) return;
+    if (!bySection.has(groupIndex)) bySection.set(groupIndex, []);
+    bySection.get(groupIndex).push(track);
+  });
+  const chunks = [];
+  [...bySection.keys()].sort((left, right) => left - right).forEach((groupIndex) => {
+    const items = bySection.get(groupIndex);
+    for (let offset = 0; offset < items.length; offset += LOOSE_TRACKS_ROWS_PER_CHUNK) {
+      const rowOffset = open.shown[groupIndex];
+      const chunk = items.slice(offset, offset + LOOSE_TRACKS_ROWS_PER_CHUNK);
+      chunks.push({ groupIndex, items: chunk, startingIndex: open.starts[groupIndex] + rowOffset, rowOffset });
+      open.shown[groupIndex] += chunk.length;
+    }
+  });
+  const settled = () => {
+    nonAlbumTrackSelectionController?.refreshRows?.();
+    if (claimPendingLooseTracksFound()) flashLooseTracksFoundRow();
+    observeLooseTracksPageEnd(table);
+  };
+  if (!chunks.length) {
+    settled();
+    return;
+  }
+  appendNonAlbumTrackChunks(table, open.plan, chunks, {
+    current: () => looseTracksOpenPages === open,
+    done: settled,
+    stopped: () => {},
+  });
+}
+
+// The open page asks for the next page when its last row comes within a screen of view.
+let looseTracksPageEndObserver = null;
+
+function observeLooseTracksPageEnd(table) {
+  looseTracksPageEndObserver?.disconnect();
+  looseTracksPageEndObserver = null;
+  const open = looseTracksOpenPages;
+  if (!open || !libraryLooseTracksIncomplete() || typeof IntersectionObserver !== 'function') return;
+  const lastGroup = open.shown.reduce((last, shown, groupIndex) => (shown ? groupIndex : last), -1);
+  const last = lastGroup < 0 ? null : table.querySelector(
+    `[id="${open.plan.config.idPrefix}-tracks-${lastGroup + 1}"] .compact-data-table-body`,
+  )?.lastElementChild;
+  if (!last) return;
+  const observer = new IntersectionObserver((entries) => {
+    if (!entries.some((entry) => entry.isIntersecting)) return;
+    observer.disconnect();
+    if (looseTracksPageEndObserver === observer) looseTracksPageEndObserver = null;
+    loadNextLibraryLooseTracksPage()
+      .catch((error) => console.warn('[AlbumHaven][Loose Tracks] Failed to read the next page.', error));
+  }, { rootMargin: '0px 0px 600px 0px' });
+  observer.observe(last);
+  looseTracksPageEndObserver = observer;
+}
+
+function stopLooseTracksPages() {
+  looseTracksPageEndObserver?.disconnect();
+  looseTracksPageEndObserver = null;
+  looseTracksOpenPages = null;
+}
+
 async function hydrateDeferredNonAlbumTracks(options = {}) {
   if (options.libraryWide === true) {
+    // A collection page reads its own collection unless the library-wide list is already held (owner 2026-12-07:
+    // opening one collection read every loose track of the library, 809 KB, before showing a row).
+    const collectionName = String(options.collectionName || '').trim();
+    if (collectionName && !String(state.view?.query || '').trim() && !completeLibraryLooseTracks()
+        && !hasPartialLibraryNonAlbumTracks()) {
+      return hydrateLibraryCollectionTracks(collectionName);
+    }
     return hydrateLibraryNonAlbumTracks({ resolveLibrary: options.resolveLibrary === true });
   }
   const view = state.view || {};
@@ -979,7 +1373,8 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
     const rowIndex = startingIndex + offset + 1;
     const duration = formatTrackDuration(item.duration_seconds);
     const trackPath = String(item.path || '');
-    const isCurrentTrack = String(state.player.current?.path || '') === trackPath;
+    const mediaRef = String(item.media_ref || item.mediaRef || '');
+    const isCurrentTrack = String(state.player.current?.path || '') === (trackPath || mediaRef);
     const isActivelyPlaying = isCurrentTrack && !playback.paused && !playback.ended;
     const problematicAlbum = problematicIndex.get(trackPath) || null;
     const displayPath = String(item.display_path || '').trim();
@@ -995,8 +1390,12 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
     const yearLabel = String(item.year_label || '').trim();
     return {
       path: trackPath,
+      mediaRef,
+      playbackRef: String(item.playback_ref || item.playbackRef || ''),
+      playbackRefExpiresAt: String(item.playback_ref_expires_at || item.playbackRefExpiresAt || ''),
       trackId: String(item.track_id || ''),
       fileFormat: String(item.file_format || ''),
+      sampleRate: Number(item.sample_rate) || 0,
       // Loose Tracks rows lead with the title; artist and year share the quieter second line.
       title,
       playbackTitle: title,
@@ -1009,6 +1408,14 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
       originalDuration: duration,
       trackNumber: rowIndex,
       secondaryArtist: [knownArtist, yearLabel && yearLabel !== 'Unknown' ? yearLabel : ''].filter(Boolean).join(' • '),
+      year: item.year || '',
+      trackPreference: item.track_preference || item.track_preference_overlay || {},
+      trackStats: item.track_stats || (
+        item.track_scrobble_count === null || item.track_scrobble_count === undefined
+          ? {}
+          : { scrobble_count: item.track_scrobble_count }
+      ),
+      trackPopularity: item.track_popularity || {},
       displayPath: displayPath || filename,
       isCurrent: isCurrentTrack,
       isPlaying: isActivelyPlaying,
@@ -1044,87 +1451,8 @@ function buildNonAlbumTrackLoadingMarkup() {
   });
 }
 
-// Choosing an artist or All artists in the tree leaves the Loose Tracks page, on the desktop page and on a phone
-// (where the drawer's Artists mode button only shows the tree). The choice writes its own history entry, so the
-// page retires without moving history.
-function closeNonAlbumPageOnTreeNavigation(event) {
-  if (!event.target?.closest?.('#sidebar-list [data-sidebar-artist], #sidebar-list [data-sidebar-all-artists]')
-      || !document.querySelector('#non-album-modal:not([hidden])')) return;
-  if (typeof retireMobilePageForNavigation !== 'function' || !retireMobilePageForNavigation('non-album')) closeNonAlbumModal();
-}
-
-// Desktop shows Loose Tracks as a page over the gallery in the main surface; mobile uses the mobile page outlet.
-function setNonAlbumPagePresentation(overlay, open, navigationActive = open, syncNavigation = true) {
-  const main = document.getElementById('shell-main-surface');
-  const page = open && main && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())
-    && !overlay.classList.contains('is-mobile-page');
-  overlay.classList.toggle('non-album-modal--page', Boolean(page));
-  if (page && overlay.parentElement !== main) main.appendChild(overlay);
-  // Opening from the Album types menu must not leave that menu over the page.
-  if (page && typeof closeGalleryMainSurface === 'function' && galleryMainSurfaceController?.current?.()) closeGalleryMainSurface(false);
-  if (open) document.addEventListener('click', closeNonAlbumPageOnTreeNavigation, true);
-  else document.removeEventListener('click', closeNonAlbumPageOnTreeNavigation, true);
-  const dialog = overlay.querySelector('.non-album-modal-dialog');
-  if (dialog) {
-    if (page) { dialog.setAttribute('role', 'region'); dialog.removeAttribute('aria-modal'); }
-    else if (!overlay.classList.contains('is-mobile-page')) { dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true'); }
-  }
-  const libraryWideOpen = Boolean(navigationActive && state.ui.nonAlbumLibraryWide);
-  if (syncNavigation) syncNonAlbumNavigationPresentation(libraryWideOpen, Boolean(page));
-  return Boolean(page);
-}
-
-function syncNonAlbumNavigationPresentation(libraryWideOpen, page) {
-  syncLibraryNavigationMode(libraryWideOpen && !page ? 'collections' : 'artists');
-  if (page && libraryWideOpen) syncCompactLibraryNavigation(true);
-  // While library-wide Loose Tracks is the page, no artist (or All artists) is the tree's selection.
-  if (Boolean(state.ui.looseTracksNavigationActive) === libraryWideOpen) return;
-  state.ui.looseTracksNavigationActive = libraryWideOpen;
-  if (typeof renderSidebar === 'function') renderSidebar();
-}
-
-function syncCompactLibraryNavigation(looseTracks) {
-  const setSelected = (button, selected) => {
-    if (!button) return;
-    if (selected) button.classList.add('is-selected');
-    else button.classList.remove('is-selected');
-    button.setAttribute('aria-pressed', String(selected));
-  };
-  setSelected(document.getElementById('artist-tree-navigation-button'), !looseTracks);
-  document.querySelectorAll('#shell-navigation-compact [data-open-non-album-tracks][data-library-wide="1"]').forEach((button) => {
-    setSelected(button, looseTracks);
-    if (looseTracks) button.setAttribute('aria-current', 'page');
-    else button.removeAttribute('aria-current');
-  });
-}
-
-// Mobile navigation has two explicit modes: Artists and Loose Tracks (the Custom Collections tree).
-// Showing a tree changes neither the page nor the selection (the drawer's mode buttons).
-function showLibraryNavigationTree(mode) {
-  const collections = mode === 'collections';
-  document.querySelectorAll('[data-navigation-mode]').forEach((button) => {
-    button.setAttribute('aria-pressed', String(button.dataset.navigationMode === mode));
-  });
-  const heading = document.getElementById('navigation-tree-heading');
-  if (heading) heading.textContent = collections ? 'Custom Collections' : 'Artists';
-  // The rail carries the mode, so the CSS shows exactly one tree whatever re-renders a tree's own attributes.
-  document.getElementById('shell-navigation-rail')?.setAttribute('data-library-navigation-mode', mode);
-  const collectionsTree = document.getElementById('sidebar-collections');
-  const artistsTree = document.getElementById('sidebar-list');
-  if (collectionsTree) collectionsTree.hidden = !collections;
-  if (artistsTree) artistsTree.hidden = collections;
-}
-
-// The page's navigation: its tree shows and its item is the selection.
-function syncLibraryNavigationMode(mode) {
-  const collections = mode === 'collections';
-  showLibraryNavigationTree(mode);
-  document.getElementById('sidebar-collections')?.querySelectorAll('[data-navigation-tree-item]').forEach((item) => window.NavigationTree?.setItemSelected(item, collections));
-  syncCompactLibraryNavigation(collections);
-}
-
-function buildNonAlbumTrackSectionsMarkup(items) {
-  return planNonAlbumTrackSections(items).html;
+function buildNonAlbumTrackSectionsMarkup(items, options = {}) {
+  return planNonAlbumTrackSections(items, options).html;
 }
 
 // Up to this many rows paint with the page; the rest follow this many per frame, so a library-wide list of
@@ -1132,29 +1460,50 @@ function buildNonAlbumTrackSectionsMarkup(items) {
 // totals are whole from the first paint; only rows arrive later.
 const LOOSE_TRACKS_ROWS_PER_CHUNK = 100;
 
-function planNonAlbumTrackSections(items, { firstRows = Infinity } = {}) {
-  const exceptionType = (item) => String(
+// A loose track's exception, as its section names it.
+function looseTrackExceptionType(item) {
+  return String(
     Object.prototype.hasOwnProperty.call(item || {}, 'exception_type')
       ? item.exception_type
       : item?.reason_label || '',
   ).trim();
+}
+
+// The section a loose track is listed in: its exception, and a custom collection's name.
+function looseTrackSectionKey(item) {
+  const type = looseTrackExceptionType(item);
+  const name = type === 'Custom Collection' ? String(item?.custom_collection_name || '').trim() : '';
+  return `${type}\u0000${name}`;
+}
+
+// AlbumTrackTable plan for Loose Tracks: one group per exception section, or one unlabelled group for a
+// collection page. While the library-wide list's pages follow, `totals` (the server's whole-list counts) names
+// every section, its count and length, and where its rows are numbered from; later pages add rows to them.
+function planNonAlbumTrackSections(items, { firstRows = Infinity, collectionName = '', totals = null } = {}) {
+  const collectionKey = String(collectionName || '').trim();
+  const visibleItems = collectionKey
+    ? items.filter((item) => trackBelongsToLooseTracksPage(item, collectionKey))
+    : items;
+  const paged = !collectionKey && Array.isArray(totals?.sections);
+  const counted = new Map(paged ? totals.sections.map((section) => [
+    looseTrackSectionKey(section), section,
+  ]) : []);
   const knownTypes = new Set(['Non-album rarity', 'Interview', '']);
   const dynamicDefinitions = [];
   const seenDynamicKeys = new Set();
-  items.forEach((item) => {
-    const type = exceptionType(item);
+  // In the server's section order while pages follow (its list order), else as the rows name them.
+  [...(paged ? totals.sections : []), ...visibleItems].forEach((item) => {
+    const type = looseTrackExceptionType(item);
     if (knownTypes.has(type)) return;
-    const collectionName = type === 'Custom Collection'
-      ? String(item?.custom_collection_name || '').trim()
-      : '';
-    const key = `${type}\u0000${collectionName}`;
+    const key = looseTrackSectionKey(item);
     if (seenDynamicKeys.has(key)) return;
     seenDynamicKeys.add(key);
+    const name = key.slice(type.length + 1);
     dynamicDefinitions.push({
       key: `custom-${dynamicDefinitions.length + 1}`,
-      title: collectionName ? `${type} — ${collectionName}` : type,
+      title: name ? `${type} — ${name}` : type,
       exceptionType: type,
-      collectionName,
+      collectionName: name,
     });
   });
   const sectionDefinitions = [
@@ -1163,19 +1512,26 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity } = {}) {
     ...dynamicDefinitions,
     { key: 'other', title: 'Other', exceptionType: '' },
   ];
+  const sections = collectionKey
+    ? [{ key: 'custom-collection', title: '', items: visibleItems }]
+    : sectionDefinitions.map((section) => {
+      const matchKey = `${section.exceptionType}\u0000${section.collectionName || ''}`;
+      return {
+        ...section,
+        matchKey,
+        whole: counted.get(matchKey) || null,
+        items: visibleItems.filter((item) => looseTrackSectionKey(item) === matchKey),
+      };
+    });
   let runningIndex = 0;
   let rowsLeft = firstRows;
   const later = [];
   const problematicIndex = buildProblematicAlbumTrackPathIndex();
-  const groups = sectionDefinitions.map((section) => {
-    const sectionItems = items.filter((item) => (
-      exceptionType(item) === section.exceptionType
-      && (
-        section.collectionName === undefined
-        || String(item?.custom_collection_name || '').trim() === section.collectionName
-      )
-    ));
-    if (!sectionItems.length) return null;
+  const pages = { groupIndexes: new Map(), starts: [], shown: [] };
+  const groups = sections.map((section) => {
+    const sectionItems = section.items;
+    const count = section.whole ? Number(section.whole.track_count) || 0 : sectionItems.length;
+    if (!sectionItems.length && !count) return null;
     const shown = Math.max(0, Math.min(sectionItems.length, rowsLeft));
     rowsLeft -= shown;
     const tracks = buildNonAlbumTrackRowsMarkup(sectionItems.slice(0, shown), runningIndex, problematicIndex);
@@ -1183,29 +1539,42 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity } = {}) {
       later.push({ section: section.key, items: sectionItems.slice(offset, offset + LOOSE_TRACKS_ROWS_PER_CHUNK),
         startingIndex: runningIndex + offset, rowOffset: offset });
     }
-    runningIndex += sectionItems.length;
-    const sectionSeconds = sectionItems.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
+    pages.groupIndexes.set(section.matchKey, pages.starts.length);
+    pages.starts.push(runningIndex);
+    pages.shown.push(sectionItems.length);
+    runningIndex += Math.max(count, sectionItems.length);
+    if (collectionKey) return { discLabel: '', sectionKey: section.key, tracks };
+    const sectionSeconds = section.whole
+      ? Number(section.whole.duration_seconds) || 0
+      : sectionItems.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
     return {
       discLabel: section.title,
       sectionKey: section.key,
       tracks,
-      countLabel: formatLooseTrackCount(sectionItems.length),
+      countLabel: formatLooseTrackCount(count),
       lengthDisplay: formatAlbumDuration(sectionSeconds),
     };
   }).filter(Boolean);
-  const totalSeconds = items.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
+  const totalSeconds = paged
+    ? Number(totals.duration_seconds) || 0
+    : visibleItems.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
   const groupIndexes = new Map(groups.map((group, index) => [group.sectionKey, index]));
+  // Decided over every row, so rows appended later fit the columns the first paint drew; while pages follow,
+  // the rows not read yet may need it, so the slot is kept.
+  const problemColumn = paged
+    || visibleItems.some((item) => Boolean(problematicIndex.get(String(item?.path || '')) || item?.is_problematic));
   const config = {
     groups,
-    // Decided over every row, so rows appended later fit the columns the first paint drew.
-    problemColumn: items.some((item) => Boolean(problematicIndex.get(String(item?.path || '')) || item?.is_problematic)),
+    problemColumn,
     // The server sends display paths only to viewers allowed to read library paths.
-    showPath: items.some((item) => String(item?.display_path || '').trim()),
-    forceGroupLabels: true,
-    collapsibleGroups: true,
-    ariaLabel: 'Loose tracks',
+    showPath: visibleItems.some((item) => String(item?.display_path || '').trim()),
+    forceGroupLabels: !collectionKey,
+    collapsibleGroups: !collectionKey,
+    ariaLabel: looseTracksPageTitle(collectionKey) || 'Loose tracks',
     idPrefix: 'loose-track-table',
     density: 'default',
+    mobile: 'grouped',
+    mobileColumns: `36px minmax(0, 1fr)${problemColumn ? ' 20px' : ''} minmax(54px, auto)`,
     totalLength: formatAlbumDuration(totalSeconds),
     playingAnimation: document.documentElement?.getAttribute('data-album-playing-row-animation') !== 'disabled',
   };
@@ -1214,6 +1583,7 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity } = {}) {
     config,
     problematicIndex,
     later: later.map(({ section, ...chunk }) => ({ ...chunk, groupIndex: groupIndexes.get(section) })),
+    pages: paged ? pages : null,
   };
 }
 
@@ -1229,6 +1599,22 @@ function appendNonAlbumTrackChunk(table, plan, chunk) {
     rowOffset: chunk.rowOffset,
   }));
   return true;
+}
+
+// Adds rows a chunk per animation frame, in list order, while the page that planned them is current: a long
+// list's rows after its first paint, and each later page's (FTC-LOOSE-PERF-001P). Then `done`, or `stopped`
+// once the page is no longer the one shown.
+function appendNonAlbumTrackChunks(table, plan, chunks, { current, done, stopped }) {
+  const appendLater = (index) => scheduleBrowserAnimationFrame(() => {
+    if (!current() || !appendNonAlbumTrackChunk(table, plan, chunks[index])) {
+      stopped();
+      return;
+    }
+    attachSharedPlayer();
+    if (index + 1 < chunks.length) appendLater(index + 1);
+    else done();
+  });
+  appendLater(0);
 }
 
 // The open list's row rendering. A waiter (a search opening Loose Tracks at its match) follows a newer render.
@@ -1247,6 +1633,130 @@ async function whenNonAlbumRowsRendered() {
     await render.done;
     if (render === nonAlbumRowsRender) return;
   }
+}
+
+
+function buildCustomCollectionArtworkMarkup(collectionName, artwork = null) {
+  const name = String(collectionName || '').trim();
+  const label = `${name || 'Custom collection'} artwork`;
+  if (String(artwork?.image_url || '').trim()) {
+    // Owner 2026-11-17: a collection's cover opens full size in the same lightbox as an album cover.
+    return buildAlbumArtboxHtml({
+      state: 'ready',
+      label,
+      coverHtml: `<button class="track-modal-cover-button" type="button" data-open-lightbox="1" data-cover-src="${escapeHtml(artwork.image_url)}" data-cover-alt="${escapeHtml(label)}" aria-label="${escapeHtml(`Enlarge ${label}`)}"><img src="${escapeHtml(artwork.image_url)}" alt="${escapeHtml(label)}"></button>`,
+      overlayHtml: ButtonComponent.renderActionButton({
+        ariaLabel: `Edit ${label}`,
+        title: `Edit ${label}`,
+        icon: 'edit',
+        className: 'custom-collection-detail__edit-art',
+        presentation: 'bare',
+        attributes: { 'data-edit-custom-collection-artwork': name },
+      }),
+    });
+  }
+  return buildAlbumArtboxHtml({
+    state: 'add',
+    label,
+    addLabel: 'Add art',
+    addAttributes: { 'data-choose-custom-collection-artwork': name },
+    actionHtml: `<input type="file" accept="image/*" hidden data-custom-collection-artwork-input="${escapeHtml(name)}">`,
+  });
+}
+
+function buildCustomCollectionHeaderArtworkMarkup(collectionName, artwork = null) {
+  const name = String(collectionName || '').trim();
+  const hasArtwork = Boolean(String(artwork?.image_url || '').trim());
+  return `<span class="custom-collection-header-art gallery-bar__leading" data-custom-collection-header-art="${escapeHtml(name)}"${hasArtwork ? ' hidden' : ''}>${hasArtwork ? '' : buildCustomCollectionArtworkMarkup(name)}</span>`;
+}
+
+function buildCustomCollectionDetailMarkup(items, collectionName, artwork = null, { tracksHtml = '' } = {}) {
+  const name = String(collectionName || '').trim();
+  const hasArtwork = Boolean(String(artwork?.image_url || '').trim());
+  const artbox = hasArtwork ? buildCustomCollectionArtworkMarkup(name, artwork) : '';
+  const tracks = tracksHtml || (items.length
+    ? buildNonAlbumTrackSectionsMarkup(items, { collectionName: name })
+    : '<div class="utility-empty-state">No tracks are assigned to this collection.</div>');
+  return `<div class="custom-collection-detail track-modal-body"><div class="custom-collection-detail__art track-modal-cover"${hasArtwork ? '' : ' hidden'}>${artbox}</div><div class="custom-collection-detail__tracks track-modal-main">${tracks}</div></div>`;
+}
+
+let customCollectionArtworkRequest = 0;
+
+function renderCurrentCustomCollectionArtwork(collectionName) {
+  const name = String(collectionName || '').trim();
+  if (String(state.ui?.nonAlbumCollectionName || '').trim() !== name) return;
+  const artwork = state.ui.customCollectionArtworkByName?.[name] || null;
+  const hasArtwork = Boolean(String(artwork?.image_url || '').trim());
+  const host = document.querySelector?.('.custom-collection-detail__art');
+  if (host) {
+    host.hidden = !hasArtwork;
+    host.innerHTML = hasArtwork ? buildCustomCollectionArtworkMarkup(name, artwork) : '';
+  }
+  const headerArt = document.querySelector?.('.non-album-modal-header .custom-collection-header-art');
+  if (headerArt) {
+    headerArt.hidden = hasArtwork;
+    headerArt.innerHTML = hasArtwork ? '' : buildCustomCollectionArtworkMarkup(name);
+  }
+  if (typeof scheduleMobileAlbumThumbnail === 'function') scheduleMobileAlbumThumbnail();
+}
+
+async function fetchCustomCollectionArtwork(name) {
+  const response = await fetch(
+    `/api/custom-collections/artwork?collection_name=${encodeURIComponent(name)}`,
+    { headers: { Accept: 'application/json' } },
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.ok) throw new Error(data.error || 'Unable to load collection artwork.');
+  state.ui.customCollectionArtworkByName ||= {};
+  state.ui.customCollectionArtworkByName[name] = data.artwork || null;
+  return data.artwork || null;
+}
+
+async function loadCustomCollectionArtwork(collectionName) {
+  const name = String(collectionName || '').trim();
+  if (!name) return null;
+  const request = ++customCollectionArtworkRequest;
+  const artwork = await fetchCustomCollectionArtwork(name);
+  if (request === customCollectionArtworkRequest) renderCurrentCustomCollectionArtwork(name);
+  return artwork;
+}
+
+// Owner 2026-11-16: a collection with artwork must open with its big artbox already in place, not a small
+// placeholder that is replaced after the page shifts. The tree knows every collection name, so their artwork
+// (and its image) loads in the background before any is opened.
+const CUSTOM_COLLECTION_ARTWORK_PREFETCH_LIMIT = 50;
+
+async function prefetchCustomCollectionArtwork(names) {
+  for (const name of (Array.isArray(names) ? names : []).slice(0, CUSTOM_COLLECTION_ARTWORK_PREFETCH_LIMIT)) {
+    if (!name || Object.prototype.hasOwnProperty.call(state.ui.customCollectionArtworkByName || {}, name)) continue;
+    try {
+      const artwork = await fetchCustomCollectionArtwork(name);
+      if (artwork?.image_url && typeof Image === 'function') new Image().src = artwork.image_url;
+    } catch {
+      // The page loads the artwork itself when the collection opens.
+    }
+  }
+}
+
+async function saveCustomCollectionArtworkFile(collectionName, file) {
+  const name = String(collectionName || '').trim();
+  if (!name || !file) return null;
+  const dataUrl = await fileToDataUrl(file);
+  const response = await fetch('/api/custom-collections/artwork', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      collection_name: name,
+      data_url: dataUrl,
+      filename: String(file.name || 'collection-cover.jpg'),
+    }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.ok) throw new Error(data.error || 'Unable to save collection artwork.');
+  state.ui.customCollectionArtworkByName ||= {};
+  state.ui.customCollectionArtworkByName[name] = data.artwork || null;
+  renderCurrentCustomCollectionArtwork(name);
+  return data.artwork || null;
 }
 
 const LIBRARY_CATEGORY_LABELS = Object.freeze({
@@ -1329,22 +1839,237 @@ function hideGalleryOptionsMenu() {
   if (typeof galleryMainSurfaceController !== 'undefined' && galleryMainSurfaceController?.isOpen?.('sources')) closeGalleryMainSurface(false);
 }
 
+var nonAlbumTrackSelectionController = null;
+
+function installNonAlbumTrackSelection(els) {
+  nonAlbumTrackSelectionController?.destroy?.();
+  nonAlbumTrackSelectionController = null;
+  if (typeof TrackSelectionController !== 'function' || !els?.table) return;
+  const statusContainer = els.header?.querySelector?.('[data-non-album-selection-status]');
+  const status = statusContainer?.querySelector?.('[data-non-album-selection-count]')
+    || els.header?.querySelector?.('[data-non-album-selection-count]');
+  const editButton = els.header?.querySelector?.('[data-open-non-album-tag-editor="1"]');
+  const updateSelectionCount = (count) => {
+    if (status) status.textContent = count ? `${count} selected` : '';
+    if (statusContainer) statusContainer.hidden = count === 0;
+    if (editButton) {
+      const label = count ? `Edit tags for ${count} selected ${count === 1 ? 'track' : 'tracks'}` : 'Edit tags';
+      editButton.setAttribute?.('aria-label', label);
+      editButton.setAttribute?.('title', label);
+    }
+  };
+  nonAlbumTrackSelectionController = new TrackSelectionController(els.table, {
+    scrollTarget: els.table.closest?.('.non-album-modal-table-wrap'),
+    onCountChange: updateSelectionCount,
+    onChange: paths => updateSelectionCount(paths.length),
+  });
+}
+
+// Owner 2026-11-21: clearing a search on a collection page keeps the tracks selected during it, and the full list
+// scrolls to the track the search found and flashes it, so the user does not lose it. Every redraw of the open
+// page for another search records it here, before the drawn rows go: a cleared search's list loads first
+// (a loading table in between), and later answers redraw the page again.
+function captureLooseTracksSearchContext(els) {
+  const query = String(state.view?.query || '').trim();
+  const drawnQuery = els.table.dataset.looseTracksQuery;
+  if (drawnQuery === undefined || drawnQuery === query) return;
+  const previous = state.ui.looseTracksSearchContext;
+  const drawnPaths = Array.from(els.table.querySelectorAll?.('[data-track-row-path]') || [],
+    row => String(row.dataset?.trackRowPath || '')).filter(Boolean);
+  state.ui.looseTracksSearchContext = {
+    // A table that never showed its rows (a search cleared while it loaded) keeps the selection before it.
+    selectedPaths: drawnPaths.length
+      ? nonAlbumTrackSelectionController?.getSelectedPaths?.() || []
+      : previous?.selectedPaths || [],
+    foundPaths: drawnQuery ? drawnPaths : [],
+    cleared: Boolean(drawnQuery && !query),
+  };
+  state.ui.looseTracksPendingFound = null;
+}
+
+// The found row's two 1.2 s blinks (.album-track-table__row--found in album-track-table.css, LOOSE-SEARCH-CLEAR-01).
+const LOOSE_TRACKS_FOUND_FLASH_MS = 2400;
+const LOOSE_TRACKS_FOUND_FLASH_SETTLE_MS = 250;
+
+const looseTracksRowFor = path => nonAlbumTrackSelectionController?.rowByPath?.get(path) || null;
+
+function startLooseTracksFoundFlash(path) {
+  state.ui.looseTracksFoundRow = { path, until: Date.now() + LOOSE_TRACKS_FOUND_FLASH_MS };
+}
+
+// A found track on a page of the list not read yet (LOOSE-SEARCH-CLEAR-01) flashes once its row arrives; when the
+// read through it ends without it, nothing waits for it any longer.
+function claimPendingLooseTracksFound() {
+  const path = state.ui.looseTracksPendingFound;
+  if (!path) return false;
+  if (looseTracksRowFor(path)) {
+    state.ui.looseTracksPendingFound = null;
+    startLooseTracksFoundFlash(path);
+    return true;
+  }
+  if (!libraryLooseTracksPageRequest) state.ui.looseTracksPendingFound = null;
+  return false;
+}
+
+function restoreLooseTracksSearchContext(els) {
+  const context = state.ui.looseTracksSearchContext;
+  state.ui.looseTracksSearchContext = null;
+  if (context) {
+    const present = context.selectedPaths.filter(looseTracksRowFor);
+    if (present.length) nonAlbumTrackSelectionController?.sync?.(present);
+    const foundPath = context.cleared ? context.foundPaths.find(looseTracksRowFor) : '';
+    if (foundPath) startLooseTracksFoundFlash(foundPath);
+    else if (context.cleared && context.foundPaths.length && looseTracksOpenPages && libraryLooseTracksIncomplete()) {
+      // The paged list (0361) shows only its first pages: one read reaches through the first found track.
+      state.ui.looseTracksPendingFound = context.foundPaths[0];
+      loadNextLibraryLooseTracksPage({ through: context.foundPaths[0] })
+        .catch((error) => console.warn('[AlbumHaven][Loose Tracks] Failed to read through the found track.', error));
+    }
+  }
+  claimPendingLooseTracksFound();
+  flashLooseTracksFoundRow();
+}
+
+// The found track stays in view and flashing through any redraw while its flash lasts (a late answer or a
+// Problematic Files flag redraws the page, and a redrawn long list starts shorter than the one it replaces).
+function flashLooseTracksFoundRow() {
+  const found = state.ui.looseTracksFoundRow;
+  if (!found) return;
+  const left = found.until - Date.now();
+  const row = looseTracksRowFor(found.path);
+  if (left <= 0) state.ui.looseTracksFoundRow = null;
+  if (left <= 0 || !row) return;
+  if (typeof revealAlbumTrackTableRow === 'function') revealAlbumTrackTableRow(row);
+  // A redrawn row continues the blinks already shown, so the track blinks exactly twice in all; a row kept through
+  // the redraw is already blinking.
+  if (!row.classList.contains('album-track-table__row--found')) {
+    const shown = LOOSE_TRACKS_FOUND_FLASH_MS - left;
+    if (shown > 0) row.style?.setProperty?.('animation-delay', `-${shown}ms`);
+    row.classList.add('album-track-table__row--found');
+  }
+  // The class goes a moment after the second blink ends, never cutting it short: the animation starts with the
+  // next style pass, after this timer is set.
+  scheduleBrowserTimeout(() => {
+    row.classList.remove('album-track-table__row--found');
+    row.style?.removeProperty?.('animation-delay');
+    if (state.ui.looseTracksFoundRow === found) state.ui.looseTracksFoundRow = null;
+  }, left + LOOSE_TRACKS_FOUND_FLASH_SETTLE_MS);
+}
+
+function clearNonAlbumTrackSelection() {
+  nonAlbumTrackSelectionController?.clear?.();
+}
+
+function isCurrentNonAlbumModalRequest(options = {}) {
+  return state.ui?.nonAlbumLibraryWide === (options.libraryWide === true)
+    && String(state.ui?.nonAlbumCollectionName || '').trim()
+      === String(options.collectionName || '').trim();
+}
+
+// Choosing an artist or All artists in the tree, or the logo (the library landing page, owner 2026-11-15), leaves
+// the Loose Tracks page, on the desktop page and on a phone.
+function closeNonAlbumPageOnTreeNavigation(event) {
+  if (!event.target?.closest?.('#sidebar-list [data-sidebar-artist], #sidebar-list [data-sidebar-all-artists], [data-library-home="1"]')) return;
+  const overlay = document.querySelector('#non-album-modal:not([hidden])');
+  if (!['is-mobile-page', 'non-album-modal--page'].some(name => overlay?.classList.contains(name))) return;
+  // Close in place, never by history traversal: a Back step lands after the artist's
+  // request starts and restores the parent gallery over it (owner 2026-11-15).
+  if (!(typeof prepareMobileGalleryNavigation === 'function' && prepareMobileGalleryNavigation())) closeNonAlbumModal();
+}
+
+// Desktop shows Loose Tracks as a page over the gallery in the main surface; mobile uses the mobile page outlet.
+// The side bar follows the page from its own owner (syncLibraryNavigationAfterPageChange).
+function setNonAlbumPagePresentation(overlay, open) {
+  const main = document.getElementById('shell-main-surface');
+  const mobilePage = Boolean(overlay.classList?.contains?.('is-mobile-page'));
+  const page = open && main && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) && !mobilePage;
+  overlay.classList?.toggle?.('non-album-modal--page', Boolean(page));
+  if (page && overlay.parentElement !== main) main.appendChild(overlay);
+  // Opening from the Album types menu must not leave that menu over the page.
+  if (page && typeof closeGalleryMainSurface === 'function'
+      && typeof galleryMainSurfaceController !== 'undefined'
+      && galleryMainSurfaceController?.current?.()) closeGalleryMainSurface(false);
+  document.removeEventListener('click', closeNonAlbumPageOnTreeNavigation, true);
+  if (open) document.addEventListener('click', closeNonAlbumPageOnTreeNavigation, true);
+  const dialog = overlay.querySelector?.('.non-album-modal-dialog');
+  if (dialog) {
+    if (page) { dialog.setAttribute('role', 'region'); dialog.removeAttribute('aria-modal'); }
+    else if (!mobilePage) { dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true'); }
+  }
+  return Boolean(page);
+}
+
+function openLooseTracksPage(options = {}) {
+  openNonAlbumModal({
+    libraryWide: true,
+    collectionName: options.collectionName || '',
+    navigationSource: 'library-tree',
+  });
+}
+
+// A search with no loose track says so in the tree's words (owner 2026-11-21).
+function looseTracksEmptyMarkup() {
+  const text = String(state.view?.query || '').trim() ? 'No match found' : 'No non-album tracks found in this view.';
+  return `<div class="utility-empty-state">${text}</div>`;
+}
+
+// Owner 2026-11-18: a tag edit shows at once on the open Loose Tracks or collection page: tracks that left
+// the collection go, its count follows. The page is redrawn in place, without a new history entry.
+function refreshOpenLooseTracksPage() {
+  const els = getNonAlbumModalElements();
+  if (!els.overlay || els.overlay.hidden || !els.table || state.ui?.nonAlbumLibraryWide !== true) return false;
+  repaintNonAlbumPage(true);
+  return true;
+}
+
 function openNonAlbumModal(options = {}) {
   const els = getNonAlbumModalElements();
   if (!els.overlay || !els.table) return;
   bindOverlayPointerOrigin(els.overlay);
   const libraryWide = options.libraryWide === true;
+  const collectionName = String(options.collectionName || '').trim();
+  const collectionArtwork = state.ui.customCollectionArtworkByName?.[collectionName] || null;
+  const syncNavigation = options.syncNavigation !== false;
+  const samePage = !els.overlay.hidden && state.ui.nonAlbumLibraryWide === libraryWide
+    && String(state.ui.nonAlbumCollectionName || '').trim() === collectionName;
+  if (libraryWide && samePage) captureLooseTracksSearchContext(els);
+  else state.ui.looseTracksSearchContext = state.ui.looseTracksFoundRow = state.ui.looseTracksPendingFound = null;
   state.ui.nonAlbumLibraryWide = libraryWide;
+  state.ui.nonAlbumCollectionName = collectionName;
+  state.ui.nonAlbumNavigationSource = options.navigationSource === 'library-tree' ? 'library-tree' : 'artist';
+  const page = setNonAlbumPagePresentation(els.overlay, true);
+  // Switching collections keeps the page open, so the tab title is renamed here too.
+  if (typeof syncAlbumHavenDocumentTitle === 'function') syncAlbumHavenDocumentTitle();
   const partial = libraryWide && hasPartialLibraryNonAlbumTracks();
+  // The library-wide list a tag edit changed stays the one shown while the inventory revision moves on.
+  // A collection lists from the library-wide rows only once every page of them is read.
+  const pagesFollow = libraryWide && libraryLooseTracksIncomplete();
   const hydrationPending = libraryWide
-    ? !hasHydratedLibraryNonAlbumTracks() && !partial
-    : Boolean(state.view?.non_album_tracks_deferred);
-  const looseTracks = getVisibleNonAlbumTracks({ libraryWide });
+    ? (collectionName
+      ? !completeLibraryLooseTracks() && (needsNonAlbumHydration({ libraryWide }) || pagesFollow)
+      : !currentLibraryLooseTracks() && needsNonAlbumHydration({ libraryWide }))
+      && !(collectionName && currentCollectionLooseTracks(collectionName))
+    : needsNonAlbumHydration({ libraryWide });
+  const looseTracks = getVisibleNonAlbumTracks({ libraryWide, collectionName });
+  // While pages follow, the counts are the whole list's (the server's tallies), not the rows read so far.
+  const pageTotals = pagesFollow && !collectionName ? libraryNonAlbumHydrationCache.totals : null;
+  // The header names the whole list's count (owner, 2026-12-11): the server's tallies until every row is read.
+  const listTotals = pageTotals
+    || (partial && !collectionName ? state.view.library_non_album_tracks_partial_totals : null);
   const scope = !libraryWide && state.view.selected_artist ? ` · ${state.view.selected_artist} and family` : '';
-  const subtitle = hydrationPending
-    ? (libraryWide ? 'Loading loose tracks across the library…' : 'Loading loose tracks…')
-    : `${formatLooseTrackCount(looseTracks.length)}${scope}`;
-  const leadingHtml = !libraryWide && state.view.selected_artist
+  // Before the rows load, the current search's tree catalog total stands in when it is known (audit 2026-11-18).
+  const pendingTotal = libraryWide && hydrationPending && typeof customCollectionCatalogTrackCount === 'function'
+    ? customCollectionCatalogTrackCount(collectionName)
+    : undefined;
+  const subtitle = !hydrationPending
+    ? `${formatLooseTrackCount(listTotals ? Number(listTotals.track_count) || 0 : looseTracks.length)}${scope}`
+    : Number.isInteger(pendingTotal)
+    ? formatLooseTrackCount(pendingTotal)
+    : libraryWide ? 'Loading loose tracks across the library…' : 'Loading loose tracks…';
+  const title = looseTracksPageTitle(collectionName) || 'Loose Tracks';
+  const leadingHtml = collectionName && collectionName !== LOOSE_TRACKS_INTERVIEWS_KEY
+    ? buildCustomCollectionHeaderArtworkMarkup(collectionName, collectionArtwork)
+    : !libraryWide && state.view.selected_artist
     ? ButtonComponent.renderActionButton({
       icon: 'back',
       presentation: 'bare',
@@ -1356,48 +2081,71 @@ function openNonAlbumModal(options = {}) {
     : '';
   if (els.header) {
     els.header.innerHTML = buildLooseTracksPageHeaderHtml({
+      title,
       subtitle,
       leadingHtml,
-      actionsHtml: looseTracks.length ? buildLooseTracksHeaderActionsHtml() : '',
+      actionsHtml: looseTracks.length ? buildLooseTracksHeaderActionsHtml({ showClose: !page }) : '',
     });
   }
   if (typeof presentMobilePage === 'function') {
-    // A repaint (syncNavigation: false) re-presents the page without moving the navigation selection.
-    presentMobilePage({ ...mobilePageDescriptor('non-album', null, { libraryWide }), subtitle },
-      { syncNavigation: options.syncNavigation !== false });
+    presentMobilePage({
+      ...mobilePageDescriptor('non-album', null, {
+        libraryWide,
+        collectionName,
+        navigationSource: state.ui.nonAlbumNavigationSource,
+      }),
+      title,
+      subtitle,
+    });
   }
   const waitExhausted = hydrationPending && libraryWide && libraryNonAlbumWaitExhausted();
   const plan = !hydrationPending && looseTracks.length
-    ? planNonAlbumTrackSections(looseTracks, { firstRows: LOOSE_TRACKS_ROWS_PER_CHUNK })
+    ? planNonAlbumTrackSections(looseTracks, { firstRows: LOOSE_TRACKS_ROWS_PER_CHUNK, collectionName, totals: pageTotals })
     : null;
   const rowsRender = beginNonAlbumRowsRender();
-  els.table.innerHTML = buildLooseTracksPreparationNoteHtml() + (waitExhausted
+  const tracksHtml = waitExhausted
     ? `<div class="utility-empty-state">${escapeHtml(LOOSE_TRACKS_STILL_PREPARING)}</div>`
     : hydrationPending
     ? buildNonAlbumTrackLoadingMarkup()
     : plan
       ? `${plan.html}${partial || looseTracksScanRunning() ? buildLooseTracksPartialNoteHtml() : ''}`
-      : '<div class="utility-empty-state">No non-album tracks found in this view.</div>');
+      : looseTracksEmptyMarkup();
+  // A collection paints its final layout, its big artbox included when its artwork is known, while its rows load.
+  const collectionLayout = collectionName && (plan || (hydrationPending && collectionArtwork?.image_url));
+  els.table.innerHTML = buildLooseTracksPreparationNoteHtml() + (collectionLayout
+    ? buildCustomCollectionDetailMarkup(looseTracks, collectionName, collectionArtwork, { tracksHtml })
+    : tracksHtml);
+  // The search this table was drawn for, so a redraw for another search knows what the user was looking at.
+  els.table.dataset.looseTracksQuery = String(state.view?.query || '').trim();
   const enhancementRevision = String((Number(els.table.dataset.enhancementRevision) || 0) + 1);
   els.table.dataset.enhancementRevision = enhancementRevision;
+  // A page opened anew starts at its first row; Chrome keeps a hidden scroller's offset (FTC-LOOSE-PAGES-001).
+  // A redraw of the page already shown keeps where the user scrolled.
+  const scroller = samePage ? null : els.table.closest?.('.non-album-modal-table-wrap');
+  if (scroller) scroller.scrollTop = 0;
   els.overlay.hidden = false;
   if (!hydrationPending) readMissingLooseTrackProblemFlags(looseTracks);
-  if (!setNonAlbumPagePresentation(els.overlay, true, true, options.syncNavigation !== false)
-      && !els.overlay.classList.contains('is-mobile-page')) document.body.classList.add('modal-open');
+  // Every open path (tree click, Back/Forward, direct load, a search's best match) shows its tree with this row
+  // selected (owner 2026-11-18); a repaint never moves the navigation (FTC-ARTIST-TREE-005).
+  if (syncNavigation && typeof syncLibraryNavigationAfterPageChange === 'function') syncLibraryNavigationAfterPageChange();
+  if (!page && !els.overlay.classList.contains('is-mobile-page')) document.body.classList.add('modal-open');
   const current = () => !els.overlay.hidden && els.table.dataset.enhancementRevision === enhancementRevision;
+  // Later pages add their rows to this table's sections while it is the one shown.
+  stopLooseTracksPages();
+  const pages = plan?.pages ? { ...plan.pages, plan, revision: enhancementRevision } : null;
+  looseTracksOpenPages = pages;
   const finishRows = () => {
     if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(els.table);
+    nonAlbumTrackSelectionController?.refreshRows?.();
+    if (!hydrationPending) restoreLooseTracksSearchContext(els);
     rowsRender.settle();
+    if (pages && looseTracksOpenPages === pages) observeLooseTracksPageEnd(els.table);
   };
   const later = plan?.later || [];
-  const appendLater = (index) => scheduleBrowserAnimationFrame(() => {
-    if (!current() || !appendNonAlbumTrackChunk(els.table, plan, later[index])) {
-      rowsRender.settle();
-      return;
-    }
-    attachSharedPlayer();
-    if (index + 1 < later.length) appendLater(index + 1);
-    else finishRows();
+  const appendLaterRows = () => appendNonAlbumTrackChunks(els.table, plan, later, {
+    current,
+    done: finishRows,
+    stopped: () => rowsRender.settle(),
   });
   scheduleBrowserAnimationFrame(() => {
     scheduleBrowserAnimationFrame(() => {
@@ -1405,23 +2153,43 @@ function openNonAlbumModal(options = {}) {
         rowsRender.settle();
         return;
       }
+      installNonAlbumTrackSelection(els);
       if (!later.length) finishRows();
       syncAlbumTrackTableSections(els.table);
       attachSharedPlayer();
-      if (later.length) appendLater(0);
+      if (later.length) appendLaterRows();
+      if (collectionName && !hydrationPending) {
+        void loadCustomCollectionArtwork(collectionName).catch((error) => {
+          showRepairAlert(error.message || 'Unable to load collection artwork.', 'error');
+        });
+      }
     });
   });
   // A partial list reopened after leaving (which cancelled its retry) asks once more, then backs off again.
   // A wait that ran out asks nothing more until the page is opened again (leaving clears it).
   if ((hydrationPending && !waitExhausted) || (partial && !deferredNonAlbumRetries.has('library'))) {
-    hydrateDeferredNonAlbumTracks({ libraryWide, resolveLibrary: true })
+    hydrateDeferredNonAlbumTracks({ libraryWide, resolveLibrary: true, collectionName })
       .then(() => {
-        // Library-wide answers repaint through rerenderOpenLibraryNonAlbumModal; a still-preparing answer
-        // waits for its armed retry instead of asking again at once.
-        if (!els.overlay.hidden && !libraryWide) openNonAlbumModal({ ...options, syncNavigation: false });
+        if (els.overlay.hidden || !isCurrentNonAlbumModalRequest(options)) return;
+        if (!libraryWide) {
+          openNonAlbumModal({ ...options, syncNavigation: false });
+          return;
+        }
+        // Library-wide answers repaint through rerenderOpenLibraryNonAlbumModal, and a still-preparing answer
+        // waits for its armed retry. A loading table that no answer replaced (owner 2026-12-05: a search
+        // cleared at once stayed on its placeholder rows) is redrawn once its list is known, or asks once more.
+        const known = Boolean(currentLibraryLooseTracks()) || !needsNonAlbumHydration({ libraryWide })
+          || Boolean(collectionName && currentCollectionLooseTracks(collectionName));
+        // While the one-time build runs, its status poll asks again when the build is done.
+        const idle = !libraryNonAlbumHydrationRequest && !libraryNonAlbumCollectionRequest
+          && !deferredNonAlbumRetries.has('library')
+          && looseTracksPreparationPercent() === null;
+        if (hydrationPending && current() && (known || (idle && !options.pendingRetried))) {
+          openNonAlbumModal({ ...options, syncNavigation: false, pendingRetried: !known });
+        }
       })
       .catch((error) => {
-        if (!els.overlay.hidden) {
+        if (!els.overlay.hidden && isCurrentNonAlbumModalRequest(options)) {
           els.table.innerHTML = `<div class="utility-empty-state">${escapeHtml(error.message || 'Unable to load loose tracks.')}</div>`;
         }
       });
@@ -1430,24 +2198,36 @@ function openNonAlbumModal(options = {}) {
 
 function openNonAlbumTagEditor() {
   if (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) return;
+  const capabilities = typeof window !== 'undefined' ? window.AlbumHavenCapabilities : null;
+  if (typeof capabilities?.allows === 'function' && !capabilities.allows('library.files.edit_tags')) return;
   const tracks = getVisibleNonAlbumTracks({
     libraryWide: state.ui?.nonAlbumLibraryWide === true,
+    collectionName: state.ui?.nonAlbumCollectionName,
   });
   if (!tracks.length) {
     showRepairAlert('No tracks to edit.', 'error');
     return;
   }
+  const editableTracks = tracks.map((track) => (
+    track?.path || !track?.media_ref
+      ? track
+      : { ...track, path: String(track.media_ref) }
+  ));
   const selectedArtist = String(state.view.selected_artist || '').trim();
+  const selectedPaths = nonAlbumTrackSelectionController?.getSelectedPaths?.() || [];
   const album = {
     key: `non-album-tracks::${selectedArtist.toLocaleLowerCase() || 'all'}`,
     name: '',
     album_artist: '',
-    tag_editor_title: getNonAlbumMenuLabel(),
+    tag_editor_title: looseTracksPageTitle(String(state.ui?.nonAlbumCollectionName || '').trim()) || getNonAlbumMenuLabel(),
     tag_editor_collection: true,
-    tracks,
+    selected_track_paths: selectedPaths,
+    tracks: editableTracks,
   };
+  // Edit Tags takes the place of the Loose Tracks page, as on main: the page never covers the gallery,
+  // the Status page or the views a save leads to once the editor closes.
   closeNonAlbumModal();
-  openTagEditor(album, { tracksMode: 'all' });
+  openTagEditor(album, { tracksMode: selectedPaths.length ? 'selected' : 'all' });
 }
 
 function bindOverlayPointerOrigin(overlay) {
@@ -1588,11 +2368,14 @@ function hideGalleryFocusGlow() {
 
 function overlayClickStartedOnOverlay(overlay, event) {
   if (!overlay) return false;
-  if (Date.now() < Number(state.ui?.ignoreOverlayCloseUntil || 0)) return false;
   return event.target === overlay && overlay.dataset.pointerDownStartedOnOverlay === '1';
 }
 
 function closeNonAlbumModal() {
+  nonAlbumTrackSelectionController?.destroy?.();
+  nonAlbumTrackSelectionController = null;
+  // A closed page asks for no further page.
+  stopLooseTracksPages();
   if (typeof dismissMobilePage === 'function' && dismissMobilePage('non-album')) return;
   const els = getNonAlbumModalElements();
   if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.table);
@@ -1601,6 +2384,8 @@ function closeNonAlbumModal() {
   if (!els.overlay) return;
   els.overlay.hidden = true;
   setNonAlbumPagePresentation(els.overlay, false);
+  // The gallery is back: its tree and its selection return (audit 2026-11-18: the Artists tree selected nothing).
+  if (typeof syncLibraryNavigationAfterPageChange === 'function') syncLibraryNavigationAfterPageChange();
   const trackModalOpen = !document.getElementById('track-modal')?.hidden;
   const utilityModalOpen = !document.getElementById('utility-modal')?.hidden;
   const lightboxOpen = !document.getElementById('image-lightbox')?.hidden;
@@ -1693,23 +2478,49 @@ function getLightboxVisibleAlbumGroups() {
   return Array.isArray(state.view?.artist_groups) ? state.view.artist_groups : [];
 }
 
+function getLightboxAlbumKey(album) {
+  return getAlbumPathSignature(album)
+    || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
+}
+
+function buildLightboxGalleryItemsForAlbum(album) {
+  if (!album) return [];
+  const key = getLightboxAlbumKey(album);
+  const slots = typeof resolveAlbumDetailsCoverSlots === 'function'
+    ? resolveAlbumDetailsCoverSlots(album) : [];
+  if (slots.length) {
+    return slots.map((slot, index) => ({
+      key: index === 0 ? key : `${key}::selected-cover:${index}`,
+      src: slot.unavailable ? '' : slot.imageUrl,
+      previewSrc: slot.unavailable
+        ? '' : `${slot.imageUrl}${slot.imageUrl.includes('?') ? '&' : '?'}size=480`,
+      remoteSrc: '',
+      alt: `Album cover ${index + 1} of ${slots.length} for ${album.name || 'Album'}`,
+      album,
+      selectedCoverIndex: index,
+      unavailable: slot.unavailable,
+    }));
+  }
+  if (!albumHasDisplayCover(album)) return [];
+  return [{
+    key,
+    src: typeof buildAlbumLightboxCoverUrl === 'function'
+      ? buildAlbumLightboxCoverUrl(album)
+      : buildAlbumDisplayCoverUrl(album),
+    previewSrc: buildAlbumDisplayCoverUrl(album),
+    remoteSrc: String(album?.remote_cover_url || album?.remote_cover_thumbnail_url || '').trim()
+      ? buildAlbumRemoteCoverUrl(album, { preferThumbnail: false })
+      : '',
+    alt: `Album cover for ${album.name || 'Album'}`,
+    album,
+  }];
+}
+
 function getLightboxGalleryItems() {
   const seen = new Set();
   return getLightboxVisibleAlbumGroups()
     .flatMap((group) => Array.isArray(group?.albums) ? group.albums : [])
-    .filter((album) => album && albumHasDisplayCover(album))
-    .map((album) => ({
-      key: getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`,
-      src: typeof buildAlbumLightboxCoverUrl === 'function'
-        ? buildAlbumLightboxCoverUrl(album)
-        : buildAlbumDisplayCoverUrl(album),
-      previewSrc: buildAlbumDisplayCoverUrl(album),
-      remoteSrc: String(album?.remote_cover_url || album?.remote_cover_thumbnail_url || '').trim()
-        ? buildAlbumRemoteCoverUrl(album, { preferThumbnail: false })
-        : '',
-      alt: `Album cover for ${album.name || 'Album'}`,
-      album,
-    }))
+    .flatMap(buildLightboxGalleryItemsForAlbum)
     .filter((item) => {
       if (!item.key || seen.has(item.key)) return false;
       seen.add(item.key);
@@ -1986,12 +2797,19 @@ function buildAlbumRemoteCoverUrl(album, options = {}) {
   return buildRemoteCoverLookupImageUrl(remoteUrl, `album:${signature}:${album?.remote_cover_source || 'remote'}`);
 }
 
+// A saved loop's full-size artwork, the scoped `/cover?loop_id=…` URL the server projects; '' for anything else.
+function savedLoopArtworkUrl(item) {
+  const url = String(item?.cover_url || '').trim();
+  return url.startsWith('/cover?loop_id=') ? url : '';
+}
+
 function albumHasDisplayCover(album) {
   const signature = getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
   const optimistic = state.coverLookup.optimisticAlbumCovers[signature];
   const localCoverRef = String(album?.cover_ref || '').trim();
   return Boolean(
     (optimistic && optimistic.src)
+    || savedLoopArtworkUrl(album)
     || String(album?.cover_preview_url || '').trim()
     || (localCoverRef && !isKnownFailedLocalDisplayCoverRef(localCoverRef))
     || String(album?.remote_cover_thumbnail_url || album?.remote_cover_url || '').trim()
@@ -2010,6 +2828,8 @@ function buildAlbumDisplayCoverUrl(album) {
   if (optimistic && optimistic.src) {
     return optimistic.src;
   }
+  const artworkUrl = savedLoopArtworkUrl(album);
+  if (artworkUrl) return `${artworkUrl}&size=${DISPLAY_COVER_MAX_SIZE}`;
   const localCoverRef = String(album?.cover_ref || '').trim();
   const canonicalPreviewUrl = String(album?.cover_preview_url || '').trim();
   if (!localCoverRef && canonicalPreviewUrl) return canonicalPreviewUrl;
@@ -2080,6 +2900,8 @@ function buildAlbumLightboxCoverUrl(album) {
   if (optimistic && optimistic.src) {
     return optimistic.src;
   }
+  const artworkUrl = savedLoopArtworkUrl(album);
+  if (artworkUrl) return artworkUrl;
   const localCoverRef = String(album?.cover_ref || '').trim();
   if (localCoverRef && !isKnownFailedLocalDisplayCoverRef(localCoverRef)) {
     return buildCoverUrl(localCoverRef, { revision: albumCoverUrlRevision(album) });
@@ -2115,18 +2937,24 @@ function markAlbumCoverRefsFresh(albums) {
   });
 }
 
+// Stepping never wraps, so the first picture has no previous arrow and the last no next arrow (owner 2026-12-11: "when
+// user lists album art and arrives at the last one there should be no > arrow, the same on the first - no < arrow").
 function updateLightboxNavState() {
   const els = getLightboxElements();
   const count = Array.isArray(state.lightbox.items) ? state.lightbox.items.length : 0;
-  const canNavigate = count > 1 && state.lightbox.currentIndex >= 0;
-  if (els.prev) {
-    els.prev.hidden = !canNavigate;
-    els.prev.disabled = !canNavigate;
-  }
-  if (els.next) {
-    els.next.hidden = !canNavigate;
-    els.next.disabled = !canNavigate;
-  }
+  const index = Number.isInteger(state.lightbox.currentIndex) ? state.lightbox.currentIndex : -1;
+  const arrows = [
+    { button: els.prev, other: els.next, shown: count > 1 && index > 0 },
+    { button: els.next, other: els.prev, shown: count > 1 && index >= 0 && index < count - 1 },
+  ];
+  arrows.forEach(({ button, shown }) => {
+    if (!button) return;
+    button.hidden = !shown;
+    button.disabled = !shown;
+  });
+  // An arrow that hides under the keyboard hands its focus to the other one, so stepping on keeps its place.
+  const focused = arrows.find(({ button, shown }) => !shown && button && button === globalThis.document?.activeElement);
+  if (focused?.other && !focused.other.hidden) focused.other.focus?.();
 }
 
 function getLightboxItemSources(item) {
@@ -2176,6 +3004,12 @@ function clearActiveLightboxSourceTimeout() {
 
 function cancelActiveLightboxPreloader() {
   clearActiveLightboxSourceTimeout();
+  const previewLoader = state.lightbox.activePreviewLoader;
+  state.lightbox.activePreviewLoader = null;
+  if (previewLoader) {
+    previewLoader.onload = null;
+    previewLoader.removeAttribute?.('src');
+  }
   const activePreloader = state.lightbox.activePreloader;
   if (!activePreloader) return;
   activePreloader.onload = null;
@@ -2200,11 +3034,43 @@ function setLightboxLoadingPresentation(imageElement, loadingElement, isLoading,
   imageElement.hidden = false;
 }
 
-function startLightboxSourcePreload(imageElement, loadToken) {
+// The viewer names the real cover address of the picture it shows: a decoded page picture's src is a blob:.
+function setLightboxImageSource(imageElement, src, productionSrc = src) {
+  imageElement.src = src;
+  const production = String(productionSrc || '').trim();
+  if (production) imageElement.setAttribute?.('data-production-cover-src', production);
+  else imageElement.removeAttribute?.('data-production-cover-src');
+}
+
+// Shows a source whose picture has decoded: the swap paints it at once, never an empty frame.
+function showDecodedLightboxSource(imageElement, source, sourceIndex) {
+  clearActiveLightboxSourceTimeout();
+  state.lightbox.activeSourceShown = true;
+  setLightboxImageSource(imageElement, source);
+  const { loading } = getLightboxElements();
+  setLightboxLoadingPresentation(imageElement, loading, false, state.lightbox.activeAlt || 'Full-size album cover');
+  if (imageElement.classList?.remove) imageElement.classList.remove('is-unavailable');
+  if (sourceIndex > 0 && isLocalFullSizeLightboxSource(state.lightbox.activeFullSource)) {
+    showLightboxRetryControl('Retry full-size cover');
+  }
+}
+
+function startLightboxSourcePreload(imageElement, loadToken, preloadedFullSize = null) {
   if (!imageElement || Number(loadToken || 0) !== Number(state.lightbox.loadToken || 0)) return false;
   const sources = Array.isArray(state.lightbox.activeSources) ? state.lightbox.activeSources : [];
   const sourceIndex = Number(state.lightbox.activeSourceIndex || 0);
   const expectedSource = String(sources[sourceIndex] || '').trim();
+  // The full-size art preloaded for this cover: its running download is awaited, never started a second time.
+  if (preloadedFullSize && sourceIndex === 0 && expectedSource) {
+    cancelActiveLightboxPreloader();
+    preloadedFullSize.ready.then((decoded) => {
+      if (Number(loadToken || 0) !== Number(state.lightbox.loadToken || 0)
+        || Number(state.lightbox.activeSourceIndex || 0) !== 0) return;
+      if (decoded) showDecodedLightboxSource(imageElement, expectedSource, 0);
+      else startLightboxSourcePreload(imageElement, loadToken);
+    });
+    return true;
+  }
   if (!expectedSource) {
     const { loading, error, status, retry } = getLightboxElements();
     if (loading) loading.hidden = true;
@@ -2267,20 +3133,12 @@ function startLightboxSourcePreload(imageElement, loadToken) {
       : Promise.resolve();
     Promise.resolve(decodeResult).then(() => {
       if (!isCurrentLoad()) return;
-      clearActiveLightboxSourceTimeout();
       state.lightbox.activePreloader = null;
-      imageElement.src = expectedSource;
-      const { loading } = getLightboxElements();
-      setLightboxLoadingPresentation(
-        imageElement,
-        loading,
-        false,
-        state.lightbox.activeAlt || 'Full-size album cover',
-      );
-      if (imageElement.classList?.remove) imageElement.classList.remove('is-unavailable');
-      if (sourceIndex > 0 && isLocalFullSizeLightboxSource(state.lightbox.activeFullSource)) {
-        showLightboxRetryControl('Retry full-size cover');
+      // Its decoded full size is kept like a preloaded one, so stepping back to it shows it at once.
+      if (sourceIndex === 0 && typeof adoptFullSizeArtPreload === 'function') {
+        adoptFullSizeArtPreload(state.lightbox.activeFullSource, preloader);
       }
+      showDecodedLightboxSource(imageElement, expectedSource, sourceIndex);
     }).catch(() => {
       continueToNextSource();
     });
@@ -2319,6 +3177,37 @@ function retryActiveLightboxImage() {
   return startLightboxSourcePreload(els.image, loadToken);
 }
 
+// A picture on the page already decoded from the item's preview address (a gallery card or an artbox), else ''.
+function decodedLightboxPreviewOnPage(item) {
+  const preview = String(item?.previewSrc || '').trim();
+  const images = globalThis.document?.images;
+  if (!preview || !images) return '';
+  let wanted = preview;
+  try { wanted = new URL(preview, document.baseURI).href; } catch { /* compared as written */ }
+  for (const image of images) {
+    if (!image.complete || !(image.naturalWidth > 0)) continue;
+    const shown = String(image.currentSrc || image.src || '');
+    if (shown === wanted || shown === preview || image.getAttribute?.('data-production-cover-src') === preview) return shown;
+  }
+  return '';
+}
+
+function startLightboxPreviewLoad(imageElement, loadToken, previewSrc) {
+  const source = String(previewSrc || '').trim();
+  if (!source || typeof Image !== 'function') return;
+  const previewLoader = new Image();
+  previewLoader.decoding = 'async';
+  state.lightbox.activePreviewLoader = previewLoader;
+  previewLoader.onload = () => Promise.resolve(previewLoader.decode?.()).then(() => {
+    if (state.lightbox.activePreviewLoader !== previewLoader) return;
+    state.lightbox.activePreviewLoader = null;
+    if (Number(loadToken) !== Number(state.lightbox.loadToken || 0) || state.lightbox.activeSourceShown) return;
+    setLightboxImageSource(imageElement, source);
+    setLightboxLoadingPresentation(imageElement, getLightboxElements().loading, false, state.lightbox.activeAlt);
+  }, () => {});
+  previewLoader.src = source;
+}
+
 function applyLightboxImageItem(item) {
   const els = getLightboxElements();
   if (!els.image || !item) return false;
@@ -2331,10 +3220,43 @@ function applyLightboxImageItem(item) {
   const sources = getLightboxItemSources(item);
   state.lightbox.activeSources = sources;
   state.lightbox.activeSourceIndex = 0;
-  setLightboxLoadingPresentation(els.image, els.loading, true);
-  if (typeof els.image.removeAttribute === 'function') els.image.removeAttribute('src');
+  state.lightbox.activeSourceShown = false;
   if (els.image.classList?.remove) els.image.classList.remove('is-unavailable');
-  return sources.length ? startLightboxSourcePreload(els.image, loadToken) : false;
+  const preloadedFullSize = typeof claimFullSizeArtPreload === 'function'
+    ? claimFullSizeArtPreload(state.lightbox.activeFullSource) : null;
+  if (preloadedFullSize?.decoded) {
+    showDecodedLightboxSource(els.image, sources[0], 0);
+    return true;
+  }
+  // Owner 2026-12-09: opened before its full size has arrived, the art shows at once as the decoded preview it was
+  // clicked on, scaled up, then turns full size; never a spinner or an empty viewer. Owner 2026-12-11: the same for
+  // every picture the viewer steps to ("I saw spinners when I were looking at all the dragonland art via < >").
+  const openingPreview = state.lightbox.openingPreview;
+  state.lightbox.openingPreview = null;
+  const decodedPreview = openingPreview?.src === item.src && openingPreview.preview
+    ? openingPreview.preview : decodedLightboxPreviewOnPage(item);
+  const showingPicture = !els.image.hidden && Boolean(String(els.image.src || '').trim());
+  if (decodedPreview) {
+    // The page picture is this item's decoded preview, so the viewer names that preview's real address.
+    setLightboxImageSource(els.image, decodedPreview, item.previewSrc);
+    setLightboxLoadingPresentation(els.image, els.loading, false, state.lightbox.activeAlt);
+  } else {
+    // A step to a cover no page picture has decoded: the picture already on screen stays while the cover's smallest
+    // cached size (the 480 preview) loads beside its full size and shows first if it decodes first, so the frame is
+    // never empty. Opened with nothing on screen, or with no preview to show, the viewer waits for the full size.
+    if (showingPicture && String(item.previewSrc || '').trim()) {
+      setLightboxLoadingPresentation(els.image, els.loading, false, state.lightbox.activeAlt);
+      startLightboxPreviewLoad(els.image, loadToken, item.previewSrc);
+    } else {
+      setLightboxLoadingPresentation(els.image, els.loading, true);
+      if (typeof els.image.removeAttribute === 'function') {
+        els.image.removeAttribute('src');
+        els.image.removeAttribute('data-production-cover-src');
+      }
+    }
+  }
+  startLightboxSourcePreload(els.image, loadToken, preloadedFullSize);
+  return true;
 }
 
 function showStandaloneLightboxItem(item) {
@@ -2356,6 +3278,7 @@ function showLightboxItem(index) {
   const item = items[index];
   state.lightbox.currentIndex = index;
   if (!applyLightboxImageItem(item)) return false;
+  if (typeof preloadLightboxNeighbourArt === 'function') preloadLightboxNeighbourArt(items, index);
   state.lightbox.panX = 0;
   state.lightbox.panY = 0;
   state.lightbox.dragging = false;
@@ -2491,10 +3414,16 @@ function getTagEditorElements() {
     list: document.getElementById('tag-editor-track-list'),
     form: document.getElementById('tag-editor-form'),
     artwork: document.getElementById('tag-editor-artwork'),
+    viewTabs: document.getElementById('tag-editor-view-tabs'),
+    cueAlert: document.getElementById('tag-editor-cue-alert'),
+    cueStructure: document.getElementById('tag-editor-cue-structure'),
+    cueIndex01: document.getElementById('tag-editor-cue-index-01'),
+    cueEnd: document.getElementById('tag-editor-cue-end'),
+    cueIndexes: document.getElementById('tag-editor-cue-indexes'),
     autoNumberButton: document.getElementById('tag-editor-auto-number'),
     autoNumberStatus: document.getElementById('tag-editor-auto-number-status'),
     albumInput: document.getElementById('tag-editor-album'),
-    applyButton: document.querySelector('[data-open-tag-edit-confirm="1"]'),
+    applyButton: document.getElementById('tag-editor-apply'),
   };
 }
 

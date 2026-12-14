@@ -83,12 +83,14 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
     # A local track left unpaired while a release track is also left could be either.
     ambiguous = any(index not in pairs for index in range(len(local_tracks))) and len(taken) < len(remote)
     aligned = _in_order([pairs[index] for index in sorted(pairs)])
+    # The local tracks left without a release track (LOCAL EXTRAS).
+    unpaired = [index for index in range(len(local_tracks)) if index not in pairs]
     if ambiguous:
-        return {"quality": "ambiguous", "pairing": [], "aligned": aligned}
+        return {"quality": "ambiguous", "pairing": [], "aligned": aligned, "unpaired": unpaired}
     if all(local == other for local, other in pairs.items()):
-        return {"quality": "order_exact", "pairing": [], "aligned": aligned}
+        return {"quality": "order_exact", "pairing": [], "aligned": aligned, "unpaired": unpaired}
     untagged = untagged_disc(track.get("disc_number") for track in local_tracks)
-    return {"quality": "reordered", "aligned": aligned, "pairing": [
+    return {"quality": "reordered", "aligned": aligned, "unpaired": unpaired, "pairing": [
         {"disc_number": local_disc_number(local_tracks[index].get("disc_number"), untagged),
          "track_number": int(local_tracks[index].get("track_number") or 0),
          "release_disc": remote[other]["release_disc"], "release_position": remote[other]["release_position"]}

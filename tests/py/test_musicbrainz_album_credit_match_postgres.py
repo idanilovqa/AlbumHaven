@@ -106,14 +106,15 @@ def test_a_never_checked_artist_whose_albums_credit_one_artist_is_matched_and_co
     assert queued == 1
 
 
-def test_an_album_matched_to_another_artists_release_is_no_evidence_of_the_artist(monkeypatch):
-    """Every song and length matched a release credited to another artist: the album's artist
-    tag is wrong for it, which says nothing about who the local artist is."""
+@pytest.mark.parametrize("flag", ["artist_differs", "file_names"])
+def test_an_album_matched_to_another_artists_release_is_no_evidence_of_the_artist(monkeypatch, flag):
+    """Every song and length matched a release credited to another artist, or the album was read
+    through file names: neither says who the local artist is."""
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         _decide(connection, "rel-none", [(CREDITED, "Somebody Else")], 1)
         connection.execute("update library.local_album_musicbrainz_releases set signals = array['track_list',"
-                           " 'track_count', 'durations', 'artist_differs'] where album_key = 'rel-none'")
+                           " 'track_count', 'durations', %s] where album_key = 'rel-none'", (flag,))
 
     client, match, queued = _run(setup_url, repository, ids["unmatched"])
 

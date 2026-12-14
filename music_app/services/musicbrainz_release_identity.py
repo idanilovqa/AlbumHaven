@@ -43,6 +43,7 @@ from music_app.services.musicbrainz_enrichment import (
     retry_delay,
 )
 from music_app.services.musicbrainz_discogs_fallback import search_certain_release
+from music_app.services.musicbrainz_leftovers import MAX_CANDIDATES, MAX_SEARCHES, album_leftovers
 from music_app.services.musicbrainz_track_order import pair_tracks, same_track_title, same_tracklist
 from music_app.services.track_transliteration import needs_transliteration, transliteration_media
 from music_app.services.tracklist_sections import (
@@ -89,9 +90,44 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
     budget = min(_MAX_REQUESTS, _BASE_REQUESTS + _REQUESTS_PER_ALBUM * len(albums))
     mirror = _Mirror(client, budget)
     try:
-        return _resolve(context, albums, mirror)
+        outcome = _resolve(context, albums, mirror)
     except _ProviderFailure as failure:
         return failure.outcome
+    _add_leftovers(context, albums, outcome, client)
+    return outcome
+
+
+class _LeftoverMirror:
+    """A per-album budget for the leftover search; an outage leaves the album's sets waiting."""
+
+    def __init__(self, client) -> None:
+        self._mirror = _Mirror(client, MAX_SEARCHES + MAX_CANDIDATES)
+
+    def call(self, method: str, *args, **kwargs):
+        try:
+            return self._mirror.call(method, *args, **kwargs)
+        except _ProviderFailure:
+            self._mirror.remaining = 0
+            return None
+
+
+def _add_leftovers(context: dict[str, object], albums: list[dict[str, object]], outcome: dict[str, object],
+                   client) -> None:
+    """Each decided album's songs its release lacks (LOCAL EXTRAS); an album with no release
+    clears its sets."""
+    if outcome.get("classification") != "complete":
+        return
+    by_id = {album.get("id"): album for album in albums}
+    releases = outcome.setdefault("releases", {})
+    for result in outcome.get("albums") or []:
+        album, release = by_id.get(result.get("local_album_id")), releases.get(result.get("release_mbid") or "")
+        if result.get("state") != "release" or not album or not release:
+            result["leftovers"] = []
+            continue
+        artists = [context.get("artist_mbid")] if context.get("artist_mbid") else [
+            part.get("artist_mbid") for part in release.get("artist_credit") or []]
+        result["leftovers"] = album_leftovers(album, release, artists, _LeftoverMirror(client),
+                                              found_releases=releases)
 
 
 def _resolve(context: dict[str, object], albums: list[dict[str, object]], mirror: _Mirror) -> dict[str, object]:
@@ -343,6 +379,10 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
         # One disc of a larger release is decided on its own tracks, as a whole album is.
         return _unresolved(album, "title_only")
     certain = level == "strong" and _CERTAIN_SIGNALS <= signals and evidence.get("release_id")
+    if album.get("derived") or any(track.get("derived") for track in album.get("tracks") or []):
+        # Read through placeholder tags filled from file names: this album's own release, never
+        # evidence of who its local artist is.
+        signals = signals | {"file_names"}
     return {"local_album_id": album.get("id"), "local_title": album.get("title"), "local_year": album.get("year"),
             "state": "release" if certain else "release_group",
             "release_group_mbid": evidence["group"].get("id"),

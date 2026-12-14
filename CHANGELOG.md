@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.73 - 2026-12-14
+
+- CI: the Python tests in PR Gates run on ten shards instead of five. The shard weights come from the median of five main runs, and any test that takes longer than two minutes (today, the 15,000-album journal replay and one production-size gallery refresh) gets a shard to itself instead of keeping its whole file's shard busy. Only shard 1 collects and checks the test inventory, which is the same on every shard; if it differs, shard 1 fails and so does the run. No test, timeout or budget changed.
+
 ## 0.12.65 - 2026-12-13
 
 - Deleting a pasted cover right after Save, before the save finishes, now removes it for good. When you reopened Cover Look Up while the save was still running, the lookup sometimes knew the album by a different internal name than the save did, so the delete went out at once instead of waiting for the save. The server could not find the file that was not written yet, the delete failed, and the deleted card came back. A delete now always waits for that album's save, whichever way the lookup was reopened. This fixes the intermittent FTC-COVERS-028 failure (an extra cover.jpg card after the delete).

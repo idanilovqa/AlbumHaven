@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.80 - 2026-12-14
+
+- Tests only, no change to the app: the check that scrolling loads every page of the All artists gallery (FTC-GALLERY-STARTUP-006) no longer waits 30 seconds after a scroll that stopped short. It scrolls to the bottom once room appears below, but that room can appear before the page just loaded is drawn. The page is then drawn under the scroll, which ends a whole page above the bottom, too far for the next page to be due, and the test used to wait without scrolling again. On PR #388's run the gallery stood at Mastodon, the end of the third page, with the fourth already loaded below. While no new page arrives, the test now keeps scrolling to the bottom, as a user would; at the bottom it does not scroll, so a gallery that loads nothing there still fails. A timeout now also reports the scroll position, the last artist drawn, and the last page requested.
+
 ## 0.12.76 - 2026-12-14
 
 - Tests (Android): the plain "Paused" notification test now binds only a playback service that read the test's paused-player setting when it started. On the API 29 emulator, Media3 could create the service again from the previous test's last start request, just before this test switched the setting on. The test then bound that copy, which never posted the plain notification, and timed out after 75 seconds. A service started under another setting is now stopped and a new one bound.

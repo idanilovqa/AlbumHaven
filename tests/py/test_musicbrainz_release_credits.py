@@ -48,9 +48,10 @@ def test_a_collaboration_album_takes_each_participant_from_its_certain_release()
 
 
 def test_the_credit_follows_musicbrainz_not_the_local_name():
+    # Tagged 2005: the 2005 edition, credited in Latin, not the 2008 reissue credited in Cyrillic.
     album, credit = _resolve("Um Go Leupu feat Деидун Екогил: Ticpikirigub Kugo")
     assert album["state"] == "release"
-    assert [part["name"] for part in credit] == ["Деидун Екогил", "Um Go Leupu"]
+    assert [part["name"] for part in credit] == ["Um Go Leupu", "Koigub Uperil"]
 
 
 def test_a_collaboration_album_whose_tracks_differ_gets_no_credit():

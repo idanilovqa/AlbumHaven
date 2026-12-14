@@ -149,3 +149,65 @@ def test_without_a_queued_job_nothing_is_asked_and_nothing_is_swept():
     repository, discogs = _Repository([_album()], has_job=False), _discogs()
     assert _run(repository, discogs) == {"processed": False, "state": "idle"}
     assert discogs.calls == [] and repository.enqueued == []
+
+
+def test_a_found_release_carries_its_artist_credits():
+    from music_app.services.musicbrainz_album_discogs_lookup import lookup_album
+
+    discogs = _discogs()
+    real_get = discogs._get_json
+
+    def with_credits(path, params):
+        payload = real_get(path, params)
+        if payload and path.startswith("/releases/"):
+            payload["artists"] = [{"id": 42, "name": "Long Signal Collective (2)", "anv": "", "join": ""}]
+        return payload
+
+    discogs._get_json = with_credits
+    found = lookup_album(_album(), discogs=discogs)
+    assert found["classification"] == "found"
+    assert found["album"]["artists"] == [{"id": 42, "name": "Long Signal Collective", "anv": None, "join": ""}]
+
+
+
+def test_the_chain_asks_discogs_only_after_musicbrainz_is_idle_and_queues_an_artist_once_its_albums_are_decided():
+    from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
+
+    calls, queued = [], []
+
+    class Step:
+        def __init__(self, name, processed, state="succeeded"):
+            self.name, self.processed, self.state = name, processed, state
+
+        def process_next(self, *, worker_id, **_options):
+            calls.append(self.name)
+            return {"processed": self.processed, "state": self.state, "local_artist_id": 11}
+
+    class Albums(Step):
+        def queue_artist(self, local_artist_id):
+            raise AssertionError("no artist match changed")
+
+    class Artists(Step):
+        def match_from_album_credits(self, **_options):
+            return False
+
+    class Lookups(Step):
+        def queue_artist(self, local_artist_id):
+            queued.append(local_artist_id)
+
+    lookups = Lookups("album_discogs", True)
+    idle = MusicBrainzEnrichmentChain(Artists("artists", False), Albums("albums", False), Step("fallback", False),
+                                      album_discogs_processor=lookups, series_processor=Step("series", True))
+    idle.process_next(worker_id="w")
+    assert calls == ["artists", "albums", "fallback", "album_discogs"]
+    calls.clear()
+    busy = MusicBrainzEnrichmentChain(Artists("artists", False), Albums("albums", True), Step("fallback", False),
+                                      album_discogs_processor=lookups)
+    busy.process_next(worker_id="w")
+    assert calls == ["artists", "albums"] and queued == [11]
+
+
+def test_a_queued_artist_is_asked_with_the_current_time():
+    repository = _Repository([])
+    AlbumDiscogsLookupProcessor(repository=repository, discogs=_discogs(), now=lambda: NOW).queue_artist(11)
+    assert repository.enqueued == [{"local_artist_id": 11, "reason": "album_releases_decided", "observed_at": NOW}]

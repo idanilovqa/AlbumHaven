@@ -566,3 +566,14 @@ def test_the_year_only_breaks_a_tie_between_editions_with_the_same_tracklist():
     first, second = (_year_rule_evidence(local, _year_rule_release(date, _MILLENIUM_TITLES)) for date in ("1995", "2004"))
     assign_albums([{"albums": [first]}, {"albums": [second]}])
     assert not first["assigned"] and not second["assigned"]
+
+
+def test_a_trailing_format_word_is_no_title_difference():
+    from music_app.services.musicbrainz_evidence import title_agreement
+
+    for remote in ("Lantern Gate EP", "Lantern Gate LP", "Lantern Gate Single", "Lantern Gate [EP]"):
+        assert title_agreement("Lantern Gate", remote) == "exact", remote
+    assert title_agreement("Lantern Gate EP", "Lantern Gate") == "exact"
+    # Only a trailing word: a title that is or holds such a word keeps it.
+    assert title_agreement("Single", "Lantern") is None
+    assert title_agreement("EP Sessions", "Sessions") != "exact"

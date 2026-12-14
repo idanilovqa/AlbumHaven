@@ -33,6 +33,27 @@ export class NavigationPanelActions {
     return this.navigationPanel.readArtistTreeFoldState();
   }
 
+  // Folds the expanded Artist Tree through its control and waits until the fold has settled: the shell's
+  // artist-tree-settled event, then a main surface width that holds still. A folded tree keeps the view rail from
+  // auto-hiding, so no timed side bar refit can follow.
+  async foldArtistTreeAndSettle() {
+    const { navigationPanel } = this;
+    expect(await navigationPanel.readArtistTreeFoldState(), 'the Artist Tree starts expanded').toMatchObject({ folded: false });
+    const observation = await navigationPanel.startArtistTreeSettledObservation();
+    await this.setArtistTreeFolded(true);
+    expect(await navigationPanel.waitForArtistTreeSettled(observation), 'the fold announced its settle').toEqual({ folded: true });
+    let previousWidth = null;
+    await expect.poll(async () => {
+      const { mainWidth } = await navigationPanel.readArtistTreeFoldState();
+      const steady = mainWidth === previousWidth;
+      previousWidth = mainWidth;
+      return steady;
+    }, { message: 'the gallery width held still after the fold', timeout: 5000, intervals: [250] }).toBe(true);
+    const state = await navigationPanel.readArtistTreeFoldState();
+    expect(state, 'the Artist Tree is folded').toMatchObject({ folded: true, transitioning: false });
+    return state;
+  }
+
   // UI-LT-RAIL-ACTIVE on the kept view rail (owner 2026-12-06): while library-wide Loose Tracks is the page, the
   // side bar's Custom Collections button is drawn selected (not only announced) and Artist Tree is not, and the
   // Custom Collections tree's All Loose Tracks row is the current page.

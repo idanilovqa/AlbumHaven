@@ -468,6 +468,10 @@ def _write(connection: Any, library_id: int, index_rows: list[dict[str, object]]
            replace_loose: bool, item_keys: list[str] = ()) -> None:
     """``item_keys`` names the loose groups and CUE sheets re-evaluated: their items are replaced by key, and
     one no longer listed loses its item. ``replace_loose`` replaces every loose group's item."""
+    # Every evaluation moves the index's revision (``revision``): an open list reads again only then.
+    connection.execute(
+        "update library.problematic_index_state set updated_at = now() where library_id = %s", (library_id,),
+    )
     connection.execute(
         """delete from library.problematic_index_items
            where library_id = %(library_id)s
@@ -1537,6 +1541,12 @@ _PAGE_FILTER = """
           and (cardinality(%(reasons)s::text[]) = 0 or exists (
             select 1 from jsonb_array_elements_text(coalesce(items.item -> 'problem_reasons', '[]'::jsonb)) reason
             where """ + _FILTER_REASON_SQL.format(reason="reason") + """ = any(%(reasons)s::text[])))"""
+# The index's revision: moved by every evaluation and backfill (``_write``, ``_backfill``); one keyed read.
+_REVISION_OF = """
+    select (extract(epoch from updated_at) * 1000000)::bigint::text as revision from library.problematic_index_state
+    where library_id = ({library}) and status = 'ready'
+"""
+_REVISION_SQL = _REVISION_OF.format(library=_LIBRARY_SQL)
 _READ_PAGE_SQL = f"""
     with library_scope as materialized (select ({_LIBRARY_SQL}) as library_id),
     page as (
@@ -1589,7 +1599,11 @@ _READ_PAGE_SQL = f"""
                order by dirty.album_id
                limit {INLINE_ALBUM_LIMIT + 1}
              ) dirty
-           ) as marked_unlisted_album_ids
+           ) as marked_unlisted_album_ids,
+           -- And the index revision, in this statement's snapshot: an evaluation committing after it moves the
+           -- revision /status then reports (FTC-UTIL-PROBLEMS-014).
+           case when %(with_reason_types)s then ({_REVISION_OF.format(library="select library_id from library_scope")})
+             end as index_revision
     -- An empty page still answers one row, which carries the unlisted marks.
     from (select) as answer
     left join page on true
@@ -1609,18 +1623,36 @@ def read_page(repository: Any, *, limit: int | None, after: tuple[str, str, str,
     return None if read is None else read[0]
 
 
-def read_first_page(repository: Any, *, limit: int,
-                    phase_ms: dict[str, float] | None = None) -> tuple[list[dict[str, object]], list[str]] | None:
-    """The first ``limit + 1`` items and every filter reason of the list (the filter menu offers only those,
-    and no client holds the whole list); None until a ready index exists. ``phase_ms`` receives the time
-    the index refresh (with any inline evaluation of marked albums) and the page read took."""
+def revision(repository: Any) -> str | None:
+    """For /status: the index's revision, moved by every evaluation and backfill (one keyed read). An open list
+    reads again when it differs from the one its first page was read at (FTC-UTIL-PROBLEMS-014). None when this
+    repository keeps no ready index."""
+    if not _available(repository):
+        return None
+    try:
+        with repository._browse_connection_context() as connection:
+            row = connection.execute(_REVISION_SQL).fetchone()
+    except Exception as error:
+        if _is_undefined_table(error):
+            return None
+        raise
+    return None if row is None else str(_value(row, "revision"))
+
+
+def read_first_page(repository: Any, *, limit: int, phase_ms: dict[str, float] | None = None,
+                    ) -> tuple[list[dict[str, object]], list[str], str | None] | None:
+    """The first ``limit + 1`` items, every filter reason of the list (the filter menu offers only those,
+    and no client holds the whole list) and the index revision it was read at; None until a ready index exists.
+    ``phase_ms`` receives the time the index refresh (with any inline evaluation of marked albums) and the page
+    read took."""
     return _read(repository, limit=limit, after=None, needle="", reasons=(), with_reason_types=True,
                  phase_ms=phase_ms)
 
 
 def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str] | None, needle: str,
           reasons: tuple[str, ...], with_reason_types: bool,
-          phase_ms: dict[str, float] | None = None) -> tuple[list[dict[str, object]], list[str]] | None:
+          phase_ms: dict[str, float] | None = None,
+          ) -> tuple[list[dict[str, object]], list[str], str | None] | None:
     started = time.perf_counter()
     ready = refresh(repository)
     if phase_ms is not None:
@@ -1637,7 +1669,8 @@ def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str
 
 
 def _read_ready(repository: Any, *, limit: int | None, after: tuple[str, str, str, str] | None, needle: str,
-                reasons: tuple[str, ...], with_reason_types: bool) -> tuple[list[dict[str, object]], list[str]]:
+                reasons: tuple[str, ...], with_reason_types: bool,
+                ) -> tuple[list[dict[str, object]], list[str], str | None]:
     with repository._browse_connection_context() as connection:
         rows = connection.execute(
             _READ_PAGE_SQL,
@@ -1658,6 +1691,7 @@ def _read_ready(repository: Any, *, limit: int | None, after: tuple[str, str, st
         # The client keeps a settled save's own answer in place of a pending item (FTC-UTIL-PROBLEMS-017).
         pending_keys = set(marked)
         reason_types = sorted(str(reason) for reason in (_value(rows[0], "reason_types") or []) if reason) if rows else []
+        read_at = _value(rows[0], "index_revision") if rows else None
         marks = list(_value(rows[0], "marked_unlisted_album_ids") or []) if rows else []
         # As many as a read evaluates inline (refresh); more (a library scan's) are the background pass's.
         if len(marked) > INLINE_ALBUM_LIMIT:
@@ -1671,7 +1705,7 @@ def _read_ready(repository: Any, *, limit: int | None, after: tuple[str, str, st
             )
         # A rebuilt item is still pending: its album keeps the mark until a pass evaluates it.
         return [{**item, "pending": True} if str(item.get("key") or "") in pending_keys else item
-                for item in items], reason_types
+                for item in items], reason_types, None if read_at is None else str(read_at)
 
 
 def _with_unlisted_marked_albums(repository: Any, connection: Any, items: list[dict[str, object]],

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from music_app.services.foreground_requests import mark_request_step
 from music_app.services.loop_request_scope import saved_loop_scope
 from music_app.services.log_history import history_scope_for_request, normalize_log_history_query, export_log_history, LogHistoryQueryError
 from music_app.services.loops import project_loop_for_client, project_loop_order_for_client
@@ -686,6 +687,14 @@ async def status(request: Request) -> JSONResponse:
     from music_app.services.folder_file_counts import backfill_progress
 
     payload["folder_file_counts_backfill"] = backfill_progress(_app_config(request))
+    # An open Problematic Files list reads again when this moves (one keyed read, FTC-UTIL-PROBLEMS-014).
+    try:
+        payload["problematic_index_revision"] = (
+            await run_in_threadpool(problematic_index.revision, repository) if repository else None
+        )
+    except Exception:
+        logging.getLogger(__name__).warning("The Problematic Files index revision is unavailable", exc_info=True)
+        payload["problematic_index_revision"] = None
     # The gallery catch-up after a restore (0344) shows as the relations step, counted in albums, while no
     # scan's relations step runs: the gallery keeps refreshing to each batch as it lands.
     from music_app.services import gallery_membership_catch_up
@@ -965,21 +974,26 @@ def library_custom_collections(request: Request) -> JSONResponse:
 @router.get("/view-data")
 async def view_data(request: Request) -> JSONResponse:
     # One worker builds the page, re-checks authority, projects and encodes it.
+    mark_request_step("threadpool_queued")
     return await run_in_threadpool(_view_data_response, request)
 
 
 def _view_data_response(request: Request) -> JSONResponse:
-    payload = _build_view_data_payload(request)
-    if isinstance(payload, JSONResponse):
-        return payload
-    # A grant revoked during the read is not projected into the page.
-    reauthorize_action(request, "library.browse.read")
-    payload = _project_album_payload_for_request(request, payload)
-    # Applied MusicBrainz data corrections (D2 S4) on the gallery cards, beside the tag values.
-    project_correction_display(_app_config(request), payload)
-    return JSONResponse(
-        compact_selected_artist_wire_payload(payload), headers={"Cache-Control": "private, no-store"},
-    )
+    mark_request_step("handler_started")
+    try:
+        payload = _build_view_data_payload(request)
+        if isinstance(payload, JSONResponse):
+            return payload
+        # A grant revoked during the read is not projected into the page.
+        reauthorize_action(request, "library.browse.read")
+        payload = _project_album_payload_for_request(request, payload)
+        # Applied MusicBrainz data corrections (D2 S4) on the gallery cards, beside the tag values.
+        project_correction_display(_app_config(request), payload)
+        return JSONResponse(
+            compact_selected_artist_wire_payload(payload), headers={"Cache-Control": "private, no-store"},
+        )
+    finally:
+        mark_request_step("handler_finished")
 
 
 def _build_view_data_payload(request: Request) -> dict[str, object] | JSONResponse:

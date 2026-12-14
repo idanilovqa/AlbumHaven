@@ -2744,6 +2744,10 @@ function renderTrackModalRelease(album) {
   const previousRearPictures = [!previousCoverStack, !albumCoverStepOnly].map((redrawn, artbox) => (
     redrawn && sameAlbumShown ? collectAlbumDetailsRearPictures(trackModalArtboxCoverStack(els.cover, artbox)) : null
   ));
+  // The second artbox's front keeps its picture too when the same album is drawn again (FTC-COVERS-073).
+  const previousSecondArtboxPicture = !albumCoverStepOnly && sameAlbumShown
+    && typeof collectAlbumAdditionalArtboxPicture === 'function'
+    ? collectAlbumAdditionalArtboxPicture(els.cover) : null;
   const keptRearPicture = previousCoverStack && typeof albumDetailsShuffleKeptPicture === 'function'
     ? (rear) => albumDetailsShuffleKeptPicture(previousCoverStack, rear)
     : previousRearPictures[0] && typeof albumDetailsRedrawKeptPicture === 'function'
@@ -3060,7 +3064,7 @@ function renderTrackModalRelease(album) {
     `);
   }
   if (!albumCoverStepOnly && !albumMissing && typeof renderAlbumAdditionalArtbox === 'function') {
-    renderAlbumAdditionalArtbox(els.cover, album);
+    renderAlbumAdditionalArtbox(els.cover, album, null, previousSecondArtboxPicture);
   }
   // The art quality alert sits in the album cover's artbox on a desktop, so it is drawn with it.
   if (typeof renderAlbumArtQualityAlert === 'function') renderAlbumArtQualityAlert(els.cover, albumMissing ? null : album);

@@ -12,7 +12,6 @@ import shutil
 import time
 from pathlib import Path
 
-import psycopg
 import pytest
 
 from tests.e2e.support import isolatedPostgres
@@ -517,14 +516,19 @@ def _seed_albums(fixture, count, *, tag="bulk", own_artist=True, analyse=True):
                   select library_id from library.local_tracks where id = source.track_id)
                  and tracks.track_key = {track_key}
                 where source.id = %(file)s""", {"count": count, "file": source["file_id"]})
-    _finish_live_reconciliation(fixture.config)
     if analyse:
-        # The tables as production's are after autovacuum; (d) also runs without it. VACUUM, not ANALYZE alone
-        # inside the seeding transaction: that left the new rows counted as unanalysed and not all-visible,
-        # so autovacuum ran at a moment of its own choosing, and whether it had run before a measured save
-        # changed that save's heap fetches by about 50 rows (PR Gates 49012323344: 1027 -> 1066).
-        with psycopg.connect(fixture.setup_url, autocommit=True) as connection:
-            connection.execute("vacuum (analyze) " + ", ".join(INVENTORY_TABLES))
+        _vacuum_and_analyse(fixture)
+    _finish_live_reconciliation(fixture.config)
+
+
+def _vacuum_and_analyse(fixture):
+    """The inventory tables as production's are after autovacuum: analysed and vacuumed. VACUUM marks the pages
+    the seed filled all-visible, so an index-only scan skips their heap. Left to autovacuum (its insert threshold),
+    that vacuum lands before or after a measured save at random, and the save's heap reads differ by about 50 rows
+    between the two (930 rows read at 2,001 albums after it, 963 at 6,001 before it)."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.autocommit = True  # VACUUM runs outside a transaction.
+        connection.execute("vacuum (analyze) " + ", ".join(INVENTORY_TABLES))
 
 
 # The inventory tables, whose size is the library's, and the albums' featured artists.

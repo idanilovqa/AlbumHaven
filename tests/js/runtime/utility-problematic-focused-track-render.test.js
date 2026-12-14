@@ -60,6 +60,12 @@ function runProblematicRenderer(context) {
   if (typeof context.problematicServerQuery !== 'function') {
     context.problematicServerQuery = () => ({ q: '', reasons: [], key: '' });
   }
+  if (typeof context.findProblematicAlbumHoldingTrack !== 'function') {
+    vm.runInContext(listBuildersSource.slice(
+      listBuildersSource.indexOf('function findProblematicAlbumHoldingTrack('),
+      listBuildersSource.indexOf('function getProblematicAlbumForTrackPath('),
+    ), context, { filename: listBuildersPath });
+  }
   vm.runInContext(rendererSource, context, { filename: rendererPath });
 }
 

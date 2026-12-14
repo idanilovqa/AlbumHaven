@@ -176,6 +176,10 @@ async function returnToGalleryPlace(attempt, place) {
   let found = findReturnAlbum(place.album, place.artist);
   if (!found) {
     if (!await waitWhileReturning(attempt, isReturnViewLoading)) return;
+    // Still loading after the settle limit is a slow server: the return gives way to that view
+    // rather than ask for another window over it, which cancelled or queued behind the view on
+    // screen and left the gallery empty (owner, 2026-12-05, All artists at 100% CPU).
+    if (isReturnViewLoading()) return;
     found = findReturnAlbum(place.album, place.artist);
   }
   if (!found && place.album && canLoadReturnArtist(place.artist)) {

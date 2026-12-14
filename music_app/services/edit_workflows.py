@@ -2,14 +2,18 @@ from __future__ import annotations
 
 from collections import ChainMap
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+import errno
 from time import perf_counter, sleep
 import uuid
 
 from music_app.services.album_exception_rule import AlbumExceptionConflict, resolve_album_exception
 from music_app.services.edit_tag_timings import EditTagTimingRecorder
+from music_app.services.metadata import TagVerificationError
+from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.tag_edit_intents_postgres import DuplicateTagEditRequest
 from music_app.services.scan_cache_persistence import (
     StructuralTagEditDestinationConflict,
@@ -47,17 +51,58 @@ def restore_media_tag_values(
     that a watcher or player holds for a moment fails with an OS error, so that
     restore is retried before it counts as failed.
     """
+    _path, changed, changed_fields = write_media_tags_retrying_transient_errors(
+        apply_repairs_worker, path, previous_values,
+    )
+    if not changed or set(changed_fields) != set(previous_values):
+        raise RuntimeError(f"{path}: compensation did not verify every requested field")
+
+
+def _is_missing_file(exc: BaseException) -> bool:
+    """A file that is not on disk (cut or deleted outside the app), as the writer or mutagen reports it."""
+    # The app's writer chains mutagen's error with "from", and mutagen wraps the OS error as MutagenError(error).
+    pending, seen = [exc], set()
+    while pending and len(seen) < 8:
+        error = pending.pop()
+        if error is None or id(error) in seen:
+            continue
+        seen.add(id(error))
+        if isinstance(error, FileNotFoundError) or getattr(error, "errno", None) == errno.ENOENT:
+            return True
+        pending.extend((error.__cause__, error.__context__))
+        pending.extend(arg for arg in error.args[:1] if isinstance(arg, BaseException))
+    return False
+
+
+def _unsaved_reason(exc: BaseException) -> str:
+    """Why one file was not saved, in the owner's words for Log History (no path, no raw error)."""
+    if _is_missing_file(exc):
+        return "the file is missing"
+    if isinstance(exc, TagVerificationError):
+        return "the file could not keep these values"
+    return "the file could not be written"
+
+
+def write_media_tags_retrying_transient_errors(
+    apply_repairs_worker: RepairWorker,
+    path: str,
+    values: dict[str, str],
+) -> tuple[str, bool, list[str]]:
+    """One tag write; an OS error (a file another program holds for a moment, as Windows' indexer or a virus
+    scanner does right after a save: "[Errno 13] Permission denied", sandbox1 2026-12-06) is retried with
+    back-off (about 3 s in all) before it counts as failed."""
     for attempt in range(_RESTORE_ATTEMPTS):
         try:
-            _path, changed, changed_fields = apply_repairs_worker(path, previous_values)
-            if not changed or set(changed_fields) != set(previous_values):
-                raise RuntimeError(f"{path}: compensation did not verify every requested field")
-            return
+            return apply_repairs_worker(path, values)
         except Exception as exc:
-            transient = isinstance(exc, OSError) or isinstance(exc.__cause__, OSError)
+            # A missing file does not come back by waiting, so only a passing lock is retried.
+            transient = (
+                isinstance(exc, OSError) or isinstance(exc.__cause__, OSError)
+            ) and not _is_missing_file(exc)
             if not transient or attempt + 1 == _RESTORE_ATTEMPTS:
                 raise
         sleep(_RESTORE_RETRY_SECONDS * (2 ** attempt))
+    raise AssertionError("unreachable")
 
 
 def previous_tag_values(entry: JsonDict, fields) -> dict[str, str]:
@@ -80,6 +125,18 @@ StructuralTagEditPrevalidator = Callable[..., object]
 StructuralTagEditReservationAcquirer = Callable[[set[str]], object]
 TagEditIntentPreparer = Callable[..., str]
 TagEditIntentCheckpoint = Callable[[str], None]
+
+# The fields that place a track in its album. A save that changes one of them moves tracks between albums, so it
+# is saved partly only when every unsaved file is missing from disk: a file that is there but not saved would remain
+# behind as a second album.
+ALBUM_IDENTITY_EDIT_FIELDS = frozenset({
+    "album",
+    "album_artist",
+    "year",
+    "edition",
+    "exception_type",
+    "custom_collection_name",
+})
 
 _ALLOWED_TAG_EDIT_FIELDS = {
     "artist",
@@ -129,6 +186,7 @@ def _record_tag_edit_failure(
     logger: object,
     append_log_history: LogHistoryAppender,
     log_app_event: AppEventLogger,
+    reasons: Mapping[str, str] | None = None,
 ) -> JsonDict:
     files = sorted({str(path or "") for path in paths if str(path or "")})
     log_entry = {
@@ -138,8 +196,15 @@ def _record_tag_edit_failure(
         **_album_log_context(album),
         "file_count": len(files),
         "files": files,
+        # Log History shows only file names (owner, 2026-12-07); the paths stay in the server log.
+        "file_names": [PureWindowsPath(path).name for path in files],
         "error": error_text,
     }
+    if reasons:
+        # EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): Log History says which tracks did not save and why.
+        log_entry["failed_files"] = [
+            {"name": PureWindowsPath(path).name, "reason": reasons[path]} for path in files if path in reasons
+        ]
     try:
         append_log_history(config, log_entry)
     except Exception:
@@ -159,6 +224,40 @@ def _record_tag_edit_failure(
     return {"ok": False, "error": error_text, "log_entry": log_entry}
 
 
+def _log_intent_checkpoint_failure(
+    log_app_event: AppEventLogger,
+    config: ConfigDict,
+    logger: object,
+    album: JsonDict,
+    intent_id: str,
+    paths: list[str],
+    event: str,
+    error: str,
+) -> None:
+    """A durable-intent checkpoint that failed after the media writes: logged, never failing the save."""
+    try:
+        log_app_event(
+            config, logger, event, level="error", history=True, tag_edit_intent_id=intent_id, files=paths,
+            error=error, **_album_log_context(album),
+        )
+    except Exception:
+        log_exception = getattr(logger, "exception", None)
+        if callable(log_exception):
+            try:
+                log_exception("%s intent_id=%s files=%s error=%s", event, intent_id, paths, error)
+            except Exception:
+                pass
+
+
+def _write_media_tags(apply_repairs_worker, verified_media_write, raw_path, entry, repairs):
+    """Write one file's tags; under a media-write reservation, only once its identity matches the track the editor
+    loaded (design 2026-12-08, section 4)."""
+    if verified_media_write is None:
+        return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs)
+    with verified_media_write(raw_path, entry):
+        return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs)
+
+
 def _run_edit_jobs(
     *,
     album: JsonDict,
@@ -173,18 +272,25 @@ def _run_edit_jobs(
     action_name: str,
     failure_prefix: str,
     edit_write_workers: int,
+    keep_saved_files: Callable[[BaseException], bool] | None = None,
+    verified_media_write: Callable[..., AbstractContextManager[None]] | None = None,
 ) -> tuple[list[JsonDict], list[str], JsonDict | None]:
-    changed_files: list[JsonDict] = []
+    """Write every job's tags. A failure puts every written file back and returns the logged failure. When
+    ``keep_saved_files`` accepts every failure and some file was saved, only the failed files are put back: the
+    saved files are returned as changed and the logged failure has the "partially_saved" outcome and its
+    ``unsaved_tracks``."""
     skipped_files: list[str] = []
     if not repair_jobs:
-        return changed_files, skipped_files, None
+        return [], skipped_files, None
 
     future_map = {}
     completed_changes: list[tuple[int, str, JsonDict, dict[str, str], list[str]]] = []
     failures: list[tuple[int, str, Exception]] = []
     with ThreadPoolExecutor(max_workers=edit_write_workers) as executor:
         for job_index, (raw_path, entry, repairs) in enumerate(repair_jobs):
-            future = executor.submit(apply_repairs_worker, raw_path, repairs)
+            future = executor.submit(
+                _write_media_tags, apply_repairs_worker, verified_media_write, raw_path, entry, repairs,
+            )
             future_map[future] = (job_index, raw_path, entry, repairs)
 
         for future in as_completed(future_map):
@@ -193,6 +299,9 @@ def _run_edit_jobs(
                 _path, changed, changed_fields = future.result()
             except Exception as exc:
                 failures.append((job_index, raw_path, exc))
+                if isinstance(exc, TagVerificationError):
+                    # The writer saved before it read back: the file may hold the new values, so it is put back too.
+                    completed_changes.append((job_index, raw_path, entry, repairs, sorted(repairs)))
                 continue
 
             requested_fields = set(repairs)
@@ -215,7 +324,7 @@ def _run_edit_jobs(
                     (
                         job_index,
                         raw_path,
-                        RuntimeError("; ".join(mismatch_parts)),
+                        TagVerificationError("; ".join(mismatch_parts)),
                     )
                 )
                 if committed_fields:
@@ -228,19 +337,33 @@ def _run_edit_jobs(
             )
 
     if failures:
+        failed_paths = {path for _index, path, _exc in failures}
+        reasons = {path: _unsaved_reason(exc) for _index, path, exc in failures}
         compensation_failures: list[str] = []
-        for _job_index, raw_path, entry, repairs, changed_fields in sorted(
-            completed_changes
-        ):
-            fields = set(changed_fields) & set(repairs)
-            if not fields:
-                continue
-            try:
-                restore_media_tag_values(
-                    apply_repairs_worker, raw_path, previous_tag_values(entry, fields),
-                )
-            except Exception as exc:
-                compensation_failures.append(f"{raw_path}: {exc}")
+
+        def put_back(changes) -> None:
+            for _job_index, raw_path, entry, repairs, changed_fields in sorted(changes):
+                fields = set(changed_fields) & set(repairs)
+                if not fields:
+                    continue
+                try:
+                    restore_media_tag_values(
+                        apply_repairs_worker, raw_path, previous_tag_values(entry, fields),
+                    )
+                except Exception as exc:
+                    compensation_failures.append(f"{raw_path}: {exc}")
+
+        # EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): save the tracks that can be saved. A failed file
+        # that cannot be put back fails the whole batch, as before, so the library never holds unknown values.
+        put_back(change for change in completed_changes if change[1] in failed_paths)
+        partial = (
+            keep_saved_files is not None
+            and all(keep_saved_files(exc) for _index, _path, exc in failures)
+            and not compensation_failures
+            and len(failed_paths) < len(repair_jobs)
+        )
+        if not partial:
+            put_back(change for change in completed_changes if change[1] not in failed_paths)
 
         _job_index, failed_path, failure = min(failures)
         error_text = f"{failure_prefix} {failed_path}: {failure}"
@@ -251,18 +374,57 @@ def _run_edit_jobs(
             )
         failure_payload = _record_tag_edit_failure(
             album=album,
-            paths=[path for _index, path, _exc in sorted(failures)],
+            paths=failed_paths,
             error_text=error_text,
             config=config,
             logger=logger,
             append_log_history=append_log_history,
             log_app_event=log_app_event,
+            reasons=reasons,
         )
+        if partial:
+            entries = {raw_path: entry for raw_path, entry, _repairs in repair_jobs}
+            failure_payload["edit_outcome"] = "partially_saved"
+            failure_payload["unsaved_tracks"] = [
+                {
+                    "path": path,
+                    "title": str(entries[path].get("title") or ""),
+                    "file_name": PureWindowsPath(path).name,
+                    "reason": reasons[path],
+                }
+                for path in sorted(failed_paths)
+            ]
+            completed_changes = [change for change in completed_changes if change[1] not in failed_paths]
+            return _keep_completed_changes(
+                completed_changes, updated_file_cache, update_cache_entry_after_repairs,
+            ), skipped_files, failure_payload
         failure_payload["edit_outcome"] = "recovery_pending" if compensation_failures else "failed_rolled_back"
         # The page says why by this stage (owner, 2026-11-22); the path and raw error stay in the log entry.
-        failure_payload["failure_stage"] = "media_write"
+        # "media_write" (shown as "Read-only files") is a file that could not be written; a file that was
+        # written but does not hold the value read back is "media_verification" (2026-12-06: the year 200).
+        # EDIT-TAGS-MISSING-FILE (owner, 2026-12-07): a file cut before Apply is "missing", never "read-only",
+        # and the page counts the files that could not be saved.
+        missing_paths = [path for _index, path, exc in failures if _is_missing_file(exc)]
+        if missing_paths:
+            failure_payload["failure_stage"] = "media_missing"
+            failure_payload["failed_file_count"] = len(missing_paths)
+        else:
+            failure_payload["failure_stage"] = (
+                "media_verification" if isinstance(failure, TagVerificationError) else "media_write"
+            )
         return [], [], failure_payload
 
+    return _keep_completed_changes(
+        completed_changes, updated_file_cache, update_cache_entry_after_repairs,
+    ), skipped_files, None
+
+
+def _keep_completed_changes(
+    completed_changes: list[tuple[int, str, JsonDict, dict[str, str], list[str]]],
+    updated_file_cache: FileCache,
+    update_cache_entry_after_repairs: CacheEntryUpdater,
+) -> list[JsonDict]:
+    changed_files: list[JsonDict] = []
     for _job_index, raw_path, entry, repairs, changed_fields in sorted(
         completed_changes
     ):
@@ -280,8 +442,7 @@ def _run_edit_jobs(
             "path": raw_path,
             "fields": changed_fields,
         })
-
-    return changed_files, skipped_files, None
+    return changed_files
 
 
 def handle_repair_album_request(
@@ -545,6 +706,7 @@ def _handle_edit_tags_request_after_reservation(
     structural_tag_edit_reservation: object | None = None,
     prepare_tag_edit_intent: TagEditIntentPreparer | None = None,
     mark_tag_edit_files_verified: TagEditIntentCheckpoint | None = None,
+    narrow_tag_edit_intent: Callable[[str, list[str]], None] | None = None,
     validate_proposals: Callable | None = None,
     reservation_wait_ms: float = 0.0,
     request_phases_ms: Mapping[str, float] | None = None,
@@ -630,7 +792,7 @@ def _handle_edit_tags_request_after_reservation(
         if repairs:
             repair_jobs.append((path, entry, repairs))
 
-    if prevalidate_structural_tag_edit is not None and repair_jobs:
+    if prevalidate_structural_tag_edit is not None and (repair_jobs or exception_updates):
         prospective_entries: FileCache = {}
         prospective_changed_paths: set[str] = set()
         prospective_changed_fields: set[str] = set()
@@ -642,6 +804,13 @@ def _handle_edit_tags_request_after_reservation(
             )
             prospective_changed_paths.add(raw_path)
             prospective_changed_fields.update(repairs)
+        for raw_path, entry, overrides in exception_updates:
+            prospective_entries[raw_path] = {
+                **prospective_entries.get(raw_path, entry),
+                **overrides,
+            }
+            prospective_changed_paths.add(raw_path)
+            prospective_changed_fields.update(overrides)
         try:
             prevalidate_structural_tag_edit(
                 changed_paths=prospective_changed_paths,
@@ -649,7 +818,7 @@ def _handle_edit_tags_request_after_reservation(
                 updated_file_entries=prospective_entries,
                 changed_field_names=prospective_changed_fields,
             )
-        except StructuralTagEditDestinationConflict as exc:
+        except (StructuralTagEditDestinationConflict, OrderedCoverSelectionConflict) as exc:
             failure_payload = _record_tag_edit_failure(
                 album=album,
                 paths=prospective_changed_paths,
@@ -750,47 +919,53 @@ def _handle_edit_tags_request_after_reservation(
         action_name="Tag edit failed",
         failure_prefix="Failed to edit tags for",
         edit_write_workers=edit_write_workers,
+        # EDIT-TAGS-PARTIAL-SAVE (owner decisions, 2026-12-08): the tracks that can be saved are saved. An edit that
+        # moves tracks between albums is saved partly only when every failed file is missing from disk (a file that
+        # is there but not saved would stay behind as a second album). A batch of problem suggestions is never
+        # saved partly: its outcome is reported for the whole batch.
+        keep_saved_files=(
+            None
+            if validate_proposals is not None
+            else _is_missing_file
+            if exception_updates
+            or any(ALBUM_IDENTITY_EDIT_FIELDS.intersection(repairs) for _path, _entry, repairs in repair_jobs)
+            else lambda _failure: True
+        ),
+        verified_media_write=getattr(structural_tag_edit_reservation, "verified_media_write", None),
     )
     media_writes_ms = (perf_counter() - media_writes_started) * 1000.0
+    unsaved_tracks: list[JsonDict] = []
     if job_error is not None:
-        return job_error, 500
+        if job_error.get("edit_outcome") != "partially_saved":
+            return job_error, 500
+        unsaved_tracks = job_error["unsaved_tracks"]
     skipped_files.extend(job_skipped_files)
 
+    unsaved_paths = sorted(item["path"] for item in unsaved_tracks)
+    # An unsaved track keeps its old exception too.
+    exception_updates = [update for update in exception_updates if update[0] not in unsaved_paths]
+    if tag_edit_intent_id and unsaved_paths and narrow_tag_edit_intent is not None:
+        # EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): the record drops the unsaved files on its own, before the
+        # files are marked verified, so a stop in between never leaves them listed. If this write fails, the
+        # finalizer drops them when it finishes the record, and startup recovery completes the saved files.
+        try:
+            narrow_tag_edit_intent(tag_edit_intent_id, unsaved_paths)
+        except Exception as exc:
+            _log_intent_checkpoint_failure(
+                log_app_event, config, logger, album, tag_edit_intent_id, unsaved_paths,
+                "Tag edit unsaved-files checkpoint failed", f"Failed to drop unsaved files from the intent: {exc}",
+            )
     files_verified_checkpoint_ms = 0.0
     if tag_edit_intent_id and mark_tag_edit_files_verified is not None:
         checkpoint_started = perf_counter()
         try:
             mark_tag_edit_files_verified(tag_edit_intent_id)
         except Exception as exc:
-            checkpoint_paths = sorted(
-                set(repairs_by_path) | set(exception_values_by_path)
+            _log_intent_checkpoint_failure(
+                log_app_event, config, logger, album, tag_edit_intent_id,
+                sorted(set(repairs_by_path) | set(exception_values_by_path)),
+                "Tag edit files-verified checkpoint failed", f"Failed to checkpoint verified tag files: {exc}",
             )
-            checkpoint_error = f"Failed to checkpoint verified tag files: {exc}"
-            try:
-                log_app_event(
-                    config,
-                    logger,
-                    "Tag edit files-verified checkpoint failed",
-                    level="error",
-                    history=True,
-                    tag_edit_intent_id=tag_edit_intent_id,
-                    files=checkpoint_paths,
-                    error=checkpoint_error,
-                    **_album_log_context(album),
-                )
-            except Exception:
-                log_exception = getattr(logger, "exception", None)
-                if callable(log_exception):
-                    try:
-                        log_exception(
-                            "Tag edit files-verified checkpoint failed "
-                            "intent_id=%s files=%s error=%s",
-                            tag_edit_intent_id,
-                            checkpoint_paths,
-                            checkpoint_error,
-                        )
-                    except Exception:
-                        pass
         finally:
             files_verified_checkpoint_ms = (
                 perf_counter() - checkpoint_started
@@ -957,6 +1132,8 @@ def _handle_edit_tags_request_after_reservation(
             timing_recorder=timing_recorder,
             tag_edit_intent_id=tag_edit_intent_id,
             exception_updates=dict(normalized_exception_updates),
+            # The finalizer drops the unsaved files from the record in the statement that finishes it.
+            **({"tag_edit_unsaved_paths": unsaved_paths} if unsaved_paths else {}),
             log_entry={
                 "id": uuid.uuid4().hex,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -992,4 +1169,9 @@ def _handle_edit_tags_request_after_reservation(
         "requires_view_refresh": requires_view_refresh,
         "save_task_id": task_id,
         "tag_edit_intent_id": tag_edit_intent_id,
+        **(
+            {"unsaved_tracks": unsaved_tracks, "unsaved_log_entry": job_error["log_entry"]}
+            if unsaved_tracks
+            else {}
+        ),
     }

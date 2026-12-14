@@ -226,6 +226,19 @@ def test_resolve_album_track_context_uses_exact_scoped_album_identity():
     assert "files.scan_cache_stale is false" in normalized_sql
 
 
+@pytest.mark.parametrize(("row", "expected"), [({"album_key": "artist::album"}, "artist::album"), (None, None)])
+def test_current_album_key_replacing_needs_a_stale_album_without_current_tracks(row, expected):
+    connection = FakeConnection([FakeCursor(row=row)])
+
+    assert repository_for(connection).current_album_key_replacing(stale_album_id=17, album_id=41) == expected
+    sql, params = connection.calls[0]
+    normalized_sql = " ".join(sql.lower().split())
+    assert params == {"album_id": 41, "stale_album_id": 17}
+    assert "albums.id = %(album_id)s::bigint" in normalized_sql
+    assert "and not exists ( select 1 from library.local_tracks as tracks" in normalized_sql
+    assert "files.scan_cache_stale is false where tracks.album_id = %(stale_album_id)s::bigint" in normalized_sql
+
+
 def test_resolve_album_track_context_fails_closed_without_active_tracks():
     connection = FakeConnection([FakeCursor(row=None)])
 

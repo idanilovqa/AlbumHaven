@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.48 - 2026-12-13
+
+- Phone: going Back from an album to the gallery now returns to exactly the place you left. Occasionally it came back about 50 pixels off and stayed that way until you scrolled.
+
 ## 0.12.33 - 2026-12-13
 
 - Multi-root follow-on fixes from the Sandbox1 acceptance:

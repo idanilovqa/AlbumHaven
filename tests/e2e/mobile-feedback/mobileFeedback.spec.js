@@ -26,6 +26,11 @@ test('Artist Tree album Back keeps the restored mobile gallery position stable',
     expect(sample.cardOffsetTop).not.toBeNull();
     expect(sample.cardOffsetTop).toBeCloseTo(before.offsetTop, 0);
   }
+  await expect(app.galleryContextName).toHaveText('Aster Lane');
+
+  // The restored place leaves no shifted content: scrolled back to the top, the first artist starts at the edge.
+  await app.scrollRegion('gallery', -2000);
+  await expect.poll(() => app.readGalleryLeadingEdge()).toEqual({ scrollTop: 0, artist: 'Northlight', offsetTop: 0 });
 });
 
 test('mobile touch scrolling moves the gallery monotonically without layout jitter', async ({ page, app }) => {

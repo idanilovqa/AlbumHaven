@@ -62,6 +62,18 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
     }, albumKey);
   }
 
+  async readGalleryLeadingEdge() {
+    // parity-check: allow-read-only-measurement-evaluate -- read where the first gallery section starts in the scroller
+    return this.galleryScroll.evaluate((scroll) => {
+      const first = scroll.querySelector('#artist-groups .artist-section');
+      return {
+        scrollTop: scroll.scrollTop,
+        artist: first?.querySelector('[data-scroll-artist]')?.getAttribute('data-scroll-artist') || '',
+        offsetTop: first ? first.getBoundingClientRect().top - scroll.getBoundingClientRect().top - scroll.clientTop : null,
+      };
+    });
+  }
+
   async observeGalleryStability(albumKey, durationMs) {
     // parity-check: allow-read-only-measurement-evaluate -- sample restored gallery geometry across animation frames
     return this.galleryScroll.evaluate(async (scroll, options) => {

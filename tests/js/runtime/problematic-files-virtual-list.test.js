@@ -527,3 +527,26 @@ test('bounded interaction: list scroll mounts only the next window of 706 Proble
     growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
   });
 });
+
+test('every row the list mounts, a scroll\'s included, is handed to onRowMounted once with its item', () => {
+  // FTC-UTIL-PROBLEMS-007: a row a scroll mounted had no record of what it showed, so the next render redrew it.
+  const { api, frames } = loadVirtualList();
+  const list = createList();
+  const mounted = [];
+  const virtualList = api.create({
+    list,
+    renderRow: (item) => `<button data-problematic-album-key="${item.key}"></button>`,
+    onRowMounted: (row, item, selected) => mounted.push([row.getAttribute('data-problematic-album-key'), item.key, selected]),
+  });
+  const items = makeItems(706);
+  virtualList.render(items, 'album-0');
+  list.scrollTop = 6800;
+  list.emit('scroll');
+  frames.shift()();
+  virtualList.render(items, 'album-0');
+
+  const keys = mountedKeys(list.innerHTML);
+  assert.ok(keys.includes('album-100'));
+  assert.deepEqual(mounted.filter(([key]) => keys.includes(key)), keys.map(key => [key, key, key === 'album-0']));
+  assert.equal(new Set(mounted.map(([key]) => key)).size, mounted.length, 'a mounted row is handed over once');
+});

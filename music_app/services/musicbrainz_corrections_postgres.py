@@ -264,8 +264,21 @@ _SUMMARY_COUNT_SQL = _active_library_cte() + f"""
 
 # One album's rows with their state, in album then track order.
 _ALBUM_ROWS_SQL = _active_library_cte() + f"""
+    , album_tracks as (
+      select tracks.track_number, tracks.title,
+             case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
+                  when bool_or(coalesce(tracks.disc_number, 0) > 0) over () then 0
+                  else 1 end as disc_number
+      from library.local_albums local
+      join active_library on active_library.library_id = local.library_id
+      join library.local_tracks tracks on tracks.album_id = local.id
+      where local.album_key = %(album_key)s
+    )
     select correction.field, correction.disc_number, correction.track_number, correction.current_value,
-           correction.proposed_value, correction.kind, correction.mode, {_STATE_SQL} as state
+           correction.proposed_value, correction.kind, correction.mode, {_STATE_SQL} as state,
+           (select min(album_tracks.title) from album_tracks
+            where correction.track_number > 0 and album_tracks.disc_number = correction.disc_number
+              and album_tracks.track_number = correction.track_number) as track_title
     from library.local_album_musicbrainz_correction_rows correction
     join active_library on active_library.library_id = correction.library_id
     where correction.album_key = %(album_key)s
@@ -444,20 +457,30 @@ _CLEAR_DECISION_SQL = """
 _QUEUE_STATE_SQL = f"""case when correction.mode = 'review' and exists (
       select 1 from library.local_album_musicbrainz_correction_decisions decision
       where {_DECISION_MATCH} and decision.decision = 'approved') then 'approved' else ({_STATE_SQL}) end"""
-# The rows the owner picked, each named by its change, in one of the given states.
+# The rows the owner picked, each named by its change, in one of the given states; a row of an album's track
+# order brings the whole order with it.
 _CHOSEN_ROWS_SQL = _active_library_cte() + f"""
     , picked as (
       select * from jsonb_to_recordset(%(rows)s::jsonb) as picked(
         album_key text, field text, disc_number integer, track_number integer, current_value text,
         proposed_value text)
-    ), chosen as ({_CHOSEN_COLUMNS_SQL}
+    ), named as (
+      select named.id, named.library_id, named.album_key, named.kind
       from picked
-      join library.local_album_musicbrainz_correction_rows correction
-        on correction.album_key = picked.album_key and correction.field = picked.field
-       and correction.disc_number = picked.disc_number and correction.track_number = picked.track_number
-       and correction.current_value = picked.current_value and correction.proposed_value = picked.proposed_value
-      join active_library on active_library.library_id = correction.library_id
+      join library.local_album_musicbrainz_correction_rows named
+        on named.album_key = picked.album_key and named.field = picked.field
+       and named.disc_number = picked.disc_number and named.track_number = picked.track_number
+       and named.current_value = picked.current_value and named.proposed_value = picked.proposed_value
+      join active_library on active_library.library_id = named.library_id
+      where named.album_key = any(%(album_keys)s::text[])
+    ), chosen as ({_CHOSEN_COLUMNS_SQL}
+      from library.local_album_musicbrainz_correction_rows correction
+      -- A row of an album's track order decides the whole order: one proposal for the album (owner Q2).
+      -- The picked albums' keys keep the read to their rows.
       where correction.album_key = any(%(album_keys)s::text[])
+        and (correction.id in (select id from named)
+             or (correction.kind = 'track_order' and (correction.library_id, correction.album_key) in (
+                   select library_id, album_key from named where kind = 'track_order')))
         and ({_QUEUE_STATE_SQL}) = any(%(from_states)s::text[])
 """
 # Every row of one Edits Queue section in one of the given states: the albums come from the page index.

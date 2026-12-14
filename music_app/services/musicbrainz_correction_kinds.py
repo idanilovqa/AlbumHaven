@@ -20,14 +20,15 @@ KINDS = (
     "case", "spacing", "case_spacing", "punctuation", "accents", "small_edit", "edition_suffix",
     "track_title", "album_title", "track_artist_renamed", "track_artist_joined", "album_artist_renamed",
     "album_artist_joined", "leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc",
-    "original_year",
+    "original_year", "track_order",
 )
 # Spelling alone: all a credited album artist may give way to.
 _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit"})
 # Confident changes, applied with no approval: spelling, a leading "The" in an artist name and a
 # placeholder filled from a certain match. The matcher's own kinds (a title from a numbered
 # sequence, a disc of a split release or a bonus disc of the edition) never come from classify();
-# nor does an album's original year, which only the matcher proposes.
+# nor does an album's original year, which only the matcher proposes. The edition's track order
+# (track_order) is the matcher's too, but always waits: it is one proposal for the album (owner T2, Q2).
 AUTO_KINDS = _SPELLING_KINDS | {"leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc",
                                 "original_year"}
 REVIEW_KINDS = frozenset(KINDS) - AUTO_KINDS
@@ -220,7 +221,8 @@ def paired_tracks(album: Mapping[str, object]) -> list[tuple[int, int, Mapping[s
 
 # The fields each kind the matcher sends may name; a proposal whose kind does not fit is left out.
 _SENT_KIND_FIELDS = {"original_year": {"year"}, "sequence_title": {"title", "track_number"},
-                     "disc_split": {"disc_number", "disc_total"}, "bonus_disc": {"disc_number", "disc_total"}}
+                     "disc_split": {"disc_number", "disc_total"}, "bonus_disc": {"disc_number", "disc_total"},
+                     "track_order": {"track_number", "disc_number"}}
 _TAG_FIELDS = frozenset({"album", "album_artist", "title", "artist"})
 
 

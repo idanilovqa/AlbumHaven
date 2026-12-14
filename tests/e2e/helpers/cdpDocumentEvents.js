@@ -45,7 +45,7 @@ export class CDPDocumentEvents extends EventEmitter {
     });
     this.session.on('Network.loadingFailed', event => {
       this.settleNavigation(event.requestId);
-      this.finish(event.requestId, event.errorText || 'Network request failed');
+      this.finish(event.requestId, event.errorText || 'Network request failed', event.canceled === true);
     });
     this.page.once('close', this.closeListener);
     await this.session.send('Page.enable');
@@ -80,11 +80,11 @@ export class CDPDocumentEvents extends EventEmitter {
     const completion = new Promise(resolve => { complete = resolve; });
     const record = { id: event.requestId, loaderId: event.loaderId, url: event.request.url,
       method: event.request.method, events: [], dispatched: false, terminal: false,
-      completion, complete, error: null, response: null };
+      completion, complete, error: null, canceled: false, response: null };
     const headers = Object.fromEntries(Object.entries(event.request.headers || {})
       .map(([name, value]) => [name.toLowerCase(), value]));
     record.request = { url: () => record.url, method: () => record.method, headers: () => headers,
-      resourceType: () => 'fetch', isNavigationRequest: () => false };
+      resourceType: () => 'fetch', isNavigationRequest: () => false, canceled: () => record.canceled };
     this.records.set(event.requestId, record);
     record.events.push(['request', record.request]);
     if (record.loaderId === this.loaderId) this.dispatch(record);
@@ -115,10 +115,12 @@ export class CDPDocumentEvents extends EventEmitter {
         return JSON.parse(body.base64Encoded ? Buffer.from(body.body, 'base64').toString('utf8') : body.body);
       } };
   }
-  finish(id, error) {
+  // canceled: the page aborted the request itself, as opposed to a network or server failure.
+  finish(id, error, canceled = false) {
     const record = this.records.get(id);
     if (!record) return;
     record.error = error;
+    record.canceled = canceled;
     record.terminal = true;
     record.complete();
     this.queue(record, error ? 'requestfailed' : 'requestfinished', record.request);

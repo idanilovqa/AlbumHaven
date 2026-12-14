@@ -13,6 +13,7 @@ from tests.py.test_appearance_preferences_postgres import aggregate_write
 from tests.py.test_auth_locking_live import auth_lock_inventory  # noqa: F401
 
 TRACK = {"playbackRef": "fixture-track", "title": "Fixture"}
+PREFERENCE_TABLES = ("app.user_client_layout_preferences", "app.user_appearance_preferences", "app.playback_last_played")
 
 
 def _rows(connection, account_id):
@@ -21,7 +22,7 @@ def _rows(connection, account_id):
         table: sorted(row["fingerprint"] for row in connection.execute(
             f"select md5(saved::text) as fingerprint from {table} saved where saved.account_id = %s", (account_id,),
         ).fetchall())
-        for table in worker_account_reset.TABLES
+        for table in PREFERENCE_TABLES
     }
 
 
@@ -46,7 +47,7 @@ def test_live_restore_puts_the_worker_rows_back_exactly_and_the_app_reads_them_a
     layout.save_changes(account_id=fixture.target_id, profile="web_desktop", changes=display)
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         before = _rows(connection, fixture.owner_id)
-        snapshot = worker_account_reset.capture(connection, list(worker_account_reset.TABLES))
+        snapshot = worker_account_reset.capture(connection, list(PREFERENCE_TABLES))
     reads = _reads(fixture, fixture.owner_id)
 
     # What a case does: change a saved row, add rows the image lacks, and remove one it had; another
@@ -64,9 +65,9 @@ def test_live_restore_puts_the_worker_rows_back_exactly_and_the_app_reads_them_a
 
         counts = worker_account_reset.restore(connection, snapshot)
         assert counts == {
-            "app.user_client_layout_preferences": {"deleted": 2, "inserted": 1},
-            "app.user_appearance_preferences": {"deleted": 1, "inserted": 0},
-            "app.playback_last_played": {"deleted": 0, "inserted": 1},
+            "app.user_client_layout_preferences": {"deleted": 1, "inserted": 0, "updated": 1},
+            "app.user_appearance_preferences": {"deleted": 1, "inserted": 0, "updated": 0},
+            "app.playback_last_played": {"deleted": 0, "inserted": 1, "updated": 0},
         }
         assert _rows(connection, fixture.owner_id) == before
         assert _rows(connection, fixture.target_id) == other
@@ -102,6 +103,106 @@ def test_live_restore_keeps_each_value_s_exact_text(auth_lock_inventory):  # noq
         connection.execute("""update app.user_client_layout_preferences set preferences = '{"scale": 1.5}'::jsonb
             where account_id = %s and client_profile = 'tv'""", (fixture.owner_id,))
         assert worker_account_reset.restore(connection, snapshot) == {
-            "app.user_client_layout_preferences": {"deleted": 1, "inserted": 1},
+            "app.user_client_layout_preferences": {"deleted": 0, "inserted": 0, "updated": 1},
         }
         assert _rows(connection, fixture.owner_id) == before
+
+
+LOOP_TABLES = ["app.saved_loops", "app.saved_loop_orders", "integration.listen_history"]
+
+
+def _fingerprints(connection, table, where, params):
+    return sorted(row["fingerprint"] for row in connection.execute(
+        f"select md5(saved::text) as fingerprint from {table} saved where {where}", params).fetchall())
+
+
+def _loop(connection, fixture, key, parent=None):
+    return connection.execute("""insert into app.saved_loops
+        (account_id, library_id, loop_key, start_seconds, end_seconds, parent_loop_id, metadata)
+        values (%s, %s, %s, 1.250, 2.500, %s, '{"name": "fixture"}'::jsonb) returning id""",
+        (fixture.owner_id, fixture.library_id, key, parent)).fetchone()["id"]
+
+
+def _track(connection, fixture):
+    artist = connection.execute("""insert into library.local_artists (library_id, artist_key, name)
+        values (%s, 'reset-artist', 'Reset') returning id""", (fixture.library_id,)).fetchone()["id"]
+    album = connection.execute("""insert into library.local_albums (library_id, artist_id, album_key, title, metadata)
+        values (%s, %s, 'reset-album', 'Reset', '{}') returning id""", (fixture.library_id, artist)).fetchone()["id"]
+    return connection.execute("""insert into library.local_tracks (library_id, album_id, artist_id, track_key, title)
+        values (%s, %s, %s, 'reset-track', 'Reset') returning id""", (fixture.library_id, album, artist)).fetchone()["id"]
+
+
+def _sequence(connection, table):
+    return connection.execute("select pg_sequence_last_value(pg_get_serial_sequence(%s, 'id')::regclass) as value",
+                              (table,)).fetchone()["value"]
+
+
+def test_live_restore_matches_loops_and_listens_by_key_with_their_identities_peaks_and_parents(auth_lock_inventory):  # noqa: F811
+    fixture = auth_lock_inventory
+    owner = (fixture.owner_id,)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        parent = _loop(connection, fixture, "image-parent")
+        child = _loop(connection, fixture, "image-child", parent)
+        kept = _loop(connection, fixture, "image-kept")
+        connection.execute("""insert into app.saved_loop_waveform_peaks (saved_loop_id, sample_count, analyzer_version,
+            file_size_bytes, modified_at_ns, left_peaks, right_peaks) values (%s, 2, 'v1', 10, 20, '{0.5,1}', '{0.25,1}')""",
+            (kept,))
+        connection.execute("""insert into integration.listen_history (library_id, account_id, track_key, played_at,
+            device_id, session_id, measurement_version, measured_listened_seconds, max_measured_contiguous_seconds,
+            last_sequence, finalized) values (%s, %s, 'track', now() - interval '1 hour', gen_random_uuid(),
+            gen_random_uuid(), 'rendered-pcm-v1', 12.345678901234567, 12.345678901234567, 3, true)""",
+            (fixture.library_id, fixture.owner_id))
+        tables = {table: _fingerprints(connection, table, "saved.account_id = %s", owner) for table in LOOP_TABLES}
+        peaks = _fingerprints(connection, "app.saved_loop_waveform_peaks", "true", ())
+        sequences = {table: _sequence(connection, table) for table in ("app.saved_loops", "integration.listen_history")}
+        snapshot = worker_account_reset.capture(connection, LOOP_TABLES)
+
+        # A case cuts a loop from the parent, deletes the parent (its child loses its parent_loop_id), renames
+        # the loop that has peaks, orders loops, plays a song and deletes the earlier listen.
+        _loop(connection, fixture, "case-cut", parent)
+        connection.execute("delete from app.saved_loops where id = %s", (parent,))
+        assert connection.execute("select parent_loop_id from app.saved_loops where id = %s", (child,)).fetchone()["parent_loop_id"] is None
+        connection.execute("""update app.saved_loops set metadata = '{"name": "renamed"}'::jsonb, updated_at = now()
+            where id = %s""", (kept,))
+        connection.execute("insert into app.saved_loop_orders (account_id, library_id, track_id) values (%s, %s, %s)",
+                           (fixture.owner_id, fixture.library_id, _track(connection, fixture)))
+        connection.execute("delete from integration.listen_history where account_id = %s", owner)
+        connection.execute("""insert into integration.listen_history (library_id, account_id, track_key, played_at)
+            values (%s, %s, 'case-track', now())""", (fixture.library_id, fixture.owner_id))
+
+        counts = worker_account_reset.restore(connection, snapshot)
+        assert counts["app.saved_loops"] == {"deleted": 1, "inserted": 1, "updated": 2}
+        assert counts["integration.listen_history"] == {"deleted": 1, "inserted": 1, "updated": 0}
+        assert counts["app.saved_loop_orders"] == {"deleted": 1, "inserted": 0, "updated": 0}
+        assert {table: _fingerprints(connection, table, "saved.account_id = %s", owner) for table in LOOP_TABLES} == tables
+        # The renamed loop was updated in place: its peaks row (on delete cascade) is the image's.
+        assert _fingerprints(connection, "app.saved_loop_waveform_peaks", "true", ()) == peaks
+        # The deleted parent came back under its own id, and the child points at it again.
+        assert connection.execute("select parent_loop_id from app.saved_loops where id = %s", (child,)).fetchone()["parent_loop_id"] == parent
+        # Identity sequences are left where the case left them: never lower than before.
+        after = {table: _sequence(connection, table) for table in sequences}
+        assert all(after[table] > sequences[table] for table in sequences)
+        assert all(not sum(table.values()) for table in worker_account_reset.restore(connection, snapshot).values())
+
+
+def test_live_listen_history_is_not_restored_under_a_lastfm_session(auth_lock_inventory):  # noqa: F811
+    fixture = auth_lock_inventory
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        snapshot = worker_account_reset.capture(connection, ["integration.listen_history"])
+        connection.execute("insert into integration.lastfm_sessions (account_id, provider_username) values (%s, 'fixture')",
+                           (fixture.owner_id,))
+        with pytest.raises(RuntimeError, match="under a Last.fm session"):
+            worker_account_reset.restore(connection, snapshot)
+
+
+def test_live_restore_refuses_a_capture_above_its_identity_sequence(auth_lock_inventory):  # noqa: F811
+    fixture = auth_lock_inventory
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        last = _sequence(connection, "app.saved_loops") or 0
+        stray = json.dumps({"account_id": fixture.owner_id, "rows": {"app.saved_loops": [{
+            "id": last + 1000, "account_id": fixture.owner_id, "library_id": fixture.library_id, "loop_key": "stray",
+            "start_seconds": 1, "end_seconds": 2, "metadata": {},
+            "created_at": "2026-01-01T00:00:00+00:00", "updated_at": "2026-01-01T00:00:00+00:00",
+        }]}})
+        with pytest.raises(RuntimeError, match="values its sequence never issued"):
+            worker_account_reset.restore(connection, stray)

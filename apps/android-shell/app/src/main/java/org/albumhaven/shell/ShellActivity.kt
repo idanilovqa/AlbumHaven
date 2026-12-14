@@ -172,6 +172,9 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     private var foregroundProbeStarted = 0L
     private var returnedFromBackground = false
 
+    /** Which return's cover is up; a frame reported for an earlier one never takes a later one down. */
+    private var returnCover = 0L
+
     /** How much of the page the keyboard covers, in CSS pixels; the page lays itself out above it. */
     private var keyboardInsetCss = 0
     private val handshakeTimeout = Runnable {
@@ -295,7 +298,9 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
     override fun onStart() {
         super.onStart()
-        if (::siteOrigin.isInitialized) page.onStart(siteOrigin)?.let { open(it, asLeft = true) }
+        if (!::siteOrigin.isInitialized) return
+        val reopen = page.onStart(siteOrigin)
+        if (reopen != null) open(reopen, asLeft = true) else if (returnedFromBackground) coverUntilFirstFrame()
     }
 
     override fun onResume() {
@@ -322,8 +327,9 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         mainHandler.removeCallbacks(rebuildPoll)
         CookieManager.getInstance().flush()
         // Only a page the user actually sees is pictured; never a native screen or an older picture.
+        // Also with a copy: a return shows it until the page draws again (coverUntilFirstFrame).
         val url = page.url
-        if (url != null && ::siteOrigin.isInitialized && !recovery.showing && !lastScreenView.isVisible && !copies.exists(siteOrigin)) {
+        if (url != null && ::siteOrigin.isInitialized && !recovery.showing && !lastScreenView.isVisible) {
             lastScreen.capture(this, webView, siteOrigin, url)
         }
     }
@@ -724,9 +730,37 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
     private fun hideLastScreen() {
         mainHandler.removeCallbacks(lastScreenTimeout)
+        mainHandler.removeCallbacks(returnCoverTimeout)
         lastScreenView.isVisible = false
+        lastScreenView.isClickable = true
         lastScreenView.setImageDrawable(null)
     }
+
+    /**
+     * Android drops what the page drew while the app is away, so a return showed the black canvas
+     * until the page drew again (owner, 2026-12-13). The picture of the page as left covers that
+     * until the WebView's first new frame, at most [RETURN_COVER_MAX_MS], and never holds a tap: taps
+     * reach the live page beneath.
+     */
+    private fun coverUntilFirstFrame() {
+        val url = page.url ?: return
+        if (recovery.showing || lastScreenView.isVisible || webView.visibility != View.VISIBLE) return
+        val picture = lastScreen.load(siteOrigin, url, resources.configuration.orientation) ?: return
+        val cover = ++returnCover
+        lastScreenView.setImageBitmap(picture)
+        lastScreenView.isClickable = false
+        lastScreenView.isVisible = true
+        val view = webView
+        view.postVisualStateCallback(cover, object : WebView.VisualStateCallback() {
+            // Taken down in the frame that draws the page.
+            override fun onComplete(requestId: Long) {
+                view.postOnAnimation { if (returnCover == cover && !lastScreenView.isClickable) hideLastScreen() }
+            }
+        })
+        mainHandler.postDelayed(returnCoverTimeout, RETURN_COVER_MAX_MS)
+    }
+
+    private val returnCoverTimeout = Runnable { if (!lastScreenView.isClickable) hideLastScreen() }
 
     /**
      * A WebView whose renderer is gone must not be used again. Only the WebView is replaced; the
@@ -1040,6 +1074,9 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
         /** A page still not drawn after this long shows the Connecting screen, so a picture never looks frozen. */
         const val LAST_SCREEN_MAX_MS = 6_000L
+
+        /** A return's picture gives way to the page by then even if the page has not drawn. */
+        const val RETURN_COVER_MAX_MS = 1_000L
 
         /** How long a sandbox switch waits for the page it leaves to delete its copy. */
         const val COPY_FORGET_TIMEOUT_MS = 1_500L

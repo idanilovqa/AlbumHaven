@@ -41,6 +41,14 @@ def test_one_song_never_decides_an_album_without_an_artist():
     assert _decided("Various Artists", album, outcome)["state"] == "unresolved"
 
 
+def test_a_one_song_album_without_an_artist_decided_on_its_title_alone_gets_no_decision():
+    # The shape a test fixture takes: one song, a title and a year, no track list to compare.
+    album, outcome = _outcome(signals={"year", "track_count"}, state="release_group", tracks=1,
+                              credit=("Example Fixture Artist",))
+    decided = _decided("Example Fixture Artist", album, outcome)
+    assert (decided["state"], decided["release_group_mbid"], decided["release_mbid"]) == ("unresolved", None, None)
+
+
 def test_a_split_counts_only_for_a_release_credited_to_every_side():
     album, outcome = _outcome(signals={"track_list", "track_count"}, credit=("Ada North", "Ben South"))
     assert _decided("Ada North / Ben South", album, outcome)["release_mbid"] == RELEASE

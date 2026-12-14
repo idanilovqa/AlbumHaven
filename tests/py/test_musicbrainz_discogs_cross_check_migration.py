@@ -26,3 +26,16 @@ def test_a_release_keeps_its_credits_and_a_lookup_its_reason():
     # Before 0400 the lookup was asked only about albums MusicBrainz lacks, so that is every stored row's reason.
     assert ("alter table library.local_album_discogs_lookups add column if not exists reason text not null "
             "default 'no_title_match' check (reason in ('no_title_match', 'credit_disagrees', 'artist_unsure'))") in sql
+
+
+
+def test_unresolved_albums_are_a_lookup_reason_and_nothing_else_changes():
+    later = MIGRATION.parent / "0401_ask_discogs_about_unresolved_albums.sql"
+    text = later.read_text(encoding="utf-8")
+    assert text.splitlines()[0] == "-- depends on: 0400_store_discogs_credits_and_lookup_reasons.sql"
+    sql = " ".join(re.sub(r"--[^\n]*", "", text).casefold().split())
+    assert ("check (reason in ('no_title_match', 'credit_disagrees', 'artist_unsure', "
+            "'musicbrainz_unresolved'))") in sql
+    for statement in ("insert into", "update ", "delete from", "drop table", "drop column"):
+        assert statement not in sql
+

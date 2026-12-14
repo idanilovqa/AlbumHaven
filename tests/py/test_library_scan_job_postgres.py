@@ -40,7 +40,9 @@ def _walk(monkeypatch, fixture, scanned, *, hold=None):
     def walk(*, config, logger, library_state, publication_state, on_entries_ready, **_options):
         generation = library_state["scan_generation"]
         publication_state["observed_library_root_ids"] = {root["id"] for root in fixture.roots}
+        library_state.update({"scan_total": len(scanned), "scan_processed": 0})
         for path, entry in scanned.items():
+            library_state["scan_processed"] += 1  # the real walk's progress counters
             on_entries_ready(entry["library_root_id"], {str(Path(path).parent): {path: entry}}, False,
                              frozenset({path}))
             if hold is not None:

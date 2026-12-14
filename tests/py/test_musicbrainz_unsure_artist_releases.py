@@ -174,12 +174,10 @@ def test_copies_of_each_song_and_a_whole_album_file_count_as_the_album_once():
     assert result["state"] == "release"
     assert {"track_count", "track_list"} <= set(result["signals"])
     # Every copy keeps its place in the pairing; the whole-album file is on no release track. The
-    # places repeat, so the track-order writer, which skips an album whose moves name a place
-    # twice, proposes no move a shared place would spread.
+    # places repeat, so no track-order move is proposed: one move per place, or none.
     pairing = result["edition"]["track_pairing"]
     assert len(pairing) == 14 and result["edition"]["match_quality"] == "reordered"
-    moved = [(row["disc_number"], row["track_number"]) for row in track_order_proposals(pairing, one_disc=False)]
-    assert len(moved) > len(set(moved))
+    assert track_order_proposals(pairing, one_disc=False) == []
 
 
 def test_copies_that_disagree_at_a_place_are_compared_as_they_are():

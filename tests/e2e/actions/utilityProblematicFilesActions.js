@@ -1406,6 +1406,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     }
     await this.utilityProblematicFilesTab.activeListItem.scrollIntoViewIfNeeded();
     await this.utilityProblematicFilesTab.waitForSearchProjection(await this.readSearchQuery(), { requireSettledRange: true });
+    await this.waitForListAtStatusIndexRevision();
     this.mutationObservation = await this.utilityProblematicFilesTab.page.evaluateHandle((selectors) => {
       const list = document.querySelector(selectors.listSelector);
       const active = document.querySelector(selectors.activeSelector);
@@ -1476,6 +1477,22 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       previousTop: snapshot.previousTop,
       scrollTop: snapshot.scrollTop,
     }));
+  }
+
+  // A change made just before (an exclusion moves the index revision) reads the list again on the next
+  // status poll. The list is settled once a poll that started after this call has finished, which awaits
+  // that read, and the list was read at the index revision the status reports. Only then does a list
+  // observation start from a list that nothing already asked to change.
+  async waitForListAtStatusIndexRevision({ timeout = 30000 } = {}) {
+    // parity-check: allow-read-only-measurement-evaluate -- read the status poll count without changing application state
+    const startedAt = await this.utilityProblematicFilesTab.page.evaluate(() => Number(state.ui.successfulStatusObservationSequence || 0));
+    await this.utilityProblematicFilesTab.waitForPageCondition((since) => {
+      const utility = state.utility;
+      return Number(state.ui.successfulStatusObservationSequence || 0) >= since + 2
+        && utility.loaded && !utility.loading
+        && (utility.problematicIndexRevision ?? null) === (state.status?.problematic_index_revision ?? null)
+        && Number(utility.problematicStatusSyncedRevision || 0) >= Number(utility.problematicStatusRefreshRevision || 0);
+    }, { timeout }, startedAt);
   }
 
   async waitForMutationOverlayAndReadContinuity() {

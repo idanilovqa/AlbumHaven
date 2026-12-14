@@ -43,14 +43,19 @@ test('mutation continuity captures the surviving artist/year metadata before the
     sidebarListSelector: '.list', activeListItemSelector: '.selected', listItemSelector: '.item',
     listItemTitleSelector: '.title', listItemMetaSelector: '.meta',
     listItemSubtitleSelector: '.subtitle', listItemYearSelector: '.year',
-    page: { async evaluateHandle(callback, selectors) {
+    // The list is read at the status's index revision before it is watched.
+    waitForPageCondition: async (_condition, _options, since) => {
+      calls.push('settle-status-index');
+      assert.equal(since, 7);
+    },
+    page: { evaluate: async () => 7, async evaluateHandle(callback, selectors) {
       calls.push('observe');
       const snapshot = callback(selectors);
       return { evaluate: async read => read(snapshot), dispose: async () => {} };
     } },
   });
   const snapshot = await actions.prepareSelectedMutationContinuity();
-  assert.deepEqual(calls, ['selected-count', 'reveal-selected', 'read-query', 'settle-projection', 'observe']);
+  assert.deepEqual(calls, ['selected-count', 'reveal-selected', 'read-query', 'settle-projection', 'settle-status-index', 'observe']);
   assert.equal(snapshot.removedKey, 'selected-album');
   assert.equal(snapshot.previousKey, 'prior-album');
   assert.equal(snapshot.previousTitle, 'Prior album');

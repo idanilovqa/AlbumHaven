@@ -208,7 +208,7 @@ test('continuity observer exposes mutations on the same retained snapshot', asyn
   class Element {}
   const list = Object.assign(new Element(), { scrollTop: 4 });
   let capture;
-  const owner = { readSearchQuery: async () => '', utilityProblematicFilesTab: {
+  const owner = { readSearchQuery: async () => '', waitForListAtStatusIndexRevision: async () => {}, utilityProblematicFilesTab: {
     waitForSearchProjection: async (_term, options) => assert.equal(options.requireSettledRange, true),
     activeListItem: { count: async () => 1, scrollIntoViewIfNeeded: async () => {} },
     sidebarListSelector: '#list', activeListItemSelector: '#active', listItemSelector: '.row',

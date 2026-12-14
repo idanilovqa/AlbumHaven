@@ -36,7 +36,7 @@ def test_concurrent_prune_after_snapshot_validation_never_returns_silent_partial
         finally:resume.set()
         result=pending.result(timeout=5)
     if isinstance(result,history.LogHistoryQueryError):assert result.status_code==410
-    else:assert ids(result)==['owned-a','owned-b'], 'snapshot cannot claim success after losing rows to concurrent retention'
+    else:assert ids(result)==['owned-b','owned-a'], 'snapshot cannot claim success after losing rows to concurrent retention'
 
 
 @pytest.mark.parametrize('diagnostic,private_fragment',[

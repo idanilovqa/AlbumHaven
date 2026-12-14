@@ -14,6 +14,8 @@ import { startRequestTimeline } from '../helpers/requestTimeline.js';
 const LIBRARY_LOOSE_TRACKS = 926;
 const ARTIST = 'Synthetic Scale Artist 0020';
 const ARTIST_LOOSE_TRACKS = 154;
+// The library-wide list is read 200 rows at a time (owner, 2026-12-08); its header always names all 926 (2026-12-11).
+const LIBRARY_PAGE_ROWS = 200;
 const LIBRARY_SUMMARY = `${LIBRARY_LOOSE_TRACKS} tracks`;
 const ARTIST_SUMMARY = `${ARTIST_LOOSE_TRACKS} tracks · ${ARTIST} and family`;
 // The main-thread freeze guard the synthetic-large interaction targets share.
@@ -55,16 +57,21 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
     });
 
-    await stepLogger.step('Open library-wide Loose Tracks to its first rows', async () => {
+    await stepLogger.step('Open library-wide Loose Tracks to its first page of rows under the whole total', async () => {
       await artistPageSettingsActions.prepareLibraryWideNonAlbumTracks();
+      // The time is to the first page's 200 rows, under a header that already names all 926.
       await timedOpen(
         'libraryWideOpenMs',
         page,
         () => artistPageSettingsActions.clickLibraryWideNonAlbumTracks(),
-        () => artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY }),
-        // The freeze guard watches until every row is in the page; the time is to the first rows.
-        () => artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY, rowCount: LIBRARY_LOOSE_TRACKS }),
+        () => artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY, rowCount: LIBRARY_PAGE_ROWS }),
       );
+    });
+
+    await stepLogger.step('Scrolling reads the rest until all 926 rows are in the page, the header naming 926 throughout', async () => {
+      await artistPageSettingsActions.scrollNonAlbumTracksUntilRows({
+        summary: LIBRARY_SUMMARY, rowCount: LIBRARY_LOOSE_TRACKS,
+      });
     });
 
     await stepLogger.step('Leave and reopen library-wide Loose Tracks', async () => {
@@ -129,5 +136,45 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
       );
     }
     looseTracksOpenLocalReport.recordContractCompletion();
+  });
+
+  // Owner (2026-12-11): the list stays read 200 rows at a time, and its header names the whole list, never the rows
+  // read so far: after each page, across a reopen that keeps the pages read, and once every row is in.
+  test('FTC-LOOSE-PAGES-001 the library-wide Loose Tracks header names all 926 while its pages load', async ({
+    artistPageSettingsActions,
+    galleryActions,
+    navigationPanelActions,
+    page,
+    stepLogger,
+  }) => {
+    requirePostgresRuntimeEnv('the paged Loose Tracks header case');
+    await stepLogger.step('Open library-wide Loose Tracks: its first page under the whole total', async () => {
+      await galleryActions.goto('/');
+      await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
+      await artistPageSettingsActions.prepareLibraryWideNonAlbumTracks();
+      await artistPageSettingsActions.clickLibraryWideNonAlbumTracks();
+      await artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY, rowCount: LIBRARY_PAGE_ROWS });
+    });
+
+    await stepLogger.step('Scrolling reads one more page; the header still names 926', async () => {
+      await artistPageSettingsActions.scrollNonAlbumTracksUntilRows({
+        summary: LIBRARY_SUMMARY, rowCount: 2 * LIBRARY_PAGE_ROWS,
+      });
+    });
+
+    await stepLogger.step('A reopen keeps the pages read and names 926', async () => {
+      await artistPageSettingsActions.closeNonAlbumTracks();
+      await artistPageSettingsActions.prepareLibraryWideNonAlbumTracks();
+      await artistPageSettingsActions.clickLibraryWideNonAlbumTracks();
+      await artistPageSettingsActions.waitForNonAlbumTracksShown({
+        summary: LIBRARY_SUMMARY, rowCount: 2 * LIBRARY_PAGE_ROWS,
+      });
+    });
+
+    await stepLogger.step('Scrolling reads the rest until every row is in; the header names 926 throughout', async () => {
+      await artistPageSettingsActions.scrollNonAlbumTracksUntilRows({
+        summary: LIBRARY_SUMMARY, rowCount: LIBRARY_LOOSE_TRACKS,
+      });
+    });
   });
 });

@@ -60,29 +60,28 @@ export class ArtistPageSettingsActions {
     );
   }
 
-  // On web, library-wide Loose Tracks is the side-bar button under Artist Tree (shown while the tree is folded).
-  async revealLibraryWideNonAlbumTracksButton() {
-    const foldTree = this.artistPageSettings.page.getByRole('button', { name: 'Collapse Artist Tree', exact: true });
-    if (!(await this.artistPageSettings.libraryWideNonAlbumTracksButton.count()) && await foldTree.isVisible()) {
-      await foldTree.click();
-    }
-  }
-
-  // Owner-approved (2026-11-30): during a search the unfolded Artist Tree may push the library-wide Loose
-  // Tracks button out of view, so the user folds the tree and brings the button into view first.
-  async foldArtistTreeAndRevealLibraryWideNonAlbumTracks(options = {}) {
+  // On web, library-wide Loose Tracks is the Custom Collections tree's All Loose Tracks row (owner NAV-01, the kept
+  // view rail): a folded panel's Custom Collections button unfolds onto that tree; an unfolded panel switches to it
+  // on its view rail, brought back first when it has hidden itself.
+  async revealLibraryWideNonAlbumTracksButton(options = {}) {
     const timeout = options.timeout || 10000;
-    const foldTree = this.artistPageSettings.page.getByRole('button', { name: 'Collapse Artist Tree', exact: true });
-    await expect(foldTree).toBeVisible({ timeout });
-    await foldTree.click();
-    await this.artistPageSettings.libraryWideNonAlbumTracksButton.scrollIntoViewIfNeeded({ timeout });
+    const { allLooseTracksTreeItem, customCollectionsModeButton, libraryViewsEdge } = this.artistPageSettings;
+    if (await allLooseTracksTreeItem.isVisible()) return;
+    // Pointing at the edge can already bring the view rail back over it; the rail's button is then the target.
+    await expect(async () => {
+      if (await customCollectionsModeButton.isVisible()) return;
+      await libraryViewsEdge.click({ timeout: 2000 });
+      await expect(customCollectionsModeButton).toBeVisible({ timeout: 2000 });
+    }).toPass({ timeout });
+    await customCollectionsModeButton.click();
+    await expect(allLooseTracksTreeItem).toBeVisible({ timeout });
   }
 
   async openLibraryWideNonAlbumTracks(options = {}) {
     const timeout = options.timeout || 10000;
-    await this.revealLibraryWideNonAlbumTracksButton();
-    await expect(this.artistPageSettings.libraryWideNonAlbumTracksButton).toBeEnabled({ timeout });
-    await this.artistPageSettings.libraryWideNonAlbumTracksButton.click({ noWaitAfter: true });
+    // Library-wide Loose Tracks opens only from the Custom Collections tree (owner NAV-01).
+    await this.revealLibraryWideNonAlbumTracksButton({ timeout });
+    await this.artistPageSettings.allLooseTracksTreeItem.click({ noWaitAfter: true });
     await expect(this.artistPageSettings.nonAlbumTracksModal).toBeVisible({ timeout });
   }
 
@@ -114,6 +113,23 @@ export class ArtistPageSettingsActions {
     await expect(this.artistPageSettings.nonAlbumTracksSubtitle).toHaveText(summary, { timeout });
     await expect(this.artistPageSettings.nonAlbumTrackRows.first()).toBeInViewport({ timeout });
     if (rowCount !== null) await expect(this.artistPageSettings.nonAlbumTrackRows).toHaveCount(rowCount, { timeout });
+  }
+
+  // Scrolls the paged Loose Tracks list to its last row until it holds `rowCount` rows. Each page must add rows, and the
+  // header keeps naming the whole list (`summary`) while they arrive (owner, 2026-12-11).
+  async scrollNonAlbumTracksUntilRows({ summary, rowCount, timeout = 120000 } = {}) {
+    const rows = this.artistPageSettings.nonAlbumTrackRows;
+    let shown = await rows.count();
+    while (shown < rowCount) {
+      await expect(this.artistPageSettings.nonAlbumTracksSubtitle).toHaveText(summary);
+      await rows.nth(shown - 1).scrollIntoViewIfNeeded();
+      const before = shown;
+      await expect.poll(() => rows.count(), { timeout, message: `scrolling past row ${before} adds the next page` })
+        .toBeGreaterThan(before);
+      shown = await rows.count();
+    }
+    await expect(rows).toHaveCount(rowCount, { timeout });
+    await expect(this.artistPageSettings.nonAlbumTracksSubtitle).toHaveText(summary);
   }
 
   async expectCollapsibleNonAlbumSection(title, trackTitles, options = {}) {
@@ -182,6 +198,25 @@ export class ArtistPageSettingsActions {
       samples = await finishLooseTracksFrameRecording(recording);
     }
     return samples;
+  }
+
+  // LOOSE-SEARCH-CLEAR-01: counts the found-row highlight's blinks as the browser runs them, across any redraw of
+  // the row (a redrawn row continues the same animation), from now until read. Two blinks are one
+  // animationiteration and one animationend of album-track-table-found.
+  async startFoundRowBlinkCount() {
+    const { page } = this.artistPageSettings;
+    // parity-check: allow-read-only-measurement-evaluate -- listens only; changes nothing on the page
+    const counter = await page.evaluateHandle(() => {
+      const counts = { iterations: 0, ends: 0 };
+      const listen = (type, key) => document.addEventListener(type, (event) => {
+        if (event.animationName === 'album-track-table-found') counts[key] += 1;
+      }, true);
+      listen('animationiteration', 'iterations');
+      listen('animationend', 'ends');
+      return { read: () => ({ ...counts }) };
+    });
+    // parity-check: allow-read-only-measurement-evaluate -- reads the counts recorded above
+    return () => counter.evaluate((handle) => handle.read());
   }
 
   // A disabled option takes no click: a real pointer click on it leaves the page and URL as they were.
@@ -343,6 +378,8 @@ export class ArtistPageSettingsActions {
     const timeout = options.timeout || 10000;
     await expect(this.artistPageSettings.nonAlbumTracksEditTagsButton).toBeVisible({ timeout });
     await this.artistPageSettings.nonAlbumTracksEditTagsButton.click();
+    // Edit Tags takes the place of the Loose Tracks page (main's behaviour).
+    await expect(this.artistPageSettings.tagEditorModal).toBeVisible({ timeout });
     await expect(this.artistPageSettings.nonAlbumTracksModal).toBeHidden({ timeout });
   }
 }

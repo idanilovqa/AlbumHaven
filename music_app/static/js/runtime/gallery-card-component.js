@@ -1,3 +1,27 @@
+// A card keeps its hover frame while a surface acting on its album is open: its context menu, or
+// Album Details or Edit Tags opened from it (owner, 2026-12-07). Each surface records its card's key;
+// the latest one still open frames that key, so one album is framed at a time. A card rendered
+// meanwhile is framed by its key; a change looks up only the framed cards and the new key's cards.
+const albumCardSurfaceKeys = new Map();
+
+function getSurfaceFramedAlbumCardKey() {
+  return Array.from(albumCardSurfaceKeys.values()).at(-1) || '';
+}
+
+function setAlbumCardSurface(surface, cardKey = '') {
+  const previous = getSurfaceFramedAlbumCardKey();
+  albumCardSurfaceKeys.delete(surface);
+  const key = String(cardKey || '').trim();
+  if (key) albumCardSurfaceKeys.set(surface, key);
+  const next = getSurfaceFramedAlbumCardKey();
+  if (next === previous || typeof document === 'undefined') return;
+  document.querySelectorAll('.album-card[data-album-surface-open]')
+    .forEach((card) => card.removeAttribute('data-album-surface-open'));
+  if (!next) return;
+  document.querySelectorAll(`.album-card[data-gallery-card-key="${next.replace(/["\\]/g, '\\$&')}"]`)
+    .forEach((card) => card.setAttribute('data-album-surface-open', ''));
+}
+
 function buildGalleryCardHtml(config = {}) {
   const displayMode = ['list', 'cards', 'covers'].includes(config.displayMode) ? config.displayMode : 'cards';
   const releaseYear = displayMode === 'covers' ? String(config.year ?? '').trim() : '';
@@ -34,8 +58,9 @@ function buildGalleryCardHtml(config = {}) {
   const duplicateAction = config.hasDuplicateFiles
     ? sourceAction('duplicate', 'Duplicate files', '<svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><path d="M24 6 45 42H3Z"/><path d="M24 18v11m0 6v1"/></svg>')
     : '';
+  const surfaceOpen = config.identity && config.identity === getSurfaceFramedAlbumCardKey();
   return `
-    <section class="album-card" data-library-sources="${sourceCategories.join(' ')}" style="--library-source-gradient:${sourceGradient}" data-gallery-display="${displayMode}"${releaseYear ? ` data-gallery-release-year="${escapeHtml(releaseYear)}"` : ''} data-gallery-card-key="${escapeHtml(config.identity || '')}" data-gallery-card-render-key="${escapeHtml(config.renderKey || '')}">
+    <section class="album-card" data-library-sources="${sourceCategories.join(' ')}" style="--library-source-gradient:${sourceGradient}" data-gallery-display="${displayMode}"${releaseYear ? ` data-gallery-release-year="${escapeHtml(releaseYear)}"` : ''} data-gallery-card-key="${escapeHtml(config.identity || '')}" data-gallery-card-render-key="${escapeHtml(config.renderKey || '')}"${surfaceOpen ? ' data-album-surface-open' : ''}>
       <button class="album-card__artbox-trigger album-open-trigger cover" type="button" ${openAttributes} aria-label="${escapeHtml(config.openLabel || `Open ${config.title || 'album'} tracklist`)}">
         ${String(config.artboxHtml || '')}
       </button>

@@ -180,7 +180,8 @@ export async function observeWorkerBlobScripts(session, { waitMs = WORKER_SCRIPT
 }
 
 /**
- * Records every same-origin response body and WebSocket text frame the page receives until `stop`.
+ * Records every same-origin response body, WebSocket text frame and live event-stream message the page
+ * receives until `stop`.
  * `carrying(text)` names the scanned bodies that held `text`, so a scenario can prove what it read was scanned.
  */
 export async function observePathExposure(page, { origin, markers }) {
@@ -189,6 +190,21 @@ export async function observePathExposure(page, { origin, markers }) {
   const pending = [];
   const received = [];
   const bodies = new Map();
+  // A live event stream never ends, so its body cannot be read whole: each message it delivers is scanned
+  // as it arrives, as a WebSocket frame is.
+  const eventStreamUrls = new Map();
+  const onRequestWillBeSent = ({ requestId, request }) => { eventStreamUrls.set(requestId, request.url); };
+  const onEventSourceMessage = ({ requestId, data }) => {
+    const url = eventStreamUrls.get(requestId);
+    if (!url || new URL(url).origin !== origin) return;
+    const payload = String(data ?? '');
+    const entry = { source: 'event-stream', url, findings: findPathExposures(payload, 'application/json', markers) };
+    bodies.set(entry, payload);
+    received.push(entry);
+  };
+  session.on('Network.requestWillBeSent', onRequestWillBeSent);
+  session.on('Network.eventSourceMessageReceived', onEventSourceMessage);
+  await session.send('Network.enable');
   const onResponse = (response) => {
     if (new URL(response.url()).origin !== origin) return;
     const contentType = String(response.headers()['content-type'] || '');
@@ -202,6 +218,9 @@ export async function observePathExposure(page, { origin, markers }) {
     received.push(entry);
     if (response.status() >= 300 && response.status() < 400) return;
     if (!TEXT_TYPE.test(contentType)) return;
+    // An EventSource is known by its request type, and its stream by its content type.
+    if (response.request().resourceType() === 'eventsource'
+      || contentType.toLowerCase().startsWith('text/event-stream')) return;
     // A blob: URL keeps its page's origin; its text is the source the worker that ran it parsed.
     const body = response.url().startsWith('blob:')
       ? workerScripts.read(response.url()).then((text) => Buffer.from(text, 'utf8'))
@@ -231,6 +250,8 @@ export async function observePathExposure(page, { origin, markers }) {
       page.off('response', onResponse);
       page.off('websocket', onWebSocket);
       await Promise.all(pending);
+      session.off('Network.requestWillBeSent', onRequestWillBeSent);
+      session.off('Network.eventSourceMessageReceived', onEventSourceMessage);
       workerScripts.stop();
       await session.detach();
       return received;

@@ -25,15 +25,20 @@ self.addEventListener('fetch', (event) => {
 function startServer() {
   // [androidShell]: the page runs inside the Android app (capability-ui.js reports its bridge).
   // [holdLoad]: the page has an image that never arrives, so its `load` never fires (a busy device).
-  // [hang]: every request is taken and never answered, as a tunnel does for its stopped server.
+  // [hang]: every request is taken and never answered, as a tunnel does for its stopped server; the
+  // worker's reachability check finds no connection (a held check alone is a busy server, never
+  // Offline: owner, 2026-12-05).
   // [clientKept]: app-copy.js is served immutable, so the copy keeps it.
   const server = {
     renders: 0, signedIn: true, account: 'acct-a', delayMs: 0, androidShell: true, workerBody: worker, workerServed: [],
     holdLoad: false, hang: false, clientKept: true,
   };
   server.http = http.createServer(async (request, response) => {
-    if (server.hang) return;
     const url = new URL(request.url, 'http://localhost');
+    if (server.hang) {
+      if (url.pathname === '/app-copy/account') request.socket.destroy();
+      return;
+    }
     if (url.pathname === '/') {
       if (server.delayMs) await new Promise(resolve => setTimeout(resolve, server.delayMs));
       if (!server.signedIn) {

@@ -124,7 +124,7 @@ async function mountLooseTracksShell(page) {
   }, ROWS);
   for (const file of ['button-component.js']) await page.addScriptTag({ path: path.join(staticRoot, 'js', file) });
   for (const file of ['browser-scheduling-helpers.js', 'markup-format-helpers.js', 'running-line.js', 'compact-data-table.js',
-    'album-track-table.js', 'gallery-main-components.js', 'album-details-components.js', 'modal-and-overlay-helpers.js', 'mobile-navigation.js']) {
+    'player-track-source.js', 'album-track-table.js', 'gallery-main-components.js', 'album-details-components.js', 'modal-and-overlay-helpers.js', 'mobile-navigation.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
   }
   await page.evaluate(() => {

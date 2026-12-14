@@ -102,6 +102,12 @@ RETIREMENT_GUARDS: tuple[tuple[str, str], ...] = (
 RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL = "\n      and ".join(
     f"({clause})" for _name, clause in RETIREMENT_GUARDS
 )
+# True when the row (alias `album`) holds tracks or a user decision. A row kept only because its key names a
+# separate release or a cover task holds neither: no album keeps its identity in it.
+HOLDS_ALBUM_IDENTITY_SQL = "not (" + "\n      and ".join(
+    f"({clause})" for name, clause in RETIREMENT_GUARDS
+    if name not in {"separate_release", "cover_lookup_task"}
+) + ")"
 
 
 # State a move carries to the successor row, by guard: its table, the columns that

@@ -4,7 +4,7 @@ export class LibrarySettings extends BasePage {
   constructor(page, testInfo = null) {
     super(page, testInfo);
     this.selectors = {
-      saveButton: '[data-save-library-settings="1"]',
+      saveButton: '#utility-modal-footer [data-save-library-settings="1"]',
     };
     this.integrationsTab = page.locator('[data-utility-tab="integrations"]');
     this.libraryIntegration = page.locator('[data-utility-integration-key="library"]');
@@ -17,6 +17,7 @@ export class LibrarySettings extends BasePage {
       description: 'p',
       radios: 'input[type="radio"]',
       ruleDetail: '.utility-rule-detail',
+      sections: '.utility-rule-detail > .library-settings-section',
       modeInput: (value) => `input[name="library-metadata-corrections"][value="${value}"]`,
     };
   }

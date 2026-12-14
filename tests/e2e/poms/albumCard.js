@@ -15,12 +15,6 @@ function normalizeVisibleText(value) {
   return String(value || '').replace(/\s+/g, ' ').trim();
 }
 
-// The identity of an album the scan gives no year (its tracks name more than one): its card shows no
-// year and its Album Details header leaves the year out.
-export const ALBUM_WITHOUT_YEAR = 'without year';
-// Header text after the artist and album must not start with a year.
-const NO_LEADING_YEAR = '(?!\\d{4}(?:\\s*•|\\s*$))';
-
 export class AlbumCard extends BasePage {
   constructor(page, testInfo = null) {
     super(page, testInfo);
@@ -259,11 +253,6 @@ export class AlbumCard extends BasePage {
   }
 
   cardByIdentity(artistName, albumName, year, options = {}) {
-    if (year === ALBUM_WITHOUT_YEAR) {
-      return this.cardsByArtistAndAlbum(artistName, albumName, options).filter({
-        hasNot: this.page.locator(this.yearWithinCardSelector),
-      });
-    }
     return this.cardsByArtistAndAlbum(artistName, albumName, options).filter({
       has: this.page.locator(this.yearWithinCardSelector).filter({
         hasText: new RegExp(`(?:^|·\\s*)${String(year).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'u'),
@@ -426,15 +415,13 @@ export class AlbumCard extends BasePage {
     const timeout = options.timeout || 30000;
     const artist = normalizeVisibleText(artistName);
     const album = normalizeVisibleText(albumName);
-    const yearless = year === ALBUM_WITHOUT_YEAR;
-    const normalizedYear = yearless ? '' : normalizeVisibleText(year);
-    const yearPattern = yearless ? NO_LEADING_YEAR : `${normalizedTextPattern(normalizedYear)}(?:\\s*•|\\s*$)`;
+    const normalizedYear = normalizeVisibleText(year);
     const header = this.page.locator('#track-modal .album-details-header');
     await header.waitFor({ state: 'visible', timeout });
     const layout = String(await header.getAttribute('data-album-details-layout') || '').trim();
     const title = layout === 'editorial_canvas'
       ? album
-      : [artist, album, ...(layout === 'classic_bar' ? [normalizedYear] : [])].filter(Boolean).join(' • ');
+      : [artist, album, ...(layout === 'classic_bar' ? [normalizedYear] : [])].join(' • ');
     await this.page.locator(this.trackModalTitleSelector).filter({
       hasText: exactNormalizedText(title),
     }).waitFor({ state: 'visible', timeout });
@@ -442,8 +429,8 @@ export class AlbumCard extends BasePage {
       await this.page.locator('#track-modal-subtitle').filter({
         hasText: new RegExp(
           layout === 'editorial_canvas'
-            ? `^\\s*${normalizedTextPattern(artist)}\\s*${yearless ? `(?:$|•\\s*${yearPattern})` : `•\\s*${yearPattern}`}`
-            : `^\\s*${yearPattern}`,
+            ? `^\\s*${normalizedTextPattern(artist)}\\s*•\\s*${normalizedTextPattern(normalizedYear)}(?:\\s*•|\\s*$)`
+            : `^\\s*${normalizedTextPattern(normalizedYear)}(?:\\s*•|\\s*$)`,
           'u',
         ),
       }).waitFor({ state: 'visible', timeout });
@@ -454,18 +441,8 @@ export class AlbumCard extends BasePage {
     if (!await this.page.locator(this.trackModalSelector).isVisible()) return false;
     const artist = normalizeVisibleText(artistName);
     const album = normalizeVisibleText(albumName);
-    const { layout, title, subtitle } = await this.readOpenDetailsHeaderIdentity();
-    if (year === ALBUM_WITHOUT_YEAR) {
-      if (layout === 'classic_bar') return title === `${artist} • ${album}` || title === `${artist} - ${album}`;
-      const noLeadingYear = new RegExp(`^${NO_LEADING_YEAR}`, 'u');
-      if (layout === 'stacked_bar') return title === `${artist} • ${album}` && noLeadingYear.test(subtitle);
-      if (layout === 'editorial_canvas') {
-        return title === album && (subtitle === artist
-          || (subtitle.startsWith(`${artist}•`) && noLeadingYear.test(subtitle.slice(artist.length + 1))));
-      }
-      return false;
-    }
     const normalizedYear = normalizeVisibleText(year);
+    const { layout, title, subtitle } = await this.readOpenDetailsHeaderIdentity();
     if (layout === 'classic_bar') {
       return title === `${artist} • ${album} • ${normalizedYear}`
         || title === `${artist} - ${album} - ${normalizedYear}`;

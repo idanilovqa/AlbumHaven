@@ -589,8 +589,15 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       .find((part) => part.length >= 4) || 'the';
   }
 
+  // Reopening the tab re-renders the search box with the kept query; a fill that lands during that
+  // render can keep the old text and append the new (FTC-UTIL-PROBLEMS-001 saw "??" for "?"), so the
+  // box is filled again until it holds exactly the term.
   async search(searchTerm) {
-    await this.utilityProblematicFilesTab.searchSection.searchInput.fill(searchTerm);
+    const searchInput = this.utilityProblematicFilesTab.searchSection.searchInput;
+    await expect(async () => {
+      await searchInput.fill(searchTerm);
+      await expect(searchInput).toHaveValue(searchTerm, { timeout: 1000 });
+    }).toPass({ timeout: 10000 });
   }
 
   async waitForSearchResults(searchTerm, options = {}) {

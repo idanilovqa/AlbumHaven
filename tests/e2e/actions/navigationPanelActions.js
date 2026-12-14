@@ -67,6 +67,16 @@ export class NavigationPanelActions {
     await expect(row).toHaveClass(/(?:^|\s)is-selected(?:\s|$)/u);
   }
 
+  // Brings the auto-hidden view rail back, as pointing at its edge does, so the next click is the view button's own.
+  async revealLibraryViewButton(button) {
+    const panel = this.navigationPanel;
+    await expect(async () => {
+      if (await button.isVisible()) return;
+      await panel.libraryViewsEdge.click({ timeout: 2000 });
+      await expect(button).toBeVisible({ timeout: 2000 });
+    }).toPass({ timeout: 10000 });
+  }
+
   // Shows the Artists tree as a user would: a folded panel unfolds onto it from its Artist Tree button; an unfolded
   // panel switches to it on the view rail, brought back first when it has hidden itself.
   async showArtistsTree() {
@@ -75,11 +85,7 @@ export class NavigationPanelActions {
       await this.setArtistTreeFolded(false);
     } else if ((await panel.sidebarList.getAttribute('data-navigation-tree')) !== 'artists') {
       // Pointing at the edge can already bring the view rail back over it; the rail's button is then the target.
-      await expect(async () => {
-        if (await panel.artistsViewButton.isVisible()) return;
-        await panel.libraryViewsEdge.click({ timeout: 2000 });
-        await expect(panel.artistsViewButton).toBeVisible({ timeout: 2000 });
-      }).toPass({ timeout: 10000 });
+      await this.revealLibraryViewButton(panel.artistsViewButton);
       await panel.artistsViewButton.click();
     }
     await expect(panel.sidebarList).toHaveAttribute('data-navigation-tree', 'artists');

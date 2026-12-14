@@ -528,6 +528,7 @@ test('resolveRequestedTargets defaults to the approved performance suite when no
     'paired-search-calibration',
     'scan-error',
       'notification-history',
+      'series-tree-navigation',
       'edit-tags-split-merge',
       'edit-tags-api-consecutive',
       'cold-start',
@@ -536,7 +537,7 @@ test('resolveRequestedTargets defaults to the approved performance suite when no
       'search-during-scan',
     ]
   );
-  assert.equal(targets.length, 34);
+  assert.equal(targets.length, 35);
 });
 test('resolveRequestedTargets rejects an unknown performance group', () => {
   assert.throws(() => _private.resolveRequestedTargets({
@@ -693,6 +694,7 @@ test('summarizePerformanceTargets exposes the Phase 6 coverage classifications',
   assert.equal(classesByTarget['utility-rules'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['selected-artist'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['notification-history'], 'real-app-library-browse-load');
+  assert.equal(classesByTarget['series-tree-navigation'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['edit-tags-post-edit'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['cover-lookup'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['album-title-search'], 'real-app-library-browse-load');
@@ -707,7 +709,7 @@ test('summarizePerformanceTargets exposes the Phase 6 coverage classifications',
   assert.equal(classesByTarget['scan-add-album'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-metadata'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-page'], 'scanner-index-cache');
-  assert.equal(summary.filter((target) => target.coverageClass === 'real-app-library-browse-load').length, 23);
+  assert.equal(summary.filter((target) => target.coverageClass === 'real-app-library-browse-load').length, 24);
   assert.equal(classesByTarget['paired-search-calibration'], 'real-app-library-browse-load');
 });
 
@@ -2979,7 +2981,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   });
 
   assert.equal(exitCode, 0);
-  assert.equal(calls.length, 34);
+  assert.equal(calls.length, 35);
   assert.equal(calls.every((call) => call.options.windowsHide === true), true);
   assert.equal(
     calls.every((call) => call.options.maxBuffer >= 64 * 1024 * 1024),
@@ -2991,7 +2993,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   );
   assert.deepEqual(
     calls.map((call) => call.args.slice(0, 3).map((arg) => path.basename(arg))),
-    new Array(34).fill(['performance-progress-tee.cjs', 'run-playwright.cjs', 'test']),
+    new Array(35).fill(['performance-progress-tee.cjs', 'run-playwright.cjs', 'test']),
   );
   assert.equal(calls.every((call) => call.options.stdio?.[3] === 1), true);
   assert.equal(calls[3].args.includes('--real-app-port=5001'), true);
@@ -3249,7 +3251,7 @@ test('runSequentialPerformanceSuite keeps fixed per-invocation timeouts even aft
   });
 
   assert.equal(exitCode, 0);
-  assert.equal(calls.length, 34);
+  assert.equal(calls.length, 35);
   for (const call of calls) {
     assert.equal(call.args.some((arg) => String(arg).startsWith('--run-timeout-ms=')), false);
   }

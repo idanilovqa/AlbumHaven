@@ -22,10 +22,11 @@ const FIXTURE_RELEASE = 'fixtures-v1.0.30';
 const FIXTURE_MANIFEST_SHA256 = '0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752';
 const ARTWORK_GENERATOR_COMMIT = '38aa02ef034c6235362950946fdf15a4a9a65dc4';
 const EXPECTED_SHARDS = [
-  { shard: 'synthetic-production-library-3', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-tree-scroll-navigation' },
-  { shard: 'synthetic-production-library-2', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'edit-tags-post-edit,search-all-artists,artist-family,notification-history,search-during-scan' },
-  { shard: 'synthetic-production-library-1', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'selected-artist,cover-lookup,search-browse,edit-tags-split-merge,loose-tracks-open' },
-  { shard: 'synthetic-production-library-4', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'edit-tags-api-consecutive,cold-start' },
+  { shard: 'synthetic-production-library-5', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-tree-scroll-navigation' },
+  { shard: 'synthetic-production-library-2', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'cover-lookup,cold-start' },
+  { shard: 'synthetic-production-library-3', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'search-browse,notification-history,series-tree-navigation,loose-tracks-open' },
+  { shard: 'synthetic-production-library-4', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'search-all-artists,artist-family,edit-tags-split-merge,edit-tags-api-consecutive,search-during-scan' },
+  { shard: 'synthetic-production-library-1', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'selected-artist,edit-tags-post-edit' },
   { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
   { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
   { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,app-open-all-artists,root-album-browse,paired-search-calibration,utility-rules,album-title-search,track-title-search,gallery-source-switch' },
@@ -123,9 +124,9 @@ function stepContaining(job, marker) {
   return step;
 }
 
-test('approved registry keeps 34 independently schedulable targets and 73 cases', () => {
-  assert.equal(contract.targets.length, 34);
-  assert.equal(contract.targets.flatMap((target) => target.cases).length, 73);
+test('approved registry keeps 35 independently schedulable targets and 74 cases', () => {
+  assert.equal(contract.targets.length, 35);
+  assert.equal(contract.targets.flatMap((target) => target.cases).length, 74);
   assert.deepEqual(
     contract.targets.filter((target) => target.defaultMember).map((target) => target.name),
     contract.targets.map((target) => target.name),
@@ -161,13 +162,13 @@ test('performance validator and shard runner exist', () => {
   assert.equal(fs.existsSync(shardRunnerPath), true, 'Missing scripts/ci/run-performance-shard.ps1');
 });
 
-test('workflow has nine selectable fixture-profile runners owning all 34 targets once', () => {
+test('workflow has ten selectable fixture-profile runners owning all 35 targets once', () => {
   const job = performanceJobSource();
   const rows = validator.parseStaticPerformanceMatrix(workflow);
   assert.deepEqual(rows, EXPECTED_SHARDS);
   const owned = rows.flatMap((row) => row.targets.split(','));
-  assert.equal(owned.length, 34);
-  assert.equal(new Set(owned).size, 34);
+  assert.equal(owned.length, 35);
+  assert.equal(new Set(owned).size, 35);
   assert.deepEqual(new Set(owned), new Set(contract.targets.map((target) => target.name)));
   assert.match(job, /shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.performance_shards_json\)\s*\}\}/);
   assert.match(job, /resolve-ci-shard\.cjs performance \$\{\{\s*matrix\.shard\s*\}\}/);
@@ -178,12 +179,12 @@ test('workflow has nine selectable fixture-profile runners owning all 34 targets
   assert.doesNotMatch(job, /max-parallel:/, 'every performance job takes a runner at once');
   assert.deepEqual(
     rows.map((row) => row.fixtureProfile),
-    ['synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'scan-library', 'synthetic-large-library', 'utility-problematic-files', 'playback-media'],
+    ['synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'scan-library', 'synthetic-large-library', 'utility-problematic-files', 'playback-media'],
   );
   assert.equal(
     rows.filter((row) => row.shard.startsWith('synthetic-production-library-'))
       .reduce((count, row) => count + row.targets.split(',').length, 0),
-    13,
+    14,
     'the production-size parts together own every production-calibration target',
   );
   assert.doesNotMatch(job, /timeout-minutes:/, 'a multi-target shard must not squeeze later targets into a shared wall-clock budget');
@@ -213,7 +214,7 @@ test('validator accepts selectable shards and rejects routing and case drift', (
 
   const missingCaseContract = structuredClone(contract);
   missingCaseContract.targets[0].cases.pop();
-  assert.match(validator.validateWorkflowContract(workflow, missingCaseContract, runnerModule, testDataMatrix).join('\n'), /73 cases/);
+  assert.match(validator.validateWorkflowContract(workflow, missingCaseContract, runnerModule, testDataMatrix).join('\n'), /74 cases/);
 
   const paidCampaign = structuredClone(contract);
   paidCampaign.calibrationPolicy.separateCampaignRequired = true;

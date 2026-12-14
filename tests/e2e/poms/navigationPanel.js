@@ -39,6 +39,9 @@ export class NavigationPanel extends BasePage {
     this.looseTracksSideBarButton = page.locator('#shell-navigation-compact').getByRole('button', { name: 'Custom Collections', exact: true });
     this.allLooseTracksTreeItem = page.locator('#sidebar-list[data-navigation-tree="custom-collections"] [data-open-loose-tracks]');
     this.artistsViewButton = page.locator('#shell-navigation-rail .library-navigation-mode-rail [data-library-navigation-mode="artists"]');
+    this.seriesViewButton = page.locator('#shell-navigation-rail .library-navigation-mode-rail [data-library-navigation-mode="series"]');
+    // The Series mode's rows (series, then Featured In), each a link to its series gallery.
+    this.seriesTreeItems = page.locator('#sidebar-list[data-navigation-tree="series"] [data-sidebar-series]');
     this.mobileArtistTreeButton = page.locator('#mobile-library-button');
     this.sidebarList = page.locator(this.sidebarListSelector);
     // Main's separate collections tree is the one tree element showing Custom Collections.

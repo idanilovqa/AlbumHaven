@@ -70823,7 +70823,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/seriesView.spec.js",
-    "case": "web album details wrap several series left-aligned under the first name, never clipped",
+    "case": "web album details put each series in its own block right of the label, and indent a wrapped name further",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -70853,7 +70853,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/seriesView.spec.js",
-    "case": "3A: the folded sidebar stacks the Series button directly below the Artist Tree button",
+    "case": "both rails stack Artists, Series, Custom Collections alike; Series has the Linked sleeves icon",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -70868,7 +70868,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/seriesView.spec.js",
-    "case": "4B: the Series tree shows Series then Featured In under dimmed collapsible headings, never \"All\" rows",
+    "case": "4B: the series sit directly under the panel heading, Featured In under its dimmed collapsible heading, never \"All\" rows",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -70898,7 +70898,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/seriesView.spec.js",
-    "case": "the Series button switches only the tree; the gallery header, URL and history stay and no row is selected unless the gallery shows that series",
+    "case": "the Series mode switches only the tree; the gallery header, URL and history stay and no row is selected unless the gallery shows that series",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -71375,6 +71375,206 @@
             "derived": true
           }
         ],
+        "users": [],
+        "settings": [],
+        "providers": [],
+        "process": "shared"
+      }
+    }
+  },
+  {
+    "config": "playwright.synthetic-large-library.config.cjs",
+    "project": "synthetic-large-library",
+    "test": "tests/e2e/syntheticLargeLibrary/seriesTreeNavigation.spec.js",
+    "case": "FTC-SERIES-NAV-001P Series tree on the production-calibration library › the Series tree and a series gallery open within budget, cold and warm",
+    "profile": "synthetic-large-library",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "databaseScenarios": [
+      "large-library:series-tree-3000"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-large-library"
+    ],
+    "expectedContracts": [
+      "series-tree-projection-read",
+      "series-tree-open-budget",
+      "keyed-series-gallery-read"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-series-nav-001p"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "SERIES-TREE-0398",
+      "auditedOn": "2026-12-14",
+      "job": "synthetic-production-library",
+      "target": "series-tree-navigation",
+      "profile": "synthetic-production-library",
+      "coldWarm": "first Series tree open on the page, then again after the Artists tree; the largest list's gallery cold, a series of five and the list again warm",
+      "currentBoundary": "own invocation (owned-mutation); listed in $databaseMutatingTargets, so the database is restored after it",
+      "writes": {
+        "database": [
+          "integration.musicbrainz_release_groups, integration.musicbrainz_series, integration.musicbrainz_release_group_series and library.local_album_musicbrainz_releases: setup-role psql seeds 3,000 release groups and decisions, 400 series and 10 lists named 'Series Tree Performance *' (tests/e2e/helpers/seriesTreeFixture.js)",
+          "derived only: library.series_tree_albums, series_tree_counts, series_tree_dirty_albums and series_tree_backfill, filled by the Series tree pass a /series-tree read queues (music_app/services/series_tree_projection.py)"
+        ],
+        "filesystem": [
+          "none"
+        ],
+        "settings": [
+          "none"
+        ],
+        "sessions": [
+          "login is the fixed per-worker performance login (tests/e2e/support/performanceAuthentication.js); no login/logout by the case"
+        ],
+        "providers": [
+          "none"
+        ],
+        "background": [
+          "the Series tree pass (projections lane or in-process thread), queued by the case's /series-tree reads"
+        ]
+      },
+      "ownedResources": [
+        "MusicBrainz rows named or titled 'Series Tree Performance *', and the decisions on those release groups"
+      ],
+      "cleanup": {
+        "owner": "tests/e2e/syntheticLargeLibrary/seriesTreeNavigation.spec.js -> tests/e2e/helpers/seriesTreeFixture.js removeSeriesTreeSeries",
+        "mechanism": "finally deletes the owned decisions, series (links cascade) and release groups, and fails on any leftover; the seed removes leftovers first",
+        "provesConsistency": true,
+        "evidence": "every seeded row is name-owned and deleted in finally even on failure; the derived Series tree rows it leaves are removed by the restore that follows ($databaseMutatingTargets)"
+      },
+      "integrity": "asserts the tree's first row and its 410 rows, the pressed Series button, one gallery group named for the series, its row selected and the series in the URL",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-bounded-cleanup",
+        "reason": "writes only name-owned MusicBrainz rows and deletes them in finally; derived projection rows go with the restore after it"
+      },
+      "evidence": [
+        "tests/e2e/syntheticLargeLibrary/seriesTreeNavigation.spec.js",
+        "tests/e2e/helpers/seriesTreeFixture.js",
+        "music_app/services/series_tree_projection.py",
+        "scripts/run-performance-playwright.cjs",
+        "scripts/ci/resolve-ci-shard.cjs",
+        "scripts/ci/run-performance-shard.ps1"
+      ],
+      "classification": "verified",
+      "unverifiedReason": null,
+      "matchesCurrentMatrix": true,
+      "proposedChange": null,
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Series Tree Performance *"
+            },
+            "keyNote": "3,000 seeded rows, deleted in finally",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_series",
+            "key": {
+              "name": "Series Tree Performance *"
+            },
+            "keyNote": "410 seeded rows, deleted in finally",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_group_series",
+            "key": {
+              "series_mbid": "md5('series-tree-*')"
+            },
+            "keyNote": "3,000 links, removed with their series",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_group_mbid": "md5('series-tree-rg-*')"
+            },
+            "keyNote": "3,000 decisions on the owned release groups, deleted in finally",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.series_tree_albums",
+            "key": null,
+            "keyNote": "derived Series tree projection rows (migration 0398); removed by the restore after the target",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "library.series_tree_counts",
+            "key": null,
+            "keyNote": "derived Series tree projection rows (migration 0398); removed by the restore after the target",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "library.series_tree_dirty_albums",
+            "key": null,
+            "keyNote": "derived Series tree projection rows (migration 0398); removed by the restore after the target",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "library.series_tree_backfill",
+            "key": null,
+            "keyNote": "derived Series tree projection rows (migration 0398); removed by the restore after the target",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": true,
+            "derived": true
+          }
+        ],
+        "reads": {
+          "tables": [
+            {
+              "table": "library.local_albums",
+              "key": null,
+              "keyNote": "the first 3,000 undecided albums by key are decided",
+              "shared": true
+            }
+          ]
+        },
+        "files": [],
         "users": [],
         "settings": [],
         "providers": [],

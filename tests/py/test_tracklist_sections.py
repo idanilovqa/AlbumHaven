@@ -293,6 +293,23 @@ def test_album_details_name_the_heading_on_each_track_row_only():
     assert _apply_track_sections({"track_rows": [{"track_number": 9}]}, [])["track_rows"] == [{"track_number": 9}]
 
 
+def test_album_details_ignore_stored_sections_on_a_disc_that_repeats_a_track_number():
+    """Sandbox2 2026-12-13: sections stored before the repeated-number rule (12 album songs and a
+    5-song live CD, none disc-tagged) put the live CD's title over album songs 8-12. A disc that
+    repeats a track number is two discs, so its stored by-position sections are ignored on read."""
+    album_songs = [{"disc_number": None, "track_number": number, "title": f"Song {number}"} for number in range(1, 13)]
+    live_songs = [{"disc_number": None, "track_number": number, "title": f"Live {number}"} for number in range(1, 6)]
+    stale = [{"disc_number": 1, "track_number": number, "section": "Live at Kestova Hall"} for number in range(8, 13)]
+    rows = _apply_track_sections({"track_rows": album_songs + live_songs}, stale)["track_rows"]
+    assert [row.get("section") for row in rows] == [None] * 17
+    # The negative: only that disc. A clean tagged disc beside it keeps its sections.
+    clean = [{"disc_number": 1, "track_number": number} for number in range(1, 14)]
+    doubled = [{"disc_number": 2, "track_number": number} for number in (1, 2, 1, 2)]
+    rows = _apply_track_sections({"track_rows": clean + doubled},
+                                 DISSECTION_SECTIONS + [{"disc_number": 2, "track_number": 2, "section": "Stale"}])["track_rows"]
+    assert [row.get("section") for row in rows] == [None] * 8 + [SECTION] * 5 + [None] * 4
+
+
 # Discogs unavailable: hourly retries ----------------------------------
 
 FAILED = datetime(2026, 11, 16, 12, 0, tzinfo=timezone.utc)

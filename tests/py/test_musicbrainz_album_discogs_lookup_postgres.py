@@ -19,6 +19,8 @@ pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
 
 NOW = datetime(2026, 11, 22, 8, 0, tzinfo=timezone.utc)
 BAND = "b5c6e1ad-4f5a-4b1a-9a1e-0123456789ab"
+GROUP = "c5c6e1ad-4f5a-4b1a-9a1e-0123456789ab"
+RELEASE = "d5c6e1ad-4f5a-4b1a-9a1e-0123456789ab"
 
 
 @pytest.fixture
@@ -37,7 +39,12 @@ def seeded(monkeypatch):
         connection.execute(
             "insert into integration.musicbrainz_artists (mbid, canonical_name, sort_name, artist_kind, refreshed_at)"
             " values (%s, 'Vela', 'Vela', 'Group', %s)", (BAND, NOW))
-        for key, state in (("matched", "matched"), ("unknown", "not_found"), ("other", "matched")):
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Album', %s)", (GROUP, NOW))
+        connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, refreshed_at)"
+                           " values (%s, %s, 'Album', %s)", (RELEASE, GROUP, NOW))
+        for key, state in (("matched", "matched"), ("unknown", "not_found"), ("other", "matched"),
+                           ("unsure", "manual_review")):
             artists[key] = connection.execute(
                 "insert into library.local_artists (library_id, artist_key, name, metadata)"
                 " values (%s, %s, %s, '{}'::jsonb) returning id",
@@ -67,6 +74,27 @@ def seeded(monkeypatch):
                     "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, diagnostic,"
                     " matcher_version, observed_at) values (%s, %s, 'unresolved', %s, 1, %s)",
                     (library_id, f"dl-{key}", diagnostic, NOW))
+        # Decided albums: a release credited to another artist, an agreeing one, an owner's choice,
+        # and a release decided for an artist MusicBrainz is unsure of.
+        for key, artist, signals, source in (
+            ("credited", "matched", ["artist_differs", "track_list"], "automatic"),
+            ("agreed", "matched", ["track_list"], "automatic"),
+            ("chosen", "matched", ["artist_differs"], "manual"),
+            ("unsure", "unsure", ["track_list"], "automatic"),
+        ):
+            albums[key] = connection.execute(
+                "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+                " values (%s, %s, %s, %s, '{}'::jsonb) returning id",
+                (library_id, artists[artist], f"dl-{key}", f"Album {key}")).fetchone()["id"]
+            connection.execute(
+                "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, track_number,"
+                " duration_seconds, metadata) values (%s, %s, %s, %s, 'Opening', 1, 200, '{}'::jsonb)",
+                (library_id, albums[key], artists[artist], f"dl-{key}-1"))
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+                " release_mbid, signals, decision_source, matcher_version, observed_at)"
+                " values (%s, %s, 'release', %s, %s, %s, %s, 5, %s)",
+                (library_id, f"dl-{key}", GROUP, RELEASE, signals, source, NOW))
         connection.commit()
     repository = AlbumDiscogsLookupPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
@@ -90,7 +118,8 @@ def _answer(repository, artist_id, found=None):
 def test_only_this_artists_albums_musicbrainz_lacks_are_asked(seeded):
     _url, repository, artists, albums = seeded
     _job, due = _queue_and_load(repository, artists["matched"])
-    assert [album["id"] for album in due] == [albums["lacking"]]
+    assert [(album["id"], album["reason"]) for album in due] == [
+        (albums["lacking"], "no_title_match"), (albums["credited"], "credit_disagrees")]
     assert due[0]["canonical_name"] == "Vela"
     assert due[0]["tracks"][0]["title"] == "Opening"
 
@@ -100,11 +129,21 @@ def test_an_artist_musicbrainz_did_not_find_stays_with_the_artist_fallback(seede
     assert _queue_and_load(repository, artists["unknown"]) == (None, [])
 
 
+def test_a_release_decided_for_an_artist_musicbrainz_is_unsure_of_is_cross_checked(seeded):
+    _url, repository, artists, albums = seeded
+    _job, due = _queue_and_load(repository, artists["unsure"])
+    assert [(album["id"], album["reason"], album["canonical_name"]) for album in due] == [
+        (albums["unsure"], "artist_unsure", None)]
+
+
 def test_an_answer_rests_thirty_days(seeded):
-    _url, repository, artists, _albums = seeded
+    _url, repository, artists, albums = seeded
     _answer(repository, artists["matched"])
-    assert _queue_and_load(repository, artists["matched"], NOW + timedelta(days=29))[1] == []
-    assert len(_queue_and_load(repository, artists["matched"], NOW + timedelta(days=31))[1]) == 1
+    job, due = _queue_and_load(repository, artists["matched"], NOW + timedelta(days=29))
+    assert [album["id"] for album in due] == [albums["credited"]]
+    repository.finish(job_id=job["id"], worker_id="worker", state="succeeded", classification="complete",
+                      observed_at=NOW + timedelta(days=29))
+    assert len(_queue_and_load(repository, artists["matched"], NOW + timedelta(days=31))[1]) == 2
 
 
 def test_a_retagged_album_is_waiting_again(seeded):
@@ -114,14 +153,26 @@ def test_a_retagged_album_is_waiting_again(seeded):
         connection.execute("update library.local_albums set title = 'Album retagged' where id = %s",
                            (albums["lacking"],))
         connection.commit()
-    assert len(_queue_and_load(repository, artists["matched"])[1]) == 1
+    assert albums["lacking"] in [album["id"] for album in _queue_and_load(repository, artists["matched"])[1]]
 
 
 def test_a_found_release_is_stored_with_the_answer(seeded):
     url, repository, artists, _albums = seeded
     _answer(repository, artists["matched"], found={
-        "discogs_release_id": 600, "discogs_title": "Album lacking", "tracks": [], "barcodes": []})
+        "discogs_release_id": 600, "discogs_title": "Album lacking", "tracks": [], "barcodes": [],
+        "artists": [{"id": 42, "name": "Vela", "anv": None, "join": ""}]})
     with isolatedPostgres._connect(url) as connection:
         stored = connection.execute(
-            "select state, discogs_release_id from library.local_album_discogs_lookups").fetchall()
-    assert [(row["state"], row["discogs_release_id"]) for row in stored] == [("found", 600)]
+            "select state, discogs_release_id, reason from library.local_album_discogs_lookups").fetchall()
+        credits = connection.execute("select artists from integration.discogs_releases where id = 600").fetchone()
+    assert [(row["state"], row["discogs_release_id"], row["reason"]) for row in stored] == [
+        ("found", 600, "no_title_match")]
+    assert credits["artists"] == [{"id": 42, "name": "Vela", "anv": None, "join": ""}]
+
+
+def test_a_cross_checked_album_keeps_why_it_was_asked(seeded):
+    url, repository, artists, _albums = seeded
+    _answer(repository, artists["unsure"])
+    with isolatedPostgres._connect(url) as connection:
+        stored = connection.execute("select state, reason from library.local_album_discogs_lookups").fetchall()
+    assert [(row["state"], row["reason"]) for row in stored] == [("not_found", "artist_unsure")]

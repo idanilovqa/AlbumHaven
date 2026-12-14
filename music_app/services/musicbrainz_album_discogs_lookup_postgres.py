@@ -1,4 +1,4 @@
-"""PostgreSQL authority for a matched band's album lookups on Discogs (Delivery 2, 0272).
+"""PostgreSQL authority for an album's lookups on Discogs (Delivery 2, 0272, 0400).
 
 Every statement names one artist or one album: nothing here reads the whole library.
 """
@@ -19,27 +19,42 @@ from music_app.services.musicbrainz_enrichment_postgres import (
 from music_app.services.musicbrainz_release_identity_postgres import EnrichmentJobQueue
 
 JOB_KIND = "album_discogs_lookup"
-# The band has no release of this title. "Waiting" (budget_exhausted) is never asked.
+# A matched band has no release of this title. "Waiting" (budget_exhausted) is never asked.
 LOOKUP_DIAGNOSTICS = ("no_title_match",)
 _ASK_AGAIN_AFTER = "30 days"
 
-# The artist's albums that are due, each with the signature of what would be searched.
+# The artist's albums that are due, each with why it is asked and the signature of what would be
+# searched: a matched band's album MusicBrainz lacks; a decided release credited to another artist
+# (``credit_disagrees``); a release decided for an artist MusicBrainz is unsure of
+# (``artist_unsure``), whose match is ambiguous, in conflict, waiting for review or not made. An
+# artist MusicBrainz did not find stays with the artist fallback, and an owner's choice is never
+# cross-checked.
 _DUE_ALBUMS = f"""
     select albums.id, albums.album_key, albums.title, albums.release_year as year, artists.name as local_name,
-           remote.canonical_name, searched.signature, searched.tracks
+           remote.canonical_name, asked.reason, searched.signature, searched.tracks
     from scope
     join library.local_artists artists
       on artists.library_id = scope.library_id and artists.id = scope.local_artist_id
     join library.local_albums albums on albums.library_id = artists.library_id and albums.artist_id = artists.id
     join library.local_album_musicbrainz_releases decision
       on decision.library_id = albums.library_id and decision.album_key = albums.album_key
-     and decision.state = 'unresolved' and decision.diagnostic = any(%(diagnostics)s::text[])
     left join library.local_album_artist_identities identities
       on identities.library_id = albums.library_id and identities.album_key = albums.album_key
     left join library.local_artist_musicbrainz_matches matches
       on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
-     and matches.state = 'matched'
-    join integration.musicbrainz_artists remote on remote.mbid = coalesce(identities.artist_mbid, matches.artist_mbid)
+    left join integration.musicbrainz_artists remote on remote.mbid = coalesce(
+      identities.artist_mbid, case when matches.state = 'matched' then matches.artist_mbid end)
+    cross join lateral (
+      select case
+        when decision.state = 'unresolved' then
+          case when remote.mbid is not null and decision.diagnostic = any(%(diagnostics)s::text[])
+               then decision.diagnostic end
+        when decision.decision_source <> 'automatic' then null
+        when 'artist_differs' = any(decision.signals) then 'credit_disagrees'
+        when remote.mbid is null and coalesce(matches.state in ('ambiguous', 'conflict', 'manual_review'), true)
+          then 'artist_unsure'
+      end as reason
+    ) asked
     join lateral (
       select md5(concat_ws(E'\\x1f', albums.title, artists.name, remote.canonical_name,
                            string_agg(concat_ws(E'\\x1e', tracks.disc_number, tracks.track_number, tracks.title,
@@ -55,9 +70,10 @@ _DUE_ALBUMS = f"""
     ) searched on true
     left join library.local_album_discogs_lookups stored
       on stored.library_id = albums.library_id and stored.album_key = albums.album_key
-    where stored.album_key is null
-       or stored.searched_signature <> searched.signature
-       or stored.observed_at < %(observed_at)s - interval '{_ASK_AGAIN_AFTER}'
+    where asked.reason is not null
+      and (stored.album_key is null
+           or stored.searched_signature <> searched.signature
+           or stored.observed_at < %(observed_at)s - interval '{_ASK_AGAIN_AFTER}')
 """
 
 
@@ -112,24 +128,24 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
 
     def record(self, *, job_id: int, worker_id: str, album: dict[str, object], found: dict[str, object] | None,
                observed_at: datetime) -> None:
-        """One album's answer, with the signature of what was searched."""
+        """One album's answer, with why it was asked and the signature of what was searched."""
         observed = _aware_utc(observed_at)
         params = {**self._job_params(job_id, worker_id), "album_id": _positive_id(album["id"]),
                   "signature": _bounded_text(album["signature"], 64, required=True), "observed_at": observed,
-                  "state": "found" if found else "not_found",
+                  "state": "found" if found else "not_found", "reason": _bounded_text(album["reason"], 32, required=True),
                   "discogs_release_id": int(found["discogs_release_id"]) if found else None}
         sql = _active_library_cte() + f"""
             , scope as ({_LEASED_JOB})
             insert into library.local_album_discogs_lookups (
-              library_id, album_key, state, discogs_release_id, searched_signature, observed_at)
-            select albums.library_id, albums.album_key, %(state)s, %(discogs_release_id)s, %(signature)s,
+              library_id, album_key, state, discogs_release_id, reason, searched_signature, observed_at)
+            select albums.library_id, albums.album_key, %(state)s, %(discogs_release_id)s, %(reason)s, %(signature)s,
                    %(observed_at)s
             from scope
             join library.local_albums albums
               on albums.library_id = scope.library_id and albums.artist_id = scope.local_artist_id
              and albums.id = %(album_id)s
             on conflict (library_id, album_key) do update
-            set state = excluded.state, discogs_release_id = excluded.discogs_release_id,
+            set state = excluded.state, discogs_release_id = excluded.discogs_release_id, reason = excluded.reason,
                 searched_signature = excluded.searched_signature, observed_at = excluded.observed_at;
         """
         with self._connect(self._database_url) as connection:

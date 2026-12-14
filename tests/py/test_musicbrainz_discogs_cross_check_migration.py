@@ -1,0 +1,28 @@
+"""0400: the Discogs release's artist credits and why an album's Discogs lookup was asked."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+MIGRATION = Path(__file__).resolve().parents[2] / "migrations" / "postgres" / "0400_store_discogs_credits_and_lookup_reasons.sql"
+
+
+def _sql() -> str:
+    return " ".join(re.sub(r"--[^\n]*", "", MIGRATION.read_text(encoding="utf-8")).casefold().split())
+
+
+def test_it_declares_its_dependency_and_changes_no_row():
+    assert MIGRATION.read_text(encoding="utf-8").splitlines()[0] == \
+        "-- depends on: 0272_create_album_discogs_lookups.sql"
+    sql = _sql()
+    for statement in ("insert into", "update ", "delete from", "drop table", "drop column"):
+        assert statement not in sql
+
+
+def test_a_release_keeps_its_credits_and_a_lookup_its_reason():
+    sql = _sql()
+    assert ("alter table integration.discogs_releases add column if not exists artists jsonb not null "
+            "default '[]'::jsonb check (jsonb_typeof(artists) = 'array')") in sql
+    # Before 0400 the lookup was asked only about albums MusicBrainz lacks, so that is every stored row's reason.
+    assert ("alter table library.local_album_discogs_lookups add column if not exists reason text not null "
+            "default 'no_title_match' check (reason in ('no_title_match', 'credit_disagrees', 'artist_unsure'))") in sql

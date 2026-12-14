@@ -149,3 +149,22 @@ def test_without_a_queued_job_nothing_is_asked_and_nothing_is_swept():
     repository, discogs = _Repository([_album()], has_job=False), _discogs()
     assert _run(repository, discogs) == {"processed": False, "state": "idle"}
     assert discogs.calls == [] and repository.enqueued == []
+
+
+def test_a_found_release_carries_its_artist_credits():
+    from music_app.services.musicbrainz_album_discogs_lookup import lookup_album
+
+    discogs = _discogs()
+    real_get = discogs._get_json
+
+    def with_credits(path, params):
+        payload = real_get(path, params)
+        if payload and path.startswith("/releases/"):
+            payload["artists"] = [{"id": 42, "name": "Long Signal Collective (2)", "anv": "", "join": ""}]
+        return payload
+
+    discogs._get_json = with_credits
+    found = lookup_album(_album(), discogs=discogs)
+    assert found["classification"] == "found"
+    assert found["album"]["artists"] == [{"id": 42, "name": "Long Signal Collective", "anv": None, "join": ""}]
+

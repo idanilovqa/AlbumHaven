@@ -68,8 +68,11 @@ from music_app.services.tracklist_sections import (
 # the per-artist comparisons skipped is compared before its decision; a later pass never gives up
 # matching tracks for a near title, nor drops the groups it replaces; and a partial or near
 # title decides an album only on two signals (its tracklist need not be one), with matching
-# durations when it is only contained in a compilation or soundtrack.
-RELEASE_MATCHER_VERSION = 5
+# durations when it is only contained in a compilation or soundtrack. 6: an unrelated credit, one
+# song or a title naming another version never decides an album; one release group's editions
+# put the tag year first; copies of a song and a whole-album file are folded; a trailing format
+# word is no title difference.
+RELEASE_MATCHER_VERSION = 6
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
 _BASE_REQUESTS = 40

@@ -177,6 +177,27 @@ class JobStore:
             connection.commit()
         return row is not None
 
+    def cancel_kind(self, kind: str, *, keep_waiting: Iterable[str] = ()) -> int:
+        """Cancels the running job of `kind` and those waiting, except waiting ones whose dedupe key is in
+        `keep_waiting` (one statement). A running job's worker loses its lease: its next heartbeat or job-state
+        read tells it to stop."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                update ops.background_jobs set
+                  state = 'cancelled', lease_owner = null, lease_expires_at = null,
+                  finished_at = now(), updated_at = now(), expires_at = now() + make_interval(secs => %s)
+                where kind = %s and (
+                  state = 'running'
+                  or (state in ('queued', 'retry_wait') and coalesce(dedupe_key, '') <> all(%s))
+                )
+                returning id
+                """,
+                (FINISHED_ROW_RETENTION_SECONDS, kind, list(keep_waiting)),
+            ).fetchall()
+            connection.commit()
+        return len(rows)
+
     def release(self, job: Job) -> bool:
         """Hands a job back without spending an attempt (a cooperative stop between batches)."""
         with self._connect() as connection:

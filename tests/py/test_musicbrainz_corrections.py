@@ -439,4 +439,18 @@ def test_0390_only_marks_compared_albums_with_tagged_and_untagged_tracks_or_an_u
     assert code.count(";") == 1 and not any(word in code for word in ("update ", "delete ", "alter ", "truncate"))
     assert "coalesce(tracks.disc_number, 0) > 0" in code and "coalesce(tracks.disc_number, 0) = 0" in code
     assert "undone.decision in ('undone', 'skipped')" in code
-    assert COMPARE_RULES_VERSION == 5
+    assert COMPARE_RULES_VERSION >= 5
+
+
+def test_0391_only_marks_compared_albums_that_may_hold_a_placeholder_under_rules_version_6():
+    from music_app.services.musicbrainz_corrections_postgres import COMPARE_RULES_VERSION
+
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0391_mark_musicbrainz_corrections_for_placeholder_tags.sql").read_text(encoding="utf-8")
+    statements = [line for line in sql.splitlines() if line.strip() and not line.lstrip().startswith("--")]
+    assert sql.startswith("-- depends on: 0390_mark_musicbrainz_corrections_for_untagged_discs.sql")
+    assert statements[0] == "insert into library.musicbrainz_correction_refresh_marks (album_id)"
+    code = "\n".join(statements).lower()
+    assert code.count(";") == 1 and not any(word in code for word in ("update ", "delete ", "alter ", "truncate"))
+    assert "decision.state in ('release', 'release_group')" in code
+    assert COMPARE_RULES_VERSION == 6

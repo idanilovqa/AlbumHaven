@@ -38,6 +38,13 @@ from music_app.services.musicbrainz_correction_kinds import (
     ("title", "Track 01", "Sail Out", "placeholder"),
     ("title", "track 4", "Sail Out", "placeholder"),
     ("title", "Untitled", "Sail Out", "placeholder"),
+    # The matcher's own placeholders (filename_evidence.is_placeholder): one definition for both.
+    ("album_artist", "[unknown]", "Fixture Band", "placeholder"),
+    ("artist", "[Unknown Artist]", "Fixture Band", "placeholder"),
+    ("artist", "unknown", "Fixture Band", "placeholder"),
+    ("album", "Unknown Album", "Amber Cedar", "placeholder"),
+    ("title", "Audio Track 03", "Sail Out", "placeholder"),
+    ("artist", "Unknown Pleasures Band", "Fixture Band", "track_artist_renamed"),
     ("title", "Track Of The Night", "Sail Out", "track_title"),
 ])
 def test_each_kind(field, current, proposed, kind):

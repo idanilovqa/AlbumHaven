@@ -186,3 +186,31 @@ def test_a_cross_checked_album_keeps_why_it_was_asked(seeded):
         stored = connection.execute("select state, reason from library.local_album_discogs_lookups").fetchall()
     assert [(row["state"], row["reason"]) for row in stored] == [("not_found", "musicbrainz_unresolved")]
 
+def test_an_artist_with_an_unresolved_cyrillic_title_naming_a_number_is_compared_again_once(seeded):
+    from pathlib import Path
+
+    url, _repository, _artists, _albums = seeded
+    [migration] = Path(__file__).resolve().parents[2].glob("migrations/postgres/*_compare_cyrillic_number_titles_again.sql")
+    with isolatedPostgres._connect(url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
+        named = {}
+        for key, title in (("numbered", "Двадцать зим"), ("digits", "20 зим"), ("plain", "Тихий свет"),
+                           ("latin", "Twenty Winters")):
+            named[key] = connection.execute(
+                "insert into library.local_artists (library_id, artist_key, name, metadata)"
+                " values (%s, %s, %s, '{}'::jsonb) returning id", (library_id, f"cy-{key}", f"Cy {key}")).fetchone()["id"]
+            connection.execute(
+                "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+                " values (%s, %s, %s, %s, '{}'::jsonb)", (library_id, named[key], f"cy-{key}", title))
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, diagnostic,"
+                " matcher_version, observed_at) values (%s, %s, 'unresolved', 'tracks_differ', 6, %s)",
+                (library_id, f"cy-{key}", NOW))
+        connection.commit()
+        for _run in range(2):
+            connection.execute(migration.read_text(encoding="utf-8"))
+            connection.commit()
+        queued = connection.execute(
+            "select local_artist_id from ops.metadata_enrichment_jobs where reason = 'cyrillic_number_words'"
+            " order by local_artist_id").fetchall()
+    assert [row["local_artist_id"] for row in queued] == sorted([named["numbered"], named["digits"]])

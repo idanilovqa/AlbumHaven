@@ -39,3 +39,9 @@ def test_unresolved_albums_are_a_lookup_reason_and_nothing_else_changes():
     for statement in ("insert into", "update ", "delete from", "drop table", "drop column"):
         assert statement not in sql
 
+def test_only_artists_of_cyrillic_number_titles_are_compared_again_and_only_by_inserting_a_job():
+    [requeue] = MIGRATION.parent.glob("*_compare_cyrillic_number_titles_again.sql")
+    sql = " ".join(re.sub(r"--[^\n]*", "", requeue.read_text(encoding="utf-8")).casefold().split())
+    assert sql.count("insert into ops.metadata_enrichment_jobs") == 1 and "do nothing" in sql
+    for statement in ("update ", "delete from", "drop table", "alter table"):
+        assert statement not in sql

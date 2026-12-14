@@ -563,3 +563,59 @@ def test_each_track_reaches_the_matcher_with_its_folder_under_the_library_root_a
         ("Amber Cedar", 1): "Amber/Cedar", ("Amber Cedar", 2): "Amber/Cedar/Bonus",
         ("Harbor Field", 1): ".", ("Harbor Field", 2): None}
     assert not any("music-root" in str(track) for track in seen.values())
+
+
+def test_an_edition_disc_sets_edition_is_stored_with_its_media_so_the_disc_shows_its_title(monkeypatch):
+    """LOCAL EXTRAS: an edition_disc set names a disc of another edition; that edition's release is
+    stored with its media, so Album Details reads "CD N • <medium title>" by key."""
+    from music_app.services.album_local_extras import album_leftovers
+
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    edition = "00000000-0000-4000-8000-00000000e2e2"
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where id = %s",
+                                        (albums["cedar"],)).fetchone()["library_id"]
+
+    class Client:
+        def get_json(self, *args, **kwargs):
+            return None, {}
+
+        def search_recordings(self, title, artists):
+            return {"classification": "complete",
+                    "recordings": [{"id": None, "title": title, "artist_mbids": artists, "release_mbids": [edition]}]}
+
+        def lookup_release_tracklist(self, mbid):
+            return {"classification": "complete", "release": {
+                "id": edition, "title": "Amber Cedar (Deluxe)", "status": "Official", "release_group_id": GROUP,
+                "artist_credit": [], "media": [
+                    {"position": 1, "title": None, "tracks": []},
+                    {"position": 2, "title": "Bonus Disc", "tracks": self.songs}]}}
+
+    client = Client()
+
+    def outcome(context):
+        result = _outcome(context)
+        cedar = next(album for album in context["albums"] if album["title"] == "Amber Cedar")
+        for track in cedar["tracks"]:
+            track["folder"] = "Amber Cedar/Bonus"
+        client.songs = [{"position": n, "title": track["title"],
+                         "length": int(track["duration_seconds"] * 1000) if track.get("duration_seconds") else None}
+                        for n, track in enumerate(cedar["tracks"], start=1)]
+        module._add_leftovers(context, context["albums"], result, client)
+        return result
+
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: outcome(context))
+    repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
+    MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(),
+                                     now=lambda: NOW).process_next(worker_id="w")
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        rows = album_leftovers(connection, library_id, ["rel-cedar"])["rel-cedar"]
+        stored = connection.execute(
+            "select release_group_mbid::text as group_mbid, media from integration.musicbrainz_releases"
+            " where mbid = %s", (edition,)).fetchone()
+    assert [(row["outcome"], str(row["release_mbid"]), row["disc_position"]) for row in rows] == [
+        ("edition_disc", edition, 2)]
+    assert stored["group_mbid"] == GROUP
+    assert [(medium["position"], medium["title"]) for medium in stored["media"]] == [(1, None), (2, "Bonus Disc")]

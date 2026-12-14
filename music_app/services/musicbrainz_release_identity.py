@@ -118,7 +118,7 @@ def _add_leftovers(context: dict[str, object], albums: list[dict[str, object]], 
     if outcome.get("classification") != "complete":
         return
     by_id = {album.get("id"): album for album in albums}
-    releases = outcome.get("releases") or {}
+    releases = outcome.setdefault("releases", {})
     for result in outcome.get("albums") or []:
         album, release = by_id.get(result.get("local_album_id")), releases.get(result.get("release_mbid") or "")
         if result.get("state") != "release" or not album or not release:
@@ -126,7 +126,8 @@ def _add_leftovers(context: dict[str, object], albums: list[dict[str, object]], 
             continue
         artists = [context.get("artist_mbid")] if context.get("artist_mbid") else [
             part.get("artist_mbid") for part in release.get("artist_credit") or []]
-        result["leftovers"] = album_leftovers(album, release, artists, _LeftoverMirror(client))
+        result["leftovers"] = album_leftovers(album, release, artists, _LeftoverMirror(client),
+                                              found_releases=releases)
 
 
 def _resolve(context: dict[str, object], albums: list[dict[str, object]], mirror: _Mirror) -> dict[str, object]:

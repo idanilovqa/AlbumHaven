@@ -142,3 +142,7 @@ def test_the_resolver_adds_each_decided_albums_sets_and_clears_the_others(rate_l
 
     assert [entry["outcome"] for entry in result["albums"][0]["leftovers"]] == [outcome]
     assert result["albums"][1]["leftovers"] == []
+    # The edition is stored with its media, so its disc shows its medium title.
+    assert (EDITION in result["releases"]) is (outcome == "edition_disc")
+    if outcome == "edition_disc":
+        assert [medium["position"] for medium in result["releases"][EDITION]["media"]] == [1, 2]

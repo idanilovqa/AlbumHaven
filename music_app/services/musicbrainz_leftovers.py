@@ -23,8 +23,10 @@ MAX_CANDIDATES = 10
 
 
 def album_leftovers(album: dict[str, object], release: dict[str, object], artist_mbids: Iterable[object], mirror,
-                    *, observed_at=None) -> list[dict[str, object]]:
-    """The album's leftover sets, one entry per folder, in folder order; [] when every song pairs."""
+                    *, observed_at=None, found_releases: dict[str, object] | None = None) -> list[dict[str, object]]:
+    """The album's leftover sets, one entry per folder, in folder order; [] when every song pairs.
+    Each release a set is found on is added to ``found_releases`` (stored with its media, so its
+    disc shows "CD N • <medium title>")."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
     paired = pair_tracks(tracks, release)
     unpaired = [tracks[index] for index in paired["unpaired"]]
@@ -41,6 +43,9 @@ def album_leftovers(album: dict[str, object], release: dict[str, object], artist
             found = {"outcome": "waiting"}
         else:
             found = _find(sets[folder], release, artists, mirror, budget) if artists else {"outcome": "none"}
+        holder = found.pop("release", None)
+        if holder is not None and found_releases is not None:
+            found_releases.setdefault(found["release_mbid"], holder)
         entries.append({"folder": folder, "track_ids": [int(track["id"]) for track in sets[folder]],
                         "release_mbid": None, "release_group_mbid": None, "disc_position": None, "signals": [],
                         "diagnostic": None, **found, **({"observed_at": observed_at} if observed_at else {})})
@@ -74,10 +79,10 @@ def _find(songs: list[dict[str, object]], release: dict[str, object], artists: l
         if full.get("release_group_id") == release.get("release_group_id"):
             disc = next((medium for medium in media if same_tracklist(songs, medium.get("tracks") or [])), None)
             if disc and disc.get("position"):
-                return {"outcome": "edition_disc", "release_mbid": candidate,
+                return {"outcome": "edition_disc", "release_mbid": candidate, "release": full,
                         "release_group_mbid": full.get("release_group_id"), "disc_position": int(disc["position"]),
                         "signals": ["track_list", "durations"]}
         elif same_tracklist(songs, [track for medium in media for track in medium.get("tracks") or []]):
-            return {"outcome": "own_release", "release_mbid": candidate,
+            return {"outcome": "own_release", "release_mbid": candidate, "release": full,
                     "release_group_mbid": full.get("release_group_id"), "signals": ["track_list", "durations"]}
     return {"outcome": "none"}

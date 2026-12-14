@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.71 - 2026-12-13
+
+- Playback: a song this browser was asked to play just before another browser's Play here took playback from it no longer starts afterwards. That press used to go on loading in silence after it lost. Play here in this browser already silences such a song before it sounds (0.12.33); now the song never starts at all.
+
 ## 0.12.65 - 2026-12-13
 
 - Deleting a pasted cover right after Save, before the save finishes, now removes it for good. When you reopened Cover Look Up while the save was still running, the lookup sometimes knew the album by a different internal name than the save did, so the delete went out at once instead of waiting for the save. The server could not find the file that was not written yet, the delete failed, and the deleted card came back. A delete now always waits for that album's save, whichever way the lookup was reopened. This fixes the intermittent FTC-COVERS-028 failure (an extra cover.jpg card after the delete).

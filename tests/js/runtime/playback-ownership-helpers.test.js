@@ -2249,6 +2249,32 @@ test('a song claimed after this tab answered Play here elsewhere never sounds, a
   assert.equal(permissions.every(({ untilMs, forMs }) => untilMs === 0 && forMs === 0), true);
 });
 
+test('a switch press granted while asked and still waiting for its paint never starts once the press takes it over', async () => {
+  // Hosted FTC-PLAYBACK-TAKEOVER-006: the press claimed its song while Play here elsewhere asked, waited for
+  // the frame that shows it, and started the song muted after the taker won; the next Play here unmuted it.
+  const { context, grant } = switchGrantedWhileAsked();
+  let selection = 0;
+  context.cancelPendingPlayerSelection = () => { selection += 1; };
+  await context.answerPlaybackHandover('request-16');
+  await grant();
+  const pressToken = selection;
+  const paint = deferred();
+  const starts = [];
+  const press = paint.promise.then(() => {
+    if (pressToken === selection) starts.push('Pressed For The Switch');
+  });
+  context.pauseStreamingPlayback = () => {};
+  context.stopStreamingPlayback = () => {};
+  context.fetch = async () => jsonResponse({ protocol: 1, is_playing_here: false, is_playing_elsewhere: true,
+    track: { title: 'Theirs' } });
+
+  await context.settlePlaybackHandover(true);
+  paint.resolve();
+  await press;
+
+  assert.deepEqual(starts, [], 'the press whose claim went to the taker never starts its stream');
+});
+
 test('a song claimed while asked sounds once the press is refused', async () => {
   const { context, state, permissions, grant } = switchGrantedWhileAsked();
   await context.answerPlaybackHandover('request-15');

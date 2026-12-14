@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.12.73 - 2026-12-14
+## 0.12.77 - 2026-12-14
 
 - CI: the Python tests in PR Gates run on ten shards instead of five. Each test file is weighed by its slowest of six measured runs (several files run at one of two speeds from run to run), and any test whose median passes two minutes (today, the 15,000-album journal replay, one production-size gallery refresh and one library-scale file-name search) is placed on its own instead of with its whole file. Only shard 1 collects and checks the test inventory, which is the same on every shard; if it differs, shard 1 fails and so does the run. No test, timeout or budget changed.
+
+## 0.12.71 - 2026-12-13
+
+- Playback: a song this browser was asked to play just before another browser's Play here took playback from it no longer starts afterwards. That press used to go on loading in silence after it lost. Play here in this browser already silences such a song before it sounds (0.12.33); now the song never starts at all.
 
 ## 0.12.65 - 2026-12-13
 

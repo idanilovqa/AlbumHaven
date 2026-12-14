@@ -995,7 +995,7 @@ def reset_application_tables(setup_database_url: str) -> None:
         if (
             baseline is not None
             and setup_database_url not in _DROPPED_BASELINES
-            and _empty_owned_tables_to_baseline(connection, baseline) is None
+            and _empty_owned_tables_to_baseline(connection, baseline, phase="teardown") is None
         ):
             BASELINE_RESET_SECONDS["reset_application_tables: emptied"] += time.perf_counter() - started
             BASELINE_RESETS["reset_application_tables: emptied"] += 1
@@ -1486,7 +1486,7 @@ def _reanalyze_empty(connection: Any, tables: set[tuple[str, str]]) -> bool:
     return all(restored[table]["statistics"] == _ANALYZED_EMPTY for table in tables)
 
 
-def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline) -> str | None:
+def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline, phase: str = "other") -> str | None:
     """Empty every owned table back to the replay's physical state, or name why only a replay can.
 
     Planner statistics (an ANALYZE, or a vacuum's row count) survive both DELETE and TRUNCATE. A table a migration
@@ -1502,7 +1502,15 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
     leaves."""
     from psycopg import sql
 
+    clock = [time.perf_counter()]
+
+    def tick(step: str) -> None:
+        now = time.perf_counter()
+        BASELINE_RESET_SECONDS[f"{phase} empty: {step}"] += now - clock[0]
+        clock[0] = now
+
     tables = _owned_tables(connection)
+    tick("owned tables and statistics query")
     if not connection.execute(
         "select has_function_privilege('pg_catalog.pg_stat_reset_single_table_counters(oid)', 'EXECUTE') as granted"
     ).fetchone()["granted"]:
@@ -1524,6 +1532,8 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
     while ready := sorted(table for table in pending if not (children[table] & pending)):
         ordered.extend(ready)
         pending.difference_update(ready)
+    tick("privilege check and ordering")
+    BASELINE_RESETS[f"{phase} empty: owned tables (last call)"] = len(tables)
     truncated = pending | reanalyzed | {
         table for table, row in tables.items() if int(row["size"]) > baseline.sizes.get(table, 0)
     }
@@ -1557,12 +1567,15 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
             """
         ).format(deletes=deletes)
     )
+    tick("delete passes")
     if truncated:
         connection.execute(
             sql.SQL("truncate table {} restart identity cascade").format(
                 sql.SQL(", ").join(sql.Identifier(*table) for table in sorted(truncated))
             )
         )
+        tick("truncate grown tables")
+        BASELINE_RESETS[f"{phase} empty: tables truncated"] += len(truncated)
     connection.execute(
         """
         with owned_sequence as materialized (
@@ -1581,9 +1594,12 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
         """,
         ([schema for schema, _ in sorted(tables)], [table for _, table in sorted(tables)]),
     )
+    tick("restart owned sequences")
     if reanalyzed and not _reanalyze_empty(connection, reanalyzed):
         return "planner statistics (analyze)"
+    tick("reanalyze empty")
     _reset_generated_preview_storage(connection)
+    tick("preview storage")
     # Autovacuum decides from per-table counters (rows changed since an analyze, dead and inserted rows) that a
     # replay starts at zero. Kept, they make autovacuum analyze a later test's half-written tables at a moment a
     # replayed baseline never would, and a statement then plans for one row (the 15,000-album clone ran for
@@ -1591,6 +1607,7 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
     # owned table's counters, its indexes' and its TOAST relation's start over.
     connection.execute("select pg_catalog.pg_stat_force_next_flush()")
     connection.commit()
+    tick("flush and commit")
     connection.execute(
         """
         with owned as materialized (
@@ -1608,6 +1625,7 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
         """,
         ([schema for schema, _ in sorted(tables)], [table for _, table in sorted(tables)]),
     )
+    tick("statistics counter reset")
     return None
 
 
@@ -1655,7 +1673,7 @@ def reset_to_prepared_baseline(setup_database_url: str, runtime_database_url: st
             _assert_connected_role(connection, SETUP_ROLE)
             mark = time.perf_counter()
             BASELINE_RESET_SECONDS["setup: quiesce and connect"] += mark - started
-            replay_reason = _empty_owned_tables_to_baseline(connection, baseline)
+            replay_reason = _empty_owned_tables_to_baseline(connection, baseline, phase="setup")
             BASELINE_RESET_SECONDS["setup: empty owned tables"] += time.perf_counter() - mark
             mark = time.perf_counter()
             if replay_reason is None and not _matches_verified_baseline(connection, baseline):

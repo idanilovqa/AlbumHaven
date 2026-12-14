@@ -986,6 +986,7 @@ def reset_application_tables(setup_database_url: str) -> None:
 
     # A background refresh the test queued still reads these tables; the truncate
     # below would deadlock with it.
+    started = time.perf_counter()
     quiesce_background_executors()
     with _connect(setup_database_url) as connection:
         _assert_connected_role(connection, SETUP_ROLE)
@@ -996,6 +997,8 @@ def reset_application_tables(setup_database_url: str) -> None:
             and setup_database_url not in _DROPPED_BASELINES
             and _empty_owned_tables_to_baseline(connection, baseline) is None
         ):
+            BASELINE_RESET_SECONDS["reset_application_tables: emptied"] += time.perf_counter() - started
+            BASELINE_RESETS["reset_application_tables: emptied"] += 1
             return
         rows = connection.execute(
             """
@@ -1025,6 +1028,8 @@ def reset_application_tables(setup_database_url: str) -> None:
             for row in rows
         ):
             _reset_generated_preview_storage(connection)
+    BASELINE_RESET_SECONDS["reset_application_tables: truncated"] += time.perf_counter() - started
+    BASELINE_RESETS["reset_application_tables: truncated"] += 1
 
 
 def seed_bootstrap_owner_and_library(setup_database_url: str) -> None:
@@ -1240,6 +1245,8 @@ _VERIFIED_BASELINES: dict[str, _VerifiedBaseline] = {}
 
 # How each reset_to_prepared_baseline ended: "emptied", or the reason it replayed. tests/py/conftest.py reports it.
 BASELINE_RESETS: Counter[str] = Counter()
+# Seconds spent per reset phase, beside BASELINE_RESETS; tests/py/conftest.py reports both.
+BASELINE_RESET_SECONDS: Counter[str] = Counter()
 
 # Everything a test could change in the application schemas that emptying rows would not restore: structure,
 # privileges, code, settings and role membership, plus the migration-owned rows. The ledger rows carry the
@@ -1636,6 +1643,7 @@ def reset_to_prepared_baseline(setup_database_url: str, runtime_database_url: st
     otherwise the owned rows are emptied back to the replay's state and the bootstrap owner and library seeded
     again. Tests whose subject is migration behavior keep drop_application_schemas and their own replays."""
     baseline = _VERIFIED_BASELINES.get(setup_database_url)
+    started = time.perf_counter()
     if baseline is None:
         replay_reason = "first"
     elif setup_database_url in _DROPPED_BASELINES:
@@ -1645,16 +1653,25 @@ def reset_to_prepared_baseline(setup_database_url: str, runtime_database_url: st
         quiesce_background_executors()
         with _connect(setup_database_url) as connection:
             _assert_connected_role(connection, SETUP_ROLE)
+            mark = time.perf_counter()
+            BASELINE_RESET_SECONDS["setup: quiesce and connect"] += mark - started
             replay_reason = _empty_owned_tables_to_baseline(connection, baseline)
+            BASELINE_RESET_SECONDS["setup: empty owned tables"] += time.perf_counter() - mark
+            mark = time.perf_counter()
             if replay_reason is None and not _matches_verified_baseline(connection, baseline):
                 replay_reason = "catalog or migration-owned rows"
             if replay_reason is None:
                 _restart_standalone_sequences(connection)
+            BASELINE_RESET_SECONDS["setup: verify baseline"] += time.perf_counter() - mark
         if replay_reason is None:
+            mark = time.perf_counter()
             seed_bootstrap_owner_and_library(setup_database_url)
+            BASELINE_RESET_SECONDS["setup: seed owner and library"] += time.perf_counter() - mark
             BASELINE_RESETS["emptied"] += 1
             return
     BASELINE_RESETS[f"replayed: {replay_reason}"] += 1
+    mark = time.perf_counter()
     drop_application_schemas(setup_database_url)
     prepare_isolated_database(setup_database_url, runtime_database_url)
     _record_verified_baseline(setup_database_url)
+    BASELINE_RESET_SECONDS["setup: replay"] += time.perf_counter() - mark

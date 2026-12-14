@@ -10,6 +10,7 @@ import tempfile
 import time
 import urllib.request
 import uuid
+from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlparse
@@ -441,13 +442,28 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     _report_pytest_cleanup("phase-sessionfinish-end")
 
 
+_PHASE_SECONDS: Counter = Counter()
+
+
+def pytest_runtest_logreport(report) -> None:
+    _PHASE_SECONDS[report.when] += report.duration
+
+
 def pytest_terminal_summary(terminalreporter) -> None:
+    terminalreporter.write_line(
+        "pytest phase seconds: " + ", ".join(f"{name} {value:.1f}" for name, value in sorted(_PHASE_SECONDS.items()))
+    )
     """How the shared migrated baseline served this run: resets that only emptied rows, and replays by reason."""
     isolated_postgres = sys.modules.get("tests.e2e.support.isolatedPostgres")
     resets = getattr(isolated_postgres, "BASELINE_RESETS", None)
     if resets:
         terminalreporter.write_line(
             "isolated Postgres baseline resets: " + ", ".join(f"{name} {count}" for name, count in sorted(resets.items()))
+        )
+    seconds = getattr(isolated_postgres, "BASELINE_RESET_SECONDS", None)
+    if seconds:
+        terminalreporter.write_line(
+            "isolated Postgres reset seconds: " + ", ".join(f"{name} {value:.1f}" for name, value in sorted(seconds.items()))
         )
 
 

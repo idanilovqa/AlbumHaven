@@ -484,3 +484,138 @@ def test_placeholder_tags_reach_the_resolver_filled_from_file_names_and_flagged_
     with isolatedPostgres._connect(setup_url) as connection:
         assert connection.execute("select updated_at from library.local_album_filename_evidence"
                                   " where album_key = 'rel-untagged'").fetchone()["updated_at"] == stored["updated_at"]
+
+
+def test_an_albums_leftover_song_sets_are_stored_with_its_decision_and_cleared_by_an_empty_list(monkeypatch):
+    """LOCAL EXTRAS: record() writes each album's leftover sets in the album row's transaction; an
+    album outcome without the list leaves its stored sets alone, an empty list clears them."""
+    from music_app.services.album_local_extras import album_leftovers
+
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where id = %s",
+                                        (albums["cedar"],)).fetchone()["library_id"]
+        track_ids = [row["id"] for row in connection.execute(
+            "select id from library.local_tracks where album_id = %s order by id", (albums["cedar"],))]
+    state = {"leftovers": [{"folder": "Amber Cedar/Bonus", "outcome": "none", "track_ids": track_ids[1:],
+                            "signals": [], "diagnostic": None, "observed_at": NOW}]}
+
+    def outcome(context):
+        result = _outcome(context)
+        for album in result["albums"]:
+            if album["state"] == "release" and state["leftovers"] is not None:
+                album["leftovers"] = state["leftovers"]
+        return result
+
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: outcome(context))
+    clock = {"now": NOW}
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(),
+                                                 now=lambda: clock["now"])
+
+    def run():
+        repository.enqueue(reason="test", observed_at=clock["now"], local_artist_id=ids["amber"], force=True)
+        processor.process_next(worker_id="w")
+        clock["now"] += timedelta(minutes=1)
+        with isolatedPostgres._connect(setup_url) as connection:
+            return {key: [(row["folder"], row["outcome"], row["track_ids"]) for row in rows]
+                    for key, rows in album_leftovers(connection, library_id, ["rel-cedar", "rel-harbor"]).items()}
+
+    assert run() == {"rel-cedar": [("Amber Cedar/Bonus", "none", track_ids[1:])]}
+    state["leftovers"] = None  # not computed this time: the stored sets stay
+    assert run() == {"rel-cedar": [("Amber Cedar/Bonus", "none", track_ids[1:])]}
+    state["leftovers"] = []
+    assert run() == {}
+
+
+def test_each_track_reaches_the_matcher_with_its_folder_under_the_library_root_and_never_its_path(monkeypatch):
+    from psycopg.types.json import Jsonb
+
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where id = %s",
+                                        (albums["cedar"],)).fetchone()["library_id"]
+        root_id = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+            " values (%s, '/music-root/', 'main_library', true) returning id", (library_id,)).fetchone()["id"]
+        for track_key, path in (("rel-cedar-1", "/music-root/Amber/Cedar/01.flac"),
+                                ("rel-cedar-2", "/music-root/Amber/Cedar/Bonus/02.flac"),
+                                ("rel-harbor-1", "/music-root/03.flac")):
+            connection.execute(
+                "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+                " select id, %s, %s, %s from library.local_tracks where track_key = %s",
+                (root_id, path, Jsonb({"scan_cache": {"stale": False}}), track_key))
+    seen = {}
+
+    def outcome(context):
+        for album in context["albums"]:
+            for track in album["tracks"]:
+                seen[(album["title"], track["track_number"])] = track
+        return _outcome(context)
+
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: outcome(context))
+    repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
+    MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(),
+                                     now=lambda: NOW).process_next(worker_id="w")
+
+    assert {key: track.get("folder") for key, track in seen.items()} == {
+        ("Amber Cedar", 1): "Amber/Cedar", ("Amber Cedar", 2): "Amber/Cedar/Bonus",
+        ("Harbor Field", 1): ".", ("Harbor Field", 2): None}
+    assert not any("music-root" in str(track) for track in seen.values())
+
+
+def test_an_edition_disc_sets_edition_is_stored_with_its_media_so_the_disc_shows_its_title(monkeypatch):
+    """LOCAL EXTRAS: an edition_disc set names a disc of another edition; that edition's release is
+    stored with its media, so Album Details reads "CD N • <medium title>" by key."""
+    from music_app.services.album_local_extras import album_leftovers
+
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    edition = "00000000-0000-4000-8000-00000000e2e2"
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where id = %s",
+                                        (albums["cedar"],)).fetchone()["library_id"]
+
+    class Client:
+        def get_json(self, *args, **kwargs):
+            return None, {}
+
+        def search_recordings(self, title, artists):
+            return {"classification": "complete",
+                    "recordings": [{"id": None, "title": title, "artist_mbids": artists, "release_mbids": [edition]}]}
+
+        def lookup_release_tracklist(self, mbid):
+            return {"classification": "complete", "release": {
+                "id": edition, "title": "Amber Cedar (Deluxe)", "status": "Official", "release_group_id": GROUP,
+                "artist_credit": [], "media": [
+                    {"position": 1, "title": None, "tracks": []},
+                    {"position": 2, "title": "Bonus Disc", "tracks": self.songs}]}}
+
+    client = Client()
+
+    def outcome(context):
+        result = _outcome(context)
+        cedar = next(album for album in context["albums"] if album["title"] == "Amber Cedar")
+        for track in cedar["tracks"]:
+            track["folder"] = "Amber Cedar/Bonus"
+        client.songs = [{"position": n, "title": track["title"],
+                         "length": int(track["duration_seconds"] * 1000) if track.get("duration_seconds") else None}
+                        for n, track in enumerate(cedar["tracks"], start=1)]
+        module._add_leftovers(context, context["albums"], result, client)
+        return result
+
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: outcome(context))
+    repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
+    MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(),
+                                     now=lambda: NOW).process_next(worker_id="w")
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        rows = album_leftovers(connection, library_id, ["rel-cedar"])["rel-cedar"]
+        stored = connection.execute(
+            "select release_group_mbid::text as group_mbid, media from integration.musicbrainz_releases"
+            " where mbid = %s", (edition,)).fetchone()
+    assert [(row["outcome"], str(row["release_mbid"]), row["disc_position"]) for row in rows] == [
+        ("edition_disc", edition, 2)]
+    assert stored["group_mbid"] == GROUP
+    assert [(medium["position"], medium["title"]) for medium in stored["media"]] == [(1, None), (2, "Bonus Disc")]

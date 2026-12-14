@@ -40,7 +40,8 @@ SWAPPED = [*range(10), 11, 10]
 # Pairing -------------------------------------------------------------------------------
 
 def test_the_same_order_is_order_exact_with_no_pairing_to_store():
-    assert pair_tracks(_local(), _release(CHOSEN)) == {"quality": "order_exact", "pairing": [], "aligned": 12}
+    assert pair_tracks(_local(), _release(CHOSEN)) == {"quality": "order_exact", "pairing": [], "aligned": 12,
+                                                       "unpaired": []}
 
 
 def test_dream_evil_the_mirror_pairs_by_content_not_by_position():
@@ -65,7 +66,8 @@ def test_near_equal_durations_without_a_title_match_are_ambiguous():
     release = _release(CHOSEN)
     for index in (10, 11):
         release["media"][0]["tracks"][index]["length"] = seconds[21 - index] * 1000
-    assert pair_tracks(local, release) == {"quality": "ambiguous", "pairing": [], "aligned": 10}
+    assert pair_tracks(local, release) == {"quality": "ambiguous", "pairing": [], "aligned": 10,
+                                           "unpaired": [10, 11]}
 
 
 def test_a_title_mismatch_with_no_duration_within_tolerance_is_ambiguous_too():

@@ -69,6 +69,11 @@ class GeneratedPreviewRelocationWorker:
         self._thread.start()
         self.wake()
 
+    @property
+    def running(self) -> bool:
+        """Whether this worker moves previews. A host may switch relocation off by never starting it."""
+        return self._thread is not None and self._thread.is_alive()
+
     def wake(self) -> None:
         self._wake_requested.set()
 

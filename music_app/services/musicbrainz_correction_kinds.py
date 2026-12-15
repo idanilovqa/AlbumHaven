@@ -24,7 +24,7 @@ KINDS = (
     "case", "spacing", "case_spacing", "punctuation", "accents", "small_edit", "edition_suffix",
     "track_title", "album_title", "track_artist_renamed", "track_artist_joined", "album_artist_renamed",
     "album_artist_joined", "leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc",
-    "original_year", "track_order",
+    "original_year", "track_order", "part_number",
 )
 # Spelling alone: all a credited album artist may give way to.
 _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit"})
@@ -368,18 +368,29 @@ def _part(pattern: re.Pattern[str], text: object) -> tuple[list[str], str] | Non
     return (_title_words(found.group("base")), _title_word(found.group("number"))) if found else None
 
 
+def _bare_suites(titles: object) -> set[tuple[str, ...]]:
+    """The suites numbered bare among titles: two or more sharing a title before "(1)", "(2)"…, numbered from 1
+    (owner, 2026-12-15). A lone "Song (2)" (a second take) is not a suite."""
+    numbers: dict[tuple[str, ...], set[str]] = {}
+    for title in titles:
+        if found := _part(_BARE_PART, title):
+            numbers.setdefault(tuple(found[0]), set()).add(found[1])
+    return {base for base, found in numbers.items() if len(found) > 1 and "1" in found}
+
+
 def numbers_parts_bare(media: object) -> bool:
-    """Whether a release numbers a suite's parts bare: two or more tracks of a medium sharing a title before
-    "(1)", "(2)"…, numbered from 1 (owner, 2026-12-15: MusicBrainz should name them "Part 1"). A lone
-    "Song (2)" (a second take) is not a suite."""
-    for medium in media or ():
-        numbers: dict[tuple[str, ...], set[str]] = {}
-        for track in medium.get("tracks") or ():
-            if found := _part(_BARE_PART, track.get("title")):
-                numbers.setdefault(tuple(found[0]), set()).add(found[1])
-        if any(len(found) > 1 and "1" in found for found in numbers.values()):
-            return True
-    return False
+    """Whether a release numbers a suite's parts bare in one of its media: MusicBrainz should name them "Part 1"."""
+    return any(_bare_suites(track.get("title") for track in medium.get("tracks") or ()) for medium in media or ())
+
+
+def _named_part(title: object, suites: set[tuple[str, ...]]) -> str | None:
+    """A bare-numbered part of one of the album's suites as a named part ("Titania (1)" is "Titania: Part 1"), the
+    form the owner chose (2026-12-15); None for any other title."""
+    found = _part(_BARE_PART, title)
+    if found is None or tuple(found[0]) not in suites:
+        return None
+    named = _BARE_PART.match(str(title or "").strip())
+    return f"{named.group('base')}: Part {int(named.group('number'))}" if named else None
 
 
 def _part_to_bare_number(current: object, proposed: object) -> bool:
@@ -550,8 +561,14 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             copies.add(copy)
             pairs.append((copy[0], copy[1], local, remote))
     compared_titles = len(pairs)
+    local_suites = _bare_suites(local.get("title") for local in album.get("tracks") or ())
     for disc, number, local, remote in pairs:
-        add("title", disc, number, local.get("title"), remote.get("title"), remote=remote, local=local)
+        named = _named_part(local.get("title"), local_suites)
+        if named and (_part(_BARE_PART, remote.get("title")) == _part(_BARE_PART, local.get("title"))
+                      or not _differs(local.get("title"), remote.get("title"))):
+            add("title", disc, number, local.get("title"), named, "part_number")
+        else:
+            add("title", disc, number, local.get("title"), remote.get("title"), remote=remote, local=local)
         credit = remote.get("artist_credit") or []
         # Owner, 2026-12-14: "Various Artists" names no one; a track takes only its own artist, and
         # keeps its tag where the credit is only another form of it ("LBN" for "Long Band Name").

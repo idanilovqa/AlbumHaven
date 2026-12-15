@@ -110,6 +110,7 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   disc_split: 'Disc of a split album', bonus_disc: 'Bonus disc of the edition', original_year: 'Original release year',
   // Approved 2026-11-21; one proposal per album, decided from any of its rows (owner T2, Q2).
   track_order: 'MusicBrainz: track order differs',
+  part_number: 'Part number named',
   whole_album: 'Whole albums to review',
 });
 const MUSICBRAINZ_ROW_STATES = Object.freeze({

@@ -825,3 +825,19 @@ def test_a_disc_already_numbered_as_the_release_numbers_it_proposes_no_disc_numb
              "media": [{"position": 2, "tracks": [{"position": 1, "title": "Overture", "artist_credit": [{"name": "Band"}]}]}]}
     album["tracks"][0]["disc_number"] = 2
     assert _rows(album) == []
+
+
+def test_a_suites_parts_numbered_bare_are_proposed_as_named_parts_waiting_for_approval():
+    # Owner, 2026-12-15 ("Let's do recommended"): "Titania (1)" becomes "Titania: Part 1", whatever MusicBrainz numbers.
+    suite = ["Titania (1)", "Titania (2)", "Oberon"]
+    for remote in (suite, ["Titania (1)", "Titania (2)", "Oberon"]):
+        assert _rows(_album(suite, remote, pairing=ORDER_EXACT)) == [
+            ("title", 1, "Titania: Part 1", "part_number", "review"), ("title", 2, "Titania: Part 2", "part_number", "review")]
+    # A release naming its parts is proposed as it writes them.
+    assert [row[2] for row in _rows(_album(suite[:2], ["Titania, Part 1", "Titania, Part 2"], pairing=ORDER_EXACT))] == [
+        "Titania, Part 1", "Titania, Part 2"]
+
+
+def test_a_lone_second_take_or_a_run_not_from_1_keeps_its_number():
+    assert _rows(_album(["Love Song", "Love Song (2)"], ["Love Song", "Love Song (2)"], pairing=ORDER_EXACT)) == []
+    assert _rows(_album(["Suite (2)", "Suite (3)"], ["Suite (2)", "Suite (3)"], pairing=ORDER_EXACT)) == []

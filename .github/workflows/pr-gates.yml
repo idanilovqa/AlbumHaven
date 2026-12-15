@@ -770,6 +770,7 @@ jobs:
           for ($worker = 1; $worker -lt $workers; $worker++) {
             $port = 55440 + $worker
             $root = "${{ runner.temp }}\album-haven-worker-postgres-w$worker"
+            New-Item -ItemType Directory -Path $root | Out-Null
             $env:PGPASSWORD = $adminSecret
             & "$env:PGBIN\pg_basebackup.exe" -h 127.0.0.1 -p $servicePort -U postgres -w -D "$root\data" -X stream -c fast
             if ($LASTEXITCODE -ne 0) { throw "pg_basebackup for worker $worker failed with exit code $LASTEXITCODE." }

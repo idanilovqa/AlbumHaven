@@ -17,7 +17,7 @@ import psycopg.rows
 import pytest
 
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
-from tests.py.test_problematic_index_two_writers_postgres import _Writer, library  # noqa: F401 (live fixture)
+from tests.py.test_problematic_index_two_writers_postgres import HOLD_INVENTORY_PUBLICATION, _Writer, library  # noqa: F401 (live fixture)
 
 ANSWER_SECONDS = 1.0
 
@@ -499,3 +499,29 @@ def test_an_intent_a_drain_could_not_apply_once_the_lock_was_free_is_stuck_after
     assert set(failed) == set(keys)
     assert {item["failure_kind"] for item in failed.values()} == {"stuck"}
     assert _shown(library) == set(), "a stuck intent is no longer shown as made"
+
+
+def test_another_databases_holder_of_the_same_lock_key_does_not_hold_this_library(library, monkeypatch):
+    """Advisory locks are server-wide: the same key held in another database on the server is not this
+    library's publication, so a waiting intent's clock still starts."""
+    from music_app.services import ignored_repair_intents, rule_state_postgres
+    from tests.py.another_database import connect_to_another_database
+
+    monkeypatch.setattr(ignored_repair_intents, "queue_drain", lambda _config: None)
+    save = library.save()
+    try:
+        assert _answered(lambda: _ignore(library, _keys(library))) == "pending"
+    finally:
+        save.rollback()
+        save.close()
+    with connect_to_another_database(library.fixture.setup_url) as other:
+        other.execute(HOLD_INVENTORY_PUBLICATION)
+        with psycopg.connect(library.fixture.runtime_url) as connection:
+            assert rule_state_postgres.fail_stuck_ignored_repair_intents(connection, STALL_SECONDS) == []
+            connection.commit()
+        other.rollback()
+    with psycopg.connect(library.fixture.setup_url) as connection:
+        waiting = connection.execute("select count(*), count(due_since) from library.ignored_repair_intents "
+                                     "where failed_at is null").fetchone()
+    assert waiting[0] > 0 and waiting == (waiting[0], waiting[0]), (
+        f"{waiting[0]} waiting intents, {waiting[1]} with their clock started")

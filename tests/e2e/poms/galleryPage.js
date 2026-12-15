@@ -116,6 +116,15 @@ export function hasSettledVirtualGalleryMeasurement(args = {}) {
   const latestMeasurement = diagnostics?.latestMeasurement;
   const renderGeneration = Number(latestRender?.renderGeneration || 0);
   const scrollRenderOwner = Number(latestScroll?.renderRafOwner || 0);
+  if (args.atCurrentWidth) {
+    // A new gallery width is laid out a frame or two after the resize (a ResizeObserver, then an animation frame),
+    // and that layout moves the scroll position to keep the top card in place. Until the grid has applied a layout
+    // at the gallery's current width and measured it since, that move is still to come.
+    const resize = diagnostics?.lastByType?.['resize-applied'];
+    const measured = diagnostics?.lastByType?.['measure-completed'];
+    if (!resize || Number(resize.layoutWidth) !== Math.max(1, gallery.clientWidth - 4)
+      || !(Number(measured?.sequence || 0) > Number(resize.sequence || 0))) return false;
+  }
   return Boolean(latestMeasurement)
     && latestMeasurement.changed === false
     && scrollRenderOwner > 0
@@ -1806,11 +1815,13 @@ export class GalleryPage extends BasePage {
     }, this.galleryScrollSelector);
   }
 
+  // `atCurrentWidth`: after a viewport resize, also wait for the layout at the gallery's new width.
   async waitForVirtualGalleryMeasurementSettled(options = {}) {
     await this.waitForPageCondition(hasSettledVirtualGalleryMeasurement, {
       timeout: options.timeout || 5000,
     }, {
       galleryScrollSelector: this.galleryScrollSelector,
+      atCurrentWidth: options.atCurrentWidth === true,
     });
   }
 

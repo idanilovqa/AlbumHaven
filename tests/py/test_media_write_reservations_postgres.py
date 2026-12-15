@@ -45,6 +45,7 @@ def _advisory_locks(fixture) -> int:
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         return connection.execute(
             "select count(*) as held from pg_locks where locktype = 'advisory' and granted"
+            " and database = (select oid from pg_database where datname = current_database())"
         ).fetchone()["held"]
 
 

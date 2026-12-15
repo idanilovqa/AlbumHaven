@@ -60,7 +60,8 @@ def seeded(monkeypatch):
         for key, artist, diagnostic in (
             ("lacking", "matched", "no_title_match"), ("waiting", "matched", "budget_exhausted"),
             ("undecided", "matched", None), ("unknown", "unknown", "no_title_match"),
-            ("elsewhere", "other", "no_title_match"),
+            ("elsewhere", "other", "no_title_match"), ("differing", "matched", "tracks_differ"),
+            ("unsure-lacking", "unsure", "title_only"), ("held-lacking", "held", "no_title_match"),
         ):
             albums[key] = connection.execute(
                 "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
@@ -121,7 +122,8 @@ def test_only_this_artists_albums_musicbrainz_lacks_are_asked(seeded):
     _url, repository, artists, albums = seeded
     _job, due = _queue_and_load(repository, artists["matched"])
     assert [(album["id"], album["reason"]) for album in due] == [
-        (albums["lacking"], "no_title_match"), (albums["credited"], "credit_disagrees")]
+        (albums["lacking"], "no_title_match"), (albums["differing"], "musicbrainz_unresolved"),
+        (albums["credited"], "credit_disagrees")]
     assert due[0]["canonical_name"] == "Vela"
     assert due[0]["tracks"][0]["title"] == "Opening"
 
@@ -135,7 +137,7 @@ def test_a_release_decided_for_an_artist_musicbrainz_is_unsure_of_is_cross_check
     _url, repository, artists, albums = seeded
     _job, due = _queue_and_load(repository, artists["unsure"])
     assert [(album["id"], album["reason"], album["canonical_name"]) for album in due] == [
-        (albums["unsure"], "artist_unsure", None)]
+        (albums["unsure-lacking"], "musicbrainz_unresolved", None), (albums["unsure"], "artist_unsure", None)]
 
 
 def test_an_artist_the_owner_holds_for_review_is_never_cross_checked(seeded):
@@ -147,10 +149,10 @@ def test_an_answer_rests_thirty_days(seeded):
     _url, repository, artists, albums = seeded
     _answer(repository, artists["matched"])
     job, due = _queue_and_load(repository, artists["matched"], NOW + timedelta(days=29))
-    assert [album["id"] for album in due] == [albums["credited"]]
+    assert [album["id"] for album in due] == [albums["differing"], albums["credited"]]
     repository.finish(job_id=job["id"], worker_id="worker", state="succeeded", classification="complete",
                       observed_at=NOW + timedelta(days=29))
-    assert len(_queue_and_load(repository, artists["matched"], NOW + timedelta(days=31))[1]) == 2
+    assert len(_queue_and_load(repository, artists["matched"], NOW + timedelta(days=31))[1]) == 3
 
 
 def test_a_retagged_album_is_waiting_again(seeded):
@@ -182,4 +184,33 @@ def test_a_cross_checked_album_keeps_why_it_was_asked(seeded):
     _answer(repository, artists["unsure"])
     with isolatedPostgres._connect(url) as connection:
         stored = connection.execute("select state, reason from library.local_album_discogs_lookups").fetchall()
-    assert [(row["state"], row["reason"]) for row in stored] == [("not_found", "artist_unsure")]
+    assert [(row["state"], row["reason"]) for row in stored] == [("not_found", "musicbrainz_unresolved")]
+
+def test_an_artist_with_an_unresolved_cyrillic_title_naming_a_number_is_compared_again_once(seeded):
+    from pathlib import Path
+
+    url, _repository, _artists, _albums = seeded
+    [migration] = Path(__file__).resolve().parents[2].glob("migrations/postgres/*_compare_cyrillic_number_titles_again.sql")
+    with isolatedPostgres._connect(url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
+        named = {}
+        for key, title in (("numbered", "Двадцать зим"), ("digits", "20 зим"), ("plain", "Тихий свет"),
+                           ("latin", "Twenty Winters")):
+            named[key] = connection.execute(
+                "insert into library.local_artists (library_id, artist_key, name, metadata)"
+                " values (%s, %s, %s, '{}'::jsonb) returning id", (library_id, f"cy-{key}", f"Cy {key}")).fetchone()["id"]
+            connection.execute(
+                "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+                " values (%s, %s, %s, %s, '{}'::jsonb)", (library_id, named[key], f"cy-{key}", title))
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, diagnostic,"
+                " matcher_version, observed_at) values (%s, %s, 'unresolved', 'tracks_differ', 6, %s)",
+                (library_id, f"cy-{key}", NOW))
+        connection.commit()
+        for _run in range(2):
+            connection.execute(migration.read_text(encoding="utf-8"))
+            connection.commit()
+        queued = connection.execute(
+            "select local_artist_id from ops.metadata_enrichment_jobs where reason = 'cyrillic_number_words'"
+            " order by local_artist_id").fetchall()
+    assert [row["local_artist_id"] for row in queued] == sorted([named["numbered"], named["digits"]])

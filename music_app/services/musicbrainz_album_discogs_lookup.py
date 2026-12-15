@@ -17,12 +17,14 @@ from datetime import datetime, timedelta, timezone
 
 from music_app.services.musicbrainz_discogs_fallback import job_retry_delay, search_certain_release
 
-# A search and two releases for each of the two names, so six requests an album.
+# A search and two releases for each of the two names and for the title alone: nine requests.
 MAX_ALBUMS_PER_JOB = 20
 
 
 def lookup_album(album: dict[str, object], *, discogs) -> dict[str, object]:
-    """``found`` with the release, ``not_found``, or why Discogs did not answer."""
+    """``found`` with the release, ``not_found``, or why Discogs did not answer. The local and
+    MusicBrainz names are searched first; then the title alone, for a release Discogs credits
+    in another script, which counts only when its credit names the local artist."""
     names = {}
     for value in (album.get("local_name"), album.get("canonical_name")):
         name = str(value or "").strip()
@@ -32,7 +34,11 @@ def lookup_album(album: dict[str, object], *, discogs) -> dict[str, object]:
     for name in names.values():
         result = search_certain_release(album, artist_name=name, barcode=None, discogs=discogs)
         if result["classification"] != "not_found":
-            break
+            return result
+    local_name = str(album.get("local_name") or "").strip()
+    if local_name:
+        result = search_certain_release(album, artist_name=local_name, barcode=None, discogs=discogs,
+                                        title_alone=True)
     return result
 
 

@@ -577,3 +577,13 @@ def test_a_trailing_format_word_is_no_title_difference():
     # Only a trailing word: a title that is or holds such a word keeps it.
     assert title_agreement("Single", "Lantern") is None
     assert title_agreement("EP Sessions", "Sessions") != "exact"
+
+
+def test_russian_number_words_read_as_digits_in_a_cyrillic_title():
+    from music_app.services.musicbrainz_evidence import title_agreement
+
+    assert title_agreement("20 зим спустя", "Двадцать зим спустя") == "exact"
+    assert title_agreement("Тридцать три зимы", "33 зимы") == "exact"
+    # A Latin title keeps its words: "Sto" or "Tri" is no number there.
+    assert title_agreement("Sto Lanterns", "100 Lanterns") is None
+

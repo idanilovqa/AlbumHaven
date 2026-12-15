@@ -57,7 +57,11 @@ def test_whole_releases_and_pairings_are_columns_and_stale_releases_are_only_mar
         assert f"add column if not exists {column}" in sql
     for column in ("disc_position integer", "signals text[]", "match_quality text", "track_pairing jsonb"):
         assert f"add column if not exists {column}" in sql
-    # Found releases are refreshed lazily: one insert-only mark per artist for the existing job.
-    assert sql.count("insert into ops.metadata_enrichment_jobs") == 1 and "do nothing" in sql
+    # The artist fallback's albums pair the same way (its signals predate 0405).
+    fallback = sql.split("alter table library.local_album_discogs_releases", 1)[1].split(";", 1)[0]
+    for column in ("disc_position integer", "match_quality text", "track_pairing jsonb"):
+        assert f"add column if not exists {column}" in fallback
+    # Found releases are refreshed lazily: insert-only marks per artist for each existing job.
+    assert sql.count("insert into ops.metadata_enrichment_jobs") == 2 and sql.count("do nothing") == 2
     for statement in ("update ", "delete from", "drop table", "drop column"):
         assert statement not in sql

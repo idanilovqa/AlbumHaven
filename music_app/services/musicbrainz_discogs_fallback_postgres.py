@@ -23,6 +23,24 @@ from music_app.services.musicbrainz_release_identity_postgres import EnrichmentJ
 
 JOB_KIND = "discogs_fallback"
 
+_LEASED_JOB = """
+    join ops.metadata_enrichment_jobs jobs
+      on jobs.library_id = active_library.library_id and jobs.id = %(job_id)s
+     and jobs.job_kind = %(job_kind)s and jobs.state = 'leased' and jobs.lease_owner = %(worker_id)s
+    join library.local_artists artists on artists.library_id = jobs.library_id and artists.id = jobs.local_artist_id
+    join library.local_albums albums on albums.library_id = artists.library_id and albums.artist_id = artists.id
+    join lateral (
+      select json_agg(json_build_object('title', tracks.title, 'duration_seconds', tracks.duration_seconds,
+                                        'disc_number', coalesce(nullif(tracks.disc_number, 0), 1),
+                                        'track_number', tracks.track_number)
+                      order by coalesce(nullif(tracks.disc_number, 0), 1), tracks.track_number, tracks.title)
+               as tracks
+      from library.local_tracks tracks
+      where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+      having count(*) > 0
+    ) album_tracks on true
+"""
+
 
 class DiscogsFallbackPostgresRepository(EnrichmentJobQueue):
     job_kind = JOB_KIND
@@ -71,29 +89,55 @@ class DiscogsFallbackPostgresRepository(EnrichmentJobQueue):
     def load_context(self, *, job_id: int, worker_id: str) -> dict[str, object] | None:
         params = {"job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
                   "job_kind": JOB_KIND}
-        sql = _active_library_cte() + """
+        sql = _active_library_cte() + f"""
             select artists.id as local_artist_id, artists.name as local_name,
                    json_agg(json_build_object('id', albums.id, 'title', albums.title, 'year', albums.release_year,
                                               'tracks', album_tracks.tracks) order by albums.title, albums.id) as albums
             from active_library
-            join ops.metadata_enrichment_jobs jobs
-              on jobs.library_id = active_library.library_id and jobs.id = %(job_id)s
-             and jobs.job_kind = %(job_kind)s and jobs.state = 'leased' and jobs.lease_owner = %(worker_id)s
-            join library.local_artists artists on artists.library_id = jobs.library_id and artists.id = jobs.local_artist_id
-            join library.local_albums albums on albums.library_id = artists.library_id and albums.artist_id = artists.id
-            join lateral (
-              select json_agg(json_build_object('title', tracks.title, 'duration_seconds', tracks.duration_seconds,
-                                                'disc_number', coalesce(nullif(tracks.disc_number, 0), 1),
-                                                'track_number', tracks.track_number)
-                              order by coalesce(nullif(tracks.disc_number, 0), 1), tracks.track_number, tracks.title)
-                       as tracks
-              from library.local_tracks tracks
-              where tracks.library_id = albums.library_id and tracks.album_id = albums.id
-              having count(*) > 0
-            ) album_tracks on true
+            {_LEASED_JOB}
             group by artists.id, artists.name;
         """
         return self._one(sql, params) or None
+
+    def stale_releases(self, *, job_id: int, worker_id: str, observed_at: datetime) -> list[dict[str, object]]:
+        """The leased artist's albums whose Discogs release was found before it was kept whole, or
+        without its pairing (0405), while the artist's Discogs answer is current: each is fetched
+        again by its id. An answer older than 30 days gets the whole fallback instead."""
+        params = {"job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
+                  "job_kind": JOB_KIND, "observed_at": _aware_utc(observed_at),
+                  "details_version": RELEASE_DETAILS_VERSION}
+        sql = _active_library_cte() + f"""
+            select albums.id, albums.title, albums.release_year as year, artists.name as local_name,
+                   stored.discogs_release_id as known_release_id, album_tracks.tracks
+            from active_library
+            {_LEASED_JOB}
+            join library.local_artist_discogs_identities answer
+              on answer.library_id = jobs.library_id and answer.local_artist_id = jobs.local_artist_id
+             and answer.observed_at >= %(observed_at)s - interval '30 days'
+            join library.local_album_discogs_releases stored
+              on stored.library_id = albums.library_id and stored.album_key = albums.album_key
+            join integration.discogs_releases releases on releases.id = stored.discogs_release_id
+            where stored.match_quality is null or releases.details_version < %(details_version)s
+            order by albums.id;
+        """
+        with self._connect(self._database_url) as connection:
+            albums = [_row_mapping(row) for row in connection.execute(sql, params).fetchall()]
+        for album in albums:
+            if isinstance(album.get("tracks"), str):
+                album["tracks"] = json.loads(album["tracks"])
+        return albums
+
+    def refresh_release(self, *, job_id: int, worker_id: str, album: dict[str, object], found: dict[str, object],
+                        observed_at: datetime) -> None:
+        """A stale album's release, fetched again: stored whole, with how its tracks pair."""
+        observed = _aware_utc(observed_at)
+        params = {"job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
+                  "job_kind": JOB_KIND, "album_id": _positive_id(album["id"]), "observed_at": observed,
+                  "discogs_release_id": int(found["discogs_release_id"]), **_pairing_params(found)}
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                upsert_discogs_release(connection, found, observed)
+                connection.execute(_REFRESH, params)
 
     def record(self, *, job_id: int, worker_id: str, outcome: dict[str, object], observed_at: datetime) -> bool:
         """Store the outcome; True when the artist's MusicBrainz match was queued again."""
@@ -113,7 +157,10 @@ class DiscogsFallbackPostgresRepository(EnrichmentJobQueue):
                                    "discogs_release_id": int(album["discogs_release_id"]),
                                    "discogs_master_id": album.get("discogs_master_id"),
                                    "signals": list(album.get("signals") or []),
-                                   "track_sections": album.get("track_sections") or []} for album in albums]),
+                                   "track_sections": album.get("track_sections") or [],
+                                   "disc_position": album.get("disc_position"),
+                                   "match_quality": album.get("match_quality"),
+                                   "track_pairing": album.get("track_pairing") or []} for album in albums]),
         }
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
@@ -147,6 +194,12 @@ def upsert_discogs_release(connection, album: dict[str, object], observed: datet
         "labels": json.dumps(album.get("labels") or []), "country": _bounded_text(album.get("country"), 128) or None,
         "formats": json.dumps(album.get("formats") or []), "released": album.get("released"),
         "details_version": RELEASE_DETAILS_VERSION, "observed_at": observed})
+
+
+def _pairing_params(album: dict[str, object]) -> dict[str, object]:
+    return {"disc_position": album.get("disc_position"), "signals": list(album.get("signals") or []),
+            "match_quality": album.get("match_quality"), "track_pairing": json.dumps(album.get("track_pairing") or []),
+            "track_sections": json.dumps(album.get("track_sections") or [])}
 
 
 def _year(value: object) -> str | None:
@@ -216,18 +269,21 @@ _RECORD = _active_library_cte() + """
       from (select count(*) from removed_albums) settled
       cross join jsonb_to_recordset(%(albums)s::jsonb)
         as rows(local_album_id bigint, discogs_release_id bigint, discogs_master_id bigint, signals text[],
-                track_sections jsonb)
+                track_sections jsonb, disc_position integer, match_quality text, track_pairing jsonb)
       join artist_albums on artist_albums.id = rows.local_album_id
     ), stored_albums as (
       insert into library.local_album_discogs_releases (
-        library_id, album_key, discogs_release_id, discogs_master_id, signals, track_sections, observed_at,
-        created_at, updated_at)
+        library_id, album_key, discogs_release_id, discogs_master_id, signals, track_sections, disc_position,
+        match_quality, track_pairing, observed_at, created_at, updated_at)
       select library_id, album_key, discogs_release_id, discogs_master_id, coalesce(signals, '{}'::text[]),
-             coalesce(track_sections, '[]'::jsonb), %(observed_at)s, %(observed_at)s, %(observed_at)s
+             coalesce(track_sections, '[]'::jsonb), disc_position, match_quality, coalesce(track_pairing, '[]'::jsonb),
+             %(observed_at)s, %(observed_at)s, %(observed_at)s
       from incoming
       on conflict (library_id, album_key) do update
       set discogs_release_id = excluded.discogs_release_id, discogs_master_id = excluded.discogs_master_id,
-          signals = excluded.signals, track_sections = excluded.track_sections, observed_at = excluded.observed_at,
+          signals = excluded.signals, track_sections = excluded.track_sections,
+          disc_position = excluded.disc_position, match_quality = excluded.match_quality,
+          track_pairing = excluded.track_pairing, observed_at = excluded.observed_at,
           updated_at = excluded.updated_at
       returning 1
     ), cleared_flag as (
@@ -258,4 +314,20 @@ _RECORD = _active_library_cte() + """
     select (select count(*) from identity) as identity, (select count(*) from stored_albums) as albums,
            (select count(*) from cleared_flag) + (select count(*) from raised_flag) as flags,
            exists (select 1 from requeued) as requeued;
+"""
+
+# One album of the leased artist, still naming the release it was found with.
+_REFRESH = _active_library_cte() + """
+    update library.local_album_discogs_releases stored
+    set disc_position = %(disc_position)s, signals = %(signals)s::text[], match_quality = %(match_quality)s,
+        track_pairing = %(track_pairing)s::jsonb, track_sections = %(track_sections)s::jsonb,
+        updated_at = %(observed_at)s
+    from active_library
+    join ops.metadata_enrichment_jobs jobs
+      on jobs.library_id = active_library.library_id and jobs.id = %(job_id)s
+     and jobs.job_kind = %(job_kind)s and jobs.state = 'leased' and jobs.lease_owner = %(worker_id)s
+    join library.local_albums albums
+      on albums.library_id = jobs.library_id and albums.artist_id = jobs.local_artist_id and albums.id = %(album_id)s
+    where stored.library_id = albums.library_id and stored.album_key = albums.album_key
+      and stored.discogs_release_id = %(discogs_release_id)s;
 """

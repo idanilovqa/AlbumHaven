@@ -368,3 +368,18 @@ def test_an_album_without_an_artist_or_an_album_artist_tag_is_never_asked(seeded
     url, repository, _artists, _albums = seeded
     album_id = _artistless(url, "nameless", decided=False, album_artist=None)
     assert repository.enqueue(local_album_id=album_id, reason="test", observed_at=NOW) == 0
+
+
+def test_one_reader_gives_a_lookups_discogs_match_in_the_shared_shape(seeded):
+    from music_app.services.discogs_album_matches_postgres import load_discogs_album_matches
+
+    url, repository, artists, _albums = seeded
+    _answer(repository, artists["matched"], found=_FOUND)
+    with isolatedPostgres._connect(url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
+        matches = load_discogs_album_matches(connection, library_id=library_id, album_keys=["dl-lacking", "dl-agreed"])
+    assert list(matches) == ["dl-lacking"]
+    match = matches["dl-lacking"]
+    assert (match["source"], match["discogs_release_id"], match["match_quality"], match["signals"]) == (
+        "lookup", 600, "order_exact", ["track_count", "track_list"])
+    assert match["release"]["extraartists"] == _FOUND["extraartists"] and match["release"]["released"] == "2010-03"

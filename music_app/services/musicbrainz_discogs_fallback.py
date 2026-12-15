@@ -16,6 +16,7 @@ matcher still has to prove on album evidence. Nothing writes media tags.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 
 from music_app.services.discogs_metadata import DiscogsMetadataClient
@@ -300,18 +301,43 @@ class DiscogsFallbackProcessor:
         if not job:
             return {"processed": False, "state": "idle"}
         job_id, attempts = int(job["id"]), int(job.get("attempt_count") or 0)
+        stale = self._repository.stale_releases(job_id=job_id, worker_id=worker_id, observed_at=observed_at)
+        if stale:
+            return self._refresh(job_id, attempts, worker_id, stale, observed_at)
         context = self._repository.load_context(job_id=job_id, worker_id=worker_id) or {}
         outcome = resolve_with_discogs(context, discogs=self._discogs, musicbrainz=self._musicbrainz)
         classification = str(outcome.get("classification") or "provider_unavailable")
         if classification not in {"found", "not_found"}:
-            delay = job_retry_delay(classification, attempts=attempts, max_attempts=self._max_attempts)
-            exhausted = delay is None
-            self._repository.finish(job_id=job_id, worker_id=worker_id, state="exhausted" if exhausted else "retry_wait",
-                                    classification=classification, observed_at=observed_at,
-                                    retry_at=None if exhausted else observed_at + delay)
-            return {"processed": True, "state": "exhausted" if exhausted else "retry_wait",
-                    "classification": classification, "job_id": job_id}
+            return self._retry(job_id, attempts, worker_id, classification, observed_at)
         self._repository.record(job_id=job_id, worker_id=worker_id, outcome=outcome, observed_at=observed_at)
         self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", classification=classification,
                                 observed_at=observed_at)
         return {"processed": True, "state": "succeeded", "job_id": job_id}
+
+    def _refresh(self, job_id, attempts, worker_id, stale, observed_at) -> dict[str, object]:
+        """Releases found before they were kept whole (0405), each fetched again by its id. One
+        the album no longer certainly is stays as it was, for the next whole fallback."""
+        refreshed = 0
+        for album in stale:
+            result = refresh_certain_release(album, release_id=int(album["known_release_id"]), discogs=self._discogs)
+            classification = str(result["classification"])
+            if classification not in {"found", "not_found"}:
+                return self._retry(job_id, attempts, worker_id, classification, observed_at)
+            if classification == "found":
+                self._repository.refresh_release(job_id=job_id, worker_id=worker_id, album=album,
+                                                 found=result["album"], observed_at=observed_at)
+                refreshed += 1
+        self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", classification="complete",
+                                observed_at=observed_at)
+        logging.getLogger(__name__).info("Discogs fallback releases fetched again: %d of %d (job %d).",
+                                         refreshed, len(stale), job_id)
+        return {"processed": True, "state": "succeeded", "job_id": job_id, "refreshed": refreshed}
+
+    def _retry(self, job_id, attempts, worker_id, classification, observed_at) -> dict[str, object]:
+        delay = job_retry_delay(classification, attempts=attempts, max_attempts=self._max_attempts)
+        exhausted = delay is None
+        self._repository.finish(job_id=job_id, worker_id=worker_id, state="exhausted" if exhausted else "retry_wait",
+                                classification=classification, observed_at=observed_at,
+                                retry_at=None if exhausted else observed_at + delay)
+        return {"processed": True, "state": "exhausted" if exhausted else "retry_wait",
+                "classification": classification, "job_id": job_id}

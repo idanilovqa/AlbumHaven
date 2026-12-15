@@ -20,8 +20,10 @@ def _ci_shard_count() -> int:
     return len(shards)
 
 
-def test_the_pr_pipeline_runs_twelve_python_shards_within_the_thirty_minute_step():
-    assert _ci_shard_count() == 12
+def test_the_pr_pipeline_runs_eight_python_shards_of_three_workers_within_the_thirty_minute_step():
+    assert _ci_shard_count() == 8
+    assert "PYTEST_WORKERS: 3" in _python_job()
+    assert "-n $env:PYTEST_WORKERS --dist worksteal" in _python_job()
     assert "timeout-minutes: 30" in _python_job()
 
 
@@ -84,3 +86,19 @@ def test_refreshed_weights_split_off_tests_by_median_and_weigh_each_unit_by_its_
         "tests/py/test_a.py": 4.0,
         "tests/py/test_b.py": 1.0,
     }
+
+
+def test_each_worker_part_starts_with_its_planned_heavy_units_and_keeps_every_test_once():
+    item_units = ["light.py"] * 9 + ["heavy-a.py"] * 2 + ["heavy-b.py"] + ["small.py"] * 4
+    weights = {"light.py": 9.0, "heavy-a.py": 60.0, "heavy-b.py": 50.0, "small.py": 4.0}
+
+    order = pytest_shards.worker_order(item_units, weights, 2)
+
+    assert sorted(order) == list(range(len(item_units)))
+    first_size = len(item_units) // 2
+    assert [item_units[index] for index in order[:2]] == ["heavy-a.py", "heavy-a.py"]
+    assert item_units[order[first_size]] == "heavy-b.py"
+
+
+def test_one_worker_keeps_the_collection_order():
+    assert pytest_shards.worker_order(["b.py", "a.py", "b.py"], {"a.py": 1.0, "b.py": 9.0}, 1) == [0, 1, 2]

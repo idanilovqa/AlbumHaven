@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.88 - 2026-12-14
+
+- Diagnostics only, no change to how saves behave: the Edit Tags save-timings log line now also reports garbage-collector pauses (full passes and their milliseconds) during the save and in the step they fell in, so the slow first save after start (FTC-TAGS-031P) can be traced to its cause.
+
 ## 0.12.87 - 2026-12-14
 
 - Tests only, no change to the app: the album-source cases (FTC-ALBUM-DETAILS-023 and the other cases in that file) no longer time out at random while they wait for the cover pass after a full rescan. The test marks every other album as recently searched, so the rescan searches only the case's own albums. The test app's start-up seed now keeps those marks; this change writes them once the app has started, and also marks the albums the rescan adds from files already on disk, keyed from their files with the app's own reader. Before, the rescan searched those albums at the test provider's pace of about 3 seconds each. After each rescan, the case fails and names any other album the cover pass searched. The wait time is unchanged.

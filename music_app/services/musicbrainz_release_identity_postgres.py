@@ -166,6 +166,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                    remote.canonical_name,
                    json_agg(json_build_object(
                      'id', albums.id, 'title', albums.title, 'year', albums.release_year, 'tracks', album_tracks.tracks,
+                     'duplicate_of', nullif(albums.metadata -> 'stray_duplicate_of', 'null'::jsonb),
                      'filename_evidence', case when evidence.id is not null then json_build_object(
                        'state', evidence.state, 'parsed_album', evidence.parsed_album,
                        'parsed_year', evidence.parsed_year, 'tracks', evidence.tracks) end)

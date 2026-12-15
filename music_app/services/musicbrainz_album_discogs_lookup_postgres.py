@@ -19,7 +19,8 @@ from music_app.services.musicbrainz_enrichment_postgres import (
 from music_app.services.musicbrainz_release_identity_postgres import EnrichmentJobQueue, _job_albums_sql
 
 JOB_KIND = "album_discogs_lookup"
-# A matched band has no release of this title. "Waiting" (budget_exhausted) is never asked.
+# A matched band has no release of this title. "Waiting" (budget_exhausted) and a copy of another
+# local album's tracks (duplicate) are never asked.
 LOOKUP_DIAGNOSTICS = ("no_title_match",)
 # An artist MusicBrainz is unsure of: its automatic match is ambiguous, in conflict, waiting for
 # review or not made.
@@ -59,7 +60,7 @@ _DUE_ALBUMS = f"""
       select case
         when decision.decision_source <> 'automatic' then null
         when decision.state in ('unresolved', 'release_group') then
-          case when decision.diagnostic = 'budget_exhausted' then null
+          case when decision.diagnostic in ('budget_exhausted', 'duplicate') then null
                when remote.mbid is not null and decision.diagnostic = any(%(diagnostics)s::text[])
                  then decision.diagnostic
                when remote.mbid is not null or {_UNSURE_ARTIST} then 'musicbrainz_unresolved' end

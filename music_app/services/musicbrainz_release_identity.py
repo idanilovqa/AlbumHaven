@@ -96,6 +96,7 @@ DIAGNOSTICS = {
     "title_only": "Only the title agrees; the year, track count and tracks do not confirm it.",
     "artist_differs": "A release with this title exists, but MusicBrainz credits it to another artist.",
     "budget_exhausted": "MusicBrainz was not asked about this album yet; it is retried on the next sync.",
+    "duplicate": "A copy of tracks in another local album, which holds the release.",
 }
 
 
@@ -104,6 +105,12 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
     (``artist_mbid``, ``canonical_name``), named locally ``local_name``; without an
     ``artist_mbid``, by each album's release credits."""
     albums = [dict(album) for album in context.get("albums") or [] if isinstance(album, dict) and album.get("title")]
+    # A stray copy of another local album's tracks (``stray_duplicate_of``) decides no release
+    # of its own (owner): Tag warnings shows it as a duplicate. Nothing is asked for it.
+    copies = [_unresolved(album, "duplicate") for album in albums if album.get("duplicate_of")]
+    albums = [album for album in albums if not album.get("duplicate_of")]
+    if not albums:
+        return {"classification": "complete", "albums": copies, "release_groups": {}, "releases": {}}
     budget = min(_MAX_REQUESTS, _BASE_REQUESTS + _REQUESTS_PER_ALBUM * len(albums))
     mirror = _Mirror(client, budget)
     try:
@@ -111,6 +118,7 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
     except _ProviderFailure as failure:
         return failure.outcome
     _add_leftovers(context, albums, outcome, client)
+    outcome["albums"] = [*(outcome.get("albums") or []), *copies]
     return outcome
 
 

@@ -465,3 +465,25 @@ def test_a_compilation_or_soundtrack_only_containing_the_title_needs_matching_du
         assert _decision(album, candidate({"track_list", "track_count", "year"}))["state"] == "unresolved", kind
         assert _decision(album, candidate({"durations", "track_count"}))["state"] == "release_group", kind
         assert _decision(album, candidate({"track_list", "year"}, title="exact"))["state"] == "release_group", kind
+
+
+def test_a_copy_album_decides_no_release_and_asks_nothing():
+    # A stray copy of another local album's tracks (Tag warnings shows "Duplicate of ..."):
+    # never a release of its own, and never a request for it.
+    asked = []
+    client = MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test",
+                               get_json=lambda url, _agent, **_kwargs: (asked.append(url), (None, {}))[1])
+    copy = {**_album("Angels Cry"), "duplicate_of": {"album_id": 9, "album_key": "various::angels cry"}}
+    outcome = resolve_album_releases({"artist_mbid": ARTIST, "canonical_name": "Angra", "local_name": "Angra",
+                                      "albums": [copy]}, client=client)
+    assert outcome["classification"] == "complete"
+    assert [(album["state"], album["diagnostic"]) for album in outcome["albums"]] == [("unresolved", "duplicate")]
+    assert asked == []
+
+
+def test_a_copy_beside_other_albums_is_set_aside_and_they_are_decided():
+    copy = {**_album("Holy Land", album_id=2), "duplicate_of": {"album_id": 9, "album_key": "various::holy land"}}
+    outcome = resolve_album_releases({"artist_mbid": ARTIST, "canonical_name": "Angra", "local_name": "Angra",
+                                      "albums": [_album("Angels Cry"), copy]}, client=_client())
+    assert sorted((album["local_album_id"], album["state"], album["diagnostic"]) for album in outcome["albums"]) == [
+        (1, "release", None), (2, "unresolved", "duplicate")]

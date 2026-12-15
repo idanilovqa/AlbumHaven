@@ -108,6 +108,7 @@ def _start_library_warmup(
     metadata_repair_required=None,
     acquire_metadata_repair_lease=None,
     freeze_startup_objects=None,
+    preload_tag_formats=None,
 ):
     stop_requested = threading.Event()
     runtime.relation_projection_startup_started_at = datetime.now(timezone.utc)
@@ -158,6 +159,13 @@ def _start_library_warmup(
                     except Exception:
                         runtime.logger.exception("Postgres scan timestamp hydration failed.")
                 _startup_timing(runtime.logger, "warmup-scan-metadata")
+                if preload_tag_formats is not None:
+                    # Off the save path: the first tag write after start-up otherwise imports every mutagen format.
+                    try:
+                        preload_tag_formats()
+                    except Exception:
+                        runtime.logger.exception("Preloading the tag format readers failed.")
+                    _startup_timing(runtime.logger, "warmup-tag-formats")
                 if stop_requested.wait(_POSTGRES_RELATION_WARMUP_DELAY_SECONDS):
                     return
                 try:
@@ -757,6 +765,7 @@ def create_asgi_app():
     from music_app.services.postgres_first_requests import first_request_warmers
     from music_app.services.cover_provider_cache import CoverProviderCachePruner, configure_shared_cover_search_cache
     from music_app.services.gc_policy import freeze_startup_objects
+    from music_app.services.metadata import preload_tag_formats
     from music_app.services.mp3_stream_map import close_stream_map_store, configure_stream_map_store
     from music_app.services.state import (
         ensure_runtime_relation_projection_ready,
@@ -963,6 +972,7 @@ def create_asgi_app():
             metadata_repair_required=file_metadata_repair_required_on_startup,
             acquire_metadata_repair_lease=acquire_file_metadata_repair_lease_on_startup,
             freeze_startup_objects=freeze_startup_objects,
+            preload_tag_formats=preload_tag_formats,
         )
         lastfm_started = False
         welcome_worker = None

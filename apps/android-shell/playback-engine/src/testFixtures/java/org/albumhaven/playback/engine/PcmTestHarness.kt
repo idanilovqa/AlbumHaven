@@ -24,10 +24,40 @@ class SyntheticTrack(val tag: Int, val frames: Long, val sampleRate: Int = RATE,
     fun sample(frame: Long, channel: Int): Float = shape?.invoke(frame) ?: if (channel == 0) frame.toFloat() else tag.toFloat()
 }
 
+/** [KeptBytes] in memory; [closed] once the stream let them go. */
+class MemoryKeptBytes : KeptBytes {
+    private var bytes = ByteArray(0)
+    var closed = false
+        private set
+
+    /** Set, the next append fails as on a full device. */
+    var full = false
+
+    override val size: Long get() = bytes.size.toLong()
+
+    override fun append(bytes: ByteArray, offset: Int, length: Int) {
+        check(!closed) { "append after close" }
+        if (full) throw java.io.IOException("no space left on device")
+        this.bytes += bytes.copyOfRange(offset, offset + length)
+    }
+
+    override fun read(position: Long, into: ByteArray, offset: Int, length: Int): Int {
+        val count = minOf(length.toLong(), size - position).toInt()
+        System.arraycopy(bytes, position.toInt(), into, offset, count)
+        return count
+    }
+
+    override fun close() {
+        closed = true
+    }
+}
+
 /** A [TrackCache] in memory, recording what it was asked. */
 class MemoryTrackCache : TrackCache {
     val tracks = mutableMapOf<String, CachedTrack>()
     val loads = mutableListOf<String>()
+
+    override fun receive(): KeptBytes = MemoryKeptBytes()
 
     override fun load(key: String): CachedTrack? = tracks[key].also { loads += key }
 
@@ -571,7 +601,8 @@ class PcmHarness(
     vararg tracks: SyntheticTrack,
     config: PcmEngineConfig = PcmEngineConfig(RATE),
     val sink: RecordingSink = RecordingSink(),
-    val cache: MemoryTrackCache? = null,
+    val cache: TrackCache? = null,
+    keptBytes: KeptBytesStore? = null,
 ) {
     /** Every stream comes encoded and decodes through [decoders]. */
     val server = FakeAhpcServer(tracks.toList())
@@ -587,6 +618,7 @@ class PcmHarness(
         decoders = decoders,
         codecs = { setOf(AudioCodec.MP3) },
         cache = cache,
+        keptBytes = keptBytes ?: cache ?: KeptBytesStore(::MemoryKeptBytes),
     ) { events += it }
 
     fun deliver() {

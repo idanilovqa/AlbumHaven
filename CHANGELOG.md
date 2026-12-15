@@ -1,5 +1,65 @@
 # Changelog
 
+## 0.12.95 - 2026-12-15
+
+- The cover lookup's artist-website step now uses the configured MusicBrainz address (`MUSICBRAINZ_BASE_URL`) and web-search addresses (`BING_SEARCH_BASE_URL`, `DUCKDUCKGO_SEARCH_BASE_URL`), the same ones the other cover providers already use. Genius album discovery does too. Before, these steps always called musicbrainz.org, bing.com and duckduckgo.com, ignoring a self-hosted MusicBrainz mirror. With the default settings nothing changes.
+
+## 0.12.94 - 2026-12-14
+
+- Android: playing a long or hi-res track no longer holds it in the app's memory. Audio as it arrives is written to the device's track cache and read back a little at a time, for seeks inside it and for replays, instead of being held whole in memory (up to 64 MB per track, plus copies to cache and replay it), which could run the app out of memory on phones with smaller limits. Seeking, quality switches, offline playback and track changes work as before.
+
+## 0.12.93 - 2026-12-14
+
+- CI (Android): before the API 29 tests, the emulator's heap is checked and logged. One emulator boot gave every process a 16 MB heap instead of 512 MB, and PlaybackNotificationTest ran out of memory. The check reads the heap setting and the heap a started process actually received. If either is wrong, it restarts the emulator's framework with the right setting; if that does not fix it, the step fails with a clear message.
+
+## 0.12.91 - 2026-12-15
+
+- CI only, no change to the app: the Python test job now copies its second, pristine test database from the first one instead of running every migration again. The copy takes 2–4 seconds instead of 32–39. The copy must carry exactly this checkout's migration ledger, and it passes the same privilege probes. Before switching, a proof run compared a copied database with a fully migrated one: schema, privileges, default privileges, owners, sequences and row counts matched on every shard, and the migration-owned rows differed only in the time each migration ran.
+
+## 0.12.90 - 2026-12-14
+
+- Phone: going Back from an album to the gallery now returns to exactly the place you left. Occasionally it came back about 50 pixels off and stayed that way until you scrolled.
+
+## 0.12.89 - 2026-12-14
+
+- CI only, no change to the app: the pull-request pipeline runs the Python tests in twelve shards instead of ten, so no shard's job reaches the 15-minute limit. One shard on main took 15 min 15 s after the move to ten shards. Each test file's weight is now its slowest time across eleven measured runs, so each shard holds about 9.8 minutes of tests plus at most 3.3 minutes of setup. Every test still runs on exactly one shard, and no timeout or time budget changed.
+
+## 0.12.88 - 2026-12-14
+
+- Diagnostics only, no change to how saves behave: the Edit Tags save-timings log line now also reports garbage-collector pauses (full passes and their milliseconds) during the save and in the step they fell in, so the slow first save after start (FTC-TAGS-031P) can be traced to its cause.
+
+## 0.12.87 - 2026-12-14
+
+- Tests only, no change to the app: the album-source cases (FTC-ALBUM-DETAILS-023 and the other cases in that file) no longer time out at random while they wait for the cover pass after a full rescan. The test marks every other album as recently searched, so the rescan searches only the case's own albums. The test app's start-up seed now keeps those marks; this change writes them once the app has started, and also marks the albums the rescan adds from files already on disk, keyed from their files with the app's own reader. Before, the rescan searched those albums at the test provider's pace of about 3 seconds each. After each rescan, the case fails and names any other album the cover pass searched. The wait time is unchanged.
+
+## 0.12.86 - 2026-12-14
+
+- Artist relations: a quick scan that ends while another part of the app is rebuilding the artist relations no longer reports the relations step as finished. The scan used to overwrite that step's progress and mark the relations ready, so the Library status page could show them done while the rebuild was still running, and the open page could miss the refresh when the rebuild did finish. The scan now leaves the step to the rebuild, including when the relations were set aside for a rebuild while the scan was still running.
+
+## 0.12.84 - 2026-12-13
+
+- The first tag save after the app starts is no longer slower than the ones after it. That save used to load the readers for every audio format while it wrote the files; the app now loads them in its start-up warm-up. The consecutive-saves timing test FTC-TAGS-032P also waits for that warm-up to finish before its first save, so the first save is not measured against start-up work.
+
+## 0.12.83 - 2026-12-14
+
+- CI: the Python tests in PR Gates run on ten shards instead of five. Each test file is weighed by its slowest of six measured runs (several files run at one of two speeds from run to run), and any test whose median passes two minutes (today, the 15,000-album journal replay, one production-size gallery refresh and one library-scale file-name search) is placed on its own instead of with its whole file. Only shard 1 collects and checks the test inventory, which is the same on every shard; if it differs, shard 1 fails and so does the run. No test, timeout or budget changed.
+
+## 0.12.81 - 2026-12-14
+
+- Android app: coming back to the app no longer flashes a black screen before the library. Android throws away what the page has drawn while the app is in the background, so until the page drew again the screen showed the app's black background. The app now shows the page as you left it for that moment, and the live page replaces it as soon as it draws, within a second at most. Taps go straight to the page underneath, so nothing waits on the picture.
+
+## 0.12.80 - 2026-12-14
+
+- Tests only, no change to the app: the check that scrolling loads every page of the All artists gallery (FTC-GALLERY-STARTUP-006) no longer waits 30 seconds after a scroll that stopped short. It scrolls to the bottom once room appears below, but that room can appear before the page just loaded is drawn. The page is then drawn under the scroll, which ends a whole page above the bottom, too far for the next page to be due, and the test used to wait without scrolling again. On PR #388's run the gallery stood at Mastodon, the end of the third page, with the fourth already loaded below. While no new page arrives, the test now keeps scrolling to the bottom, as a user would; at the bottom it does not scroll, so a gallery that loads nothing there still fails. A timeout now also reports the scroll position, the last artist drawn, and the last page requested.
+
+## 0.12.76 - 2026-12-14
+
+- Tests (Android): the plain "Paused" notification test now binds only a playback service that read the test's paused-player setting when it started. On the API 29 emulator, Media3 could create the service again from the previous test's last start request, just before this test switched the setting on. The test then bound that copy, which never posted the plain notification, and timed out after 75 seconds. A service started under another setting is now stopped and a new one bound.
+
+## 0.12.71 - 2026-12-13
+
+- Playback: a song this browser was asked to play just before another browser's Play here took playback from it no longer starts afterwards. That press used to go on loading in silence after it lost. Play here in this browser already silences such a song before it sounds (0.12.33); now the song never starts at all.
+
 ## 0.12.65 - 2026-12-13
 
 - Deleting a pasted cover right after Save, before the save finishes, now removes it for good. When you reopened Cover Look Up while the save was still running, the lookup sometimes knew the album by a different internal name than the save did, so the delete went out at once instead of waiting for the save. The server could not find the file that was not written yet, the delete failed, and the deleted card came back. A delete now always waits for that album's save, whichever way the lookup was reopened. This fixes the intermittent FTC-COVERS-028 failure (an extra cover.jpg card after the delete).

@@ -1604,10 +1604,15 @@ def finish_quick_scan_for_state(
 ) -> None:
     """A quick scan's end: the published files it no longer found, and its scan time (owner, 2026-12-01). Its
     albums' relations are published first, with the relations step's progress, and the gallery scopes are made
-    current as a full publication's end makes them; the step then reports the published artists."""
+    current as a full publication's end makes them; the step then reports the published artists.
+
+    While another owner holds the relations step (start-up readiness, its retry, reconciliation: relations not
+    ready), the scan leaves that step to it. Reporting it finished here ended the step before that owner
+    published, and the page refreshed before the relations existed (FTC-RELATIONS-RETRY-001)."""
     from music_app.services.gallery_projection_postgres import refresh_gallery_after_quick_scan
     from music_app.services.relation_reconciliation import relations_status_fields
 
+    relations_owned_elsewhere = library_state.get("relation_projection_ready") is False
     adapter = select_scan_cache_adapter(config)
     finished = adapter.finish_quick_scan(
         missing_paths=set(previous_file_cache) - set(publication_state.get("file_cache") or {}),
@@ -1622,7 +1627,9 @@ def finish_quick_scan_for_state(
         publication_commit_guard=lambda commit_action: _run_scan_publication_commit_for_current_generation(
             library_state, expected_scan_generation, commit_action,
         ),
-        progress=lambda update: library_state.update({**relations_status_fields(update), "relations_source": "local"}),
+        progress=None if relations_owned_elsewhere else (
+            lambda update: library_state.update({**relations_status_fields(update), "relations_source": "local"})
+        ),
         after_missing_marks=_announce_missing_marks(library_state, config),
     )
     # Its walk found every root's CUE sheets, a sheet beside an unchanged file included: they publish as at a full
@@ -1631,7 +1638,9 @@ def finish_quick_scan_for_state(
     # A startup preparation still running read the library before this scan (FTC-OPS-016): joined, then every
     # header still behind catches up by key (owner, 12-04: no whole-scope rebuild at a scan's end).
     refresh_gallery_after_quick_scan(config)
-    publication_state.update(_relations_ready_fields(finished["artist_count"]))
+    # Read again: an owner may have taken the step (parked the index) while the scan ran.
+    if library_state.get("relation_projection_ready") is not False:
+        publication_state.update(_relations_ready_fields(finished["artist_count"]))
 
 
 def _relations_ready_fields(canonical_artist_total: int) -> dict[str, object]:

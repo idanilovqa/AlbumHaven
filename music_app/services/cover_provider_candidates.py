@@ -346,6 +346,19 @@ def current_use_candidate_debug_payload(debug_payload: dict[str, object] | None)
     return shaped_debug
 
 
+def web_search_url(base_url: str, query_text: str) -> str:
+    split = urllib.parse.urlsplit(str(base_url or "").strip())
+    query_pairs = urllib.parse.parse_qsl(split.query, keep_blank_values=True)
+    query_pairs.append(("q", query_text))
+    return urllib.parse.urlunsplit((
+        split.scheme,
+        split.netloc,
+        split.path,
+        urllib.parse.urlencode(query_pairs),
+        "",
+    ))
+
+
 def normalize_remote_image_url(url: str) -> str:
     split = urllib.parse.urlsplit(str(url or "").strip())
     if not split.netloc:

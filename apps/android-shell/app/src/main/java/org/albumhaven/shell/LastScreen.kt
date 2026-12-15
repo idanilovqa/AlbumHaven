@@ -14,9 +14,10 @@ import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 
 /**
- * A picture of the page as the user left it, shown instead of the Connecting screen while that same
- * page loads again after Android ended the app or its renderer in the background. A full restart
- * opens Home, which never shows it. Kept in the app's private cache.
+ * A picture of the page as the user left it. A return shows it until the page draws again, with taps
+ * passing to the page; and it stands instead of the Connecting screen while that same page loads
+ * again after Android ended the app or its renderer in the background. A full restart opens Home,
+ * which never shows it. Kept in the app's private cache.
  */
 internal class LastScreen(private val directory: File, private val io: Executor) {
     private val image get() = File(directory, "last-screen.jpg")

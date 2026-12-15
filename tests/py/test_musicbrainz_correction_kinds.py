@@ -675,7 +675,7 @@ def test_an_approved_wrapper_change_stays_proposed():
 
 
 def _group_titles(*titles):
-    """0406's stored shape: one entry per release of the group."""
+    """0408's stored shape: one entry per release of the group."""
     return [{"release_mbid": f"00000000-0000-4000-8000-{index:012d}", "title": title} for index, title in enumerate(titles)]
 
 

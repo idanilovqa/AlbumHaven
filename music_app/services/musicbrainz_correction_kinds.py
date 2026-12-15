@@ -273,12 +273,12 @@ def _known_form(value: object, forms: object) -> bool:
 
 
 def _group_titles(album: Mapping[str, object]) -> list[object]:
-    """The titles of every release of the matched group (0406: [{release_mbid, title}])."""
+    """The titles of every release of the matched group (0408: [{release_mbid, title}])."""
     return [entry.get("title") for entry in album.get("group_titles") or () if isinstance(entry, Mapping)]
 
 
 def _group_credits(album: Mapping[str, object]) -> list[str]:
-    """Each release's credit as shown: its names and join phrases (0406: [{release_mbid, artist_credit}])."""
+    """Each release's credit as shown: its names and join phrases (0408: [{release_mbid, artist_credit}])."""
     return ["".join(f"{part.get('name') or ''}{part.get('join_phrase') or ''}"
                     for part in entry.get("artist_credit") or () if isinstance(part, Mapping))
             for entry in album.get("group_credits") or () if isinstance(entry, Mapping)]
@@ -450,7 +450,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     source = str(album.get("source") or "musicbrainz")
 
     # Each release track's titles across the release group, keyed "medium:position" of the decided release's
-    # audio tracks, one per release of the group, null where a release lacks the song (0406; owner, 2026-12-14).
+    # audio tracks, one per release of the group, null where a release lacks the song (0408; owner, 2026-12-14).
     group_tracks = album.get("group_track_titles") or {}
     group_keys = {id(track): f"{int(medium.get('position') or 1)}:{int(track.get('position') or 0)}"
                   for medium in album.get("media") or [] for track in medium.get("tracks") or []}

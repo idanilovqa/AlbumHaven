@@ -18,6 +18,11 @@ const RESONANCE_ARTIST = 'Neal Morse & The Resonance';
 const TRANSATLANTIC_QUERY = 'transatlantic';
 const TRANSATLANTIC_ARTIST = 'Transatlantic';
 const TRANSATLANTIC_NEAL_ALBUM = 'The Transatlantic Demos';
+// A family artist whose whole gallery is inside the one-family search: all
+// 18 Transatlantic albums credit it alone, with no Featured On album. Clearing
+// the search over it has nothing left to fetch. Neal Morse is no such artist:
+// after a Full Rescan it is also featured on an album outside this search.
+const IN_SEARCH_COMPLETE_ARTIST = TRANSATLANTIC_ARTIST;
 const NEAL_SCOPE_TRACK_QUERY = 'family scope beacon';
 const EXPECTED_NEAL_FAMILY_ARTISTS = [
   FAMILY_ARTIST,
@@ -526,16 +531,16 @@ test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-fa
     await searchToolbarActions.search(ONE_FAMILY_QUERY, { submitWithEnter: true });
     await searchToolbarActions.waitForQuery(ONE_FAMILY_QUERY);
     await navigationPanelActions.waitForSidebarSelection(ONE_FAMILY_QUERY);
-    await navigationPanelActions.selectSidebarArtistByName(FAMILY_ARTIST);
-    await navigationPanelActions.waitForSidebarSelection(FAMILY_ARTIST);
-    await galleryActions.waitForSelectedArtistGallery(FAMILY_ARTIST, {
+    await navigationPanelActions.selectSidebarArtistByName(IN_SEARCH_COMPLETE_ARTIST);
+    await navigationPanelActions.waitForSidebarSelection(IN_SEARCH_COMPLETE_ARTIST);
+    await galleryActions.waitForSelectedArtistGallery(IN_SEARCH_COMPLETE_ARTIST, {
       queryValue: ONE_FAMILY_QUERY,
     });
     const headings = (await galleryActions.readArtistHeadings())
       .map((heading) => String(heading || '').trim())
       .filter(Boolean);
-    const albums = await galleryActions.readAlbumNamesByHeading(FAMILY_ARTIST);
-    expect(headings).toContain(FAMILY_ARTIST);
+    const albums = await galleryActions.readAlbumNamesByHeading(IN_SEARCH_COMPLETE_ARTIST);
+    expect(headings).toContain(IN_SEARCH_COMPLETE_ARTIST);
     expect(albums.length).toBeGreaterThan(0);
   });
 
@@ -550,9 +555,9 @@ test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-fa
   });
 
   await stepLogger.step('Reapply the same committed query with Apply and reselect its best match', async () => {
-    await navigationPanelActions.selectSidebarArtistByName(FAMILY_ARTIST);
-    await navigationPanelActions.waitForSidebarSelection(FAMILY_ARTIST);
-    await galleryActions.waitForSelectedArtistGallery(FAMILY_ARTIST, {
+    await navigationPanelActions.selectSidebarArtistByName(IN_SEARCH_COMPLETE_ARTIST);
+    await navigationPanelActions.waitForSidebarSelection(IN_SEARCH_COMPLETE_ARTIST);
+    await galleryActions.waitForSelectedArtistGallery(IN_SEARCH_COMPLETE_ARTIST, {
       queryValue: ONE_FAMILY_QUERY,
     });
     await searchToolbarActions.search(ONE_FAMILY_QUERY, { clickApply: true });
@@ -565,15 +570,15 @@ test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-fa
   });
 
   await stepLogger.step('Restore the manual family selection before validating clear-search retention', async () => {
-    await navigationPanelActions.selectSidebarArtistByName(FAMILY_ARTIST);
-    await navigationPanelActions.waitForSidebarSelection(FAMILY_ARTIST);
-    await galleryActions.waitForSelectedArtistGallery(FAMILY_ARTIST, {
+    await navigationPanelActions.selectSidebarArtistByName(IN_SEARCH_COMPLETE_ARTIST);
+    await navigationPanelActions.waitForSidebarSelection(IN_SEARCH_COMPLETE_ARTIST);
+    await galleryActions.waitForSelectedArtistGallery(IN_SEARCH_COMPLETE_ARTIST, {
       queryValue: ONE_FAMILY_QUERY,
     });
   });
 
   await stepLogger.step('Clear the query while retaining the manually selected artist and gallery in the restored full tree', async () => {
-    await artistFamilyActions.waitForViewReady(FAMILY_ARTIST, {
+    await artistFamilyActions.waitForViewReady(IN_SEARCH_COMPLETE_ARTIST, {
       queryValue: ONE_FAMILY_QUERY,
     });
     await artistFamilyActions.waitForVisible();
@@ -583,7 +588,7 @@ test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-fa
     expect(continuityCheckpoint.maxScrollTop).toBeGreaterThan(0);
     expect(continuityCheckpoint.scrollTop).toBeGreaterThan(0);
     const mountedAlbumNames = await galleryActions.readAlbumNamesByHeading(
-      FAMILY_ARTIST,
+      IN_SEARCH_COMPLETE_ARTIST,
     );
     expect(mountedAlbumNames.length).toBeGreaterThan(0);
     await searchToolbarActions.openRecentSearches();
@@ -623,18 +628,18 @@ test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-fa
     await searchToolbarActions.expectRecentSearchesDismissed();
     await navigationPanelActions.waitForAllArtistsVisibility(true);
     await navigationPanelActions.waitForSidebarArtistNames(rootSnapshot.names);
-    await navigationPanelActions.waitForSidebarSelection(FAMILY_ARTIST);
+    await navigationPanelActions.waitForSidebarSelection(IN_SEARCH_COMPLETE_ARTIST);
     await navigationPanelActions.waitForActiveSelectionInViewport();
-    await galleryActions.waitForSelectedArtistGallery(FAMILY_ARTIST);
+    await galleryActions.waitForSelectedArtistGallery(IN_SEARCH_COMPLETE_ARTIST);
     expect(
       (await galleryActions.readArtistHeadings())
         .map((heading) => String(heading || '').trim())
         .filter(Boolean),
-    ).toContain(FAMILY_ARTIST);
-    expect(await galleryActions.readAlbumNamesByHeading(FAMILY_ARTIST)).toEqual(
+    ).toContain(IN_SEARCH_COMPLETE_ARTIST);
+    expect(await galleryActions.readAlbumNamesByHeading(IN_SEARCH_COMPLETE_ARTIST)).toEqual(
       mountedAlbumNames,
     );
-    expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(FAMILY_ARTIST);
+    expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(IN_SEARCH_COMPLETE_ARTIST);
     expect(await navigationPanelActions.readAllArtistsVisibleCount()).toBe(rootSnapshot.count);
   });
 

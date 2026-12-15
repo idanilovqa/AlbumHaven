@@ -75,9 +75,19 @@ def snapshot(suffix: str, suffixes: tuple[str, ...]) -> dict[str, str]:
                 )
             ).fetchone()["n"]
             counts.append(f"{row['schema_name']}.{row['table_name']}={count}")
+        owned_rows = [
+            f"{schema_name}.{table_name} {row['value']}"
+            for schema_name, table_name in sorted(baseline._MIGRATION_OWNED_TABLES)
+            for row in connection.execute(
+                sql.SQL("select (to_jsonb(t) - 'updated_at' - 'applied_at')::text as value from {} t").format(
+                    sql.Identifier(schema_name, table_name)
+                )
+            ).fetchall()
+        ]
         parts = {
             "catalog": connection.execute(RAW_CATALOG_SQL, params).fetchone()["fingerprint"],
             "migration-owned rows": baseline._migration_owned_rows_fingerprint(connection),
+            "migration-owned row values": "\n".join(sorted(owned_rows)),
             "owners and grants": connection.execute(OWNERS_SQL, params).fetchone()["owners"],
             "sequences": connection.execute(SEQUENCES_SQL, params).fetchone()["sequences"],
             "row counts": "\n".join(counts),
@@ -94,9 +104,10 @@ def main(copied: str, migrated: str) -> int:
     for name in left:
         print(f"{name}: {'same' if name not in different else 'DIFFERENT'} ({len(left[name])} chars)")
     for name in different:
-        a, b = re.split(r"[\n,]", left[name]), re.split(r"[\n,]", right[name])
-        print(f"--- {name}: only in the copy:", *sorted(set(a) - set(b))[:40], sep="\n  ")
-        print(f"--- {name}: only in the migrated database:", *sorted(set(b) - set(a))[:40], sep="\n  ")
+        separator = r"\n" if name == "migration-owned row values" else r"[\n,]"
+        a, b = re.split(separator, left[name]), re.split(separator, right[name])
+        print(f"--- {name}: only in the copy:", *sorted(set(a) - set(b))[:60], sep="\n  ")
+        print(f"--- {name}: only in the migrated database:", *sorted(set(b) - set(a))[:60], sep="\n  ")
     return 1 if different else 0
 
 

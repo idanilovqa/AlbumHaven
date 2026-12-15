@@ -419,6 +419,31 @@ commit;
             $template = Get-Names $TemplateDatabaseSuffix
             Invoke-PsqlText $psql $AdminRole 'postgres' "create database $($names.Database) template $($template.Database) owner $($names.Roles.migrator);"
             Invoke-PsqlText $psql $AdminRole $names.Database "reassign owned by $($template.Roles.migrator) to $($names.Roles.migrator); alter database $($template.Database) owner to $($template.Roles.migrator); revoke execute on function pg_catalog.pg_stat_reset_single_table_counters(oid) from $($template.Roles.migrator);"
+            # REASSIGN OWNED leaves default privileges behind: move the template migrator's to this one.
+            $moveDefaultPrivilegesSql = @"
+do `$move_default_privileges`$
+declare
+  statements text[];
+  statement text;
+begin
+  select coalesce(array_agg(format('alter default privileges for role %I %s %s %s on %s %s %s%s',
+           role_name, case when d.defaclnamespace = 0 then '' else format('in schema %I', n.nspname) end,
+           action, a.privilege_type, kind.word, case when action = 'grant' then 'to' else 'from' end,
+           case when a.grantee = 0 then 'public' else quote_ident(a.grantee::regrole::text) end,
+           case when action = 'grant' and a.is_grantable then ' with grant option' else '' end)
+         order by action desc, d.oid, a.grantee, a.privilege_type), '{}')
+    into statements
+  from pg_catalog.pg_default_acl d
+  left join pg_catalog.pg_namespace n on n.oid = d.defaclnamespace
+  cross join lateral aclexplode(d.defaclacl) a
+  join (values ('r', 'tables'), ('S', 'sequences'), ('f', 'functions'), ('T', 'types'), ('n', 'schemas')) kind(code, word)
+    on kind.code = d.defaclobjtype::text
+  cross join (values ('grant', '$($names.Roles.migrator)'), ('revoke', '$($template.Roles.migrator)')) step(action, role_name)
+  where d.defaclrole = '$($template.Roles.migrator)'::regrole and a.grantee <> d.defaclrole;
+  foreach statement in array statements loop execute statement; end loop;
+end `$move_default_privileges`$;
+"@
+            Invoke-PsqlText $psql $AdminRole $names.Database $moveDefaultPrivilegesSql
         } else {
             Invoke-PsqlText $psql $AdminRole 'postgres' "create database $($names.Database) owner $($names.Roles.migrator);"
         }

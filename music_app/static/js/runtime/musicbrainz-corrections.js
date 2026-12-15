@@ -115,11 +115,16 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
   applied: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
 
-function describeMusicBrainzCorrection(correction) {
+// Where an album's proposals came from: MusicBrainz, or Discogs where MusicBrainz has no release.
+function musicBrainzCorrectionSource(rows) {
+  return rows.some((row) => row.source === 'discogs') ? 'Discogs' : 'MusicBrainz';
+}
+
+function describeMusicBrainzCorrection(correction, source = 'MusicBrainz') {
   const auto = Number(correction.auto_count || 0);
   const review = Number(correction.review_count || 0);
   if (correction.review_whole) {
-    return 'Many titles differ from MusicBrainz, so nothing was applied automatically: review the whole album in Settings → Edits Queue.';
+    return `Many titles differ from ${source}, so nothing was applied automatically: review the whole album in Settings → Edits Queue.`;
   }
   return [
     auto ? `${auto} change${auto === 1 ? ' was' : 's were'} applied automatically (display only; your files are unchanged).` : '',
@@ -133,7 +138,7 @@ function buildMusicBrainzCorrectionTableHtml(rows, id = 'musicbrainz-data-correc
     ariaLabel: 'Data correction',
     columns: 'minmax(140px,.8fr) minmax(160px,1fr) minmax(160px,1fr) minmax(110px,.6fr)',
     columnsConfig: [
-      { key: 'tag', label: 'Tag' }, { key: 'now', label: 'In your files' }, { key: 'mb', label: 'MusicBrainz' },
+      { key: 'tag', label: 'Tag' }, { key: 'now', label: 'In your files' }, { key: 'mb', label: musicBrainzCorrectionSource(rows) },
       { key: 'state', label: 'Status' },
     ],
     headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline', selection: 'none',
@@ -161,7 +166,7 @@ function buildMusicBrainzCorrectionHtml(album, { heading = false } = {}) {
     review_count: shown.filter((row) => row.mode === 'review').length };
   return `<div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_DATA_CORRECTION_LABEL })}</div>
     ${heading ? '<h4 class="utility-detail-section-title">Detected problems</h4>' : ''}
-    <p class="utility-detail-meta">${escapeHtml(describeMusicBrainzCorrection(summary))}</p>
+    <p class="utility-detail-meta">${escapeHtml(describeMusicBrainzCorrection(summary, musicBrainzCorrectionSource(rows)))}</p>
     <div class="utility-detected-table">${buildMusicBrainzCorrectionTableHtml(rows)}</div>`;
 }
 
@@ -298,7 +303,7 @@ function buildEditsQueueKindTableHtml(section, group) {
     rows: page.rows.map((row) => {
       const selected = editsQueue.selected.has(row.id);
       const track = row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ') : '';
-      const field = EDITS_QUEUE_FIELDS[row.field] || row.field;
+      const field = [EDITS_QUEUE_FIELDS[row.field] || row.field, row.source === 'discogs' ? 'Discogs' : ''].filter(Boolean).join(' · ');
       return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
         className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
         cells: { artist: escapeHtml(row.artist_name || ''), album: escapeHtml(row.album_title || ''), track: escapeHtml(track),
@@ -461,7 +466,8 @@ async function loadEditsQueueKindPage(kind, { more = false } = {}) {
   try {
     const payload = await readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${editsQueue.section}${after}&limit=${EDITS_QUEUE_PAGE_SIZE}`);
     const rows = (payload.albums || []).flatMap((album) => (album.rows || []).map((row) => {
-      const listed = { ...row, album_key: album.album_key, album_title: album.album_title, artist_name: album.artist_name };
+      const listed = { ...row, album_key: album.album_key, album_title: album.album_title, artist_name: album.artist_name,
+        source: album.source };
       return { ...listed, id: editsQueueRowId(listed) };
     }));
     editsQueue.pages[key] = { rows: [...(previous?.rows || []), ...rows], nextAfter: payload.next_after ?? null };

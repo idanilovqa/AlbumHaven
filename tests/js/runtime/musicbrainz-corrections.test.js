@@ -81,6 +81,17 @@ test('a correction shows its label, what was applied and what waits, with no Add
   assert.doesNotMatch(html, /Add to queue|Apply changes|data-queue-musicbrainz-correction/);
 });
 
+test('an album compared with Discogs names Discogs as the source of its proposals', () => {
+  const { context } = loadContext();
+  const discogs = (row) => ({ ...row, source: 'discogs' });
+  const html = context.buildMusicBrainzCorrectionProblemDetail(correctionItem({ musicbrainz_correction: {
+    album_key: 'lumor', review_whole: true, corrections: [discogs(CASE_ROW), discogs(ARTIST_ROW)] } }));
+
+  assert.match(html, /role="columnheader"[^>]*>Discogs</);
+  assert.doesNotMatch(html, />MusicBrainz</);
+  assert.match(text(html), /Many titles differ from Discogs/);
+});
+
 test('an album sent to review whole says nothing was applied', () => {
   const { context } = loadContext();
   const item = correctionItem({ musicbrainz_correction: { album_key: 'lumor', review_whole: true,
@@ -141,7 +152,7 @@ function queueContext(extra = {}) {
     'GET /api/musicbrainz/corrections/edits/case?section=applied&limit=50': { status: 200,
       body: { albums: [{ ...ALBUM, rows: [CASE_ROW] }], next_after: '["lumor","lumor"]' } },
     'GET /api/musicbrainz/corrections/edits/case?section=applied&after=%5B%22lumor%22%2C%22lumor%22%5D&limit=50': { status: 200,
-      body: { albums: [{ ...ALBUM, album_key: 'sample', album_title: 'The Sample', rows: [CASE_ROW] }], next_after: null } },
+      body: { albums: [{ ...ALBUM, album_key: 'sample', album_title: 'The Sample', source: 'discogs', rows: [CASE_ROW] }], next_after: null } },
     'GET /api/musicbrainz/corrections/edits/edition_suffix?section=review&limit=50': { status: 200,
       body: { albums: [{ ...ALBUM, rows: [{ ...ARTIST_ROW, field: 'album', current_value: 'Lumor (Live)', proposed_value: 'Lumor',
         kind: 'edition_suffix', track_title: null }] }], next_after: null } },
@@ -165,12 +176,13 @@ test('Applied automatically shows a table per kind, each row with its album, tra
   assert.match(detail.innerHTML, /title="Writing to files arrives with Bulk Correction\."/);
   assert.match(text(detail.innerHTML), /Fixture Singer Lumor Ïvel 1 Title sail out → Sail Out .*Undo/);
   assert.match(detail.innerHTML, /data-edits-queue-row-action="undo"/);
+  assert.doesNotMatch(text(detail.innerHTML), /Discogs/, 'a MusicBrainz row names no source');
   assert.doesNotMatch(text(detail.innerHTML), /Approve/, 'automatic rows are only undone');
   assert.match(text(detail.innerHTML), /Undo all/);
 
   context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-more': 'case' }), preventDefault() {} });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.match(text(detail.innerHTML), /The Sample/);
+  assert.match(text(detail.innerHTML), /The Sample 1 Title · Discogs sail out → Sail Out/, 'a Discogs row names its source');
   assert.deepEqual(requests.filter(([, url]) => url.includes('/edits/case')).map(([, url]) => new URL(url, 'http://x').searchParams.get('after')), [null, '["lumor","lumor"]']);
 });
 

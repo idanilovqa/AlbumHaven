@@ -32,7 +32,7 @@ ROUTES = [
 ]
 CORRECTION = {"field": "album_artist", "label": "Album artist", "disc_number": 0, "track_number": 0,
               "current_value": "Fixture Singer", "proposed_value": "Fixture Band", "kind": "album_artist_renamed",
-              "mode": "review", "state": "pending"}
+              "mode": "review", "state": "pending", "source": "musicbrainz"}
 ALBUM = {"album_key": "lumor", "album_title": "Lumor Ïvel", "artist_name": "Fixture Singer", "year": 1974,
          "cover_path": "covers/lumor.jpg", "track_count": 12, "file_types": ["FLAC"], "release_mbid": RELEASE, "queued_at": None,
          "corrections": [dict(CORRECTION)]}

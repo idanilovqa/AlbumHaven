@@ -344,7 +344,6 @@ font-weight: 700;
 line-height: 1.2;
 white-space: nowrap;
 }
-.ui-metadata-pill--genre { background: #11202a; border: 1px solid #4199c3; color: #8bd9ff; }
 /* Country: owner-approved violet (2026-11-07). Text contrast 9.7:1 dark, 8.5:1 light. */
 .ui-metadata-pill--country {
 --ui-metadata-pill-country-fill: #1c1730;
@@ -357,6 +356,20 @@ color: var(--ui-metadata-pill-country-ink);
 :root[data-appearance-mode='light'] .ui-metadata-pill--country {
 --ui-metadata-pill-country-fill: #f1ecfd;
 --ui-metadata-pill-country-ink: #4a2e99;
+}
+/* Gold: every genre pill (gallery cards and header, Artist Info, Album Details, the phone album header). Its ink
+   and border are the Hoard source gold (--library-source-hoard, the gallery card's token); outside a card the same
+   values stand in. Text contrast 7.9:1 dark, 5.3:1 light. */
+.ui-metadata-pill--gold {
+--ui-metadata-pill-gold-fill: #1f1910;
+--ui-metadata-pill-gold-ink: var(--library-source-hoard, #d5a757);
+background: var(--ui-metadata-pill-gold-fill);
+border: 1px solid var(--ui-metadata-pill-gold-ink);
+color: var(--ui-metadata-pill-gold-ink);
+}
+:root[data-appearance-mode='light'] .ui-metadata-pill--gold {
+--ui-metadata-pill-gold-fill: #f8f0e1;
+--ui-metadata-pill-gold-ink: var(--library-source-hoard, #865b13);
 }
 
 /* External service links: a small service icon and plain text, in one left-aligned row. */

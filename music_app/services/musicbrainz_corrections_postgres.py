@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from typing import Any
 
+from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_remote
 from music_app.services.musicbrainz_correction_kinds import WHOLE_ALBUM_GROUP, compare_album, credited_album_artist
 from music_app.services.musicbrainz_enrichment_postgres import (
@@ -201,17 +202,24 @@ _ALBUM_KEYS_SQL = _active_library_cte() + """
     where albums.id = any(%(album_ids)s::bigint[]);
 """
 
-# Stored results whose album is no longer compared (within the refreshed albums).
+# Stored results whose album is no longer compared (within the refreshed albums), and its credit flag.
 _PRUNE_SQL = _active_library_cte() + f"""
-    delete from library.local_album_musicbrainz_corrections stored
-    using active_library
-    where stored.library_id = active_library.library_id
-      and stored.album_key = any(%(album_keys)s::text[])
-      and not exists (select 1 from library.local_albums albums
-                      {_MUSICBRAINZ_DECISION}
-                      {_DISCOGS_RELEASE}
-                      where albums.library_id = stored.library_id and albums.album_key = stored.album_key
-                        and {_COMPARED});
+    , pruned as (
+      delete from library.local_album_musicbrainz_corrections stored
+      using active_library
+      where stored.library_id = active_library.library_id
+        and stored.album_key = any(%(album_keys)s::text[])
+        and not exists (select 1 from library.local_albums albums
+                        {_MUSICBRAINZ_DECISION}
+                        {_DISCOGS_RELEASE}
+                        where albums.library_id = stored.library_id and albums.album_key = stored.album_key
+                          and {_COMPARED})
+      returning stored.library_id, stored.album_key
+    )
+    delete from library.musicbrainz_contribution_flags flags
+    using pruned
+    where flags.library_id = pruned.library_id and flags.album_key = pruned.album_key
+      and flags.target_kind = 'album' and flags.source = 'automatic' and flags.reason = 'credit_repeats_artist';
 """
 _PRUNE_ROWS_SQL = _active_library_cte() + """
     delete from library.local_album_musicbrainz_correction_rows correction
@@ -227,7 +235,7 @@ _STORE_SQL = """
       select * from jsonb_to_recordset(%(albums)s::jsonb) as rows(
         library_id bigint, album_key text, signature text, release_mbid uuid, source text,
         discogs_release_id bigint, correction_count integer, auto_count integer, review_count integer,
-        review_whole boolean)
+        review_whole boolean, credit_repeats_artist boolean)
     ), cleared as (
       -- The key arrays reach the album index; a join to the record set alone scans every row.
       delete from library.local_album_musicbrainz_correction_rows correction
@@ -247,6 +255,20 @@ _STORE_SQL = """
           correction_count = excluded.correction_count, auto_count = excluded.auto_count,
           review_count = excluded.review_count, review_whole = excluded.review_whole,
           computed_at = excluded.computed_at
+    ), flagged as (
+      -- "MBID: Remote info update needed": the release's credit names one artist twice (owner, 2026-12-15).
+      insert into library.musicbrainz_contribution_flags (
+        library_id, target_kind, album_key, source, reason, created_at, updated_at)
+      select library_id, 'album', album_key, 'automatic', 'credit_repeats_artist', %(now)s, %(now)s
+      from incoming where credit_repeats_artist
+      on conflict (library_id, album_key, source) where target_kind = 'album' do nothing
+    ), unflagged as (
+      delete from library.musicbrainz_contribution_flags flags
+      using incoming
+      where flags.library_id = any(%(library_ids)s::bigint[]) and flags.album_key = any(%(album_keys)s::text[])
+        and flags.library_id = incoming.library_id and flags.album_key = incoming.album_key
+        and flags.target_kind = 'album' and flags.source = 'automatic' and flags.reason = 'credit_repeats_artist'
+        and not incoming.credit_repeats_artist
     )
     select 1;
 """
@@ -631,27 +653,27 @@ def _json(value: object) -> object:
 def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, str] | None = None,
                          approved: frozenset[tuple] | set[tuple] = frozenset()) -> dict[str, object]:
     """Compare one album as the compare query returns it, with its Tag exceptions and approved
-    changes: a release group match by its year alone, a Discogs release as a MusicBrainz one."""
+    changes: a release group match by its year alone, a Discogs release as a MusicBrainz one. Either
+    release's credits are read collapsed; ``credit_repeats_artist`` says one repeated an artist."""
+    if row.get("state") == "release_group" and row.get("discogs_release_id") is None:
+        return {**compare_album({"proposals": [proposal for proposal in _json(row.get("proposals")) or []
+                                               if proposal.get("field") == "year"], "exceptions": exceptions,
+                                 "approved": approved}), "credit_repeats_artist": False}
     if row.get("discogs_release_id") is not None:
-        return compare_album({
-            "title": row.get("title"), "artist_name": row.get("artist_name"),
-            **discogs_remote({"title": row.get("discogs_title"), "tracks": _json(row.get("discogs_tracks")),
-                              "artists": _json(row.get("discogs_artists"))}),
-            "tracks": _json(row.get("tracks")) or [], "exceptions": exceptions, "approved": approved})
-    if row.get("state") == "release_group":
-        return compare_album({"proposals": [proposal for proposal in _json(row.get("proposals")) or []
-                                            if proposal.get("field") == "year"], "exceptions": exceptions,
-                              "approved": approved})
-    return compare_album({
-        "title": row.get("title"), "artist_name": row.get("artist_name"),
-        "release_title": row.get("release_title"),
-        "release_credit": credited_album_artist(_json(row.get("artist_credit")) or []) or None,
-        "release_credit_parts": _json(row.get("artist_credit")) or [],
-        "media": _json(row.get("media")) or [], "tracks": _json(row.get("tracks")) or [],
-        "disc_position": row.get("disc_position"), "pairing": parse_track_pairing(row),
-        "exceptions": exceptions, "approved": approved,
-        "proposals": _json(row.get("proposals")) or [],
-    })
+        remote = discogs_remote({"title": row.get("discogs_title"), "tracks": _json(row.get("discogs_tracks")),
+                                 "artists": _json(row.get("discogs_artists"))})
+        local = {}
+    else:
+        remote = {"release_title": row.get("release_title"), "release_credit_parts": _json(row.get("artist_credit")),
+                  "media": _json(row.get("media"))}
+        local = {"disc_position": row.get("disc_position"), "pairing": parse_track_pairing(row),
+                 "proposals": _json(row.get("proposals")) or []}
+    release = collapsed_release(remote["release_credit_parts"], remote["media"])
+    compared = compare_album({
+        **remote, **release, **local, "title": row.get("title"), "artist_name": row.get("artist_name"),
+        "release_credit": credited_album_artist(release["release_credit_parts"]) or None,
+        "tracks": _json(row.get("tracks")) or [], "exceptions": exceptions, "approved": approved})
+    return {**compared, "credit_repeats_artist": release["credit_repeats_artist"]}
 
 
 # The shown rows of one album by its row id, for album details.
@@ -871,7 +893,8 @@ class MusicBrainzCorrectionsPostgresRepository:
                            "source": "musicbrainz" if signed.get("discogs_release_id") is None else DISCOGS,
                            "discogs_release_id": signed.get("discogs_release_id"),
                            "correction_count": len(result["rows"]), "auto_count": auto,
-                           "review_count": len(result["rows"]) - auto, "review_whole": result["review_whole"]})
+                           "review_count": len(result["rows"]) - auto, "review_whole": result["review_whole"],
+                           "credit_repeats_artist": result["credit_repeats_artist"]})
             rows.extend({**row, "library_id": signed["library_id"], "album_key": signed["album_key"]}
                         for row in result["rows"])
         if albums:

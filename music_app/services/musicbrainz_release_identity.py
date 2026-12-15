@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta, timezone
 
+from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.musicbrainz_album_credit_match import credit_names_artist
 from music_app.services.musicbrainz_evidence import (
     TITLE_RANK,
@@ -609,10 +610,12 @@ _LOST_TEXT = re.compile(r"^[\s?�]*$")
 
 def credit_text(credit: list[dict[str, object]]) -> str:
     """An artist credit as MusicBrainz writes it: each name followed by its join phrase. A name
-    the next one starts with, joined as there ("A и " before "A и Orchestra"), is said once."""
+    the next one starts with, joined as there ("A и " before "A и Orchestra"), is said once; an artist
+    the credit repeats, once (collapsed_credit)."""
+    credit = collapsed_credit(credit)
     spoken = [f"{part.get('name') or part.get('artist_name') or ''}{part.get('join_phrase') or ''}"
-              for part in credit or []]
-    return "".join(text for text, part, following in zip(spoken, credit or [], [*spoken[1:], ""])
+              for part in credit]
+    return "".join(text for text, part, following in zip(spoken, credit, [*spoken[1:], ""])
                    if not (str(part.get("join_phrase") or "").strip()
                            and following.casefold().startswith(text.casefold()))).strip()
 

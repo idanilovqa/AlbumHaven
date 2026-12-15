@@ -16,7 +16,7 @@ from music_app.services.musicbrainz_corrections_postgres import compare_stored_a
 
 
 def _credit(name, main, join=""):
-    return {"name": name, "artist_mbid": "m", "artist_name": main, "join_phrase": join}
+    return {"name": name, "artist_mbid": f"m-{main}", "artist_name": main, "join_phrase": join}
 
 
 CREDITED_DUO = [_credit("Quillmere Duo", "Brackenfold Choir")]

@@ -11,6 +11,7 @@ import re
 import unicodedata
 from collections.abc import Mapping
 
+from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.filename_evidence import is_placeholder
 from music_app.services.music_identity_matching import transliterate_cyrillic
 from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID
@@ -285,7 +286,7 @@ def _group_titles(album: Mapping[str, object]) -> list[object]:
 def _group_credits(album: Mapping[str, object]) -> list[str]:
     """Each release's credit as shown: its names and join phrases."""
     return ["".join(f"{part.get('name') or ''}{part.get('join_phrase') or ''}"
-                    for part in entry.get("artist_credit") or () if isinstance(part, Mapping))
+                    for part in collapsed_credit(entry.get("artist_credit")))
             for entry in _group_releases(album)]
 
 

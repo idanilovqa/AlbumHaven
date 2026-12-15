@@ -996,3 +996,47 @@ def test_0286_marks_and_the_refresh_withdraw_what_rules_4_no_longer_propose_and_
     assert (years["release_year"], years["corrected_release_year"]) == (1969, None), "the tag year shows again"
     assert title == "[untitled]", "an approved change stays shown"
 
+
+
+def test_a_credit_repeating_its_artist_is_read_once_flagged_for_a_remote_update_and_unflagged_once_fixed(monkeypatch):
+    # The release and its tracks credit one artist twice, joined by " > ": MusicBrainz's data error
+    # (owner, 2026-12-15). Nothing is proposed from it, and 0409 marks the album to be compared again.
+    from pathlib import Path
+
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    artist = "00000000-0000-4000-8000-0000000000d1"
+    once = [{"name": "Amberline", "artist_mbid": artist, "artist_name": "Amberline", "join_phrase": ""}]
+    twice = [{**once[0], "join_phrase": " > "}, once[0]]
+
+    def credit_release(credit):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(
+                "update integration.musicbrainz_releases set artist_credit = %s, media = %s where mbid = %s",
+                (json.dumps(credit), json.dumps([{"position": 1, "tracks": [
+                    {"position": 1, "title": "Don’t Wander", "artist_credit": credit},
+                    {"position": 2, "title": "Song 2", "artist_credit": credit}]}]), RELEASE))
+
+    def flags():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return [tuple(row.values()) for row in connection.execute(
+                "select album_key, source, reason from library.musicbrainz_contribution_flags"
+                " where target_kind = 'album' order by album_key").fetchall()]
+
+    credit_release(twice)
+    repository.refresh(observed_at=NOW)
+
+    assert {row[0] for row in _rows(repository, "rel-cedar")} == {"title"}
+    assert flags() == [("rel-cedar", "automatic", "credit_repeats_artist")]
+
+    migration = Path("migrations/postgres/0409_flag_musicbrainz_credits_repeating_an_artist.sql").read_text(encoding="utf-8")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(migration[migration.index("insert into library.musicbrainz_correction_refresh_marks"):])
+        assert [row["album_key"] for row in connection.execute(
+            "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+            " join library.local_albums albums on albums.id = marks.album_id").fetchall()] == ["rel-cedar"]
+
+    credit_release(once)
+    repository.refresh(observed_at=NOW)
+
+    assert flags() == []

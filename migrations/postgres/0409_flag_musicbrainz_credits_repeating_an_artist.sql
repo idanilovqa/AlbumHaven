@@ -1,0 +1,32 @@
+-- depends on: 0399_store_musicbrainz_collaborations.sql
+-- MusicBrainz Delivery 2 (owner, 2026-12-15). A release credit that names one artist twice ("A > A",
+-- the same artist on both parts) is malformed source data: every credit reader takes it collapsed, and the
+-- corrections refresh flags its album "MBID: Remote info update needed" with its own reason. Besides the
+-- reason, insert-only refresh marks: each album whose decided release has such a credit, on the release or
+-- on a track, is compared again (0407 marks only albums that already have an artist row). No flag or
+-- stored row is written here.
+
+alter table library.musicbrainz_contribution_flags
+  drop constraint if exists musicbrainz_contribution_flags_reason_check;
+alter table library.musicbrainz_contribution_flags
+  add constraint musicbrainz_contribution_flags_reason_check
+  check (reason in ('missing_from_musicbrainz', 'owner_marked', 'musicbrainz_credit_differs',
+                    'credit_repeats_artist'));
+
+insert into library.musicbrainz_correction_refresh_marks (album_id)
+select albums.id
+from library.local_albums albums
+join library.local_album_musicbrainz_releases decision
+  on decision.library_id = albums.library_id and decision.album_key = albums.album_key and decision.state = 'release'
+join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
+where exists (
+    select 1 from jsonb_array_elements(releases.artist_credit) part
+    where part ->> 'artist_mbid' is not null
+    group by lower(part ->> 'artist_mbid') having count(*) > 1)
+  or exists (
+    select 1
+    from jsonb_array_elements(releases.media) with ordinality medium(value, position),
+         jsonb_array_elements(coalesce(medium.value -> 'tracks', '[]'::jsonb)) with ordinality track(value, position),
+         jsonb_array_elements(coalesce(track.value -> 'artist_credit', '[]'::jsonb)) part
+    where part ->> 'artist_mbid' is not null
+    group by medium.position, track.position, lower(part ->> 'artist_mbid') having count(*) > 1);

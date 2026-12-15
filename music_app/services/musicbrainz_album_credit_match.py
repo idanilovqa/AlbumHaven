@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 
+from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.musicbrainz_evidence import collaboration_participants, name_keys, same_collaboration
 
 # MusicBrainz's "Various Artists" credits compilations, never one artist.
@@ -74,7 +75,7 @@ def collaboration_credit(local_name: object, match: Mapping[str, object] | None,
     sets = {frozenset(str(part.get("artist_mbid") or "").lower() for part in album["credits"]) for album in credited}
     if len(sets) != 1 or VARIOUS_ARTISTS_MBID in next(iter(sets)) or "" in next(iter(sets)):
         return {"reason": "credits_differ"}
-    credit = list({str(part["artist_mbid"]).lower(): part for part in credited[0]["credits"]}.values())
+    credit = collapsed_credit(credited[0]["credits"])
     if len(credit) == 1:
         return {"reason": "one_artist"} if participants else {"reason": "not_a_collaboration"}
     if not any(map(_more_than_one_song, credited)):
@@ -136,7 +137,7 @@ def _keys(names: Iterable[object]) -> set[str]:
 
 def _credit_names(credits: Sequence[Mapping[str, object]]) -> list[object]:
     """Each credited name and artist name, and the whole credit as one name ("North/South")."""
-    joined = "".join(f"{part.get('name') or ''}{part.get('join_phrase', ' & ')}" for part in credits)
+    joined = "".join(f"{part.get('name') or ''}{part.get('join_phrase', ' & ')}" for part in collapsed_credit(credits))
     return [*(part.get(key) for part in credits for key in ("name", "artist_name")), joined]
 
 

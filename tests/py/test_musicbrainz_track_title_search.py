@@ -116,3 +116,14 @@ def test_a_recording_search_can_be_limited_to_releases_of_one_length():
 
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(asked[0]).query)["query"][0]
     assert query == f'recording:"Cold Harbour" AND (arid:{ARTIST}) AND tracks:12'
+
+
+def test_an_album_a_partly_titled_release_with_other_tracks_left_undecided_is_searched():
+    mirror = Mirror({"Cold Harbour": [WANTED], "Ninth Wave": [WANTED], "Low Orbit": [WANTED]},
+                    {WANTED: _release(WANTED, _bare())})
+    candidate = _candidate()
+    candidate["albums"][0] = {**_open(), "title": "partial", "signals": {"tracks_differ"}}
+
+    _match_by_track_titles(candidate, [_album()], mirror, NAMES)
+
+    assert (candidate["albums"][0]["release_id"], candidate["albums"][0]["level"]) == (WANTED, "strong")

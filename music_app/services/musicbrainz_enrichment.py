@@ -1133,14 +1133,15 @@ def _searched_titles(album, names) -> list[str]:
 
 
 def _match_by_track_titles(candidate, albums, mirror, names) -> None:
-    """Single-disc albums no release title matches, by searching a few of their track titles
-    among the artist's recordings on a medium of their length: a release two titles find is
-    compared track by track, and decides only when every track fits."""
+    """Single-disc albums no release title decides (none matches, or the same or a partly
+    titled release has other tracks), by searching a few of their track titles among the
+    artist's recordings on a medium of their length: a release two titles find is compared
+    track by track, and decides only when every track fits."""
     searched = 0
     for index, evidence in enumerate(candidate["albums"]):
         album = albums[index]
         tracks = album.get("tracks") or []
-        if evidence["level"] or evidence.get("title") or not tracks \
+        if evidence["level"] or not tracks \
                 or len({int(track.get("disc_number") or 1) for track in tracks}) > 1:
             continue
         if searched >= _MAX_TITLE_SEARCH_ALBUMS or mirror.remaining <= _RETRY_RESERVE:

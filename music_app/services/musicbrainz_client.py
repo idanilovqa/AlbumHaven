@@ -853,6 +853,31 @@ class MusicBrainzClient:
             "series": _series_parts(payload.get("relations")),
         }}
 
+    def lookup_disc_toc(self, track_seconds: list[float]) -> JsonDict:
+        """Releases with a CD whose disc TOC is near one built from a disc's track lengths, in order
+        (fuzzy ``discid/-?toc``: 75 frames a second, the first track at frame 150), each with its
+        audio tracks per medium. For a disc whose names say nothing."""
+        seconds = [float(value or 0) for value in track_seconds or []]
+        if not seconds or min(seconds) <= 0:
+            return {"classification": "invalid_request", "releases": []}
+        offsets = [150]
+        for length in seconds:
+            offsets.append(offsets[-1] + round(length * 75))
+        toc = "+".join(str(value) for value in (1, len(seconds), offsets[-1], *offsets[:-1]))
+        query = urllib.parse.urlencode({"toc": toc, "inc": "recordings", "fmt": "json"})
+        payload, transport = self.get_json(f"{self.base_url}/discid/-?{query}", self.user_agent)
+        if not isinstance(payload, dict):
+            return {"classification": _transport_classification(transport), "releases": [], "transport": transport}
+        releases = [
+            {"id": _valid_mbid(raw.get("id")), "title": _text(raw.get("title")), "media": [
+                {"position": _integer(medium.get("position")), "tracks": [
+                    {"position": index, "title": _text(track.get("title")),
+                     "length": _integer(track.get("length")) or None}
+                    for index, track in enumerate(_audio_tracks(medium), start=1)]}
+                for medium in raw.get("media") or [] if isinstance(medium, dict)]}
+            for raw in payload.get("releases") or [] if isinstance(raw, dict) and _valid_mbid(raw.get("id"))]
+        return {"classification": "complete" if releases else "not_found", "releases": releases}
+
     def lookup_release_discogs_id(self, release_mbid: object) -> JsonDict:
         """The Discogs release a MusicBrainz release links to, for its tracklist headings (S8)."""
         normalized = _valid_mbid(release_mbid)

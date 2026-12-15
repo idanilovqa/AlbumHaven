@@ -26,6 +26,7 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 
 from music_app.services.family import VA_NAMES
+from music_app.services.filename_evidence import identify_by_disc_toc
 from music_app.services.musicbrainz_album_credit_match import credit_names_artist
 from music_app.services.musicbrainz_evidence import (
     TITLE_RANK,
@@ -122,6 +123,8 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
     # of its own (owner): Tag warnings shows it as a duplicate. Nothing is asked for it.
     copies = [_unresolved(album, "duplicate") for album in albums if album.get("duplicate_of")]
     albums = [album for album in albums if not album.get("duplicate_of")]
+    # Where no name says anything, the disc's track lengths may name its tracks (file-name evidence).
+    albums = [identify_by_disc_toc(album, client) for album in albums]
     if not albums:
         return {"classification": "complete", "albums": copies, "release_groups": {}, "releases": {}}
     budget = min(_MAX_REQUESTS, _BASE_REQUESTS + _REQUESTS_PER_ALBUM * len(albums))
@@ -164,7 +167,7 @@ def _add_leftovers(context: dict[str, object], albums: list[dict[str, object]], 
             continue
         artists = [context.get("artist_mbid")] if context.get("artist_mbid") else [
             part.get("artist_mbid") for part in release.get("artist_credit") or []]
-        result["leftovers"] = album_leftovers(album, release, artists, _LeftoverMirror(client),
+        result["leftovers"] = album_leftovers(fold_copies(album), release, artists, _LeftoverMirror(client),
                                               found_releases=releases)
 
 

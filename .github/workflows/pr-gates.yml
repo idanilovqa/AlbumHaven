@@ -613,7 +613,7 @@ jobs:
       matrix:
         # Eight shards of three pytest workers each (owner-approved, 2026-12-15): run 49520644147 took at most
         # 10.0 minutes a job and 7.1 a test step; a shard's three workers take its heavy units first.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [8]  # TEMP diagnostic: only the shard that stalled
     env:
       PYTEST_WORKERS: 3
     steps:
@@ -837,11 +837,27 @@ jobs:
       # the Cloud Verification Gate checks the evidence of every shard together.
       - name: Run Python tests
         env:
-          ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/8
           BOUNDED_INTERACTION_EVIDENCE: ${{ runner.temp }}\bounded-interactions-evidence.jsonl
         run: |
           $env:PGPASSWORD = $null
-          python -m pytest -q --junitxml="${{ runner.temp }}\pytest-results.xml" -n $env:PYTEST_WORKERS --dist worksteal -vv --durations=20
+          # TEMP diagnostic: sample the SSL context build while the workers run.
+          $sslOut = "${{ runner.temp }}\ssl-samples.txt"; $sslStop = "${{ runner.temp }}\ssl-stop"
+          $env:ALBUM_HAVEN_COVER_DIAG = "${{ runner.temp }}\cover-diag.txt"
+          $idle = Start-Process python -ArgumentList @('scripts/ci/tmp_ssl_context_sampler.py', "$sslOut.idle", "$sslStop.idle") -PassThru -NoNewWindow
+          Start-Sleep -Seconds 20; New-Item -ItemType File "$sslStop.idle" | Out-Null; $idle.WaitForExit(30000) | Out-Null
+          $sampler = Start-Process python -ArgumentList @('scripts/ci/tmp_ssl_context_sampler.py', $sslOut, $sslStop) -PassThru -NoNewWindow
+          try {
+            $env:PYTHONPATH = "$PWD\scripts\ci;$env:PYTHONPATH"
+            python -m pytest -q -p tmp_cover_diag_plugin --junitxml="${{ runner.temp }}\pytest-results.xml" -n $env:PYTEST_WORKERS --dist worksteal -vv --durations=20
+            $code = $LASTEXITCODE
+          } finally {
+            New-Item -ItemType File $sslStop | Out-Null; $sampler.WaitForExit(30000) | Out-Null
+            Write-Host '--- idle samples (time ctx_ms work_ms)'; Get-Content "$sslOut.idle" -ErrorAction SilentlyContinue
+            Write-Host '--- busy samples (time ctx_ms work_ms)'; Get-Content $sslOut -ErrorAction SilentlyContinue
+            Write-Host '--- in-test phases'; Get-Content $env:ALBUM_HAVEN_COVER_DIAG -ErrorAction SilentlyContinue
+          }
+          exit $code
 
       - name: Validate Python skip policy
         if: ${{ !cancelled() }}

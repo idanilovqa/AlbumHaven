@@ -28447,6 +28447,816 @@
 "title": "Leswiot"
 }
 ]
+},
+"/release/00000000-0000-4000-8000-0000000003bc?inc=recordings+artist-credits+release-groups+series-rels&fmt=json": {
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um"
+},
+"joinphrase": " & ",
+"name": "Um Go Leupu"
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub"
+},
+"name": "Koigub Uperil"
+}
+],
+"asin": null,
+"cover-art-archive": {
+"artwork": true,
+"back": true,
+"count": 7,
+"darkened": false,
+"front": true
+},
+"date": "2005-03-07",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-0000000003bc",
+"media": [
+{
+"format": "CD",
+"format-id": "00000000-0000-4000-8000-00000000028b",
+"id": "00000000-0000-4000-8000-000000000046",
+"position": 1,
+"title": "",
+"track-count": 10,
+"track-offset": 0,
+"tracks": [
+{
+"artist-credit": [
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Деидун Екогил"
+},
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Um Go Leupu"
+}
+],
+"id": "00000000-0000-4000-8000-00000000000c",
+"length": 335000,
+"number": "1",
+"position": 1,
+"recording": {
+"artist-credit": [
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Um Go Leupu"
+},
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Koigub Uperil"
+}
+],
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000028d",
+"length": 334626,
+"title": "Tice Ugnico",
+"video": false
+},
+"title": "Tice Ugnico"
+},
+{
+"artist-credit": [
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Деидун Екогил"
+},
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Um Go Leupu"
+}
+],
+"id": "00000000-0000-4000-8000-0000000003e7",
+"length": 249000,
+"number": "2",
+"position": 2,
+"recording": {
+"artist-credit": [
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Um Go Leupu"
+},
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Koigub Uperil"
+}
+],
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-0000000002a9",
+"length": 249440,
+"title": "Ticpikirigub Kugo",
+"video": false
+},
+"title": "Ticpikirigub Kugo"
+},
+{
+"artist-credit": [
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Деидун Екогил"
+},
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Um Go Leupu"
+}
+],
+"id": "00000000-0000-4000-8000-00000000043d",
+"length": 287000,
+"number": "3",
+"position": 3,
+"recording": {
+"artist-credit": [
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Um Go Leupu"
+},
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Koigub Uperil"
+}
+],
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000194",
+"length": 287266,
+"title": "Gimuro",
+"video": false
+},
+"title": "Gimuro"
+},
+{
+"artist-credit": [
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Деидун Екогил"
+},
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Um Go Leupu"
+}
+],
+"id": "00000000-0000-4000-8000-000000000322",
+"length": 328000,
+"number": "4",
+"position": 4,
+"recording": {
+"artist-credit": [
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Um Go Leupu"
+},
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Koigub Uperil"
+}
+],
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000022c",
+"length": 327933,
+"title": "Vveso to Koedb",
+"video": false
+},
+"title": "Vveso to Koedb"
+},
+{
+"artist-credit": [
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Деидун Екогил"
+},
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Um Go Leupu"
+}
+],
+"id": "00000000-0000-4000-8000-000000000008",
+"length": 235000,
+"number": "5",
+"position": 5,
+"recording": {
+"artist-credit": [
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Um Go Leupu"
+},
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Koigub Uperil"
+}
+],
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-0000000003f0",
+"length": 234666,
+"title": "Kefke",
+"video": false
+},
+"title": "Kefke"
+},
+{
+"artist-credit": [
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Деидун Екогил"
+},
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Um Go Leupu"
+}
+],
+"id": "00000000-0000-4000-8000-000000000086",
+"length": 260000,
+"number": "6",
+"position": 6,
+"recording": {
+"artist-credit": [
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Um Go Leupu"
+},
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Koigub Uperil"
+}
+],
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000023b",
+"length": 259893,
+"title": "Bfire",
+"video": false
+},
+"title": "Bfire"
+},
+{
+"artist-credit": [
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Деидун Екогил"
+},
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Um Go Leupu"
+}
+],
+"id": "00000000-0000-4000-8000-000000000205",
+"length": 217000,
+"number": "7",
+"position": 7,
+"recording": {
+"artist-credit": [
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Um Go Leupu"
+},
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Koigub Uperil"
+}
+],
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000364",
+"length": 217000,
+"title": "Viskosoli",
+"video": false
+},
+"title": "Viskosoli"
+},
+{
+"artist-credit": [
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Деидун Екогил"
+},
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Um Go Leupu"
+}
+],
+"id": "00000000-0000-4000-8000-000000000155",
+"length": 248000,
+"number": "8",
+"position": 8,
+"recording": {
+"artist-credit": [
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Um Go Leupu"
+},
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Koigub Uperil"
+}
+],
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-0000000000ac",
+"length": 247533,
+"title": "Os I’km Sis a Tfawpi...",
+"video": false
+},
+"title": "Os I’km Sis a Tfawpi..."
+},
+{
+"artist-credit": [
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Деидун Екогил"
+},
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Um Go Leupu"
+}
+],
+"id": "00000000-0000-4000-8000-00000000042a",
+"length": 284000,
+"number": "9",
+"position": 9,
+"recording": {
+"artist-credit": [
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Um Go Leupu"
+},
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Koigub Uperil"
+}
+],
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000198",
+"length": 284266,
+"title": "Vvaa Gohak",
+"video": false
+},
+"title": "Vvaa Gohak"
+},
+{
+"artist-credit": [
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Деидун Екогил"
+},
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Um Go Leupu"
+}
+],
+"id": "00000000-0000-4000-8000-0000000000e1",
+"length": 377000,
+"number": "10",
+"position": 10,
+"recording": {
+"artist-credit": [
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Um Go Leupu"
+},
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Koigub Uperil"
+}
+],
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000015",
+"length": 376733,
+"title": "Bbuga of Uoon Napct",
+"video": false
+},
+"title": "Bbuga of Uoon Napct"
+}
+]
+}
+],
+"packaging": "Jewel Case",
+"packaging-id": "00000000-0000-4000-8000-0000000003f2",
+"quality": "normal",
+"relations": [],
+"release-events": [
+{
+"area": {
+"disambiguation": "",
+"id": "1f1fc3a4-9500-39b8-9f10-f0a465557eef",
+"iso-3166-1-codes": [
+"RU"
+],
+"name": "Russia",
+"sort-name": "Russia",
+"type": null,
+"type-id": null
+},
+"date": "2008"
+}
+],
+"release-group": {
+"artist-credit": [
+{
+"artist": {
+"country": "US",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu",
+"sort-name": "Go Leupu, Um",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": " & ",
+"name": "Um Go Leupu"
+},
+{
+"artist": {
+"country": "RU",
+"disambiguation": "",
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил",
+"sort-name": "Uperil, Koigub",
+"type": "Person",
+"type-id": "00000000-0000-4000-8000-000000000308"
+},
+"joinphrase": "",
+"name": "Koigub Uperil"
+}
+],
+"disambiguation": "",
+"first-release-date": "2005-03-07",
+"id": "00000000-0000-4000-8000-000000000072",
+"primary-type": "Album",
+"primary-type-id": "00000000-0000-4000-8000-00000000041b",
+"secondary-type-ids": [],
+"secondary-types": [],
+"title": "Ticpikirigub Kugo"
+},
+"status": "Official",
+"status-id": "00000000-0000-4000-8000-00000000014f",
+"text-representation": {
+"language": "eng",
+"script": "Latn"
+},
+"title": "Ticpikirigub Kugo"
 }
 }
 }

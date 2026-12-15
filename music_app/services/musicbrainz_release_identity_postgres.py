@@ -641,12 +641,17 @@ def _replace_track_order_proposals(connection, album_ids: list[int], observed_at
     """The batch's track-order proposals for Edits Queue: for a certain release whose order
     differs from the files', the moves that put them in its order (one proposal per album);
     none otherwise. Proposals of other kinds are never touched here."""
-    rows = connection.execute(_REORDERED_DECISIONS, {"album_ids": album_ids}).fetchall()
-    wanted = [{"library_id": row["library_id"], "album_key": row["album_key"],
-               "release_group_mbid": row["release_group_mbid"], "release_mbid": row["release_mbid"], **move}
-              for row in map(_row_mapping, rows)
-              for move in track_order_proposals(_pairing_list(row.get("track_pairing")),
-                                                one_disc=row.get("disc_position") is not None)]
+    wanted = []
+    for row in map(_row_mapping, connection.execute(_REORDERED_DECISIONS, {"album_ids": album_ids}).fetchall()):
+        moves = track_order_proposals(_pairing_list(row.get("track_pairing")),
+                                      one_disc=row.get("disc_position") is not None)
+        if len({(move["field"], move["disc_number"], move["track_number"]) for move in moves}) != len(moves):
+            # One album naming a place twice would fail the whole batch's upsert: it proposes nothing.
+            logging.getLogger(__name__).warning("Track-order proposals skipped for an album that names a place twice")
+            continue
+        wanted.extend({"library_id": row["library_id"], "album_key": row["album_key"],
+                       "release_group_mbid": row["release_group_mbid"], "release_mbid": row["release_mbid"], **move}
+                      for move in moves)
     connection.execute(_REPLACE_TRACK_ORDER_PROPOSALS, {"album_ids": album_ids, "rows": json.dumps(wanted),
                                                         "observed_at": observed_at})
 

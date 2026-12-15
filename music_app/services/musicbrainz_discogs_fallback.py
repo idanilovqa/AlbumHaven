@@ -152,6 +152,7 @@ def _certain_album(album, agreement, release, year) -> dict[str, object] | None:
             return {"local_album_id": album.get("id"), "local_title": album["title"],
                     "discogs_release_id": release["id"], "discogs_master_id": release.get("master_id"),
                     "discogs_title": release["title"], "discogs_year": release.get("year"), "disc_position": disc,
+                    "artists": release.get("artists") or [],
                     # The whole release is stored; ``disc_position`` names the disc that matched.
                     "barcodes": release["barcodes"], "signals": sorted(signals), "tracks": release["tracks"],
                     "track_sections": discogs_sections(local_discs(album.get("tracks") or []), tracks)}

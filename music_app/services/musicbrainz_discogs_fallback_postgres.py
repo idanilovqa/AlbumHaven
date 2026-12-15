@@ -137,7 +137,8 @@ def upsert_discogs_release(connection, album: dict[str, object], observed: datet
         "id": int(album["discogs_release_id"]), "master_id": album.get("discogs_master_id"),
         "title": _bounded_text(album.get("discogs_title") or album.get("local_title"), 1024) or "[untitled]",
         "release_year": _year(album.get("discogs_year")), "barcodes": list(album.get("barcodes") or [])[:20],
-        "tracks": json.dumps(album.get("tracks") or []), "observed_at": observed})
+        "tracks": json.dumps(album.get("tracks") or []), "artists": json.dumps(album.get("artists") or []),
+        "observed_at": observed})
 
 
 def _year(value: object) -> str | None:
@@ -160,13 +161,14 @@ _UPSERT_ARTIST = """
 """
 
 _UPSERT_RELEASE = """
-    insert into integration.discogs_releases (id, master_id, title, release_year, barcodes, tracks, refreshed_at,
-                                              created_at, updated_at)
+    insert into integration.discogs_releases (id, master_id, title, release_year, barcodes, tracks, artists,
+                                              refreshed_at, created_at, updated_at)
     values (%(id)s, %(master_id)s, %(title)s, %(release_year)s, %(barcodes)s::text[], %(tracks)s::jsonb,
-            %(observed_at)s, %(observed_at)s, %(observed_at)s)
+            %(artists)s::jsonb, %(observed_at)s, %(observed_at)s, %(observed_at)s)
     on conflict (id) do update
     set master_id = excluded.master_id, title = excluded.title, barcodes = excluded.barcodes,
-        tracks = excluded.tracks, refreshed_at = excluded.refreshed_at, updated_at = excluded.updated_at;
+        tracks = excluded.tracks, artists = excluded.artists, refreshed_at = excluded.refreshed_at,
+        updated_at = excluded.updated_at;
 """
 
 # Everything for the leased job's own artist only.

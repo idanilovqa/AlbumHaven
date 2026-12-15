@@ -5830,7 +5830,7 @@ def test_asgi_bounded_problematic_files_page_does_not_wait_for_artist_attention(
         def __init__(self, _config):
             pass
 
-        def build_problematic_files_page(self, *, limit, cursor="", reasons=()):
+        def build_problematic_files_page(self, *, limit, cursor="", reasons=(), musicbrainz_owner=False):
             assert limit == 50
             assert cursor == "page-2"
             return {
@@ -5874,7 +5874,7 @@ def test_asgi_problematic_files_page_logs_each_phase_once(app, asgi_app, monkeyp
         def __init__(self, _config):
             self.last_problematic_page_phase_ms = {}
 
-        def build_problematic_files_page(self, *, limit, cursor="", reasons=()):
+        def build_problematic_files_page(self, *, limit, cursor="", reasons=(), musicbrainz_owner=False):
             self.last_problematic_page_phase_ms = {"index_refresh": 1.0, "read": 2.0, "initial_detail": 3.0}
             return {"count": 1, "items": [{"key": "album", "detail_loaded": False}], "complete": False}
 
@@ -5913,7 +5913,7 @@ def test_asgi_bounded_first_problematic_files_page_carries_the_first_artist_page
         def __init__(self, _config):
             pass
 
-        def build_problematic_files_page(self, *, limit, cursor="", reasons=()):
+        def build_problematic_files_page(self, *, limit, cursor="", reasons=(), musicbrainz_owner=False):
             assert (limit, cursor) == (2, "")
             return {"count": 1, "items": [{"key": "bounded-album", "name": "M Album"}],
                     "complete": False, "has_more": True, "next_cursor": "page-2"}
@@ -6001,7 +6001,7 @@ def test_asgi_problematic_files_use_postgres_repository_without_fixture_env_or_r
         def __init__(self, config):
             repository_configs.append(config)
 
-        def build_problematic_files_payload(self):
+        def build_problematic_files_payload(self, *, musicbrainz_owner=False):
             return {
                 "count": 1,
                 "items": [
@@ -6023,7 +6023,7 @@ def test_asgi_problematic_files_use_postgres_repository_without_fixture_env_or_r
                 "view_data_source": "postgres_library_browse",
             }
 
-        def build_problematic_files_page(self, *, limit, cursor="", reasons=()):
+        def build_problematic_files_page(self, *, limit, cursor="", reasons=(), musicbrainz_owner=False):
             assert limit == 50
             assert cursor == ""
             page_reasons.append(reasons)
@@ -6037,7 +6037,7 @@ def test_asgi_problematic_files_use_postgres_repository_without_fixture_env_or_r
                 "view_data_source": "postgres_library_browse",
             }
 
-        def build_problematic_files_search(self, query, *, limit=50, cursor="", reasons=()):
+        def build_problematic_files_search(self, query, *, limit=50, cursor="", reasons=(), musicbrainz_owner=False):
             assert query == "needle"
             assert limit == 50
             assert cursor == ""
@@ -7172,10 +7172,10 @@ def test_asgi_problematic_cue_sheet_path_and_folder_reach_only_path_readers(
         def __init__(self, _config):
             self.last_problematic_page_phase_ms = {}
 
-        def build_problematic_files_page(self, *, limit, cursor="", reasons=()):
+        def build_problematic_files_page(self, *, limit, cursor="", reasons=(), musicbrainz_owner=False):
             return {"count": 1, "items": [sheet()], "complete": True}
 
-        def build_problematic_files_search(self, query, *, limit, cursor="", reasons=()):
+        def build_problematic_files_search(self, query, *, limit, cursor="", reasons=(), musicbrainz_owner=False):
             return {"count": 1, "items": [sheet()], "complete": True}
 
     actions = {"library.paths.read": can_read_paths, "library.files.open_location": can_open_location}

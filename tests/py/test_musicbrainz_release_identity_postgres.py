@@ -279,6 +279,44 @@ def test_a_reordered_release_proposes_its_track_order_per_album_until_the_files_
     assert match("reordered", swapped) == [], "a place another kind holds: the order is not proposed in part"
 
 
+
+def test_an_album_whose_files_repeat_a_place_proposes_no_order_and_never_fails_its_batch(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    from music_app.services import musicbrainz_release_identity_postgres as writer
+    swapped = [{"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 2},
+               {"disc_number": 1, "track_number": 2, "release_disc": 1, "release_position": 1}]
+    # Two files of Harbor Field tagged disc 1, track 1.
+    repeated = [{"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 2},
+                {"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 1}]
+
+    def outcome(context):
+        found = _outcome(context)
+        for album in found["albums"]:
+            if album["local_title"] == "Harbor Field":
+                album.update({key: value for key, value in found["albums"][0].items()
+                              if key not in {"local_album_id", "local_title"}})
+            album["edition"] = {"match_quality": "reordered", "track_order_differs": True,
+                                "track_pairing": repeated if album["local_title"] == "Harbor Field" else swapped}
+        return found
+
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+
+    def proposed():
+        repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
+        assert processor.process_next(worker_id="w")["state"] == "succeeded"
+        with isolatedPostgres._connect(setup_url) as connection:
+            return sorted({row["album_key"] for row in connection.execute(
+                "select album_key from library.local_album_musicbrainz_proposals where kind = 'track_order'")})
+
+    assert proposed() == ["rel-cedar"]
+    # Whatever an album's moves, one that names a place twice is left out and the batch is stored.
+    real = writer.track_order_proposals
+    monkeypatch.setattr(writer, "track_order_proposals", lambda pairing, *, one_disc: 2 * real(swapped, one_disc=one_disc)
+                        if pairing == repeated else real(pairing, one_disc=one_disc))
+    assert proposed() == ["rel-cedar"]
+
 def test_a_provider_failure_retries_the_job_and_stores_nothing(monkeypatch):
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     from music_app.services import musicbrainz_release_identity as module

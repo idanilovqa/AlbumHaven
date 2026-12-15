@@ -102,8 +102,12 @@ def track_order_proposals(pairing: list[dict[str, object]], *, one_disc: bool) -
     places: each moved track's new number and, where the album spans discs, its new disc. One
     disc of a larger release (``one_disc``) is reordered within that disc. An untagged disc
     beside a tagged one is its own disc, so which release disc it stands for is not certain:
-    such an album moves no disc."""
-    local_discs = {int(item["disc_number"]) for item in pairing}
+    such an album moves no disc. Files that share a place (two tagged disc 1, track 3) cannot be
+    told apart by it, so such an album proposes nothing."""
+    places = [(int(item["disc_number"]), int(item["track_number"])) for item in pairing]
+    if len(set(places)) != len(places):
+        return []
+    local_discs = {disc for disc, _number in places}
     certain_discs = not one_disc and not (0 in local_discs and len(local_discs) > 1)
     spans_discs = certain_discs and len({disc or 1 for disc in local_discs}
                                         | {int(item["release_disc"]) for item in pairing}) > 1

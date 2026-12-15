@@ -25,6 +25,7 @@ import json
 from collections.abc import Mapping, MutableMapping
 from typing import Any
 
+from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.musicbrainz_correction_kinds import credited_album_artist
 from music_app.services.musicbrainz_corrections_postgres import album_display_rows
 from music_app.services.musicbrainz_enrichment_postgres import _connect, _row_mapping
@@ -46,7 +47,7 @@ def credited_artist_name(credit: object) -> str | None:
     leaves the album as it is. Display only: the album artist tag keeps its general name."""
     if isinstance(credit, str):
         credit = json.loads(credit)
-    if not isinstance(credit, list) or not credit:
+    if not isinstance(credit, list) or not (credit := collapsed_credit(credit)):
         return None
     if len(credit) > 1:
         return credited_album_artist(credit) or None

@@ -82,3 +82,11 @@ def test_a_discogs_release_repeating_an_artist_is_read_collapsed_and_flagged():
         "discogs_artists": artists, "discogs_tracks": [{"disc": 1, "title": "Song", "artists": artists}],
         "tracks": [{"disc_number": 1, "track_number": 1, "title": "Song", "artist": "Fixture Duo"}]})
     assert compared["rows"] == [] and compared["credit_repeats_artist"]
+
+
+def test_album_details_never_show_a_repeated_credit_and_its_one_artist_by_the_main_name_shows_nothing():
+    from music_app.services.musicbrainz_correction_display import credited_artist_name
+
+    assert credited_artist_name(REPEATED) is None
+    assert credited_artist_name([{**_part("Fixture Duo", DUO, " > "), "artist_name": "Fixture Folk Band"},
+                                 {**_part("Fixture Duo", DUO), "artist_name": "Fixture Folk Band"}]) == "Fixture Duo"

@@ -226,7 +226,9 @@ def is_drastic(current: object, proposed: object) -> bool:
 def credited_album_artist(credit: list[dict[str, object]]) -> str:
     """The album artist of a release's credit: as credited, even where the artist's main name is
     another, but that main name where only punctuation or typography differs. Empty without every
-    credited name: the main name never stands in for one (credit_text would use it)."""
+    credited name: the main name never stands in for one (credit_text would use it). An artist the
+    credit repeats counts once."""
+    credit = collapsed_credit(credit)
     if not all(part.get("name") for part in credit):
         return ""
     credited = credit_text(credit)

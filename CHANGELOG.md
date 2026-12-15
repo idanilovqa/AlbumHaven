@@ -2,7 +2,7 @@
 
 ## 0.12.91 - 2026-12-15
 
-- CI only, no change to the app: the Python test job now copies its second, pristine test database from the first one instead of running every migration again. That saves about 30 seconds per shard. The copy must carry exactly this checkout's migration ledger, and it passes the same privilege probes. Before switching, a proof run compared a copied database with a fully migrated one: schema, privileges, owners, migration-owned rows, sequences and row counts all matched.
+- CI only, no change to the app: the Python test job now copies its second, pristine test database from the first one instead of running every migration again. The copy takes 2–4 seconds instead of 32–39. The copy must carry exactly this checkout's migration ledger, and it passes the same privilege probes. Before switching, a proof run compared a copied database with a fully migrated one: schema, privileges, default privileges, owners, sequences and row counts matched on every shard, and the migration-owned rows differed only in the time each migration ran.
 
 ## 0.12.90 - 2026-12-14
 

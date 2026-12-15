@@ -677,7 +677,8 @@ jobs:
             -DatabaseSuffix "py_contract_${{ github.run_id }}_${{ github.run_attempt }}" `
             -StatePath "${{ runner.temp }}\album-haven-python-contract-postgres.state.json" `
             -AppPrivilegeMode Inherited `
-            -SkipFixtureLoad
+            -SkipFixtureLoad `
+            -TemplateDatabaseSuffix "py_${{ github.run_id }}_${{ github.run_attempt }}"
 
       - name: Write Python foundation version manifest
         env:

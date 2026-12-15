@@ -59,6 +59,44 @@ def shard_owners(units: Iterable[str], weights: Mapping[str, float], count: int)
     return owners
 
 
+def worker_order(item_units: list[str], weights: Mapping[str, float], workers: int) -> list[int]:
+    """The order to hand a shard's tests to ``workers`` pytest-xdist workers, as indexes into ``item_units``.
+
+    Work stealing first gives each worker one contiguous part of the list, sized by test count
+    (``len(pending) // workers_left``), and later moves only tests not yet started. So each part
+    starts with the heavy units planned for that worker, heaviest first, and light tests fill it to
+    its size in their collection order. A heavy unit weighs over a quarter of a worker's share: left
+    to the end of a part, it would run after the others had finished.
+    """
+    if workers <= 1 or not item_units:
+        return list(range(len(item_units)))
+    default = statistics.median(weights.values()) if weights else 1.0
+    members: dict[str, list[int]] = {}
+    for index, unit in enumerate(item_units):
+        members.setdefault(unit, []).append(index)
+    weight = {unit: weights.get(unit, default) for unit in members}
+    threshold = sum(weight.values()) / workers / 4
+    heavy = sorted((unit for unit in members if weight[unit] > threshold), key=lambda unit: (-weight[unit], unit))
+    planned: list[list[str]] = [[] for _ in range(workers)]
+    loads = [0.0] * workers
+    for unit in heavy:
+        part = loads.index(min(loads))
+        planned[part].append(unit)
+        loads[part] += weight[unit]
+    heavy_units = set(heavy)
+    light = [index for index, unit in enumerate(item_units) if unit not in heavy_units]
+    order: list[int] = []
+    for part in range(workers):
+        size = (len(item_units) - len(order)) // (workers - part)
+        order.extend(index for unit in planned[part] for index in members[unit])
+        take = max(0, size - sum(len(members[unit]) for unit in planned[part]))
+        if part == workers - 1:
+            take = len(light)
+        order.extend(light[:take])
+        light = light[take:]
+    return order
+
+
 def load_weights() -> dict[str, float]:
     return json.loads(WEIGHTS_PATH.read_text(encoding="utf-8"))
 

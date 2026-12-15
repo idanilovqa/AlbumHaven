@@ -632,6 +632,30 @@ def build(inventory: Any, connect: Any, *, progress=None) -> int | None:
         return _build_rows(inventory, connect, progress=progress)
 
 
+# The oldest transaction open in this database when the build starts, or the snapshot's xmax when none is: a mark
+# older than it is committed and covered by the batches. pg_snapshot_xmin would be the oldest open anywhere on the
+# server, and another database's transaction writes no mark here. The snapshot lists open top-level ids; this
+# database's sessions own theirs as a transactionid lock (pg_locks and pg_stat_activity.pid/datname are readable
+# by every role, unlike backend_xid). A session that commits between the snapshot and these reads is covered too.
+_BUILD_HORIZON_SQL = """
+    with snapshot as (select pg_current_snapshot() as value),
+    local_ids as (
+      select locks.transactionid as id
+      from pg_catalog.pg_locks locks
+      join pg_catalog.pg_stat_activity sessions on sessions.pid = locks.pid
+      where locks.locktype = 'transactionid' and locks.mode = 'ExclusiveLock' and locks.granted
+        and sessions.datname = current_database()
+      union all
+      select transaction from pg_catalog.pg_prepared_xacts where database = current_database()
+    )
+    select coalesce(
+             (select min(open_id) from snapshot, pg_snapshot_xip(snapshot.value) open_id
+              where xid(open_id) in (select id from local_ids)),
+             (select pg_snapshot_xmax(value) from snapshot))::text as horizon,
+           clock_timestamp() as build_started
+"""
+
+
 def _build_rows(inventory: Any, connect: Any, *, progress=None) -> int:
     import time
 
@@ -655,10 +679,7 @@ def _build_rows(inventory: Any, connect: Any, *, progress=None) -> int:
                                                                            "progress_after"))
                 report("resuming", done=done, total=total)
             else:
-                started_row = dict(connection.execute(
-                    """select pg_snapshot_xmin(pg_current_snapshot())::text as horizon,
-                          clock_timestamp() as build_started"""
-                ).fetchone())
+                started_row = dict(connection.execute(_BUILD_HORIZON_SQL).fetchone())
                 horizon, build_started = started_row["horizon"], started_row["build_started"]
                 # Only tracks that may be loose are read (owner, 2026-11-29), never every track.
                 total = inventory.count_non_album_candidate_tracks(connection=connection)

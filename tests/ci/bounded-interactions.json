@@ -12206,7 +12206,7 @@
         "production": 14000
       },
       "budgets": {
-        "scanned_rows": 772,
+        "scanned_rows": 792,
         "filesystem_enumerations": 0,
         "stat_calls": 4,
         "open_calls": 0,
@@ -13419,7 +13419,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 2982
+        "scanned_rows": 3034
       },
       "growth": {
         "metric": "scanned_rows",

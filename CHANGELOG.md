@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.95 - 2026-12-15
+
+- The cover lookup's artist-website step now uses the configured MusicBrainz address (`MUSICBRAINZ_BASE_URL`) and web-search addresses (`BING_SEARCH_BASE_URL`, `DUCKDUCKGO_SEARCH_BASE_URL`), the same ones the other cover providers already use. Genius album discovery does too. Before, these steps always called musicbrainz.org, bing.com and duckduckgo.com, ignoring a self-hosted MusicBrainz mirror. With the default settings nothing changes.
+
 ## 0.12.94 - 2026-12-14
 
 - Android: playing a long or hi-res track no longer holds it in the app's memory. Audio as it arrives is written to the device's track cache and read back a little at a time, for seeks inside it and for replays, instead of being held whole in memory (up to 64 MB per track, plus copies to cache and replay it), which could run the app out of memory on phones with smaller limits. Seeking, quality switches, offline playback and track changes work as before.

@@ -24,7 +24,7 @@ KINDS = (
     "case", "spacing", "case_spacing", "punctuation", "accents", "small_edit", "edition_suffix",
     "track_title", "album_title", "track_artist_renamed", "track_artist_joined", "album_artist_renamed",
     "album_artist_joined", "leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc",
-    "original_year", "track_order", "part_number",
+    "original_year", "track_order", "part_number", "disc_track_number",
 )
 # Spelling alone: all a credited album artist may give way to.
 _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit"})
@@ -33,7 +33,7 @@ _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "
 # sequence, a disc of a split release or a bonus disc of the edition) never come from classify();
 # nor does an album's original year, which only the matcher proposes. The edition's track order
 # (track_order) is the matcher's too, but always waits: it is one proposal for the album (owner T2, Q2).
-AUTO_KINDS = _SPELLING_KINDS | {"leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc",
+AUTO_KINDS = _SPELLING_KINDS | {"leading_the", "placeholder", "sequence_title", "disc_split", "disc_track_number", "bonus_disc",
                                 "original_year"}
 REVIEW_KINDS = frozenset(KINDS) - AUTO_KINDS
 # The Edits Queue review group of albums the guard (or an ambiguous pairing) sends to review whole.
@@ -575,14 +575,22 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         # keeps its tag where the credit is only another form of it ("LBN" for "Long Band Name").
         if not _various_artists_only(credit) and not _credited_form_of(local.get("artist"), credit):
             add("artist", disc, number, local.get("artist"), credit_text(credit))
-    # Each track takes the number of the release disc it is paired with (owner, 2026-12-15): an album that is one
-    # disc of a release (a "(CD2)" folder, whose title loses the marker through the album title row above), and
-    # an album holding several discs' tracks on one level. A matcher's own disc number at a place wins.
+    # Each track takes the number and name of the release disc it is paired with (owner, 2026-12-15): an album
+    # that is one disc of a release (a "(CD2)" folder, whose title loses the marker through the album title row
+    # above), and an album holding several discs' tracks on one level, whose tracks moving to another disc are
+    # numbered on it ("14" is "1" of CD2). A matcher's own disc or track number at a place wins.
     if int(album.get("disc_position") or 0) or len(album.get("media") or ()) > 1:
+        names = {str(int(medium.get("position") or 1)): str(medium.get("title") or "").strip()
+                 for medium in album.get("media") or ()}
         for disc, number, local, remote in pairs:
-            if ("disc_number", disc, number) not in proposed_places:
-                medium = group_keys[id(remote)].split(":")[0]
-                add("disc_number", disc, number, local.get("disc_number") or "", medium, "disc_split")
+            medium, position = group_keys[id(remote)].split(":")
+            if names.get(medium):
+                add("disc_subtitle", disc, number, local.get("disc_subtitle") or "", names[medium], "disc_split")
+            if ("disc_number", disc, number) in proposed_places or str(local.get("disc_number") or "") == medium:
+                continue
+            add("disc_number", disc, number, local.get("disc_number") or "", medium, "disc_split")
+            if ("track_number", disc, number) not in proposed_places:
+                add("track_number", disc, number, str(number), position, "disc_track_number")
     for proposal, kind in proposals:
         add(proposal["field"], int(proposal.get("disc_number") or 0), int(proposal.get("track_number") or 0),
             proposal.get("current_value"), proposal.get("proposed_value"), kind)

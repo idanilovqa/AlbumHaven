@@ -126,7 +126,7 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              releases.refreshed_at, decision.disc_position,
              decision.match_quality, decision.track_pairing::text, albums.title, artists.name,
              (select string_agg(concat_ws(E'\\x1e', tracks.disc_number, tracks.track_number, tracks.title,
-                                          track_artists.name), E'\\x1d'
+                                          track_artists.name, tracks.metadata ->> 'disc_subtitle'), E'\\x1d'
                                 order by tracks.disc_number, tracks.track_number, tracks.id)
               from library.local_tracks tracks
               left join library.local_artists track_artists on track_artists.id = tracks.artist_id
@@ -170,6 +170,7 @@ _COMPARE_SQL = f"""
            coalesce((select json_agg(json_build_object(
                        'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,
                        'title', tracks.title, 'artist', track_artists.name,
+                       'disc_subtitle', tracks.metadata ->> 'disc_subtitle',
                        'duration_seconds', tracks.duration_seconds)
                        order by tracks.disc_number, tracks.track_number, tracks.id)
                      from library.local_tracks tracks

@@ -1088,3 +1088,29 @@ def test_a_suites_parts_numbered_bare_in_the_tags_are_stored_as_named_parts(monk
     assert {row for row in _rows(repository, "rel-cedar") if row[0] == "title"} == {
         ("title", "Suite (1)", "Suite: Part 1", "part_number", "review", "pending"),
         ("title", "Suite (2)", "Suite: Part 2", "part_number", "review", "pending")}
+
+
+def test_a_flat_album_of_a_two_disc_release_stores_disc_numbers_track_numbers_and_disc_names(monkeypatch):
+    # Owner, 2026-12-15: CD names, CD2 renumbered from 1, applied automatically; a written disc name is compared again.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    media = [{**_medium(1, ("Don't Wander", "Amberline")), "title": "Verse"},
+             {**_medium(2, ("Song 2", "Amberline")), "title": "Chorus"}]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update integration.musicbrainz_releases set media = %s,"
+                           " refreshed_at = refreshed_at + interval '1 minute' where mbid = %s", (json.dumps(media), RELEASE))
+        connection.execute("update library.local_album_musicbrainz_releases set match_quality = 'reordered',"
+                           " track_pairing = %s where album_key = 'rel-cedar'",
+                           (json.dumps([{"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 1},
+                                       {"disc_number": 1, "track_number": 2, "release_disc": 2, "release_position": 1}]),))
+    repository.refresh(observed_at=NOW)
+    disc_rows = lambda: {row for row in _rows(repository, "rel-cedar") if row[0].startswith(("disc", "track_number"))}
+    assert disc_rows() == {
+        ("disc_subtitle", "", "Verse", "disc_split", "auto", "applied"), ("disc_subtitle", "", "Chorus", "disc_split", "auto", "applied"),
+        ("disc_number", "1", "2", "disc_split", "auto", "applied"),
+        ("track_number", "2", "1", "disc_track_number", "auto", "applied")}
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set metadata = coalesce(metadata, '{}'::jsonb)"
+                           " || '{\"disc_subtitle\": \"Verse\"}' where track_key = 'rel-cedar-1'")
+    repository.refresh(observed_at=NOW)
+    assert ("disc_subtitle", "", "Verse", "disc_split", "auto", "applied") not in disc_rows()

@@ -71,7 +71,7 @@ def test_an_original_year_is_a_four_digit_year_replacing_another_or_none(current
 
 def test_trivial_kinds_apply_automatically_and_the_rest_wait_for_the_owner():
     assert AUTO_KINDS == {"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit", "leading_the",
-                          "placeholder", "sequence_title", "disc_split", "bonus_disc", "original_year"}
+                          "placeholder", "sequence_title", "disc_split", "disc_track_number", "bonus_disc", "original_year"}
 
 
 def _album(tracks, remote, **extra):
@@ -872,3 +872,28 @@ def test_a_release_naming_its_parts_is_proposed_in_its_own_form():
                         pairing=ORDER_EXACT)) == []
     assert [row[2:4] for row in _rows(_album(local, ["Sanctuary", "Sanctuary"], pairing=ORDER_EXACT))] == [
         ("Sanctuary: Part 1", "part_number"), ("Sanctuary: Part 2", "part_number")]
+
+
+def test_a_flat_album_of_a_two_disc_release_takes_each_discs_number_track_numbers_and_names():
+    # Owner, 2026-12-15: a 2-CD release tagged flat 1-5 ("Verse" 1-3, "Chorus" 1-2): disc numbers, the second disc
+    # renumbered from 1, and both discs' names, all applied automatically. Applies to every such album.
+    pairing = {"match_quality": "reordered",
+               "pairing": {(1, number): (1 if number <= 3 else 2, number if number <= 3 else number - 3) for number in range(1, 6)}}
+    titles = ["One", "Two", "Three", "Four", "Five"]
+    album = {**_album(titles, [], pairing=pairing),
+             "media": [{"position": medium, "title": name,
+                        "tracks": [{"position": index, "title": title, "artist_credit": [{"name": "Band"}]}
+                                   for index, title in enumerate(songs, start=1)]}
+                       for medium, name, songs in ((1, "Verse", titles[:3]), (2, "Chorus", titles[3:]))]}
+    rows = sorted((row[0], row[1], row[2], row[3], row[4]) for row in _rows(album))
+    assert rows == sorted(
+        [("disc_number", 4, "2", "disc_split", "auto"), ("disc_number", 5, "2", "disc_split", "auto"),
+         ("track_number", 4, "1", "disc_track_number", "auto"), ("track_number", 5, "2", "disc_track_number", "auto")]
+        + [("disc_subtitle", number, "Verse", "disc_split", "auto") for number in (1, 2, 3)]
+        + [("disc_subtitle", number, "Chorus", "disc_split", "auto") for number in (4, 5)])
+    # Tags already written that way propose nothing more.
+    for track in album["tracks"]:
+        medium, position = pairing["pairing"][(1, track["track_number"])]
+        track.update(disc_number=medium, track_number=position, disc_subtitle=["Verse", "Chorus"][medium - 1])
+    album["pairing"] = ORDER_EXACT
+    assert _rows(album) == []

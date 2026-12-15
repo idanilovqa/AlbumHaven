@@ -111,6 +111,7 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   // Approved 2026-11-21; one proposal per album, decided from any of its rows (owner T2, Q2).
   track_order: 'MusicBrainz: track order differs',
   part_number: 'Part number named',
+  disc_track_number: 'Track number on its disc',
   whole_album: 'Whole albums to review',
 });
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
@@ -239,7 +240,7 @@ function buildEditsQueueEntryHtml({ key, title, subtitle, album = null, attribut
 const EDITS_QUEUE_ROW_KEYS = ['album_key', 'field', 'disc_number', 'track_number', 'current_value', 'proposed_value'];
 const editsQueueRowId = (row) => JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) => row[key]));
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
-  disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year' };
+  disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name' };
 
 function editsQueueListedRows() {
   return (editsQueue.kinds || []).flatMap((group) => editsQueue.pages[`${editsQueue.section}:${group.kind}`]?.rows || []);

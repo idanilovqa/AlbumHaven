@@ -1000,7 +1000,7 @@ def test_0286_marks_and_the_refresh_withdraw_what_rules_4_no_longer_propose_and_
 
 def test_a_credit_repeating_its_artist_is_read_once_flagged_for_a_remote_update_and_unflagged_once_fixed(monkeypatch):
     # The release and its tracks credit one artist twice, joined by " > ": MusicBrainz's data error
-    # (owner, 2026-12-15). Nothing is proposed from it, and 0409 marks the album to be compared again.
+    # (owner, 2026-12-15). Nothing is proposed from it, and 0413 marks the album to be compared again.
     from pathlib import Path
 
     setup_url, repository, _ids = _corrections(monkeypatch)
@@ -1030,7 +1030,7 @@ def test_a_credit_repeating_its_artist_is_read_once_flagged_for_a_remote_update_
     assert {row[0] for row in _rows(repository, "rel-cedar")} == {"title"}
     assert flags() == [("rel-cedar", "automatic", "credit_repeats_artist")]
 
-    migration = Path("migrations/postgres/0409_flag_musicbrainz_credits_repeating_an_artist.sql").read_text(encoding="utf-8")
+    migration = Path("migrations/postgres/0413_flag_musicbrainz_credits_repeating_an_artist.sql").read_text(encoding="utf-8")
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("delete from library.musicbrainz_correction_refresh_marks")
         connection.execute(migration[migration.index("insert into library.musicbrainz_correction_refresh_marks"):])

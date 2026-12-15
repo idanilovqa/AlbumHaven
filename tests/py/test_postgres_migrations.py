@@ -687,7 +687,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0400_store_discogs_credits_and_lookup_reasons.sql",
         "0404_compare_discogs_only_albums.sql",
         "0407_mark_musicbrainz_corrections_for_rules_version_8.sql",
-        "0409_flag_musicbrainz_credits_repeating_an_artist.sql",
+        "0413_flag_musicbrainz_credits_repeating_an_artist.sql",
     ]
 
 

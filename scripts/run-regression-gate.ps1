@@ -304,7 +304,7 @@ if ($Gate -eq 'focused') {
         }
     })
     $selected = @(foreach ($selector in $focusedCases) {
-        $found = @($owned | Where-Object { $_.Title -ceq $selector -or $_.Title.StartsWith("$selector ", [StringComparison]::Ordinal) })
+        $found = @($owned | Where-Object { $_.Title -ceq $selector -or $_.Title.StartsWith("$selector ", [StringComparison]::Ordinal) -or $_.Title.StartsWith("$selector,", [StringComparison]::Ordinal) })
         if ($found.Count -eq 0) { throw "No approved functional case matches: $selector" }
         $found
     })

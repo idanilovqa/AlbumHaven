@@ -8,6 +8,7 @@ import { GalleryRegressions } from '../poms/galleryRegressions.js';
 import { holdInventoryPublication, holdSaveBeforeMediaWrite } from '../helpers/structuralSavePollWindowHelpers.js';
 import { expectEveryAlbumDetailsFrame, expectShownWithinBudgetAndKept } from '../helpers/editTagsFrameExpectations.js';
 import { withTrackPaths } from '../helpers/trackReferences.js';
+import { dumpRowsMatching, startRequestOriginLog } from '../helpers/diagP9.js';
 
 let ownedFixture;
 
@@ -366,6 +367,9 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     const treeCounts = new ArtistTreeCountRecorder(page,
       navigationPanelActions.navigationPanel.sidebarArtistSelectorByName(renamed), renamed);
     await treeCounts.start();
+    const diagOrigins = await startRequestOriginLog(page, 'TAGS-052');
+    await dumpRowsMatching(suffix, 'TAGS-052 before-save');
+    diagOrigins.mark('save');
     // At the click: the tree lists the new artist, Album Details names it, and the band's page shows the album
     // as its new artist's, a family member's.
     let renamedCount;
@@ -376,6 +380,17 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
       renamedCount = await navigationPanelActions.readSidebarArtistAlbumCount(renamed);
     } finally {
       await treeCounts.stopAndPrint(`FTC-TAGS-052 read count=${renamedCount}`);
+      diagOrigins.mark('after-save');
+      // parity-check: allow-read-only-measurement-evaluate -- DIAG: the sidebar entries the server sends for this test's artists
+      const sidebar = await page.evaluate(async (needle) => {
+        const response = await fetch('/view-data?surface=albums&gallery_scope=all&category=main_library&category=hoard&category=new_arrivals&payload_tier=sidebar');
+        const body = await response.json();
+        const pick = (value) => JSON.stringify(value).includes(needle);
+        return Object.fromEntries(Object.entries(body).map(([key, value]) => [key,
+          Array.isArray(value) ? value.filter(pick) : (pick(value) ? value : undefined)]).filter(([, value]) => value !== undefined && !(Array.isArray(value) && value.length === 0)));
+      }, suffix).catch((error) => ({ error: String(error).slice(0, 200) }));
+      console.log(`[p9-diag] TAGS-052 sidebar ${JSON.stringify(sidebar).slice(0, 6000)}`);
+      await dumpRowsMatching(suffix, 'TAGS-052 after-save');
     }
     expect(renamedCount).toBe(1);
     await trackModalActions.close();

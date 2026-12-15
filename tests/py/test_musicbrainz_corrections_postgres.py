@@ -322,7 +322,10 @@ def test_refresh_stores_each_difference_with_its_kind_and_mode(monkeypatch):
     assert _rows(repository, "rel-cedar") == [
         ("title", "don't wander", "Don’t Wander", "case", "auto", "applied"),
         ("artist", "Amberline", "Amberline & Guest Singer", "track_artist_joined", "review", "pending")]
-    assert _rows(repository, "rel-harbor") == [("album", "Harbor Field", "Harbor Field Box", "album_title", "review", "pending")]
+    # Disc 2 of the box set takes its disc number on each track (owner, 2026-12-15).
+    assert _rows(repository, "rel-harbor") == [
+        ("album", "Harbor Field", "Harbor Field Box", "album_title", "review", "pending"),
+        ("disc_number", "1", "2", "disc_split", "auto", "applied"), ("disc_number", "1", "2", "disc_split", "auto", "applied")]
     summaries = {row["album_key"]: row for row in repository.list_summaries()["items"]}
     assert (summaries["rel-cedar"]["auto_count"], summaries["rel-cedar"]["review_count"]) == (1, 1)
     assert repository.refresh(observed_at=NOW) == 0, "nothing changed: nothing is compared again"
@@ -404,8 +407,8 @@ def test_an_approved_row_waits_solid_until_written_counts_toward_write_and_appro
     repository.refresh(observed_at=NOW)
     queue = service.edits_queue(section="review")
     waiting = {group["kind"]: group["rows"] for group in queue["kinds"]}
-    assert waiting == {"album_title": 1, "track_artist_joined": 1} and queue["write_count"] == 1, \
-        "the automatic case row is written; nothing waiting is yet"
+    assert waiting == {"album_title": 1, "track_artist_joined": 1} and queue["write_count"] == 3, \
+        "the automatic case and disc number rows are written; nothing waiting is yet"
     artist = {"album_key": "rel-cedar", "field": "artist", "disc_number": 1, "track_number": 2,
               "current_value": "Amberline", "proposed_value": "Amberline & Guest Singer"}
     assert _queue(service, "review", "track_artist_joined") == {("artist", 2, "Song 2"): "pending"}, \
@@ -413,15 +416,15 @@ def test_an_approved_row_waits_solid_until_written_counts_toward_write_and_appro
 
     assert service.decide_rows(action="approve", section="review", rows=[artist], actor_account_id=None) == 1
     assert _queue(service, "review", "track_artist_joined") == {("artist", 2, "Song 2"): "approved"}
-    assert service.edits_queue(section="review")["write_count"] == 2
+    assert service.edits_queue(section="review")["write_count"] == 4
     assert service.decide_rows(action="approve", section="review", rows=[artist], actor_account_id=None) == 0, \
         "an approved row is not approved twice"
 
     assert service.decide_rows(action="unapprove", section="review", rows=[artist], actor_account_id=None) == 1
     assert _queue(service, "review", "track_artist_joined") == {("artist", 2, "Song 2"): "pending"}
-    assert service.edits_queue(section="review")["write_count"] == 1
+    assert service.edits_queue(section="review")["write_count"] == 3
 
-    assert service.decide_rows(action="undo", section="applied", rows=None, actor_account_id=None) == 1
+    assert service.decide_rows(action="undo", section="applied", rows=None, actor_account_id=None) == 3
     assert service.edits_queue(section="applied")["write_count"] == 0
     assert set(_queue(service, "applied", "case").values()) == {"undone"}, \
         "undone automatic rows stay listed in the history"

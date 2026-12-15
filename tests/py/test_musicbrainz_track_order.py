@@ -738,6 +738,13 @@ def test_among_equally_fitting_editions_the_earliest_is_chosen():
     assert result["release_mbid"] == EXACT
 
 
+def test_a_date_with_unknown_parts_ranks_by_the_parts_it_knows():
+    result, _calls, _releases = _decide(
+        _local(), _release(CHOSEN), [_edition(CHOSEN, date="2007"), _edition(OTHER, date="????"),
+                                     _edition(EXACT, date="1998-??-09")], {EXACT: _release(EXACT)})
+    assert result["release_mbid"] == EXACT
+
+
 def test_a_file_named_after_a_work_pairs_with_that_works_movement_of_its_length():
     works = [f"Book of Vela: {title}" if index < 6 else f"Two Pieces: {title}" for index, title in enumerate(TITLES)]
     local = _local(titles=[*TITLES[:6], "Two Pieces", *TITLES[7:]])

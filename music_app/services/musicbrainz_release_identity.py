@@ -411,10 +411,12 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     dates = {edition["id"]: edition.get("date") for edition in editions}
 
     def earliness(candidate: dict[str, object]) -> int:
-        # "1998" sorts after "1998-07-09"; an undated release last.
-        date = str(candidate.get("date") or dates.get(candidate["id"]) or "9999")
-        parts = (date.split("-") + ["99", "99"])[:3]
-        return -int("".join(part.zfill(2) if index else part.zfill(4) for index, part in enumerate(parts)))
+        # "1998" sorts after "1998-07-09"; an unknown part ("1998-??-09") as if missing; an undated release last.
+        date = str(candidate.get("date") or dates.get(candidate["id"]) or "")
+        parts = (date.split("-") + ["", ""])[:3]
+        widths = (4, 2, 2)
+        return -int("".join(part.zfill(width) if part.isdigit() else "9" * width
+                            for part, width in zip(parts, widths)))
 
     def signals_of(candidate: dict[str, object]) -> set[str]:
         remote = [track for part in candidate.get("media") or [] for track in part.get("tracks") or []]

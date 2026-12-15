@@ -28,6 +28,7 @@ from music_app.services.musicbrainz_evidence import (
     album_signals,
     candidate_name_keys,
     name_keys,
+    search_title,
     title_agreement,
 )
 from music_app.services.musicbrainz_track_order import pair_tracks
@@ -214,7 +215,7 @@ def search_certain_release(album: dict[str, object], *, artist_name: str, barcod
     budget = _Budget(_SEARCH_REQUESTS)
     names = (artist_name,)
     # Discogs spells the apostrophe straight; local titles often carry the curly one (U+2019).
-    title = str(album.get("title") or "").replace("’", "'")
+    title = search_title(album.get("title")).replace("’", "'")
     searches = ([{"barcode": barcode}] if barcode else []) + [
         {"title": title} if title_alone else {"artist": artist_name, "title": title}]
     try:

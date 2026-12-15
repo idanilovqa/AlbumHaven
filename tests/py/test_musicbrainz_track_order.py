@@ -640,3 +640,117 @@ def test_a_group_musicbrainz_does_not_answer_stops_the_batch_without_completing_
     assert (repository.finished[0]["checked"], repository.finished[0]["after"]) == (1, GROUP)
     assert progress["completed"] is False
     assert backfill_release_group_editions(_BackfillRepository(None), client, observed_at=None) is None
+
+
+def test_a_work_title_shared_by_several_release_tracks_is_left_out_when_titles_are_compared():
+    from music_app.services.musicbrainz_evidence import album_signals
+
+    works = [f"Book of Vela : {title}" if index < 8 else f"Two Pieces: {title}" for index, title in enumerate(TITLES)]
+    release = _release(CHOSEN, titles=works)
+    assert pair_tracks(_local(), release)["quality"] == "order_exact"
+    assert "track_list" in album_signals({"tracks": _local()}, {"tracks": release["media"][0]["tracks"]})
+    # A title before a colon on one track only is that track's own title, never a work's.
+    single = _release(CHOSEN, titles=["Prelude: " + TITLES[0], *TITLES[1:]])
+    assert pair_tracks(_local(titles=["Something Else", *TITLES[1:]]), single)["quality"] == "order_exact"
+    assert not pair_tracks([{"title": TITLES[0], "duration_seconds": 1, "track_number": 1}],
+                           _release(CHOSEN, titles=["Prelude: Other", *TITLES[1:]]))["pairing"]
+
+
+def test_a_title_pair_holds_within_three_percent_of_its_length_while_length_alone_needs_three_seconds():
+    # Another transfer: every other local track 2.5 % shorter, so no one offset fits them all.
+    local = [{**track, "duration_seconds": round(track["duration_seconds"] * (0.975 if index % 2 else 1))}
+             for index, track in enumerate(_local())]
+    assert pair_tracks(local, _release(CHOSEN))["quality"] == "order_exact"
+    # Without its title, such a track is never paired by length.
+    local[3]["title"] = "Track 4"
+    assert pair_tracks(local, _release(CHOSEN))["quality"] == "ambiguous"
+
+
+def test_a_track_named_like_the_first_part_of_a_joined_release_track_pairs_with_it_when_shorter():
+    # The release joins a hidden song to the last track ("… / Hidden Song"); the file holds the
+    # first song only, so it is shorter.
+    titles = TITLES[:11] + ["Only for the Night / Hidden Song"]
+    release = _release(CHOSEN, titles=titles)
+    release["media"][0]["tracks"][11]["length"] = (SECONDS[11] + 300) * 1000
+    assert pair_tracks(_local(), release)["quality"] == "order_exact"
+    # Longer than the joined track, it is another file.
+    local = _local()
+    local[11]["duration_seconds"] = SECONDS[11] + 400
+    assert pair_tracks(local, release)["quality"] == "ambiguous"
+
+
+def test_a_bracketed_title_in_another_script_is_the_track_title_too():
+    from music_app.services.musicbrainz_track_order import same_track_title
+
+    assert same_track_title("Осень", "Autumn (Осень)")
+    assert same_track_title("Autumn", "Autumn (Осень)")
+    assert not same_track_title("Live", "Autumn (Live)"), "a bracket in the same script is no title"
+
+
+def test_a_latin_spelling_of_a_greek_title_agrees_with_it():
+    from music_app.services.musicbrainz_evidence import album_signals
+    from music_app.services.musicbrainz_track_order import same_track_title
+
+    for local, remote in [("Skitali", "Σκυτάλη"), ("Ahortagho Skili", "Αχόρταγο σκυλί"),
+                          ("Otan Tha Feygho", "Όταν θα φεύγω"), ("Monologhos Theou - God's monologue", "Μονόλογος θεού")]:
+        assert same_track_title(local, remote), local
+    assert not same_track_title("Skitali", "Σκοτάδι"), "other consonants"
+    assert not same_track_title("Skitali", "Skytali"), "only against a Greek title"
+    assert not same_track_title("Σκυτάλη", "Skitali"), "only a Latin file against a Greek release title"
+    local = {"tracks": [{"title": "Skitali"}, {"title": "Ahortagho Skili"}]}
+    assert "track_list" in album_signals(local, {"tracks": [{"title": "Σκυτάλη"}, {"title": "Αχόρταγο σκυλί"}]})
+
+
+def test_a_contraction_agrees_with_its_words_written_out():
+    from music_app.services.musicbrainz_track_order import same_track_title
+
+    assert same_track_title("Soon You Will Be Leaving", "Soon You’ll Be Leaving")
+    assert same_track_title("We Are Not Alone", "We're Not Alone")
+    assert same_track_title("I Can't Stop", "I Cannot Stop") is False, "only the listed forms"
+    assert not same_track_title("Soon You Will Be Leaving", "Soon You’d Be Leaving")
+
+
+def test_a_suite_named_before_a_dash_and_a_prefix_every_file_shares_are_left_out_too():
+    from music_app.services.musicbrainz_evidence import album_signals
+
+    suites = [f"Book of Vela - {title}" if index < 8 else title for index, title in enumerate(TITLES)]
+    remote = _release(CHOSEN)["media"][0]["tracks"]
+    assert "track_list" in album_signals({"tracks": _local(titles=suites)}, {"tracks": remote})
+    numbered = [f"Vela Part {numeral}" for numeral in "I II III IV V VI VII VIII IX X XI XII".split()]
+    bare = _release(CHOSEN, titles="I II III IV V VI VII VIII IX X XI XII".split())
+    assert "track_list" in album_signals({"tracks": _local(titles=numbered)}, {"tracks": bare["media"][0]["tracks"]})
+    assert pair_tracks(_local(titles=numbered), bare)["quality"] == "order_exact"
+
+
+def test_a_title_one_letter_off_counts_for_the_tracklist_only_with_its_length():
+    from music_app.services.musicbrainz_evidence import album_signals
+
+    remote = _release(CHOSEN, titles=[title.replace("e", "x", 1) for title in TITLES])["media"][0]["tracks"]
+    assert "track_list" in album_signals({"tracks": _local()}, {"tracks": remote})
+    later = [{**track, "duration_seconds": track["duration_seconds"] + 20} for track in _local()]
+    assert "track_list" not in album_signals({"tracks": later}, {"tracks": remote})
+
+
+def test_among_equally_fitting_editions_the_earliest_is_chosen():
+    result, _calls, _releases = _decide(
+        _local(), _release(CHOSEN), [_edition(CHOSEN, date="2007"), _edition(OTHER, date="1998"),
+                                     _edition(EXACT, date="1998-07-09")], {EXACT: _release(EXACT)})
+    assert result["release_mbid"] == EXACT
+
+
+def test_a_file_named_after_a_work_pairs_with_that_works_movement_of_its_length():
+    works = [f"Book of Vela: {title}" if index < 6 else f"Two Pieces: {title}" for index, title in enumerate(TITLES)]
+    local = _local(titles=[*TITLES[:6], "Two Pieces", *TITLES[7:]])
+    local[6]["duration_seconds"] += 5  # another transfer: beyond length alone, within 3 % of a titled pair
+    assert pair_tracks(local, _release(CHOSEN, titles=works))["quality"] == "order_exact"
+
+
+def test_a_long_title_two_letters_off_pairs_where_its_length_agrees():
+    remote = [*TITLES[:3], "Ai Confini Della Follia", *TITLES[4:]]
+    local = _local(titles=[*TITLES[:3], "Al Confini Della Folia", *TITLES[4:]])
+    local[3]["duration_seconds"] += 5
+    assert pair_tracks(local, _release(CHOSEN, titles=remote))["quality"] == "order_exact"
+    # A short title a letter off is another song.
+    local = _local(titles=[*TITLES[:4], "No Day", *TITLES[5:]])
+    local[4]["duration_seconds"] += 5
+    assert pair_tracks(local, _release(CHOSEN))["quality"] == "ambiguous"

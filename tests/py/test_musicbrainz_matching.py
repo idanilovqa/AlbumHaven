@@ -587,3 +587,27 @@ def test_russian_number_words_read_as_digits_in_a_cyrillic_title():
     # A Latin title keeps its words: "Sto" or "Tri" is no number there.
     assert title_agreement("Sto Lanterns", "100 Lanterns") is None
 
+
+
+@pytest.mark.parametrize(("local", "remote", "expected"), [
+    ("The Art of Vela Vol. I", "The Art of Vela II", None),
+    ("The Art of Vela Vol. I", "The Art of Vela, Vol. 2", None),
+    ("The Art of Vela Vol. I", "The Art of Vela, Volume 1", "exact"),
+    ("The Art of Vela Vol. I", "The Art of Vela", "partial"),
+    ("Kingdom of the Vela II", "Kingdom of the Vela", "partial"),
+    ("Kingdom of the Vela II", "Kingdom of the Vela II", "exact"),
+    ("Live 1975", "Live 1975", "exact"),
+    ("The Vela Song Vol. iiii", "The Vela Song", "partial"),
+    ("Vela: Seasons 2 & 3", "Vela: Season 7: Music From the Series", None),
+])
+def test_a_volume_number_never_agrees_with_another_volume(local, remote, expected):
+    assert title_agreement(local, remote) == expected
+
+
+@pytest.mark.parametrize("local", [
+    "Burnin' (Deluxe Edition) (Live At Leeds, 23/11/1973) - Disc 2",
+    "Burnin' [Deluxe Edition] (Disc 2)",
+    "Burnin' (CD 2 of 2)",
+])
+def test_a_disc_marker_after_the_title_is_no_title_difference(local):
+    assert title_agreement(local, "Burnin'") == "exact"

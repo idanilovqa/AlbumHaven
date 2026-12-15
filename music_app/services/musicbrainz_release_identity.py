@@ -232,6 +232,16 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
 
     results = [_decision(album, evidence) for album, evidence in zip(albums, candidate["albums"])]
     releases: dict[str, dict[str, object]] = {}
+    # An album none of the artist's own releases has may be credited to its ensemble ("Ada North
+    # Quartet"): searched by its title as an artist without an identity is, a few albums a job.
+    # Another artist's release never decides an album of an artist MusicBrainz knows.
+    unresolved = [index for index, result in enumerate(results)
+                  if result["state"] == "unresolved" and result["diagnostic"] in {"no_title_match", "tracks_differ"}]
+    for index in unresolved[:_MAX_CREDIT_SEARCH_ALBUMS]:
+        found, release = _credited_release(albums[index], local_name, mirror)
+        if release and found["state"] == "release" and "artist_differs" not in found["signals"]:
+            results[index] = found
+            releases[release["id"]] = release
     for index, (album, result) in enumerate(zip(albums, results)):
         if result.get("disc_position") and result.get("release_group_mbid"):
             standalone = _standalone_release(album, result, names, candidate["mbid"], mirror)
@@ -241,6 +251,8 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
     return _complete(albums, results, mirror, releases, names=names)
 
 
+# Unresolved albums of an artist with its own identity searched by title per job (two searches each).
+_MAX_CREDIT_SEARCH_ALBUMS = 3
 # Standalone release groups a disc decision compares, in MusicBrainz's order.
 _MAX_STANDALONE_GROUPS = 3
 
@@ -381,11 +393,18 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     None. A certain fit (its tracklist and count) is required. Ranked by the better fit (lengths
     that agree), then the local track order, then (fitting equally well) the album's own title,
     a credit naming the album artist as tagged and then as MusicBrainz names it, the tag's year,
-    a title in the album title's script, and the release first chosen. A closer title or credit
-    never outranks a better fit or the local order."""
+    a title in the album title's script, the earliest release (the original edition) and the
+    release first chosen. A closer title or credit never outranks a better fit or the local order."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
     tag_name, own_name = (fold(name) for name in (*names, "", "")[:2])
     tag_year = year_of(album.get("year"))
+    dates = {edition["id"]: edition.get("date") for edition in editions}
+
+    def earliness(candidate: dict[str, object]) -> int:
+        # "1998" sorts after "1998-07-09"; an undated release last.
+        date = str(candidate.get("date") or dates.get(candidate["id"]) or "9999")
+        parts = (date.split("-") + ["99", "99"])[:3]
+        return -int("".join(part.zfill(2) if index else part.zfill(4) for index, part in enumerate(parts)))
 
     def signals_of(candidate: dict[str, object]) -> set[str]:
         remote = [track for part in candidate.get("media") or [] for track in part.get("tracks") or []]
@@ -400,7 +419,8 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
                 paired["aligned"], _same_text_rank(album.get("title"), candidate.get("title")),
                 2 if credit and credit == tag_name else 1 if credit and credit == own_name else 0,
                 bool(tag_year) and year_of(candidate.get("date")) == tag_year,
-                _title_fits(album.get("title"), candidate.get("title")), candidate["id"] == release["id"])
+                _title_fits(album.get("title"), candidate.get("title")), earliness(candidate),
+                candidate["id"] == release["id"])
 
     best_rank, choice = rank(release, signals_of(release)), None
     for edition in editions:
@@ -524,6 +544,7 @@ def _credited_release(album: dict[str, object], local_name: str, mirror: _Mirror
                 continue
             credits = release.get("credits") or []
             if credit_names_artist(local_name, credits) or _family_name_names_artist(local_name, credits) \
+                    or _ensemble_names_artist(local_name, credits) \
                     or (credit_name and _alias_names_artist(local_name, credits, mirror, related)):
                 hits.append((release, agreement))
             else:
@@ -588,6 +609,19 @@ def _alias_names_artist(local_name: str, credits: list[dict[str, object]], mirro
         if mbid and related.get(mbid):
             return True
     return False
+
+
+# A performer's own group: "Ada North Quartet", "Ada North Big Band".
+_ENSEMBLE_WORDS = re.compile(r"\s+(?:duo|trio|quartet|quintet|sextet|septet|octet|band|big band|orchestra|ensemble|"
+                             r"group|project)$", re.IGNORECASE)
+
+
+def _ensemble_names_artist(local_name: str, credits: list[dict[str, object]]) -> bool:
+    """A credit naming the local artist's ensemble: the artist's name and an ensemble word."""
+    local = name_keys(local_name)
+    return any(_ENSEMBLE_WORDS.search(str(part.get(key) or "")) and name_keys(
+        _ENSEMBLE_WORDS.sub("", str(part.get(key) or ""))) & local
+               for part in credits for key in ("name", "artist_name"))
 
 
 def _family_name_names_artist(local_name: str, credits: list[dict[str, object]]) -> bool:

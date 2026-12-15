@@ -115,3 +115,10 @@ def test_the_release_request_is_the_only_one_a_found_album_costs():
     discogs = _client()
     search_certain_release(_album(), artist_name="Vela", barcode=None, discogs=discogs)
     assert [path for path, _params in discogs.calls] == ["/database/search", "/releases/600"]
+
+
+def test_discogs_is_searched_by_the_title_without_its_disc_and_edition_words():
+    discogs = _client()
+    search_certain_release({**_album(), "title": "Kingdom [Deluxe Edition] (Disc 2)"}, artist_name="Vela",
+                           barcode=None, discogs=discogs)
+    assert discogs.calls[0] == ("/database/search", {**discogs.calls[0][1], "release_title": "Kingdom"})

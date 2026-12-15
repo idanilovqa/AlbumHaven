@@ -16,26 +16,45 @@ file that fits no single track leaves the album ambiguous.
 """
 from __future__ import annotations
 
+import re
 from bisect import bisect_left
 
 from music_app.services.musicbrainz_evidence import (
     _compact,
     _starts_remote_title,
     _track_title_forms,
+    _within_typo_distance,
     consistent_offset,
     fold,
+    greeklish_same,
     loosely_same_song,
+    without_work,
+    work_titles,
 )
 from music_app.services.tracklist_sections import local_disc_number, untagged_disc
 
 # The matcher's own per-track length agreement (album_signals' "durations").
 _LENGTH_TOLERANCE_SECONDS = 3
+_TITLED_LENGTH_SHARE = 0.03
+# A title two letters off is the same song only from this many letters, never another part of
+# it ("Anthem, Pt.2" is not "Anthem (pt. I)"); its length decides.
+_TYPO_TITLE_LENGTH = 10
+_JOINED = re.compile(r"\s+/\s+")
 
 
-def same_track_title(local: object, remote: object) -> bool:
-    """The matcher's own track-title agreement: brackets, spacing and ID3v1 truncation aside."""
-    return bool(_track_title_forms(local) & _track_title_forms(remote)) or _starts_remote_title(
-        local, {_compact(fold(remote))} - {""})
+def same_track_title(local: object, remote: object, works: frozenset[str] = frozenset()) -> bool:
+    """The matcher's own track-title agreement: brackets, spacing, ID3v1 truncation and a work
+    title several tracks share (``works``) aside."""
+    def forms(title: object) -> set[str]:
+        return _track_title_forms(title) | _track_title_forms(without_work(title, works))
+
+    folded, remote_folded = fold(local), fold(remote)
+    compact, remote_compact = _compact(folded), _compact(remote_folded)
+    return bool(forms(local) & forms(remote)) or _starts_remote_title(local, {remote_compact} - {""}) \
+        or greeklish_same(local, remote) \
+        or folded in works and remote_folded.startswith(folded + " ") \
+        or min(len(compact), len(remote_compact)) >= _TYPO_TITLE_LENGTH \
+        and _within_typo_distance(compact, remote_compact) and not loosely_same_song(local, remote)
 
 
 def _flat_remote(release: dict[str, object]) -> list[dict[str, object]]:
@@ -76,8 +95,10 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
     """``local_tracks`` in disc and track order against ``release`` (its ``media``). The pairing
     lists the reordered tracks' pairs; with ``every_pair``, every pair of an unambiguous one."""
     remote = _flat_remote(release)
+    works = work_titles(track.get("title") for track in remote) | work_titles(
+        track.get("title") for track in local_tracks)
     titled = {index: [other for other in range(len(remote))
-                      if same_track_title(track.get("title"), remote[other].get("title"))]
+                      if same_track_title(track.get("title"), remote[other].get("title"), works)]
               for index, track in enumerate(local_tracks)}
     # Every length off by one offset (another master, trimmed gaps) is measured from that offset.
     offset = consistent_offset([difference for index, others in titled.items() if len(others) == 1
@@ -89,8 +110,11 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
         return 0 if difference is None else abs(difference - offset)
 
     def length_agrees(index: int, other: int) -> bool:
-        local, release_track = local_tracks[index], remote[other]
-        return _difference(local, release_track) is None or _fits(local, release_track, offset)
+        # A title pair holds within 3 s or 3 % (another transfer's speed); length alone needs 3 s.
+        difference = _difference(local_tracks[index], remote[other])
+        length = float(remote[other].get("length") or 0) / 1000
+        return difference is None or abs(difference - offset) <= max(
+            _LENGTH_TOLERANCE_SECONDS, _TITLED_LENGTH_SHARE * length)
 
     pairs: dict[int, int] = {}
     taken: set[int] = set()
@@ -105,6 +129,18 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
             taken.add(best)
         elif others:
             misnamed.add(index)
+    # A release track joining two songs ("Liar's Lair / Hidden Song", a hidden track after a
+    # silence) pairs with a shorter file named like its first song.
+    for index, track in enumerate(local_tracks):
+        if index in pairs or titled[index]:
+            continue
+        joined = [other for other in range(len(remote)) if other not in taken
+                  and _JOINED.search(str(remote[other].get("title") or ""))
+                  and same_track_title(track.get("title"), _JOINED.split(str(remote[other].get("title")))[0])
+                  and (_difference(track, remote[other]) or 0) < 0]
+        if len(joined) == 1:
+            pairs[index] = joined[0]
+            taken.add(joined[0])
     untitled = [index for index in range(len(local_tracks)) if index not in pairs]
     fits = {index: [other for other in range(len(remote)) if other not in taken
                     and _fits(local_tracks[index], remote[other], offset)] for index in untitled}

@@ -44,6 +44,7 @@ _NUMBER_WORDS.update({word: 10 * index for index, word in enumerate(
 _SPACELESS = "#"  # folded keys hold only word characters and spaces
 _CYRILLIC = re.compile(r"[\u0400-\u04ff]")
 _LATIN = re.compile(r"[a-zA-Z]")
+_GREEK = re.compile(r"[\u0370-\u03ff]")
 
 
 def fold(value: object) -> str:
@@ -162,6 +163,7 @@ def title_keys(title: object, artist_names: tuple[str, ...] = ()) -> set[str]:
     """
     raw = str(title or "")
     bases = {raw, repaired(raw) or raw}
+    bases |= {_DISC_MARKER.sub("", base) for base in bases} - {""}
     forms: set[str] = set()
     for base in bases:
         forms |= {base, _BRACKETS.sub(r" \1 ", base), _BRACKETS.sub(" ", base)}
@@ -203,6 +205,12 @@ _AKA = re.compile(r"^\s*(?:aka|a\.k\.a\.?|also known as)\s*[:\-]?\s*", re.IGNORE
 def group_title_keys(group: dict[str, object], artist_names: tuple[str, ...] = ()) -> set[str]:
     """A release group's official title keys; comment titles are ranked separately."""
     return title_keys(group.get("title"), artist_names)
+
+
+def _scripts(text: str) -> set[str]:
+    """The scripts a text is written in: Latin, Cyrillic, Greek, or one written without spaces."""
+    return {script for script, pattern in (("latin", _LATIN), ("cyrillic", _CYRILLIC), ("greek", _GREEK),
+                                           ("dense", _DENSE_SCRIPT)) if pattern.search(text)}
 
 
 def _words_by_script(text: str) -> dict[str, list[str]]:
@@ -286,7 +294,56 @@ def _key_agreement(local: set[str], remote: set[str]) -> str | None:
     return None
 
 
+# One disc named after an album title: "… - Disc 2", "(Disc 2)", "[CD 2 of 2]".
+_DISC_MARKER = re.compile(r"\s*(?:[-–—]\s*)?[\(\[]?\b(?:disc|disk|cd)\s*\d{1,2}(?:\s*of\s*\d{1,2})?[\)\]]?\s*$",
+                          re.IGNORECASE)
+
+
+def search_title(title: object) -> str:
+    """An album title as a catalogue search reads it best: without its disc marker, its
+    bracketed additions and its edition words ("Kingdom [Deluxe Edition] (Disc 2)" is "Kingdom")."""
+    raw = str(title or "")
+    bare = " ".join(_BRACKETS.sub(" ", _DISC_MARKER.sub("", raw)).split())
+    bare = re.sub(r"(?:\s*[-–—])?\s*(?:deluxe|expanded|remastered|special|limited)\s+edition$", "", bare,
+                  flags=re.IGNORECASE).strip()
+    return bare or raw
+
+
+# A volume or sequel number: "Vol. I", "Volume 2", "Part III", or a closing "II" or "2".
+_MARKED_VOLUME = re.compile(r"\b(?:vol|volume|chapter|book|episode|seasons?)\s+(\d{1,2}|[ivx]{1,5})\b")
+_CLOSING_VOLUME = re.compile(r"(?:\b(?:part|pt)\s+(\d{1,2}|[ivx]{1,5})|\b(\d{1,2}|[ivx]{2,5}))$")
+
+
+def _volume(title: object) -> tuple[int | None, str]:
+    """The title's volume number and the title without it."""
+    folded = _numbers_as_digits(_EDITION_SUFFIX.sub("", fold(_DISC_MARKER.sub("", str(title or "")))).strip())
+    match = _MARKED_VOLUME.search(folded) or _CLOSING_VOLUME.search(folded)
+    number = next((group for group in match.groups() if group), "") if match else ""
+    number = _ROMAN.get(number, number)
+    if not number.isdigit():
+        return None, folded
+    return int(number), " ".join((folded[:match.start()] + folded[match.end():]).split())
+
+
 def _agreement(local: set[str], local_title: object, remote: set[str], remote_title: object) -> str | None:
+    """A volume never agrees with another volume (Vol. I is not II); a title with a volume
+    number and one without agree at most as "partial" (the series, not this volume)."""
+    (mine, local_rest), (theirs, remote_rest) = _volume(local_title), _volume(remote_title)
+    if mine is not None and theirs is not None:
+        if mine != theirs:
+            return None
+        if local_rest and local_rest == remote_rest:
+            return "exact"
+    agreement = _unnumbered_agreement(local, local_title, remote, remote_title)
+    if agreement and (mine is None) != (theirs is None):
+        numbered_rest, unnumbered = (local_rest, remote) if mine is not None else (remote_rest, local)
+        if numbered_rest in unnumbered:
+            return "partial"
+    return agreement
+
+
+def _unnumbered_agreement(local: set[str], local_title: object, remote: set[str],
+                          remote_title: object) -> str | None:
     agreement = _key_agreement(local, remote)
     if agreement:
         return agreement
@@ -341,12 +398,24 @@ def year_of(value: object) -> int | None:
 _EVIDENCE_SIGNALS = frozenset({"year", "track_count", "track_list", "durations"})
 
 
+# An English contraction is its words written out: "You’ll" is "You will".
+_CONTRACTIONS = {"ll": "will", "re": "are", "ve": "have", "m": "am"}
+_CONTRACTION = re.compile(r"(?<=\w)['’](ll|re|ve|m)\b|n['’]t\b", re.IGNORECASE)
+
+
+def _spelled_out(match: re.Match) -> str:
+    return " " + _CONTRACTIONS[match.group(1).casefold()] if match.group(1) else " not"
+
+
 def _track_title_forms(title: object) -> set[str]:
     """A track title with and without its brackets and edition words ("Malawëlëkaahm
     (2020 remastered)"), and repaired when its tag was misread."""
     forms = set()
-    for text in {str(title or ""), repaired(title) or ""}:
-        for form in {text, _BRACKETS.sub(" ", text), _WAVE_BRACKETS.sub(" ", text)}:
+    for text in {str(title or ""), repaired(title) or "", _CONTRACTION.sub(_spelled_out, str(title or ""))}:
+        # A title and its translation in brackets: "Autumn (Осень)" is "Осень" too.
+        translations = {inner for inner in _BRACKETS.findall(text)
+                        if _scripts(inner) and _scripts(inner).isdisjoint(_scripts(_BRACKETS.sub(" ", text)))}
+        for form in {text, _BRACKETS.sub(" ", text), _WAVE_BRACKETS.sub(" ", text), *translations}:
             folded = fold(form)
             forms |= {folded, _EDITION_SUFFIX.sub("", folded), part_form(folded)}
     # Spacing differs between tags and MusicBrainz ("Main Theme" / "MainTheme").
@@ -392,14 +461,48 @@ _TRUNCATED_TAG_LENGTHS = range(28, 31)
 
 
 # MusicBrainz lists a suite's movements after its title: "Close to the Edge: I. The Solid Time
-# of Change / II. Total Mass Retain"; the tags name the suite alone.
-_SUITE_MOVEMENTS = re.compile(r":\s| / ")
+# of Change / II. Total Mass Retain", "Mixtus Orbis - Movements 1 Through 6"; the tags name the
+# suite alone.
+_SUITE_MOVEMENTS = re.compile(r":\s| / |\s+[-–—]\s+")
 
 
-def _remote_title_forms(title: object) -> set[str]:
-    """A remote track title's forms, and those of the suite title before its movements."""
+def _remote_title_forms(title: object, works: frozenset[str] = frozenset()) -> set[str]:
+    """A remote track title's forms, those of the suite title before its movements, and those
+    of the movement after a work title several tracks share (``works``)."""
     head = _SUITE_MOVEMENTS.split(str(title or ""), maxsplit=1)[0]
-    return _track_title_forms(title) | (_track_title_forms(head) if head != str(title or "") else set())
+    return _track_title_forms(title) | (_track_title_forms(head) if head != str(title or "") else set()) \
+        | _track_title_forms(without_work(title, works))
+
+
+# A work's title before its movement: "Requiem: Pie Jesu", "Symphonie … : Masques", "Suite - Swing".
+_WORK_SEPARATOR = re.compile(r"\s*:\s|\s+[-–—]\s+")
+
+
+def work_titles(titles) -> frozenset[str]:
+    """Folded work titles a list of track titles names first: one before a colon or dash that
+    two or more titles share, and the words every title of three or more starts with
+    ("Dodecahedron Part I" … "XII")."""
+    titles = [str(title or "") for title in titles]
+    heads = [fold(_WORK_SEPARATOR.split(title, maxsplit=1)[0]) for title in titles if _WORK_SEPARATOR.search(title)]
+    works = {head for head in heads if head and heads.count(head) > 1}
+    folded = [fold(title).split() for title in titles]
+    if len(folded) >= 3 and all(folded):
+        common = []
+        for words in zip(*folded):
+            if len(set(words)) > 1:
+                break
+            common.append(words[0])
+        prefix = " ".join(common)
+        if len(prefix) >= 4 and all(len(words) > len(common) for words in folded):
+            works.add(prefix)
+    return frozenset(works)
+
+
+def without_work(title: object, works: frozenset[str]) -> str:
+    """The folded title after one of ``works`` it starts with, else ""."""
+    folded = fold(title)
+    return next((folded[len(work) + 1:] for work in sorted(works, key=len, reverse=True)
+                 if folded.startswith(work + " ")), "")
 
 
 def _starts_remote_title(title: object, remote_compacts: set[str]) -> bool:
@@ -409,6 +512,28 @@ def _starts_remote_title(title: object, remote_compacts: set[str]) -> bool:
         return False
     compact = _compact(fold(text))
     return len(compact) >= 12 and any(remote.startswith(compact) and remote != compact for remote in remote_compacts)
+
+
+# Greek written in Latin letters ("Greeklish") spells a sound several ways: χ as ch, kh or h,
+# γ as g or gh, υ and η as y or i. Compared by consonants, word by word.
+_GREEKLISH_DIGRAPHS = (("ch", "h"), ("kh", "h"), ("gh", "g"), ("th", "t"), ("ph", "f"), ("x", "ks"))
+
+
+def _consonants(word: str) -> str:
+    for spelling, sound in _GREEKLISH_DIGRAPHS:
+        word = word.replace(spelling, sound)
+    return re.sub(r"[aeiouyh]", "", word)
+
+
+def greeklish_same(local: object, remote: object) -> bool:
+    """A Latin file title spelling a Greek release title: their words' consonants agree, the
+    release title's words starting the file's ("Monologhos Theou - God's monologue"), at least
+    four consonants in all."""
+    if not _GREEK.search(str(remote or "")) or not _LATIN.search(str(local or "")) or _GREEK.search(str(local or "")):
+        return False
+    remote_words = [_consonants(word) for word in fold(_BRACKETS.sub(" ", str(remote))).split()]
+    local_words = [_consonants(word) for word in fold(_BRACKETS.sub(" ", str(local))).split()]
+    return sum(map(len, remote_words)) >= 4 and local_words[:len(remote_words)] == remote_words
 
 
 def consistent_offset(differences: list[float]) -> float | None:
@@ -439,12 +564,19 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
     if local_tracks and remote_count and abs(len(local_tracks) - remote_count) <= 1:
         signals.add("track_count")
     if local_tracks and remote_tracks:
-        remote_by_title = {form: track for track in remote_tracks for form in _remote_title_forms(track.get("title"))}
+        works = work_titles(track.get("title") for track in remote_tracks) | work_titles(
+            track.get("title") for track in local_tracks)
+        remote_by_title = {form: track for track in remote_tracks
+                           for form in _remote_title_forms(track.get("title"), works)}
         remote_compacts = {_compact(fold(track.get("title"))) for track in remote_tracks} - {""}
-        local_forms = [_track_title_forms(track.get("title")) for track in local_tracks]
+        local_forms = [_track_title_forms(track.get("title")) | _track_title_forms(without_work(track.get("title"), works))
+                       for track in local_tracks]
         local_titles = [forms for forms in local_forms if forms]
+        greek = [track.get("title") for track in remote_tracks if _GREEK.search(str(track.get("title") or ""))]
         shared = [forms for forms, track in zip(local_forms, local_tracks) if forms and (
-            forms & remote_by_title.keys() or _starts_remote_title(track.get("title"), remote_compacts))]
+            forms & remote_by_title.keys() or _starts_remote_title(track.get("title"), remote_compacts)
+            or any(greeklish_same(track.get("title"), title) for title in greek)
+            or any(_misspelt_with_its_length(track, remote) for remote in remote_tracks))]
         shorter = min(len(local_titles), len(remote_tracks))
         # Most local titles, or (MusicBrainz listing fewer tracks, Karma's cassette)
         # nearly all of the shorter list from four tracks.
@@ -477,6 +609,14 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
         if not signals & {"track_list", "durations"}:
             signals.add("tracks_differ")
     return signals
+
+
+def _misspelt_with_its_length(local: dict[str, object], remote: dict[str, object]) -> bool:
+    """A title a letter or two off (a tag or a MusicBrainz title that lost its accented letters)
+    with the same length, within 3 s."""
+    seconds, length = float(local.get("duration_seconds") or 0), float(remote.get("length") or 0) / 1000
+    return bool(seconds and length) and abs(seconds - length) <= 3 and _within_typo_distance(
+        _compact(fold(local.get("title"))), _compact(fold(remote.get("title"))))
 
 
 def album_level(title: str | None, signals: set[str]) -> str | None:

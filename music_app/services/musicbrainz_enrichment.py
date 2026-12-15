@@ -31,6 +31,7 @@ from music_app.services.musicbrainz_evidence import (
     fold,
     name_keys,
     title_agreement,
+    year_of,
     title_keys,
 )
 from music_app.services.musicbrainz_matching import native_name
@@ -419,6 +420,7 @@ _RETRY_RESERVE = 30
 # Releases of the same length compared by their tracks alone, for a same-named artist.
 _MAX_TRACK_ONLY_PER_ALBUM = 3
 _MAX_TRACK_ONLY_PER_CANDIDATE = 6
+_MAX_DISCS_BY_TRACKS_PER_ALBUM = 2
 # After a split, undecided albums are compared by their tracks with this extra budget.
 _SPLIT_REQUESTS_PER_ALBUM = 2
 _MAX_SPLIT_REQUESTS = 40
@@ -1061,8 +1063,11 @@ def _match_tracks_alone(candidate, albums, mirror) -> None:
         # release, not its "Mysterious Realms").
         if not _open_to_other_releases(evidence) or not count:
             continue
-        same_length = [release for release in releases if release.get("release_group_id")
-                       and _audio_track_count_may_be(release, count)]
+        # Nearest the album's year first: an untitled bootleg is a release of its own year.
+        year = year_of(album.get("year"))
+        same_length = sorted((release for release in releases if release.get("release_group_id")
+                              and _audio_track_count_may_be(release, count)),
+                             key=lambda release: abs((year_of(release.get("date")) or 0) - year) if year else 0)
         seen: set[str] = set()
         for release in same_length:
             if release["release_group_id"] in seen or len(seen) >= _MAX_TRACK_ONLY_PER_ALBUM:
@@ -1072,6 +1077,29 @@ def _match_tracks_alone(candidate, albums, mirror) -> None:
             seen.add(release["release_group_id"])
             trial = _release_evidence(album, release, "tracks")
             fetched = _fetch_tracks(trial, album, mirror)
+            if fetched is None:
+                return
+            compared += 1
+            if trial["level"] and _better_than(trial, evidence):
+                candidate["albums"][index] = trial
+                break
+        evidence = candidate["albums"][index]
+        if not _open_to_other_releases(evidence):
+            continue
+        # One disc of a larger release (a bonus disc, a second CD) with as many tracks, compared
+        # with that disc's own tracks; a release titled like the album first.
+        discs = sorted(((release, disc) for release in releases if release.get("release_group_id")
+                        and len(release.get("discs") or []) > 1 for disc in release["discs"]
+                        if int(disc.get("track_count") or 0) == count and disc.get("position")),
+                       key=lambda item: title_agreement(album["title"], item[0].get("title")) is None)
+        for release, disc in discs[:_MAX_DISCS_BY_TRACKS_PER_ALBUM]:
+            if compared >= _MAX_TRACK_ONLY_PER_CANDIDATE or mirror.remaining <= _RETRY_RESERVE:
+                return
+            trial = {**_release_evidence(album, release, title_agreement(album["title"], release.get("title"))
+                                         or "tracks"),
+                     "disc": int(disc["position"])}
+            trial["remote"]["track_count"] = count
+            fetched = _fetch_disc_tracks(trial, album, mirror)
             if fetched is None:
                 return
             compared += 1

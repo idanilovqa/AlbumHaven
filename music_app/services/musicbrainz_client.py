@@ -536,16 +536,19 @@ class MusicBrainzClient:
             })
         return {"classification": "complete" if releases else "not_found", "releases": releases}
 
-    def search_recordings(self, title: object, artist_mbids: list[object], *, limit: int = 25) -> JsonDict:
+    def search_recordings(self, title: object, artist_mbids: list[object], *, limit: int = 25,
+                          track_count: int | None = None) -> JsonDict:
         """Recordings titled like a local track and credited to one of ``artist_mbids``, with
         each one's credited artists and the releases it is on (for a split name's
-        undecided album)."""
+        undecided album); with ``track_count``, only on a medium of that many tracks."""
         query_title = _text(title)
         artists = [mbid for mbid in (_valid_mbid(value) for value in artist_mbids) if mbid]
         if not query_title or not artists:
             return {"classification": "invalid_request", "recordings": []}
         query_text = (f'recording:"{_escape_phrase(query_title)}" AND ('
                       + " OR ".join(f"arid:{mbid}" for mbid in artists) + ")")
+        if track_count:
+            query_text += f" AND tracks:{int(track_count)}"
         query = urllib.parse.urlencode({"query": query_text, "fmt": "json", "limit": max(1, min(int(limit), 100))})
         payload, transport = self.get_json(f"{self.base_url}/recording/?{query}", self.user_agent)
         if not isinstance(payload, dict):

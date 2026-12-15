@@ -47,6 +47,7 @@ from music_app.services.musicbrainz_enrichment import (
     _fetch_tracks,
     _gather_album_evidence,
     _match_box_set_discs,
+    _match_by_track_titles,
     _match_release_titles,
     _match_tracks_alone,
     retry_delay,
@@ -223,6 +224,7 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
     _compare_tracks(candidate, albums, mirror)
     _match_tracks_alone(candidate, albums, mirror)
     _match_box_set_discs(candidate, albums, local_name, mirror)
+    _match_by_track_titles(candidate, albums, mirror, names)
     # The artist matcher stops comparing an album once its year and track count agree; a
     # release is certain only on its tracks, so every titled album gets its tracklist.
     for album, evidence in zip(albums, candidate["albums"]):

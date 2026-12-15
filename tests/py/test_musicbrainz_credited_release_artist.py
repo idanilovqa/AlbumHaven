@@ -138,7 +138,8 @@ def _resolve_matched(credited, monkeypatch, *, albums=1):
                                 "release_id": None, "disc": None, "alternatives": []} for _ in albums_]
 
     monkeypatch.setattr(module, "_gather_album_evidence", unresolved)
-    for step in ("_match_release_titles", "_compare_tracks", "_match_tracks_alone", "_match_box_set_discs"):
+    for step in ("_match_release_titles", "_compare_tracks", "_match_tracks_alone", "_match_by_track_titles",
+                 "_match_box_set_discs"):
         monkeypatch.setattr(module, step, lambda *_args, **_kwargs: None)
     context = {"local_name": "Ada North", "artist_mbid": "00000000-0000-4000-8000-0000000003a1", "albums": [{
         "id": index, "title": "Don't Know Why", "year": 2002, "tracks": [

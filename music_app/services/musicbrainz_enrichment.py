@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import random
 import re
+from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -21,6 +22,7 @@ from music_app.services.musicbrainz_evidence import (
     recording_sample,
     album_level,
     album_rank,
+    search_title,
     TITLE_RANK,
     album_signals,
     group_title_keys,
@@ -1103,6 +1105,67 @@ def _match_tracks_alone(candidate, albums, mirror) -> None:
             if fetched is None:
                 return
             compared += 1
+            if trial["level"] and _better_than(trial, evidence):
+                candidate["albums"][index] = trial
+                break
+
+
+# Searching a few track titles (an untitled bootleg of a discography longer than the browsed
+# pages): albums a job, titles an album and releases fetched an album, so at most five requests.
+_MAX_TITLE_SEARCH_ALBUMS = 2
+_TITLES_SEARCHED = 3
+_RELEASES_FETCHED_BY_TITLES = 2
+_CLOSING_CREDIT = re.compile(r"\s*[\(\[]([^\)\]]*)[\)\]]\s*$")
+
+
+def _searched_titles(album, names) -> list[str]:
+    """The track titles to search, longest first, without their bracketed additions; a title
+    whose closing bracket credits another name ("Badge (Cream)") last."""
+    own = {fold(name) for name in names if name}
+    titles: dict[str, tuple[bool, int, str]] = {}
+    for track in album.get("tracks") or []:
+        raw = str(track.get("title") or "")
+        credit = _CLOSING_CREDIT.search(raw)
+        title = search_title(raw)
+        if title:
+            titles.setdefault(fold(title), (bool(credit) and fold(credit.group(1)) not in own, -len(title), title))
+    return [title for *_rank, title in sorted(titles.values())[:_TITLES_SEARCHED]]
+
+
+def _match_by_track_titles(candidate, albums, mirror, names) -> None:
+    """Single-disc albums no release title matches, by searching a few of their track titles
+    among the artist's recordings on a medium of their length: a release two titles find is
+    compared track by track, and decides only when every track fits."""
+    searched = 0
+    for index, evidence in enumerate(candidate["albums"]):
+        album = albums[index]
+        tracks = album.get("tracks") or []
+        if evidence["level"] or evidence.get("title") or not tracks \
+                or len({int(track.get("disc_number") or 1) for track in tracks}) > 1:
+            continue
+        if searched >= _MAX_TITLE_SEARCH_ALBUMS or mirror.remaining <= _RETRY_RESERVE:
+            return
+        searched += 1
+        hits: Counter[str] = Counter()
+        for title in _searched_titles(album, names):
+            found = mirror.call("search_recordings", title, [candidate["mbid"]], track_count=len(tracks))
+            if found is None:
+                return
+            hits.update({mbid for recording in found.get("recordings") or []
+                         for mbid in recording.get("release_mbids") or []})
+        for release_id, count in hits.most_common(_RELEASES_FETCHED_BY_TITLES):
+            if count < 2:
+                break
+            found = mirror.call("lookup_release_tracklist", release_id)
+            if found is None:
+                return
+            release = found.get("release") or {}
+            media = release.get("media") or []
+            trial = _release_evidence(album, {**release, "discs": media}, "tracks")
+            remote = {**trial["remote"], "tracks": [{"title": track.get("title"), "length": track.get("length")}
+                                                    for medium in media for track in medium.get("tracks") or []]}
+            signals = album_signals(album, remote)
+            trial.update(remote=remote, signals=signals, level=album_level("tracks", signals))
             if trial["level"] and _better_than(trial, evidence):
                 candidate["albums"][index] = trial
                 break

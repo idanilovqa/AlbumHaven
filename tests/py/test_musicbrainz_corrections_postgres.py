@@ -959,6 +959,8 @@ def test_0286_marks_and_the_refresh_withdraw_what_rules_4_no_longer_propose_and_
             [_medium(1, ("[untitled]", "Amberline"), ("Song 2", "Amberline", "Guest Singer"))]), RELEASE))
     with monkeypatch.context() as old_rules:
         old_rules.setattr(kinds, "is_proposable", lambda *_args: True)
+        # Rules 3 withheld nothing: a wrapper-only title was proposed whatever the release group held.
+        old_rules.setattr(kinds, "_withheld", lambda *_args: False)
         repository.refresh(observed_at=NOW)
     assert ("year", "1969", "1983", "original_year", "auto", "applied") in _rows(repository, "rel-else")
     with isolatedPostgres._connect(setup_url) as connection:

@@ -610,9 +610,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Ten shards: the suite measured 77-106 minutes of tests over five main runs (49224187773 to 49316345167),
-        # plus about 3 minutes of setup per job; ten keep each job near 12-15 minutes on the slowest runners.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        # Twelve shards: the slowest-run weights of eleven runs (49224187773 to 49431867433) sum to 117 minutes;
+        # each shard weighs 9.8 and setup took up to 3.3, a predicted worst job of 13.1 minutes; even the
+        # largest test-step overrun seen (10% over its shard's weight) keeps a job at 14.1.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - name: Checkout
         uses: actions/checkout@v5

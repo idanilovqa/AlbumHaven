@@ -4,6 +4,10 @@
 
 - Phone: going Back from an album to the gallery now returns to exactly the place you left. Occasionally it came back about 50 pixels off and stayed that way until you scrolled.
 
+## 0.12.89 - 2026-12-14
+
+- CI only, no change to the app: the pull-request pipeline runs the Python tests in twelve shards instead of ten, so no shard's job reaches the 15-minute limit. One shard on main took 15 min 15 s after the move to ten shards. Each test file's weight is now its slowest time across eleven measured runs, so each shard holds about 9.8 minutes of tests plus at most 3.3 minutes of setup. Every test still runs on exactly one shard, and no timeout or time budget changed.
+
 ## 0.12.88 - 2026-12-14
 
 - Diagnostics only, no change to how saves behave: the Edit Tags save-timings log line now also reports garbage-collector pauses (full passes and their milliseconds) during the save and in the step they fell in, so the slow first save after start (FTC-TAGS-031P) can be traced to its cause.

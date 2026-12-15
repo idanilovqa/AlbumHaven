@@ -1042,3 +1042,30 @@ def test_a_credit_repeating_its_artist_is_read_once_flagged_for_a_remote_update_
     repository.refresh(observed_at=NOW)
 
     assert flags() == []
+
+
+def test_a_suite_numbered_bare_flags_its_album_and_mbid_infos_own_reason_is_never_replaced(monkeypatch):
+    # Owner, 2026-12-15: MusicBrainz should name a suite's parts "Part 1", not "(1)". One automatic flag per album.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    suite = [_medium(1, ("Suite (1)", "Amberline"), ("Suite (2)", "Amberline"))]
+
+    def flags():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return [tuple(row.values()) for row in connection.execute(
+                "select album_key, reason from library.musicbrainz_contribution_flags where target_kind = 'album'"
+                " order by album_key").fetchall()]
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update integration.musicbrainz_releases set media = %s,"
+                           " refreshed_at = refreshed_at + interval '1 minute' where mbid = %s",
+                           (json.dumps(suite), RELEASE))
+    repository.refresh(observed_at=NOW)
+    assert flags() == [("rel-cedar", "part_number_style")]
+
+    # MBID Info's reason stays, whatever the comparison finds.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.musicbrainz_contribution_flags set reason = 'musicbrainz_tracklist_malformed'")
+        connection.execute("update integration.musicbrainz_releases set title = 'Amber Cedar Suite',"
+                           " refreshed_at = refreshed_at + interval '2 minutes' where mbid = %s", (RELEASE,))
+    repository.refresh(observed_at=NOW)
+    assert flags() == [("rel-cedar", "musicbrainz_tracklist_malformed")]

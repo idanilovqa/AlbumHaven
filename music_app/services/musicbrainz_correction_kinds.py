@@ -368,6 +368,20 @@ def _part(pattern: re.Pattern[str], text: object) -> tuple[list[str], str] | Non
     return (_title_words(found.group("base")), _title_word(found.group("number"))) if found else None
 
 
+def numbers_parts_bare(media: object) -> bool:
+    """Whether a release numbers a suite's parts bare: two or more tracks of a medium sharing a title before
+    "(1)", "(2)"…, numbered from 1 (owner, 2026-12-15: MusicBrainz should name them "Part 1"). A lone
+    "Song (2)" (a second take) is not a suite."""
+    for medium in media or ():
+        numbers: dict[tuple[str, ...], set[str]] = {}
+        for track in medium.get("tracks") or ():
+            if found := _part(_BARE_PART, track.get("title")):
+                numbers.setdefault(tuple(found[0]), set()).add(found[1])
+        if any(len(found) > 1 and "1" in found for found in numbers.values()):
+            return True
+    return False
+
+
 def _part_to_bare_number(current: object, proposed: object) -> bool:
     """Whether a proposal only turns a named part ("Part 2") into a bare number ("(2)"): never proposed
     (owner, 2026-12-15)."""
@@ -543,6 +557,11 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         # keeps its tag where the credit is only another form of it ("LBN" for "Long Band Name").
         if not _various_artists_only(credit) and not _credited_form_of(local.get("artist"), credit):
             add("artist", disc, number, local.get("artist"), credit_text(credit))
+    # An album that is one disc of a release (a "(CD2)" folder) takes that disc's number (owner, 2026-12-15); its
+    # title loses the disc marker through the album title row above.
+    if disc_position := int(album.get("disc_position") or 0):
+        for disc, number, local, _remote in pairs:
+            add("disc_number", disc, number, local.get("disc_number") or "", str(disc_position), "disc_split")
     for proposal, kind in proposals:
         add(proposal["field"], int(proposal.get("disc_number") or 0), int(proposal.get("track_number") or 0),
             proposal.get("current_value"), proposal.get("proposed_value"), kind)

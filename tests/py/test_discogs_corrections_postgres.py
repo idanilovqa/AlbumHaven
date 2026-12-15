@@ -111,3 +111,25 @@ def test_a_changed_discogs_release_is_compared_again(monkeypatch):
         connection.execute("delete from library.local_album_discogs_releases where album_key = 'rel-none'")
     repository.refresh(observed_at=NOW)
     assert _stored(setup_url, "rel-none") is None
+
+
+def test_discogs_wins_where_mbid_info_found_the_musicbrainz_tracklist_malformed(monkeypatch):
+    # Owner, 2026-12-15: a MusicBrainz release whose tracklist is malformed (a heading as track 1, every position
+    # 1, no lengths) proposes nothing; where MBID Info matched a Discogs release, that release's fixes are proposed.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_discogs(connection, DISCOGS, "A Discogs Title", "Amberline", ["Don't Wander", "Song 2"])
+        _artist_fallback(connection, "rel-cedar", DISCOGS)
+    repository.refresh(observed_at=NOW)
+    assert dict(_stored(setup_url, "rel-cedar"))["source"] == "musicbrainz"
+
+    # MBID Info marks the decision afterwards: the album is compared again, from Discogs.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_releases set signals = array_append(signals,"
+                           " 'musicbrainz_tracklist_malformed') where album_key = 'rel-cedar'")
+    repository.refresh(observed_at=NOW)
+
+    assert dict(_stored(setup_url, "rel-cedar")) == {"source": "discogs", "discogs_release_id": DISCOGS,
+                                                      "release_mbid": None}
+    assert {(field, source) for field, _proposed, _mode, source in _changes(repository, "rel-cedar")} == {
+        ("album", "discogs"), ("title", "discogs")}

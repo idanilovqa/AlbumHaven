@@ -64,15 +64,15 @@ def _compared(tag, credit):
 def test_a_repeated_credit_equal_to_the_tag_once_collapsed_proposes_nothing_and_is_flagged():
     compared = _compared("Fixture Duo", REPEATED)
     assert compared["rows"] == []
-    assert compared["credit_repeats_artist"]
+    assert compared["remote_update_reason"] == "credit_repeats_artist"
 
 
 def test_a_repeated_credit_is_proposed_collapsed_and_never_as_the_source_wrote_it():
     compared = _compared("Fixture Duo Band", REPEATED)
     assert {(row["field"], row["proposed_value"]) for row in compared["rows"]} == {
         ("album_artist", "Fixture Duo"), ("artist", "Fixture Duo")}
-    assert compared["credit_repeats_artist"]
-    assert not _compared("Fixture Duo", [_part("Fixture Duo", DUO)])["credit_repeats_artist"]
+    assert compared["remote_update_reason"] == "credit_repeats_artist"
+    assert _compared("Fixture Duo", [_part("Fixture Duo", DUO)])["remote_update_reason"] is None
 
 
 def test_a_discogs_release_repeating_an_artist_is_read_collapsed_and_flagged():
@@ -81,7 +81,7 @@ def test_a_discogs_release_repeating_an_artist_is_read_collapsed_and_flagged():
         "title": "Album", "artist_name": "Fixture Duo", "discogs_release_id": 1, "discogs_title": "Album",
         "discogs_artists": artists, "discogs_tracks": [{"disc": 1, "title": "Song", "artists": artists}],
         "tracks": [{"disc_number": 1, "track_number": 1, "title": "Song", "artist": "Fixture Duo"}]})
-    assert compared["rows"] == [] and compared["credit_repeats_artist"]
+    assert compared["rows"] == [] and compared["remote_update_reason"] == "credit_repeats_artist"
 
 
 def test_album_details_never_show_a_repeated_credit_and_its_one_artist_by_the_main_name_shows_nothing():
@@ -90,3 +90,14 @@ def test_album_details_never_show_a_repeated_credit_and_its_one_artist_by_the_ma
     assert credited_artist_name(REPEATED) is None
     assert credited_artist_name([{**_part("Fixture Duo", DUO, " > "), "artist_name": "Fixture Folk Band"},
                                  {**_part("Fixture Duo", DUO), "artist_name": "Fixture Folk Band"}]) == "Fixture Duo"
+
+
+def test_a_musicbrainz_release_numbering_a_suites_parts_bare_flags_its_album_after_a_repeated_artist():
+    suite = [{"position": index, "title": f"Titania ({index})", "artist_credit": [_part("Fixture Duo", DUO)]}
+             for index in (1, 2)]
+    row = {"title": "Album", "artist_name": "Fixture Duo", "release_title": "Album",
+           "artist_credit": [_part("Fixture Duo", DUO)], "media": [{"position": 1, "tracks": suite}],
+           "tracks": [{"disc_number": 1, "track_number": index, "title": f"Titania ({index})", "artist": "Fixture Duo"}
+                      for index in (1, 2)]}
+    assert compare_stored_album(row)["remote_update_reason"] == "part_number_style"
+    assert compare_stored_album({**row, "artist_credit": REPEATED})["remote_update_reason"] == "credit_repeats_artist"

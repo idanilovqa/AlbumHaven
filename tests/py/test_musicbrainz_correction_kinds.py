@@ -795,3 +795,33 @@ def test_a_named_part_is_never_turned_into_a_bare_number(local):
 def test_a_bare_number_of_another_part_or_title_is_still_proposed():
     assert [row[2] for row in _rows(_album(["Titania Part 1", "Oberon Part 2"], ["Titania (2)", "Titania (2)"],
                                            pairing=ORDER_EXACT))] == ["Titania (2)", "Titania (2)"]
+
+
+def test_a_release_numbering_a_suites_parts_bare_is_found_and_a_lone_second_take_is_not():
+    from music_app.services.musicbrainz_correction_kinds import numbers_parts_bare
+
+    def media(*titles):
+        return [{"position": 1, "tracks": [{"position": index, "title": title} for index, title in enumerate(titles, 1)]}]
+
+    assert numbers_parts_bare(media("Titania (1)", "Titania (2)", "Oberon"))
+    assert not numbers_parts_bare(media("Titania, Part 1", "Titania, Part 2"))
+    assert not numbers_parts_bare(media("Love Song", "Love Song (2)"))
+    assert not numbers_parts_bare(media("Titania (2)", "Titania (3)"))
+
+
+def test_an_album_that_is_one_disc_of_a_release_drops_its_disc_marker_and_takes_the_discs_number():
+    # Owner, 2026-12-15: "Albums should not have CD number in their name".
+    album = {**_album(["Overture", "March"], [], pairing=ORDER_EXACT, disc_position=2,
+                      title="Example Ballet Op.7 (CD2)", release_title="Example Ballet Op.7"),
+             "media": [{"position": 1, "tracks": [{"position": 1, "title": "Prologue", "artist_credit": [{"name": "Band"}]}]},
+                       {"position": 2, "tracks": [{"position": index, "title": title, "artist_credit": [{"name": "Band"}]}
+                                                  for index, title in enumerate(["Overture", "March"], start=1)]}]}
+    assert _rows(album) == [("album", 0, "Example Ballet Op.7", "edition_suffix", "review"),
+                            ("disc_number", 1, "2", "disc_split", "auto"), ("disc_number", 2, "2", "disc_split", "auto")]
+
+
+def test_a_disc_already_numbered_as_the_release_numbers_it_proposes_no_disc_number():
+    album = {**_album(["Overture"], [], pairing=ORDER_EXACT, disc_position=2),
+             "media": [{"position": 2, "tracks": [{"position": 1, "title": "Overture", "artist_credit": [{"name": "Band"}]}]}]}
+    album["tracks"][0]["disc_number"] = 2
+    assert _rows(album) == []

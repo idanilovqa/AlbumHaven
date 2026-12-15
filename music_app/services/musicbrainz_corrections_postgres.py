@@ -22,7 +22,8 @@ from typing import Any
 
 from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_remote
-from music_app.services.musicbrainz_correction_kinds import WHOLE_ALBUM_GROUP, compare_album, credited_album_artist
+from music_app.services.musicbrainz_correction_kinds import (
+    WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, numbers_parts_bare)
 from music_app.services.musicbrainz_enrichment_postgres import (
     _active_library_cte,
     _aware_utc,
@@ -77,9 +78,12 @@ _STATE_SQL = f"""
     end
 """
 
+# MBID Info's signal on a release whose tracklist is malformed (a heading as track 1, every position 1, no
+# lengths): it proposes nothing, and a Discogs release matched for the album is compared instead (owner, 2026-12-15).
+MALFORMED_TRACKLIST_SIGNAL = "musicbrainz_tracklist_malformed"
 # The albums compared: a certain release, or a release group the matcher proposes an original year
 # for (the year depends on the group alone; every other field needs the release).
-_COMPARED_DECISION = """(decision.state = 'release'
+_COMPARED_DECISION = f"""((decision.state = 'release' and not '{MALFORMED_TRACKLIST_SIGNAL}' = any(decision.signals))
       or (decision.state = 'release_group'
           and exists (select 1 from library.local_album_musicbrainz_proposals year_proposal
                       where year_proposal.library_id = decision.library_id
@@ -93,9 +97,9 @@ _COMPARED_PROPOSALS = """from library.local_album_musicbrainz_proposals proposal
 _MUSICBRAINZ_DECISION = f"""left join library.local_album_musicbrainz_releases decision
       on decision.library_id = albums.library_id and decision.album_key = albums.album_key and {_COMPARED_DECISION}"""
 # Where MusicBrainz has no release or release group for ``albums``, its Discogs release: the artist
-# fallback's, else a per-album lookup's (owner, 2026-12-14). MusicBrainz wins wherever it has one.
-# 0404's triggers mark these inputs.
-_DISCOGS_RELEASE = """left join lateral (
+# fallback's, else a per-album lookup's (owner, 2026-12-14). MusicBrainz wins wherever it has one, except a
+# release with a malformed tracklist. 0404's triggers mark these inputs.
+_DISCOGS_RELEASE = f"""left join lateral (
       select discogs.id, discogs.title, discogs.tracks, discogs.artists
       from integration.discogs_releases discogs
       where discogs.id = coalesce(
@@ -106,7 +110,8 @@ _DISCOGS_RELEASE = """left join lateral (
              and lookup.state = 'found'))
         and not exists (select 1 from library.local_album_musicbrainz_releases musicbrainz
                         where musicbrainz.library_id = albums.library_id and musicbrainz.album_key = albums.album_key
-                          and musicbrainz.state in ('release', 'release_group'))
+                          and musicbrainz.state in ('release', 'release_group')
+                          and not '{MALFORMED_TRACKLIST_SIGNAL}' = any(musicbrainz.signals))
     ) discogs on true"""
 _COMPARED = "(decision.album_key is not null or discogs.id is not null)"
 
@@ -202,7 +207,9 @@ _ALBUM_KEYS_SQL = _active_library_cte() + """
     where albums.id = any(%(album_ids)s::bigint[]);
 """
 
-# Stored results whose album is no longer compared (within the refreshed albums), and its credit flag.
+# The "Remote info update needed" reasons the comparison finds in a release, first wins (owner, 2026-12-15).
+_COMPARED_FLAG_REASONS = "('credit_repeats_artist', 'part_number_style')"
+# Stored results whose album is no longer compared (within the refreshed albums), and its flag.
 _PRUNE_SQL = _active_library_cte() + f"""
     , pruned as (
       delete from library.local_album_musicbrainz_corrections stored
@@ -219,7 +226,7 @@ _PRUNE_SQL = _active_library_cte() + f"""
     delete from library.musicbrainz_contribution_flags flags
     using pruned
     where flags.library_id = pruned.library_id and flags.album_key = pruned.album_key
-      and flags.target_kind = 'album' and flags.source = 'automatic' and flags.reason = 'credit_repeats_artist';
+      and flags.target_kind = 'album' and flags.source = 'automatic' and flags.reason in {_COMPARED_FLAG_REASONS};
 """
 _PRUNE_ROWS_SQL = _active_library_cte() + """
     delete from library.local_album_musicbrainz_correction_rows correction
@@ -230,12 +237,12 @@ _PRUNE_ROWS_SQL = _active_library_cte() + """
                       where stored.library_id = correction.library_id and stored.album_key = correction.album_key);
 """
 
-_STORE_SQL = """
+_STORE_SQL = f"""
     with incoming as (
       select * from jsonb_to_recordset(%(albums)s::jsonb) as rows(
         library_id bigint, album_key text, signature text, release_mbid uuid, source text,
         discogs_release_id bigint, correction_count integer, auto_count integer, review_count integer,
-        review_whole boolean, credit_repeats_artist boolean)
+        review_whole boolean, remote_update_reason text)
     ), cleared as (
       -- The key arrays reach the album index; a join to the record set alone scans every row.
       delete from library.local_album_musicbrainz_correction_rows correction
@@ -256,19 +263,22 @@ _STORE_SQL = """
           review_count = excluded.review_count, review_whole = excluded.review_whole,
           computed_at = excluded.computed_at
     ), flagged as (
-      -- "MBID: Remote info update needed": the release's credit names one artist twice (owner, 2026-12-15).
-      insert into library.musicbrainz_contribution_flags (
+      -- "MBID: Remote info update needed" for what the comparison found in the release (owner, 2026-12-15). An
+      -- album keeps one automatic flag: another owner's reason (MBID Info's) is never replaced.
+      insert into library.musicbrainz_contribution_flags as flags (
         library_id, target_kind, album_key, source, reason, created_at, updated_at)
-      select library_id, 'album', album_key, 'automatic', 'credit_repeats_artist', %(now)s, %(now)s
-      from incoming where credit_repeats_artist
-      on conflict (library_id, album_key, source) where target_kind = 'album' do nothing
+      select library_id, 'album', album_key, 'automatic', remote_update_reason, %(now)s, %(now)s
+      from incoming where remote_update_reason is not null
+      on conflict (library_id, album_key, source) where target_kind = 'album' do update
+      set reason = excluded.reason, updated_at = excluded.updated_at
+      where flags.reason in {_COMPARED_FLAG_REASONS} and flags.reason <> excluded.reason
     ), unflagged as (
       delete from library.musicbrainz_contribution_flags flags
       using incoming
       where flags.library_id = any(%(library_ids)s::bigint[]) and flags.album_key = any(%(album_keys)s::text[])
         and flags.library_id = incoming.library_id and flags.album_key = incoming.album_key
-        and flags.target_kind = 'album' and flags.source = 'automatic' and flags.reason = 'credit_repeats_artist'
-        and not incoming.credit_repeats_artist
+        and flags.target_kind = 'album' and flags.source = 'automatic' and flags.reason in {_COMPARED_FLAG_REASONS}
+        and incoming.remote_update_reason is null
     )
     select 1;
 """
@@ -654,11 +664,12 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
                          approved: frozenset[tuple] | set[tuple] = frozenset()) -> dict[str, object]:
     """Compare one album as the compare query returns it, with its Tag exceptions and approved
     changes: a release group match by its year alone, a Discogs release as a MusicBrainz one. Either
-    release's credits are read collapsed; ``credit_repeats_artist`` says one repeated an artist."""
+    release's credits are read collapsed. ``remote_update_reason`` names what MusicBrainz should fix, if
+    anything: a credit repeating an artist, else (MusicBrainz only) a suite's parts numbered bare."""
     if row.get("state") == "release_group" and row.get("discogs_release_id") is None:
         return {**compare_album({"proposals": [proposal for proposal in _json(row.get("proposals")) or []
                                                if proposal.get("field") == "year"], "exceptions": exceptions,
-                                 "approved": approved}), "credit_repeats_artist": False}
+                                 "approved": approved}), "remote_update_reason": None}
     if row.get("discogs_release_id") is not None:
         remote = discogs_remote({"title": row.get("discogs_title"), "tracks": _json(row.get("discogs_tracks")),
                                  "artists": _json(row.get("discogs_artists"))})
@@ -673,7 +684,10 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         **remote, **release, **local, "title": row.get("title"), "artist_name": row.get("artist_name"),
         "release_credit": credited_album_artist(release["release_credit_parts"]) or None,
         "tracks": _json(row.get("tracks")) or [], "exceptions": exceptions, "approved": approved})
-    return {**compared, "credit_repeats_artist": release["credit_repeats_artist"]}
+    reason = ("credit_repeats_artist" if release["credit_repeats_artist"]
+              else "part_number_style" if row.get("discogs_release_id") is None and numbers_parts_bare(remote["media"])
+              else None)
+    return {**compared, "remote_update_reason": reason}
 
 
 # The shown rows of one album by its row id, for album details.
@@ -894,7 +908,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                            "discogs_release_id": signed.get("discogs_release_id"),
                            "correction_count": len(result["rows"]), "auto_count": auto,
                            "review_count": len(result["rows"]) - auto, "review_whole": result["review_whole"],
-                           "credit_repeats_artist": result["credit_repeats_artist"]})
+                           "remote_update_reason": result["remote_update_reason"]})
             rows.extend({**row, "library_id": signed["library_id"], "album_key": signed["album_key"]}
                         for row in result["rows"])
         if albums:

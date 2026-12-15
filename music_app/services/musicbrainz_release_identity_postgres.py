@@ -43,6 +43,23 @@ _STALE_AFTER = "30 days"
 # release credits instead. Split artists' undecided albums and manual decisions are left alone.
 _CREDITED_ONLY_SQL = "(matches.decision_source = 'automatic' and matches.state in ('manual_review', 'ambiguous', 'not_found'))"
 # An artist whose albums are compared: an accepted match, per-album identities or credits.
+# A track the matcher compares (``tracks``). Not one whose files are all gone (rows kept, marked stale): an
+# album with no such track is left out, and its stored decision stays for when the files return. Not a
+# whole-album image an active CUE sheet splits: its CUE tracks are compared instead, as browse shows them.
+COMPARED_TRACK_SQL = """(
+                  not exists (select 1 from library.local_track_files files where files.track_id = tracks.id)
+                  or exists (select 1 from library.local_track_files files
+                             where files.track_id = tracks.id and files.scan_cache_stale is false))
+                and not exists (
+                  select 1
+                  from library.local_track_files files
+                  join library.cue_media_sources media
+                    on media.library_id = tracks.library_id and media.private_path = files.private_path
+                  join library.cue_track_segments segments on segments.media_source_id = media.id
+                  join library.cue_programs programs
+                    on programs.id = segments.program_id and programs.is_active and programs.is_valid
+                  where files.track_id = tracks.id and files.scan_cache_stale is false)"""
+
 _ARTIST_WITH_IDENTITY_SQL = """
     exists (
       select 1 from library.local_albums albums
@@ -186,6 +203,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 limit 1
               ) track_files on true
               where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+                and """ + COMPARED_TRACK_SQL + """
               having count(*) > 0
             ) album_tracks on true
             left join integration.musicbrainz_artists remote

@@ -19,7 +19,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _row_mapping,
     _transaction,
 )
-from music_app.services.musicbrainz_release_identity_postgres import EnrichmentJobQueue
+from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, EnrichmentJobQueue
 
 JOB_KIND = "discogs_fallback"
 
@@ -89,6 +89,7 @@ class DiscogsFallbackPostgresRepository(EnrichmentJobQueue):
                        as tracks
               from library.local_tracks tracks
               where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+                and """ + COMPARED_TRACK_SQL + """
               having count(*) > 0
             ) album_tracks on true
             group by artists.id, artists.name;

@@ -667,6 +667,93 @@ def test_each_track_reaches_the_matcher_with_its_folder_under_the_library_root_a
     assert not any("music-root" in str(track) for track in seen.values())
 
 
+def _music_root(connection, library_id):
+    return connection.execute(
+        "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+        " values (%s, '/music-root/', 'main_library', true) returning id", (library_id,)).fetchone()["id"]
+
+
+def _add_file(connection, root_id, track_key, path, *, stale=False):
+    from psycopg.types.json import Jsonb
+
+    connection.execute(
+        "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+        " select id, %s, %s, %s from library.local_tracks where track_key = %s",
+        (root_id, path, Jsonb({"scan_cache": {"stale": stale}}), track_key))
+
+
+def _process_amber(monkeypatch, repository, ids, seen):
+    from music_app.services import musicbrainz_release_identity as module
+
+    def outcome(context):
+        for album in context["albums"]:
+            seen.setdefault(album["title"], []).extend(track["track_number"] for track in album["tracks"])
+        return _outcome(context)
+
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: outcome(context))
+    repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
+    MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(),
+                                     now=lambda: NOW).process_next(worker_id="w")
+
+
+def test_an_album_whose_files_are_all_gone_is_not_matched_and_keeps_its_stored_decision(monkeypatch):
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where id = %s",
+                                        (albums["cedar"],)).fetchone()["library_id"]
+        root_id = _music_root(connection, library_id)
+        for track_key in ("rel-cedar-1", "rel-cedar-2", "rel-harbor-1", "rel-harbor-2"):
+            _add_file(connection, root_id, track_key, f"/music-root/{track_key}.flac")
+    _process_amber(monkeypatch, repository, ids, {})
+    assert _rows(setup_url)["rel-harbor"]["diagnostic"] == "tracks_differ"
+
+    # Harbor Field's files leave the library: their rows stay, marked stale.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "update library.local_track_files set metadata = jsonb_set(metadata, '{scan_cache,stale}', 'true')"
+            " where private_path like '/music-root/rel-harbor-%'")
+    seen = {}
+    _process_amber(monkeypatch, repository, ids, seen)
+
+    assert seen == {"Amber Cedar": [1, 2]}
+    harbor = _rows(setup_url)["rel-harbor"]
+    assert (harbor["state"], harbor["diagnostic"]) == ("unresolved", "tracks_differ")
+
+
+def test_an_album_image_split_by_its_cue_sheet_is_never_compared_as_one_track(monkeypatch):
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    sha = "a" * 64
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where id = %s",
+                                        (albums["cedar"],)).fetchone()["library_id"]
+        root_id = _music_root(connection, library_id)
+        _add_file(connection, root_id, "rel-cedar-1", "/music-root/Cedar/01.flac")
+        # Track 2's file is a whole-album image; the sheet beside it plays it as track 3.
+        _add_file(connection, root_id, "rel-cedar-2", "/music-root/Cedar/image.flac")
+        connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, duration_seconds, metadata)"
+            " values (%s, %s, %s, 'rel-cedar-3', 'Song 3', 1, 3, 200, '{}'::jsonb)",
+            (library_id, albums["cedar"], ids["amber"]))
+        program_id = connection.execute(
+            "insert into library.cue_programs (library_id, library_root_id, source_kind, source_identity,"
+            " source_bytes, revision_sha256, is_valid, is_active)"
+            " values (%s, %s, 'external', 'Cedar/image.cue', 'x'::bytea, %s, true, true) returning id",
+            (library_id, root_id, sha)).fetchone()["id"]
+        media_id = connection.execute(
+            "insert into library.cue_media_sources (library_id, library_root_id, private_path)"
+            " values (%s, %s, '/music-root/Cedar/image.flac') returning id", (library_id, root_id)).fetchone()["id"]
+        connection.execute(
+            "insert into library.cue_track_segments (track_id, program_id, media_source_id, program_ordinal,"
+            " start_frame, end_frame, source_revision_sha256)"
+            " select id, %s, %s, 0, 0, 15000, %s from library.local_tracks where track_key = 'rel-cedar-3'",
+            (program_id, media_id, sha))
+    seen = {}
+    _process_amber(monkeypatch, repository, ids, seen)
+
+    assert sorted(seen["Amber Cedar"]) == [1, 3]
+
+
 def test_an_edition_disc_sets_edition_is_stored_with_its_media_so_the_disc_shows_its_title(monkeypatch):
     """LOCAL EXTRAS: an edition_disc set names a disc of another edition; that edition's release is
     stored with its media, so Album Details reads "CD N • <medium title>" by key."""

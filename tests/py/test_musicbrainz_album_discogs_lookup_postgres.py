@@ -126,6 +126,24 @@ def test_only_this_artists_albums_musicbrainz_lacks_are_asked(seeded):
     assert due[0]["tracks"][0]["title"] == "Opening"
 
 
+def test_an_album_whose_files_are_all_gone_is_never_asked(seeded):
+    from psycopg.types.json import Jsonb
+
+    url, repository, artists, albums = seeded
+    with isolatedPostgres._connect(url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where id = %s",
+                                        (albums["lacking"],)).fetchone()["library_id"]
+        root_id = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+            " values (%s, '/music-root/', 'main_library', true) returning id", (library_id,)).fetchone()["id"]
+        connection.execute(
+            "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+            " select id, %s, '/music-root/gone.flac', %s from library.local_tracks where track_key = 'dl-lacking-1'",
+            (root_id, Jsonb({"scan_cache": {"stale": True}})))
+    _job, due = _queue_and_load(repository, artists["matched"])
+    assert [album["id"] for album in due] == [albums["credited"]]
+
+
 def test_an_artist_musicbrainz_did_not_find_stays_with_the_artist_fallback(seeded):
     _url, repository, artists, _albums = seeded
     assert _queue_and_load(repository, artists["unknown"]) == (None, [])

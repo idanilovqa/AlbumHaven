@@ -16,7 +16,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _row_mapping,
     _transaction,
 )
-from music_app.services.musicbrainz_release_identity_postgres import EnrichmentJobQueue
+from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, EnrichmentJobQueue
 
 JOB_KIND = "album_discogs_lookup"
 # A matched band has no release of this title. "Waiting" (budget_exhausted) is never asked.
@@ -66,6 +66,7 @@ _DUE_ALBUMS = f"""
                order by coalesce(nullif(tracks.disc_number, 0), 1), tracks.track_number, tracks.title) as tracks
       from library.local_tracks tracks
       where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+        and {COMPARED_TRACK_SQL}
       having count(*) > 0
     ) searched on true
     left join library.local_album_discogs_lookups stored

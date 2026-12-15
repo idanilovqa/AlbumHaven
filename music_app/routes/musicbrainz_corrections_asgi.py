@@ -95,7 +95,8 @@ async def get_edits_queue_page(kind: str, request: Request, section: str = "appl
         raise HTTPException(400, "Invalid page.")
     albums = await _call(request, "edits_queue_page", section=section, kind=kind, after=cursor, limit=limit + 1)
     return {"albums": [{**{field: album.get(field) for field in ("album_key", "album_title", "artist_name", "year",
-                                                                  "cover_path", "source")},
+                                                                  "cover_path", "source", "release_mbid",
+                                                                  "discogs_release_id", "track_count")},
                         "rows": _rows(album.get("rows"), _QUEUE_ROW_FIELDS)} for album in albums[:limit]],
             "next_after": json.dumps([albums[limit - 1]["sort_title"], albums[limit - 1]["album_key"]],
                                      ensure_ascii=False) if len(albums) > limit else None}

@@ -339,3 +339,12 @@ test('a text link reads as the text around it and is underlined, with a pointer,
     if (selector.includes('.ui-text-link')) assert.doesNotMatch(body, /color:\s*var\(--text/, `${selector}: no colour change`);
   }
 });
+
+test('a full text switch renders the state it is given', () => {
+  const button = require(componentPath);
+  const html = button.renderTextSwitch({ label: 'View', attribute: 'data-view', onLabel: 'Grouped', offLabel: 'Flat',
+    onValue: 'grouped', offValue: 'flat', on: false });
+  assert.match(html, /data-view="grouped" aria-pressed="false">Grouped/);
+  assert.match(html, /data-view="flat" aria-pressed="true">Flat/);
+  assert.match(button.renderTextSwitch({ label: 'View', attribute: 'data-view' }), /data-view="on" aria-pressed="false"/);
+});

@@ -6445,6 +6445,46 @@
       }
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#observeEditsQueueMore",
+      "action": "IntersectionObserver observers installed by observeEditsQueueMore",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#observeEditsQueueMore:observer:IntersectionObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-09"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/edits/*"
+        ],
+        "forbidden": [
+          "/view-data",
+          "/home-data",
+          "/album-details"
+        ]
+      },
+      "cardinalities": {
+        "small": 51,
+        "production": 500
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-corrections.test.js",
+      "performanceTargets": [],
+      "budgets": {
+        "requests": 1
+      },
+      "testIdentity": "request capture: the end of a kind scrolling into view reads only its next page, once",
+      "rollback": "Reverting the observer returns the Edits Queue to its Show more button."
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#readEditsQueueJson",
       "action": "Read the Edits Queue sections, its look ups and one page of a kind",
       "entrypoints": [

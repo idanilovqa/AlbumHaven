@@ -470,7 +470,8 @@ _KIND_PAGE_SQL = _LISTED_SQL + """
       where local.album_key = any(%(album_keys)s::text[])
     )
     select listed.album_key, local.title as album_title, artists.name as artist_name, local.release_year as year,
-           local.cover_path, stored.source,
+           local.cover_path, stored.source, stored.release_mbid::text as release_mbid, stored.discogs_release_id,
+           (select count(*)::integer from page_tracks where page_tracks.album_id = local.id) as track_count,
            json_agg(json_build_object('field', listed.field, 'disc_number', listed.disc_number,
                                       'track_number', listed.track_number, 'current_value', listed.current_value,
                                       'proposed_value', listed.proposed_value, 'kind', listed.kind,
@@ -487,7 +488,8 @@ _KIND_PAGE_SQL = _LISTED_SQL + """
         and page_tracks.disc_number = listed.disc_number and page_tracks.track_number = listed.track_number
     ) track on true
     where listed.section = %(section)s and listed.grouping = %(kind)s
-    group by listed.album_key, local.title, artists.name, local.release_year, local.cover_path, stored.source;
+    group by listed.album_key, local.id, local.title, artists.name, local.release_year, local.cover_path, stored.source,
+             stored.release_mbid, stored.discogs_release_id;
 """
 
 # How many rows were decided, and their albums.

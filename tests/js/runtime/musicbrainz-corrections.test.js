@@ -176,13 +176,12 @@ test('Applied automatically shows a table per kind, each row with its album, tra
   assert.match(detail.innerHTML, /title="Writing to files arrives with Bulk Correction\."/);
   assert.match(text(detail.innerHTML), /Fixture Singer Lumor Ïvel 1 Title sail out → Sail Out .*Undo/);
   assert.match(detail.innerHTML, /data-edits-queue-row-action="undo"/);
-  assert.doesNotMatch(text(detail.innerHTML), /Discogs/, 'a MusicBrainz row names no source');
+
   assert.doesNotMatch(text(detail.innerHTML), /Approve/, 'automatic rows are only undone');
   assert.match(text(detail.innerHTML), /Undo all/);
 
-  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-more': 'case' }), preventDefault() {} });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.match(text(detail.innerHTML), /The Sample 1 Title · Discogs sail out → Sail Out/, 'a Discogs row names its source');
+  await context.loadEditsQueueKindPage('case', { more: true });
+  assert.match(text(detail.innerHTML), /The Sample 1 Title sail out → Sail Out/);
   assert.deepEqual(requests.filter(([, url]) => url.includes('/edits/case')).map(([, url]) => new URL(url, 'http://x').searchParams.get('after')), [null, '["lumor","lumor"]']);
 });
 
@@ -660,6 +659,113 @@ test('request capture: Edits Queue changes reach only their own endpoints, once 
         assert.deepEqual(sent.map(({ url }) => url), ['/api/musicbrainz/corrections/settings', '/api/musicbrainz/corrections/rows/undo',
           '/api/musicbrainz/corrections/rows/approve', '/api/musicbrainz/lookups/9']);
       }
+      return { requests: sent };
+    },
+  });
+});
+
+// Owner review 5 (approved 2026-12-15): Grouped and Flat views, one row per change shared by several tracks of an
+// album ("all 12 tracks", "tracks 1–3"), the release as an icon link in a Source column, and no Show more.
+const RELEASE_MBID = '00000000-0000-4000-8000-0000000000c2';
+const titleRow = (track, from, to) => ({ field: 'title', disc_number: 1, track_number: track, current_value: from,
+  proposed_value: to, kind: 'case', mode: 'auto', state: 'applied', track_title: from });
+const artistRow = (track) => ({ field: 'artist', disc_number: 1, track_number: track, current_value: 'The Fixture Machine',
+  proposed_value: 'Fixture Machine', kind: 'case', mode: 'auto', state: 'applied', track_title: `Song ${track}` });
+
+function reviewFiveContext(extra = {}) {
+  return queueContext({
+    'GET /api/musicbrainz/corrections/edits/case?section=applied&limit=50': { status: 200, body: { albums: [
+      { ...ALBUM, album_key: 'machine', album_title: 'Fixture Volume Two', artist_name: 'The Fixture Machine', source: 'musicbrainz',
+        release_mbid: RELEASE_MBID, discogs_release_id: null, track_count: 3, rows: [artistRow(1), artistRow(2), artistRow(3)] },
+      { ...ALBUM, album_key: 'night', album_title: 'Night Ferry', artist_name: 'Harbor Lights', source: 'discogs',
+        release_mbid: null, discogs_release_id: 4401, track_count: 9,
+        rows: [artistRow(1), artistRow(2), artistRow(3), titleRow(5, 'quay dusk', 'Quay Dusk')] }],
+      next_after: '["night","night"]' } },
+    ...extra });
+}
+
+test('a change shared by every track of an album is one row, a run of tracks one row, each deciding all its tracks', async () => {
+  const { context, detail, requests } = reviewFiveContext({
+    'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 3 } } });
+  await context.loadUtilityEditsQueue(true);
+
+  assert.match(text(detail.innerHTML), /The Fixture Machine Fixture Volume Two all 3 tracks Artist The Fixture Machine → Fixture Machine/);
+  assert.match(text(detail.innerHTML), /Harbor Lights Night Ferry tracks 1–3 Artist The Fixture Machine → Fixture Machine/);
+  assert.match(text(detail.innerHTML), /Harbor Lights Night Ferry 5 · quay dusk Title quay dusk → Quay Dusk/);
+  assert.equal((detail.innerHTML.match(/data-edits-queue-row-action="undo"/g) || []).length, 3);
+
+  const id = detail.innerHTML.match(/data-edits-queue-row-action="undo" data-edits-queue-row-id="([^"]+)"/)[1];
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'undo',
+    'data-edits-queue-row-id': id.replace(/&quot;/g, '"') }), preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  const post = requests.find(([method]) => method === 'POST');
+  assert.deepEqual(post[2].rows.map((row) => [row.album_key, row.track_number]), [['machine', 1], ['machine', 2], ['machine', 3]]);
+});
+
+test('the Source column links each release by its service icon alone, and no row names its source in text', async () => {
+  const { context, detail } = reviewFiveContext();
+  await context.loadUtilityEditsQueue(true);
+
+  assert.match(detail.innerHTML, new RegExp(`ui-external-link--musicbrainz ui-external-link--icon-only" href="https://musicbrainz.org/release/${RELEASE_MBID}"`));
+  assert.match(detail.innerHTML, /ui-external-link--discogs ui-external-link--icon-only" href="https:\/\/www\.discogs\.com\/release\/4401"/);
+  const tables = detail.innerHTML.slice(detail.innerHTML.indexOf('edits-queue-tables'));
+  assert.doesNotMatch(text(tables), /MusicBrainz|Discogs/, 'the service is named only by the icon\'s label and tooltip');
+});
+
+test('Grouped and Flat views: Flat lists every change in one table, without kind headers', async () => {
+  const { context, detail } = reviewFiveContext();
+  await context.loadUtilityEditsQueue(true);
+  assert.match(detail.innerHTML, /data-edits-queue-view="grouped" aria-pressed="true">Grouped/);
+  assert.match(text(detail.innerHTML), /Case only/);
+
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-view': 'flat' }), preventDefault() {} });
+  assert.match(detail.innerHTML, /data-edits-queue-view="flat" aria-pressed="true">Flat/);
+  assert.doesNotMatch(text(detail.innerHTML), /Case only/);
+  assert.match(text(detail.innerHTML), /3 changes/);
+  assert.equal((detail.innerHTML.match(/<table|role="table"/g) || []).length <= 1, true);
+});
+
+test('a kind lists its next page when its end scrolls into view, with no Show more, and asks for it once', async () => {
+  const { context, detail, requests } = reviewFiveContext({
+    'GET /api/musicbrainz/corrections/edits/case?section=applied&after=%5B%22night%22%2C%22night%22%5D&limit=50': { status: 200,
+      body: { albums: [], next_after: null } } });
+  await context.loadUtilityEditsQueue(true);
+  assert.doesNotMatch(text(detail.innerHTML), /Show more/);
+  assert.match(detail.innerHTML, /data-edits-queue-more-sentinel="case"/);
+
+  await Promise.all([context.loadEditsQueueKindPage('case', { more: true }), context.loadEditsQueueKindPage('case', { more: true })]);
+  assert.equal(requests.filter(([, url]) => url.includes('after=')).length, 1);
+  assert.doesNotMatch(detail.innerHTML, /data-edits-queue-more-sentinel/);
+});
+
+test('request capture: the end of a kind scrolling into view reads only its next page, once', async () => {
+  const id = 'js:runtime/musicbrainz-corrections.js#observeEditsQueueMore';
+  await measureInteractionContract(id, {
+    setup: async (albumCount) => {
+      const queue = queueOf(albumCount);
+      const observers = [];
+      queue.context.IntersectionObserver = class {
+        constructor(callback) { this.callback = callback; this.targets = []; observers.push(this); }
+        observe(target) { this.targets.push(target); }
+        disconnect() { this.targets = []; }
+      };
+      // The rendered sentinels, as the utility detail's DOM would answer them.
+      queue.detail.querySelectorAll = () => [...queue.detail.innerHTML.matchAll(/data-edits-queue-more-sentinel="([^"]+)"/g)]
+        .map(([, kind]) => ({ getAttribute: () => kind }));
+      await queue.context.loadUtilityEditsQueue(true);
+      return { ...queue, observers };
+    },
+    act: async ({ context, requests, detail, observers }, pass) => {
+      const before = requests.length;
+      context.observeEditsQueueMore(detail);
+      const observer = observers[observers.length - 1];
+      if (observer?.targets.length) {
+        observer.callback(observer.targets.map((target) => ({ target, isIntersecting: true })));
+        observer.callback(observer.targets.map((target) => ({ target, isIntersecting: true })));
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      const sent = requests.slice(before).map(([method, url]) => ({ method, url }));
+      if (pass === 1) assert.ok(sent.every(({ url }) => url.startsWith('/api/musicbrainz/corrections/edits/case?')));
       return { requests: sent };
     },
   });

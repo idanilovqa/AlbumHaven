@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.12.94 - 2026-12-14
+## 0.12.95 - 2026-12-15
 
 - The cover lookup's artist-website step now uses the configured MusicBrainz address (`MUSICBRAINZ_BASE_URL`) and web-search addresses (`BING_SEARCH_BASE_URL`, `DUCKDUCKGO_SEARCH_BASE_URL`), the same ones the other cover providers already use. Genius album discovery does too. Before, these steps always called musicbrainz.org, bing.com and duckduckgo.com, ignoring a self-hosted MusicBrainz mirror. With the default settings nothing changes.
+
+## 0.12.93 - 2026-12-14
+
+- CI (Android): before the API 29 tests, the emulator's heap is checked and logged. One emulator boot gave every process a 16 MB heap instead of 512 MB, and PlaybackNotificationTest ran out of memory. The check reads the heap setting and the heap a started process actually received. If either is wrong, it restarts the emulator's framework with the right setting; if that does not fix it, the step fails with a clear message.
+
+## 0.12.91 - 2026-12-15
+
+- CI only, no change to the app: the Python test job now copies its second, pristine test database from the first one instead of running every migration again. The copy takes 2–4 seconds instead of 32–39. The copy must carry exactly this checkout's migration ledger, and it passes the same privilege probes. Before switching, a proof run compared a copied database with a fully migrated one: schema, privileges, default privileges, owners, sequences and row counts matched on every shard, and the migration-owned rows differed only in the time each migration ran.
 
 ## 0.12.90 - 2026-12-14
 

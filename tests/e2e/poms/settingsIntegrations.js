@@ -115,7 +115,19 @@ export class SettingsIntegrations {
   }
   async acknowledgeUnavailableRootWarning() {
     await expect(this.watcherWarning).toBeVisible();
+    // DIAG ONLY (P9-CI-033, never merged): every warning the toast layer shows, before and after Dismiss.
+    const dumpWarnings = async (label) => {
+      // parity-check: allow-read-only-measurement-evaluate -- DIAG: read the shown warnings
+      const shown = await this.page.locator('#toast-layer .system-warning-notification').evaluateAll(nodes => nodes.map(node => ({
+        token: node.getAttribute('data-warning-token'), text: node.textContent.replace(/\s+/gu, ' ').trim().slice(0, 600) })));
+      console.log(`[integrations-diag] warnings ${label} ${JSON.stringify(shown)}`);
+    };
+    await dumpWarnings('before-dismiss');
     await this.dismissWatcherWarning.click();
+    for (const wait of [500, 2000, 5000]) {
+      await this.page.waitForTimeout(wait);
+      await dumpWarnings(`after-dismiss+${wait}`);
+    }
     await expect(this.watcherWarning).toBeHidden();
   }
   async readWatcherWarningPlacement() {

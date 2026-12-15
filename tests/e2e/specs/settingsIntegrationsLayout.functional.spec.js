@@ -27,8 +27,35 @@ const LIGHT_PALETTES = ['paper', 'powderblue', 'silver', 'coollight', 'parchment
 
 async function readReferences(page, { galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityProblematicFilesActions }) {
   const layout = new SettingsIntegrationsLayout(page);
+  // DIAG ONLY (P9-CI-033, never merged): the Neal Morse page's albums as the server sends them.
+  const albumsOf = (node, out = []) => {
+    if (Array.isArray(node)) node.forEach(item => albumsOf(item, out));
+    else if (node && typeof node === 'object') {
+      if (typeof node.album === 'string' && ('artist' in node || 'album_artist' in node)) {
+        out.push(Object.fromEntries(Object.entries(node).filter(([key, value]) => (
+          ['artist', 'album_artist', 'album', 'year', 'artist_relationship'].includes(key) || /split|featur|relation|release_type|album_type/iu.test(key))
+          && (value === null || typeof value !== 'object' || Array.isArray(value)))));
+      }
+      Object.values(node).forEach(value => albumsOf(value, out));
+    }
+    return out;
+  };
+  const onDiagResponse = async (response) => {
+    const url = response.url().replace(/^https?:\/\/[^/]+/u, '');
+    if (!/view-data|gallery|albums/u.test(url) || !(response.headers()['content-type'] || '').includes('json')) return;
+    try {
+      const body = await response.json();
+      const albums = albumsOf(body);
+      console.log(`[integrations-diag] ${response.status()} ${url.slice(0, 160)} keys=${JSON.stringify(Object.keys(body || {}).slice(0, 30))} albums=${JSON.stringify(albums.slice(0, 80))}`);
+    } catch { /* gone */ }
+  };
+  page.on('response', onDiagResponse);
   await galleryActions.goto(ARTIST_PAGE);
   await galleryActions.waitForGalleryReady();
+  await page.waitForTimeout(3000);
+  page.off('response', onDiagResponse);
+  // parity-check: allow-read-only-measurement-evaluate -- DIAG: read the drawn sections
+  console.log(`[integrations-diag] drawn ${JSON.stringify(await page.locator('#artist-groups .artist-section').evaluateAll(nodes => nodes.map(node => ({ cls: node.className, name: node.querySelector('.artist-name')?.textContent?.trim(), labels: [...node.querySelectorAll('.artist-subsection-label')].map(label => label.textContent.trim()), cards: node.querySelectorAll('.album-card').length }))))}`);
   const gallery = await layout.readGalleryLabelReference();
   expect(gallery.indent, 'gallery release-type labels are indented').toBeGreaterThan(0);
   await settingsModalAppBarActions.openSettings();

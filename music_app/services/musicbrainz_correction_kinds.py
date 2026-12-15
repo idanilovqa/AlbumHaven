@@ -287,6 +287,78 @@ def _withheld(field: str, current: object, proposed: object, album: Mapping[str,
     return False
 
 
+_ROMAN = {"i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9",
+          "x": "10", "xi": "11", "xii": "12", "xiii": "13", "xiv": "14", "xv": "15", "xvi": "16", "xvii": "17",
+          "xviii": "18", "xix": "19", "xx": "20"}
+_TITLE_FILLER = frozenset({"a", "an", "the", "of", "and", "-", ":"})
+_FEATURED = re.compile(r"\s*[\(\[]?\s*\b(?:feat\.?|ft\.?|featuring)\s+(?P<names>[^\)\]]+?)\s*[\)\]]?\s*$", re.IGNORECASE)
+
+
+def _title_word(token: str) -> str:
+    """A title word as compared: folded, a Roman numeral as its number."""
+    word = plain_letters(comparable(token))
+    return _ROMAN.get(word, word)
+
+
+def _title_words(text: object) -> list[str]:
+    return [word for word in map(_title_word, str(text or "").split()) if word]
+
+
+def _numerals_only(current: object, proposed: object) -> bool:
+    """Whether two titles differ only by Roman against Arabic numerals ("Episode 1", "Episode I")."""
+    plain = lambda text: [plain_letters(comparable(token)) for token in str(text or "").split()]
+    return plain(current) != plain(proposed) and _title_words(current) == _title_words(proposed)
+
+
+def _series_kept(current: str, proposed: str, series_names: object) -> str | None:
+    """Owner, 2026-12-14: an album keeps its full name. Leading or trailing words of the tag that the
+    proposal drops and that are the release group's series name (or part of it, or filler) stay: None
+    when nothing else changes, else the proposal with those words kept. Unchanged otherwise."""
+    series = {word for name in series_names or () for word in _title_words(name)}
+    tokens, wanted = str(current).split(), _title_words(proposed)
+    if not series or not wanted:
+        return proposed
+    start, end = 0, len(tokens)
+    while start < end and _title_word(tokens[start]) in series | _TITLE_FILLER and _title_word(tokens[start]) != wanted[0]:
+        start += 1
+    while end > start and _title_word(tokens[end - 1]) in series | _TITLE_FILLER and _title_word(tokens[end - 1]) != wanted[-1]:
+        end -= 1
+    if (start, end) == (0, len(tokens)) or not any(_title_word(token) in series for token in tokens[:start] + tokens[end:]):
+        return proposed
+    if _title_words(" ".join(tokens[start:end])) == wanted:
+        return None
+    return " ".join([*tokens[:start], proposed.strip(), *tokens[end:]])
+
+
+def _credit_names(names: str, credit: object) -> bool:
+    """Whether a track credit names every artist of a title's "feat. …" (alias-aware keys)."""
+    keys = set().union(*(name_keys(part.get(key)) for part in credit or () if isinstance(part, Mapping)
+                         for key in ("name", "artist_name")), set())
+    named = [name for name in re.split(r"\s*(?:,|&|\band\b|/)\s*", names) if name.strip()]
+    return bool(named) and all(name_keys(name) & keys for name in named)
+
+
+def _proposed_value(field: str, current: object, proposed: object, album: Mapping[str, object],
+                    remote: Mapping[str, object] | None) -> str | None:
+    """The value to propose for a compared change, or None for none. A Roman against an Arabic numeral
+    is no change; an album title keeps its series words; a title drops "feat. X" only where the track's
+    credit names X, else keeps it (owner, 2026-12-14)."""
+    proposed = str(proposed or "").strip()
+    if field in ("album", "title") and _numerals_only(current, proposed):
+        return None
+    if field == "album":
+        return _series_kept(str(current or ""), proposed, album.get("series_names"))
+    if field == "title" and remote is not None:
+        featured = _FEATURED.search(comparable(current))
+        if featured and not _FEATURED.search(comparable(proposed)) \
+                and not _credit_names(featured.group("names"), remote.get("artist_credit")):
+            kept = comparable(current)[:featured.start()].strip()
+            if _title_words(kept) == _title_words(proposed):
+                return None
+            return f"{proposed} {str(current or '')[featured.start():].strip()}"
+    return proposed
+
+
 def _differs(current: object, proposed: object) -> bool:
     return bool(str(proposed or "").strip()) and comparable(current) != comparable(proposed)
 
@@ -384,9 +456,14 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         if kind is None and (field, disc, track) in proposed_places:
             return
         change = (field, disc, track, str(current or ""), str(proposed or "").strip())
-        if change not in approved and change not in exceptions and _withheld(
-                field, current, proposed, album, group_tracks.get(group_keys.get(id(remote)))):
-            return
+        if change not in approved and change not in exceptions:
+            if _withheld(field, current, proposed, album, group_tracks.get(group_keys.get(id(remote)))):
+                return
+            if kind is None:
+                proposed = _proposed_value(field, current, proposed, album, remote)
+                if proposed is None:
+                    return
+                change = (field, disc, track, str(current or ""), proposed)
         # Copies with different titles can still share an artist change: it is one change.
         if (_differs(current, proposed) and exceptions.get(change) != "confirmed_edit"
                 and (is_proposable(field, current, proposed) or change in exceptions or change in approved)

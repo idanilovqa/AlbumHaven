@@ -687,3 +687,56 @@ def test_an_album_artist_another_release_of_the_group_credits_is_never_changed()
     rows = lambda credits: [row[2] for row in _rows({**album, "group_credits": credits}) if row[0] == "album_artist"]
     assert rows(["Fixture New Name", "fixture old name"]) == []
     assert rows(["Fixture New Name"]) == ["Fixture New Name"]
+
+
+def _titled(local, release, series=None):
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, title=local, release_title=release)
+    if series is not None:
+        album["series_names"] = series
+    return [row[2] for row in _rows(album) if row[0] == "album"]
+
+
+def test_an_album_title_keeps_its_series_words_and_numerals():
+    """Owner, 2026-12-14: internet sources should show the album's full name."""
+    series = ["Fixture Rock Opera"]
+    assert _titled("A Rock Opera Episode 1: A Lamp Into Dreams' World", "Episode I: A Lamp Into Dreams' World", series) == []
+    assert _titled("Fixture Rock Opera Episode 2: Harbour", "Episode II: Harbour", series) == []
+    # A real change elsewhere is proposed with the local series words kept.
+    assert _titled("A Rock Opera Episode 3: Harbor Lght", "Episode III: Harbor Light", series) == [
+        "A Rock Opera Episode III: Harbor Light"]
+    # Words that are not the series' are still dropped as proposed.
+    assert _titled("Extra Words Episode 1: Harbour", "Episode I: Harbour", series) == ["Episode I: Harbour"]
+    assert _titled("A Rock Opera Episode 1: Harbour", "Episode I: Harbour") == ["Episode I: Harbour"]
+
+
+@pytest.mark.parametrize("local,release", [("Volume 2", "Volume II"), ("Part IV", "Part 4"), ("Suite No. 3", "Suite No. III")])
+def test_a_roman_or_arabic_numeral_is_no_title_change(local, release):
+    assert _titled(local, release) == []
+
+
+def _featured(local_title, remote_title, credit, local_artist="Fixture Jukebox"):
+    album = _album([local_title], [remote_title], pairing=ORDER_EXACT, artist_name="Fixture Jukebox",
+                   release_credit="Fixture Jukebox")
+    album["tracks"][0]["artist"] = local_artist
+    album["media"][0]["tracks"][0]["artist_credit"] = credit
+    return {(row[0], row[2]) for row in _rows(album)}
+
+
+JUKEBOX_FEAT = [{"name": "Fixture Jukebox", "artist_name": "Fixture Jukebox", "join_phrase": " feat. "},
+                {"name": "Aubrey Example", "artist_name": "Aubrey Example"}]
+
+
+def test_a_title_dropping_feat_is_proposed_with_the_credit_that_names_the_featured_artist():
+    """Owner, 2026-12-14: the featured artist moves from the title to the track's credit, never lost."""
+    assert _featured("Ice Sample (feat. Aubrey Example)", "Ice Sample", JUKEBOX_FEAT) == {
+        ("title", "Ice Sample"), ("artist", "Fixture Jukebox feat. Aubrey Example")}
+    assert _featured("Ice Sample ft. Aubrey Example", "Ice Sample", JUKEBOX_FEAT,
+                     local_artist="Fixture Jukebox feat. Aubrey Example") == {("title", "Ice Sample")}
+
+
+def test_a_title_keeps_feat_when_the_track_credit_does_not_name_the_featured_artist():
+    credit = [{"name": "Fixture Jukebox", "artist_name": "Fixture Jukebox"}]
+    assert _featured("Ice Sample (feat. Aubrey Example)", "Ice Sample", credit) == set()
+    # Another change to the title is still proposed, keeping its "(feat. …)".
+    assert _featured("Ice Sampel (feat. Aubrey Example)", "Ice Sample", credit) == {
+        ("title", "Ice Sample (feat. Aubrey Example)")}

@@ -992,3 +992,18 @@ def test_0286_marks_and_the_refresh_withdraw_what_rules_4_no_longer_propose_and_
                                    " where track_key = 'rel-cedar-1'").fetchone()["corrected_title"]
     assert (years["release_year"], years["corrected_release_year"]) == (1969, None), "the tag year shows again"
     assert title == "[untitled]", "an approved change stays shown"
+
+
+def test_an_album_title_keeps_the_words_of_its_release_groups_series(monkeypatch):
+    # Owner, 2026-12-14: an album's full name stays; dropping only the series' words proposes nothing.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set title = 'Fixture Opera Amber Cedar' where album_key = 'rel-cedar'")
+        connection.execute("insert into integration.musicbrainz_series (mbid, name, refreshed_at)"
+                           " values ('00000000-0000-4000-8000-0000000000e1', 'Fixture Opera', %s)", (NOW,))
+        connection.execute("insert into integration.musicbrainz_release_group_series (release_group_mbid, series_mbid)"
+                           " values (%s, '00000000-0000-4000-8000-0000000000e1')", (GROUP,))
+
+    repository.refresh(observed_at=NOW)
+
+    assert [row for row in _rows(repository, "rel-cedar") if row[0] == "album"] == []

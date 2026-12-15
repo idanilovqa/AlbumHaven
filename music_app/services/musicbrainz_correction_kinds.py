@@ -272,18 +272,32 @@ def _known_form(value: object, forms: object) -> bool:
     return bool(own) and any(plain_letters(comparable(form)) == own for form in forms or ())
 
 
+def _group_titles(album: Mapping[str, object]) -> list[object]:
+    """The titles of every release of the matched group (0406: [{release_mbid, title}])."""
+    return [entry.get("title") for entry in album.get("group_titles") or () if isinstance(entry, Mapping)]
+
+
+def _group_credits(album: Mapping[str, object]) -> list[str]:
+    """Each release's credit as shown: its names and join phrases (0406: [{release_mbid, artist_credit}])."""
+    return ["".join(f"{part.get('name') or ''}{part.get('join_phrase') or ''}"
+                    for part in entry.get("artist_credit") or () if isinstance(part, Mapping))
+            for entry in album.get("group_credits") or () if isinstance(entry, Mapping)]
+
+
 def _withheld(field: str, current: object, proposed: object, album: Mapping[str, object],
               group_titles: object) -> bool:
     """Owner, 2026-12-14. A tag another release of the matched release group carries (a reissue's
     title, a credit's other form) is a known a.k.a., never changed. A title only wrapped or unwrapped
     is proposed only where every release of the group has it so; unknown releases propose nothing."""
     if field == "album":
-        return _known_form(current, album.get("group_titles"))
+        return _known_form(current, _group_titles(album))
     if field == "album_artist":
-        return _known_form(current, album.get("group_credits"))
+        return _known_form(current, _group_credits(album))
     if field == "title" and is_wrapper_only(current, proposed):
+        # A release lacking the song (null) has no say; with no release holding it, nothing is proposed.
+        held = [title for title in group_titles or () if title is not None]
         wanted = _spaced(comparable(proposed))
-        return not group_titles or any(_spaced(comparable(title)) != wanted for title in group_titles)
+        return not held or any(_spaced(comparable(title)) != wanted for title in held)
     return False
 
 
@@ -435,7 +449,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     # Where the release came from (owner, 2026-12-14): Discogs-only albums compare on this same path.
     source = str(album.get("source") or "musicbrainz")
 
-    # Each release track's titles across the release group, keyed "medium:position" (owner, 2026-12-14).
+    # Each release track's titles across the release group, keyed "medium:position" of the decided release's
+    # audio tracks, one per release of the group, null where a release lacks the song (0406; owner, 2026-12-14).
     group_tracks = album.get("group_track_titles") or {}
     group_keys = {id(track): f"{int(medium.get('position') or 1)}:{int(track.get('position') or 0)}"
                   for medium in album.get("media") or [] for track in medium.get("tracks") or []}

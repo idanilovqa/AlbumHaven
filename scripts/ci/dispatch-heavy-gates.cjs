@@ -32,6 +32,42 @@ function splitList(values) {
   return [...new Set(values.flatMap((value) => value.split(',')).map((item) => item.trim()).filter(Boolean))];
 }
 
+const CASE_ID = /^FTC-[A-Z0-9]+(?:-[A-Z0-9]+)*$/;
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// The approved titles a focused selector runs, by the rule run-regression-gate.ps1 applies: a case id
+// selects every title that carries it, also one naming several ids ("FTC-A, FTC-B, and FTC-C ...");
+// any other selector is an exact title or its leading words.
+function selectFocusedCases(selector, titles) {
+  const carriesId = CASE_ID.test(selector)
+    ? new RegExp(`(?:^|[^A-Z0-9-])${escapeRegExp(selector)}(?:$|[^A-Z0-9-])`)
+    : null;
+  return titles.filter((title) => title === selector || title.startsWith(`${selector} `)
+    || Boolean(carriesId && carriesId.test(title)));
+}
+
+// The approved titles at the tested commit, which may list cases this checkout does not.
+function approvedFunctionalTitles(ref) {
+  const contract = JSON.parse(execFileSync('git', ['show', `${ref}:tests/ci/functional-shards.json`], {
+    encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+  }));
+  return contract.shards.flatMap((shard) => shard.invocations.flatMap((invocation) => invocation.cases.map(({ case: title }) => title)));
+}
+
+// Lists are comma-separated, so a title that contains a comma arrives in pieces; each piece must
+// still select a case here, or the run would fail on its runner after waiting for a slot.
+function checkFocusedCases(cases, titles) {
+  const unmatched = cases.filter((selector) => !selector.startsWith('tests/py/')
+    && selectFocusedCases(selector, titles).length === 0);
+  if (unmatched.length > 0) {
+    throw new Error(`No approved functional case matches: ${unmatched.join(' | ')}. `
+      + 'A title containing a comma cannot be passed whole; name its case id, which selects every title that carries it.');
+  }
+}
+
 function buildSelection({ ref, gates = [], cases = [], targets = [] }) {
   const selection = { ref, cases: splitList(cases).sort(), targets: splitList(targets).sort() };
   const requested = splitList(gates);
@@ -97,10 +133,13 @@ function defaultResolveCommit(ref) {
   return execFileSync('git', ['rev-parse', '--verify', `${ref}^{commit}`], { encoding: 'utf8' }).trim();
 }
 
-function main(argv, { gh = defaultGh, resolveCommit = defaultResolveCommit, log = console.log } = {}) {
+function main(argv, {
+  gh = defaultGh, resolveCommit = defaultResolveCommit, log = console.log, approvedTitles = approvedFunctionalTitles,
+} = {}) {
   const options = parseArgs(argv);
   // One commit per run: a branch name is pinned to its commit so duplicates compare equal.
   const selection = buildSelection({ ...options, ref: resolveCommit(options.ref) });
+  checkFocusedCases(selection.cases, approvedTitles(selection.ref));
   const runs = JSON.parse(gh(['api', RUNS_ENDPOINT, '--jq', '[.workflow_runs[] | {status, display_title, html_url}]']));
   const decision = decide(selection, runs);
   log(decision.reason);
@@ -116,7 +155,9 @@ function main(argv, { gh = defaultGh, resolveCommit = defaultResolveCommit, log 
   return 0;
 }
 
-module.exports = { MAX_ACTIVE_HEAVY_RUNS, GATES, RUNS_ENDPOINT, buildSelection, runName, workflowInputs, decide, main };
+module.exports = {
+  MAX_ACTIVE_HEAVY_RUNS, GATES, RUNS_ENDPOINT, buildSelection, selectFocusedCases, runName, workflowInputs, decide, main,
+};
 
 if (require.main === module) {
   try {

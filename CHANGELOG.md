@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.101 - 2026-12-15
+
+- CI only, no change to the app: a focused heavy-gate run named by a case id now runs every test whose title carries that id. Before, an id selected only titles that start with the id and a space, so a test titled "FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 ..." never ran for any of its ids. Because case lists are comma-separated, the dispatch helper now refuses a title containing a comma before starting a run, and says to name the case id instead.
+
 ## 0.12.99 - 2026-12-15
 
 - Tests only, no change to the app: the Android shell's handshake smoke test now keeps only the app's answer to its own handshake. Before, a playback or update event that the app sent right after the answer could replace it before the test read it, so the test failed now and then with "No value for ok".

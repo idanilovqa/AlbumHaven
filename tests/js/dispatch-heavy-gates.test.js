@@ -5,7 +5,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const {
-  MAX_ACTIVE_HEAVY_RUNS, GATES, RUNS_ENDPOINT, buildSelection, runName, main,
+  MAX_ACTIVE_HEAVY_RUNS, GATES, RUNS_ENDPOINT, buildSelection, selectFocusedCases, runName, main,
 } = require('../../scripts/ci/dispatch-heavy-gates.cjs');
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
@@ -21,10 +21,17 @@ function fakeGh(runs) {
   return { gh, calls };
 }
 
-function run(argv, runs = []) {
+const TITLES = [
+  'FTC-SEARCH-NAV-002 keeps every projected family artist in the tree',
+  'FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-family search narrow',
+  'FTC-SEARCH-NAV-0021 is another case',
+  'FTC-TAGS-015 saves tags',
+];
+
+function run(argv, runs = [], approvedTitles = () => TITLES) {
   const { gh, calls } = fakeGh(runs);
   const lines = [];
-  const exitCode = main(argv, { gh, resolveCommit: () => SHA, log: (line) => lines.push(line) });
+  const exitCode = main(argv, { gh, resolveCommit: () => SHA, log: (line) => lines.push(line), approvedTitles });
   return { exitCode, calls, output: lines.join('\n') };
 }
 
@@ -141,4 +148,29 @@ test('the workflow validator accepts what the helper dispatches and rejects the 
   assert.notEqual(validate('["search","search"]'), 0);
   assert.notEqual(validate('["focused"]'), 0);
   assert.notEqual(validate('["search"]', 'FTC-TAGS-015'), 0);
+});
+
+test('a case id selects every title that carries it, also one naming several ids', () => {
+  assert.deepEqual(selectFocusedCases('FTC-SEARCH-NAV-002', TITLES), TITLES.slice(0, 2));
+  assert.deepEqual(selectFocusedCases('FTC-SEARCH-NAV-026', TITLES), [TITLES[1]]);
+  assert.deepEqual(selectFocusedCases('FTC-SEARCH-NAV-00', TITLES), []);
+  assert.deepEqual(selectFocusedCases('FTC-TAGS-015 saves', TITLES), [TITLES[3]]);
+  assert.deepEqual(selectFocusedCases(TITLES[3], TITLES), [TITLES[3]]);
+});
+
+test('a comma inside a title splits it, and the pieces are refused before any API call', () => {
+  const { gh, calls } = fakeGh([]);
+  assert.throws(
+    () => main(['--ref', SHA, '--cases', TITLES[1]], { gh, resolveCommit: () => SHA, log: () => {}, approvedTitles: () => TITLES }),
+    /No approved functional case matches: and FTC-SEARCH-NAV-026 keep one-family search narrow\. .*name its case id/,
+  );
+  assert.equal(calls.length, 0);
+  assert.equal(run(['--ref', SHA, '--cases', 'FTC-SEARCH-NAV-003,tests/py/test_x.py::test_y', '--dry-run']).exitCode, 0);
+});
+
+test('the gate runner selects focused cases by the same rule as the helper', () => {
+  const runner = fs.readFileSync(path.resolve(__dirname, '../../scripts/run-regression-gate.ps1'), 'utf8');
+  assert.match(runner, /\$selector -cmatch '\^FTC-\[A-Z0-9\]\+\(\?:-\[A-Z0-9\]\+\)\*\$'/);
+  assert.match(runner, /"\(\?:\^\|\[\^A-Z0-9-\]\)\$\(\[regex\]::Escape\(\$selector\)\)\(\?:\$\|\[\^A-Z0-9-\]\)"/);
+  assert.match(runner, /\$_\.Title\.StartsWith\("\$selector ", \[StringComparison\]::Ordinal\)/);
 });

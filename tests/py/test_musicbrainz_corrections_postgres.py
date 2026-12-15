@@ -168,7 +168,8 @@ def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_c
     assert with_corrected_listen_names(config, {**tagged, "path": path}, library_id=library_id + 1,
                                        connect=connect) == {**tagged, "path": path}, "another library's track"
 
-    assert service.decide_rows(action="undo", section="review", rows=None, actor_account_id=None) == 2
+    # The album artist and each of its two tracks' artists.
+    assert service.decide_rows(action="undo", section="review", rows=None, actor_account_id=None) == 3
 
     assert named(path=path) == {**tagged, "path": path}, "an undone change sends the tag it was undone to"
 

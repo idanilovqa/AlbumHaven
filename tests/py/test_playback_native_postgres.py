@@ -2187,7 +2187,8 @@ def test_listen_writes_send_and_store_the_names_the_app_shows_and_the_tag_once_u
         claims.release(fixture.actor, client_id=client_id, claim_token=token)
 
     sent = [{key: call[key] for key in shown} for call in provider]
-    assert sent == [shown] * 6 + [tags] * 3, "now-playing, scrobble and the completion's scrobble, per listen"
+    # Per listen: now-playing and the scrobble; the completion's scrobble goes to the stored retry queue (below).
+    assert sent == [shown] * 4 + [tags] * 2, "now-playing and scrobble, per listen"
     names = lambda case: {key: stored[sessions[case]][key] for key in ("title", "artist", "album", "album_artist")}
     as_stored = {"title": shown["track"], **{key: shown[key] for key in ("artist", "album", "album_artist")}}
     assert names("shown-ref") == names("shown-path") == as_stored, "the retry queue sends what is stored"

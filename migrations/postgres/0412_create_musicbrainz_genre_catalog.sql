@@ -252,7 +252,7 @@ create trigger musicbrainz_release_group_tags_classify_update
 
 insert into integration.musicbrainz_genre_catalog_state (id) values (1) on conflict (id) do nothing;
 
--- The reviewed word map, first draft (2,232-genre list, sandbox2 tags, 2026-12-15).
+-- The reviewed word map, drafted against the 2,232-genre list and a production-size library's tags.
 insert into integration.musicbrainz_tag_words (word, kind, expansion)
 select word, 'genre_word', null from unnest(array[
   'rock', 'metal', 'jazz', 'pop', 'punk', 'prog', 'blues', 'folk', 'core', 'hardcore', 'wave', 'hop', 'step',
@@ -289,6 +289,61 @@ select word, 'abbreviation', expansion from (values
   ('prog', 'progressive'), ('alt', 'alternative'), ('trad', 'traditional')
 ) as abbreviations(word, expansion)
 on conflict (word, kind) do nothing;
+
+-- Reviewed classes: the artist tags of a production-size library that the rules above left
+-- unclassified, each read and decided by hand: a style of music, including regional and scene
+-- styles, is a genre; moods, places, years, roles, instruments alone, ratings and personal tags are
+-- not. Tags genuinely unsure stay
+-- unclassified (not shown) and are not listed; so are the non-genres that name people, places or
+-- labels, which unclassified hides the same way. Three rule-made non-genres are overridden to genre.
+-- The computed class stays 'unclassified' until the refresh job computes it; the review wins either way.
+insert into integration.musicbrainz_tag_classes (tag_normalized, computed_class, reviewed_class, classified_at)
+select reviewed.tag, 'unclassified', reviewed.class, now()
+from (
+select tag, 'genre' from unnest(array[
+  'a cappella', 'acid croft', 'adult alternative', 'adult contemporary', 'afro-cuban', 'afrosoul',
+  'alternative', 'alternative progressive', 'alternative rnb', 'alternative rock music', 'alternative
+  singer/songwriter', 'ambient music', 'american primitivism', 'arabic classical music', 'arabic music',
+  'avant-garde music', 'beat', 'big music', 'british invasion', 'britrock', 'canadian soundtrack', 'cantautore',
+  'canterbury', 'chamber avantprog', 'chamber music', 'chiptunes', 'choral', 'cinematic music', 'classic
+  soundtrack', 'classical music', 'comedy music', 'congotronics', 'contemporary classical music', 'contemporary
+  folk music', 'contemporary instrumental', 'contemporary singer/songwriter', 'cool cymru', 'dance music',
+  'dimotika', 'doujin', 'easy listening soundtracks and musicals', 'egyptian music', 'electronic dance music',
+  'electronic grind', 'electronic music', 'elektroniskt', 'english folk music', 'epic black', 'epic music',
+  'experimental electro', 'experimental music', 'film music', 'film score', 'film soundtrack', 'folk baroque',
+  'folk music', 'folkprog', 'french touch', 'gabberpop', 'glam rock music', 'goth', 'gothenburg sound',
+  'hawaiian music', 'heavy metal music', 'hindustani classical music', 'house music', 'indie', 'indie dance',
+  'irish folk music', 'italian soundtrack', 'japanese soundtrack', 'jazz piano', 'jazzcore', 'kannada
+  devotional', 'kosmische', 'kosmische musik', 'kote kei', 'koteosa kei', 'kraut', 'lo-fi indie', 'lăutărească',
+  'melodic death', 'middle eastern music', 'minimalist music', 'mizrahi', 'modern composition', 'modern jazz
+  piano', 'modern swing', 'motion picture music', 'motorik', 'movie tunes', 'musical theater', 'musiques du
+  monde', 'neo-canterbury', 'neo-medieval music', 'neo-psychedelic', 'neoceltic', 'neoclassical', 'neoclassical
+  progressive', 'neoprog', 'neotango', 'new age music', 'new weird america', 'nordic folk music', 'nu-gaze',
+  'nubian music', 'orchestral soundtrack', 'original score', 'osdm', 'pbr&b', 'pop and chart', 'pop music',
+  'popular music', 'post black', 'post-alternative', 'prog related', 'progressive new age', 'progressive rock
+  music', 'progressive thrash powermetal', 'progrock', 'pronk', 'proto-hyperpop', 'psych', 'psychedelic rock
+  music', 'psychrock', 'psydub', 'raga', 'reggae music', 'rio', 'rnb', 'rock and indie', 'rock español', 'rock
+  in opposition', 'rock music', 'rock n roll', 'rock progresivo italiano', 'rock progressivo italiano', 'rock''n
+  roll', 'rpi', 'score', 'scorecore', 'show/musical', 'shred', 'soul music', 'soundtrack', 'soundtrack music',
+  'soundtracks', 'southern gothic', 'space music', 'spacegrunge', 'spaghetti western', 'stage & screen',
+  'standards', 'stoner', 'swing music', 'swingmetal', 'symphonic power', 'synthpunk', 'taiko', 'tanbi kei',
+  'television music', 'tishoumaren', 'traditional folk music', 'traditional music', 'traditional: ireland',
+  'trancecore', 'tuareg guitar', 'tuareg music', 'turkish psych', 'variété française', 'vgm', 'video game
+  music', 'viking music', 'vikingarock', 'vintage italian soundtrack', 'vocal music', 'western classical music',
+  'windmill scene', 'world', 'world music', 'サウンドトラック', 'ポップ', '和太鼓'
+]::text[]) as tag
+union all
+select tag, 'mood' from unnest(array[
+  'alienation', 'anthemic', 'anxiety', 'beauty', 'bittersweet', 'cold', 'coldness', 'darkness', 'delicate',
+  'depressive', 'dissonant', 'droning', 'emotions', 'evil', 'existential', 'feelings', 'funereal', 'futuristic',
+  'glorious', 'glory', 'groovy', 'happiness', 'hatred', 'hope', 'hypnotic', 'introspection', 'introspective',
+  'joy', 'lethargic', 'lonely', 'longing', 'loss', 'love', 'lush', 'meditative', 'melancholia', 'minimalistic',
+  'mysterious', 'mysticism', 'nihilistic', 'nocturnal', 'ominous', 'pastoral', 'peace', 'poetic', 'power',
+  'relaxed', 'repetitive', 'romance', 'sad music', 'sad songs', 'sentimental', 'slow', 'solitude', 'somber',
+  'sombre', 'soothing', 'sorrow', 'spacey', 'suffering', 'unique', 'warm'
+]::text[]) as tag
+) as reviewed(tag, class)
+on conflict (tag_normalized) do update set reviewed_class = excluded.reviewed_class;
 
 revoke all on table
   integration.musicbrainz_genres,

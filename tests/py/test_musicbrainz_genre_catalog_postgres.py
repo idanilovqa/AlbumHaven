@@ -82,9 +82,12 @@ def _store_artist_tags(setup_url, artist_name, tags):
 
 
 def _classes(setup_url):
+    """The classes of the tags a test stored: 0412's reviewed seed rows are left out unless stored."""
     with isolatedPostgres._connect(setup_url) as connection:
         return {row["tag_normalized"]: (row["tag_class"], row["genre_name"]) for row in connection.execute(
-            "select tag_normalized, tag_class, genre_name from integration.musicbrainz_tag_classes").fetchall()}
+            "select tag_normalized, tag_class, genre_name from integration.musicbrainz_tag_classes classes"
+            " where classes.reviewed_class is null or exists (select 1 from integration.musicbrainz_artist_tags tags"
+            " where tags.tag_normalized = classes.tag_normalized)").fetchall()}
 
 
 def test_the_refresh_job_stores_the_list_as_rows_and_drops_genres_musicbrainz_no_longer_lists(monkeypatch):
@@ -121,7 +124,7 @@ def test_the_refresh_job_stores_the_list_as_rows_and_drops_genres_musicbrainz_no
     ("united kingdom", ("junk", None, "place")),
     ("film composer", ("junk", None, "role")),
     ("melancholic", ("mood", None, "mood")),
-    ("vyrzukhisuc-artiest", ("unclassified", None, None)),
+    ("qzx-unheard-tag", ("unclassified", None, None)),
 ])
 def test_each_rule_classifies_a_tag_by_key(monkeypatch, tag, expected):
     setup_url, catalog = _setup(monkeypatch)
@@ -134,20 +137,20 @@ def test_a_stored_artist_tag_is_classified_once_by_key_and_a_review_survives_wri
     setup_url, catalog = _setup(monkeypatch)
     catalog.refresh(FakeMirror(), now=NOW)
 
-    _store_artist_tags(setup_url, "Amberline", ["jazz", "british", "space music"])
+    _store_artist_tags(setup_url, "Amberline", ["jazz", "british", "qzx-unheard-tag"])
     assert _classes(setup_url) == {
-        "jazz": ("genre", "jazz"), "british": ("junk", None), "space music": ("unclassified", None)}
+        "jazz": ("genre", "jazz"), "british": ("junk", None), "qzx-unheard-tag": ("unclassified", None)}
 
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute(
-            "update integration.musicbrainz_tag_classes set reviewed_class = 'genre' where tag_normalized = 'space music'")
+            "update integration.musicbrainz_tag_classes set reviewed_class = 'genre' where tag_normalized = 'qzx-unheard-tag'")
     # The artist's tags are replaced on its next refresh, and another artist stores one of them.
-    _store_artist_tags(setup_url, "Amberline", ["jazz", "space music"])
-    _store_artist_tags(setup_url, "Harborfield", ["space music", "fusion"])
+    _store_artist_tags(setup_url, "Amberline", ["jazz", "qzx-unheard-tag"])
+    _store_artist_tags(setup_url, "Harborfield", ["qzx-unheard-tag", "fusion"])
     catalog.refresh(FakeMirror(), now=NOW)
 
     assert _classes(setup_url) == {
-        "jazz": ("genre", "jazz"), "british": ("junk", None), "space music": ("genre", None),
+        "jazz": ("genre", "jazz"), "british": ("junk", None), "qzx-unheard-tag": ("genre", None),
         "fusion": ("genre", "jazz fusion")}
 
 
@@ -158,14 +161,20 @@ def test_the_refresh_job_reclassifies_every_stored_tag_against_the_new_list_with
     assert _classes(setup_url) == {"jazz": ("genre", None), "fusion": ("genre", None)}
     progress = []
 
-    result = catalog.refresh(FakeMirror(), now=NOW, progress=progress.append, batch_size=1)
+    with isolatedPostgres._connect(setup_url) as connection:
+        seeded = connection.execute(
+            "select count(*) from integration.musicbrainz_tag_classes where reviewed_class is not null").fetchone()["count"]
 
-    assert result["tags"] == 2
+    result = catalog.refresh(FakeMirror(), now=NOW, progress=progress.append, batch_size=100)
+
+    # Every stored tag, the two stored here and 0412's reviewed seed rows, in keyed batches.
+    assert result["tags"] == seeded + 2
     assert _classes(setup_url) == {"jazz": ("genre", "jazz"), "fusion": ("genre", "jazz fusion")}
-    assert [step["done"] for step in progress if step["phase"] == "tags"] == [1, 2]
+    steps = [step["done"] for step in progress if step["phase"] == "tags"]
+    assert steps == sorted(steps) and steps[-1] == seeded + 2 and len(steps) == -(-(seeded + 2) // 100)
     with isolatedPostgres._connect(setup_url) as connection:
         state = connection.execute("select * from integration.musicbrainz_genre_catalog_state").fetchone()
-    assert state["tag_count"] == 2 and state["tags_classified_at"] == NOW
+    assert state["tag_count"] == seeded + 2 and state["tags_classified_at"] == NOW
 
 
 def test_release_group_tags_are_classified_by_key_when_inserted_or_changed(monkeypatch):
@@ -191,3 +200,20 @@ def test_release_group_tags_are_classified_by_key_when_inserted_or_changed(monke
                            ('[{"name": "Jazz", "count": 3}, {"name": "British", "count": 1}]', group))
     assert _classes(setup_url) == {
         "jazz": ("genre", "jazz"), "melancholic": ("mood", None), "british": ("junk", None)}
+
+
+def test_a_reviewed_seed_row_decides_its_tag_and_survives_the_refresh_job(monkeypatch):
+    setup_url, catalog = _setup(monkeypatch)
+    # Seeded by 0412: "neoprog" is a reviewed genre, "introspective" a reviewed mood, and "vocal music",
+    # which the rules call a role, is overridden to genre.
+    _store_artist_tags(setup_url, "Amberline", ["neoprog", "introspective", "vocal music"])
+    catalog.refresh(FakeMirror(), now=NOW)
+
+    classes = _classes(setup_url)
+    assert {tag: classes[tag] for tag in ("neoprog", "introspective", "vocal music")} == {
+        "neoprog": ("genre", None), "introspective": ("mood", None), "vocal music": ("genre", None)}
+    with isolatedPostgres._connect(setup_url) as connection:
+        row = connection.execute(
+            "select computed_class from integration.musicbrainz_tag_classes where tag_normalized = 'vocal music'"
+        ).fetchone()
+    assert row["computed_class"] == "junk"

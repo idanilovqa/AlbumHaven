@@ -20,8 +20,8 @@ def _ci_shard_count() -> int:
     return len(shards)
 
 
-def test_the_pr_pipeline_runs_ten_python_shards_within_the_thirty_minute_step():
-    assert _ci_shard_count() == 10
+def test_the_pr_pipeline_runs_twelve_python_shards_within_the_thirty_minute_step():
+    assert _ci_shard_count() == 12
     assert "timeout-minutes: 30" in _python_job()
 
 

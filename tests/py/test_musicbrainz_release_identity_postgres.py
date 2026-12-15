@@ -799,6 +799,42 @@ def test_the_editions_backfill_browses_each_decided_group_once_and_requeues_only
     assert "rel-cedar" in {row["album_key"] for row in marked}, "its albums are compared again with the group"
 
 
+def test_a_groups_editions_mark_its_albums_only_when_its_releases_change(monkeypatch):
+    from music_app.services.musicbrainz_release_identity_postgres import _store_group_editions
+
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+
+    def rows(title):
+        return [{"release_mbid": RELEASE, "title": title, "artist_credit": [], "tracks": {"1:1": [None, "Song 1"]}}]
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Amber Cedar', %s) on conflict do nothing", (GROUP, NOW))
+        connection.execute(
+            "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, media,"
+            " refreshed_at) values (%s, %s, 'Amber Cedar', '[]'::jsonb, '[]'::jsonb, %s) on conflict do nothing",
+            (RELEASE, GROUP, NOW))
+        connection.execute(
+            "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+            " release_mbid, signals, decision_source, matcher_version, observed_at, match_quality)"
+            " select library_id, album_key, 'release', %s, %s, '{track_list}', 'automatic', 6, %s, 'order_exact'"
+            " from library.local_albums where album_key in ('rel-cedar', 'rel-harbor')", (GROUP, RELEASE, NOW))
+        _store_group_editions(connection, {GROUP: rows("Amber Cedar")}, NOW)
+
+        def marked_after(title):
+            connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+            _store_group_editions(connection, {GROUP: rows(title)}, NOW + timedelta(hours=1))
+            return sorted(row["album_key"] for row in connection.execute(
+                "select distinct albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+                " join library.local_albums albums on albums.id = marks.album_id").fetchall())
+
+        unchanged = marked_after("Amber Cedar")
+        retitled = marked_after("Amber Cedar (Deluxe)")
+        connection.rollback()
+    assert unchanged == [], "rewriting the same releases marks nothing"
+    assert retitled == ["rel-cedar", "rel-harbor"], "a changed release marks every album decided in the group"
+
+
 def test_0406_requeues_each_artist_once_with_its_first_reason_and_never_an_owners_choice(monkeypatch):
     from pathlib import Path
 

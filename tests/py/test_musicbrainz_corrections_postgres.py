@@ -1009,9 +1009,11 @@ def test_a_credit_repeating_its_artist_is_read_once_flagged_for_a_remote_update_
     twice = [{**once[0], "join_phrase": " > "}, once[0]]
 
     def credit_release(credit):
+        # As a release lookup stores it: a new answer is a new refresh time.
         with isolatedPostgres._connect(setup_url) as connection:
             connection.execute(
-                "update integration.musicbrainz_releases set artist_credit = %s, media = %s where mbid = %s",
+                "update integration.musicbrainz_releases set artist_credit = %s, media = %s,"
+                " refreshed_at = refreshed_at + interval '1 minute' where mbid = %s",
                 (json.dumps(credit), json.dumps([{"position": 1, "tracks": [
                     {"position": 1, "title": "Don’t Wander", "artist_credit": credit},
                     {"position": 2, "title": "Song 2", "artist_credit": credit}]}]), RELEASE))

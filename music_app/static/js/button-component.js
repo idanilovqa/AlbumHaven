@@ -118,11 +118,12 @@
   // Each accepts only its own public page URL shape (an artist page; any Wikipedia article).
   // Wikipedia has no favicon in the app, so it is text only (approved D2 batch 3, 4).
   const externalServices = Object.freeze({
-    musicbrainz: { label: 'MusicBrainz', href: /^https:\/\/musicbrainz\.org\/artist\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ },
-    discogs: { label: 'Discogs', href: /^https:\/\/www\.discogs\.com\/artist\/[1-9][0-9]{0,11}$/ },
+    musicbrainz: { label: 'MusicBrainz', href: /^https:\/\/musicbrainz\.org\/(?:artist|release)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ },
+    discogs: { label: 'Discogs', href: /^https:\/\/www\.discogs\.com\/(?:artist|release)\/[1-9][0-9]{0,11}$/ },
     wikipedia: { label: 'Wikipedia', href: /^https:\/\/[a-z0-9-]+\.wikipedia\.org\/wiki\/[^\s"<>]+$/, textOnly: true },
   });
 
+  // variant 'icon' (owner, 2026-12-15): the service's icon alone, its name kept as the aria-label and tooltip.
   function renderExternalServiceLink(options = {}) {
     const service = externalServices[options.service];
     if (!service) throw new TypeError('Unknown external service.');
@@ -130,9 +131,10 @@
     if (!service.href.test(href)) return '';
     const subject = String(options.subject || '').trim();
     const ariaLabel = subject ? `Open ${subject} on ${service.label}` : `Open on ${service.label}`;
-    return `<a class="ui-external-link ui-external-link--${escape(options.service)}" href="${escape(href)}" target="_blank" rel="noopener noreferrer" aria-label="${escape(ariaLabel)}">`
+    const iconOnly = options.variant === 'icon' && !service.textOnly;
+    return `<a class="ui-external-link ui-external-link--${escape(options.service)}${iconOnly ? ' ui-external-link--icon-only' : ''}" href="${escape(href)}" target="_blank" rel="noopener noreferrer" aria-label="${escape(ariaLabel)}"${iconOnly ? ` title="${escape(service.label)}"` : ''}>`
       + (service.textOnly ? '' : '<span class="ui-external-link__icon" aria-hidden="true"></span>')
-      + `<span class="ui-external-link__text">${escape(service.label)}</span></a>`;
+      + (iconOnly ? '' : `<span class="ui-external-link__text">${escape(service.label)}</span>`) + '</a>';
   }
 
   // Text Switch (owner 2026-11-18): one On/Off setting shown as text, On solid green.

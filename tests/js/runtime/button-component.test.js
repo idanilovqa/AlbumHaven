@@ -225,6 +225,15 @@ test('external service links render safe plain anchors with a decorative icon sl
   assert.match(button.renderExternalServiceLink({ service: 'discogs', href: 'https://www.discogs.com/artist/309345' }),
     /^<a class="ui-external-link ui-external-link--discogs" href="https:\/\/www\.discogs\.com\/artist\/309345"[^>]*aria-label="Open on Discogs">/);
   assert.equal(button.renderExternalServiceLink({ service: 'discogs', href: 'https://evil.example/artist/1' }), '');
+  // Release pages, and the icon-only variant: no visible text, the name as aria-label and tooltip (owner, 2026-12-15).
+  assert.equal(
+    button.renderExternalServiceLink({ service: 'musicbrainz', href: `https://musicbrainz.org/release/${mbid}`, subject: 'this release', variant: 'icon' }),
+    `<a class="ui-external-link ui-external-link--musicbrainz ui-external-link--icon-only" href="https://musicbrainz.org/release/${mbid}" target="_blank" rel="noopener noreferrer" aria-label="Open this release on MusicBrainz" title="MusicBrainz">`
+      + '<span class="ui-external-link__icon" aria-hidden="true"></span></a>',
+  );
+  assert.match(button.renderExternalServiceLink({ service: 'discogs', href: 'https://www.discogs.com/release/4401', variant: 'icon' }),
+    /ui-external-link--icon-only[^>]*title="Discogs"><span class="ui-external-link__icon" aria-hidden="true"><\/span><\/a>$/);
+  assert.equal(button.renderExternalServiceLink({ service: 'discogs', href: 'https://www.discogs.com/label/4401' }), '');
   assert.throws(() => button.renderExternalServiceLink({ service: 'invented', href: 'https://example.com' }), /Unknown external service/);
 });
 

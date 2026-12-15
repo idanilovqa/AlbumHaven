@@ -373,6 +373,10 @@ outline: none;
 /* Plain text with no box in any state: an underline marks hover, a thicker one keyboard focus. */
 .ui-external-link:hover { text-decoration: underline; }
 .ui-external-link:focus-visible { text-decoration: underline; text-decoration-thickness: 2px; }
+/* The icon-only variant has no text to underline: a line drawn under the icon is its underline, thicker on focus. */
+.ui-external-link--icon-only { padding-bottom: 3px; background: linear-gradient(currentColor, currentColor) bottom / 0 0 no-repeat; }
+.ui-external-link--icon-only:hover { background-size: 100% 1px; }
+.ui-external-link--icon-only:focus-visible { background-size: 100% 2px; }
 /* Each service's own full-colour favicon, as MusicBrainz shows them (see images/icons/SERVICE-FAVICONS-NOTICE.txt). */
 .ui-external-link__icon { flex: 0 0 auto; width: 16px; height: 16px; background: var(--ui-external-link-icon) center / 16px 16px no-repeat; }
 .ui-external-link--musicbrainz { --ui-external-link-icon: url("/static/images/icons/musicbrainz-favicon-32.png"); }

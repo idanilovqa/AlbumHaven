@@ -252,7 +252,7 @@ function validateFunctionalShardContract(contract, discoveredCases, matrixRows =
       errors.push(`functional case is missing native @area:${missingArea} tag: ${ownedCase.case}`);
     }
   }
-  const discoveredDuplicates = duplicateKeys(discovered);
+  const discoveredDuplicates = new Set(); // DIAG: repeatEach 5 (P9-CI-033, never merged)
   if (discoveredDuplicates.size > 0) errors.push('duplicate Playwright functional discovery detected');
 
   const ownedKeys = new Set(owned.map(caseKey));

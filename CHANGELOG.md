@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.12.99 - 2026-12-15
+
+- Tests only, no change to the app: the Android shell's handshake smoke test now keeps only the app's answer to its own handshake. Before, a playback or update event that the app sent right after the answer could replace it before the test read it, so the test failed now and then with "No value for ok".
+
+## 0.12.98 - 2026-12-15
+
+- Searching for an artist while a scan runs no longer stalls the page as long. Each search used to copy the whole Artist Tree twice, once when the search started and again when it was cleared, so the browser had to clean up several megabytes of copies, sometimes in the middle of the next search. On a library with about 6,300 artists, each search allocated about 1.3 MB instead of about 0.5 MB. The search now keeps the tree it saved and gives it back as it was. A search that ends on an artist missing from that tree still puts the artist at the top of the restored tree.
+
+## 0.12.97 - 2026-12-15
+
+- Tests only, no change to the app: the phone tests' shared wheel-scroll step now waits until the gallery, album or cover area has actually scrolled and come to rest before the test reads its position. Before, the test could read the position before the browser had applied the scroll. That made the Artist Tree Back test fail now and then with a scroll position of 0.
+
+## 0.12.96 - 2026-12-15
+
+- Showing a search result no longer lays out the gallery an extra time. When the gallery reappeared at the top of a new result, it laid out the whole page a third time to keep the top card in place, even though at the top there is nothing above that card to shift. That extra pass cost about 40 ms each time on a slow computer, more during a scan. Resizing the window while scrolled down still keeps the card you were looking at in place.
+
+## 0.12.95 - 2026-12-15
+
+- The cover lookup's artist-website step now uses the configured MusicBrainz address (`MUSICBRAINZ_BASE_URL`) and web-search addresses (`BING_SEARCH_BASE_URL`, `DUCKDUCKGO_SEARCH_BASE_URL`), the same ones the other cover providers already use. Genius album discovery does too. Before, these steps always called musicbrainz.org, bing.com and duckduckgo.com, ignoring a self-hosted MusicBrainz mirror. With the default settings nothing changes.
+
+## 0.12.94 - 2026-12-14
+
+- Android: playing a long or hi-res track no longer holds it in the app's memory. Audio as it arrives is written to the device's track cache and read back a little at a time, for seeks inside it and for replays, instead of being held whole in memory (up to 64 MB per track, plus copies to cache and replay it), which could run the app out of memory on phones with smaller limits. Seeking, quality switches, offline playback and track changes work as before.
+
 ## 0.12.93 - 2026-12-14
 
 - CI (Android): before the API 29 tests, the emulator's heap is checked and logged. One emulator boot gave every process a 16 MB heap instead of 512 MB, and PlaybackNotificationTest ran out of memory. The check reads the heap setting and the heap a started process actually received. If either is wrong, it restarts the emulator's framework with the right setting; if that does not fix it, the step fails with a clear message.

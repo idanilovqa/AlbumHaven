@@ -154,10 +154,6 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
     if (right <= left || bottom <= top) throw new Error('Gallery anchor row is outside the viewport.');
     await this.page.mouse.click((left + right) / 2, (top + bottom) / 2);
   }
-  async readScroll(region) {
-    // parity-check: allow-read-only-measurement-evaluate -- read actual native scroll owners.
-    return region.evaluate(node => [node, ...node.querySelectorAll('*')].reduce((total, item) => total + item.scrollTop, 0));
-  }
   async readPaint(region) {
     // parity-check: allow-read-only-measurement-evaluate -- compare drawer component theme paint.
     return region.evaluate(node => { const css = getComputedStyle(node); return {
@@ -189,7 +185,6 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
   }
   async inspectArtistDrawerTouch() {
     await this.scrollRegion('gallery', 420);
-    await expect.poll(() => this.readScroll(this.galleryScroll)).toBeGreaterThan(0);
     await this.libraryButton.click();
     await this.expectDrawerAtAppBar(this.artistRail);
     const background = await this.readScroll(this.galleryScroll);

@@ -67,13 +67,25 @@ def test_whole_releases_and_pairings_are_columns_and_stale_releases_are_only_mar
         assert statement not in sql
 
 
-def test_0406_adds_the_group_columns_and_requeues_automatic_decisions_only_by_inserting_jobs():
+def test_0406_requeues_automatic_decisions_only_by_inserting_jobs():
     [requeue] = MIGRATION.parent.glob("0406_*.sql")
     text = requeue.read_text(encoding="utf-8")
     assert text.splitlines()[0] == "-- depends on: 0190_create_musicbrainz_release_identity.sql"
     sql = " ".join(re.sub(r"--[^\n]*", "", text).casefold().split())
     assert sql.count("insert into ops.metadata_enrichment_jobs") == 1 and "do nothing" in sql
     assert "where decision.decision_source = 'automatic'" in sql
+    assert "decision.diagnostic in ('tracks_differ', 'title_only')" in sql
+    for statement in ("update ", "delete from", "drop ", "alter table"):
+        assert statement not in sql
+
+
+def test_0408_adds_the_group_columns_and_fills_them_lazily_only_by_inserting_jobs():
+    [migration] = MIGRATION.parent.glob("0408_*.sql")
+    text = migration.read_text(encoding="utf-8")
+    assert text.splitlines()[0] == "-- depends on: 0190_create_musicbrainz_release_identity.sql"
+    sql = " ".join(re.sub(r"--[^\n]*", "", text).casefold().split())
     assert sql.count("alter table") == 1 and sql.count("add column if not exists group_") == 3
+    assert sql.count("insert into ops.metadata_enrichment_jobs") == 1 and "do nothing" in sql
+    assert "decision.decision_source = 'automatic' and decision.state = 'release'" in sql
     for statement in ("update ", "delete from", "drop "):
         assert statement not in sql

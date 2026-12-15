@@ -752,7 +752,7 @@ def test_a_release_decision_keeps_its_groups_titles_credits_and_track_titles(mon
     assert all(row["group_titles"] is None for row in rows.values() if row["state"] != "release")
 
 
-def test_0406_requeues_each_artist_once_with_its_first_reason_and_never_an_owners_choice(monkeypatch):
+def test_0406_and_0408_requeue_each_artist_once_with_its_reason_and_never_an_owners_choice(monkeypatch):
     from pathlib import Path
 
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
@@ -762,6 +762,7 @@ def test_0406_requeues_each_artist_once_with_its_first_reason_and_never_an_owner
              "titled": ("release", None, "automatic", "Dark Rooms (special edition)", "Dark Rooms"),
              "parts": ("unresolved", None, "automatic", None, "Dark Rooms"),
              "plain": ("unresolved", None, "automatic", None, "Dark Rooms"),
+             "agrees": ("release", None, "automatic", "Dark Rooms", "Dark Rooms"),
              "chosen": ("release", 2, "manual", "Dark Rooms", "Dark Rooms")}
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("delete from ops.metadata_enrichment_jobs")
@@ -790,19 +791,33 @@ def test_0406_requeues_each_artist_once_with_its_first_reason_and_never_an_owner
             connection.execute(
                 "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
                 " release_mbid, disc_position, signals, decision_source, matcher_version, observed_at, match_quality,"
-                " group_titles) values (%s, %s, %s, %s, %s, %s, '{track_list}', %s, 6, %s, %s, %s)",
+                " diagnostic) values (%s, %s, %s, %s, %s, %s, '{track_list}', %s, 6, %s, %s, %s)",
                 (library_id, f"od-{key}", state, GROUP if release else None, release, disc, source, NOW,
                  ("reordered" if key == "order" else "order_exact") if release else None,
-                 None if key in {"disc", "order", "titled"} else json.dumps([]) if release else None))
+                 None if release else "tracks_differ"))
         connection.commit()
+        def jobs():
+            return {row["local_artist_id"]: row["reason"] for row in connection.execute(
+                "select local_artist_id, reason from ops.metadata_enrichment_jobs"
+                " where job_kind = 'musicbrainz_album_releases' and local_artist_id = any(%s)",
+                (list(named.values()),)).fetchall()}
+
         for _run in range(2):
             connection.execute(migration.read_text(encoding="utf-8"))
             connection.commit()
-        queued = {row["local_artist_id"]: row["reason"] for row in connection.execute(
-            "select local_artist_id, reason from ops.metadata_enrichment_jobs"
-            " where job_kind = 'musicbrainz_album_releases' and local_artist_id = any(%s)",
-            (list(named.values()),)).fetchall()}
-        assert connection.execute("select count(*) as jobs from ops.metadata_enrichment_jobs"
-                                  " where local_artist_id = any(%s)", (list(named.values()),)).fetchone()["jobs"] == 4
-    assert queued == {named["disc"]: "standalone_disc_release", named["order"]: "release_choice",
-                      named["titled"]: "release_choice", named["parts"]: "track_title_forms"}
+        requeued = jobs()
+        # 0408 fills the group data lazily: each artist with an automatic release decision still
+        # lacking it gets one job, beside any job already queued.
+        [group_data] = Path(__file__).resolve().parents[2].glob("migrations/postgres/0408_*.sql")
+        connection.execute("update library.local_album_musicbrainz_releases set group_titles = '[]'::jsonb"
+                           " where album_key = 'od-titled'")
+        connection.execute("delete from ops.metadata_enrichment_jobs where reason <> 'standalone_disc_release'")
+        connection.commit()
+        for _run in range(2):
+            connection.execute(group_data.read_text(encoding="utf-8"))
+            connection.commit()
+        lazily = jobs()
+    assert requeued == {named["disc"]: "standalone_disc_release", named["order"]: "release_choice",
+                        named["titled"]: "release_choice", named["parts"]: "track_title_forms"}
+    assert lazily == {named["disc"]: "standalone_disc_release", named["order"]: "release_group_data",
+                      named["agrees"]: "release_group_data"}

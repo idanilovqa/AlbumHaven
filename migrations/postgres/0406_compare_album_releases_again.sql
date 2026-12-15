@@ -1,30 +1,16 @@
 -- depends on: 0190_create_musicbrainz_release_identity.sql
--- MusicBrainz Delivery 2: each decision keeps its release group's data, and a one-time keyed
--- requeue compares albums again under the new release choice. Only automatic decisions are
--- requeued (one album-release job per artist, insert-only, never over an active job); no
--- decision, match or album row changes here. Rollback leaves the columns unused.
-
--- jsonb-bound: per album, at most the 100 releases of its group that one browse returns.
--- group_titles: [{"release_mbid", "title"}]; group_credits: [{"release_mbid", "artist_credit":
--- [{"name", "artist_mbid", "join_phrase"}]}], in the same order; group_track_titles: for each
--- track of the decided release, keyed "medium:position", that song's title on every release in
--- the same order (null where a release lacks it). All null until the album is decided again.
-alter table library.local_album_musicbrainz_releases
-  add column if not exists group_titles jsonb check (group_titles is null or jsonb_typeof(group_titles) = 'array'),
-  add column if not exists group_credits jsonb
-    check (group_credits is null or jsonb_typeof(group_credits) = 'array'),
-  add column if not exists group_track_titles jsonb
-    check (group_track_titles is null or jsonb_typeof(group_track_titles) = 'object');
+-- MusicBrainz Delivery 2: a one-time keyed requeue compares albums again under the new release
+-- choice and track pairing. Only automatic decisions are requeued (one album-release job per
+-- artist, insert-only, never over an active job); no decision, match or album row changes here.
 
 -- Each artist's reason is its first that applies: an album decided on one disc of a multi-disc
 -- release (its own release may fit), a release whose order, title or credit differs from the
 -- album's (another release of its group may fit as well and agree), an unresolved album whose
--- track titles carry part markers ("Pt.1" now agrees with "pt. I"), then any release decision
--- without its group's data.
+-- track titles carry part markers ("Pt.1" now agrees with "pt. I").
 insert into ops.metadata_enrichment_jobs (
   library_id, local_artist_id, target_kind, job_kind, reason, state, next_attempt_at, created_at, updated_at)
 select candidates.library_id, candidates.artist_id, 'artist', 'musicbrainz_album_releases',
-       (array['standalone_disc_release', 'release_choice', 'track_title_forms', 'release_group_data'])
+       (array['standalone_disc_release', 'release_choice', 'track_title_forms'])
          [min(candidates.priority)],
        'queued', now(), now(), now()
 from (
@@ -39,11 +25,10 @@ from (
                 not in (lower(regexp_replace(coalesce(artists.name, ''), '[^[:alnum:]]+', '', 'g')),
                         lower(regexp_replace(coalesce(remote.canonical_name, ''), '[^[:alnum:]]+', '', 'g'))))
              then 2
-           when decision.state = 'unresolved' and exists (
+           when decision.state = 'unresolved' and decision.diagnostic in ('tracks_differ', 'title_only') and exists (
              select 1 from library.local_tracks tracks
              where tracks.library_id = albums.library_id and tracks.album_id = albums.id
                and tracks.title ~* '\m(pt|part)\.?\s*([0-9]{1,2}|[ivx]{1,5})\M') then 3
-           when decision.state = 'release' and decision.group_titles is null then 4
          end as priority
   from library.local_album_musicbrainz_releases decision
   join library.local_albums albums

@@ -1114,3 +1114,26 @@ def test_a_flat_album_of_a_two_disc_release_stores_disc_numbers_track_numbers_an
                            " || '{\"disc_subtitle\": \"Verse\"}' where track_key = 'rel-cedar-1'")
     repository.refresh(observed_at=NOW)
     assert ("disc_subtitle", "", "Verse", "disc_split", "auto", "applied") not in disc_rows()
+
+
+def test_a_title_and_its_credit_row_are_decided_each_on_its_own(monkeypatch):
+    # Owner, 2026-12-15: each row is a separate change; undoing or approving one never touches the other.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set title = 'Song 2 (feat. Guest Singer)' where track_key = 'rel-cedar-2'")
+    repository.refresh(observed_at=NOW)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    track_two = lambda: {row[0]: row[5] for row in _rows(repository, "rel-cedar") if row[0] in ("title", "artist")
+                         and row[1] in ("Song 2 (feat. Guest Singer)", "Amberline")}
+    assert track_two() == {"title": "pending", "artist": "pending"}
+    title = {"album_key": "rel-cedar", "field": "title", "disc_number": 1, "track_number": 2,
+             "current_value": "Song 2 (feat. Guest Singer)", "proposed_value": "Song 2"}
+    artist = {"album_key": "rel-cedar", "field": "artist", "disc_number": 1, "track_number": 2,
+              "current_value": "Amberline", "proposed_value": "Amberline & Guest Singer"}
+
+    assert service.decide_rows(action="approve", section="review", rows=[title], actor_account_id=None) == 1
+    assert track_two() == {"title": "approved", "artist": "pending"}
+    assert service.decide_rows(action="undo", section="review", rows=[artist], actor_account_id=None) == 1
+    assert track_two() == {"title": "approved", "artist": "undone"}
+    assert service.decide_rows(action="undo", section="review", rows=[title], actor_account_id=None) == 1
+    assert track_two() == {"title": "undone", "artist": "undone"}

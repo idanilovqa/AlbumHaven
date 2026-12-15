@@ -393,11 +393,6 @@ def _named_part(title: object, suites: set[tuple[str, ...]]) -> str | None:
     return f"{named.group('base')}: Part {int(named.group('number'))}" if named else None
 
 
-def drops_featured(current: object, proposed: object) -> bool:
-    """Whether a title change drops the title's "feat. …" (its names then belong in the track's credit)."""
-    return bool(_FEATURED.search(comparable(current))) and not _FEATURED.search(comparable(proposed))
-
-
 def _part_to_bare_number(current: object, proposed: object) -> bool:
     """Whether a proposal only turns a named part ("Part 2") into a bare number ("(2)"): never proposed
     (owner, 2026-12-15)."""

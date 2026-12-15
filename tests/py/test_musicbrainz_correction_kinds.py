@@ -939,3 +939,20 @@ def test_a_flat_folder_stored_order_exact_takes_every_discs_number_name_and_trac
     assert by_field.get("track_number") == expected_numbers
     assert by_field.get("disc_subtitle") == expected_names
     assert by_field["track_number"][first + 1] == "1" and set(by_field) == {"disc_number", "track_number", "disc_subtitle"}
+
+
+def test_a_title_and_its_credit_are_separate_changes_and_the_credit_comes_from_musicbrainz():
+    # Owner, 2026-12-15: each row is a change of its own. Writing the title without "(feat. …)" leaves the credit
+    # row proposing "A feat. B" from the release's credit, so the featured names are never lost.
+    credit = [{"name": "Band", "artist_name": "Band", "join_phrase": " feat. "},
+              {"name": "Guest Singer", "artist_name": "Guest Singer", "join_phrase": ""}]
+
+    def album(title):
+        built = _album([title], ["Song"], pairing=ORDER_EXACT)
+        built["media"][0]["tracks"][0]["artist_credit"] = credit
+        return built
+
+    before = {(row[0], row[2]) for row in _rows(album("Song (feat. Guest Singer)"))}
+    assert before == {("title", "Song"), ("artist", "Band feat. Guest Singer")}
+    after = {(row[0], row[2]) for row in _rows(album("Song"))}
+    assert after == {("artist", "Band feat. Guest Singer")}, "the title written alone: the credit row is unchanged"

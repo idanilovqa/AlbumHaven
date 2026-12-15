@@ -26,11 +26,20 @@ def _local(order=range(12), titles=TITLES):
             for number, index in enumerate(order, start=1)]
 
 
-def _release(release_id, order=range(12), titles=TITLES, title="The Book of Heavy Metal"):
-    return {"id": release_id, "title": title, "release_group_id": GROUP, "artist_credit": [], "media": [{
+def _release(release_id, order=range(12), titles=TITLES, title="The Book of Heavy Metal", status="Official"):
+    return {"id": release_id, "title": title, "status": status, "release_group_id": GROUP, "artist_credit": [], "media": [{
         "position": 1, "title": None, "track_count": 12,
         "tracks": [{"position": number, "title": titles[index], "length": SECONDS[index] * 1000, "artist_credit": []}
                    for number, index in enumerate(order, start=1)]}]}
+
+
+def _two_discs(release_id):
+    release = _release(release_id)
+    tracks = release["media"][0]["tracks"]
+    release["media"] = [{"position": 1, "title": None, "track_count": 6, "tracks": tracks[:6]},
+                        {"position": 2, "title": None, "track_count": 6,
+                         "tracks": [{**track, "position": number} for number, track in enumerate(tracks[6:], start=1)]}]
+    return release
 
 
 # MusicBrainz lists "Only for the Night" before "The Mirror"; the local files the reverse.
@@ -38,6 +47,18 @@ SWAPPED = [*range(10), 11, 10]
 
 
 # Pairing -------------------------------------------------------------------------------
+
+def test_a_flat_album_of_a_multi_disc_release_keeps_every_pair_with_its_release_disc():
+    # One folder, no disc tags, numbered 1-12: Edits Queue proposes each track's disc from this.
+    paired = pair_tracks(_local(), _two_discs(CHOSEN))
+    assert paired["quality"] == "order_exact"
+    assert [(item["disc_number"], item["track_number"], item["release_disc"], item["release_position"])
+            for item in paired["pairing"]] == [(1, number, 1 if number <= 6 else 2, (number - 1) % 6 + 1)
+                                               for number in range(1, 13)]
+    local = [{**track, "disc_number": 1 if track["track_number"] <= 6 else 2,
+              "track_number": (track["track_number"] - 1) % 6 + 1} for track in _local()]
+    assert pair_tracks(local, _two_discs(CHOSEN))["pairing"] == [], "disc tags already in place: nothing to store"
+
 
 def test_the_same_order_is_order_exact_with_no_pairing_to_store():
     assert pair_tracks(_local(), _release(CHOSEN)) == {"quality": "order_exact", "pairing": [], "aligned": 12,
@@ -81,9 +102,10 @@ def test_a_title_mismatch_with_no_duration_within_tolerance_is_ambiguous_too():
 class _Mirror:
     """The resolver's budgeted mirror, replaying hand-built answers."""
 
-    def __init__(self, editions, tracklists, remaining=100):
+    def __init__(self, editions, tracklists, remaining=100, group_date=None, translates=()):
         self.remaining, self.calls = remaining, []
-        self._editions, self._tracklists = editions, tracklists
+        self._editions, self._tracklists, self._group_date = editions, tracklists, group_date
+        self._translates = list(translates)
 
     def call(self, method, *args, **_kwargs):
         if self.remaining <= 0:
@@ -91,20 +113,24 @@ class _Mirror:
         self.remaining -= 1
         self.calls.append((method, *args))
         if method == "lookup_release_group":
-            return {"classification": "complete", "release_group": {"id": GROUP, "title": "The Book of Heavy Metal"}}
+            return {"classification": "complete", "release_group": {
+                "id": GROUP, "title": "The Book of Heavy Metal", "first_release_date": self._group_date}}
         if method == "release_group_editions":
             return {"classification": "complete", "releases": self._editions}
+        if method == "lookup_release_transliteration":
+            return {"classification": "complete", "transliteration_mbid": None, "language": "",
+                    "translates": self._translates}
         if method == "lookup_release_tracklist":
             return {"classification": "complete", "release": self._tracklists[args[0]]}
         raise AssertionError(method)
 
 
 def _decide(local, chosen, editions, tracklists, *, remaining=100, title="The Book of Heavy Metal", year=None,
-            names=(), disc_position=None):
+            names=(), disc_position=None, group_date=None, translates=()):
     result = {"local_album_id": 1, "local_title": title, "state": "release",
               "release_group_mbid": GROUP, "release_mbid": CHOSEN, "disc_position": disc_position, "signals": [],
               "diagnostic": None}
-    mirror = _Mirror(editions, tracklists, remaining)
+    mirror = _Mirror(editions, tracklists, remaining, group_date, translates)
     outcome = _complete([{"id": 1, "title": title, "year": year, "tracks": local}], [result], mirror,
                         {CHOSEN: chosen}, names=names)
     return outcome["albums"][0], mirror.calls, outcome["releases"]
@@ -454,6 +480,15 @@ def test_part_markers_agree_in_any_form_and_numeral():
     assert same_track_title("Barque Of Millions (Amduat), Pt.1", "Barque of Millions (Amduat pt. I)")
     assert same_track_title("Rebellion (Dying Reign), Part 3", "Rebellion (Dying Reign pt. III)")
     assert not same_track_title("Barque Of Millions (Amduat), Pt.2", "Barque of Millions (Amduat pt. III)")
+    # A part spelled out, its subtitle in brackets or after a colon.
+    assert same_track_title("Harborline, Part One (Lift)", "Harborline, Part 1: Lift")
+    assert same_track_title("Harborline, Part Four (North Star)", "Harborline, Pt. IV: North Star")
+    assert not same_track_title("Harborline, Part One (Lift)", "Harborline, Part 2: Lift")
+    # A digit may follow the marker directly ("pt1"); a letter never does ("Parti", "Party").
+    assert same_track_title("Harborline, pt1", "Harborline, Part 1")
+    assert not same_track_title("Harborline, pt1", "Harborline, Part 2")
+    from music_app.services.musicbrainz_evidence import part_form
+    assert (part_form("harbor parti"), part_form("party one")) == ("harbor parti", "party one")
 
 
 def test_a_track_whose_title_loosely_names_another_track_never_pairs_by_length_alone():
@@ -736,6 +771,66 @@ def test_among_equally_fitting_editions_the_earliest_is_chosen():
         _local(), _release(CHOSEN), [_edition(CHOSEN, date="2007"), _edition(OTHER, date="1998"),
                                      _edition(EXACT, date="1998-07-09")], {EXACT: _release(EXACT)})
     assert result["release_mbid"] == EXACT
+
+
+def test_an_edition_of_the_groups_original_year_comes_before_the_albums_title_and_tag_year():
+    result, _calls, _releases = _decide(
+        _local(), _release(CHOSEN), [_edition(CHOSEN, date="2007"), _edition(SECOND, date="2004"),
+                                     _edition(EXACT, date="1998-03", title="Heavy Metal Book")],
+        {EXACT: _release(EXACT, title="Heavy Metal Book")}, year=2004, group_date="1998-03-01")
+    assert result["release_mbid"] == EXACT
+
+
+def test_an_original_year_edition_never_outranks_a_better_fit_and_without_one_the_title_decides():
+    reordered = _decide(
+        _local(), _release(CHOSEN), [_edition(CHOSEN, date="2007"), _edition(EXACT, date="1998", order=SWAPPED)],
+        {EXACT: _release(EXACT, SWAPPED)}, group_date="1998")[0]
+    assert reordered["release_mbid"] == CHOSEN
+    no_original = _decide(
+        _local(), _release(CHOSEN, title="Heavy Metal Book"),
+        [_edition(CHOSEN, date="2004", title="Heavy Metal Book"), _edition(EXACT, date="2007")],
+        {EXACT: _release(EXACT)}, group_date="1998")[0]
+    assert no_original["release_mbid"] == EXACT
+
+
+def test_a_pseudo_release_gives_way_to_the_original_it_translates_when_that_fits_too():
+    # The pseudo-release spells the tracks in Latin; its original, in the group's first year, has
+    # the same recordings and lengths and another script. An unlinked edition never stands in.
+    latin = [f"Romaji {index}" for index in range(12)]
+    native = [f"原題 {index}" for index in range(12)]
+    result, calls, releases = _decide(
+        _local(titles=latin), _release(CHOSEN, titles=latin, status="Pseudo-Release"),
+        [_edition(CHOSEN, titles=latin, date=""), _edition(OTHER, titles=native, date="1988"),
+         _edition(EXACT, titles=native, date="1988-05-01"), _edition(SECOND, titles=native, date="2004")],
+        {EXACT: _release(EXACT, titles=native)}, group_date="1988", translates=[SECOND, EXACT])
+    assert result["release_mbid"] == EXACT and EXACT in releases
+    assert result["edition"]["match_quality"] == "order_exact", "paired through the pseudo-release's own titles"
+    assert [call[0] for call in calls].count("lookup_release_transliteration") == 1
+
+
+def test_the_original_of_a_pseudo_release_fits_by_the_titled_pair_tolerance_of_3_percent():
+    # Its recordings prove it the same; its lengths, another transfer, run 4 s longer each.
+    latin = [f"Romaji {index}" for index in range(12)]
+    later = _edition(EXACT, titles=latin, date="1988")
+    for track in later["media"][0]["tracks"]:
+        track["length"] += 4_000
+    later["media"][0]["tracks"][4]["length"] += 8_000  # one track 12 s off, as the "durations" rule allows
+    result = _decide(_local(titles=latin), _release(CHOSEN, titles=latin, status="Pseudo-Release"),
+                     [_edition(CHOSEN, titles=latin, date=""), later], {EXACT: _release(EXACT, titles=latin)},
+                     translates=[EXACT])[0]
+    assert result["release_mbid"] == EXACT
+
+
+def test_a_pseudo_release_stays_when_its_original_does_not_fit_and_an_official_release_never_asks():
+    latin = [f"Romaji {index}" for index in range(12)]
+    longer = _edition(EXACT, titles=latin, date="1988")
+    for track in longer["media"][0]["tracks"]:
+        track["length"] += 20_000
+    kept = _decide(_local(titles=latin), _release(CHOSEN, titles=latin, status="Pseudo-Release"),
+                   [_edition(CHOSEN, titles=latin, date=""), longer], {}, translates=[EXACT])[0]
+    assert kept["release_mbid"] == CHOSEN
+    _result, calls, _releases = _decide(_local(), _release(CHOSEN), [_edition(CHOSEN)], {}, translates=[EXACT])
+    assert "lookup_release_transliteration" not in [call[0] for call in calls]
 
 
 def test_without_the_earliness_step_equally_fitting_editions_keep_the_release_first_chosen(monkeypatch):

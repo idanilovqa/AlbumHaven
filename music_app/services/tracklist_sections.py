@@ -5,11 +5,10 @@ a one-disc "Album / Bonus EP".
 It is not a CD: one name over a whole local disc names that disc, never a section, and a name
 like "CD 2" never becomes one (two discs are no sections).
 
-Sources, in order, never tags:
-1. MusicBrainz medium titles, when several media of the release make up one local disc.
-2. Discogs tracklist headings, from the release the MusicBrainz release links to or the
-   Discogs fallback release. An album titled with " / " (two albums on one disc) is always
-   checked on Discogs unless MusicBrainz names its media.
+The source is Discogs tracklist headings, never tags: from the release the MusicBrainz
+release links to or the Discogs fallback release. An album titled with " / " (two albums on
+one disc) is always checked on Discogs unless MusicBrainz names its media. A MusicBrainz medium
+title is that CD's name (``musicbrainz_disc_names``), never a section.
 
 The result is display data: ``[{"disc_number", "track_number", "section"}]`` for each local
 track under a heading, in disc and track order. Tags never change.
@@ -93,23 +92,15 @@ def repeats_track_number(disc: list[dict[str, object]]) -> bool:
     return len({track.get("track_number") for track in disc}) < len(disc)
 
 
-def musicbrainz_sections(discs: list[list[dict[str, object]]],
-                         release: dict[str, object] | None) -> list[dict[str, object]]:
-    """Titles of media that, in order, add up to one local disc. A medium that is a local disc
-    by itself is a CD ("CD 2 • Name"), never a section. A local disc that repeats a track number
-    is two discs, one of them untagged: its media are CDs, never sections."""
-    if any(repeats_track_number(local) for local in discs):
-        return []
+def musicbrainz_disc_names(release: dict[str, object] | None) -> list[dict[str, object]]:
+    """Each titled medium of a release on several media, by position, the first included: a CD's
+    name ("Verse", "Chorus"), never a sub-section (owner). A bare "CD 2" names nothing."""
     media = [medium for medium in (release or {}).get("media") or [] if isinstance(medium, dict)]
-    remote, index = [], 0
-    for local in discs:
-        names: list[str | None] = []
-        while index < len(media) and len(names) < len(local):
-            medium = media[index]
-            names += [str(medium.get("title") or "").strip() or None] * int(medium.get("track_count") or 0)
-            index += 1
-        remote.append(names)
-    return _sections(discs, remote) if index == len(media) else []
+    if len(media) < 2:
+        return []
+    return [{"position": int(medium.get("position") or index), "name": name}
+            for index, medium in enumerate(media, start=1)
+            for name in [str(medium.get("title") or "").strip()] if name and not _DISC_NAME.match(name)]
 
 
 def wants_discogs_sections(title: object, release: dict[str, object] | None) -> bool:

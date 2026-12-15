@@ -4,7 +4,11 @@
 -- so ('duplicate'). Its artist's album-release job (an album job when it has no artist) runs again
 -- when the copy mark appears or goes away. Only automatic decisions are requeued, insert-only and
 -- never over an active job; no decision, match or album row changes here. Albums with stored
--- sub-sections are requeued once too ('track_sections').
+-- sub-sections are requeued once too ('track_sections'). A tracklist MusicBrainz lists a heading in
+-- is its own diagnostic, Discogs reason and contribution-flag reason. An edition of the release
+-- group's original year now comes first among equally fitting ones: a release decided in another
+-- year than its group's first release is requeued once ('original_year_edition'), and so is one
+-- decided on a pseudo-release, which now gives way to the release it translates ('pseudo_release').
 alter table library.local_album_musicbrainz_releases
   drop constraint if exists local_album_musicbrainz_releases_diagnostic_check;
 
@@ -12,8 +16,32 @@ alter table library.local_album_musicbrainz_releases
   add constraint local_album_musicbrainz_releases_diagnostic_check check (
     diagnostic is null
     or diagnostic in ('no_title_match', 'tracks_differ', 'title_only', 'budget_exhausted', 'artist_differs',
-                      'duplicate')
+                      'duplicate', 'musicbrainz_tracklist_malformed')
   );
+
+-- A release whose MusicBrainz tracklist lists a heading as a track ('musicbrainz_tracklist_malformed'):
+-- Discogs is asked for the album, and MusicBrainz is flagged "Remote info update needed" for it.
+-- A MusicBrainz medium title is that CD's name, never a sub-section (owner): each titled medium of
+-- a release on several media, by position, the first included. Albums whose stored sections came
+-- from medium titles are requeued by the 'track_sections' insert below; every other automatic
+-- decision on a release with a named medium once more ('disc_names'), and stores them here.
+-- jsonb-bound: per album decision, one entry per medium of its release: [{"position", "name"}].
+alter table library.local_album_musicbrainz_releases
+  add column if not exists disc_names jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(disc_names) = 'array');
+
+alter table library.local_album_discogs_lookups
+  drop constraint if exists local_album_discogs_lookups_reason_check;
+alter table library.local_album_discogs_lookups
+  add constraint local_album_discogs_lookups_reason_check
+  check (reason in ('no_title_match', 'credit_disagrees', 'artist_unsure', 'musicbrainz_unresolved',
+                    'musicbrainz_tracklist_malformed'));
+
+alter table library.musicbrainz_contribution_flags
+  drop constraint if exists musicbrainz_contribution_flags_reason_check;
+alter table library.musicbrainz_contribution_flags
+  add constraint musicbrainz_contribution_flags_reason_check
+  check (reason in ('missing_from_musicbrainz', 'owner_marked', 'musicbrainz_tracklist_malformed'));
 
 -- One album's job, when the album has an automatic decision to revisit.
 create or replace function library.queue_musicbrainz_copy_album(album library.local_albums)
@@ -72,4 +100,50 @@ left join library.local_album_discogs_releases discogs
 where (jsonb_array_length(coalesce(decision.track_sections, '[]')) > 0
        or jsonb_array_length(coalesce(discogs.track_sections, '[]')) > 0)
   and decision.decision_source is distinct from 'manual'
+on conflict do nothing;
+
+insert into ops.metadata_enrichment_jobs (
+  library_id, local_artist_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at,
+  created_at, updated_at)
+select distinct albums.library_id, albums.artist_id, case when albums.artist_id is null then albums.id end,
+       case when albums.artist_id is null then 'album' else 'artist' end,
+       'musicbrainz_album_releases', 'original_year_edition', 'queued', now(), now(), now()
+from library.local_album_musicbrainz_releases decision
+join library.local_albums albums
+  on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
+join integration.musicbrainz_release_groups release_groups on release_groups.mbid = decision.release_group_mbid
+where decision.state = 'release' and decision.decision_source = 'automatic'
+  and left(releases.release_date, 4) <> left(release_groups.first_release_date, 4)
+on conflict do nothing;
+
+insert into ops.metadata_enrichment_jobs (
+  library_id, local_artist_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at,
+  created_at, updated_at)
+select distinct albums.library_id, albums.artist_id, case when albums.artist_id is null then albums.id end,
+       case when albums.artist_id is null then 'album' else 'artist' end,
+       'musicbrainz_album_releases', 'pseudo_release', 'queued', now(), now(), now()
+from library.local_album_musicbrainz_releases decision
+join library.local_albums albums
+  on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
+where decision.state = 'release' and decision.decision_source = 'automatic'
+  and releases.status = 'Pseudo-Release'
+on conflict do nothing;
+
+insert into ops.metadata_enrichment_jobs (
+  library_id, local_artist_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at,
+  created_at, updated_at)
+select distinct albums.library_id, albums.artist_id, case when albums.artist_id is null then albums.id end,
+       case when albums.artist_id is null then 'album' else 'artist' end,
+       'musicbrainz_album_releases', 'disc_names', 'queued', now(), now(), now()
+from library.local_album_musicbrainz_releases decision
+join library.local_albums albums
+  on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
+where decision.state = 'release' and decision.decision_source = 'automatic'
+  and jsonb_array_length(releases.media) > 1
+  and exists (select 1 from jsonb_array_elements(releases.media) medium
+              where coalesce(medium->>'title', '') <> ''
+                and medium->>'title' !~* '^\s*(cd|dis[ck])\s*(\d+|[ivx]+)\y')
 on conflict do nothing;

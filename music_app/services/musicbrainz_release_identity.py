@@ -25,6 +25,7 @@ import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
+from music_app.services.family import VA_NAMES
 from music_app.services.musicbrainz_album_credit_match import credit_names_artist
 from music_app.services.musicbrainz_evidence import (
     TITLE_RANK,
@@ -54,14 +55,19 @@ from music_app.services.musicbrainz_enrichment import (
 )
 from music_app.services.musicbrainz_discogs_fallback import search_certain_release
 from music_app.services.musicbrainz_leftovers import MAX_CANDIDATES, MAX_SEARCHES, album_leftovers
-from music_app.services.musicbrainz_track_order import pair_tracks, same_track_title, same_tracklist
+from music_app.services.musicbrainz_track_order import (
+    lengths_agree_in_place,
+    pair_tracks,
+    same_track_title,
+    same_tracklist,
+)
 from music_app.services.track_transliteration import needs_transliteration, transliteration_media
 from music_app.services.tracklist_sections import (
     discogs_sections,
     local_disc_number,
     local_discs,
     local_medium,
-    musicbrainz_sections,
+    musicbrainz_disc_names,
     section_retry_at,
     untagged_disc,
     wants_discogs_sections,
@@ -89,7 +95,10 @@ _CERTAIN_SIGNALS = frozenset({"track_list", "track_count"})
 EARLIEST_EDITION_STEP = True
 # Release searches for an album of an artist without an identity, in the artist matcher's
 # order: (with the local name as the credited name, as a phrase); then the closest releases.
-_CREDIT_SEARCHES = ((True, True), (True, False), (False, True), (False, False))
+# (credit name: by the credited artist's own name, as the credit prints it, or none; title as a phrase
+# or as words; the name's words with typos allowed), in order until one finds this artist's release.
+_CREDIT_SEARCHES = (("own", True, False), ("own", False, False), ("printed", True, False), ("printed", True, True),
+                    (None, True, False), (None, False, False))
 _MAX_CREDIT_RELEASES = 3
 _SERIES_SIZED_PER_JOB = 10
 
@@ -100,6 +109,7 @@ DIAGNOSTICS = {
     "artist_differs": "A release with this title exists, but MusicBrainz credits it to another artist.",
     "budget_exhausted": "MusicBrainz was not asked about this album yet; it is retried on the next sync.",
     "duplicate": "A copy of tracks in another local album, which holds the release.",
+    "musicbrainz_tracklist_malformed": "MusicBrainz lists a heading as a track of this release; Discogs is asked.",
 }
 
 
@@ -264,7 +274,7 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
     return _complete(albums, results, mirror, releases, names=names)
 
 
-# Unresolved albums of an artist with its own identity searched by title per job (two searches each).
+# Unresolved albums of an artist with its own identity searched by title per job (up to six searches each).
 _MAX_CREDIT_SEARCH_ALBUMS = 3
 # Standalone release groups a disc decision compares, in MusicBrainz's order.
 _MAX_STANDALONE_GROUPS = 3
@@ -344,11 +354,13 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
         release = releases.get(result.get("release_mbid") or "")
         if not release:
             continue
-        release = _choose_edition(album, result, release, mirror, releases, asked, names)
+        group = release_groups.get(result.get("release_group_mbid")) or {}
+        release = _choose_edition(album, result, release, mirror, releases, asked, names,
+                                  original_year=year_of(group.get("first_release_date")))
         result["track_artists"] = display_track_artists(album.get("tracks") or [], release,
                                                         pairing=result["edition"]["track_pairing"])
         discs = local_discs(album.get("tracks") or [])
-        result["track_sections"] = musicbrainz_sections(discs, release)
+        result["disc_names"] = musicbrainz_disc_names(release)
         original, fewest_discs = None, None
         if len(discs) > 1 and not result.get("disc_position"):
             found = _ask_once(asked, mirror, "original_release_id", result["release_group_mbid"])
@@ -401,10 +413,11 @@ def _ask_once(asked: dict[tuple[str, str], object], mirror: _Mirror, method: str
 
 
 def preferred_release(album: dict[str, object], release: dict[str, object], editions: list[dict[str, object]],
-                      names: tuple[str, ...]) -> dict[str, object] | None:
+                      names: tuple[str, ...], original_year: int | None = None) -> dict[str, object] | None:
     """The release of the group, from its browse (``editions``), to choose over ``release``, or
     None. A certain fit (its tracklist and count) is required. Ranked by the better fit (lengths
-    that agree), then the local track order, then (fitting equally well) the album's own title,
+    that agree), then the local track order, then (fitting equally well) an edition of the group's
+    ``original_year`` (owner: the original year always comes first), the album's own title,
     a credit naming the album artist as tagged and then as MusicBrainz names it, the tag's year,
     a title in the album title's script, the earliest release (the original edition, while
     ``EARLIEST_EDITION_STEP``) and the release first chosen. A closer title or credit never
@@ -432,7 +445,9 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
         paired = pair_tracks(tracks, candidate)
         credit = fold(_credit_text(candidate.get("artist_credit")))
         return ("durations" in signals, paired["quality"] == "order_exact", paired["quality"] != "ambiguous",
-                paired["aligned"], _same_text_rank(album.get("title"), candidate.get("title")),
+                paired["aligned"],
+                bool(original_year) and year_of(candidate.get("date") or dates.get(candidate["id"])) == original_year,
+                _same_text_rank(album.get("title"), candidate.get("title")),
                 2 if credit and credit == tag_name else 1 if credit and credit == own_name else 0,
                 bool(tag_year) and year_of(candidate.get("date")) == tag_year,
                 _title_fits(album.get("title"), candidate.get("title")),
@@ -452,7 +467,8 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
 
 def _choose_edition(album: dict[str, object], result: dict[str, object], release: dict[str, object],
                     mirror: _Mirror, releases: dict[str, dict[str, object]],
-                    asked: dict[tuple[str, str], object], names: tuple[str, ...]) -> dict[str, object]:
+                    asked: dict[tuple[str, str], object], names: tuple[str, ...], *,
+                    original_year: int | None = None) -> dict[str, object]:
     """The release of the decided group that fits the local album best (``preferred_release``),
     read from one browse of the group, shared by its albums. Only a newly chosen release's whole
     data is fetched. One disc of a larger release is compared with its own medium and keeps its
@@ -463,16 +479,49 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
     best_release, best = release, pair_tracks(tracks, {"media": [medium]} if medium else release)
     listing = _ask_once(asked, mirror, "release_group_editions", result["release_group_mbid"])
     editions = (listing or {}).get("releases") or []
-    choice = preferred_release(album, release, editions, names) if editions and not disc else None
+    choice = preferred_release(album, release, editions, names, original_year) if editions and not disc else None
     found = _ask_once(asked, mirror, "lookup_release_tracklist", choice["id"]) if choice else None
     if found and found.get("release"):
         best_release = found["release"]
         best = pair_tracks(tracks, best_release)
+    if best_release.get("status") == "Pseudo-Release" and editions and not disc:
+        # Owner: a pseudo-release only spells another release's tracks; that release is the album's.
+        # Its tracks keep the pairing made through the pseudo-release's titles: the same recordings.
+        linked = _ask_once(asked, mirror, "lookup_release_transliteration", best_release["id"])
+        original = translated_original(tracks, best_release["id"], editions, (linked or {}).get("translates") or (),
+                                       original_year)
+        found = _ask_once(asked, mirror, "lookup_release_tracklist", original["id"]) if original else None
+        if found and found.get("release"):
+            best_release = found["release"]
     releases[best_release["id"]] = best_release
     result["release_mbid"] = best_release["id"]
     result["edition"] = {"match_quality": best["quality"], "track_pairing": best["pairing"],
                          "track_order_differs": best["quality"] != "order_exact"}
     return best_release
+
+
+def translated_original(tracks: list[dict[str, object]], pseudo_id: str, editions: list[dict[str, object]],
+                        translates, original_year: int | None) -> dict[str, object] | None:
+    """Of the releases a pseudo-release translates, the one in its group's browse (``editions``)
+    with the pseudo-release's own recordings, in order, whose track count and lengths fit the
+    local tracks: those recordings prove each track, so a length holds within 3 s or 3 %, as for
+    a title pair. The group's original year first, then the earliest. None when none fits."""
+    def recordings(edition: dict[str, object]) -> list[object]:
+        return [track.get("recording_id") for part in edition.get("media") or [] for track in part.get("tracks") or []]
+
+    by_id = {edition["id"]: edition for edition in editions}
+    pseudo = recordings(by_id.get(pseudo_id) or {})
+    fitting = []
+    for mbid in translates:
+        edition = by_id.get(mbid)
+        if not edition or not pseudo or not all(pseudo) or recordings(edition) != pseudo:
+            continue
+        remote = [track for part in edition.get("media") or [] for track in part.get("tracks") or []]
+        if lengths_agree_in_place(tracks, remote):
+            fitting.append(edition)
+    return min(fitting, default=None, key=lambda edition: (
+        not (original_year and year_of(edition.get("date")) == original_year),
+        str(edition.get("date") or "9999"), edition["id"]))
 
 
 # Groups one idle pass of the editions backfill browses: one MusicBrainz request each.
@@ -501,7 +550,8 @@ def backfill_release_group_editions(repository, client, *, observed_at: datetime
         for album in group["albums"]:
             decided = by_id.get(album["release_mbid"])
             names = tuple(name for name in (album.get("local_name"), album.get("canonical_name")) if name)
-            if decided and preferred_release(album, decided, releases, names):
+            if decided and preferred_release(album, decided, releases, names,
+                                             year_of(album.get("first_release_date"))):
                 requeue.add(int(album["artist_id"]))
         done.append(mbid)
     return repository.finish_release_group_editions_batch(
@@ -567,9 +617,13 @@ def _credited_release(album: dict[str, object], local_name: str, mirror: _Mirror
     song (owner), to decide (``artist_differs``)."""
     related = {} if related is None else related
     hits, others = [], []
-    for credit_name, phrase in _CREDIT_SEARCHES:
+    # A display name ("Various Artists") is printed on every compilation: it names no artist.
+    display_name = " ".join(local_name.casefold().split()) in VA_NAMES
+    for credit_name, phrase, fuzzy in _CREDIT_SEARCHES:
+        if credit_name == "printed" and display_name:
+            continue
         found = mirror.call("search_releases", album["title"], credit_name=local_name if credit_name else None,
-                            phrase=phrase)
+                            phrase=phrase, as_credited=credit_name == "printed", fuzzy=fuzzy)
         if found is None:
             return _unresolved(album, "budget_exhausted"), None
         for release in found.get("releases") or []:
@@ -754,7 +808,8 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
     if not evidence.get("title") or not evidence.get("group"):
         return _unresolved(album, "no_title_match")
     if "tracks_differ" in signals and level is None:
-        return _unresolved(album, "tracks_differ")
+        malformed = _heading_listed_as_track(album, evidence)
+        return _unresolved(album, "musicbrainz_tracklist_malformed" if malformed else "tracks_differ")
     near = evidence.get("title") in _NEAR_TITLES
     if near:
         # A wrong match is worse than none (owner): a title that only contains the album's or is
@@ -784,6 +839,16 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
             "release_group_mbid": evidence["group"].get("id"),
             "release_mbid": evidence.get("release_id") if certain else None,
             "disc_position": evidence.get("disc"), "signals": sorted(signals), "diagnostic": None}
+
+
+def _heading_listed_as_track(album: dict[str, object], evidence: dict[str, object]) -> bool:
+    """MusicBrainz lists the album's heading as its first track: titled like the album or its
+    release group, followed by one track per local file, none of which has a length."""
+    tracks = (evidence.get("remote") or {}).get("tracks") or []
+    first, rest = (tracks[0], tracks[1:]) if tracks else ({}, [])
+    titles = {fold(title) for title in (album.get("title"), evidence["group"].get("title")) if title}
+    return bool(rest) and len(rest) == len(album.get("tracks") or []) and fold(first.get("title")) in titles \
+        and not any(track.get("length") for track in rest)
 
 
 # A medium that is not part of the original album: "Bonus Disc", "Bonus CD", "Extras",

@@ -720,6 +720,7 @@ def _album_row(album: dict[str, object], groups: dict[str, object], releases: di
             "diagnostic": diagnostic if diagnostic in DIAGNOSTICS else None,
             "main_disc_count": main.get("main_disc_count"), "main_disc_source": main.get("source"),
             "track_artists": album.get("track_artists") or [], "track_sections": album.get("track_sections") or [],
+            "disc_names": album.get("disc_names") or [],
             "signals": list(album.get("signals") or []),
             # Discogs did not answer: a fresh retry schedule starts now.
             "discogs_section_first_failed_at": observed.isoformat() if unavailable else None,
@@ -858,12 +859,13 @@ _GROUP_EDITIONS_BATCH = """
 _GROUP_EDITIONS_ALBUMS = """
     select decision.release_group_mbid::text, decision.release_mbid::text, albums.id, albums.title,
            albums.release_year as year, albums.artist_id, artists.name as local_name,
-           remote.canonical_name, album_tracks.tracks
+           remote.canonical_name, album_tracks.tracks, groups.first_release_date
     from library.local_album_musicbrainz_releases decision
     join library.local_albums albums
       on albums.library_id = decision.library_id and albums.album_key = decision.album_key
     join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
     left join integration.musicbrainz_artists remote on remote.mbid = decision.artist_mbid
+    left join integration.musicbrainz_release_groups groups on groups.mbid = decision.release_group_mbid
     join lateral (
       select json_agg(json_build_object(
                'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
@@ -1341,7 +1343,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
       cross join jsonb_to_recordset(%(rows)s::jsonb) as rows(
         local_album_id bigint, state text, artist_mbid uuid, release_group_mbid uuid, release_mbid uuid,
         original_release_mbid uuid, disc_position integer, diagnostic text, main_disc_count integer,
-        main_disc_source text, track_artists jsonb, track_sections jsonb, signals text[],
+        main_disc_source text, track_artists jsonb, track_sections jsonb, disc_names jsonb, signals text[],
         discogs_section_first_failed_at timestamptz, discogs_section_retry_at timestamptz,
         match_quality text, track_pairing jsonb, track_order_differs boolean,
         original_year smallint, edition_year smallint, edition_kind text)
@@ -1351,8 +1353,8 @@ _REPLACE_ALBUMS = _active_library_cte() + """
     ), stored as (
       insert into library.local_album_musicbrainz_releases (
         library_id, album_key, state, artist_mbid, release_group_mbid, release_mbid, original_release_mbid,
-        disc_position, diagnostic, main_disc_count, main_disc_source, track_artists, track_sections, signals,
-        discogs_section_attempts, discogs_section_first_failed_at, discogs_section_retry_at,
+        disc_position, diagnostic, main_disc_count, main_disc_source, track_artists, track_sections, disc_names,
+        signals, discogs_section_attempts, discogs_section_first_failed_at, discogs_section_retry_at,
         match_quality, track_pairing, track_order_differs, original_year, edition_year, edition_kind,
         decision_source, matcher_version, observed_at, created_at, updated_at)
       select incoming.library_id, incoming.album_key, incoming.state,
@@ -1360,7 +1362,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
              incoming.release_group_mbid, incoming.release_mbid, incoming.original_release_mbid,
              incoming.disc_position, incoming.diagnostic, incoming.main_disc_count, incoming.main_disc_source,
              coalesce(incoming.track_artists, '[]'::jsonb), coalesce(incoming.track_sections, '[]'::jsonb),
-             coalesce(incoming.signals, '{}'::text[]),
+             coalesce(incoming.disc_names, '[]'::jsonb), coalesce(incoming.signals, '{}'::text[]),
              case when incoming.discogs_section_first_failed_at is null then 0 else 1 end,
              incoming.discogs_section_first_failed_at, incoming.discogs_section_retry_at,
              incoming.match_quality, coalesce(incoming.track_pairing, '[]'::jsonb),
@@ -1379,7 +1381,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
             when excluded.discogs_section_attempts > 0
              and library.local_album_musicbrainz_releases.release_mbid = excluded.release_mbid
             then library.local_album_musicbrainz_releases.track_sections else excluded.track_sections end,
-          discogs_section_attempts = excluded.discogs_section_attempts,
+          disc_names = excluded.disc_names, discogs_section_attempts = excluded.discogs_section_attempts,
           discogs_section_first_failed_at = excluded.discogs_section_first_failed_at,
           discogs_section_retry_at = excluded.discogs_section_retry_at,
           match_quality = excluded.match_quality, track_pairing = excluded.track_pairing,
@@ -1389,15 +1391,22 @@ _REPLACE_ALBUMS = _active_library_cte() + """
           observed_at = excluded.observed_at, updated_at = excluded.updated_at
       where library.local_album_musicbrainz_releases.decision_source <> 'manual'
       returning library_id, album_key, release_group_mbid, diagnostic
+    ), wanted as (
+      -- "MusicBrainz has no info" (S5): no release of the artist has this album's title; or its
+      -- release lists a heading as a track. An owner's manual decision is never stored here, so
+      -- it never raises a flag.
+      select library_id, album_key,
+             case when release_group_mbid is null and diagnostic = 'no_title_match' then 'missing_from_musicbrainz'
+                  when diagnostic = 'musicbrainz_tracklist_malformed' then diagnostic end as reason
+      from stored
     ), flagged as (
-      -- "MusicBrainz has no info" (S5): no release of the artist has this album's title. An
-      -- owner's manual decision is never stored here, so it never raises a flag.
       insert into library.musicbrainz_contribution_flags (
         library_id, target_kind, album_key, source, reason, created_at, updated_at)
-      select library_id, 'album', album_key, 'automatic', 'missing_from_musicbrainz',
-             %(observed_at)s, %(observed_at)s
-      from stored where release_group_mbid is null and diagnostic = 'no_title_match'
-      on conflict (library_id, album_key, source) where target_kind = 'album' do nothing
+      select library_id, 'album', album_key, 'automatic', reason, %(observed_at)s, %(observed_at)s
+      from wanted where reason is not null
+      on conflict (library_id, album_key, source) where target_kind = 'album' do update
+      set reason = excluded.reason, updated_at = excluded.updated_at
+      where library.musicbrainz_contribution_flags.reason is distinct from excluded.reason
       returning 1
     ), cleared as (
       -- Cleared once the album resolves; the owner's own flags (source manual) stay.

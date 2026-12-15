@@ -21,7 +21,7 @@ from music_app.services.musicbrainz_release_identity_postgres import EnrichmentJ
 JOB_KIND = "album_discogs_lookup"
 # A matched band has no release of this title. "Waiting" (budget_exhausted) and a copy of another
 # local album's tracks (duplicate) are never asked.
-LOOKUP_DIAGNOSTICS = ("no_title_match",)
+LOOKUP_DIAGNOSTICS = ("no_title_match", "musicbrainz_tracklist_malformed")
 # An artist MusicBrainz is unsure of: its automatic match is ambiguous, in conflict, waiting for
 # review or not made.
 _UNSURE_ARTIST = """coalesce(matches.decision_source = 'automatic'

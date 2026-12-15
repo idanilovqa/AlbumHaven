@@ -494,13 +494,15 @@ class MusicBrainzClient:
         return {"classification": "complete", "titles": titles, "groups": release_groups}
 
     def search_releases(self, title: object, *, credit_name: object = None, phrase: bool = True,
-                        limit: int = 25) -> JsonDict:
+                        limit: int = 25, as_credited: bool = False, fuzzy: bool = False) -> JsonDict:
         """Releases titled like a local album, with their artist credits.
 
-        With ``credit_name`` the search also requires that credited name, which
-        reaches an artist known under another name ("3 Crows" on Chris Buck).
-        ``phrase=False`` searches the escaped words instead: the index reads
-        "It's" as "its", so a phrase can miss a title the words still find.
+        With ``credit_name`` the search also requires that name: by default as a credited
+        artist's own name (``artistname``), which reaches an artist known under another name
+        ("3 Crows" on Chris Buck); ``as_credited``, as the credit prints it (``artist``), which
+        reaches an artist whose own name is written otherwise. ``fuzzy`` asks for the name's
+        words with typos allowed. ``phrase=False`` searches the escaped words instead: the
+        index reads "It's" as "its", so a phrase can miss a title the words still find.
         """
         query_title = _text(title)
         if not query_title:
@@ -511,7 +513,9 @@ class MusicBrainzClient:
 
         query_text = field("release", query_title)
         if _text(credit_name):
-            query_text += " AND " + field("artistname", _text(credit_name))
+            name_field = "artist" if as_credited else "artistname"
+            typo_words = " ".join(f"{word}~" for word in _plain_artist_query(_text(credit_name)).split())
+            query_text += " AND " + (f"{name_field}:({typo_words})" if fuzzy else field(name_field, _text(credit_name)))
         query = urllib.parse.urlencode({"query": query_text, "fmt": "json", "limit": max(1, min(int(limit), 100))})
         payload, transport = self.get_json(f"{self.base_url}/release/?{query}", self.user_agent)
         if not isinstance(payload, dict):
@@ -863,7 +867,8 @@ class MusicBrainzClient:
 
     def lookup_release_transliteration(self, release_mbid: object) -> JsonDict:
         """The Latin pseudo-release holding a release's transliterated tracklist (S7), or None,
-        and the release's MusicBrainz language ("jpn"; "" when it gives none)."""
+        the release's MusicBrainz language ("jpn"; "" when it gives none) and, for a
+        pseudo-release, the releases whose tracklist it translates (``translates``)."""
         normalized = _valid_mbid(release_mbid)
         if not normalized:
             return {"classification": "invalid_request"}
@@ -873,8 +878,13 @@ class MusicBrainzClient:
             return {"classification": _transport_classification(transport), "transport": transport}
         representation = payload.get("text-representation")
         language = _text(representation.get("language")) if isinstance(representation, dict) else ""
+        translates = sorted({_valid_mbid(relation["release"].get("id"))
+                             for relation in payload.get("relations") or []
+                             if isinstance(relation, dict) and relation.get("type") == "transl-tracklisting"
+                             and relation.get("direction") == "backward" and isinstance(relation.get("release"), dict)
+                             and _valid_mbid(relation["release"].get("id"))})
         return {"classification": "complete", "transliteration_mbid": latin_transliteration_id(payload),
-                "language": language if re.fullmatch(r"[a-z]{3}", language) else ""}
+                "language": language if re.fullmatch(r"[a-z]{3}", language) else "", "translates": translates}
 
     def search_artists(self, name: object, *, phrase: bool = True, max_pages: int | None = None) -> JsonDict:
         """Search by exact phrase, or with ``phrase=False`` by escaped plain terms.

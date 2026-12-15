@@ -19,7 +19,7 @@ from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumRele
 from music_app.services.tracklist_sections import (
     discogs_sections,
     local_discs,
-    musicbrainz_sections,
+    musicbrainz_disc_names,
     section_retry_at,
     wants_discogs_sections,
 )
@@ -112,39 +112,29 @@ def test_alien_style_cd_names_on_a_real_multi_disc_release_stay_discs():
     discogs = ([{"disc": 1, "section": "CD 1: Alien"}] * 10 + [{"disc": 2, "section": "CD 2: Alien Live"}] * 8)
     assert discogs_sections(local, discogs) == []
     release = {"media": [_medium(10, title="Alien"), _medium(8, title="Alien Live", position=2)]}
-    assert musicbrainz_sections(local, release) == []
+    assert musicbrainz_disc_names(release) == [{"position": 1, "name": "Alien"}, {"position": 2, "name": "Alien Live"}]
 
 
 def test_tracks_that_differ_from_the_release_get_no_sections():
     tracks = _discogs().release(663181)["release"]["tracks"]
     assert discogs_sections(local_discs(_tracks(12)), tracks) == []
-    assert musicbrainz_sections(local_discs(_tracks(12)), {"media": [_medium(8), _medium(5, title=SECTION)]}) == []
 
 
 # MusicBrainz medium titles ---------------------------------------------------------------
 
-def test_musicbrainz_medium_titles_of_media_on_one_local_disc_are_sections():
-    release = {"media": [_medium(8), _medium(5, title=SECTION, position=2)]}
-    assert musicbrainz_sections(local_discs(_tracks(13)), release) == DISSECTION_SECTIONS
+def test_medium_titles_of_a_multi_medium_release_are_its_disc_names_the_first_included():
+    # Owner: "CD: Verse" and "CD: Chorus" are CD names, never sub-sections, whatever the local discs.
+    release = {"media": [_medium(13, title="Verse"), _medium(10, title="Chorus", position=2)]}
+    assert musicbrainz_disc_names(release) == [{"position": 1, "name": "Verse"}, {"position": 2, "name": "Chorus"}]
+    assert musicbrainz_disc_names({"media": [_medium(7, title="Act One"), _medium(5, position=2)]}) == [
+        {"position": 1, "name": "Act One"}]
 
 
-def test_every_titled_medium_on_one_local_disc_is_a_section_the_first_included():
-    release = {"media": [_medium(7, title="Part One"), _medium(5, title="Part Two", position=2)]}
-    assert musicbrainz_sections(local_discs(_tracks(12)), release) == [
-        {"disc_number": 1, "track_number": number, "section": "Part One" if number <= 7 else "Part Two"}
-        for number in range(1, 13)]
+def test_a_single_medium_or_a_bare_cd_number_names_no_disc():
+    assert musicbrainz_disc_names({"media": [_medium(13, title="Verse")]}) == []
+    assert musicbrainz_disc_names({"media": [_medium(8, title="CD 1"), _medium(5, title="Disc 2", position=2)]}) == []
+    assert musicbrainz_disc_names(None) == []
 
-
-
-def test_a_local_disc_with_repeated_track_numbers_is_two_discs_and_gets_no_media_sections():
-    """Acceptance 2026-12-13: a second CD tagged with no disc number counts as disc 1, so 13 + 10
-    tracks looked like one disc and the CD's title became a sub-section over the wrong tracks."""
-    tagged = _tracks(13)
-    untagged = [{**track, "disc_number": None} for track in _tracks(10, prefix="Score")]
-    release = {"media": [_medium(13, title="Kestova Songs"), _medium(10, title="Kestova Score", position=2)]}
-    assert musicbrainz_sections(local_discs(tagged + untagged), release) == []
-    # The negative: once tagged as disc 2, it is a real CD, never a section either.
-    assert musicbrainz_sections(local_discs(tagged + [{**track, "disc_number": 2} for track in untagged]), release) == []
 
 # When Discogs is asked ------------------------------------------------------------------
 
@@ -195,7 +185,7 @@ def _process(monkeypatch, *, title=DISSECTION_TITLE, media=None, discogs=None, r
     monkeypatch.setattr(release_identity, "resolve_album_releases", lambda context, client: {
         "classification": "complete", "release_groups": {}, "releases": {release_mbid: release},
         "albums": [{"local_album_id": 5, "local_title": title, "state": "release", "release_mbid": release_mbid,
-                    "track_sections": musicbrainz_sections(local_discs(_tracks(13)), release)}]})
+                    "track_sections": []}]})
     repository, mb_calls = _Repository(title, tracks or _tracks(13)), []
     MusicBrainzAlbumReleaseProcessor(repository=repository, client=_musicbrainz(mb_calls), discogs=discogs,
                                      now=lambda: NOW).process_next(worker_id="w")

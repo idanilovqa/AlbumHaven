@@ -89,3 +89,33 @@ def test_an_owner_decided_album_never_gets_the_automatic_flag(monkeypatch):
     _run(monkeypatch, repository, ids, _outcome)
 
     assert _flags(setup_url) == []
+
+
+def _malformed(context):
+    """Harbor Field's release lists a heading as a track."""
+    result = _outcome(context)
+    for album in result["albums"]:
+        if album["local_title"] == "Harbor Field":
+            album.update(diagnostic="musicbrainz_tracklist_malformed")
+    return result
+
+
+def test_a_malformed_musicbrainz_tracklist_flags_the_album_and_asks_discogs_until_it_resolves(monkeypatch):
+    from music_app.services.musicbrainz_album_discogs_lookup_postgres import AlbumDiscogsLookupPostgresRepository
+
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _run(monkeypatch, repository, ids, _malformed)
+
+    assert _flags(setup_url) == [("rel-else", "automatic", "missing_from_musicbrainz"),
+                                 ("rel-harbor", "automatic", "musicbrainz_tracklist_malformed")]
+    lookups = AlbumDiscogsLookupPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    lookups.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"])
+    job = lookups.claim_due_job(worker_id="w", now=NOW, lease_duration=timedelta(minutes=10))
+    asked = {album["album_key"]: album["reason"] for album in lookups.load_albums(
+        job_id=job["id"], worker_id="w", limit=20, observed_at=NOW)}
+    assert asked.get("rel-harbor") == "musicbrainz_tracklist_malformed"
+
+    _run(monkeypatch, repository, ids, _resolved, at=NOW + timedelta(days=1))
+    assert ("rel-harbor", "automatic", "musicbrainz_tracklist_malformed") in _flags(setup_url), \
+        "its flag stays until the album resolves"

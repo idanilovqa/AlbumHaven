@@ -325,7 +325,68 @@ def _volume(title: object) -> tuple[int | None, str]:
     return int(number), " ".join((folded[:match.start()] + folded[match.end():]).split())
 
 
+# A franchise's number between its name and the album's subtitle: "… Episode V: The Harbor …".
+_FRANCHISE_NUMBER = re.compile(r"\s*\b(?:episode|part|pt)\.?\s+(?:\d{1,2}|[ivx]{1,5})\b(?=\s*[:\-–—]\s*\w)",
+                               re.IGNORECASE)
+
+
+def _name_before_subtitle(title: object) -> str | None:
+    """The name before a title's subtitle ("Sky Vela" of "Sky Vela: The Harbor"), or None."""
+    raw = _BRACKETS.sub(" ", str(title or ""))
+    for separator in _SUBTITLE_SEPARATORS:
+        name, _, subtitle = raw.partition(separator)
+        if subtitle.strip() and name.strip():
+            return name
+    return None
+
+
+_PART_NUMBER = re.compile(r"^part (\d{1,2})$")
+
+
+def _title_parts(title: object) -> list[str]:
+    """A title's parts between its subtitle separators, folded, part markers as digits."""
+    raw = _BRACKETS.sub(" ", str(title or ""))
+    pattern = "|".join(re.escape(separator) for separator in _SUBTITLE_SEPARATORS)
+    return sorted(part for part in (part_form(fold(piece)) for piece in re.split(pattern, raw)) if part)
+
+
+def _reordered_agreement(local_title: object, remote_title: object) -> str | None:
+    """"exact" for the same parts in another order ("Vela: Part Two - The Harbor", "The Harbor –
+    Vela: Part Two"); "different" when only their part numbers differ; else None."""
+    mine, theirs = _title_parts(local_title), _title_parts(remote_title)
+    if len(mine) < 2 or len(theirs) < 2:
+        return None
+    if mine == theirs:
+        return "exact"
+    numbers = [[part for part in parts if _PART_NUMBER.match(part)] for parts in (mine, theirs)]
+    rests = [[part for part in parts if not _PART_NUMBER.match(part)] for parts in (mine, theirs)]
+    return "different" if all(numbers) and rests[0] == rests[1] and rests[0] else None
+
+
 def _agreement(local: set[str], local_title: object, remote: set[str], remote_title: object) -> str | None:
+    """As ``_numbered_agreement``; but two titles agreeing only by the name before their two
+    subtitles ("Sky Vela: Return of the Harbor", "Sky Vela: The Harbor Strikes Back") are two
+    albums of one series, never exact; one title that is the other with a further subtitle is not. A franchise number before a subtitle is no volume when
+    only one title prints it: "Sky Vela Episode V: The Harbor" is "Sky Vela: The Harbor". The same
+    parts in another order are the same title."""
+    reordered = _reordered_agreement(local_title, remote_title)
+    if reordered:
+        return "exact" if reordered == "exact" else None
+    local_bare, remote_bare = (_FRANCHISE_NUMBER.sub("", str(title or "")) for title in (local_title, remote_title))
+    if (local_bare == str(local_title or "")) != (remote_bare == str(remote_title or "")) \
+            and fold(_BRACKETS.sub(" ", local_bare)) == fold(_BRACKETS.sub(" ", remote_bare)):
+        return "exact"
+    agreement = _numbered_agreement(local, local_title, remote, remote_title)
+    names = [_name_before_subtitle(title) for title in (local_title, remote_title)]
+    mine, theirs = set(_title_parts(local_title)), set(_title_parts(remote_title))
+    if agreement == "exact" and all(names) and not (mine <= theirs or theirs <= mine) \
+            and not (local - title_keys(names[0])) & (remote - title_keys(names[1])):
+        return "partial"
+    return agreement
+
+
+def _numbered_agreement(local: set[str], local_title: object, remote: set[str],
+                        remote_title: object) -> str | None:
     """A volume never agrees with another volume (Vol. I is not II); a title with a volume
     number and one without agree at most as "partial" (the series, not this volume)."""
     (mine, local_rest), (theirs, remote_rest) = _volume(local_title), _volume(remote_title)
@@ -423,16 +484,23 @@ def _track_title_forms(title: object) -> set[str]:
     return forms - {"", _SPACELESS}
 
 
-# A part marker in any form: "Pt.1", "pt. I", "Part 1" (folded "pt 1", "pt i", "part 1").
-_PART_MARKER = re.compile(r"\b(?:pt|part)\s+(\d{1,2}|[ivx]{1,5})\b")
+# A part marker in any form: "Pt.1", "pt. I", "Part 1", "Part One" (folded "pt 1", "pt i", "part 1",
+# "part one").
 _ROMAN = {numeral: str(number) for number, numeral in enumerate(
     "i ii iii iv v vi vii viii ix x xi xii xiii xiv xv xvi xvii xviii xix xx".split(), start=1)}
+_WORDS = "one two three four five six seven eight nine ten eleven twelve".split()
+_ROMAN |= {word: str(number) for number, word in enumerate(_WORDS, start=1)}
+# A digit may follow the marker directly ("pt1"); a numeral or word needs the space ("Parti" is no part).
+_PART_MARKER = re.compile(r"\b(?:pt|part)(?:\s*(\d{1,2})|\s+([ivx]{1,5}|" + "|".join(_WORDS) + r"))\b")
 
 
 def part_form(folded: str) -> str:
     """A folded title with its part markers in one form, wherever the brackets and comma put
     them: "Barque (Amduat), Pt.1" and "Barque (Amduat pt. I)" are both "barque amduat part 1"."""
-    return _PART_MARKER.sub(lambda match: "part " + _ROMAN.get(match.group(1), match.group(1).lstrip("0")), folded)
+    def marker(match: re.Match) -> str:
+        number = match.group(1) or match.group(2)
+        return "part " + _ROMAN.get(number, number.lstrip("0"))
+    return _PART_MARKER.sub(marker, folded)
 
 
 # Words that name a version of a song rather than another song.

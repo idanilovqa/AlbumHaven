@@ -10,7 +10,8 @@ within the matcher's 3 seconds, only when that length fits one track and that tr
 alone, and never when its title names a part or version of another release song. A misnamed
 file that fits no single track leaves the album ambiguous.
 
-- ``order_exact``: every pair is at its own position; nothing to store.
+- ``order_exact``: every pair is at its own position; nothing to store, unless one flat folder
+  holds a release on several discs (every pair is stored, for each track's disc).
 - ``reordered``: every track paired, some elsewhere; the pairing is stored.
 - ``ambiguous``: a track could not be paired with certainty; the pairing is not trusted.
 """
@@ -72,6 +73,21 @@ def _difference(local: dict[str, object], remote: dict[str, object]) -> float | 
 def _fits(local: dict[str, object], remote: dict[str, object], offset: float = 0) -> bool:
     difference = _difference(local, remote)
     return difference is not None and abs(difference - offset) <= _LENGTH_TOLERANCE_SECONDS
+
+
+def lengths_agree_in_place(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
+    """Tracks already known to be the same, place by place, by the "durations" rule with a title
+    pair's tolerance: nearly all (80 %) within 3 s or 3 % (another transfer's speed), none past
+    15 s, every length known on both sides."""
+    if not local_tracks or len(local_tracks) != len(remote_tracks):
+        return False
+    differences = [(_difference(local, remote), float(remote.get("length") or 0) / 1000)
+                   for local, remote in zip(local_tracks, remote_tracks)]
+    if any(difference is None for difference, _length in differences):
+        return False
+    close = sum(abs(difference) <= max(_LENGTH_TOLERANCE_SECONDS, _TITLED_LENGTH_SHARE * length)
+                for difference, length in differences)
+    return close >= 0.8 * len(differences) and max(abs(difference) for difference, _length in differences) <= 15
 
 
 def same_tracklist(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
@@ -165,11 +181,14 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
         return {"quality": "ambiguous", "pairing": [], "aligned": aligned, "unpaired": unpaired}
     quality = "order_exact" if all(local == other for local, other in pairs.items()) else "reordered"
     untagged = untagged_disc(track.get("disc_number") for track in local_tracks)
-    return {"quality": quality, "aligned": aligned, "unpaired": unpaired, "pairing": [
-        {"disc_number": local_disc_number(local_tracks[index].get("disc_number"), untagged),
-         "track_number": int(local_tracks[index].get("track_number") or 0),
-         "release_disc": remote[other]["release_disc"], "release_position": remote[other]["release_position"]}
-        for index, other in sorted(pairs.items())] if quality == "reordered" or every_pair else []}
+    pairing = [{"disc_number": local_disc_number(local_tracks[index].get("disc_number"), untagged),
+                "track_number": int(local_tracks[index].get("track_number") or 0),
+                "release_disc": remote[other]["release_disc"], "release_position": remote[other]["release_position"]}
+               for index, other in sorted(pairs.items())]
+    # One flat folder of a release on several discs: every pair, so each track's disc can be proposed.
+    flat = len({item["disc_number"] for item in pairing}) == 1 and len({item["release_disc"] for item in pairing}) > 1
+    return {"quality": quality, "aligned": aligned, "unpaired": unpaired,
+            "pairing": pairing if quality == "reordered" or every_pair or flat else []}
 
 
 def track_order_proposals(pairing: list[dict[str, object]], *, one_disc: bool) -> list[dict[str, object]]:

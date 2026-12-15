@@ -17,6 +17,10 @@ from urllib.parse import urlparse
 import pytest
 
 from tests.e2e.support import localPostgresGuard
+from tests.py import xdist_workers
+
+# Before anything reads them: an xdist worker's Postgres targets are its own.
+xdist_workers.apply_worker_environment()
 
 # Before any test or app module can connect: a local run reaches only a throwaway cluster it names.
 if not localPostgresGuard.is_github_actions():
@@ -437,6 +441,7 @@ def _cleanup_generated_pytest_root(config: pytest.Config) -> None:
 @pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     _report_pytest_cleanup("phase-sessionfinish-start")
+    xdist_workers.merge_worker_evidence()
     _cleanup_generated_pytest_root(session.config)
     _report_pytest_cleanup("phase-sessionfinish-end")
 

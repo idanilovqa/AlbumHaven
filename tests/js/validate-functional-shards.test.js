@@ -1284,6 +1284,8 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
       caseMatrix: matrix,
       // Grouping alone: the committed known-polluter list isolates its own cases (tested apart).
       knownPolluters: { schemaVersion: 1, enforced: false, entries: [] },
+      // Likewise the committed first-start list, which starts its cases on their own image (tested apart).
+      firstStartCases: new Set(),
       provesSettledStart: false,
       env: {
         RUNNER_TEMP: runnerTemp,

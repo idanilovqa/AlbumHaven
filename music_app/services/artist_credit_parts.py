@@ -62,7 +62,8 @@ def credit_artists_sql(credit: str, library_id: str) -> str:
     return f"""(select jsonb_object_agg(credited.mbid, linked.name)
             from (select distinct part ->> 'artist_mbid' as mbid
                   from jsonb_array_elements({credit}) part
-                  where jsonb_array_length({credit}) > 1 and part ->> 'artist_mbid' is not null) credited
+                  where jsonb_array_length({credit}) > 1
+                    and part ->> 'artist_mbid' ~* '^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$') credited
             cross join lateral (
               select artists.name
               from library.local_artist_musicbrainz_matches matches

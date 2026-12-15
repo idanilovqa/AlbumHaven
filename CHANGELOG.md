@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.99 - 2026-12-15
+
+- Tests only, no change to the app: the Android shell's handshake smoke test now keeps only the app's answer to its own handshake. Before, a playback or update event that the app sent right after the answer could replace it before the test read it, so the test failed now and then with "No value for ok".
+
 ## 0.12.98 - 2026-12-15
 
 - Searching for an artist while a scan runs no longer stalls the page as long. Each search used to copy the whole Artist Tree twice, once when the search started and again when it was cleared, so the browser had to clean up several megabytes of copies, sometimes in the middle of the next search. On a library with about 6,300 artists, each search allocated about 1.3 MB instead of about 0.5 MB. The search now keeps the tree it saved and gives it back as it was. A search that ends on an artist missing from that tree still puts the artist at the top of the restored tree.

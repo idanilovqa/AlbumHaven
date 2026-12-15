@@ -606,9 +606,31 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
                 if len(pairs) >= 3 and all(abs(a - b) <= 3 for a, b in pairs) \
                         or abs(sum(local_lengths) - sum(remote_lengths)) <= 0.02 * sum(remote_lengths):
                     signals.add("durations")
+        if "track_count" not in signals and _incomplete(local_tracks, remote_tracks):
+            signals |= {"incomplete", "track_list", "durations"}
         if not signals & {"track_list", "durations"}:
             signals.add("tracks_differ")
     return signals
+
+
+def _incomplete(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
+    """A few tracks of a longer release (owner: decide it, mark the album incomplete): two
+    files or more, each in its own place of the release, within 3 s of its length, every word
+    of its title in that track's title ("Intro - Low Tide" is "Low Tide (intro) (live)").
+    One file never decides an album."""
+    if not 2 <= len(local_tracks) < len(remote_tracks):
+        return False
+    for track in local_tracks:
+        place = int(track.get("track_number") or 0)
+        if int(track.get("disc_number") or 1) != 1 or not 1 <= place <= len(remote_tracks):
+            return False
+        remote = remote_tracks[place - 1]
+        seconds, length = float(track.get("duration_seconds") or 0), float(remote.get("length") or 0) / 1000
+        words = fold(track.get("title")).split()
+        if not (seconds and length and abs(seconds - length) <= 3 and words) \
+                or not all(word in _compact(fold(remote.get("title"))) for word in words):
+            return False
+    return True
 
 
 def _misspelt_with_its_length(local: dict[str, object], remote: dict[str, object]) -> bool:

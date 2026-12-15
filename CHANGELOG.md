@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.94 - 2026-12-14
+
+- The cover lookup's artist-website step now uses the configured MusicBrainz address (`MUSICBRAINZ_BASE_URL`) and web-search addresses (`BING_SEARCH_BASE_URL`, `DUCKDUCKGO_SEARCH_BASE_URL`), the same ones the other cover providers already use. Genius album discovery does too. Before, these steps always called musicbrainz.org, bing.com and duckduckgo.com, ignoring a self-hosted MusicBrainz mirror. With the default settings nothing changes.
+
 ## 0.12.90 - 2026-12-14
 
 - Phone: going Back from an album to the gallery now returns to exactly the place you left. Occasionally it came back about 50 pixels off and stayed that way until you scrolled.

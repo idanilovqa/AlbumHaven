@@ -188,7 +188,7 @@
     let unreachableAt = 0;
     // The Android app's tabs opened from a kept page, by client id, with the build that page loads.
     const openedFromCopy = new Map();
-    // The build the server last named on its data; a different one is handled once (serverBuild).
+    // The build the server last named on its data; kept pages of another build go once (serverBuild).
     let serverVersion = '';
 
     // Work that continues after the answer; a storage failure only means nothing is kept.
@@ -478,7 +478,7 @@
       if (mode === 'web' || throughHistory) return pageAnswer(await serverFirst(url, event));
       const copy = await readCopy(url);
       if (!copy) return pageAnswer(await fetchPage(url, { running: true }, event));
-      if (event?.resultingClientId && copy.version !== serverVersion) openedFromCopy.set(event.resultingClientId, copy.version);
+      if (event?.resultingClientId) openedFromCopy.set(event.resultingClientId, copy.version);
       return pageAnswer(shown(copy));
     }
 
@@ -486,12 +486,21 @@
     // page of the previous build, which only a save of that same address would replace (owner,
     // 2026-12-14: the app kept the drawer of the build before). The first data the server answers
     // names its build; when that differs, kept pages of other builds go, and each tab opened from
-    // one loads once more from the server, which keeps the new page. Once per build and worker.
+    // one loads once more from the server, which keeps the new page. A worker still running from
+    // before the deploy knows only the old build, so every tab opened from a copy is checked.
     async function serverBuild(version) {
-      if (mode !== 'app' || !version || version === serverVersion) return;
-      serverVersion = version;
+      if (mode !== 'app' || !version) return;
       const outdated = Array.from(openedFromCopy).filter(([, kept]) => kept !== version).map(([id]) => id);
       openedFromCopy.clear();
+      if (version !== serverVersion) await dropOtherBuilds(version);
+      for (const id of outdated) {
+        const client = await clients?.get(id);
+        if (client?.navigate) await quietly(client.navigate(client.url));
+      }
+    }
+
+    async function dropOtherBuilds(version) {
+      serverVersion = version;
       await exclusive(async () => {
         const target = await accountCache();
         if (!target) return;
@@ -504,10 +513,6 @@
         }
         await writeMeta(target.cache, meta);
       });
-      for (const id of outdated) {
-        const client = await clients?.get(id);
-        if (client?.navigate) await quietly(client.navigate(client.url));
-      }
     }
 
     // [answered]'s outcome, or NO_ANSWER once it has had none for noAnswerMs ([firstWaitMs] the first

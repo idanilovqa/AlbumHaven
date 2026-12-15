@@ -208,7 +208,8 @@ _ALBUM_KEYS_SQL = _active_library_cte() + """
     where albums.id = any(%(album_ids)s::bigint[]);
 """
 
-# The "Remote info update needed" reasons the comparison finds in a release, first wins (owner, 2026-12-15).
+# The "Remote info update needed" reasons the comparison finds in a release (owner, 2026-12-15), each its own
+# flag row (0415); other owners' reasons are rows of their own, never touched here.
 _COMPARED_FLAG_REASONS = "('credit_repeats_artist', 'part_number_style')"
 # Stored results whose album is no longer compared (within the refreshed albums), and its flag.
 _PRUNE_SQL = _active_library_cte() + f"""
@@ -243,7 +244,7 @@ _STORE_SQL = f"""
       select * from jsonb_to_recordset(%(albums)s::jsonb) as rows(
         library_id bigint, album_key text, signature text, release_mbid uuid, source text,
         discogs_release_id bigint, correction_count integer, auto_count integer, review_count integer,
-        review_whole boolean, remote_update_reason text)
+        review_whole boolean, remote_update_reasons text[])
     ), cleared as (
       -- The key arrays reach the album index; a join to the record set alone scans every row.
       delete from library.local_album_musicbrainz_correction_rows correction
@@ -264,22 +265,20 @@ _STORE_SQL = f"""
           review_count = excluded.review_count, review_whole = excluded.review_whole,
           computed_at = excluded.computed_at
     ), flagged as (
-      -- "MBID: Remote info update needed" for what the comparison found in the release (owner, 2026-12-15). An
-      -- album keeps one automatic flag: another owner's reason (MBID Info's) is never replaced.
-      insert into library.musicbrainz_contribution_flags as flags (
+      -- "MBID: Remote info update needed", one row per reason the comparison found in the release.
+      insert into library.musicbrainz_contribution_flags (
         library_id, target_kind, album_key, source, reason, created_at, updated_at)
-      select library_id, 'album', album_key, 'automatic', remote_update_reason, %(now)s, %(now)s
-      from incoming where remote_update_reason is not null
-      on conflict (library_id, album_key, source) where target_kind = 'album' do update
-      set reason = excluded.reason, updated_at = excluded.updated_at
-      where flags.reason in {_COMPARED_FLAG_REASONS} and flags.reason <> excluded.reason
+      select incoming.library_id, 'album', incoming.album_key, 'automatic', found.reason, %(now)s, %(now)s
+      from incoming cross join lateral unnest(incoming.remote_update_reasons) as found(reason)
+      on conflict (library_id, album_key, source, reason) where target_kind = 'album' do nothing
     ), unflagged as (
+      -- The comparison's own reasons it no longer finds.
       delete from library.musicbrainz_contribution_flags flags
       using incoming
       where flags.library_id = any(%(library_ids)s::bigint[]) and flags.album_key = any(%(album_keys)s::text[])
         and flags.library_id = incoming.library_id and flags.album_key = incoming.album_key
         and flags.target_kind = 'album' and flags.source = 'automatic' and flags.reason in {_COMPARED_FLAG_REASONS}
-        and incoming.remote_update_reason is null
+        and not flags.reason = any(incoming.remote_update_reasons)
     )
     select 1;
 """
@@ -667,12 +666,12 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
                          approved: frozenset[tuple] | set[tuple] = frozenset()) -> dict[str, object]:
     """Compare one album as the compare query returns it, with its Tag exceptions and approved
     changes: a release group match by its year alone, a Discogs release as a MusicBrainz one. Either
-    release's credits are read collapsed. ``remote_update_reason`` names what MusicBrainz should fix, if
-    anything: a credit repeating an artist, else (MusicBrainz only) a suite's parts numbered bare."""
+    release's credits are read collapsed. ``remote_update_reasons`` name what the source should fix: a credit
+    repeating an artist, and (MusicBrainz only) a suite's parts numbered bare."""
     if row.get("state") == "release_group" and row.get("discogs_release_id") is None:
         return {**compare_album({"proposals": [proposal for proposal in _json(row.get("proposals")) or []
                                                if proposal.get("field") == "year"], "exceptions": exceptions,
-                                 "approved": approved}), "remote_update_reason": None}
+                                 "approved": approved}), "remote_update_reasons": []}
     if row.get("discogs_release_id") is not None:
         remote = discogs_remote({"title": row.get("discogs_title"), "tracks": _json(row.get("discogs_tracks")),
                                  "artists": _json(row.get("discogs_artists"))})
@@ -687,10 +686,10 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         **remote, **release, **local, "title": row.get("title"), "artist_name": row.get("artist_name"),
         "release_credit": credited_album_artist(release["release_credit_parts"]) or None,
         "tracks": _json(row.get("tracks")) or [], "exceptions": exceptions, "approved": approved})
-    reason = ("credit_repeats_artist" if release["credit_repeats_artist"]
-              else "part_number_style" if row.get("discogs_release_id") is None and numbers_parts_bare(remote["media"])
-              else None)
-    return {**compared, "remote_update_reason": reason}
+    reasons = ["credit_repeats_artist"] if release["credit_repeats_artist"] else []
+    if row.get("discogs_release_id") is None and numbers_parts_bare(remote["media"]):
+        reasons.append("part_number_style")
+    return {**compared, "remote_update_reasons": reasons}
 
 
 # The shown rows of one album by its row id, for album details.
@@ -911,7 +910,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                            "discogs_release_id": signed.get("discogs_release_id"),
                            "correction_count": len(result["rows"]), "auto_count": auto,
                            "review_count": len(result["rows"]) - auto, "review_whole": result["review_whole"],
-                           "remote_update_reason": result["remote_update_reason"]})
+                           "remote_update_reasons": result["remote_update_reasons"]})
             rows.extend({**row, "library_id": signed["library_id"], "album_key": signed["album_key"]}
                         for row in result["rows"])
         if albums:

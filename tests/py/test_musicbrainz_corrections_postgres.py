@@ -1047,8 +1047,9 @@ def test_a_credit_repeating_its_artist_is_read_once_flagged_for_a_remote_update_
     assert flags() == []
 
 
-def test_a_suite_numbered_bare_flags_its_album_and_mbid_infos_own_reason_is_never_replaced(monkeypatch):
-    # Owner, 2026-12-15: MusicBrainz should name a suite's parts "Part 1", not "(1)". One automatic flag per album.
+def test_a_suite_numbered_bare_flags_its_album_beside_mbid_infos_own_reason(monkeypatch):
+    # -- needs Tag warnings' 0415: one flag row per (album, source, reason).
+    # Owner, 2026-12-15: MusicBrainz should name a suite's parts "Part 1", not "(1)".
     setup_url, repository, _ids = _corrections(monkeypatch)
     suite = [_medium(1, ("Suite (1)", "Amberline"), ("Suite (2)", "Amberline"))]
 
@@ -1056,7 +1057,7 @@ def test_a_suite_numbered_bare_flags_its_album_and_mbid_infos_own_reason_is_neve
         with isolatedPostgres._connect(setup_url) as connection:
             return [tuple(row.values()) for row in connection.execute(
                 "select album_key, reason from library.musicbrainz_contribution_flags where target_kind = 'album'"
-                " order by album_key").fetchall()]
+                " order by album_key, reason").fetchall()]
 
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update integration.musicbrainz_releases set media = %s,"
@@ -1065,11 +1066,19 @@ def test_a_suite_numbered_bare_flags_its_album_and_mbid_infos_own_reason_is_neve
     repository.refresh(observed_at=NOW)
     assert flags() == [("rel-cedar", "part_number_style")]
 
-    # MBID Info's reason stays, whatever the comparison finds.
+    # MBID Info's reason is its own row: the comparison adds and clears only its own reasons beside it.
     with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("update library.musicbrainz_contribution_flags set reason = 'musicbrainz_tracklist_malformed'")
+        connection.execute("insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source,"
+                           " reason, created_at, updated_at) select library_id, 'album', album_key, 'automatic',"
+                           " 'musicbrainz_tracklist_malformed', now(), now() from library.musicbrainz_contribution_flags")
         connection.execute("update integration.musicbrainz_releases set title = 'Amber Cedar Suite',"
                            " refreshed_at = refreshed_at + interval '2 minutes' where mbid = %s", (RELEASE,))
+    repository.refresh(observed_at=NOW)
+    assert flags() == [("rel-cedar", "musicbrainz_tracklist_malformed"), ("rel-cedar", "part_number_style")]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update integration.musicbrainz_releases set media = %s,"
+                           " refreshed_at = refreshed_at + interval '3 minutes' where mbid = %s",
+                           (json.dumps([_medium(1, ("Suite Part 1", "Amberline"), ("Suite Part 2", "Amberline"))]), RELEASE))
     repository.refresh(observed_at=NOW)
     assert flags() == [("rel-cedar", "musicbrainz_tracklist_malformed")]
 

@@ -562,6 +562,38 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         return {"checked": int(progress["checked_groups"]), "total": int(progress["total_groups"]),
                 "requeued": int(progress["requeued_artists"]), "completed": progress["completed_at"] is not None}
 
+    def release_group_tags_batch(self, *, limit: int, observed_at: datetime) -> dict[str, object] | None:
+        """The next keyed batch of the one-time release-group tags pass (0411): decided groups
+        stored without tags after the cursor. Starts the pass's row once; None once its
+        completion marker is set."""
+        params = {"limit": max(1, min(int(limit), 100)), "observed_at": _aware_utc(observed_at)}
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                connection.execute(_START_GROUP_TAGS_BACKFILL, params)
+                state = _row_mapping(connection.execute(_CLAIM_GROUP_TAGS_BACKFILL).fetchone())
+                if not state or state.get("completed_at") is not None:
+                    return None
+                groups = [str(_row_mapping(row)["release_group_mbid"]) for row in connection.execute(
+                    _GROUP_TAGS_BATCH, {**params, "library_id": state["library_id"],
+                                        "after": state.get("after_release_group_mbid")}).fetchall()]
+        return {"library_id": state["library_id"], "groups": groups}
+
+    def finish_release_group_tags_batch(self, *, library_id: int, groups: list[dict[str, object]], checked: int,
+                                        after: str | None, completed: bool, observed_at: datetime) -> dict[str, object]:
+        """Store the batch's looked-up groups as a resolve stores them (with their series) and move
+        the cursor, in one transaction. The pass's progress."""
+        observed = _aware_utc(observed_at)
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                for group in groups:
+                    connection.execute(_UPSERT_GROUP, _group_params(group, observed))
+                _replace_series(connection, groups, [], observed)
+                progress = _row_mapping(connection.execute(_ADVANCE_GROUP_TAGS_BACKFILL, {
+                    "library_id": library_id, "checked": checked, "after": after,
+                    "completed": completed, "observed_at": observed}).fetchone())
+        return {"checked": int(progress["checked_groups"]), "total": int(progress["total_groups"]),
+                "completed": progress["completed_at"] is not None}
+
     def unsized_series(self, *, limit: int, now: datetime) -> list[str]:
         """Series whose size can still decide their kind, never counted or last counted more
         than 30 days ago, and not failed in the last day; never counted first. A series its
@@ -625,6 +657,9 @@ def _group_params(group: dict[str, object], observed: datetime) -> dict[str, obj
             "disambiguation": _text(group.get("disambiguation"), 1024),
             "genres": json.dumps([{"name": str(genre["name"])[:128], "count": int(genre.get("count") or 0)}
                                   for genre in group.get("genres") or [] if genre.get("name")][:20]),
+            # A lookup without tags (None) keeps the stored ones; never fetched is null.
+            "tags": json.dumps([{"name": str(tag["name"])[:128], "count": int(tag.get("count") or 0)}
+                                for tag in group["tags"] if tag.get("name")][:40]) if "tags" in group else None,
             "observed_at": observed}
 
 
@@ -864,6 +899,53 @@ _ADVANCE_GROUP_EDITIONS_BACKFILL = """
         completed_at = case when %(completed)s then %(observed_at)s end
     where library_id = %(library_id)s
     returning total_groups, checked_groups, requeued_artists, completed_at
+"""
+
+
+# The one-time release-group tags pass (0411), on the editions pass's pattern: its row is started
+# once, counting the library's decided groups stored without tags.
+_START_GROUP_TAGS_BACKFILL = _active_library_cte() + """
+    insert into library.musicbrainz_release_group_tags_backfill (library_id, total_groups, started_at)
+    select active_library.library_id,
+           (select count(distinct decision.release_group_mbid)
+            from library.local_album_musicbrainz_releases decision
+            join integration.musicbrainz_release_groups release_groups
+              on release_groups.mbid = decision.release_group_mbid and release_groups.tags is null
+            where decision.library_id = active_library.library_id and decision.release_group_mbid is not null),
+           %(observed_at)s
+    from active_library
+    where not exists (select 1 from library.musicbrainz_release_group_tags_backfill backfill
+                      where backfill.library_id = active_library.library_id)
+    on conflict (library_id) do nothing
+"""
+
+_CLAIM_GROUP_TAGS_BACKFILL = _active_library_cte() + """
+    select backfill.library_id, backfill.after_release_group_mbid::text, backfill.completed_at
+    from library.musicbrainz_release_group_tags_backfill backfill
+    join active_library on active_library.library_id = backfill.library_id
+    for update of backfill
+"""
+
+# The next decided groups after the cursor stored without tags, walked in index order (0411).
+_GROUP_TAGS_BATCH = """
+    select decision.release_group_mbid::text
+    from library.local_album_musicbrainz_releases decision
+    join integration.musicbrainz_release_groups release_groups
+      on release_groups.mbid = decision.release_group_mbid and release_groups.tags is null
+    where decision.library_id = %(library_id)s and decision.release_group_mbid is not null
+      and (%(after)s::uuid is null or decision.release_group_mbid > %(after)s::uuid)
+    group by decision.release_group_mbid
+    order by decision.release_group_mbid
+    limit %(limit)s
+"""
+
+_ADVANCE_GROUP_TAGS_BACKFILL = """
+    update library.musicbrainz_release_group_tags_backfill
+    set checked_groups = checked_groups + %(checked)s,
+        after_release_group_mbid = coalesce(%(after)s::uuid, after_release_group_mbid),
+        completed_at = case when %(completed)s then %(observed_at)s end
+    where library_id = %(library_id)s
+    returning total_groups, checked_groups, completed_at
 """
 
 
@@ -1208,14 +1290,15 @@ _REPLACE_YEAR_PROPOSALS = """
 
 _UPSERT_GROUP = """
     insert into integration.musicbrainz_release_groups (
-      mbid, title, primary_type, secondary_types, first_release_date, disambiguation, genres, refreshed_at,
-      created_at, updated_at)
+      mbid, title, primary_type, secondary_types, first_release_date, disambiguation, genres, tags,
+      refreshed_at, created_at, updated_at)
     values (%(mbid)s::uuid, %(title)s, %(primary_type)s, %(secondary_types)s::text[], %(first_release_date)s,
-            %(disambiguation)s, %(genres)s::jsonb, %(observed_at)s, %(observed_at)s, %(observed_at)s)
+            %(disambiguation)s, %(genres)s::jsonb, %(tags)s::jsonb, %(observed_at)s, %(observed_at)s, %(observed_at)s)
     on conflict (mbid) do update
     set title = excluded.title, primary_type = excluded.primary_type, secondary_types = excluded.secondary_types,
         first_release_date = excluded.first_release_date, disambiguation = excluded.disambiguation,
-        genres = excluded.genres, refreshed_at = excluded.refreshed_at, updated_at = excluded.updated_at;
+        genres = excluded.genres, tags = coalesce(excluded.tags, integration.musicbrainz_release_groups.tags),
+        refreshed_at = excluded.refreshed_at, updated_at = excluded.updated_at;
 """
 
 _UPSERT_SERIES = """

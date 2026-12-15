@@ -4,8 +4,9 @@ First the original-year repair (0289): original years stored before the compilat
 rule are recomputed from stored rows. Then the track-order backfill (0396): decisions stored
 before the matcher proposed track orders get their proposals. Then the release-group editions
 pass (0408): each group decided before it is browsed once (one MusicBrainz request), only with a
-client. Each runs one keyed batch per idle pass until its completion marker is set; then the
-step does nothing.
+client. Then the release-group tags pass (0411): each decided group stored without tags is
+looked up once, only with a client. Each runs one keyed batch per idle pass until its
+completion marker is set; then the step does nothing.
 """
 from __future__ import annotations
 
@@ -13,7 +14,11 @@ import logging
 from collections.abc import Callable
 from datetime import datetime, timezone
 
-from music_app.services.musicbrainz_release_identity import GROUP_EDITIONS_BATCH, backfill_release_group_editions
+from music_app.services.musicbrainz_release_identity import (
+    GROUP_EDITIONS_BATCH,
+    backfill_release_group_editions,
+    backfill_release_group_tags,
+)
 
 _LOG = logging.getLogger(__name__)
 BATCH_SIZE = 500
@@ -25,6 +30,8 @@ _PASSES = (
      "Track-order backfill: {checked} of {total} album decisions checked, {proposed} proposed"),
     ("backfill_release_group_editions", "release_group_editions_backfill",
      "Release-group editions: {checked} of {total} groups checked, {requeued} artists requeued"),
+    ("backfill_release_group_tags", "release_group_tags_backfill",
+     "Release-group tags: {checked} of {total} groups checked"),
 )
 
 
@@ -55,3 +62,9 @@ class OneTimeDecisionPasses:
             return None
         return backfill_release_group_editions(self._repository, self._client, observed_at=observed_at,
                                                limit=min(limit, GROUP_EDITIONS_BATCH))
+
+    def _backfill_release_group_tags(self, *, limit: int, observed_at: datetime) -> dict[str, object] | None:
+        if self._client is None:
+            return None
+        return backfill_release_group_tags(self._repository, self._client, observed_at=observed_at,
+                                           limit=min(limit, GROUP_EDITIONS_BATCH))

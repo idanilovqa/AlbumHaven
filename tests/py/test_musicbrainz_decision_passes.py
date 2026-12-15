@@ -1,5 +1,5 @@
-"""The one-time passes over stored decisions (the original-year repair, then the track-order
-backfill) run batch by batch, each stopping for good once completed; the year repair queues the
+"""The one-time passes over stored decisions (the original-year repair, the track-order
+backfill, the release-group editions and then tags passes) run batch by batch, each stopping for good once completed; the year repair queues the
 decisions the matcher would now make differently."""
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ def test_which_stored_decisions_the_matcher_now_decides_differently(changes, exp
     assert _decided_differently_now(_row(**changes)) is expected
 
 
-def test_the_release_group_editions_pass_runs_last_and_only_with_a_client(monkeypatch):
+def test_the_release_group_editions_pass_runs_after_the_track_order_backfill_and_only_with_a_client(monkeypatch):
     from music_app.services import musicbrainz_decision_passes as passes
 
     runs = [{"checked": 20, "total": 30, "requeued": 1, "completed": False},
@@ -88,6 +88,7 @@ def test_the_release_group_editions_pass_runs_last_and_only_with_a_client(monkey
     seen = []
     monkeypatch.setattr(passes, "backfill_release_group_editions",
                         lambda repository, client, *, observed_at, limit: seen.append(limit) or runs.pop(0))
+    monkeypatch.setattr(passes, "backfill_release_group_tags", lambda repository, client, *, observed_at, limit: None)
     step = OneTimeDecisionPasses(Repository([None]), now=lambda: NOW, client=object())
 
     results = [step.process_next(worker_id="w") for _ in range(3)]
@@ -97,3 +98,22 @@ def test_the_release_group_editions_pass_runs_last_and_only_with_a_client(monkey
     assert seen == [20, 20], "one MusicBrainz request per group, 20 groups a pass"
     assert OneTimeDecisionPasses(Repository([None]), now=lambda: NOW).process_next(worker_id="w") == {
         "processed": False}, "without a client the pass never runs"
+
+
+def test_the_release_group_tags_pass_runs_after_the_editions_pass_and_only_with_a_client(monkeypatch):
+    from music_app.services import musicbrainz_decision_passes as passes
+
+    order = []
+    editions = [{"checked": 30, "total": 30, "requeued": 0, "completed": True}]
+    tags = [{"checked": 20, "total": 25, "completed": False}, {"checked": 25, "total": 25, "completed": True}]
+    monkeypatch.setattr(passes, "backfill_release_group_editions",
+                        lambda repository, client, *, observed_at, limit: order.append("editions") or editions.pop(0))
+    monkeypatch.setattr(passes, "backfill_release_group_tags",
+                        lambda repository, client, *, observed_at, limit: order.append(("tags", limit)) or tags.pop(0))
+    step = OneTimeDecisionPasses(Repository([None]), now=lambda: NOW, client=object())
+
+    results = [step.process_next(worker_id="w") for _ in range(4)]
+
+    assert [result["processed"] for result in results] == [True, True, True, False]
+    assert order == ["editions", ("tags", 20), ("tags", 20)], "never both at once; one lookup per group, 20 a pass"
+    assert results[2]["release_group_tags_backfill"] == {"checked": 25, "total": 25, "completed": True}

@@ -61,7 +61,7 @@
 }
 ],
 "responses": {
-"/release-group/76ed743a-fd4b-4db9-ab63-94996135cd12?inc=genres+series-rels&fmt=json": {
+"/release-group/76ed743a-fd4b-4db9-ab63-94996135cd12?inc=genres+tags+series-rels&fmt=json": {
 "disambiguation": "",
 "first-release-date": "2001-03-21",
 "genres": [],

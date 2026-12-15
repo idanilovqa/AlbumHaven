@@ -1733,7 +1733,7 @@
 }
 ],
 "responses": {
-"/release-group/00000000-0000-4000-8000-00000000001c?inc=genres+series-rels&fmt=json": {
+"/release-group/00000000-0000-4000-8000-00000000001c?inc=genres+tags+series-rels&fmt=json": {
 "disambiguation": "1989 celw soundtrack",
 "first-release-date": "1989-10-13",
 "genres": [
@@ -1831,7 +1831,7 @@
 ],
 "title": "The Kuftni Lerfior"
 },
-"/release-group/00000000-0000-4000-8000-000000000072?inc=genres+series-rels&fmt=json": {
+"/release-group/00000000-0000-4000-8000-000000000072?inc=genres+tags+series-rels&fmt=json": {
 "disambiguation": "",
 "first-release-date": "2005-03-07",
 "genres": [
@@ -1850,7 +1850,7 @@
 "secondary-types": [],
 "title": "Ticpikirigub Kugo"
 },
-"/release-group/00000000-0000-4000-8000-0000000001e9?inc=genres+series-rels&fmt=json": {
+"/release-group/00000000-0000-4000-8000-0000000001e9?inc=genres+tags+series-rels&fmt=json": {
 "disambiguation": "",
 "first-release-date": "2005-09-13",
 "genres": [
@@ -1879,7 +1879,7 @@
 ],
 "title": "Erowimebbbovp: Lalik From the Lenias Vugbame"
 },
-"/release-group/00000000-0000-4000-8000-000000000357?inc=genres+series-rels&fmt=json": {
+"/release-group/00000000-0000-4000-8000-000000000357?inc=genres+tags+series-rels&fmt=json": {
 "disambiguation": "",
 "first-release-date": "1998-10-22",
 "genres": [
@@ -1956,7 +1956,7 @@
 ],
 "title": "Tfab Giow Tfab Vvogp"
 },
-"/release-group/00000000-0000-4000-8000-00000000036b?inc=genres+series-rels&fmt=json": {
+"/release-group/00000000-0000-4000-8000-00000000036b?inc=genres+tags+series-rels&fmt=json": {
 "disambiguation": "",
 "first-release-date": "1984",
 "genres": [

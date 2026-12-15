@@ -101,7 +101,8 @@ def _outcome(context):
     return {"classification": "complete", "albums": albums,
             "release_groups": {GROUP: {"id": GROUP, "title": "Amber Cedar", "primary_type": "Album",
                                        "secondary_types": [], "first_release_date": "1993-01-02",
-                                       "genres": [{"name": "example genre", "count": 2}]}} if "Amber Cedar" in by_title else {},
+                                       "genres": [{"name": "example genre", "count": 2}],
+                                       "tags": [{"name": "example tag", "count": 3}]}} if "Amber Cedar" in by_title else {},
             "releases": {RELEASE: {"id": RELEASE, "title": "Amber Cedar", "date": "1993-01-02", "barcode": "0000000000017",
                                    "release_group_id": GROUP, "artist_credit": [], "media": []}}
             if "Amber Cedar" in by_title else {}}
@@ -136,8 +137,9 @@ def test_matched_artists_albums_get_a_release_or_a_stated_reason_and_nothing_els
     assert cedar["track_artists"][0]["artist"] == "Amberline"
     assert (rows["rel-harbor"]["state"], rows["rel-harbor"]["diagnostic"]) == ("unresolved", "tracks_differ")
     with isolatedPostgres._connect(setup_url) as connection:
-        group = connection.execute("select primary_type, genres from integration.musicbrainz_release_groups").fetchone()
+        group = connection.execute("select primary_type, genres, tags from integration.musicbrainz_release_groups").fetchone()
         assert (group["primary_type"], group["genres"][0]["name"]) == ("Album", "example genre")
+        assert group["tags"] == [{"name": "example tag", "count": 3}]
         assert connection.execute("select barcode from integration.musicbrainz_releases").fetchone()["barcode"] == \
             "0000000000017"
         # Remote releases never become local albums.
@@ -797,6 +799,71 @@ def test_the_editions_backfill_browses_each_decided_group_once_and_requeues_only
     assert [(job["reason"], job["state"]) for job in jobs] == [("release_choice", "queued")]
     assert (stored, decision) == (1, RELEASE), "the group is stored; the decision is untouched"
     assert "rel-cedar" in {row["album_key"] for row in marked}, "its albums are compared again with the group"
+
+
+def test_the_tags_backfill_looks_up_each_decided_group_without_tags_once_and_stores_it_as_a_resolve_does(monkeypatch):
+    from music_app.services.musicbrainz_release_identity import backfill_release_group_tags
+
+    setup_url, repository, _ids, _albums = _seed(monkeypatch)
+    tagged, gone = "00000000-0000-4000-8000-0000000000e1", "00000000-0000-4000-8000-0000000000e2"
+    with isolatedPostgres._connect(setup_url) as connection:
+        for mbid, tags in ((GROUP, None), (tagged, '[{"name": "kept", "count": 1}]'), (gone, None)):
+            connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, tags, refreshed_at)"
+                               " values (%s, 'Old', %s::jsonb, %s) on conflict do nothing", (mbid, tags, NOW))
+        for key, mbid in (("rel-cedar", GROUP), ("rel-harbor", tagged), ("rel-else", gone), ("rel-none", GROUP)):
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+                " signals, decision_source, matcher_version, observed_at)"
+                " select library_id, album_key, 'release_group', %s, '{}', 'automatic', 6, %s"
+                " from library.local_albums where album_key = %s", (mbid, NOW, key))
+        connection.commit()
+
+    class Client:
+        calls = []
+
+        def lookup_release_group(self, mbid):
+            self.calls.append(mbid)
+            if mbid == gone:
+                return {"classification": "not_found"}
+            return {"classification": "complete", "release_group": {
+                "id": mbid, "title": "Amber Cedar", "primary_type": "Album", "secondary_types": [],
+                "genres": [{"name": "jazz", "count": 3}], "tags": [{"name": "fusion", "count": 2}], "series": []}}
+
+    progress = backfill_release_group_tags(repository, Client(), observed_at=NOW)
+
+    assert progress == {"checked": 2, "total": 2, "completed": True}
+    assert sorted(Client.calls) == sorted([GROUP, gone]), "one lookup per group without tags, the tagged never"
+    assert backfill_release_group_tags(repository, Client(), observed_at=NOW) is None, "the marker ends it"
+    with isolatedPostgres._connect(setup_url) as connection:
+        stored = {row["mbid"]: row for row in connection.execute(
+            "select mbid::text, title, genres, tags from integration.musicbrainz_release_groups").fetchall()}
+    assert (stored[GROUP]["title"], stored[GROUP]["genres"], stored[GROUP]["tags"]) == (
+        "Amber Cedar", [{"name": "jazz", "count": 3}], [{"name": "fusion", "count": 2}])
+    assert stored[tagged]["tags"] == [{"name": "kept", "count": 1}]
+    assert stored[gone]["tags"] is None, "a group MusicBrainz no longer has stays unfetched, never stalls the pass"
+
+
+def test_the_tags_backfill_stops_its_batch_at_an_unanswered_lookup_and_asks_again_next_time(monkeypatch):
+    from music_app.services.musicbrainz_release_identity import backfill_release_group_tags
+
+    setup_url, repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Old', %s) on conflict do nothing", (GROUP, NOW))
+        connection.execute(
+            "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+            " signals, decision_source, matcher_version, observed_at)"
+            " select library_id, album_key, 'release_group', %s, '{}', 'automatic', 6, %s"
+            " from library.local_albums where album_key = 'rel-cedar'", (GROUP, NOW))
+        connection.commit()
+
+    class Down:
+        def lookup_release_group(self, _mbid):
+            return {"classification": "rate_limited"}
+
+    assert backfill_release_group_tags(repository, Down(), observed_at=NOW) == {
+        "checked": 0, "total": 1, "completed": False}
+    assert backfill_release_group_tags(repository, Down(), observed_at=NOW)["completed"] is False
 
 
 def test_a_groups_editions_mark_its_albums_only_when_its_releases_change(monkeypatch):

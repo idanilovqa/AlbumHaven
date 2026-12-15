@@ -510,6 +510,28 @@ def backfill_release_group_editions(repository, client, *, observed_at: datetime
         completed=len(done) == len(batch["groups"]) < limit)
 
 
+def backfill_release_group_tags(repository, client, *, observed_at: datetime,
+                                limit: int = GROUP_EDITIONS_BATCH) -> dict[str, object] | None:
+    """One batch of the one-time release-group tags pass (0411): each decided group stored without
+    tags is looked up once and stored as a resolve stores it. A group MusicBrainz no longer has
+    stays unfetched; any other unanswered lookup stops the batch, to be asked again by the next.
+    Its progress, or None once completed."""
+    batch = repository.release_group_tags_batch(limit=limit, observed_at=observed_at)
+    if batch is None:
+        return None
+    groups, done = [], []
+    for mbid in batch["groups"]:
+        found = client.lookup_release_group(mbid)
+        if found.get("classification") == "complete":
+            groups.append(found["release_group"])
+        elif found.get("classification") != "not_found":
+            break
+        done.append(mbid)
+    return repository.finish_release_group_tags_batch(
+        library_id=batch["library_id"], groups=groups, checked=len(done), after=done[-1] if done else None,
+        completed=len(done) == len(batch["groups"]) < limit, observed_at=observed_at)
+
+
 def release_group_edition_rows(editions: list[dict[str, object]]) -> list[dict[str, object]]:
     """A group browse as stored once per group (0408): each release's title, credit and track
     titles by place with their recordings; no lengths."""

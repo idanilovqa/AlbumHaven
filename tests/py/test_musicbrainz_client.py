@@ -322,3 +322,20 @@ def test_a_release_groups_credit_is_asked_for_only_when_wanted():
     assert "artist-credits" not in asked[0] and "artist_credit" not in plain
     assert "artist-credits" in asked[1]
     assert credited["artist_credit"][0]["artist_name"] == "Band"
+
+
+def test_a_release_groups_tags_come_with_its_genres_in_the_same_lookup():
+    asked = []
+    payload = {"title": "Album", "genres": [{"name": "jazz", "count": 3}],
+               "tags": [{"name": "fusion", "count": 2}, {"name": "jazz", "count": 3}, {"name": "", "count": 9},
+                        {"name": "seen live", "count": 1}]}
+    client = _client_api().MusicBrainzClient(
+        base_url="http://127.0.0.1:5050/ws/2", user_agent="AlbumHaven/test",
+        get_json=lambda url, _agent, **_kwargs: asked.append(url) or (payload, {}))
+
+    group = client.lookup_release_group("00000000-0000-4000-8000-0000000000a1")["release_group"]
+
+    assert len(asked) == 1 and "inc=genres+tags+series-rels" in asked[0]
+    assert group["tags"] == [{"name": "jazz", "count": 3}, {"name": "fusion", "count": 2},
+                             {"name": "seen live", "count": 1}]
+    assert group["genres"] == [{"name": "jazz", "count": 3}]

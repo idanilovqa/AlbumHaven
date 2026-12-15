@@ -55,7 +55,7 @@ def test_a_release_in_no_series_has_none():
 
 def _with_relation(**changes):
     payload = json.loads(json.dumps(_FIXTURE["responses"][
-        f"/release-group/{CASES['release_group_in_series']}?inc=genres+series-rels&fmt=json"]))
+        f"/release-group/{CASES['release_group_in_series']}?inc=genres+tags+series-rels&fmt=json"]))
     payload["relations"][0].update(changes)
 
     def get_json(_url, _agent, **_kwargs):

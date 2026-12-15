@@ -14,8 +14,6 @@ import math
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 
-from music_app.services.musicbrainz_correction_kinds import drops_featured
-
 DATA_CORRECTION_LABEL = "Data Correction Needed"
 AUTO_SUBMIT_INTERVAL = timedelta(hours=1)
 SECTIONS = frozenset({"applied", "review"})
@@ -96,39 +94,9 @@ class MusicBrainzCorrectionService:
         decision, states = ROW_ACTIONS[action]
         if section not in states:
             raise ValueError("This section has no such action.")
-        if rows is not None:
-            rows = self._with_featured_credits(rows, action=action, from_states=states[section])
         return self._repository.decide(
             decision=decision, from_states=states[section], rows=rows, section=section if rows is None else None,
             actor_account_id=actor_account_id, observed_at=self._now())
-
-    def _with_featured_credits(self, rows: list[Mapping[str, object]], *, action: str,
-                               from_states: tuple[str, ...]) -> list[Mapping[str, object]]:
-        """A title dropping its "(feat. …)" is written with its track's credit naming them (owner, 2026-12-15:
-        one change per row): approving the title approves a waiting credit row of its track with it, and
-        clearing or undoing that credit clears or undoes the title too. Reads only the picked rows' albums."""
-        def picks(row):
-            if row.get("field") == "title" and action == "approve":
-                return drops_featured(row.get("current_value"), row.get("proposed_value")), "artist"
-            if row.get("field") == "artist" and action != "approve":
-                return True, "title"
-            return False, None
-        wanted = {}
-        for row in rows:
-            needed, field = picks(row)
-            if needed:
-                wanted.setdefault(str(row["album_key"]), set()).add(
-                    (field, int(row.get("disc_number") or 0), int(row.get("track_number") or 0)))
-        added = []
-        for album_key, places in wanted.items():
-            for row in self._repository.album_rows(album_key=album_key):
-                place = (row["field"], int(row.get("disc_number") or 0), int(row.get("track_number") or 0))
-                if place in places and row.get("state") in from_states and (
-                        row["field"] == "artist" or drops_featured(row.get("current_value"), row.get("proposed_value"))):
-                    added.append({"album_key": album_key, **{key: row[key] for key in (
-                        "field", "disc_number", "track_number", "current_value", "proposed_value")}})
-        picked = {_change(row) for row in rows}
-        return list(rows) + [row for row in added if _change(row) not in picked]
 
     def save_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None) -> dict[str, object]:
         return self._settings_payload(self._repository.save_settings(
@@ -154,11 +122,6 @@ def build_musicbrainz_correction_service(config: Mapping[str, object]) -> MusicB
     from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 
     return MusicBrainzCorrectionService(MusicBrainzCorrectionsPostgresRepository(config))
-
-
-def _change(row: Mapping[str, object]) -> tuple[object, ...]:
-    return (str(row["album_key"]), row["field"], int(row.get("disc_number") or 0), int(row.get("track_number") or 0),
-            str(row.get("current_value") or ""), str(row.get("proposed_value") or ""))
 
 
 def _section(section: str) -> None:

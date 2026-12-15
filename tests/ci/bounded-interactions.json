@@ -19983,6 +19983,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/musicbrainz_genre_catalog_postgres.py#MusicBrainzGenreCatalogPostgres.refresh",
+      "action": "Operator job: store MusicBrainz's genre list and reclassify stored tags in keyed batches",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_genre_catalog_postgres.py#MusicBrainzGenreCatalogPostgres.refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_genre_catalog_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/musicbrainz_release_identity_postgres.py#MusicBrainzReleaseIdentityPostgresRepository.refresh_latin_titles",
       "action": "Run refresh MusicBrainzReleaseIdentityPostgresRepository.refresh_latin_titles",
       "entrypoints": [

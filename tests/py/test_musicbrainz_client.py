@@ -322,3 +322,34 @@ def test_a_release_groups_credit_is_asked_for_only_when_wanted():
     assert "artist-credits" not in asked[0] and "artist_credit" not in plain
     assert "artist-credits" in asked[1]
     assert credited["artist_credit"][0]["artist_name"] == "Band"
+
+
+def test_list_genres_reads_one_page_of_the_official_genre_list():
+    api = _client_api()
+    calls = []
+
+    def get_json(url, _user_agent, **_kwargs):
+        calls.append(url)
+        return {"genre-count": 2, "genres": [
+            {"id": "18797864-41b0-4602-8241-adbee761774c", "name": "2 tone", "disambiguation": ""},
+            {"id": "not-an-mbid", "name": "broken"},
+            {"id": "db325bd7-ae64-40bd-966a-a3af3cef8bb9", "name": "2-step", "aliases": [{"name": "two-step"}]},
+        ]}, {"status": "network", "http_status": 200, "cache_hit": False}
+
+    client = api.MusicBrainzClient(base_url="https://mirror.test/ws/2", user_agent="AlbumHaven/Test", get_json=get_json)
+
+    result = client.list_genres(offset=100, limit=100)
+
+    assert calls == ["https://mirror.test/ws/2/genre/all?fmt=json&limit=100&offset=100"]
+    assert result == {"classification": "complete", "count": 2, "genres": [
+        {"id": "18797864-41b0-4602-8241-adbee761774c", "name": "2 tone", "disambiguation": "", "aliases": []},
+        {"id": "db325bd7-ae64-40bd-966a-a3af3cef8bb9", "name": "2-step", "disambiguation": "", "aliases": ["two-step"]},
+    ]}
+
+
+def test_list_genres_reports_a_failed_page():
+    api = _client_api()
+    client = api.MusicBrainzClient(user_agent="AlbumHaven/Test",
+                                   get_json=lambda *_args, **_kwargs: (None, {"status": "network", "http_status": 503}))
+
+    assert client.list_genres(offset=0, limit=100)["classification"] != "complete"

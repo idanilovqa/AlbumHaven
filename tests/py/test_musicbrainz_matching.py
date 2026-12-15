@@ -605,9 +605,9 @@ def test_a_volume_number_never_agrees_with_another_volume(local, remote, expecte
 
 
 @pytest.mark.parametrize("local", [
-    "Burnin' (Deluxe Edition) (Live At Leeds, 23/11/1973) - Disc 2",
-    "Burnin' [Deluxe Edition] (Disc 2)",
-    "Burnin' (CD 2 of 2)",
+    "Vela Live (Deluxe Edition) (Live At Northport, 01/02/1999) - Disc 2",
+    "Vela Live [Deluxe Edition] (Disc 2)",
+    "Vela Live (CD 2 of 2)",
 ])
 def test_a_disc_marker_after_the_title_is_no_title_difference(local):
-    assert title_agreement(local, "Burnin'") == "exact"
+    assert title_agreement(local, "Vela Live") == "exact"

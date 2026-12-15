@@ -129,7 +129,7 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
             taken.add(best)
         elif others:
             misnamed.add(index)
-    # A release track joining two songs ("Liar's Lair / Hidden Song", a hidden track after a
+    # A release track joining two songs ("Quiet Harbour / Hidden Song", a hidden track after a
     # silence) pairs with a shorter file named like its first song.
     for index, track in enumerate(local_tracks):
         if index in pairs or titled[index]:

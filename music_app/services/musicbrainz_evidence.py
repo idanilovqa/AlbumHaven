@@ -412,7 +412,7 @@ def _track_title_forms(title: object) -> set[str]:
     (2020 remastered)"), and repaired when its tag was misread."""
     forms = set()
     for text in {str(title or ""), repaired(title) or "", _CONTRACTION.sub(_spelled_out, str(title or ""))}:
-        # A title and its translation in brackets: "Autumn (Осень)" is "Осень" too.
+        # A title and its translation in brackets: "Winter (Зима)" is "Зима" too.
         translations = {inner for inner in _BRACKETS.findall(text)
                         if _scripts(inner) and _scripts(inner).isdisjoint(_scripts(_BRACKETS.sub(" ", text)))}
         for form in {text, _BRACKETS.sub(" ", text), _WAVE_BRACKETS.sub(" ", text), *translations}:
@@ -461,7 +461,7 @@ _TRUNCATED_TAG_LENGTHS = range(28, 31)
 
 
 # MusicBrainz lists a suite's movements after its title: "Close to the Edge: I. The Solid Time
-# of Change / II. Total Mass Retain", "Mixtus Orbis - Movements 1 Through 6"; the tags name the
+# of Change / II. Total Mass Retain", "Orbit Suite - Movements 1 Through 6"; the tags name the
 # suite alone.
 _SUITE_MOVEMENTS = re.compile(r":\s| / |\s+[-–—]\s+")
 
@@ -474,14 +474,14 @@ def _remote_title_forms(title: object, works: frozenset[str] = frozenset()) -> s
         | _track_title_forms(without_work(title, works))
 
 
-# A work's title before its movement: "Requiem: Pie Jesu", "Symphonie … : Masques", "Suite - Swing".
+# A work's title before its movement: "Mass: Kyrie", "Suite No. 2 : Masks", "Suite - Swing".
 _WORK_SEPARATOR = re.compile(r"\s*:\s|\s+[-–—]\s+")
 
 
 def work_titles(titles) -> frozenset[str]:
     """Folded work titles a list of track titles names first: one before a colon or dash that
     two or more titles share, and the words every title of three or more starts with
-    ("Dodecahedron Part I" … "XII")."""
+    ("Polygon Part I" … "XII")."""
     titles = [str(title or "") for title in titles]
     heads = [fold(_WORK_SEPARATOR.split(title, maxsplit=1)[0]) for title in titles if _WORK_SEPARATOR.search(title)]
     works = {head for head in heads if head and heads.count(head) > 1}
@@ -527,7 +527,7 @@ def _consonants(word: str) -> str:
 
 def greeklish_same(local: object, remote: object) -> bool:
     """A Latin file title spelling a Greek release title: their words' consonants agree, the
-    release title's words starting the file's ("Monologhos Theou - God's monologue"), at least
+    release title's words starting the file's ("Kalokairi Mas - Our summer"), at least
     four consonants in all."""
     if not _GREEK.search(str(remote or "")) or not _LATIN.search(str(local or "")) or _GREEK.search(str(local or "")):
         return False

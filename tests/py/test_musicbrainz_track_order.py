@@ -682,9 +682,9 @@ def test_a_track_named_like_the_first_part_of_a_joined_release_track_pairs_with_
 def test_a_bracketed_title_in_another_script_is_the_track_title_too():
     from music_app.services.musicbrainz_track_order import same_track_title
 
-    assert same_track_title("Осень", "Autumn (Осень)")
-    assert same_track_title("Autumn", "Autumn (Осень)")
-    assert not same_track_title("Live", "Autumn (Live)"), "a bracket in the same script is no title"
+    assert same_track_title("Зима", "Winter (Зима)")
+    assert same_track_title("Winter", "Winter (Зима)")
+    assert not same_track_title("Live", "Winter (Live)"), "a bracket in the same script is no title"
 
 
 def test_a_latin_spelling_of_a_greek_title_agrees_with_it():
@@ -692,7 +692,7 @@ def test_a_latin_spelling_of_a_greek_title_agrees_with_it():
     from music_app.services.musicbrainz_track_order import same_track_title
 
     for local, remote in [("Skitali", "Σκυτάλη"), ("Ahortagho Skili", "Αχόρταγο σκυλί"),
-                          ("Otan Tha Feygho", "Όταν θα φεύγω"), ("Monologhos Theou - God's monologue", "Μονόλογος θεού")]:
+                          ("Thalassa Mou", "Θάλασσα μου"), ("Kalokairi Mas - Our summer", "Καλοκαίρι μας")]:
         assert same_track_title(local, remote), local
     assert not same_track_title("Skitali", "Σκοτάδι"), "other consonants"
     assert not same_track_title("Skitali", "Skytali"), "only against a Greek title"
@@ -746,8 +746,8 @@ def test_a_file_named_after_a_work_pairs_with_that_works_movement_of_its_length(
 
 
 def test_a_long_title_two_letters_off_pairs_where_its_length_agrees():
-    remote = [*TITLES[:3], "Ai Confini Della Follia", *TITLES[4:]]
-    local = _local(titles=[*TITLES[:3], "Al Confini Della Folia", *TITLES[4:]])
+    remote = [*TITLES[:3], "Ai Margini Della Notte", *TITLES[4:]]
+    local = _local(titles=[*TITLES[:3], "Al Margini Dela Notte", *TITLES[4:]])
     local[3]["duration_seconds"] += 5
     assert pair_tracks(local, _release(CHOSEN, titles=remote))["quality"] == "order_exact"
     # A short title a letter off is another song.

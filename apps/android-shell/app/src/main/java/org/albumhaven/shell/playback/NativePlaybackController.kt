@@ -13,6 +13,7 @@ import org.albumhaven.playback.engine.PcmEngineConfig
 import org.albumhaven.playback.engine.PcmEngineEvent
 import org.albumhaven.playback.engine.PcmSink
 import org.albumhaven.playback.engine.PcmTrack
+import org.albumhaven.playback.engine.KeptBytesStore
 import org.albumhaven.playback.engine.TrackCache
 
 import org.albumhaven.playback.decode.AudioCodec
@@ -218,6 +219,8 @@ class NativePlaybackController(
     private val codecs: () -> Set<AudioCodec> = { emptySet() },
     /** Recently played tracks on the device; a cached track starts with no server round trip. */
     private val cache: TrackCache? = null,
+    /** Where streams keep their bytes for seeks inside them; the [cache] unless a test says otherwise. */
+    private val keptBytes: KeptBytesStore? = cache,
     /** Keeps every completion on the device until the server has it; null keeps none. */
     private val outbox: ListenOutbox? = null,
     /** Sends the kept listens again, without the claim. */
@@ -873,6 +876,7 @@ class NativePlaybackController(
                 codecs = { (codecs() - failedCodecs).ifEmpty { setOf(AudioCodec.FLAC) - failedCodecs } },
                 quality = { lowBitrateWanted(rate) },
                 cache = cache,
+                keptBytes = keptBytes,
                 events = ::onEngineEvent,
             )
         } catch (refused: RuntimeException) {

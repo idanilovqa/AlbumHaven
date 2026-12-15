@@ -62,6 +62,27 @@ def test_live_a_restart_with_a_current_store_reads_no_track(store):
     assert len(_loose_paths(store)) == TRACKS
 
 
+def test_live_another_databases_open_transaction_leaves_no_covered_mark_for_the_next_start(store):
+    """The build drops the marks its batches cover. A transaction open in another database on the server
+    holds back the server-wide snapshot horizon but writes no mark here, so it must not keep those marks."""
+    from tests.py.another_database import connect_to_another_database
+
+    with connect_to_another_database(store.setup_url) as other:
+        other.execute("select pg_current_xact_id()")  # an open transaction with an id, older than the marks
+        store.seed(*(store.entry(f"Owner/Loose/{track:02d}.flac", album="") for track in range(TRACKS + 1)))
+        store.prepare()
+        # A mark the build left behind is drained at once, reading its track a second time.
+        assert sorted(store.loaded) == sorted(set(store.loaded)) and len(store.loaded) == TRACKS + 1, (
+            "the one-time build reads each track once, and no mark it covered is drained after it")
+        store.loaded.clear()
+
+        store.prepare()  # the next start-up's owner pass, while the other transaction is still open
+        other.rollback()
+
+    assert store.loaded == [], "a mark the build covered is not drained again"
+    assert len(_loose_paths(store)) == TRACKS + 1
+
+
 def test_live_a_second_preparation_while_one_build_runs_starts_no_second_pass(store):
     """A save or read queues the store's owner while the start-up build runs: it must not build again."""
     second = []

@@ -3009,8 +3009,9 @@ class VirtualArtistGrid {
     this._deferredResizeOptions = null;
     if (isArtistTreeTransitioning() && !options.artistTreeSettlement) return;
     // The card at the top of the gallery keeps its place through the new layout, unless the caller passes the
-    // anchor it restores itself afterwards (`reflowAnchor`).
-    const anchor = 'reflowAnchor' in options ? null : this.captureScrollAnchor();
+    // anchor it restores itself afterwards (`reflowAnchor`). At the top there is nothing above the viewport to
+    // shift, so no anchor is taken and the new layout is not rendered a second time to restore it.
+    const anchor = 'reflowAnchor' in options || !(this.scrollEl?.scrollTop > 0) ? null : this.captureScrollAnchor();
     this.lastKey = '';
     const before = { layoutWidthBefore: this._layoutWidth, columnsBefore: this.columns, cardTrackWidthBefore: this.cardTrackWidth };
     if (this.recalculate(options) === false) return;

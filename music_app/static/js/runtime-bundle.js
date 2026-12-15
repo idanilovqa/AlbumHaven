@@ -63968,6 +63968,10 @@ class VirtualArtistGrid {
 
   restoreScrollAnchorPosition(anchor) {
     if (!this.scrollEl || !anchor) return;
+    // A gallery hidden behind a phone page has no box: it reports zero offsets and ignores scrollTop writes, so
+    // aligning there would book the anchor's whole offset as a lasting visual phase (restored 647 instead of 700).
+    const layoutRect = this.scrollEl.getBoundingClientRect?.();
+    if (layoutRect && layoutRect.width === 0 && layoutRect.height === 0) return;
     this.scrollEl.scrollLeft = Number(anchor.scrollLeft || 0);
     // At the root, hydration must preserve the top rather than follow a preview card.
     if (Number(anchor.scrollTop || 0) <= 0) {

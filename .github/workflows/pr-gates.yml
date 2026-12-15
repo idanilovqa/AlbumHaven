@@ -676,7 +676,23 @@ jobs:
             -DatabaseSuffix "py_contract_${{ github.run_id }}_${{ github.run_attempt }}" `
             -StatePath "${{ runner.temp }}\album-haven-python-contract-postgres.state.json" `
             -AppPrivilegeMode Inherited `
-            -SkipFixtureLoad
+            -SkipFixtureLoad `
+            -TemplateDatabaseSuffix "py_${{ github.run_id }}_${{ github.run_attempt }}"
+
+      # PROOF ONLY, removed before merge: a migrated database must equal the template copy above.
+      - name: Prove the pristine copy equals a migrated database
+        run: |
+          $proofSuffix = "py_proof_${{ github.run_id }}_${{ github.run_attempt }}"
+          $proofState = "${{ runner.temp }}\album-haven-python-proof-postgres.state.json"
+          $proofEnv = "${{ runner.temp }}\album-haven-python-proof.env"
+          .\scripts\ci\bootstrap-windows-postgres.ps1 -Mode Provision -ExpectedMajorVersion 17 -Pgbin $env:PGBIN -HostName '127.0.0.1' `
+            -DatabaseSuffix $proofSuffix -StatePath $proofState -GithubEnv $proofEnv -AppPrivilegeMode Inherited -SkipFixtureLoad
+          $env:PYTHONPATH = "${{ github.workspace }}"
+          python scripts/ci/compare_template_copy.py "py_contract_${{ github.run_id }}_${{ github.run_attempt }}" $proofSuffix
+          $proved = $LASTEXITCODE
+          .\scripts\ci\bootstrap-windows-postgres.ps1 -Mode 'Teardown' -ExpectedMajorVersion 17 -Pgbin $env:PGBIN -HostName '127.0.0.1' `
+            -DatabaseSuffix $proofSuffix -StatePath $proofState
+          if ($proved -ne 0) { throw 'The pristine copy differs from a migrated database.' }
 
       - name: Write Python foundation version manifest
         env:

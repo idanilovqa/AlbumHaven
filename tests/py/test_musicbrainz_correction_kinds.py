@@ -8,6 +8,7 @@ from music_app.services.musicbrainz_correction_kinds import (
     AUTO_KINDS,
     classify,
     compare_album,
+    is_drastic,
 )
 
 
@@ -446,7 +447,8 @@ def test_a_various_artists_release_gives_each_track_its_own_credit_and_never_var
     album["tracks"] = [{**track, "artist": "Fixture Live Night"} for track in album["tracks"]]
 
     track_rows = [row for row in _rows(album) if row[0] == "artist"]
-    assert track_rows == [("artist", 1, "Robin Example & Casey Sample", "track_artist_joined", "review"),
+    # Another name, not a joined credit: the local name is none of the credited artists.
+    assert track_rows == [("artist", 1, "Robin Example & Casey Sample", "track_artist_renamed", "review"),
                           ("artist", 2, "Robin Example", "track_artist_renamed", "review")]
 
 
@@ -555,6 +557,8 @@ def test_an_album_shows_its_releases_own_credit(credit, shown):
      None),
     ("Robin Example & Fixture Ensemble",
      [{"name": "Robin Example's Fixture Ensemble", "artist_name": "Fixture Ensemble"}], None),
+    # Owner, 2026-12-14: the artist's own name never gives way to an abbreviated credit of it.
+    ("Long Band Name", [{"name": "LBN", "artist_name": "Long Band Name"}], None),
     # A credit that adds artists to the local one waits for the owner as a tag change.
     ("Fixture Ensemble", [{"name": "Robin Example", "artist_name": "Robin Example", "join_phrase": "; "},
                           {"name": "Fixture Ensemble", "artist_name": "Fixture Ensemble"}],
@@ -588,3 +592,98 @@ def test_a_release_credit_that_adds_an_artist_is_only_ever_proposed_for_review(c
 
     assert [(field, proposed, mode) for field, _track, proposed, _kind, mode in artist_rows] == [
         ("album_artist", credit, "review"), ("artist", credit, "review")]
+
+
+@pytest.mark.parametrize("field,current,proposed,kind", [
+    # Joined: one side's artists are all on the other side, which adds or drops some.
+    ("album_artist", "Steve Example", "Steve Example with The Sample Orchestra", "album_artist_joined"),
+    ("album_artist", "Nick Example and the Sample Seeds", "Nick Example & the Sample Seeds", "album_artist_joined"),
+    ("artist", "Robin Example & Casey Sample", "Robin Example", "track_artist_joined"),
+    # Renamed: a collaboration given another name is not a joined credit, though one side has a join word.
+    ("album_artist", "Wierfix & Vogample", "Quaterna Exemplum", "album_artist_renamed"),
+    ("album_artist", "Mychael & Jeff Example", "Jeff & Mychael Example", "album_artist_renamed"),
+    ("artist", "Fixture Live Night", "Robin Example & Casey Sample", "track_artist_renamed"),
+])
+def test_joined_only_where_one_credit_holds_every_artist_of_the_other(field, current, proposed, kind):
+    assert classify(field, current, proposed) == kind
+
+
+@pytest.mark.parametrize("current,proposed", [
+    ("Mychael & Jeff Example", "Jeff & Mychael Example"),
+    ("Steve Example", "Steve Example with The Sample Orchestra"),
+    ("Nick Example and the Sample Seeds", "Nick Example & the Sample Seeds"),
+    ("Distant Harbou", "Distant Harbour"),
+    ("Sample Ensembel", "Sampel Ensemble"),
+    ("Пример", "Primer"),
+    ("Kino", "Кино"),
+    ("Dimitris Exampleakis", "Exampleakis, Dimitris"),
+])
+def test_a_proposal_sharing_a_name_word_or_close_spelling_is_similar(current, proposed):
+    assert not is_drastic(current, proposed)
+
+
+@pytest.mark.parametrize("current,proposed", [
+    ("Wierfix & Vogample", "Quaterna Exemplum"),
+    ("The Window", "Only at First Light"),
+    ("The Paper Lamps", "The Sample Orchestra"),
+    ("Sam & Alex", "Kim and Lee"),
+])
+def test_a_proposal_sharing_nothing_with_the_tag_is_drastic(current, proposed):
+    # Articles and join words are not shared names.
+    assert is_drastic(current, proposed)
+
+
+def test_a_track_credited_under_an_abbreviation_of_its_own_artist_keeps_its_tag():
+    """Owner, 2026-12-14: the own name, not the less intrusive credited form, stays on every track."""
+    credit = [{"name": "LBN", "artist_name": "Long Band Name"}]
+    album = _album(["Sail Out", "Harbour Song"], ["Sail Out", "Harbour Song"], pairing=ORDER_EXACT,
+                   artist_name="Long Band Name", release_credit="LBN", release_credit_parts=credit)
+    album["tracks"] = [{**track, "artist": "Long Band Name"} for track in album["tracks"]]
+    for track in album["media"][0]["tracks"]:
+        track["artist_credit"] = credit
+
+    assert [row for row in _rows(album) if row[0] in ("album_artist", "artist")] == []
+
+
+def _wrapped(local, remote, group=None, **extra):
+    album = _album([local, "Sail Out"], [remote, "Sail Out"], pairing=ORDER_EXACT, **extra)
+    if group is not None:
+        album["group_track_titles"] = {"1:1": group}
+    return [(row[2], row[3]) for row in _rows(album) if row[0] == "title"]
+
+
+@pytest.mark.parametrize("local,remote", [("Игра", "«Игра»"), ("Intro", "“Intro”"), ("Sail", "‹Sail›"),
+                                          ("«Экспресс»", "Экспресс"), ("(Intro)", "Intro")])
+def test_a_title_only_wrapped_or_unwrapped_is_proposed_where_every_release_of_the_group_has_it(local, remote):
+    """Owner, 2026-12-14: a wrapper on some releases only is no proposal; on every release it is."""
+    assert _wrapped(local, remote, group=[remote, remote]) == [(remote, "punctuation")]
+    assert _wrapped(local, remote, group=[remote, local]) == []
+    assert _wrapped(local, remote) == [], "unknown releases of the group: no proposal"
+
+
+def test_another_change_beside_a_wrapper_is_still_proposed():
+    assert _wrapped("Don-T Wander", "«Don't Wander»", group=["«Don't Wander»", "Don't Wander"]) == [
+        ("«Don't Wander»", "punctuation")]
+
+
+def test_an_approved_wrapper_change_stays_proposed():
+    album = _album(["Игра"], ["«Игра»"], pairing=ORDER_EXACT,
+                   approved={("title", 1, 1, "Игра", "«Игра»")})
+    assert [row[2] for row in _rows(album)] == ["«Игра»"]
+
+
+def test_a_title_another_release_of_the_group_carries_is_never_changed():
+    """Owner, 2026-12-14: a reissue's own title (an a.k.a.) stays; MusicBrainz's group title is not proposed."""
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, title="1313", release_title="Fixture Zero")
+    assert [row[2] for row in _rows({**album, "group_titles": ["Fixture Zero", "1313 "]}) if row[0] == "album"] == []
+    assert [row[2] for row in _rows({**album, "group_titles": ["Fixture Zero"]}) if row[0] == "album"] == ["Fixture Zero"]
+    assert [row[2] for row in _rows(album) if row[0] == "album"] == ["Fixture Zero"]
+
+
+def test_an_album_artist_another_release_of_the_group_credits_is_never_changed():
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, artist_name="Fixture Old Name",
+                   release_credit="Fixture New Name")
+    album["tracks"] = [{**track, "artist": "Band"} for track in album["tracks"]]
+    rows = lambda credits: [row[2] for row in _rows({**album, "group_credits": credits}) if row[0] == "album_artist"]
+    assert rows(["Fixture New Name", "fixture old name"]) == []
+    assert rows(["Fixture New Name"]) == ["Fixture New Name"]

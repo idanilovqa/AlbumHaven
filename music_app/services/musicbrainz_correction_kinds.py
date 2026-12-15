@@ -12,6 +12,7 @@ import unicodedata
 from collections.abc import Mapping
 
 from music_app.services.filename_evidence import is_placeholder
+from music_app.services.music_identity_matching import transliterate_cyrillic
 from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID
 from music_app.services.musicbrainz_evidence import collaboration_participants, name_keys
 from music_app.services.musicbrainz_release_identity import credit_text
@@ -167,7 +168,58 @@ def classify(field: str, current: object, proposed: object) -> str:
             return "small_edit"
         return "track_title" if field == "title" else "album_title"
     prefix = "track_artist" if field == "artist" else "album_artist"
-    return f"{prefix}_joined" if (_JOINED.search(a) or _JOINED.search(b)) else f"{prefix}_renamed"
+    return f"{prefix}_joined" if _joined_credit(a, b) else f"{prefix}_renamed"
+
+
+def _components(text: str) -> set[str]:
+    """The artists a credit names, split on its join words and folded."""
+    return {plain_letters(part) for part in _JOINED.split(text) if part and plain_letters(part)}
+
+
+def _joined_credit(current: str, proposed: str) -> bool:
+    """A credit that adds or drops artists, or orders or joins the same ones otherwise: one side's
+    artists all stand on the other side. A collaboration given an unrelated name is renamed."""
+    if not (_JOINED.search(current) or _JOINED.search(proposed)):
+        return False
+    a, b = _components(current), _components(proposed)
+    return bool(a and b) and (a <= b or b <= a)
+
+
+# Words that name no one: articles and join words are shared by unrelated names.
+_FILLER_WORDS = frozenset({"the", "a", "an", "and", "with", "feat", "ft", "featuring", "vs", "x", "of", "und", "et", "y"})
+
+
+def _words(text: str) -> set[str]:
+    return {word for word in re.findall(r"\w+", plain_letters_spaced(text)) if word not in _FILLER_WORDS}
+
+
+def plain_letters_spaced(text: object) -> str:
+    """Words without case or accents, Cyrillic transliterated, spaces kept."""
+    return unaccented(transliterate_cyrillic(comparable(text))).casefold()
+
+
+def _close(left: str, right: str) -> bool:
+    """A close spelling: at most one edit in four letters (one at least, three at most)."""
+    allowed = min(3, max(1, min(len(left), len(right)) // 4))
+    return bool(left and right) and edit_distance(left, right, limit=allowed) <= allowed
+
+
+def is_drastic(current: object, proposed: object) -> bool:
+    """Whether a proposed value looks nothing like the tag: after folding (and transliterating Cyrillic)
+    the two share no artist of a credit, no word and no close spelling of either. One classifier for
+    the Edits Queue's "Drastic changes" (owner, 2026-12-14)."""
+    a, b = plain_letters_spaced(current), plain_letters_spaced(proposed)
+    if not a.strip() or not b.strip():
+        return False
+    if name_keys(current) & name_keys(proposed) or _components(a) & _components(b):
+        return False
+    words_a, words_b = _words(a), _words(b)
+    if words_a & words_b:
+        return False
+    whole_a, whole_b = _letters(a), _letters(b)
+    return not (_close(whole_a, whole_b)
+                or any(_close(left, right) for left in words_a | _components(a) for right in words_b | _components(b)
+                       if min(len(left), len(right)) >= 4))
 
 
 def credited_album_artist(credit: list[dict[str, object]]) -> str:
@@ -196,6 +248,43 @@ def _credited_form_of(local_artist: object, credit: list[dict[str, object]]) -> 
     # A spelling-only credit ("EX-AM" for "EX/AM") is the main name: that stays a tag change.
     return bool(name and main and credited_album_artist(credit) != main) and any(
         name_keys(part) & name_keys(main) for part in [local_artist, *collaboration_participants(local_artist)])
+
+
+# One enclosing pair, as compared (curly quotes are already plain).
+_WRAPPERS = frozenset({("«", "»"), ("»", "«"), ('"', '"'), ("'", "'"), ("[", "]"), ("(", ")"), ("‹", "›"),
+                       ("「", "」"), ("『", "』"), ("{", "}"), ("<", ">")})
+
+
+def _unwrapped(text: str) -> str:
+    return text[1:-1].strip() if len(text) > 2 and (text[0], text[-1]) in _WRAPPERS else text
+
+
+def is_wrapper_only(current: object, proposed: object) -> bool:
+    """Whether one side is the other in one enclosing pair of quotes, guillemets or brackets."""
+    a, b = _spaced(comparable(current)), _spaced(comparable(proposed))
+    return any(_unwrapped(wrapped) != wrapped and _unwrapped(wrapped).casefold() == bare.casefold()
+               for wrapped, bare in ((a, b), (b, a)))
+
+
+def _known_form(value: object, forms: object) -> bool:
+    """Whether a tag is, folded, one of the release group's own titles or credits."""
+    own = plain_letters(comparable(value))
+    return bool(own) and any(plain_letters(comparable(form)) == own for form in forms or ())
+
+
+def _withheld(field: str, current: object, proposed: object, album: Mapping[str, object],
+              group_titles: object) -> bool:
+    """Owner, 2026-12-14. A tag another release of the matched release group carries (a reissue's
+    title, a credit's other form) is a known a.k.a., never changed. A title only wrapped or unwrapped
+    is proposed only where every release of the group has it so; unknown releases propose nothing."""
+    if field == "album":
+        return _known_form(current, album.get("group_titles"))
+    if field == "album_artist":
+        return _known_form(current, album.get("group_credits"))
+    if field == "title" and is_wrapper_only(current, proposed):
+        wanted = _spaced(comparable(proposed))
+        return not group_titles or any(_spaced(comparable(title)) != wanted for title in group_titles)
+    return False
 
 
 def _differs(current: object, proposed: object) -> bool:
@@ -286,10 +375,18 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     # Where the release came from (owner, 2026-12-14): Discogs-only albums compare on this same path.
     source = str(album.get("source") or "musicbrainz")
 
-    def add(field, disc, track, current, proposed, kind=None):
+    # Each release track's titles across the release group, keyed "medium:position" (owner, 2026-12-14).
+    group_tracks = album.get("group_track_titles") or {}
+    group_keys = {id(track): f"{int(medium.get('position') or 1)}:{int(track.get('position') or 0)}"
+                  for medium in album.get("media") or [] for track in medium.get("tracks") or []}
+
+    def add(field, disc, track, current, proposed, kind=None, remote=None):
         if kind is None and (field, disc, track) in proposed_places:
             return
         change = (field, disc, track, str(current or ""), str(proposed or "").strip())
+        if change not in approved and change not in exceptions and _withheld(
+                field, current, proposed, album, group_tracks.get(group_keys.get(id(remote)))):
+            return
         # Copies with different titles can still share an artist change: it is one change.
         if (_differs(current, proposed) and exceptions.get(change) != "confirmed_edit"
                 and (is_proposable(field, current, proposed) or change in exceptions or change in approved)
@@ -315,10 +412,11 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             pairs.append((copy[0], copy[1], local, remote))
     compared_titles = len(pairs)
     for disc, number, local, remote in pairs:
-        add("title", disc, number, local.get("title"), remote.get("title"))
+        add("title", disc, number, local.get("title"), remote.get("title"), remote=remote)
         credit = remote.get("artist_credit") or []
-        # Owner, 2026-12-14: "Various Artists" names no one; a track takes only its own artist.
-        if not _various_artists_only(credit):
+        # Owner, 2026-12-14: "Various Artists" names no one; a track takes only its own artist, and
+        # keeps its tag where the credit is only another form of it ("LBN" for "Long Band Name").
+        if not _various_artists_only(credit) and not _credited_form_of(local.get("artist"), credit):
             add("artist", disc, number, local.get("artist"), credit_text(credit))
     for proposal, kind in proposals:
         add(proposal["field"], int(proposal.get("disc_number") or 0), int(proposal.get("track_number") or 0),

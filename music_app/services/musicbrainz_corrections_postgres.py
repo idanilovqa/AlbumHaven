@@ -48,8 +48,10 @@ DECISIONS = frozenset({"undone", "approved"})
 # 3, the automatic kinds and waiting changes shown at once; 0286 for 4, no later year, no special purpose
 # value and no Latin value for another script; 0390 for 5, untagged tracks beside a tagged disc are disc 0;
 # 0391 for 6, the matcher's placeholders such as "[unknown]" and "Unknown Album" are filled automatically;
-# 0394 for 7, no bilingual value in another script holding a Latin tag's own text).
-COMPARE_RULES_VERSION = 7
+# 0394 for 7, no bilingual value in another script holding a Latin tag's own text; 8, "joined" only for
+# a credit holding every artist of the other, no track artist under another credited form of its own,
+# and wrapper-only titles only on a release group's consensus: its marks migration is still to come).
+COMPARE_RULES_VERSION = 8
 
 _DECISION_MATCH = """
     decision.library_id = correction.library_id and decision.album_key = correction.album_key

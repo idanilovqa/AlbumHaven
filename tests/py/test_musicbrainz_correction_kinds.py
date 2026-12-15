@@ -897,3 +897,45 @@ def test_a_flat_album_of_a_two_disc_release_takes_each_discs_number_track_number
         track.update(disc_number=medium, track_number=position, disc_subtitle=["Verse", "Chorus"][medium - 1])
     album["pairing"] = ORDER_EXACT
     assert _rows(album) == []
+
+
+def _flat_of(discs, *, untagged):
+    """A flat folder of a multi-disc release, as MBID Info stores it (2026-12-15): order_exact, every pair stored."""
+    pairing, media, tracks, number = {}, [], [], 0
+    for medium, (name, count) in enumerate(discs, start=1):
+        songs = []
+        for position in range(1, count + 1):
+            number += 1
+            pairing[(1, number)] = (medium, position)
+            songs.append({"position": position, "title": f"Song {number}", "artist_credit": [{"name": "Band"}]})
+            tracks.append({"disc_number": None if untagged else 1, "track_number": number, "title": f"Song {number}",
+                           "artist": "Band"})
+        media.append({"position": medium, "title": name, "tracks": songs})
+    return {"title": "Album", "artist_name": "Band", "release_title": "Album", "release_credit": "Band",
+            "media": media, "tracks": tracks,
+            "pairing": {"match_quality": "order_exact", "track_order_differs": False, "pairing": pairing}}
+
+
+@pytest.mark.parametrize("untagged", [True, False])
+@pytest.mark.parametrize("discs", [(("Verse", 13), ("Chorus", 10)), (("Act I", 9), ("Act II", 8), ("Act III", 12))])
+def test_a_flat_folder_stored_order_exact_takes_every_discs_number_name_and_track_numbers(discs, untagged):
+    # The Capture case (13 + 10) and a three-disc ballet, untagged or tagged disc 1.
+    rows = compare_album(_flat_of(discs, untagged=untagged))["rows"]
+    by_field = {}
+    for row in rows:
+        assert row["mode"] == "auto"
+        by_field.setdefault(row["field"], {})[row["track_number"]] = row["proposed_value"]
+    first = discs[0][1]
+    expected_discs, expected_numbers, expected_names, number = {}, {}, {}, 0
+    for medium, (name, count) in enumerate(discs, start=1):
+        for position in range(1, count + 1):
+            number += 1
+            expected_names[number] = name
+            if untagged or medium > 1:
+                expected_discs[number] = str(medium)
+            if medium > 1:
+                expected_numbers[number] = str(position)
+    assert by_field.get("disc_number") == expected_discs
+    assert by_field.get("track_number") == expected_numbers
+    assert by_field.get("disc_subtitle") == expected_names
+    assert by_field["track_number"][first + 1] == "1" and set(by_field) == {"disc_number", "track_number", "disc_subtitle"}

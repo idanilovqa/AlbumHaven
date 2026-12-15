@@ -393,6 +393,11 @@ def _named_part(title: object, suites: set[tuple[str, ...]]) -> str | None:
     return f"{named.group('base')}: Part {int(named.group('number'))}" if named else None
 
 
+def drops_featured(current: object, proposed: object) -> bool:
+    """Whether a title change drops the title's "feat. …" (its names then belong in the track's credit)."""
+    return bool(_FEATURED.search(comparable(current))) and not _FEATURED.search(comparable(proposed))
+
+
 def _part_to_bare_number(current: object, proposed: object) -> bool:
     """Whether a proposal only turns a named part ("Part 2") into a bare number ("(2)"): never proposed
     (owner, 2026-12-15)."""
@@ -438,7 +443,8 @@ def _differs(current: object, proposed: object) -> bool:
 
 def paired_tracks(album: Mapping[str, object]) -> list[tuple[int, int, Mapping[str, object], Mapping[str, object]]]:
     """Each local track, at its address, with the release track it is compared against: by the stored edition
-    pairing when reordered; by position when the order is exact; without a stored pairing, by
+    pairing where there is one (reordered, or a flat folder of a multi-disc release, stored in exact order);
+    by position when the order is exact; without a stored pairing, by
     position only where the titles agree. An ambiguous pairing pairs none, and so does a position two
     different local tracks hold (a disc tagged without its number): a row can't tell them apart. An
     untagged track is disc 1, or disc 0 beside a tagged disc, as the matcher's pairing addresses it."""
@@ -461,7 +467,7 @@ def paired_tracks(album: Mapping[str, object]) -> list[tuple[int, int, Mapping[s
     for disc, number, local in addressed:
         if len(titles[(disc, number)]) > 1:
             continue
-        if quality == "reordered":
+        if stored:
             remote = by_position.get(stored.get((disc, number)))
         else:
             remote = by_position.get((first_medium + local_medium(disc, disc_tags), number))

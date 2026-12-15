@@ -30,10 +30,12 @@ create index if not exists musicbrainz_genre_aliases_normal_form_idx
 -- words, places and nationalities, roles and other non-genre words, and abbreviations with
 -- what they stand for. Reviews change these rows, never code.
 create table if not exists integration.musicbrainz_tag_words (
-  word text primary key check (char_length(word) between 1 and 64 and word = lower(word)),
+  word text not null check (char_length(word) between 1 and 64 and word = lower(word)),
   kind text not null check (kind in ('genre_word', 'mood', 'place', 'junk', 'abbreviation')),
   expansion text check (expansion is null or char_length(expansion) between 1 and 128),
-  check ((kind = 'abbreviation') = (expansion is not null))
+  check ((kind = 'abbreviation') = (expansion is not null)),
+  -- A word may have several kinds: "prog" ends "neo-prog" and abbreviates "prog rock".
+  primary key (word, kind)
 );
 
 -- One row per tag, keyed by MusicBrainz's normalized tag name. genre_name names the official
@@ -286,7 +288,7 @@ union all
 select word, 'abbreviation', expansion from (values
   ('prog', 'progressive'), ('alt', 'alternative'), ('trad', 'traditional')
 ) as abbreviations(word, expansion)
-on conflict (word) do nothing;
+on conflict (word, kind) do nothing;
 
 revoke all on table
   integration.musicbrainz_genres,

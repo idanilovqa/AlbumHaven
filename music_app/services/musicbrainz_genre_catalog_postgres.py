@@ -56,7 +56,8 @@ class MusicBrainzGenreCatalogPostgres:
             rows = list(page.get("genres") or [])
             genres.extend(rows)
             total = int(page.get("count") or 0)
-            offset += _PAGE_SIZE
+            # A mirror may answer with fewer rows than asked; the next page starts after these.
+            offset += len(rows)
             report({"phase": "genres", "done": len(genres), "total": total})
             if not rows or offset >= total or len(genres) >= _MAX_GENRES:
                 break

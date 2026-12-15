@@ -383,33 +383,3 @@ def test_one_reader_gives_a_lookups_discogs_match_in_the_shared_shape(seeded):
     assert (match["source"], match["discogs_release_id"], match["match_quality"], match["signals"]) == (
         "lookup", 600, "order_exact", ["track_count", "track_list"])
     assert match["release"]["extraartists"] == _FOUND["extraartists"] and match["release"]["released"] == "2010-03"
-
-
-def test_an_artist_with_an_album_decided_on_one_disc_is_compared_again_once(seeded):
-    from pathlib import Path
-
-    url, _repository, _artists, _albums = seeded
-    [migration] = Path(__file__).resolve().parents[2].glob("migrations/postgres/0406_*.sql")
-    with isolatedPostgres._connect(url) as connection:
-        library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
-        named = {}
-        for key, disc, source in (("disc", 2, "automatic"), ("whole", None, "automatic"), ("chosen", 2, "manual")):
-            named[key] = connection.execute(
-                "insert into library.local_artists (library_id, artist_key, name, metadata)"
-                " values (%s, %s, %s, '{}'::jsonb) returning id", (library_id, f"od-{key}", f"Od {key}")).fetchone()["id"]
-            connection.execute(
-                "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
-                " values (%s, %s, %s, 'Dark Rooms', '{}'::jsonb)", (library_id, named[key], f"od-{key}"))
-            connection.execute(
-                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
-                " release_mbid, disc_position, signals, decision_source, matcher_version, observed_at)"
-                " values (%s, %s, 'release', %s, %s, %s, '{track_list}', %s, 6, %s)",
-                (library_id, f"od-{key}", GROUP, RELEASE, disc, source, NOW))
-        connection.commit()
-        for _run in range(2):
-            connection.execute(migration.read_text(encoding="utf-8"))
-            connection.commit()
-        queued = connection.execute(
-            "select local_artist_id from ops.metadata_enrichment_jobs where reason = 'standalone_disc_release'"
-        ).fetchall()
-    assert [row["local_artist_id"] for row in queued] == [named["disc"]]

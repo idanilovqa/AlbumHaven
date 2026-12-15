@@ -25,7 +25,9 @@ def _release(mbid, titles=TITLES, canonical=None, title=ALBUM):
     return {"classification": "complete", "release": {
         "id": mbid, "canonical_id": canonical or mbid, "title": title, "date": "2004-05-06",
         "release_group_id": GROUP, "artist_credit": CREDIT, "media": [{"position": 1, "tracks": [
-            {"position": number, "title": title, "length": 100000 * number}
+            # Each song keeps its length wherever an edition places it.
+            {"position": number, "title": title,
+             "length": 100000 * ((TITLES.index(title) + 1) if title in TITLES else number)}
             for number, title in enumerate(titles, start=1)]}]}}
 
 

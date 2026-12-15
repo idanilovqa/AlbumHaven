@@ -348,10 +348,41 @@ def _track_title_forms(title: object) -> set[str]:
     for text in {str(title or ""), repaired(title) or ""}:
         for form in {text, _BRACKETS.sub(" ", text), _WAVE_BRACKETS.sub(" ", text)}:
             folded = fold(form)
-            forms |= {folded, _EDITION_SUFFIX.sub("", folded)}
+            forms |= {folded, _EDITION_SUFFIX.sub("", folded), part_form(folded)}
     # Spacing differs between tags and MusicBrainz ("Main Theme" / "MainTheme").
     forms |= {_SPACELESS + _compact(form) for form in forms}
     return forms - {"", _SPACELESS}
+
+
+# A part marker in any form: "Pt.1", "pt. I", "Part 1" (folded "pt 1", "pt i", "part 1").
+_PART_MARKER = re.compile(r"\b(?:pt|part)\s+(\d{1,2}|[ivx]{1,5})\b")
+_ROMAN = {numeral: str(number) for number, numeral in enumerate(
+    "i ii iii iv v vi vii viii ix x xi xii xiii xiv xv xvi xvii xviii xix xx".split(), start=1)}
+
+
+def part_form(folded: str) -> str:
+    """A folded title with its part markers in one form, wherever the brackets and comma put
+    them: "Barque (Amduat), Pt.1" and "Barque (Amduat pt. I)" are both "barque amduat part 1"."""
+    return _PART_MARKER.sub(lambda match: "part " + _ROMAN.get(match.group(1), match.group(1).lstrip("0")), folded)
+
+
+# Words that name a version of a song rather than another song.
+_VERSION_WORDS = re.compile(
+    r"\b(?:part \d+|remaster(?:ed)?|live|demo|edit|version|mix|remix|acoustic|instrumental|mono|stereo|"
+    r"bonus|extended|alternate|\d{4})\b")
+
+
+def loose_title(title: object) -> str:
+    """A track's song once its part and version words are gone, for telling another song apart:
+    "The Sacred Union (Amduat), Pt.2" and "The Sacred Union (Amduat pt. III)" share one."""
+    return " ".join(_VERSION_WORDS.sub(" ", part_form(fold(title))).split())
+
+
+def loosely_same_song(local: object, remote: object) -> bool:
+    """Whether two titles share a song: the same loose title, or one starting the other ("Soldiers
+    of Re" and "Soldiers of Re (Dying Reign pt. II)")."""
+    first, second = sorted((loose_title(local).split(), loose_title(remote).split()), key=len)
+    return bool(first) and len("".join(first)) >= 6 and second[:len(first)] == first
 
 
 # A Japanese subtitle between wave dashes: "MainTheme ～Memory of Prize version～".
@@ -380,12 +411,22 @@ def _starts_remote_title(title: object, remote_compacts: set[str]) -> bool:
     return len(compact) >= 12 and any(remote.startswith(compact) and remote != compact for remote in remote_compacts)
 
 
+def consistent_offset(differences: list[float]) -> float | None:
+    """The offset shared by three or more length differences (local minus release) that all
+    lie within 3 s of their median, else None."""
+    if len(differences) < 3:
+        return None
+    middle = sorted(differences)[len(differences) // 2]
+    return middle if all(abs(difference - middle) <= 3 for difference in differences) else None
+
+
 def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> set[str]:
     """The evidence beyond the title that a local album and a remote release share.
 
     ``remote`` carries the release group's first-release date and, once fetched,
-    the closest release's tracks (title, length in milliseconds). Two markers are
-    not evidence: "lengths_unknown" when MusicBrainz has no lengths to compare, and
+    the closest release's tracks (title, length in milliseconds). Three markers are
+    not evidence: "lengths_unknown" when MusicBrainz has no lengths to compare,
+    "lengths_differ" when every title agrees and every length is off by one offset, and
     "tracks_differ" when its fetched tracks agree on neither titles nor lengths.
     """
     signals: set[str] = set()
@@ -421,6 +462,11 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
                 gaps = [abs(a - b) for a, b in zip(local_lengths, remote_lengths)]
                 if sum(gap <= 3 for gap in gaps) >= 0.8 * len(gaps) and max(gaps) <= 15:
                     signals.add("durations")
+                elif len(shared) == len(local_tracks) and consistent_offset(
+                        [a - b for a, b in zip(local_lengths, remote_lengths)]) is not None:
+                    # Every title agrees and every length is off by about the same: another master
+                    # or trimmed gaps of the same album. Not evidence; no lengths are proposed.
+                    signals.add("lengths_differ")
             else:
                 pairs = [(float(track.get("duration_seconds") or 0),
                           float(remote_by_title[next(iter(forms & remote_by_title.keys()))].get("length") or 0) / 1000)

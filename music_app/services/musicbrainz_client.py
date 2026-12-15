@@ -279,6 +279,26 @@ def _audio_tracks(medium: JsonDict) -> list[JsonDict]:
     ]
 
 
+# The most releases of one group a decision compares and keeps (MusicBrainz's page size).
+MAX_GROUP_RELEASES = 100
+_GROUP_RELEASE_PAGES = 4
+
+
+def _group_release(release: JsonDict) -> JsonDict:
+    """One release of a group browse: positions count audio tracks only, as a local rip numbers them."""
+    media = [medium for medium in release.get("media") or [] if isinstance(medium, dict) and _is_audio_medium(medium)]
+    return {"id": _valid_mbid(release.get("id")), "date": _text(release.get("date")) or None,
+            "track_count": sum(_integer(medium.get("track-count")) for medium in media),
+            "title": _text(release.get("title")),
+            "artist_credit": [{key: part[key] for key in ("name", "artist_mbid", "join_phrase")}
+                              for part in _artist_credit(release.get("artist-credit"))],
+            "media": [{"position": _integer(medium.get("position")), "tracks": [
+                {"position": index, "title": _text(track.get("title")), "length": _integer(track.get("length")) or None,
+                 "recording_id": _valid_mbid((track.get("recording") or {}).get("id"))
+                 if isinstance(track.get("recording"), dict) else None}
+                for index, track in enumerate(_audio_tracks(medium), start=1)]} for medium in media]}
+
+
 def _artist_credit(value: object) -> list[JsonDict]:
     """An artist credit as MusicBrainz orders it: each credited name, its artist and the
     join phrase after it ("Ada North" " & " "Ben South"), its spaces kept."""
@@ -611,22 +631,27 @@ class MusicBrainzClient:
         return {"classification": "complete", "tracks": tracks, "release_id": release_id, "other_releases": others}
 
     def release_group_editions(self, release_group_id: object) -> JsonDict:
-        """The group's releases with their audio track counts, dates and titles (the editions the
-        track-order choice compares), from the same browse ``release_group_tracks`` reads."""
+        """The group's releases, at most ``MAX_GROUP_RELEASES``: each one's title, date, artist
+        credit and audio media with their tracks (title, length, recording). The release choice
+        compares them and each decision keeps their titles; one browse, paged only when
+        MusicBrainz shortens a page of long tracklists."""
         group = _valid_mbid(release_group_id)
         if not group:
             return {"classification": "invalid_request"}
-        query = urllib.parse.urlencode({"release-group": group, "inc": "media", "fmt": "json", "limit": 100})
-        payload, transport = self.get_json(f"{self.base_url}/release?{query}", self.user_agent)
-        if not isinstance(payload, dict):
-            return {"classification": _transport_classification(transport), "transport": transport}
-        return {"classification": "complete", "releases": [
-            {"id": _valid_mbid(release.get("id")), "date": _text(release.get("date")) or None,
-             "track_count": sum(_integer(medium.get("track-count")) for medium in release.get("media") or []
-                                if isinstance(medium, dict) and _is_audio_medium(medium)),
-             "title": _text(release.get("title"))}
-            for release in payload.get("releases") or []
-            if isinstance(release, dict) and _valid_mbid(release.get("id"))]}
+        releases: list[JsonDict] = []
+        listed = 0
+        for _page in range(_GROUP_RELEASE_PAGES):
+            query = urllib.parse.urlencode({"release-group": group, "inc": "media recordings artist-credits",
+                                            "fmt": "json", "limit": MAX_GROUP_RELEASES, "offset": listed})
+            payload, transport = self.get_json(f"{self.base_url}/release?{query}", self.user_agent)
+            if not isinstance(payload, dict):
+                return {"classification": _transport_classification(transport), "transport": transport}
+            page = [release for release in payload.get("releases") or [] if isinstance(release, dict)]
+            listed += len(page)
+            releases.extend(_group_release(release) for release in page if _valid_mbid(release.get("id")))
+            if not page or listed >= min(_integer(payload.get("release-count")), MAX_GROUP_RELEASES):
+                break
+        return {"classification": "complete", "releases": releases[:MAX_GROUP_RELEASES]}
 
     def browse_release_discs(self, mbid: object, *, max_pages: int = 3, page_size: int = 100) -> JsonDict:
         """An artist's releases with their discs (title, position, format, track count),

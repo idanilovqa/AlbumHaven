@@ -630,6 +630,7 @@ def _album_row(album: dict[str, object], groups: dict[str, object], releases: di
     original = album.get("original_release_mbid")
     diagnostic = album.get("diagnostic")
     edition = album.get("edition") if album.get("state") == "release" else None
+    group = album.get("release_group_data") if album.get("state") == "release" else None
     decided = album.get("state") in {"release", "release_group"}
     original_year, edition_year, edition_kind = album_years(
         groups.get(album.get("release_group_mbid")) if decided else None,
@@ -650,7 +651,8 @@ def _album_row(album: dict[str, object], groups: dict[str, object], releases: di
             "match_quality": (edition or {}).get("match_quality"),
             "track_pairing": (edition or {}).get("track_pairing") or [],
             "track_order_differs": bool((edition or {}).get("track_order_differs")),
-            "original_year": original_year, "edition_year": edition_year, "edition_kind": edition_kind}
+            "original_year": original_year, "edition_year": edition_year, "edition_kind": edition_kind,
+            **{f"group_{key}": (group or {}).get(key) for key in ("titles", "credits", "track_titles")}}
 
 
 def _replace_track_order_proposals(connection, album_ids: list[int], observed_at: datetime) -> None:
@@ -1118,7 +1120,8 @@ _REPLACE_ALBUMS = _active_library_cte() + """
         main_disc_source text, track_artists jsonb, track_sections jsonb, signals text[],
         discogs_section_first_failed_at timestamptz, discogs_section_retry_at timestamptz,
         match_quality text, track_pairing jsonb, track_order_differs boolean,
-        original_year smallint, edition_year smallint, edition_kind text)
+        original_year smallint, edition_year smallint, edition_kind text, group_titles jsonb, group_credits jsonb,
+        group_track_titles jsonb)
       join library.local_albums albums
         on albums.library_id = job.library_id and """ + _job_albums_sql("job") + """
        and albums.id = rows.local_album_id
@@ -1128,6 +1131,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
         disc_position, diagnostic, main_disc_count, main_disc_source, track_artists, track_sections, signals,
         discogs_section_attempts, discogs_section_first_failed_at, discogs_section_retry_at,
         match_quality, track_pairing, track_order_differs, original_year, edition_year, edition_kind,
+        group_titles, group_credits, group_track_titles,
         decision_source, matcher_version, observed_at, created_at, updated_at)
       select incoming.library_id, incoming.album_key, incoming.state,
              (select mbid from integration.musicbrainz_artists where mbid = incoming.artist_mbid),
@@ -1139,7 +1143,8 @@ _REPLACE_ALBUMS = _active_library_cte() + """
              incoming.discogs_section_first_failed_at, incoming.discogs_section_retry_at,
              incoming.match_quality, coalesce(incoming.track_pairing, '[]'::jsonb),
              coalesce(incoming.track_order_differs, false), incoming.original_year, incoming.edition_year,
-             incoming.edition_kind, 'automatic',
+             incoming.edition_kind, incoming.group_titles, incoming.group_credits, incoming.group_track_titles,
+             'automatic',
              %(matcher_version)s, %(observed_at)s, %(observed_at)s, %(observed_at)s
       from incoming
       on conflict (library_id, album_key) do update
@@ -1159,7 +1164,9 @@ _REPLACE_ALBUMS = _active_library_cte() + """
           match_quality = excluded.match_quality, track_pairing = excluded.track_pairing,
           track_order_differs = excluded.track_order_differs, original_year = excluded.original_year,
           edition_year = excluded.edition_year, edition_kind = excluded.edition_kind,
-          signals = excluded.signals, matcher_version = excluded.matcher_version,
+          group_titles = excluded.group_titles, group_credits = excluded.group_credits,
+          group_track_titles = excluded.group_track_titles, signals = excluded.signals,
+          matcher_version = excluded.matcher_version,
           observed_at = excluded.observed_at, updated_at = excluded.updated_at
       where library.local_album_musicbrainz_releases.decision_source <> 'manual'
       returning library_id, album_key, release_group_mbid, diagnostic

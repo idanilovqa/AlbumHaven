@@ -9,9 +9,13 @@ from __future__ import annotations
 
 from music_app.services.musicbrainz_evidence import album_signals
 from music_app.services.musicbrainz_identity_references import read_musicbrainz_reference
-from music_app.services.musicbrainz_release_identity import _CERTAIN_SIGNALS, _MAX_EDITIONS, _edition_rank, _title_fits
+from music_app.services.musicbrainz_release_identity import _CERTAIN_SIGNALS, _title_fits
 from music_app.services.musicbrainz_track_order import pair_tracks
 from music_app.services.tracklist_sections import local_discs
+
+
+# Same-length editions whose tracklists a release group reference fetches, nearest length first.
+_MAX_EDITIONS = 3
 
 
 class _Unavailable(Exception):
@@ -105,8 +109,10 @@ def _release_group(client, group: dict[str, object], tracks: list[dict[str, obje
 
 
 def _rank(compared: dict[str, object], album_title: object) -> tuple[object, ...]:
-    return compared["matches"], *_edition_rank(compared["paired"],
-                                              _title_fits(album_title, compared["release"].get("title")))
+    """A matching tracklist, the local order, then a title in the album title's script."""
+    paired = compared["paired"]
+    return (compared["matches"], paired["quality"] == "order_exact", paired["quality"] != "ambiguous",
+            paired["aligned"], _title_fits(album_title, compared["release"].get("title")))
 
 
 def _year(date: object) -> int | None:

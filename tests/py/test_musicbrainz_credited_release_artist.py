@@ -38,6 +38,10 @@ def _client(credited, *, by_name=False, remote=TRACKS, aliases=()):
                 "id": RELEASE, "title": "Don't Know Why", "date": "2002", "track-count": len(remote),
                 "release-group": {"id": GROUP, "title": "Don't Know Why"}, "artist-credit": _credit(*credited)}]
             return {"releases": releases}, OK
+        if parsed.path.endswith("/release") and "release-group=" in parsed.query:
+            # The group's browse lists the one release.
+            return {"release-count": 1, "releases": [get_json(url.replace("/release?", f"/release/{RELEASE}?"),
+                                                              _agent)[0]]}, OK
         if parsed.path.endswith(f"/release/{RELEASE}"):
             return {"id": RELEASE, "title": "Don't Know Why", "date": "2002", "artist-credit": _credit(*credited),
                     "release-group": {"id": GROUP, "title": "Don't Know Why", "primary-type": "Single"},

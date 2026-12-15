@@ -4,6 +4,7 @@ Each test owns a freshly migrated isolated database (schemas dropped and re-appl
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -721,3 +722,87 @@ def test_an_edition_disc_sets_edition_is_stored_with_its_media_so_the_disc_shows
         ("edition_disc", edition, 2)]
     assert stored["group_mbid"] == GROUP
     assert [(medium["position"], medium["title"]) for medium in stored["media"]] == [(1, None), (2, "Bonus Disc")]
+
+
+def test_a_release_decision_keeps_its_groups_titles_credits_and_track_titles(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    group_data = {"titles": [{"release_mbid": RELEASE, "title": "Amber Cedar"}],
+                  "credits": [{"release_mbid": RELEASE, "artist_credit": [
+                      {"name": "Amberline", "artist_mbid": None, "join_phrase": ""}]}],
+                  "track_titles": {"1:1": ["Song 1"], "1:2": ["Song 2"]}}
+
+    def outcome(context):
+        result = _outcome(context)
+        for album in result["albums"]:
+            album["release_group_data"] = group_data if album.get("state") == "release" else None
+        return result
+
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
+    processor.process_next(worker_id="w")
+    with isolatedPostgres._connect(setup_url) as connection:
+        rows = {row["album_key"]: row for row in connection.execute(
+            "select album_key, state, group_titles, group_credits, group_track_titles"
+            " from library.local_album_musicbrainz_releases").fetchall()}
+    stored = rows["rel-cedar"]
+    assert (stored["group_titles"], stored["group_credits"], stored["group_track_titles"]) == (
+        group_data["titles"], group_data["credits"], group_data["track_titles"])
+    assert all(row["group_titles"] is None for row in rows.values() if row["state"] != "release")
+
+
+def test_0406_requeues_each_artist_once_with_its_first_reason_and_never_an_owners_choice(monkeypatch):
+    from pathlib import Path
+
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    [migration] = Path(__file__).resolve().parents[2].glob("migrations/postgres/0406_*.sql")
+    cases = {"disc": ("release", 2, "automatic", "Dark Rooms", "Dark Rooms"),
+             "order": ("release", None, "automatic", "Dark Rooms", "Dark Rooms"),
+             "titled": ("release", None, "automatic", "Dark Rooms (special edition)", "Dark Rooms"),
+             "parts": ("unresolved", None, "automatic", None, "Dark Rooms"),
+             "plain": ("unresolved", None, "automatic", None, "Dark Rooms"),
+             "chosen": ("release", 2, "manual", "Dark Rooms", "Dark Rooms")}
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Dark Rooms', %s) on conflict do nothing", (GROUP, NOW))
+        library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
+        named = {}
+        for key, (state, disc, source, release_title, album_title) in cases.items():
+            release = f"00000000-0000-4000-8000-00000000{len(named):04d}" if release_title else None
+            if release:
+                connection.execute(
+                    "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, media,"
+                    " refreshed_at) values (%s, %s, %s, %s, '[]'::jsonb, %s)",
+                    (release, GROUP, release_title, json.dumps([{"name": f"Od {key}", "join_phrase": ""}]), NOW))
+            named[key] = connection.execute(
+                "insert into library.local_artists (library_id, artist_key, name, metadata)"
+                " values (%s, %s, %s, '{}'::jsonb) returning id", (library_id, f"od-{key}", f"Od {key}")).fetchone()["id"]
+            album_id = connection.execute(
+                "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+                " values (%s, %s, %s, %s, '{}'::jsonb) returning id",
+                (library_id, named[key], f"od-{key}", album_title)).fetchone()["id"]
+            connection.execute(
+                "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, track_number)"
+                " values (%s, %s, %s, %s, %s, 1)",
+                (library_id, album_id, named[key], f"od-{key}-1", "Barque, Pt.1" if key == "parts" else "Barque"))
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+                " release_mbid, disc_position, signals, decision_source, matcher_version, observed_at, match_quality,"
+                " group_titles) values (%s, %s, %s, %s, %s, %s, '{track_list}', %s, 6, %s, %s, %s)",
+                (library_id, f"od-{key}", state, GROUP if release else None, release, disc, source, NOW,
+                 ("reordered" if key == "order" else "order_exact") if release else None,
+                 None if key in {"disc", "order", "titled"} else json.dumps([]) if release else None))
+        connection.commit()
+        for _run in range(2):
+            connection.execute(migration.read_text(encoding="utf-8"))
+            connection.commit()
+        queued = {row["local_artist_id"]: row["reason"] for row in connection.execute(
+            "select local_artist_id, reason from ops.metadata_enrichment_jobs"
+            " where job_kind = 'musicbrainz_album_releases' and local_artist_id = any(%s)",
+            (list(named.values()),)).fetchall()}
+        assert connection.execute("select count(*) as jobs from ops.metadata_enrichment_jobs"
+                                  " where local_artist_id = any(%s)", (list(named.values()),)).fetchone()["jobs"] == 4
+    assert queued == {named["disc"]: "standalone_disc_release", named["order"]: "release_choice",
+                      named["titled"]: "release_choice", named["parts"]: "track_title_forms"}

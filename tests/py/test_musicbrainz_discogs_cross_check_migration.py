@@ -67,12 +67,13 @@ def test_whole_releases_and_pairings_are_columns_and_stale_releases_are_only_mar
         assert statement not in sql
 
 
-def test_albums_decided_on_one_disc_are_compared_again_only_by_inserting_a_job():
+def test_0406_adds_the_group_columns_and_requeues_automatic_decisions_only_by_inserting_jobs():
     [requeue] = MIGRATION.parent.glob("0406_*.sql")
     text = requeue.read_text(encoding="utf-8")
     assert text.splitlines()[0] == "-- depends on: 0190_create_musicbrainz_release_identity.sql"
     sql = " ".join(re.sub(r"--[^\n]*", "", text).casefold().split())
     assert sql.count("insert into ops.metadata_enrichment_jobs") == 1 and "do nothing" in sql
-    assert "decision.disc_position is not null and decision.decision_source = 'automatic'" in sql
-    for statement in ("update ", "delete from", "drop table", "alter table"):
+    assert "where decision.decision_source = 'automatic'" in sql
+    assert sql.count("alter table") == 1 and sql.count("add column if not exists group_") == 3
+    for statement in ("update ", "delete from", "drop "):
         assert statement not in sql

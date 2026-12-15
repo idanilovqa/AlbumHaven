@@ -2,10 +2,13 @@
 
 A local album certainly is a release when its titles and track count agree, in any order.
 Its tracks are then paired with the release's by content, never by position alone (Dream
-Evil's local track 11 "The Mirror" is the release's 12th): a title that agrees pairs first,
-the closest length deciding between same-titled tracks; a track whose title agrees with
-none pairs by length within the matcher's 3 seconds, only when that length fits one track
-and that track fits it alone.
+Evil's local track 11 "The Mirror" is the release's 12th): a title that agrees pairs first
+where its length agrees too (or either is unknown), the closest length deciding between
+same-titled tracks; lengths all off by one offset are measured from it. A track whose title
+agrees with none, or only with songs of another length (a misnamed file), pairs by length
+within the matcher's 3 seconds, only when that length fits one track and that track fits it
+alone, and never when its title names a part or version of another release song. A misnamed
+file that fits no single track leaves the album ambiguous.
 
 - ``order_exact``: every pair is at its own position; nothing to store.
 - ``reordered``: every track paired, some elsewhere; the pairing is stored.
@@ -15,7 +18,14 @@ from __future__ import annotations
 
 from bisect import bisect_left
 
-from music_app.services.musicbrainz_evidence import _compact, _starts_remote_title, _track_title_forms, fold
+from music_app.services.musicbrainz_evidence import (
+    _compact,
+    _starts_remote_title,
+    _track_title_forms,
+    consistent_offset,
+    fold,
+    loosely_same_song,
+)
 from music_app.services.tracklist_sections import local_disc_number, untagged_disc
 
 # The matcher's own per-track length agreement (album_signals' "durations").
@@ -35,14 +45,14 @@ def _flat_remote(release: dict[str, object]) -> list[dict[str, object]]:
             for track in medium.get("tracks") or [] if isinstance(track, dict)]
 
 
-def _gap(local: dict[str, object], remote: dict[str, object]) -> float | None:
+def _difference(local: dict[str, object], remote: dict[str, object]) -> float | None:
     seconds, length = float(local.get("duration_seconds") or 0), float(remote.get("length") or 0) / 1000
-    return abs(seconds - length) if seconds and length else None
+    return seconds - length if seconds and length else None
 
 
-def _fits(local: dict[str, object], remote: dict[str, object]) -> bool:
-    gap = _gap(local, remote)
-    return gap is not None and gap <= _LENGTH_TOLERANCE_SECONDS
+def _fits(local: dict[str, object], remote: dict[str, object], offset: float = 0) -> bool:
+    difference = _difference(local, remote)
+    return difference is not None and abs(difference - offset) <= _LENGTH_TOLERANCE_SECONDS
 
 
 def same_tracklist(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
@@ -66,24 +76,52 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
     """``local_tracks`` in disc and track order against ``release`` (its ``media``). The pairing
     lists the reordered tracks' pairs; with ``every_pair``, every pair of an unambiguous one."""
     remote = _flat_remote(release)
+    titled = {index: [other for other in range(len(remote))
+                      if same_track_title(track.get("title"), remote[other].get("title"))]
+              for index, track in enumerate(local_tracks)}
+    # Every length off by one offset (another master, trimmed gaps) is measured from that offset.
+    offset = consistent_offset([difference for index, others in titled.items() if len(others) == 1
+                                for difference in [_difference(local_tracks[index], remote[others[0]])]
+                                if difference is not None]) or 0
+
+    def gap(index: int, other: int) -> float:
+        difference = _difference(local_tracks[index], remote[other])
+        return 0 if difference is None else abs(difference - offset)
+
+    def length_agrees(index: int, other: int) -> bool:
+        local, release_track = local_tracks[index], remote[other]
+        return _difference(local, release_track) is None or _fits(local, release_track, offset)
+
     pairs: dict[int, int] = {}
     taken: set[int] = set()
-    for index, track in enumerate(local_tracks):
-        titled = [other for other in range(len(remote)) if other not in taken
-                  and same_track_title(track.get("title"), remote[other].get("title"))]
-        if titled:
-            best = min(titled, key=lambda other: (_gap(track, remote[other]) or 0, abs(other - index)))
+    # A title pair holds only where the lengths agree too (or one is unknown); a title that
+    # agrees with a song of another length is a misnamed file, paired by its length below.
+    misnamed: set[int] = set()
+    for index, others in titled.items():
+        agreeing = [other for other in others if other not in taken and length_agrees(index, other)]
+        if agreeing:
+            best = min(agreeing, key=lambda other: (gap(index, other), abs(other - index)))
             pairs[index] = best
             taken.add(best)
+        elif others:
+            misnamed.add(index)
     untitled = [index for index in range(len(local_tracks)) if index not in pairs]
     fits = {index: [other for other in range(len(remote)) if other not in taken
-                    and _fits(local_tracks[index], remote[other])] for index in untitled}
+                    and _fits(local_tracks[index], remote[other], offset)] for index in untitled}
     for index in untitled:
-        if len(fits[index]) == 1 and sum(fits[index][0] in others for others in fits.values()) == 1:
-            pairs[index] = fits[index][0]
+        if len(fits[index]) != 1 or sum(fits[index][0] in others for others in fits.values()) != 1:
+            continue
+        # A track whose title names a part or version of another release song is that song,
+        # never the one its length happens to fit.
+        title = local_tracks[index].get("title")
+        if index not in misnamed and any(other != fits[index][0] and loosely_same_song(title, remote[other].get("title"))
+                                         for other in range(len(remote))):
+            continue
+        pairs[index] = fits[index][0]
     taken = set(pairs.values())
     # A local track left unpaired while a release track is also left could be either.
-    ambiguous = any(index not in pairs for index in range(len(local_tracks))) and len(taken) < len(remote)
+    ambiguous = (any(index not in pairs for index in range(len(local_tracks))) and len(taken) < len(remote)
+                 or any(index not in pairs for index in misnamed))
     aligned = _in_order([pairs[index] for index in sorted(pairs)])
     # The local tracks left without a release track (LOCAL EXTRAS).
     unpaired = [index for index in range(len(local_tracks)) if index not in pairs]

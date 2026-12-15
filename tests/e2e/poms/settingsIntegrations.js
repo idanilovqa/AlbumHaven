@@ -10,7 +10,9 @@ export class SettingsIntegrations {
     this.guide = page.getByRole('dialog', { name: 'Foobar2000 setup instructions', exact: true });
     this.watcherWarning = page.locator('#toast-layer .system-warning-notification').filter({ hasText: 'Library watcher needs attention' });
     this.dismissWatcherWarning = this.watcherWarning.getByRole('button', { name: 'Dismiss', exact: true });
-    this.save = this.detail.getByRole('button', { name: 'Save library settings', exact: true });
+    // The page's actions live in the Settings dialog's always-visible footer, shared with Appearance.
+    this.footer = page.locator('#utility-modal-footer');
+    this.save = this.footer.getByRole('button', { name: 'Save', exact: true });
     this.error = this.detail.locator('[data-on-page-alert="error"]');
     this.search = page.locator('#utility-problematic-search');
     this.visibleNavigation = page.locator('[data-utility-integration-key]:visible');

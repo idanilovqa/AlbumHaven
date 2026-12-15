@@ -680,7 +680,8 @@ test('Library Data Corrections is the last section, defaults to Display only, an
   context.state.utility.librarySettings.allowedActions['library.files.edit_tags'] = true;
   const markup = context.buildUtilityLibrarySettingsDetail();
   const corrections = markup.indexOf('Library data corrections');
-  assert.ok(corrections > 0 && corrections < markup.indexOf('data-save-library-settings'));
+  assert.ok(corrections > 0 && corrections > markup.lastIndexOf('<section'));
+  assert.doesNotMatch(markup, /data-save-library-settings|data-reload-library-settings|Save library settings/, 'the page actions live in the Settings footer');
   assert.doesNotMatch(markup, /Album ratings/);
   assert.match(markup, /<p[^>]*>Corrects text metadata across your whole library\.<\/p>/);
   assert.match(markup, /value="display_only" data-library-metadata-corrections="display_only"\s+checked[^>]*><span>Display only<\/span>/);
@@ -706,4 +707,53 @@ test('Write in tags is visibly disabled for a manager who cannot edit tags', () 
   const markup = context.buildLibraryDataCorrectionsSection(context.getLibrarySettingsDraft());
   assert.match(markup, /data-library-metadata-corrections="display_only"\s+checked\s+>/);
   assert.match(markup, /data-library-metadata-corrections="write_tags"\s+\s*disabled>/);
+});
+
+// Owner (2026-12-09): Library's actions sit in the footer Appearance uses: Refresh, then Save; no Reset, Try again or Cancel.
+test('Library mounts Refresh and Save in the shared Settings footer and takes it down when not shown', () => {
+  const { context } = loadHelpers();
+  const mounts = [];
+  let unmounts = 0;
+  context.mountUtilityPageFooter = (tab, options) => mounts.push({ tab, options });
+  context.unmountUtilityPageFooter = () => { unmounts += 1; };
+  const owner = context.state.utility.librarySettings;
+  context.state.utility.activeTab = 'integrations';
+  context.state.utility.selectedIntegrationKey = 'library';
+  owner.loaded = false;
+  context.syncLibrarySettingsFooter();
+  assert.equal(mounts.length, 0, 'no footer before the settings load');
+  assert.equal(unmounts, 1);
+  owner.loaded = true;
+  owner.allowedActions['library.settings.manage'] = true;
+  context.syncLibrarySettingsFooter();
+  const { tab, options } = mounts.at(-1);
+  assert.equal(tab, 'integrations');
+  assert.equal(options.showReset, false);
+  assert.equal(options.secondary, false);
+  assert.equal(options.onRetry, undefined);
+  assert.deepEqual(JSON.parse(JSON.stringify(options.leadingActions)), [{ key: 'refresh', label: 'Refresh', disabled: false, attributes: { 'data-reload-library-settings': '1' } }]);
+  assert.equal(options.primary.label, 'Save');
+  assert.equal(options.primary.attributes['data-save-library-settings'], '1');
+  assert.equal(options.canSave, true);
+  owner.saveBusy = true;
+  context.syncLibrarySettingsFooter();
+  assert.equal(mounts.at(-1).options.primary.label, 'Saving…');
+  assert.equal(mounts.at(-1).options.canSave, false);
+  assert.equal(mounts.at(-1).options.leadingActions[0].disabled, true);
+  context.state.utility.selectedIntegrationKey = 'lastfm';
+  context.syncLibrarySettingsFooter();
+  assert.equal(unmounts, 2, 'another integration takes the footer down');
+});
+
+test('a root held for overlapping another root by folder identity shows a warning naming both folders', async () => {
+  const { context } = loadHelpers();
+  await context.loadUtilityLibrarySettings(true);
+  const owner = context.ensureLibrarySettingsState();
+  assert.equal(context.buildUtilityLibrarySettingsDetail().includes('data-on-page-alert="warning"'), false);
+  owner.settings.hoarding_library_roots = [{ id: 'hoard-1', path: 'M:\\Music <All>', layout_mode: 'artist' }];
+  owner.heldRoots = [{ root_id: 'hoard-1', overlaps_root_id: 'main-1' }];
+  const html = context.buildUtilityLibrarySettingsDetail();
+  assert.match(html, /data-on-page-alert="warning"/);
+  assert.match(html, /Library folder not scanned/);
+  assert.ok(html.includes('M:\\Music &lt;All&gt; is the same folder as C:\\Music, or inside it, under another path.'));
 });

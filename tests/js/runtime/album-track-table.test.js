@@ -13,7 +13,7 @@ function loadTrackTable() {
     ButtonComponent: require(path.join(repoRoot, 'music_app', 'static', 'js', 'button-component.js')),
   };
   vm.createContext(context);
-  for (const filename of ['compact-data-table.js', 'album-track-table.js']) {
+  for (const filename of ['compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
     vm.runInContext(
       fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', filename), 'utf8'),
       context,
@@ -22,12 +22,104 @@ function loadTrackTable() {
   return context;
 }
 
+function createSelectionHarness(context) {
+  const listeners = new Map();
+  const documentListeners = new Map();
+  const scrollListeners = new Map();
+  const timers = new Map();
+  let nextTimer = 1;
+  context.scheduleBrowserTimeout = (callback, delay) => {
+    const id = nextTimer++;
+    timers.set(id, { callback, delay });
+    return id;
+  };
+  context.clearBrowserTimeout = (id) => timers.delete(id);
+  const classList = () => {
+    const values = new Set();
+    return {
+      add: value => values.add(value),
+      remove: value => values.delete(value),
+      contains: value => values.has(value),
+    };
+  };
+  const rows = ['one', 'two', 'three', 'four'].map((path) => ({
+    dataset: { trackRowPath: path },
+    classList: classList(),
+    attributes: {},
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    removeAttribute(name) { delete this.attributes[name]; },
+    closest(selector) {
+      return selector === '[data-track-row-path]' ? this : null;
+    },
+  }));
+  const scrollTarget = {
+    scrollTop: 0,
+    scrollLeft: 0,
+    addEventListener(type, handler) { scrollListeners.set(type, handler); },
+    removeEventListener(type) { scrollListeners.delete(type); },
+  };
+  context.document = {
+    addEventListener(type, handler) { documentListeners.set(type, handler); },
+    removeEventListener(type) { documentListeners.delete(type); },
+  };
+  let queryCount = 0;
+  const root = {
+    addEventListener(type, handler) { listeners.set(type, handler); },
+    removeEventListener(type) { listeners.delete(type); },
+    querySelectorAll() { queryCount += 1; return rows; },
+    closest() { return scrollTarget; },
+  };
+  const dispatch = (type, row, overrides = {}) => listeners.get(type)?.({
+    target: row,
+    pointerId: 1,
+    pointerType: 'mouse',
+    button: 0,
+    clientX: 0,
+    clientY: 0,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    preventDefault() {},
+    stopImmediatePropagation() {},
+    ...overrides,
+  });
+  const dispatchDocument = (type, overrides = {}) => documentListeners.get(type)?.({
+    target: { closest: () => null },
+    pointerId: 1,
+    pointerType: 'mouse',
+    button: 0,
+    buttons: 0,
+    clientX: 0,
+    clientY: 0,
+    ...overrides,
+  });
+  const runTimers = (delay) => {
+    [...timers].forEach(([id, timer]) => {
+      if (timer.delay !== delay) return;
+      timers.delete(id);
+      timer.callback();
+    });
+  };
+  return {
+    root, rows, scrollTarget, scrollListeners, listeners, documentListeners,
+    dispatch, dispatchDocument, runTimers, queryCount: () => queryCount,
+  };
+}
+
 test('a play button carries the track reference the server gave, so a press can name the song by it', () => {
   const context = loadTrackTable();
 
   assert.match(context.buildAlbumTrackPlayButtonHtml({ path: 'one.flac', trackId: 'TrackReference00000001' }),
     / data-track-id="TrackReference00000001" /);
   assert.match(context.buildAlbumTrackPlayButtonHtml({ path: 'one.flac' }), / data-track-id="" /);
+});
+
+test('a play button carries the rate the scan read, so a press opens its stream at it the first time', () => {
+  const context = loadTrackTable();
+
+  assert.match(context.buildAlbumTrackPlayButtonHtml({ path: 'sea.mp3', sampleRate: 44_100 }),
+    / data-track-sample-rate="44100"/);
+  assert.doesNotMatch(context.buildAlbumTrackPlayButtonHtml({ path: 'sea.mp3' }), /data-track-sample-rate/);
 });
 
 test('AlbumTrackTable changes only the inner Play and Pause glyphs to centered shared SVGs', () => {
@@ -68,6 +160,67 @@ test('AlbumTrackTable composes CompactDataTable compact rows and preserves playb
   assert.doesNotMatch(html, />Tracks</);
   assert.doesNotMatch(html, /album-track-table__disc-heading/);
   assert.match(html, /class="album-track-table__total"/);
+});
+
+test('AlbumTrackTable renders shared loading rows with the real table geometry', () => {
+  const context = loadTrackTable();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [{ discLabel: 'Loading', loadingRows: 4 }],
+    showPath: true,
+    collapsibleGroups: true,
+    ariaLabel: 'Loading loose tracks',
+  });
+
+  assert.match(html, /aria-busy="true"/);
+  assert.equal((html.match(/album-track-table__row--skeleton/g) || []).length, 4);
+  assert.match(html, /album-track-table__skeleton--heading/);
+  assert.match(html, /data-cdt-column="path"/);
+  assert.doesNotMatch(html, />Loading<\/summary>/);
+});
+
+test('A disc with a subtitle is a CD, rendered with the normal disc heading', () => {
+  // Owner 2026-11-15: CD names (e.g. Alien's two soundtrack discs) display as CDs, like main; named sections are different.
+  const context = loadTrackTable();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [
+      { discNumber: 1, discLabel: 'CD 1 • The Complete Original Score', tracks: [{ path: 'one.flac', title: 'One' }] },
+      { discNumber: 2, discLabel: 'CD 2 • The Original 1979 Soundtrack Album', tracks: [{ path: 'two.flac', title: 'Two' }] },
+    ],
+  });
+  assert.doesNotMatch(html, /album-track-table__disc--named/);
+  assert.match(html, /album-track-table__disc-heading">CD 1 • The Complete Original Score<\/h4>/);
+  assert.match(html, /album-track-table__disc-heading">CD 2 • The Original 1979 Soundtrack Album<\/h4>/);
+});
+
+test('AlbumTrackTable uses an opaque member identity without inventing another table', () => {
+  const context = loadTrackTable();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [{ tracks: [{
+      media_ref: 'opaque-resume-token',
+      playback_ref: 'opaque-playback-ref',
+      playback_ref_expires_at: '2099-01-01T00:00:00Z',
+      title: 'Path-free song',
+    }] }],
+  });
+
+  assert.match(html, /data-track-row-path="opaque-resume-token"/);
+  assert.match(html, /data-media-ref="opaque-resume-token"/);
+  assert.match(html, /data-playback-ref="opaque-playback-ref"/);
+  assert.match(html, /data-playback-ref-expires-at="2099-01-01T00:00:00Z"/);
+  assert.match(html, /data-src="\/track\?ref=opaque-resume-token"/);
+  assert.doesNotMatch(html, /data-cdt-column="path"/);
+});
+
+test('AlbumTrackTable carries opaque CUE identity through the shared play button', () => {
+  const context = loadTrackTable();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [{ tracks: [{ cue_segment_ref: 'cue:logical-track', title: 'Logical CUE track' }] }],
+  });
+
+  assert.match(html, /data-track-row-path="cue:logical-track"/);
+  assert.match(html, /data-cue-segment-ref="cue:logical-track"/);
+  assert.match(html, /data-src="\/track\?cue=cue%3Alogical-track"/);
+  assert.doesNotMatch(html, /data-cdt-column="path"/);
 });
 
 test('AlbumTrackTable reserves a headerless problem column immediately before Length', () => {
@@ -156,6 +309,194 @@ test('AlbumTrackTable Loose Tracks variant inserts File path and drops the unuse
   assert.ok(html.includes('<div class="album-track-table__total"><div class="album-track-table__aggregate-total">Total Length: 4:05</div></div>'), 'one Total Length summary closes the loose-track table');
 });
 
+test('AlbumTrackTable composes caller-owned optional columns and a narrow title supplement', () => {
+  const context = loadTrackTable();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [{ tracks: [{ path: 'track.flac', title: 'Track', rating: 4, plays: 23 }] }],
+    optionalColumns: [
+      {
+        key: 'rating', label: 'Rating', width: '72px', visibility: 'desktop',
+        cell: track => `<span class="test-rating">${track.rating}/5</span>`,
+      },
+      {
+        key: 'plays', label: 'Plays', width: '48px',
+        cell: track => `<span class="test-plays">${track.plays}</span>`,
+      },
+    ],
+    mobile: 'grouped',
+    mobileColumns: '36px minmax(0, 1fr) 48px minmax(54px, auto)',
+    mobileTitleSupplement: track => `<span class="test-mobile-meta">${track.rating}/5</span>`,
+  });
+
+  assert.match(html, /--cdt-columns: 36px minmax\(0, 1fr\) 72px 48px minmax\(54px, auto\)/, 'no listed track is problematic, so no Problem slot');
+  assert.match(html, /--cdt-mobile-columns: 36px minmax\(0, 1fr\) 48px minmax\(54px, auto\)/);
+  assert.match(html, /data-cdt-mobile="grouped"/);
+  assert.match(html, /data-cdt-column="rating" data-cdt-visibility="desktop"/);
+  assert.match(html, /class="test-rating">4\/5/);
+  assert.match(html, /class="test-plays">23/);
+  assert.match(html, /album-track-table__mobile-meta[^>]*><span class="test-mobile-meta">4\/5/);
+});
+
+test('TrackSelectionController supports desktop range drag and additive taps', () => {
+  const context = loadTrackTable();
+  const harness = createSelectionHarness(context);
+  const changes = [];
+  const controller = new context.TrackSelectionController(harness.root, {
+    onChange: paths => changes.push([...paths]),
+  });
+
+  harness.dispatch('pointerdown', harness.rows[0]);
+  harness.dispatch('pointermove', harness.rows[2], { clientY: 40 });
+  harness.dispatch('pointerup', harness.rows[2], { clientY: 40 });
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one', 'two', 'three']);
+
+  harness.dispatch('pointerdown', harness.rows[3], { ctrlKey: true });
+  harness.dispatch('pointerup', harness.rows[3], { ctrlKey: true });
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one', 'two', 'three', 'four']);
+  assert.deepEqual(changes.at(-1), ['one', 'two', 'three', 'four']);
+  let doubleClickPrevented = false;
+  let doubleClickStopped = false;
+  harness.dispatch('dblclick', harness.rows[1], {
+    preventDefault: () => { doubleClickPrevented = true; },
+    stopImmediatePropagation: () => { doubleClickStopped = true; },
+  });
+  assert.equal(doubleClickPrevented, true);
+  assert.equal(doubleClickStopped, true);
+  for (const row of harness.rows) {
+    assert.equal(row.classList.contains('album-track-table__row--selected'), true);
+    assert.equal(row.attributes['aria-selected'], 'true');
+  }
+});
+
+test('TrackSelectionController caches rows, suppresses native drag selection, and clears in one action', () => {
+  const context = loadTrackTable();
+  const harness = createSelectionHarness(context);
+  let pointerDownPrevented = 0;
+  const controller = new context.TrackSelectionController(harness.root);
+
+  harness.dispatch('pointerdown', harness.rows[0], { preventDefault: () => { pointerDownPrevented += 1; } });
+  harness.dispatch('pointermove', harness.rows[3], { clientY: 60 });
+  harness.dispatch('pointerup', harness.rows[3], { clientY: 60 });
+
+  assert.equal(pointerDownPrevented, 1);
+  assert.equal(harness.queryCount(), 1, 'drag selection must not rescan rendered rows');
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one', 'two', 'three', 'four']);
+  controller.clear();
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), []);
+  assert.equal(harness.queryCount(), 1, 'clear must reuse the cached row index');
+});
+
+test('TrackSelectionController ends drag when the pointer is released outside the table', () => {
+  const context = loadTrackTable();
+  const harness = createSelectionHarness(context);
+  const controller = new context.TrackSelectionController(harness.root);
+
+  harness.dispatch('pointerdown', harness.rows[0], { buttons: 1 });
+  harness.dispatch('pointermove', harness.rows[1], { buttons: 1, clientY: 20 });
+  harness.dispatchDocument('pointerup');
+  harness.dispatch('pointermove', harness.rows[3], { buttons: 0, clientY: 60 });
+
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one', 'two']);
+  assert.equal(controller.gesture, null);
+  assert.equal(harness.queryCount(), 1, 'outside release must not rescan rendered rows');
+});
+
+test('TrackSelectionController stops a stale drag when pointer movement reports no pressed button', () => {
+  const context = loadTrackTable();
+  const harness = createSelectionHarness(context);
+  const controller = new context.TrackSelectionController(harness.root);
+
+  harness.dispatch('pointerdown', harness.rows[0], { buttons: 1 });
+  harness.dispatch('pointermove', harness.rows[1], { buttons: 1, clientY: 20 });
+  harness.dispatch('pointermove', harness.rows[2], { buttons: 0, clientY: 40 });
+  harness.dispatch('pointermove', harness.rows[3], { buttons: 0, clientY: 60 });
+
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one', 'two']);
+  assert.equal(controller.gesture, null);
+  assert.equal(harness.queryCount(), 1, 'buttonless recovery must not rescan rendered rows');
+});
+
+test('TrackSelectionController deselects an already-selected drag range without rescanning every row', () => {
+  const context = loadTrackTable();
+  const harness = createSelectionHarness(context);
+  const changes = [];
+  const counts = [];
+  const controller = new context.TrackSelectionController(harness.root, {
+    onChange: paths => changes.push([...paths]),
+    onCountChange: count => counts.push(count),
+  });
+
+  harness.dispatch('pointerdown', harness.rows[0]);
+  harness.dispatch('pointermove', harness.rows[2], { clientY: 40 });
+  harness.dispatch('pointerup', harness.rows[2], { clientY: 40 });
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one', 'two', 'three']);
+
+  let pathReads = 0;
+  const pathForRow = controller.pathForRow.bind(controller);
+  controller.pathForRow = row => { pathReads += 1; return pathForRow(row); };
+  harness.dispatch('pointerdown', harness.rows[0]);
+  harness.dispatch('pointermove', harness.rows[1], { clientY: 20 });
+  assert.equal(changes.length, 1, 'pointer movement must not rebuild the selected-path result');
+  harness.dispatch('pointerup', harness.rows[1], { clientY: 20 });
+
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['three']);
+  assert.deepEqual(changes.at(-1), ['three']);
+  assert.equal(counts.at(-1), 1);
+  assert.ok(pathReads <= 3, `drag update read ${pathReads} row paths instead of using the cached index`);
+  assert.equal(harness.queryCount(), 1);
+});
+
+test('TrackSelectionController requires a stationary 550 ms touch hold and cleans up', () => {
+  const context = loadTrackTable();
+  const harness = createSelectionHarness(context);
+  const changes = [];
+  const controller = new context.TrackSelectionController(harness.root, {
+    onChange: paths => changes.push([...paths]),
+  });
+
+  harness.dispatch('pointerdown', harness.rows[0], { pointerType: 'touch' });
+  harness.scrollTarget.scrollTop = 12;
+  harness.scrollListeners.get('scroll')();
+  harness.runTimers(550);
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), []);
+
+  harness.scrollTarget.scrollTop = 0;
+  harness.dispatch('pointerdown', harness.rows[0], { pointerType: 'touch' });
+  harness.runTimers(550);
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one']);
+
+  harness.dispatch('pointermove', harness.rows[2], {
+    pointerType: 'touch', clientX: 0, clientY: 40,
+  });
+  harness.dispatch('pointerup', harness.rows[2], {
+    pointerType: 'touch', clientX: 0, clientY: 40,
+  });
+  assert.deepEqual(
+    Array.from(controller.getSelectedPaths()),
+    ['one', 'two', 'three'],
+    'dragging after the hold extends the touch selection range',
+  );
+
+  harness.dispatch('pointerdown', harness.rows[3], { pointerType: 'touch' });
+  harness.dispatch('pointerup', harness.rows[3], { pointerType: 'touch' });
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one', 'two', 'three', 'four']);
+
+  harness.dispatch('pointerdown', harness.rows[1], { pointerType: 'touch' });
+  harness.dispatch('pointercancel', harness.rows[1], { pointerType: 'touch' });
+  harness.runTimers(550);
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one', 'two', 'three', 'four']);
+
+  controller.destroy();
+  assert.deepEqual(changes.at(-1), []);
+  assert.equal(harness.listeners.size, 0);
+  assert.equal(harness.documentListeners.size, 0);
+  assert.equal(harness.scrollListeners.size, 0);
+  for (const row of harness.rows) {
+    assert.equal(row.classList.contains('album-track-table__row--selected'), false);
+    assert.equal(row.attributes['aria-selected'], undefined);
+  }
+});
+
 test('AlbumTrackTable splits a main disc and bonus disc into separate tables and heads both', () => {
   const context = loadTrackTable();
   const html = context.buildAlbumTrackTableHtml({
@@ -170,6 +511,17 @@ test('AlbumTrackTable splits a main disc and bonus disc into separate tables and
   assert.match(html, /<section class="album-track-table__disc"><h4 class="album-track-table__disc-heading">CD 1<\/h4>[\s\S]*One[\s\S]*<\/section><section class="album-track-table__disc">[\s\S]*album-track-table__disc-heading[^>]*>Bonus Disc<\/h4>[\s\S]*Two[\s\S]*<\/section>/);
   assert.match(html, /data-cdt-headers="visible"[\s\S]*data-cdt-headers="absent"/);
   assert.match(html, /album-track-table__row--search-match/);
+});
+
+test('AlbumTrackTable shows a matched title whole and escaped, without marks', () => {
+  const html = loadTrackTable().buildAlbumTrackTableHtml({
+    groups: [{ tracks: [
+      { path: 'one', title: 'Alas de Sal', trackNumber: 1, isSearchMatch: true, titleHighlightRanges: [[8, 11]] },
+      { path: 'two', title: '<Spark>', trackNumber: 2 },
+    ] }],
+  });
+  assert.match(html, /album-track-table__title">Alas de Sal/);
+  assert.match(html, /album-track-table__title">&lt;Spark&gt;/);
 });
 
 test('AlbumTrackTable closes the main discs with their total and ends bonus discs with bonus and album totals', () => {
@@ -517,6 +869,143 @@ test('AlbumTrackTable shows a later disc rating on its heading only when both ar
   }
 });
 
+function createProgressiveHarness(context) {
+  const frames = [];
+  context.scheduleBrowserAnimationFrame = (callback) => frames.push(callback);
+  const bodies = new Map();
+  const container = {
+    innerHTML: '',
+    querySelector(selector) {
+      if (!bodies.has(selector)) bodies.set(selector, { appended: [], insertAdjacentHTML(_where, html) { this.appended.push(html); } });
+      return bodies.get(selector);
+    },
+  };
+  const runFrames = () => { while (frames.length) frames.shift()(); };
+  return { frames, bodies, container, runFrames };
+}
+
+const rowCount = html => (String(html).match(/data-cdt-row-key=/g) || []).length;
+
+test('large track tables paint a first screen of rows, then append the rest in per-frame batches', () => {
+  // Owner CHAT-39: 815 Loose Tracks rendered at once froze the page for 5.4-5.8 s on a phone-speed CPU.
+  const context = loadTrackTable();
+  const { frames, bodies, container, runFrames } = createProgressiveHarness(context);
+  const track = (n) => ({ path: `/music/${n}.flac`, title: `Song ${n}`, duration: '3:00' });
+  const groups = [
+    { discLabel: 'Interviews', tracks: Array.from({ length: 50 }, (_, i) => track(i + 1)) },
+    { discLabel: 'Other', tracks: Array.from({ length: 100 }, (_, i) => track(i + 51)) },
+  ];
+  const batches = [];
+
+  context.renderAlbumTrackTableProgressively(container, { groups, idPrefix: 'loose-track-table', forceGroupLabels: true }, {
+    initialRows: 60, batchRows: 40, onBatch: ({ complete }) => batches.push([rowCount(bodies.get('#loose-track-table-tracks-2 .compact-data-table-body').appended.join('')), complete]),
+  });
+
+  assert.equal(rowCount(container.innerHTML), 60, 'the first paint holds only the first screen of rows');
+  assert.match(container.innerHTML, /Song 60</);
+  assert.doesNotMatch(container.innerHTML, /Song 61</);
+  assert.equal(frames.length, 1, 'the remainder waits for the next frame');
+  runFrames();
+  const appended = bodies.get('#loose-track-table-tracks-2 .compact-data-table-body').appended;
+  assert.deepEqual(appended.map(rowCount), [40, 40, 10]);
+  assert.deepEqual(batches, [[40, false], [80, false], [90, true]], 'only the last batch reports completion');
+  assert.match(appended[0], /album-track-table__number">11</, 'appended rows keep their position in the group');
+  assert.match(appended[2], /Song 150</);
+  assert.equal(bodies.has('#loose-track-table-tracks-1 .compact-data-table-body'), false, 'complete groups are not touched');
+});
+
+test('a newer render into the same container cancels the pending batches of the previous one', () => {
+  const context = loadTrackTable();
+  const { bodies, container, runFrames } = createProgressiveHarness(context);
+  const tracks = Array.from({ length: 30 }, (_, i) => ({ path: `/m/${i}.flac`, title: `T${i}` }));
+  context.renderAlbumTrackTableProgressively(container, { groups: [{ tracks }], idPrefix: 'first' }, { initialRows: 10, batchRows: 10 });
+  context.renderAlbumTrackTableProgressively(container, { groups: [{ tracks: tracks.slice(0, 5) }], idPrefix: 'second' }, { initialRows: 10 });
+  runFrames();
+  assert.equal(bodies.has('#first-tracks-1 .compact-data-table-body'), false);
+  assert.equal(rowCount(container.innerHTML), 5);
+});
+
+test('small track tables render completely in one pass', () => {
+  const context = loadTrackTable();
+  const { frames, container } = createProgressiveHarness(context);
+  const tracks = Array.from({ length: 12 }, (_, i) => ({ path: `/m/${i}.flac`, title: `T${i}` }));
+  context.renderAlbumTrackTableProgressively(container, { groups: [{ tracks }] }, { initialRows: 60 });
+  assert.equal(rowCount(container.innerHTML), 12);
+  assert.equal(frames.length, 0);
+});
+
+test('the shared track table owns the Album Details type scale on every surface', () => {
+  // Owner FIX-TABLE-01: a Custom Collection table rendered at 16px because only Album Details' list set 0.8rem.
+  const css = fs.readFileSync(
+    path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'),
+    'utf8',
+  );
+  const rule = css.match(/^\.album-track-table\s*\{([^}]*)\}/m)?.[1] || '';
+  assert.match(rule, /font-size:\s*0\.8rem/);
+  assert.match(rule, /line-height:\s*1\.3/);
+});
+
+test('no track table marks part of its text for a search (owner 2026-11-22)', () => {
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'), 'utf8');
+  const table = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'album-track-table.js'), 'utf8');
+  assert.doesNotMatch(css, /search-match-highlight/);
+  assert.doesNotMatch(table, /titleHighlightRanges|buildHighlightedTextHtml/);
+});
+
+test('cover badges, their captions and the searching tree read as the owner asked (owner 2026-11-22)', () => {
+  const read = (...parts) => fs.readFileSync(path.join(repoRoot, 'music_app', 'static', ...parts), 'utf8').replace(/\r\n/g, '\n');
+  const badge = read('css', 'runtime', 'cover-lookup-modal.css')
+    .match(/^\.cover-source-badge__mark,\n\.cover-source-badge__mark :is\(svg, img\) \{([^}]*)\}/m);
+  assert.match(badge[1], /width: 18px;\s*height: 18px/);
+  assert.match(read('css', 'app-chrome.css'), /is-search-loading \.library-navigation-body::after \{\s*content: 'Searching…'/);
+  // Centred over the tree's column: its start follows the mode rail, 0 while the rail is hidden (owner 2026-12-07).
+  assert.match(read('css', 'app-chrome.css'), /is-search-loading \.library-navigation-body::after \{\s*content: 'Searching…'; position: absolute; inset: 0 0 0 var\(--library-tree-column-start\);/);
+  assert.match(read('css', 'app-chrome.css'), /is-library-mode-rail-hidden \.library-navigation-body \{[^}]*grid-template-columns: 0 minmax\(0, 1fr\); gap: 0; --library-tree-column-start: 0px;/);
+  const appearance = read('js', 'appearance-backgrounds.js');
+  assert.match(appearance, /'Loaded from Deezer'/);
+  assert.match(appearance, /'Local cover downloaded from Deezer'/);
+  const icon = read('js', 'runtime', 'cover-lookup-modal-and-drawer.js').match(/icon: '\/static\/images\/icons\/(deezer-[^']+)'/)[1];
+  assert.equal(icon, 'deezer-icon-color-144.png');
+  assert.ok(fs.existsSync(path.join(repoRoot, 'music_app', 'static', 'images', 'icons', icon)));
+});
+
+test('TrackSelectionController selects a mouse-held row without movement (owner 2026-11-21)', () => {
+  const context = loadTrackTable();
+  const harness = createSelectionHarness(context);
+  const controller = new context.TrackSelectionController(harness.root, {});
+
+  harness.dispatch('pointerdown', harness.rows[1]);
+  harness.runTimers(549);
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), [], 'a short press is still a click');
+  harness.dispatch('pointerup', harness.rows[1]);
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), []);
+
+  harness.dispatch('pointerdown', harness.rows[1]);
+  harness.runTimers(550);
+  harness.dispatch('pointerup', harness.rows[1]);
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['two'], 'holding still selects the row');
+
+  harness.dispatch('pointerdown', harness.rows[3], { shiftKey: true });
+  harness.runTimers(550);
+  harness.dispatch('pointerup', harness.rows[3], { shiftKey: true });
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['two', 'three', 'four'], 'shift still selects a range');
+});
+
+test('every track table marks a matching row, never its letters (owner 2026-11-22)', () => {
+  const read = name => fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', name), 'utf8');
+  const albumDetails = read('tag-editor-and-optimistic-updates.js');
+  const highlightPass = albumDetails.slice(albumDetails.indexOf('function refreshAlbumTrackSearchHighlights'),
+    albumDetails.indexOf('function buildTrackListHtml'));
+  assert.match(highlightPass, /row\.classList\.add\('album-track-table__row--search-match'\)/);
+  assert.doesNotMatch(highlightPass, /buildHighlightedTextHtml/);
+  const trackList = albumDetails.slice(albumDetails.indexOf('function buildTrackListHtml'));
+  assert.match(trackList, /isSearchMatch: discMatchesSearch \|\| rowMatchesSearch\(displayTitle, secondaryArtist\)/);
+  assert.match(highlightPass, /track\?\.secondary_artist/, 'the server is asked about the shown artist too');
+  assert.match(highlightPass, /album-track-table__secondary/, 'a row on screen is tinted by its shown artist too');
+  assert.doesNotMatch(trackList.slice(0, trackList.indexOf('isSearchMatch')), /titleHighlightRanges/);
+  assert.match(read('modal-and-overlay-helpers.js'), /isSearchMatch/, 'Loose Tracks and collections tint the row too');
+});
+
 test('AlbumTrackTable shows _ when a track has no number, never its row position (owner, 11-17 and 11-24)', () => {
   const context = loadTrackTable();
   const numbered = context.buildAlbumTrackTableRow({ path: 'a.mp3', title: 'A', trackNumber: 7 }, 0);
@@ -553,7 +1042,7 @@ test('bounded interaction: re-rendering a track table keeps two credit observers
       IntersectionObserver: observerClass(),
     };
     vm.createContext(context);
-    for (const filename of ['running-line.js', 'album-track-table.js']) {
+    for (const filename of ['running-line.js', 'player-track-source.js', 'album-track-table.js']) {
       vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', filename), 'utf8'), context);
     }
     const rows = Array.from({ length: rowCount }, () => ({
@@ -576,4 +1065,106 @@ test('bounded interaction: re-rendering a track table keeps two credit observers
     budgets: { observers: 2, listeners: 1 },
     growth: { metric: 'observers', largeMinusSmallMax: 0 },
   });
+});
+
+// Loose Tracks can hold thousands of rows; a drag or a stale-drag recovery works only on the rows it crosses.
+test('bounded interaction: a ten-row drag selection and its buttonless recovery touch only the crossed rows at any row count', async () => {
+  const { countedCollection, createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const drag = async (rowCount) => {
+    const context = loadTrackTable();
+    const counter = createInteractionCounter();
+    const listeners = new Map();
+    context.scheduleBrowserTimeout = () => { counter.count('timers'); return 1; };
+    context.clearBrowserTimeout = () => {};
+    context.document = { addEventListener() {}, removeEventListener() {} };
+    const rows = Array.from({ length: rowCount }, (_, index) => ({
+      dataset: { trackRowPath: `/loose/${index}.flac` },
+      classList: { add: () => counter.count('domMutations'), remove: () => counter.count('domMutations') },
+      setAttribute: () => counter.count('domMutations'),
+      removeAttribute: () => counter.count('domMutations'),
+      closest(selector) { return selector === '[data-track-row-path]' ? this : null; },
+    }));
+    const scrollTarget = {
+      scrollTop: 0,
+      scrollLeft: 0,
+      addEventListener(type, handler) { listeners.set(`scroll-target:${type}`, handler); },
+      removeEventListener() {},
+    };
+    const root = {
+      addEventListener(type, handler) { listeners.set(type, handler); },
+      removeEventListener() {},
+      querySelectorAll: () => { counter.count('domQueries'); return rows; },
+      closest: () => scrollTarget,
+    };
+    const controller = new context.TrackSelectionController(root, {
+      onChange: (paths) => { counter.count('outputEmissions'); counter.count('itemsVisited', paths.length); },
+      onCountChange: () => counter.count('outputEmissions'),
+    });
+    controller.pathList = countedCollection(controller.pathList, counter);
+    // Near the end of the table, so every crossed row exists at the small cardinality too.
+    const start = rowCount - 15;
+    const event = (row, overrides = {}) => ({
+      target: rows[row], pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1, clientX: 0, clientY: row,
+      preventDefault() {}, stopImmediatePropagation() {}, ...overrides,
+    });
+    const counts = await counter.measure(() => {
+      listeners.get('pointerdown')(event(start));
+      for (let row = start + 1; row <= start + 10; row += 1) {
+        listeners.get('pointermove')(event(row));
+        scrollTarget.scrollTop += 1;
+        listeners.get('scroll-target:scroll')();
+      }
+      // The pointer was released outside the window: the next move reports no pressed button.
+      listeners.get('pointermove')(event(start + 11, { buttons: 0 }));
+    });
+    assert.equal(controller.gesture, null, 'the buttonless move ends the drag');
+    assert.equal(controller.getSelectedPaths().length, 11, 'the drag selected its start row and the ten rows it crossed');
+    return counts;
+  };
+  const { small, large } = await measureScalePair({
+    id: 'js:runtime/album-track-table.js#TrackSelectionController.constructor',
+    small: 20,
+    large: 5000,
+    run: drag,
+    budgets: { itemsVisited: 22, domMutations: 22, domQueries: 0, outputEmissions: 11, timers: 1 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
+  assert.deepEqual(large, small);
+});
+
+test('bounded interaction: each progressive track-table frame appends one batch of rows at any table size', async () => {
+  const { countedCollection, createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const firstAppendedFrame = async (trackCount) => {
+    const context = loadTrackTable();
+    const counter = createInteractionCounter();
+    const frames = [];
+    context.scheduleBrowserAnimationFrame = (callback) => { counter.count('animationFrames'); frames.push(callback); return frames.length; };
+    const body = {
+      insertAdjacentHTML(_where, html) { counter.count('domMutations'); counter.count('markupBytes', html.length); },
+    };
+    const container = {
+      innerHTML: '',
+      querySelector: () => { counter.count('domQueries'); return body; },
+    };
+    const tracks = countedCollection(
+      Array.from({ length: trackCount }, (_, index) => ({ path: `/loose/${index}.flac`, title: `Song ${index}`, duration: '3:00' })),
+      counter,
+    );
+    context.renderAlbumTrackTableProgressively(container, { groups: [{ tracks }], idPrefix: 'loose-track-table' }, {
+      onBatch: () => counter.count('outputEmissions'),
+    });
+    assert.equal(frames.length, 1, 'the rows after the first screen wait for the next frame');
+    const counts = await counter.measure(() => frames.shift()());
+    assert.equal(frames.length, 1, 'the frame schedules the next batch');
+    return counts;
+  };
+  const { small, large } = await measureScalePair({
+    id: 'js:runtime/album-track-table.js#appendBatch',
+    small: 100,
+    large: 5000,
+    run: firstAppendedFrame,
+    budgets: { itemsVisited: 48, domQueries: 1, domMutations: 1, markupBytes: 64000, animationFrames: 1, outputEmissions: 1 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
+  assert.deepEqual(large, small);
 });

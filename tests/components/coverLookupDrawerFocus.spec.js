@@ -41,7 +41,7 @@ async function mountDrawer(page) {
     window.formatCoverLookupTaskElapsedLabel = () => 'Took 20s';
     window.scheduleBrowserTimeout = (callback, delay) => window.setTimeout(callback, delay);
   });
-  for (const file of ['button-component.js', 'runtime/cover-lookup-modal-and-drawer.js', 'runtime/bootstrap-utility-event-handlers.js']) {
+  for (const file of ['button-component.js', 'runtime/album-artbox.js', 'runtime/cover-lookup-modal-and-drawer.js', 'runtime/bootstrap-utility-event-handlers.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, 'js', file) });
   }
   await page.evaluate(() => {

@@ -6,6 +6,7 @@ from typing import Any, Callable
 
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
 from music_app.services.selected_artist_membership import collaboration_alias_of
+from music_app.services.postgres_connections import tcp_keepalives
 
 try:  # pragma: no cover - exercised when psycopg is installed locally.
     import psycopg
@@ -194,7 +195,7 @@ def replace_artist_family_projection_in_transaction(
 def _connect(database_url: str) -> Any:
     if psycopg is None:
         raise RuntimeError("psycopg is required for Postgres artist-family projection.")
-    return psycopg.connect(database_url, row_factory=dict_row)
+    return psycopg.connect(database_url, row_factory=dict_row, **tcp_keepalives(database_url))
 
 
 def _jsonb(value: object) -> object:

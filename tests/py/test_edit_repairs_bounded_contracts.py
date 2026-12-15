@@ -1,20 +1,21 @@
 """Bounded-interaction contract for one tag repair's file write (freeze guard).
 
 A save writes each changed file once and hides that one file from the watcher while it does. The
-suppression resolves only that file's path, however many other saves are suppressing theirs.
+suppression keys paths lexically: it resolves no path, however many other saves are suppressing theirs.
 """
 from __future__ import annotations
 
 from contextlib import ExitStack
+from pathlib import Path
 
 import pytest
 
-from music_app.services import edit_state, library_watch_suppression as suppression_module
+from music_app.services import edit_state, edit_workflows, library_watch_suppression as suppression_module
 from music_app.services.library_watch_suppression import LibraryWatchSuppression
 from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
-_WORKER = "py:services/edit_state.py#apply_repairs_worker"
+_WORKER = "py:services/edit_workflows.py#_write_media_tags"
 
 
 def _repair_one_file(tmp_path, monkeypatch, in_flight: int, *, resolve_every_entry: bool = False) -> OperationCounts:
@@ -32,23 +33,24 @@ def _repair_one_file(tmp_path, monkeypatch, in_flight: int, *, resolve_every_ent
             # The regression this contract rejects: re-resolving every suppressed path per write. It is seeded
             # after the other saves' suppressions exist, so only the counted write pays for it; seeded before,
             # setting up the production cardinality alone re-resolved about 500,000 paths.
-            key = LibraryWatchSuppression._key
             original = suppression.suppress
 
             def suppress(paths):
                 for entry in list(suppression._entries):
-                    key(entry)
+                    Path(entry).resolve()
                 return original(paths)
 
             monkeypatch.setattr(suppression, "suppress", suppress)
         counts = OperationCounts()
         with count_filesystem_and_media(monkeypatch, counts):
-            result = edit_state.apply_repairs_worker(str(target), {"title": "Repaired"})
+            result = edit_workflows._write_media_tags(
+                edit_state.apply_repairs_worker, None, str(target), {}, {"title": "Repaired"},
+            )
     assert result == (str(target), True, ["title"]) and written == [target], "the one file is written once"
     return counts
 
 
-def test_a_tag_repair_resolves_only_its_own_file_however_many_saves_are_in_flight(tmp_path, monkeypatch):
+def test_a_tag_repair_resolves_no_path_however_many_saves_are_in_flight(tmp_path, monkeypatch):
     from tests.py.bounded_interactions import _checked_in_entries
 
     entry = _checked_in_entries()[_WORKER]

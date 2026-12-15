@@ -1,6 +1,7 @@
 // Instant return behind a server that takes every connection and answers none (FTC-IAR-W26): what
-// was seen opens from the device, what was never seen says Offline after one bounded wait and loads
-// again by itself. Through the real UI, with the app's service worker allowed and the real server,
+// was seen opens from the device after the short wait, as instant return always has; what was never
+// seen says Server unavailable at the 10 s no-answer verdict, never Offline, since the device keeps
+// its network (owner, 2026-12-06), and loads again by itself. Through the real UI, with the app's service worker allowed and the real server,
 // reached through a real relay that holds every connection as a tunnel does for its stopped server.
 import { expect, test } from '../support/baseFixtures.js';
 import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
@@ -12,11 +13,13 @@ import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trac
 
 test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
-test.use({ serviceWorkers: 'allow' });
+// The library rail widens the navigation panel by 80 px; the window is 80 px wider so the gallery keeps
+// main's 1440 px geometry and the first never-requested album stays below the prewarmed window.
+test.use({ serviceWorkers: 'allow', viewport: { width: 1520, height: 960 } });
 
 const OFFLINE_BUDGET = defineTimingBudget({ metricId: 'instant-return.heldDetailsOfflineMs', targetMaximum: 10_000, graceMs: 400 });
 
-test(`FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Offline. Can't load the details, check your network or try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload`, {
+test(`FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Server unavailable. Can't reach the server to load the details, try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload`, {
   tag: '@area:gallery-search',
 }, async ({ page, galleryActions, trackModalActions }, testInfo) => {
   test.setTimeout(150_000);
@@ -48,9 +51,12 @@ test(`FTC-IAR-W26 when the server holds every connection open, albums already se
     page.on('load', () => { loads += 1; });
     await relay.hang();
 
-    // Nothing answers, so these tracks can come only from the device.
+    // Nothing answers, so these tracks can come only from the device, after the short wait (about
+    // 3 s), never the 10 s verdict.
+    const seenAt = Date.now();
     await galleryActions.clickAlbumDetailsByArtistAndAlbum(artist, seen);
     await trackModalActions.waitForLoadedSummary();
+    expect(Date.now() - seenAt, 'a seen album opens from the device before the 10 s verdict').toBeLessThan(10_000);
     await expect(trackModal.unreachableNotice).toHaveCount(0);
     expect(await trackModalActions.readTrackTitles()).toEqual(seenTracks);
     await trackModalActions.close();
@@ -59,14 +65,18 @@ test(`FTC-IAR-W26 when the server holds every connection open, albums already se
     const never = await albumNeverRequested(galleryActions, requested);
     const neverKey = await galleryActions.readAlbumKeyByName(never);
     await galleryActions.clickAlbumDetailsByAlbumName(never);
-    await expect(trackModal.unreachableTitle).toHaveText('Offline', { timeout: 20_000 });
+    // Read every 100 ms, so the moment it shows is measured, not a later poll.
+    await expect.poll(async () => (await trackModal.unreachableTitle.allTextContents())[0] ?? null, {
+      timeout: 20_000, intervals: [100],
+    }).toBe('Server unavailable');
     const shownAt = Date.now();
+    await expect(trackModal.unreachableTitle).toHaveText('Server unavailable');
     await expect(trackModal.title).toContainText(never);
-    await expect(trackModal.unreachableDetail).toHaveText("Can't load the details, check your network or try again later");
+    await expect(trackModal.unreachableDetail).toHaveText("Can't reach the server to load the details, try again later");
     await expect(trackModal.loadingRow).toHaveCount(0);
     const sent = detailRequests.filter(request => request.key === neverKey && request.at <= shownAt);
-    expect(sent, 'one request before Offline shows').toHaveLength(1);
-    expectTimingBudget(expect, shownAt - sent[0].at, OFFLINE_BUDGET, 'Offline after the one request');
+    expect(sent, 'one request before Server unavailable shows').toHaveLength(1);
+    expectTimingBudget(expect, shownAt - sent[0].at, OFFLINE_BUDGET, 'Server unavailable after the one request');
 
     // The server answers again: the same window fills in by itself.
     await relay.restore();

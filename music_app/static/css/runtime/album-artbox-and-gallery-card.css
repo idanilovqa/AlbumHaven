@@ -18,7 +18,9 @@
   position: relative;
   display: grid;
   width: 100%;
+  /* Always square (owner 2026-11-18): a flex row never squeezes it out of shape. */
   aspect-ratio: 1 / 1;
+  flex-shrink: 0;
   overflow: hidden;
   place-items: center;
   border-radius: inherit;
@@ -31,6 +33,26 @@
 .album-artbox__placeholder { display: grid; place-items: center; color: var(--muted); }
 .album-artbox--empty,
 .album-artbox--missing { color: color-mix(in srgb, var(--muted) 80%, transparent); }
+.album-artbox--add { border: 1px dashed color-mix(in srgb, var(--muted) 60%, transparent); }
+.album-artbox__add {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.album-artbox__add-plus { font-size: 2.75rem; font-weight: 300; line-height: 1; }
+.album-artbox__add:is(:hover, :focus-visible) { color: var(--appearance-ink, var(--text)); }
+.album-artbox--add:has(.album-artbox__add:is(:hover, :focus-visible)) { border-color: var(--appearance-player-accent, #55c7ff); }
+.album-artbox .custom-collection-detail__edit-art { cursor: pointer; }
 .album-artbox__missing-mark { display: grid; place-items: center; width: 40%; max-width: 144px; aspect-ratio: 1; }
 /* offline: the OfflineNotice cloud, muted, for art the server could not be reached for. */
 .album-artbox__offline-mark { display: grid; place-items: center; width: 50%; max-width: 144px; aspect-ratio: 1; color: var(--muted); }
@@ -41,6 +63,9 @@
 .album-artbox__missing-label { stroke-width: 1.5; opacity: 0.62; }
 .album-artbox__missing-hub { fill: currentColor; stroke: none; }
 .album-artbox__missing-slash { stroke-width: 3.8; }
+/* compact: the same crossed disc as the inline mark, drawn here so a long list carries no SVG per item. */
+.album-artbox-compact { display: grid; place-items: center; aspect-ratio: 1 / 1; flex-shrink: 0; overflow: hidden; border-radius: inherit; background: linear-gradient(145deg, color-mix(in srgb, var(--panel) 82%, var(--appearance-player-accent, #55c7ff) 18%), var(--panel)); color: color-mix(in srgb, var(--muted) 80%, transparent); }
+.album-artbox-compact::before { content: ""; width: 40%; aspect-ratio: 1; background: currentColor; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96' fill='none' stroke='black' stroke-linecap='round'%3E%3Ccircle cx='48' cy='48' r='31' stroke-width='2.4'/%3E%3Ccircle cx='48' cy='48' r='23' stroke-opacity='.28'/%3E%3Ccircle cx='48' cy='48' r='17' stroke-opacity='.28'/%3E%3Ccircle cx='48' cy='48' r='10' stroke-width='1.5' stroke-opacity='.62'/%3E%3Ccircle cx='48' cy='48' r='3' fill='black' stroke='none'/%3E%3Cpath d='M22 22 74 74' stroke-width='3.8'/%3E%3C/svg%3E") center / contain no-repeat; }
 .album-artbox--add { border: 1px dashed color-mix(in srgb, var(--muted) 60%, transparent); }
 .album-artbox__add { display: grid; place-content: center; justify-items: center; gap: 6px; width: 100%; height: 100%; padding: 0; border: 0; background: transparent; color: var(--muted); font: inherit; font-weight: 700; cursor: pointer; }
 .album-artbox__add-plus { font-size: 2.75rem; font-weight: 300; line-height: 1; }

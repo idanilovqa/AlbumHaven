@@ -6,37 +6,45 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class AhpcProtocolTest {
-    // Bytes from music_app.services.playback_pcm.pack_pcm_frame(generation=7, stream_id=3,
-    // role="continuity", sequence=2, frame_count=2, pcm=struct.pack("<4f", 0.5, -0.25, 1.0, -1.0)).
+    // Bytes from music_app.services.playback_pcm.pack_encoded_frame(generation=7, stream_id=3,
+    // role="continuity", sequence=2, payload=struct.pack("<4f", 0.5, -0.25, 1.0, -1.0)).
     private val pythonFrame =
-        hex("4148504301010000000000070000000300000002000000020000003f000080be0000803f000080bf")
+        hex("4148504302010000000000070000000300000002000000100000003f000080be0000803f000080bf")
 
-    // pack_pcm_frame(generation=0x80000001, stream_id=0xFFFFFFFF, role="current", sequence=0,
-    // frame_count=1, pcm=struct.pack("<2f", 0.0, 0.125)): header integers are unsigned.
+    // pack_encoded_frame(generation=0x80000001, stream_id=0xFFFFFFFF, role="current", sequence=0,
+    // payload=struct.pack("<2f", 0.0, 0.125)): header integers are unsigned.
     private val pythonUnsignedFrame =
-        hex("414850430100000080000001ffffffff0000000000000001000000000000003e")
+        hex("414850430200000080000001ffffffff0000000000000008000000000000003e")
 
     @Test
     fun decodesTheServerFrameLayout() {
-        val frame = AhpcFrameCodec.decode(pythonFrame) as AhpcPcmFrame
+        val frame = AhpcFrameCodec.decode(pythonFrame)
 
         assertEquals(PcmRole.CONTINUITY, frame.role)
         assertEquals(7L, frame.generation)
         assertEquals(3L, frame.streamId)
         assertEquals(2L, frame.sequence)
-        assertEquals(2, frame.frameCount)
+        assertEquals(16, frame.payloadLength)
+        // The payload is the fake codec's f32le frames, which decode into the ring as they were packed.
+        val payload = ByteBuffer.wrap(frame.bytes, frame.payloadOffset, frame.payloadLength).order(ByteOrder.LITTLE_ENDIAN)
+        val samples = FloatArray(frame.payloadLength / 4) { payload.float }
         val ring = PcmRing(4)
-        ring.appendLittleEndian(frame.bytes, frame.payloadOffset, frame.frameCount)
+        ring.appendFloats(samples, 0, frame.payloadLength / FAKE_CODEC_FRAME_BYTES)
         assertArrayEquals(floatArrayOf(0.5f, -0.25f, 1f, -1f, 0f, 0f, 0f, 0f), ring.samples, 0f)
-        assertArrayEquals(pythonFrame, pcmFrame(PcmRole.CONTINUITY, 7, 3, 2, floatArrayOf(0.5f, -0.25f, 1f, -1f)))
+        assertArrayEquals(
+            pythonFrame,
+            encodedFrame(PcmRole.CONTINUITY, 7, 3, 2, fakeCodecBytes(floatArrayOf(0.5f, -0.25f, 1f, -1f))),
+        )
     }
 
     @Test
     fun decodesTheServerEncodedFrameLayout() {
         // pack_encoded_frame(generation=7, stream_id=3, role="continuity", sequence=2, payload=b"abc").
-        val frame = AhpcFrameCodec.decode(hex("41485043020100000000000700000003000000020000000361626" + "3")) as AhpcEncodedFrame
+        val frame = AhpcFrameCodec.decode(hex("41485043020100000000000700000003000000020000000361626" + "3"))
 
         assertEquals(PcmRole.CONTINUITY, frame.role)
         assertEquals(7L, frame.generation)
@@ -55,6 +63,17 @@ class AhpcProtocolTest {
         assertEquals(0xFFFFFFFFL, frame.streamId)
     }
 
+    // Version 1 carried raw audio, which is never sent (owner decision, 2026-12-08).
+    @Test
+    fun refusesAVersionOneFrame() {
+        // The version-1 layout pack_pcm_frame sent: frame count 2 and the same eight-byte frames.
+        val versionOne = hex("4148504301010000000000070000000300000002000000020000003f000080be0000803f000080bf")
+
+        val refusal = assertThrows(AhpcProtocolException::class.java) { AhpcFrameCodec.decode(versionOne) }
+
+        assertEquals("unsupported AHPC version", refusal.message)
+    }
+
     @Test
     fun rejectsMalformedFramesWithTheWebEngineReasons() {
         fun reason(bytes: ByteArray) = assertThrows(AhpcProtocolException::class.java) {
@@ -64,14 +83,13 @@ class AhpcProtocolTest {
         assertEquals("frame is shorter than the AHPC header", reason(pythonFrame.copyOf(23)))
         assertEquals("bad AHPC magic", reason(pythonFrame.copyOf().also { it[0] = 'X'.code.toByte() }))
         assertEquals("unsupported AHPC version", reason(pythonFrame.copyOf().also { it[4] = 3 }))
-        // Version 2 counts payload bytes, so a PCM frame's frame count no longer matches its length.
-        assertEquals("declared frame length does not match payload", reason(pythonFrame.copyOf().also { it[4] = 2 }))
+        assertEquals("unsupported AHPC version", reason(pythonFrame.copyOf().also { it[4] = 1 }))
         assertEquals("invalid stream role", reason(pythonFrame.copyOf().also { it[5] = 2 }))
         assertEquals("nonzero reserved flags", reason(pythonFrame.copyOf().also { it[7] = 1 }))
         assertEquals("declared frame length does not match payload", reason(pythonFrame.copyOf(36)))
         assertEquals(
             "declared frame length does not match payload",
-            reason(pcmFrame(PcmRole.CURRENT, 1, 1, 0, FloatArray(0))),
+            reason(encodedFrame(PcmRole.CURRENT, 1, 1, 0, ByteArray(0))),
         )
     }
 
@@ -155,10 +173,8 @@ class AhpcProtocolTest {
     @Test
     fun ringWrapsWithoutLosingOrReorderingFrames() {
         val ring = PcmRing(4)
-        fun append(vararg values: Float) {
-            val bytes = pcmFrame(PcmRole.CURRENT, 1, 1, 0, values)
-            ring.appendLittleEndian(bytes, AhpcFrameCodec.HEADER_BYTES, values.size / 2)
-        }
+        // Decoded audio reaches the ring as interleaved floats.
+        fun append(vararg values: Float) = ring.appendFloats(values, 0, values.size / 2)
         append(1f, 1f, 2f, 2f, 3f, 3f)
         ring.consume(2)
         append(4f, 4f, 5f, 5f, 6f, 6f)
@@ -171,7 +187,7 @@ class AhpcProtocolTest {
         assertEquals(floatArrayOf(5f, 5f, 6f, 6f).toList(), ring.samples.copyOfRange(0, 4).toList())
         assertThrows(IllegalArgumentException::class.java) { ring.consume(3) }
         assertThrows(IllegalArgumentException::class.java) {
-            ring.appendLittleEndian(pcmFrame(PcmRole.CURRENT, 1, 1, 0, FloatArray(6)), 24, 3)
+            ring.appendFloats(FloatArray(6), 0, 3)
         }
     }
 

@@ -24,10 +24,10 @@ const {
 } = require('../../scripts/ci/pack-functional-shards.cjs');
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 142],
-  ['cover-providers', 56],
-  ['metadata-mutations', 49],
-  ['playback-utilities', 112],
+  ['gallery-search-visual', 162],
+  ['cover-providers', 72],
+  ['metadata-mutations', 64],
+  ['playback-utilities', 121],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.config.js',
@@ -175,7 +175,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract is the measured packer assignment of all 359 cases', () => {
+test('functional shard contract is the measured packer assignment of all 419 cases', () => {
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const weights = readJson(path.join(repoRoot, 'tests', 'ci', 'functional-shard-weights.json'));
@@ -203,7 +203,7 @@ test('functional shard contract is the measured packer assignment of all 359 cas
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 359);
+  assert.equal(cases.length, 419);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -639,8 +639,8 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
     const playwrightCalls = calls.filter(isTestInvocation);
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
-  const invocationCount = 47;
-  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 49);
+  const invocationCount = 62;
+  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 64);
     // The build, the started image's playback caches and freeze, a restore before every invocation, the started
     // image's restore and its cache check, the final restore, and the verify.
     assert.equal(checkpointCalls.length, invocationCount + 7);
@@ -845,7 +845,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     assert.ok(globalMutations.length <= 1);
     for (const ownedCase of cases) waveByCase.set(ownedCase.case, wave.wave);
   }
-  assert.equal(waveByCase.size, 49);
+  assert.equal(waveByCase.size, 64);
   for (const caseName of [
     'FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards',
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',
@@ -975,7 +975,25 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 68);
+  assert.equal(sharedReaderNames.length, 79);
+  // Loose Tracks cases that need real loose tracks seed the looseTracks scenario on their own app: functional-core
+  // has none, so a shared reader would find All Loose Tracks empty (CI #270).
+  for (const looseCase of [
+    'FTC-NON-ALBUM-018 ends Loose Tracks range selection after release outside the table',
+    'FTC-LOOSE-NAV-002 reopening the Artist Tree over Loose Tracks selects no artist after a search',
+  ]) {
+    const owned = waves.flatMap(wave => wave.invocations).filter(invocation => invocation.cases.some(ownedCase => ownedCase.case === looseCase));
+    assert.equal(owned.length, 1, looseCase);
+    assert.equal(owned[0].fixtureScenario, 'looseTracks', looseCase);
+    assert.equal(owned[0].baselineMode, 'owned-mutation', looseCase);
+  }
+  const directCollectionCase = 'FTC-NON-ALBUM-019 direct Custom Collection URL repaints its tree after deferred projection hydration';
+  assert.equal(sharedReaderNames.includes(directCollectionCase), false);
+  const directCollectionInvocations = waves[1].invocations.filter(invocation => invocation.cases.some(ownedCase => ownedCase.case === directCollectionCase));
+  assert.equal(directCollectionInvocations.length, 1);
+  assert.equal(directCollectionInvocations[0].baselineMode, 'isolated-app-process');
+  assert.equal(directCollectionInvocations[0].appProcessOrder, 'after-shared');
+  assert.deepEqual(directCollectionInvocations[0].cases.map(ownedCase => ownedCase.case), [directCollectionCase]);
   const artistTreeCase = 'FTC-ARTIST-TREE-002 preserves collapsed and expanded preferences after reload';
   assert.equal(sharedReaderNames.includes(artistTreeCase), false);
   const artistTreeInvocations = waves[1].invocations.filter(invocation => invocation.cases.some(ownedCase => ownedCase.case === artistTreeCase));
@@ -1080,6 +1098,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
   assert.deepEqual(
     waveInvocations(3).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(),
     [
+      'FTC-PLAYER-037 an OGG Vorbis, an Opus and an AAC track each play and seek to the middle in the browser as their own audio',
       'FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms missing-album removal',
       'FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search, the Artist Tree and Problematic Files until it is added back',
       'FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal',
@@ -1094,7 +1113,14 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-PLAYBACK-OFFLINE-004 owner round 7 with Wi-Fi off and on: a click in the received audio plays at once, the head never jumps to the start, the song plays on by itself when the server is back, one Play continues it, and one press plays another song',
       'FTC-PLAYBACK-OFFLINE-005 owner round 7 with the server answering 530 for a minute after Wi-Fi returns: a click in the received audio plays at once, the head never jumps to the start, the song plays on by itself when the server is back, one Play continues it, and one press plays another song',
       'FTC-PLAYER-028 A press on the next track of the playing album starts it as soon as the server confirms the press',
+      'FTC-PLAYER-031 each track of a CUE album in one WAV image is heard within the press budget',
+      'FTC-PLAYER-032 a CUE album in one WAV image plays across every track boundary without stalling',
+      'FTC-PLAYER-033 another computer shows the song playing elsewhere while it plays through a slow, loaded stream',
+      "FTC-PLAYER-034 a weakening and recovering connection changes the playing song's step without a pause or stall, on a 4x slower processor, while another computer shows it playing elsewhere",
+      'FTC-PLAYER-035 a song whose file was removed says "Playback unavailable for this track" in the player, and a playable song restores it',
+      'FTC-PLAYER-036 a WavPack and TTA album appears in the gallery with its tags and lengths, and both formats play',
       "FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)",
+      'FTC-UTIL-PROBLEMS-025 a scanned CUE sheet whose audio has no album is listed in Problematic Files with its type and message, and never in the library',
     ].sort(),
   );
   assert.deepEqual(waveInvocations(4).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(), [
@@ -1132,12 +1158,13 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
     ].sort(),
   );
   const lateNonAlbumInvocations = groupInvocations('late-non-album-mutations');
-  assert.deepEqual(lateNonAlbumInvocations.map((invocation) => invocation.cases.length), [1, 1, 1, 1, 1, 1]);
+  assert.deepEqual(lateNonAlbumInvocations.map((invocation) => invocation.cases.length), [1, 1, 1, 1, 1, 1, 1]);
   assert.deepEqual(
     lateNonAlbumInvocations.flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(),
     [
       'FTC-NON-ALBUM-012 renders exception groups as the approved compact track table',
       'FTC-NON-ALBUM-016 keeps named Custom Collections out of Gallery and in library-wide Loose Tracks',
+      'FTC-GALLERY-NAV-042 browser Back and Forward move between collections, All Loose Tracks and a search gallery',
       'FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problematic Files',
       'FTC-NON-ALBUM-014 clears Album durably and refreshes Problematic Files',
       'FTC-TAGS-004 and FTC-NON-ALBUM-014 preserve rapid Album and Exception edits across gallery transitions',
@@ -1325,6 +1352,7 @@ function runImageVariantShard(validator, {
   buildResult = goldenImageBuilt(), mediaChanged = () => [], writeAllowlist, touchedTables = {}, rowAudit,
   firstStartCases, settleResult = { status: 0, signal: null }, startWrites = () => [], provesSettledStart,
   writeDetail = true,
+  playwright = () => ({ status: 0, signal: null }),
 } = {}) {
   const { shard, matrix } = invocationIsolationFixture();
   const rebuild = matrix.find((row) => row.case === 'explicit isolated A');
@@ -1381,6 +1409,7 @@ function runImageVariantShard(validator, {
         if (args[0].endsWith('restore-functional-media.cjs')) {
           return args.includes('--mode=restore') ? mediaReport(mediaChanged(args)) : { status: 0, signal: null };
         }
+        if (args[0].endsWith('run-playwright.cjs')) return playwright(args, options);
         return { status: 0, signal: null };
       },
     });
@@ -2098,4 +2127,241 @@ validatorTest('write reports carry column detail only when asked, on the images 
   const plain = runImageVariantShard(validator, { writeDetail: false }).writesCalls;
   assert.ok(plain.length === writesCalls.length && plain.every((args) => !args.includes('--detail')),
     'without ALBUM_HAVEN_FUNCTIONAL_WRITE_DETAIL no report carries detail');
+});
+
+// The rerun traces its one attempt through the shared trace options (playwright-trace-options.cjs).
+const tracedRerun = (options) => options?.env?.ALBUM_HAVEN_E2E_TRACE_RERUN === '1';
+
+// A Playwright blob report holding only report.jsonl, stored uncompressed.
+function blobReport(tests) {
+  const events = [
+    { method: 'onProject', params: { project: { suites: [{ title: 'spec.js', entries: [{
+      title: 'describe', entries: tests.map(({ id, title }) => ({ testId: id, title })),
+    }] }] } } },
+    ...tests.flatMap(({ id, statuses }) => statuses.map((status) => ({
+      method: 'onTestEnd', params: { test: { testId: id, expectedStatus: 'passed' }, result: { status } },
+    }))),
+  ];
+  const name = Buffer.from('report.jsonl');
+  const data = Buffer.from(events.map((event) => JSON.stringify(event)).join('\n'));
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt32LE(data.length, 18);
+  local.writeUInt32LE(data.length, 22);
+  local.writeUInt16LE(name.length, 26);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt32LE(data.length, 20);
+  central.writeUInt32LE(data.length, 24);
+  central.writeUInt16LE(name.length, 28);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(1, 8);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(central.length + name.length, 12);
+  end.writeUInt32LE(local.length + name.length + data.length, 16);
+  return Buffer.concat([local, name, data, central, name, end]);
+}
+
+validatorTest('only the cases whose final result failed are named for the rerun', () => {
+  const validator = loadValidator();
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-failed-cases-'));
+  try {
+    const blobFile = path.join(directory, 'wave.zip');
+    fs.writeFileSync(blobFile, blobReport([
+      { id: 'a', title: 'FTC-A one', statuses: ['failed'] },
+      { id: 'b', title: 'FTC-B two @area:tag-edit', statuses: ['timedOut'] },
+      { id: 'c', title: 'FTC-C three', statuses: ['passed'] },
+      { id: 'd', title: 'FTC-D four', statuses: ['failed', 'passed'] },
+      { id: 'e', title: 'FTC-E five', statuses: ['skipped'] },
+    ]));
+    const cases = ['FTC-A one', 'FTC-B two', 'FTC-C three', 'FTC-D four', 'FTC-E five', 'FTC-F not run']
+      .map((title) => ({ case: title, test: 'tests/e2e/specs/spec.js' }));
+    assert.deepEqual(validator.failedFunctionalCases(blobFile, cases).map((ownedCase) => ownedCase.case), [
+      'FTC-A one',
+      'FTC-B two',
+    ]);
+    // No report (the run stopped before writing it) names nothing: only a recorded failure reruns.
+    assert.deepEqual(validator.failedFunctionalCases(path.join(directory, 'missing.zip'), cases), []);
+    fs.writeFileSync(path.join(directory, 'broken.zip'), 'not a zip');
+    assert.deepEqual(validator.failedFunctionalCases(path.join(directory, 'broken.zip'), cases), []);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+validatorTest('a failed case reruns once, traced, from its restored media and image', () => {
+  const validator = loadValidator();
+  const playwrightRuns = [];
+  const { result, calls } = runImageVariantShard(validator, {
+    playwright(args, options) {
+      const pattern = new RegExp(args[args.indexOf('--grep') + 1]);
+      const cases = ['explicit isolated A', 'reads baseline B', 'mutates baseline A'].filter((title) => pattern.test(title));
+      playwrightRuns.push({ args, cases, blob: options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE, traced: tracedRerun(options) });
+      const firstMutation = cases.includes('mutates baseline A') && !tracedRerun(options);
+      if (!firstMutation) return { status: 0, signal: null };
+      fs.mkdirSync(path.dirname(options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE), { recursive: true });
+      fs.writeFileSync(options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE, blobReport([
+        { id: 'a', title: 'mutates baseline A', statuses: ['failed'] },
+      ]));
+      return { status: 1, signal: null };
+    },
+  });
+  // The rerun is the retry: a pass on it still fails the shard (failOnFlakyTests).
+  assert.deepEqual(result, { exitCode: 1, signal: null });
+  const sequence = calls.map((call) => {
+    if (call.args[0].endsWith('run-playwright.cjs') && !call.args.includes('--grep')) return 'settle-start';
+    if (call.args[0].endsWith('run-playwright.cjs')) {
+      return `${playwrightRuns.find((run) => run.args === call.args).cases.join(', ')}`
+        + `${tracedRerun(call.options) ? ' (retry)' : ''}`;
+    }
+    if (call.args[0].endsWith('restore-functional-media.cjs')) return `media:${call.args[1]}`;
+    return ['image', ...call.args.filter((arg) => /^--(mode|variant)=/.test(arg))].join(':');
+  });
+  assert.deepEqual(sequence.slice(sequence.indexOf('mutates baseline A')), [
+    'mutates baseline A',
+    'media:--mode=restore',
+    'image:--mode=restore:--variant=started',
+    'mutates baseline A (retry)',
+    'media:--mode=restore',
+    'image:--mode=restore:--variant=started',
+    'image:--mode=playback-caches',
+    'media:--mode=restore',
+    'image:--mode=restore:--variant=ready',
+    'media:--mode=verify',
+    'image:--mode=verify',
+  ]);
+  const byCases = (title) => playwrightRuns.filter((run) => run.cases.join() === title);
+  const [attempt, retry] = byCases('mutates baseline A');
+  assert.ok(attempt.args.includes('--retries=0') && !attempt.traced);
+  assert.ok(retry.args.includes('--retries=0') && retry.traced);
+  assert.ok(!retry.args.some((arg) => arg.startsWith('--trace')), 'a timed spec keeps its own lean trace');
+  assert.notEqual(retry.blob, attempt.blob, 'the retry keeps its own blob beside the failed attempt');
+  assert.match(retry.blob, /-retry\.zip$/);
+  // Every invocation runs without an in-run retry; a passing one never reruns.
+  for (const title of ['reads baseline B', 'explicit isolated A']) {
+    assert.equal(byCases(title).length, 1, title);
+    assert.ok(byCases(title)[0].args.includes('--retries=0') && !byCases(title)[0].traced, title);
+  }
+});
+
+// P9-CI-033 fix d: the worker-account reset is a per-test fixture (baseFixtures.js), so a rerun must hand
+// it what it needs: one worker and the job's environment. Each run here calls the real fixture helper
+// for every case its --grep selects, with that run's --workers and env.
+validatorTest('a declaring case captures and restores its worker-account rows on its rerun too', async () => {
+  const { openWorkerAccountReset } = await import(require('node:url').pathToFileURL(
+    path.join(__dirname, '..', 'e2e', 'helpers', 'workerAccountReset.js'),
+  ).href);
+  const declaring = 'mutates baseline A';
+  const resets = new Map([[declaring, ['app.user_client_layout_preferences']]]);
+  const validator = loadValidator();
+  const resetCalls = [];
+  runImageVariantShard(validator, {
+    playwright(args, options) {
+      const pattern = new RegExp(args[args.indexOf('--grep') + 1]);
+      const workers = Number(args.find((arg) => arg.startsWith('--workers=')).split('=')[1]);
+      const attempt = tracedRerun(options) ? 'rerun' : 'attempt';
+      const run = (mode, tableArgs, input, env) => {
+        resetCalls.push({ attempt, mode, tableArgs, input, python: env.PLAYWRIGHT_PYTHON });
+        return mode === 'capture' ? `capture-${attempt}` : { tables: {} };
+      };
+      for (const title of ['explicit isolated A', 'reads baseline B', declaring].filter((t) => pattern.test(t))) {
+        const reset = openWorkerAccountReset({ title, config: { workers } }, { env: options.env, run, resets });
+        reset?.restore();
+      }
+      if (!pattern.test(declaring) || tracedRerun(options)) return { status: 0, signal: null };
+      fs.mkdirSync(path.dirname(options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE), { recursive: true });
+      fs.writeFileSync(options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE, blobReport([
+        { id: 'a', title: declaring, statuses: ['failed'] },
+      ]));
+      return { status: 1, signal: null };
+    },
+  });
+  // Each call carries the job's environment (its Python, here), as the reset's child needs.
+  const python = 'fixture-python';
+  assert.deepEqual(resetCalls, ['attempt', 'rerun'].flatMap((attempt) => [
+    { attempt, mode: 'capture', tableArgs: ['--table=app.user_client_layout_preferences'], input: undefined, python },
+    // The restore puts back what that attempt's own capture read.
+    { attempt, mode: 'restore', tableArgs: [], input: `capture-${attempt}`, python },
+  ]));
+});
+
+validatorTest('a passing case and a failure without a report never rerun', () => {
+  const validator = loadValidator();
+  const passing = runImageVariantShard(validator);
+  assert.equal(passing.calls.filter((call) => tracedRerun(call.options)).length, 0);
+  const unreported = runImageVariantShard(validator, {
+    playwright: (args) => ({ status: args.join(' ').includes('mutates baseline A') ? 1 : 0, signal: null }),
+  });
+  assert.deepEqual(unreported.result, { exitCode: 1, signal: null });
+  assert.equal(unreported.calls.filter((call) => tracedRerun(call.options)).length, 0);
+});
+
+// Fails each named case's first attempt (its blob names it failed) and passes its rerun; the media
+// restore right after a failed attempt finds `changed`.
+function failingFirstAttempts(titles, changed = []) {
+  let afterFailure = false;
+  return {
+    mediaChanged: () => {
+      const found = afterFailure ? changed : [];
+      afterFailure = false;
+      return found;
+    },
+    playwright(args, options) {
+      const blob = options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE;
+      const pattern = new RegExp(args[args.indexOf('--grep') + 1]);
+      const failing = titles.filter((title) => pattern.test(title));
+      if (!failing.length || blob.endsWith('-retry.zip')) return { status: 0, signal: null };
+      fs.mkdirSync(path.dirname(blob), { recursive: true });
+      fs.writeFileSync(blob, blobReport(failing.map((title, index) => ({ id: String(index), title, statuses: ['failed'] }))));
+      afterFailure = true;
+      return { status: 1, signal: null };
+    },
+  };
+}
+
+function reportLines(output, tag) {
+  return output.split('\n').filter((line) => line.startsWith(`[${tag}]`))
+    .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
+}
+
+validatorTest('a failed shared reader and a failed isolated case rerun from the image each started from, guarded', () => {
+  const validator = loadValidator();
+  const { result, calls, output } = runImageVariantShard(
+    validator, failingFirstAttempts(['reads baseline B', 'explicit isolated A']),
+  );
+  assert.deepEqual(result, { exitCode: 1, signal: null });
+  const blobOf = (call) => path.basename(call.options?.env?.PLAYWRIGHT_BLOB_OUTPUT_FILE || '');
+  const reruns = calls.filter((call) => blobOf(call).endsWith('-retry.zip'));
+  assert.equal(reruns.length, 2);
+  // Each rerun restores the image its first attempt started from: missing for the isolated rebuild,
+  // started for the shared reader.
+  const restoredBefore = (rerun) => calls.slice(0, calls.indexOf(rerun)).reverse()
+    .find((call) => call.args[0].endsWith('functional-golden-image.py') && call.args.includes('--mode=restore'))
+    .args.find((arg) => arg.startsWith('--variant='));
+  assert.deepEqual(reruns.map(restoredBefore), ['--variant=missing', '--variant=started']);
+  for (const rerun of reruns) assert.ok(rerun.args.includes('--retries=0') && tracedRerun(rerun.options));
+  // The write guard and the ownership report run on each rerun too.
+  const rerunNames = reruns.map((rerun) => blobOf(rerun).replace(/\.zip$/, ''));
+  const guarded = reportLines(output, 'functional-shard-write-guard').map((line) => line.invocation);
+  const owned = reportLines(output, 'functional-shard-ownership').map((line) => line.invocation);
+  for (const name of rerunNames) {
+    assert.ok(guarded.includes(name), `write guard on ${name}`);
+    assert.ok(owned.includes(name), `ownership on ${name}`);
+  }
+});
+
+validatorTest('the media restore before a rerun charges the failed attempt its media writes', () => {
+  const validator = loadValidator();
+  const strayPath = 'media/Another Artist/track.mp3';
+  const { output } = runImageVariantShard(validator, failingFirstAttempts(['mutates baseline A'], [strayPath]));
+  assert.deepEqual(reportLines(output, 'functional-shard-rerun').map((line) => line.cases), [['mutates baseline A']]);
+  const charged = reportLines(output, 'functional-shard-media-ownership')
+    .filter((line) => (line.unowned || []).includes(strayPath));
+  assert.equal(charged.length, 1);
+  // Reported for the failed attempt's case, before its rerun runs.
+  assert.equal(charged[0].cases, 1);
+  const chargedAt = output.indexOf(strayPath);
+  const rerunGuardAt = output.search(/"invocation":"[^"]*-retry"/u);
+  assert.ok(chargedAt >= 0 && rerunGuardAt > chargedAt);
 });

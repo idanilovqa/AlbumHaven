@@ -187,9 +187,14 @@ test('the browser tab names the open page and returns to the library title once 
     setAttribute() {}, removeAttribute() {}, getAttribute: () => null,
   });
   const nodes = new Map();
+  // The desktop pages the tab can also name are closed throughout.
+  const closedPages = new Set(['cover-lookup-modal', 'track-modal', 'utility-modal', 'non-album-modal']);
   const document = {
     title: 'Album Haven v1.0',
-    getElementById: (id) => { if (!nodes.has(id)) nodes.set(id, element()); return nodes.get(id); },
+    getElementById: (id) => {
+      if (!nodes.has(id)) nodes.set(id, { ...element(), hidden: closedPages.has(id) });
+      return nodes.get(id);
+    },
     createElement: () => element(),
     querySelectorAll: () => [],
     body: { classList: { add() {}, remove() {} } },

@@ -605,6 +605,93 @@ def test_relative_parts_within_given_roots_does_not_reload_root_settings(tmp_pat
     assert loads == []
 
 
+def _pathlib_relative_parts_within_roots(raw_path, configured_root_paths):
+    """The pathlib ``relative_to`` reading RootRelativeParts must reproduce exactly."""
+    import re
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    raw_path = str(raw_path or "").strip()
+    if not raw_path:
+        return None
+    path_type = PureWindowsPath if re.match(r"^[A-Za-z]:[\\/]", raw_path) or "\\" in raw_path else PurePosixPath
+    candidate = path_type(raw_path)
+    for configured_root in configured_root_paths:
+        try:
+            relative = candidate.relative_to(path_type(str(configured_root)))
+        except ValueError:
+            continue
+        if relative.parts and all(part not in {"", ".", ".."} for part in relative.parts):
+            return tuple(relative.parts)
+    return None
+
+
+_ROOT_SNAPSHOTS = (
+    (),
+    ("C:/Music",),
+    ("c:\\music\\",),  # another case and separator than the paths below
+    ("C:/Music", "C:/Music/Hoard"),  # nested roots: the first holding root wins
+    ("C:/Music/Hoard", "C:/Music"),
+    ("C:/",),
+    ("C:",),
+    ("D:/Other", "\\\\Server\\Share\\Lib"),
+    ("/srv/music", "/srv/music/new"),
+    ("/",),
+    ("relative/root", ""),
+)
+_PATHS = (
+    "", "   ", "C:/Music/Artist/Track.flac", "c:\\MUSIC\\Artist\\Loose\\Track.mp3", "C:\\Music",
+    "C:\\Music\\", "C:\\Musician\\Artist\\Track.mp3", "C:/Music/Hoard/Artist/Album/01.flac",
+    "C:/music/hoard/a.mp3", "C:Music\\drive-relative.mp3", "C:/Music/./Artist/../Track.mp3",
+    "C:/Music/Artist/X:odd.mp3", "\\\\server\\share\\lib\\Artist\\Track.mp3", "\\\\Server\\Share\\Lib",
+    "D:/Other/Artist/Track.mp3", "/srv/music/Artist/Track.mp3", "/srv/Music/Artist/Track.mp3",
+    "/srv/music/new/Artist/Album/Track.mp3", "/srv/music", "/srv/music/../x.mp3", "//srv/music/a.mp3",
+    "relative/root/Artist/Track.mp3", "Artist/Track.mp3", "Track.mp3",
+)
+
+
+@pytest.mark.parametrize("roots", _ROOT_SNAPSHOTS)
+def test_root_relative_parts_match_pathlib_relative_to(roots):
+    """One RootRelativeParts per snapshot gives what pathlib's relative_to gives for every path: case-insensitive
+    Windows roots, nested roots in either order, UNC, drive-relative, POSIX and unanchored paths."""
+    configured = tuple(Path(root) for root in roots) + tuple(roots)  # Path and str forms, as callers pass them
+    matcher = library_roots.RootRelativeParts(configured)
+
+    for raw_path in _PATHS:
+        expected = _pathlib_relative_parts_within_roots(raw_path, configured)
+        assert matcher(raw_path) == expected, raw_path
+        assert library_roots.relative_parts_within_roots(raw_path, configured) == expected, raw_path
+
+
+@pytest.mark.parametrize("tracks", [20, 2_000])
+def test_root_relative_parts_build_two_path_objects_per_track_at_most(monkeypatch, tracks):
+    """Each root is parsed once per path flavour, and a track builds only its own path object (plus one only when
+    a Windows part reads as a drive), however many tracks share the snapshot."""
+    built = []
+
+    class CountedWindowsPath(library_roots.PureWindowsPath):
+        def __new__(cls, *args):
+            built.append(args)
+            return super().__new__(cls, *args)
+
+    class CountedPosixPath(library_roots.PurePosixPath):
+        def __new__(cls, *args):
+            built.append(args)
+            return super().__new__(cls, *args)
+
+    monkeypatch.setattr(library_roots, "PureWindowsPath", CountedWindowsPath)
+    monkeypatch.setattr(library_roots, "PurePosixPath", CountedPosixPath)
+    roots = ("C:/Music/Hoard", "C:/Music", "/srv/music")
+    matcher = library_roots.RootRelativeParts(roots)
+
+    for index in range(tracks):
+        assert matcher(f"C:/Music/Hoard/Artist {index}/Track.mp3") == (f"Artist {index}", "Track.mp3")
+        assert matcher(f"/srv/music/Artist {index}/Track.mp3") == (f"Artist {index}", "Track.mp3")
+
+    root_builds = [args for args in built if args and args[0] in roots]
+    assert len(root_builds) == 2 * len(roots), "each root once per flavour"
+    assert len(built) - len(root_builds) == 2 * tracks, "one path object per looked-up track"
+
+
 def test_album_open_directories_load_root_settings_once_per_album(tmp_path, monkeypatch):
     album_dir = tmp_path / "Artist" / "Album"
     album_dir.mkdir(parents=True)

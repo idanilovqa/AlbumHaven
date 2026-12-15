@@ -1359,6 +1359,9 @@ def ensure_best_cover_for_folder(
         write_action.selected_cover_path = folder / "cover.jpg"  # type: ignore[attr-defined]
         write_action.provisional_cover_revision = hashlib.sha256(prepared_write_bytes).hexdigest()  # type: ignore[attr-defined]
         write_action.preserve_user_ownership = preserve_user_ownership  # type: ignore[attr-defined]
+        # Owner 2026-12-07: a same-art upgrade of a user's chosen file writes cover.jpg (the previous one kept as a
+        # cover-existing backup) and selects it; the chosen file itself is never overwritten.
+        write_action.user_selected_cover_path = local_cover if preserve_user_ownership else None  # type: ignore[attr-defined]
         write_action.expected_cover_revision = expected_cover_revision  # type: ignore[attr-defined]
         write_action.prepared_cover_bytes = prepared_write_bytes  # type: ignore[attr-defined]
         write_action.local_cover_width = width  # type: ignore[attr-defined]

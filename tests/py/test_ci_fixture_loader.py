@@ -2546,7 +2546,7 @@ def test_prepare_deploy_state_runs_only_the_production_deploy_step(monkeypatch):
         ("problematic", repository._config)))
     monkeypatch.setattr(loose_track_store, "prepare", lambda *_args, **_kwargs: calls.append(("loose", None)))
     ready = {"problematic_index": "ready", "duplicate_results": "ready", "changed_albums_waiting": 0,
-             "changed_loose_groups_waiting": 0}
+             "changed_loose_groups_waiting": 0, "changed_cue_sheets_waiting": 0}
     monkeypatch.setattr(problematic_index, "serving_readiness", lambda _repository: dict(ready))
     monkeypatch.setattr(loose_track_store, "serving_readiness", lambda _context: "ready")
 

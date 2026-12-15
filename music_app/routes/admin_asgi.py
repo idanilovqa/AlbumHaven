@@ -45,6 +45,7 @@ from music_app.services.generated_preview_storage import (
     preview_storage_policy_from_mapping,
     validate_custom_root,
 )
+from music_app.services.generated_preview_relocation import preview_move_failure_reason
 from music_app.services.generated_preview_storage_postgres import PreviewStorageConflict
 from music_app.services.library_watch_recovery_postgres import LibraryWatchRecoveryRepository
 from music_app.services.library_roots import configured_library_root_paths_snapshot
@@ -772,9 +773,11 @@ def _same_preview_storage_location(
 def _preview_storage_response(
     state: Mapping[str, object], *, status_code: int = 200, unchanged: bool = False
 ) -> JSONResponse:
+    failures = list(state.get("failure_summary") or [])[:20]
     payload = {
         **dict(state),
-        "failure_summary": list(state.get("failure_summary") or [])[:20],
+        "failure_summary": failures,
+        "failure_reason": preview_move_failure_reason(failures[-1].get("error")) if failures else None,
         "suggested_path": str(
             Path.home() / "Documents" / "Album Haven" / "Generated Previews"
         ),

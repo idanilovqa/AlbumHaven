@@ -50,3 +50,21 @@ test('timed functional specs record their failure retry without page copies', ()
     .includes('test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });'));
   assert.ok(timedSpecs.length >= 17, timedSpecs.join(', '));
 });
+
+test('the functional shard rerun traces its one attempt, in each spec\'s own trace shape', () => {
+  const optionsPath = path.join(repoRoot, 'scripts', 'playwright-trace-options.cjs');
+  const previous = process.env.ALBUM_HAVEN_E2E_TRACE_RERUN;
+  try {
+    process.env.ALBUM_HAVEN_E2E_TRACE_RERUN = '1';
+    delete require.cache[require.resolve(optionsPath)];
+    const rerun = require(optionsPath);
+    assert.equal(rerun.FAILURE_ONLY_TRACE, 'on');
+    assert.deepEqual(rerun.TIMED_FUNCTIONAL_FAILURE_TRACE, { mode: 'on', screenshots: true, snapshots: false, sources: true });
+    assert.equal(loadConfig('playwright.config.js').use.trace, 'on');
+  } finally {
+    if (previous === undefined) delete process.env.ALBUM_HAVEN_E2E_TRACE_RERUN;
+    else process.env.ALBUM_HAVEN_E2E_TRACE_RERUN = previous;
+    delete require.cache[require.resolve(optionsPath)];
+    loadConfig('playwright.config.js');
+  }
+});

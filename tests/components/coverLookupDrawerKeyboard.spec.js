@@ -45,7 +45,7 @@ async function mountClosedDrawer(page, tasks = ['First', 'Second'].map(album => 
     window.formatCoverLookupTaskElapsedLabel = () => 'Took 20s';
     window.scheduleBrowserTimeout = (callback, delay) => window.setTimeout(callback, delay);
   }, tasks);
-  for (const file of ['button-component.js', 'runtime/trigger-anchor.js', 'runtime/cover-lookup-modal-and-drawer.js', 'runtime/bootstrap-utility-event-handlers.js']) {
+  for (const file of ['button-component.js', 'runtime/trigger-anchor.js', 'runtime/album-artbox.js', 'runtime/cover-lookup-modal-and-drawer.js', 'runtime/bootstrap-utility-event-handlers.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, 'js', file) });
   }
   await page.evaluate(() => {

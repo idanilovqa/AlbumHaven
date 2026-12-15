@@ -103,6 +103,10 @@ export class TagEditor extends BasePage {
       name: 'Load all tracks from the folder',
       exact: true,
     });
+    this.cueStructureTab = this.overlay.getByRole('tab', { name: 'CUE structure', exact: true });
+    this.cueIndex01Input = this.overlay.getByRole('textbox', { name: 'INDEX 01', exact: true });
+    this.cueEndInput = this.overlay.getByRole('textbox', { name: 'End', exact: true });
+    this.cueAlert = this.overlay.locator('#tag-editor-cue-alert');
     this.reorderCueRows = this.trackList.locator(
       '[data-tag-editor-track].is-reorder-before, [data-tag-editor-track].is-reorder-dragged',
     );
@@ -288,6 +292,10 @@ export class TagEditor extends BasePage {
     });
   }
 
+  selectionToggleWithin(track) {
+    return track.locator('.tag-editor-track-select');
+  }
+
   selectionToggleByFilename(filename) {
     return this.trackButtonByFilename(filename).locator('.tag-editor-track-select');
   }
@@ -307,7 +315,8 @@ export class TagEditor extends BasePage {
 
   async readFormLabelTexts() {
     // parity-check: allow-read-only-measurement-evaluate -- read visible form-label text without driving application state
-    return this.formLabels.evaluateAll((labels) => labels.map(
+    // Hidden sections (the CUE structure for non-CUE tracks) are not part of the visible form.
+    return this.formLabels.evaluateAll((labels) => labels.filter((label) => !label.closest('[hidden]')).map(
       (label) => Array.from(label.childNodes)
         .filter((node) => node.nodeType === Node.TEXT_NODE)
         .map((node) => String(node.textContent || '').trim())

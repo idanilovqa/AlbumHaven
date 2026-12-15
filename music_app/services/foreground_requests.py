@@ -5,17 +5,50 @@ doing the work a warm-up would compete with.
 """
 from __future__ import annotations
 
+import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Condition
-from time import monotonic, sleep
+from time import monotonic, perf_counter, sleep
 
+_LOGGER = logging.getLogger(__name__)
 _changed = Condition()
 _in_flight = 0
 # Set while a request's own code runs (its threadpool work inherits it), so request code never waits for requests.
 _handling_request: ContextVar[bool] = ContextVar("album_haven_handling_request", default=False)
 # A pause point waits at most this long for the requests in flight, so a busy server only slows background work.
 STEP_ASIDE_MAX_SECONDS = 0.25
+# A request whose response starts later than this after its arrival is logged with the time of each step
+# (FTC-GALLERY-NAV-032: a gallery page waited 3.07 s before its handler ran, and nothing said where).
+SLOW_REQUEST_LOG_SECONDS = 1.0
+# The request's step times (perf_counter), shared with its threadpool work, which inherits the context.
+_request_steps: ContextVar[dict | None] = ContextVar("album_haven_request_steps", default=None)
+# The steps in order; each logged duration runs from the step before that was reached.
+_STEPS = ("authenticated", "threadpool_queued", "handler_started", "handler_finished")
+
+
+def mark_request_step(step: str) -> None:
+    """Notes when the current request reached `step` (one of _STEPS); nothing outside a request."""
+    steps = _request_steps.get()
+    if steps is not None:
+        steps[step] = perf_counter()
+
+
+def _log_slow_request(scope, steps: dict, status: int) -> None:
+    responded = perf_counter()
+    total = responded - steps["arrived"]
+    if total <= SLOW_REQUEST_LOG_SECONDS:
+        return
+    durations = {}
+    previous = steps["arrived"]
+    for step in _STEPS:
+        if step in steps:
+            durations[step] = round((steps[step] - previous) * 1000)
+            previous = steps[step]
+    durations["response_started"] = round((responded - previous) * 1000)
+    # The path only: a query can carry library names.
+    _LOGGER.warning("Slow request %s %s status=%s total_ms=%s steps_ms=%s", scope.get("method"), scope.get("path"),
+                    status, round(total * 1000), durations)
 
 
 @contextmanager
@@ -118,20 +151,24 @@ class ForegroundRequestMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        steps = {"arrived": perf_counter()}
         _started()
         counted = True
         handling = _handling_request.set(True)
+        timing = _request_steps.set(steps)
 
         async def send_and_release(message):
             nonlocal counted
             if counted and message["type"] == "http.response.start":
                 counted = False
                 _finished()
+                _log_slow_request(scope, steps, message.get("status"))
             await send(message)
 
         try:
             await self.app(scope, receive, send_and_release)
         finally:
+            _request_steps.reset(timing)
             _handling_request.reset(handling)
             if counted:
                 _finished()

@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 import threading
 
-from music_app.services.metadata import normalize_exception_value
+from music_app.services.metadata import FIELDS_FILLED_ON_READ, normalize_exception_value
 from music_app.services.runtime_shutdown import create_daemon_executor
 
 _CACHE_WRITE_EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-cache")
@@ -73,6 +73,10 @@ def serialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
         serialized["metadata_schema_version"] = entry.get("metadata_schema_version")
     if "compilation_tag" in entry:
         serialized["compilation_tag"] = entry["compilation_tag"]
+    # Kept only when present: an absent key means the file was not read for it yet.
+    for key in FIELDS_FILLED_ON_READ:
+        if key in entry:
+            serialized[key] = entry[key]
     if "local_album_membership_problem" in entry:
         serialized["local_album_membership_problem"] = entry.get("local_album_membership_problem")
     if "total_tracks" in entry:
@@ -115,6 +119,10 @@ def deserialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
         deserialized["metadata_schema_version"] = entry.get("metadata_schema_version")
     if "compilation_tag" in entry:
         deserialized["compilation_tag"] = entry["compilation_tag"]
+    # Kept only when present: an absent key means the file was not read for it yet.
+    for key in FIELDS_FILLED_ON_READ:
+        if key in entry:
+            deserialized[key] = entry[key]
     if "local_album_membership_problem" in entry:
         deserialized["local_album_membership_problem"] = entry.get("local_album_membership_problem")
     if "total_tracks" in entry:
@@ -270,6 +278,7 @@ def save_cache_to_disk_for_config(
     expected_inventory_mutation_revision: int | None = None,
     rebuild_relation_projection: bool = False,
     observed_library_root_ids: set[str] | None = None,
+    cue_candidates: tuple[object, ...] = (),
     unreachable_scope: dict[str, object] | None = None,
     cover_inventory_checked_at: dict[str, float] | None = None,
     completes_root_change: bool = False,
@@ -318,11 +327,28 @@ def save_cache_to_disk_for_config(
         last_scan,
         **snapshot_options,
     )
+    reconcile_scan_cue_candidates(adapter, cue_candidates)
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
     if isinstance(adapter, PostgresScanCacheAdapter):
         from music_app.services.gallery_projection_postgres import schedule_full_gallery_projection_refresh
         schedule_full_gallery_projection_refresh(config, connect=adapter._connect)
     return result
+
+
+def reconcile_scan_cue_candidates(adapter: object, cue_candidates: tuple[object, ...] | None) -> None:
+    """Publish the CUE sources a scan's walk found, per root, after its inventory (a CUE track needs the indexed
+    physical file). A full and a quick scan's end both publish them."""
+    reconcile_cue_sources = getattr(adapter, "reconcile_cue_sources", None)
+    if not cue_candidates or not callable(reconcile_cue_sources):
+        return
+    candidates_by_root: dict[str, list[object]] = {}
+    for candidate in cue_candidates:
+        candidate_root_id = str(getattr(candidate, "root_id", "") or "").strip()
+        if not candidate_root_id:
+            raise ValueError("Scan CUE persistence requires a root id.")
+        candidates_by_root.setdefault(candidate_root_id, []).append(candidate)
+    for candidate_root_id, root_candidates in candidates_by_root.items():
+        reconcile_cue_sources(root_id=candidate_root_id, candidates=tuple(root_candidates))
 
 
 @dataclass(frozen=True)
@@ -488,6 +514,47 @@ def _rebase_non_cover_cache_entry_changes(
                 rebased_entry[key] = queued_value
         rebased_file_cache[path] = rebased_entry
     return rebased_file_cache
+
+
+def run_cover_mutation_for_config(
+    config, *, track_paths, album_root, source_paths, mutate, affected_paths=(),
+    selection_options=None, allow_ordered_selection=False,
+    expected_inventory_mutation_revision=None, expected_album_id=None, commit_guard=None,
+    reserve_variant_bytes=None,
+):
+    """Select the authoritative adapter without entering from a runtime lock."""
+    return _select_runtime_scan_cache_adapter(config).run_cover_mutation(
+        track_paths=track_paths, album_root=album_root, source_paths=source_paths,
+        affected_paths=affected_paths, mutate=mutate, selection_options=selection_options,
+        allow_ordered_selection=allow_ordered_selection,
+        expected_inventory_mutation_revision=expected_inventory_mutation_revision,
+        expected_album_id=expected_album_id, commit_guard=commit_guard,
+        reserve_variant_bytes=reserve_variant_bytes,
+    )
+
+
+def load_cover_selections_for_config(
+    config: dict[str, object], album_ids: set[int],
+) -> dict[int, dict[str, object]]:
+    """Read bounded canonical cover metadata through the runtime database owner."""
+    return _select_runtime_scan_cache_adapter(config).load_cover_selections(album_ids)
+
+
+def persist_ordered_cover_selection_for_config(
+    config: dict[str, object], *, track_paths: set[str], album_root: Path,
+    expected_album_id: int, expected_revision: int, mutation_id: str,
+    references: list[dict[str, object]], commit_guard=None, downloads=None,
+) -> dict[str, object]:
+    """Persist source references through the existing runtime database owner.
+
+    `downloads` maps (candidate_id, generation) to the album file an online choice was saved as.
+    """
+    return _select_runtime_scan_cache_adapter(config).persist_ordered_cover_selection(
+        track_paths=track_paths, album_root=album_root,
+        expected_album_id=expected_album_id, expected_revision=expected_revision,
+        mutation_id=mutation_id, references=references, commit_guard=commit_guard,
+        downloads=downloads,
+    )
 
 
 def persist_cover_selection_for_tracks_for_config(
@@ -721,12 +788,14 @@ def validate_structural_tag_edit_for_config(
     previous_file_entries: dict[str, dict[str, object]],
     updated_file_entries: dict[str, dict[str, object]],
     changed_field_names: set[str],
+    allow_targeted_identity: bool = True,
 ) -> None:
     _select_runtime_scan_cache_adapter(config).validate_structural_tag_edit(
         changed_paths=set(changed_paths),
         previous_file_entries=previous_file_entries,
         updated_file_entries=updated_file_entries,
         changed_field_names=set(changed_field_names),
+        **({"allow_targeted_identity": False} if not allow_targeted_identity else {}),
     )
 
 

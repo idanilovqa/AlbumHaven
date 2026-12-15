@@ -6,14 +6,11 @@ Repair and tag-edit flows can keep their request parsing elsewhere, but the
 registry, async execution handoff, and finalization bookkeeping live here.
 """
 
-import asyncio
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future
 from contextlib import nullcontext
 from datetime import datetime, timezone
-import os
 from functools import lru_cache
-from pathlib import Path
 from threading import Event, Lock
 from time import perf_counter
 import uuid
@@ -28,6 +25,8 @@ from music_app.services.edit_state import affected_album_track_paths
 from music_app.services.library_album_index import merge_file_cache_entries
 from music_app.services.non_album_view_payloads import album_container_sibling_entries
 from music_app.services.edit_tag_timings import EditTagTimingRecorder, collect_persistence_stages
+from music_app.services.file_lock_keys import local_path_key, path_lock_key
+from music_app.services.media_write_reservations import MediaWriteReservation, MediaWriteReservations
 from music_app.services.metadata import normalize_exception_value
 from music_app.services.runtime_shutdown import create_daemon_executor
 
@@ -60,171 +59,22 @@ _SAVE_TASKS_LOCK = Lock()
 _MISSING_STRUCTURAL_FIELD = object()
 
 
-class StructuralTagEditReservation:
-    def __init__(
-        self,
-        manager: "StructuralTagEditReservationManager",
-        resource_keys: frozenset[str],
-    ) -> None:
-        self._manager = manager
-        self._resource_keys = resource_keys
-        self._release_lock = Lock()
-        self._released = False
-
-    def release(self) -> None:
-        with self._release_lock:
-            if self._released:
-                return
-            self._released = True
-        self._manager.release(self._resource_keys)
+# Set once at startup: media-write reservations live in the app's database (design 2026-12-08, step 3), and a
+# file found replaced or gone at its write is reconciled through the watcher's keyed queue once it runs.
+_media_write_database_url: str | None = None
+_media_write_reconcile: Callable[[str], object] | None = None
 
 
-class _StructuralTagEditReservationWaiter:
-    def __init__(
-        self,
-        ticket: int,
-        resource_keys: frozenset[str],
-        signal_grant: Callable[[], None],
-    ) -> None:
-        self.ticket = ticket
-        self.resource_keys = resource_keys
-        self.signal_grant = signal_grant
-        self.granted = False
+def configure_media_write_reservations(
+    database_url: str | None, *, queue_reconcile: Callable[[str], object] | None = None,
+) -> None:
+    global _media_write_database_url, _media_write_reconcile
+    _media_write_database_url = str(database_url or "").strip() or None
+    _media_write_reconcile = queue_reconcile
 
 
-class StructuralTagEditReservationManager:
-    """Fair reservations for overlapping album identities and track paths."""
-
-    def __init__(self) -> None:
-        self._lock = Lock()
-        self._next_ticket = 0
-        self._waiting: list[_StructuralTagEditReservationWaiter] = []
-        self._active_resources: set[str] = set()
-
-    @staticmethod
-    def _normalize_resource_keys(
-        resource_keys: set[str] | frozenset[str],
-    ) -> frozenset[str]:
-        normalized_keys = frozenset(
-            str(key or "").strip()
-            for key in resource_keys
-            if str(key or "").strip()
-        )
-        if not normalized_keys:
-            raise ValueError(
-                "Structural tag edits require at least one reservation resource."
-            )
-        return normalized_keys
-
-    @staticmethod
-    def _signal_grants(
-        waiters: list[_StructuralTagEditReservationWaiter],
-    ) -> None:
-        for waiter in waiters:
-            waiter.signal_grant()
-
-    def _grant_available_locked(
-        self,
-    ) -> list[_StructuralTagEditReservationWaiter]:
-        granted: list[_StructuralTagEditReservationWaiter] = []
-        for waiter in list(self._waiting):
-            if self._active_resources & waiter.resource_keys:
-                continue
-            if any(
-                earlier.ticket < waiter.ticket
-                and bool(earlier.resource_keys & waiter.resource_keys)
-                for earlier in self._waiting
-            ):
-                continue
-            self._waiting.remove(waiter)
-            self._active_resources.update(waiter.resource_keys)
-            waiter.granted = True
-            granted.append(waiter)
-        return granted
-
-    def _register(
-        self,
-        resource_keys: set[str] | frozenset[str],
-        signal_grant: Callable[[], None],
-    ) -> _StructuralTagEditReservationWaiter:
-        normalized_keys = self._normalize_resource_keys(resource_keys)
-        with self._lock:
-            ticket = self._next_ticket
-            self._next_ticket += 1
-            waiter = _StructuralTagEditReservationWaiter(
-                ticket,
-                normalized_keys,
-                signal_grant,
-            )
-            self._waiting.append(waiter)
-            granted = self._grant_available_locked()
-        self._signal_grants(granted)
-        return waiter
-
-    def _cancel_waiter(
-        self,
-        waiter: _StructuralTagEditReservationWaiter,
-    ) -> None:
-        with self._lock:
-            if waiter in self._waiting:
-                self._waiting.remove(waiter)
-            elif waiter.granted:
-                waiter.granted = False
-                self._active_resources.difference_update(waiter.resource_keys)
-            granted = self._grant_available_locked()
-        self._signal_grants(granted)
-
-    def acquire(
-        self,
-        resource_keys: set[str] | frozenset[str],
-        *,
-        cancel_event: Event | None = None,
-    ) -> StructuralTagEditReservation | None:
-        granted = Event()
-        waiter = self._register(resource_keys, granted.set)
-        try:
-            while not granted.wait(timeout=0.1):
-                if cancel_event is not None and cancel_event.is_set():
-                    self._cancel_waiter(waiter)
-                    return None
-        except BaseException:
-            self._cancel_waiter(waiter)
-            raise
-        if cancel_event is not None and cancel_event.is_set():
-            self._cancel_waiter(waiter)
-            return None
-        return StructuralTagEditReservation(self, waiter.resource_keys)
-
-    async def acquire_async(
-        self,
-        resource_keys: set[str] | frozenset[str],
-    ) -> StructuralTagEditReservation:
-        loop = asyncio.get_running_loop()
-        granted = loop.create_future()
-
-        def complete_grant() -> None:
-            if not granted.done():
-                granted.set_result(None)
-
-        waiter = self._register(
-            resource_keys,
-            lambda: loop.call_soon_threadsafe(complete_grant),
-        )
-        try:
-            await granted
-        except BaseException:
-            self._cancel_waiter(waiter)
-            raise
-        return StructuralTagEditReservation(self, waiter.resource_keys)
-
-    def release(self, resource_keys: frozenset[str]) -> None:
-        with self._lock:
-            self._active_resources.difference_update(resource_keys)
-            granted = self._grant_available_locked()
-        self._signal_grants(granted)
-
-
-_STRUCTURAL_TAG_EDIT_RESERVATIONS = StructuralTagEditReservationManager()
+def _media_writes() -> MediaWriteReservations:
+    return MediaWriteReservations(_media_write_database_url or "", queue_reconcile=_media_write_reconcile)
 
 
 def structural_tag_edit_resource_keys(
@@ -232,6 +82,7 @@ def structural_tag_edit_resource_keys(
     track_paths: set[str],
     destination_album_identities: set[str] | None = None,
 ) -> set[str]:
+    """A media write's reservation keys: its albums and each file's path key; no path is resolved on disk."""
     keys: set[str] = set()
     album_identities = {
         str(source_album_identity or "").strip().casefold(),
@@ -245,13 +96,7 @@ def structural_tag_edit_resource_keys(
         for identity in album_identities
         if identity
     )
-    for raw_path in track_paths:
-        path = str(raw_path or "").strip()
-        if not path:
-            continue
-        keys.add(
-            f"path:{os.path.normcase(str(Path(path).resolve(strict=False)))}"
-        )
+    keys.update(path_lock_key(path) for path in track_paths if str(path or "").strip())
     return keys
 
 
@@ -259,17 +104,14 @@ def acquire_structural_tag_edit_reservation(
     resource_keys: set[str],
     *,
     cancel_event: Event | None = None,
-) -> StructuralTagEditReservation | None:
-    return _STRUCTURAL_TAG_EDIT_RESERVATIONS.acquire(
-        resource_keys,
-        cancel_event=cancel_event,
-    )
+) -> MediaWriteReservation | None:
+    return _media_writes().acquire(resource_keys, cancel_event=cancel_event)
 
 
 async def acquire_structural_tag_edit_reservation_async(
     resource_keys: set[str],
-) -> StructuralTagEditReservation:
-    return await _STRUCTURAL_TAG_EDIT_RESERVATIONS.acquire_async(resource_keys)
+) -> MediaWriteReservation:
+    return await _media_writes().acquire_async(resource_keys)
 
 
 def _rebase_committed_structural_entry_changes(
@@ -346,7 +188,8 @@ def _structurally_inherited_cover_entries(
 
     @lru_cache(maxsize=None)
     def resolved_cover(cover_path: str) -> str:
-        return os.path.normcase(str(Path(cover_path).resolve(strict=False)))
+        # Both sides come from the index: the database's lexical path key compares them, without a disk call.
+        return local_path_key(cover_path)
 
     def cover_identity(entry: dict) -> tuple[str, str, str]:
         return (*album_identity(entry), resolved_cover(str(entry["cover_path"]).strip()))
@@ -393,6 +236,34 @@ def save_task_result(task_id: str) -> JsonDict:
     with _SAVE_TASKS_LOCK:
         result = dict(_SAVE_TASKS.get(task_id, {}))
     return {key: value for key, value in result.items() if not key.startswith("_")}
+
+
+def bind_save_task_projection(
+    task_id: str,
+    *,
+    account_id: int,
+    library_id: int,
+    path_refs: dict[str, str],
+) -> None:
+    update_save_task(
+        task_id,
+        _projection_context={
+            "account_id": account_id,
+            "library_id": library_id,
+            "path_refs": dict(path_refs),
+        },
+    )
+
+
+def save_task_projection_context(task_id: str) -> JsonDict | None:
+    with _SAVE_TASKS_LOCK:
+        context = _SAVE_TASKS.get(task_id, {}).get("_projection_context")
+        if not isinstance(context, dict):
+            return None
+        return {
+            **context,
+            "path_refs": dict(context.get("path_refs") or {}),
+        }
 
 
 def latest_structural_tag_edit_destination(
@@ -1245,6 +1116,8 @@ def finalize_structural_tag_edit_save_task(
             "orphaned_source_artists": list(
                 persistence_result.get("orphaned_source_artists") or []
             ),
+            # Albums the save emptied (joined into another): open pages drop their cards.
+            "retired_album_keys": list(persistence_result.get("retired_album_keys") or []),
             "requires_view_refresh": bool(
                 changed_field_names & structural_edit_fields
             )
@@ -1270,7 +1143,7 @@ def finalize_structural_tag_edit_save_task(
             completion.update(timing_recorder.snapshot())
             completion["_timing_recorder"] = timing_recorder
         reservation_resource_keys = frozenset(
-            getattr(structural_tag_edit_reservation, "_resource_keys", ()) or ()
+            getattr(structural_tag_edit_reservation, "resource_keys", ()) or ()
         )
         if reservation_resource_keys:
             completion["_structural_resource_keys"] = reservation_resource_keys

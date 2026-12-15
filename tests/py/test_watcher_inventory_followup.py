@@ -69,8 +69,13 @@ def test_failed_watcher_attachment_retries_on_recovery_unless_explicitly_stopped
     if failure_at == "replacement":
         assert service.start()
         source.fail_next = True
-    with pytest.raises(OSError, match="temporary native attachment"):
-        service.start() if failure_at == "initial" else service.replace_roots(roots)
+    if failure_at == "initial":
+        # Owner (2026-12-07): a watcher that cannot attach never stops the app; start reports it and the
+        # supervisor retries.
+        assert service.start() is False
+    else:
+        with pytest.raises(OSError, match="temporary native attachment"):
+            service.replace_roots(roots)
     assert not service.is_alive
     attempts = source.starts
     if explicit_stop:

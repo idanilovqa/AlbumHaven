@@ -37,6 +37,8 @@ _SAFE_PYTEST_ENV = {
     "ALBUM_HAVEN_APP_DATABASE_URL": "",
     # Its background backfill must not race other tests' database resets.
     "ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED": "0",
+    # Its one-time walk of the library roots must not race other tests' database resets either.
+    "ALBUM_HAVEN_FOLDER_FILE_COUNT_BACKFILL_ENABLED": "0",
 }
 _LASTFM_SENSITIVE_ENV_KEYS = tuple(key for key in _SAFE_PYTEST_ENV if key.startswith("LASTFM_"))
 _SAFE_RUNTIME_CONFIG = {
@@ -348,6 +350,10 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "isolated_app_database(database_fixture): allow the named fixture-owned isolated Postgres database only",
     )
+    config.addinivalue_line(
+        "markers",
+        "real_media_write_reservations: reserve media writes in the configured Postgres, not in this process",
+    )
     explicit_basetemp = config.option.basetemp is not None
     generated_token = None
     if not explicit_basetemp:
@@ -385,11 +391,12 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         index, count = pytest_shards.parse_shard(selection)
     except ValueError as error:
         raise pytest.UsageError(str(error)) from None
-    files = {item: item.path.relative_to(config.rootpath).as_posix() for item in items}
-    owners = pytest_shards.shard_owners(files.values(), pytest_shards.load_weights(), count)
-    deselected = [item for item in items if owners[files[item]] != index]
+    weights = pytest_shards.load_weights()
+    units = {item: pytest_shards.shard_unit(item.nodeid, weights) for item in items}
+    owners = pytest_shards.shard_owners(units.values(), weights, count)
+    deselected = [item for item in items if owners[units[item]] != index]
     config.hook.pytest_deselected(items=deselected)
-    items[:] = [item for item in items if owners[files[item]] == index]
+    items[:] = [item for item in items if owners[units[item]] == index]
 
 
 @pytest.hookimpl(trylast=True)
@@ -862,6 +869,20 @@ def unreachable_postgres_pool(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(postgres_connections, "ConnectionPool", _UnreachablePool)
     yield
     postgres_connections.close_pools()
+
+
+@pytest.fixture(autouse=True)
+def in_process_media_write_reservations(request, monkeypatch):
+    """Media writes reserve in this process unless a test is marked `real_media_write_reservations`: most configs
+    name a placeholder database (design 2026-12-08, step 3). Each test gets its own queue."""
+    if request.node.get_closest_marker("real_media_write_reservations"):
+        return None
+    from music_app.services import save_tasks
+    from tests.py.media_write_reservation_fakes import InProcessMediaWriteReservations
+
+    reservations = InProcessMediaWriteReservations()
+    monkeypatch.setattr(save_tasks, "_media_writes", lambda: reservations)
+    return reservations
 
 
 @pytest.fixture

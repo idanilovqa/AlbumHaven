@@ -219,3 +219,31 @@ export async function rewindGalleryProjectionToAnOlderDatabase(albumTitle, optio
   }
   return { removed, headers };
 }
+
+// A gallery header an older gallery builder left behind (owner, 2026-12-08, Sandbox1): never served and never
+// patched by the current builder. The status poll's coverage check counted it as behind, so it restarted a
+// whole-library gallery catch-up every 10 s, each batch moving the inventory revision every open page refreshes to.
+// A scope key hashes its builder version, so the older builder's header keeps a key of its own.
+const OLDER_BUILDER_SCOPE_KEY = "encode(sha256('e2e-root-gallery-v0'::bytea), 'hex')";
+
+export async function seedGalleryHeaderOfAnOlderBuilder(options = {}) {
+  const seeded = Number.parseInt(await runIsolatedSetupStatement(`
+with seeded as (
+  insert into library.gallery_membership_headers
+  select library_id, ${OLDER_BUILDER_SCOPE_KEY}, 0, 'root-gallery-v0', revision, view_state, 0, 0
+  from library.gallery_membership_headers order by scope_key limit 1
+  on conflict do nothing returning 1
+)
+select count(*) from seeded;
+`, options), 10);
+  if (seeded !== 1) throw new Error(`Expected one seeded older-builder gallery header; got ${seeded}.`);
+}
+
+export async function removeGalleryHeaderOfAnOlderBuilder(options = {}) {
+  await runIsolatedSetupStatement(`
+with removed as (
+  delete from library.gallery_membership_headers where scope_key = ${OLDER_BUILDER_SCOPE_KEY} returning 1
+)
+select count(*) from removed;
+`, options);
+}

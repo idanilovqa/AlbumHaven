@@ -3,6 +3,7 @@ package org.albumhaven.shell
 import android.content.Intent
 import android.provider.Settings
 import android.view.View
+import android.view.ViewTreeObserver
 import android.webkit.WebView
 import androidx.core.net.toUri
 import androidx.core.view.isVisible
@@ -49,7 +50,7 @@ class ReturnToAppTest {
             "The stock API-29 emulator WebView has no message listener, so no page reports a copy or answers the probe",
             WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER),
         )
-        // A picture left by an earlier run would stand in for what this test checks; a page with a copy has none.
+        // A picture left by an earlier run must not stand in for the one this run's leaving takes.
         LastScreen(instrumentation.targetContext.cacheDir, Runnable::run).clear()
     }
 
@@ -90,6 +91,37 @@ class ReturnToAppTest {
         }
     }
 
+    /**
+     * Owner report (2026-12-13, 0.12.32): a return still flashed black before the page, because
+     * Android drops what the page drew while the app is away. The first frame back shows the page
+     * as left, which never holds a tap, and gives way to the page within a second.
+     */
+    @Test
+    fun aReturnShowsThePageAsLeftUntilItDrawsAndTapsReachThePage() {
+        ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
+            waitForPage(scenario)
+            var firstFrameBack: Pair<Boolean, Boolean>? = null
+            leaveAndReturn(scenario) {
+                scenario.onActivity { activity ->
+                    val tree = activity.window.decorView.viewTreeObserver
+                    tree.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+                        override fun onPreDraw(): Boolean {
+                            val cover = activity.findViewById<View>(R.id.last_screen)
+                            firstFrameBack = cover.isVisible to cover.isClickable
+                            activity.window.decorView.viewTreeObserver.removeOnPreDrawListener(this)
+                            return true
+                        }
+                    })
+                }
+            }
+            waitUntil("the first frame back") { firstFrameBack != null }
+            assertEquals("The first frame back shows the page as left, never the black canvas", true, firstFrameBack!!.first)
+            assertFalse("The picture never holds a tap", firstFrameBack!!.second)
+            waitUntil("the page drawn again", timeoutMs = 1_500, everyMs = 20) { !read(scenario) { it.lastScreen.isVisible } }
+            assertEquals(1, documents.get())
+        }
+    }
+
     private class Screen(activity: ShellActivity) {
         val web: WebView = activity.findViewById(R.id.shell_web_view)
         val lastScreen: View = activity.findViewById(R.id.last_screen)
@@ -115,9 +147,10 @@ class ReturnToAppTest {
     }
 
     /** Another app's screen covers this one until it stops, then Back returns to it. */
-    private fun leaveAndReturn(scenario: ActivityScenario<ShellActivity>) {
+    private fun leaveAndReturn(scenario: ActivityScenario<ShellActivity>, whileAway: () -> Unit = {}) {
         scenario.onActivity { it.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri())) }
         waitUntil("the app stopped") { scenario.state == Lifecycle.State.CREATED }
+        whileAway()
         device.pressBack()
         waitUntil("the app back", timeoutMs = 10_000, everyMs = 10) { scenario.state == Lifecycle.State.RESUMED }
     }

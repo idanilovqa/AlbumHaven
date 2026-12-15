@@ -358,6 +358,23 @@ def _numerals_only(current: object, proposed: object) -> bool:
     return plain(current) != plain(proposed) and _title_words(current) == _title_words(proposed)
 
 
+# A part of a suite numbered bare ("Titania (2)") or named ("Titania, Part 2", "Titania Pt. II").
+_BARE_PART = re.compile(r"^(?P<base>.*?\S)\s*\((?P<number>\d{1,3})\)$")
+_NAMED_PART = re.compile(r"^(?P<base>.*?\S)[\s,:.\-]*\(?\b(?:part|pt\.?)\s*(?P<number>\d{1,3}|[ivx]+)\)?$", re.IGNORECASE)
+
+
+def _part(pattern: re.Pattern[str], text: object) -> tuple[list[str], str] | None:
+    found = pattern.match(comparable(text).strip())
+    return (_title_words(found.group("base")), _title_word(found.group("number"))) if found else None
+
+
+def _part_to_bare_number(current: object, proposed: object) -> bool:
+    """Whether a proposal only turns a named part ("Part 2") into a bare number ("(2)"): never proposed
+    (owner, 2026-12-15)."""
+    named = _part(_NAMED_PART, current)
+    return named is not None and named == _part(_BARE_PART, proposed)
+
+
 def _credit_names(names: str, credit: object) -> bool:
     """Whether a track credit names every artist of a title's "feat. …" (alias-aware keys)."""
     keys = set().union(*(name_keys(part.get(key)) for part in credit or () if isinstance(part, Mapping)
@@ -369,10 +386,10 @@ def _credit_names(names: str, credit: object) -> bool:
 def _proposed_value(field: str, current: object, proposed: object, album: Mapping[str, object],
                     remote: Mapping[str, object] | None, local: Mapping[str, object] | None = None) -> str | None:
     """The value to propose for a compared change, or None for none. A Roman against an Arabic numeral
-    is no change; a title drops "feat. X" only where the track's credit names X, else keeps it (owner,
+    is no change, nor is a named part against a bare number; a title drops "feat. X" only where the track's credit names X, else keeps it (owner,
     2026-12-14). An album title is proposed as the release has it, series words or not."""
     proposed = str(proposed or "").strip()
-    if field in ("album", "title") and _numerals_only(current, proposed):
+    if field in ("album", "title") and (_numerals_only(current, proposed) or _part_to_bare_number(current, proposed)):
         return None
     if field == "title" and remote is not None and _adds_version(current, proposed) and not (
             same_track_title(current, remote.get("title")) and track_length_agrees(dict(local or {}), dict(remote))):

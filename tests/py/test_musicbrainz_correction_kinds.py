@@ -783,3 +783,15 @@ def test_a_version_word_is_added_only_to_a_track_whose_length_agrees():
     assert _versioned("Sail Out", "Sail Out (instrumental)", 241, 242_000) == [("Sail Out (instrumental)", "edition_suffix")]
     assert _versioned("Sail Out", "Sail Out (demo)", 241, 300_000) == []
     assert _versioned("Sail Out", "Sail Out (live)", 241, None) == []
+
+
+@pytest.mark.parametrize("local", [["Titania Part 1", "Titania Part 2"], ["Titania, Part I", "Titania, Part II"],
+                                   ["Titania: Pt. 1", "Titania: Pt. 2"], ["Titania (Part 1)", "Titania (Part 2)"]])
+def test_a_named_part_is_never_turned_into_a_bare_number(local):
+    # Owner, 2026-12-15: "Part 1" is the preferred way to show a part; MusicBrainz's "(1)" never replaces it.
+    assert _rows(_album(local, ["Titania (1)", "Titania (2)"], pairing=ORDER_EXACT)) == []
+
+
+def test_a_bare_number_of_another_part_or_title_is_still_proposed():
+    assert [row[2] for row in _rows(_album(["Titania Part 1", "Oberon Part 2"], ["Titania (2)", "Titania (2)"],
+                                           pairing=ORDER_EXACT))] == ["Titania (2)", "Titania (2)"]

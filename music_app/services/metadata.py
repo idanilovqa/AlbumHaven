@@ -21,6 +21,19 @@ from music_app.services.utils import safe_int, clamp_rating_10, repair_display_t
 from music_app.services.file_write_access import clear_read_only_flag
 from music_app.services.storage_devices import file_identity
 
+
+def preload_tag_formats() -> None:
+    """Import the format modules mutagen.File loads on its first call, its easy and plain variants alike.
+
+    The start-up warm-up runs this so the first tag save or file read after a start does not pay for it."""
+    if MutagenFile is None:
+        return
+    from io import BytesIO
+
+    for easy in (True, False):
+        MutagenFile(BytesIO(b""), easy=easy)
+
+
 NON_ALBUM_EXCEPTION_VALUES = {
     "interview": "Interview",
     "non-album rarity": "Non-album rarity",

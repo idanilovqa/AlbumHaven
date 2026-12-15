@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.103 - 2026-12-15
+## 0.12.105 - 2026-12-15
 
 - Tests only, no change to the app: the selected-artist performance test that counts gallery requests during an artist selection now waits, when the app's start-up work is still running, until it finishes and then loads the library again before it starts. It shares its app with the stale-projection test before it. When that test failed early, it skipped its own wait for the projection rebuild, so the rebuild was still running here, and the gallery refresh that follows a rebuild landed in the measured selection as a second request.
 

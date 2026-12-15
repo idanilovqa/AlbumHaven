@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.109 - 2026-12-15
+
+- A library scan now splits a track artist tag into separate artists by the same rule a tag edit and the track display already use. "Transatlantic; Neal Morse" on a Transatlantic album credits Transatlantic and Neal Morse, not one artist named "Transatlantic; Neal Morse"; "Owner feat. Guest" and "Owner / Guest" split only when Owner is the album artist; repeated names are credited once. A tag with several separate values keeps them in order. Albums already in the library change only when their files are read again (a changed file, an artist tag edit, or a Full Rescan); nothing is rewritten on update.
+
 ## 0.12.106 - 2026-12-15
 
 - Two background checks no longer look past this library's own database on its Postgres server. A waiting Ignore no longer stays unstarted while some other database on the same server holds a lock with the same key; the "stuck" clock starts as soon as this library is free. Loose Tracks no longer re-reads tracks at the next start because a transaction was open in another database while the store was built. Production keeps one Album Haven database per server, so this mattered on servers that hold more than one database, such as test servers or a production copy kept beside production.

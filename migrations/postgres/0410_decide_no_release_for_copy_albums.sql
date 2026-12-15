@@ -1,0 +1,56 @@
+-- depends on: 0403_queue_albums_without_an_artist.sql
+-- MusicBrainz Delivery 2: an album whose files are all copies of another local album's tracks
+-- (library.local_albums.metadata -> 'stray_duplicate_of') decides no release of its own and says
+-- so ('duplicate'). Its artist's album-release job (an album job when it has no artist) runs again
+-- when the copy mark appears or goes away. Only automatic decisions are requeued, insert-only and
+-- never over an active job; no decision, match or album row changes here.
+alter table library.local_album_musicbrainz_releases
+  drop constraint if exists local_album_musicbrainz_releases_diagnostic_check;
+
+alter table library.local_album_musicbrainz_releases
+  add constraint local_album_musicbrainz_releases_diagnostic_check check (
+    diagnostic is null
+    or diagnostic in ('no_title_match', 'tracks_differ', 'title_only', 'budget_exhausted', 'artist_differs',
+                      'duplicate')
+  );
+
+-- One album's job, when the album has an automatic decision to revisit.
+create or replace function library.queue_musicbrainz_copy_album(album library.local_albums)
+returns void language sql security definer set search_path = pg_catalog as $$
+  insert into ops.metadata_enrichment_jobs (
+    library_id, local_artist_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at,
+    created_at, updated_at)
+  select album.library_id, album.artist_id, case when album.artist_id is null then album.id end,
+         case when album.artist_id is null then 'album' else 'artist' end,
+         'musicbrainz_album_releases', 'copy_album', 'queued', now(), now(), now()
+  where exists (select 1 from library.local_album_musicbrainz_releases decision
+                where decision.library_id = album.library_id and decision.album_key = album.album_key
+                  and decision.decision_source = 'automatic')
+  on conflict do nothing;
+$$;
+revoke all on function library.queue_musicbrainz_copy_album(library.local_albums) from public;
+
+create or replace function library.queue_musicbrainz_copy_album_change()
+returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+begin
+  perform library.queue_musicbrainz_copy_album(new);
+  return null;
+end;
+$$;
+revoke all on function library.queue_musicbrainz_copy_album_change() from public;
+
+drop trigger if exists musicbrainz_copy_album_change on library.local_albums;
+create trigger musicbrainz_copy_album_change
+  after update of metadata on library.local_albums
+  for each row when (nullif(old.metadata -> 'stray_duplicate_of', 'null'::jsonb)
+                     is distinct from nullif(new.metadata -> 'stray_duplicate_of', 'null'::jsonb))
+  execute function library.queue_musicbrainz_copy_album_change();
+
+-- One-time requeue of today's copies whose automatic decision predates the rule.
+select library.queue_musicbrainz_copy_album(albums)
+from library.local_albums albums
+join library.local_album_musicbrainz_releases decision
+  on decision.library_id = albums.library_id and decision.album_key = albums.album_key
+where nullif(albums.metadata -> 'stray_duplicate_of', 'null'::jsonb) is not null
+  and decision.diagnostic is distinct from 'duplicate'
+order by albums.library_id, albums.id;

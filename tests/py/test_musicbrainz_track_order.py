@@ -738,6 +738,16 @@ def test_among_equally_fitting_editions_the_earliest_is_chosen():
     assert result["release_mbid"] == EXACT
 
 
+def test_without_the_earliness_step_equally_fitting_editions_keep_the_release_first_chosen(monkeypatch):
+    from music_app.services import musicbrainz_release_identity
+
+    monkeypatch.setattr(musicbrainz_release_identity, "EARLIEST_EDITION_STEP", False)
+    result, _calls, _releases = _decide(
+        _local(), _release(CHOSEN), [_edition(CHOSEN, date="2007"), _edition(OTHER, date="1998"),
+                                     _edition(EXACT, date="1998-07-09")], {EXACT: _release(EXACT)})
+    assert result["release_mbid"] == CHOSEN
+
+
 def test_a_date_with_unknown_parts_ranks_by_the_parts_it_knows():
     result, _calls, _releases = _decide(
         _local(), _release(CHOSEN), [_edition(CHOSEN, date="2007"), _edition(OTHER, date="????"),

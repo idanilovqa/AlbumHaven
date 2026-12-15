@@ -84,6 +84,9 @@ _BASE_REQUESTS = 40
 _REQUESTS_PER_ALBUM = 10
 _MAX_REQUESTS = 800
 _CERTAIN_SIGNALS = frozenset({"track_list", "track_count"})
+# Among editions that fit and agree equally, the earliest (the original edition) wins; off, the
+# release first chosen does. Its own step so that it can be dropped without touching the others.
+EARLIEST_EDITION_STEP = True
 # Release searches for an album of an artist without an identity, in the artist matcher's
 # order: (with the local name as the credited name, as a phrase); then the closest releases.
 _CREDIT_SEARCHES = ((True, True), (True, False), (False, True), (False, False))
@@ -403,8 +406,9 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     None. A certain fit (its tracklist and count) is required. Ranked by the better fit (lengths
     that agree), then the local track order, then (fitting equally well) the album's own title,
     a credit naming the album artist as tagged and then as MusicBrainz names it, the tag's year,
-    a title in the album title's script, the earliest release (the original edition) and the
-    release first chosen. A closer title or credit never outranks a better fit or the local order."""
+    a title in the album title's script, the earliest release (the original edition, while
+    ``EARLIEST_EDITION_STEP``) and the release first chosen. A closer title or credit never
+    outranks a better fit or the local order."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
     tag_name, own_name = (fold(name) for name in (*names, "", "")[:2])
     tag_year = year_of(album.get("year"))
@@ -431,7 +435,8 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
                 paired["aligned"], _same_text_rank(album.get("title"), candidate.get("title")),
                 2 if credit and credit == tag_name else 1 if credit and credit == own_name else 0,
                 bool(tag_year) and year_of(candidate.get("date")) == tag_year,
-                _title_fits(album.get("title"), candidate.get("title")), earliness(candidate),
+                _title_fits(album.get("title"), candidate.get("title")),
+                earliness(candidate) if EARLIEST_EDITION_STEP else 0,
                 candidate["id"] == release["id"])
 
     best_rank, choice = rank(release, signals_of(release)), None

@@ -791,8 +791,12 @@ def test_the_editions_backfill_browses_each_decided_group_once_and_requeues_only
                                     ).fetchone()["groups"]
         decision = connection.execute("select release_mbid::text from library.local_album_musicbrainz_releases"
                                       " where album_key = 'rel-cedar'").fetchone()["release_mbid"]
+        marked = connection.execute(
+            "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+            " join library.local_albums albums on albums.id = marks.album_id").fetchall()
     assert [(job["reason"], job["state"]) for job in jobs] == [("release_choice", "queued")]
     assert (stored, decision) == (1, RELEASE), "the group is stored; the decision is untouched"
+    assert "rel-cedar" in {row["album_key"] for row in marked}, "its albums are compared again with the group"
 
 
 def test_0406_requeues_each_artist_once_with_its_first_reason_and_never_an_owners_choice(monkeypatch):

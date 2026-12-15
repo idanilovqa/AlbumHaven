@@ -19,10 +19,38 @@ create table if not exists integration.musicbrainz_release_group_editions (
 comment on table integration.musicbrainz_release_group_editions is
   'Each MusicBrainz release group''s releases: titles, credits and track titles by recording, once per group.';
 
--- The pass walks each library's decided groups in order, a batch at a time.
+-- The pass walks the decided groups in order, a batch at a time, and a stored group's albums are
+-- found by it.
 create index if not exists local_album_musicbrainz_releases_release_group_idx
-  on library.local_album_musicbrainz_releases (library_id, release_group_mbid)
+  on library.local_album_musicbrainz_releases (release_group_mbid, library_id)
   where state = 'release' and release_group_mbid is not null;
+
+-- A group's stored or changed editions mark its decided albums for the corrections refresh (0260),
+-- as a changed release does: Edits Queue compares the tags with every release of the group.
+create or replace function library.mark_musicbrainz_correction_group_albums()
+returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+begin
+  insert into library.musicbrainz_correction_refresh_marks (album_id)
+  select albums.id
+  from library.local_album_musicbrainz_releases decision
+  join library.local_albums albums
+    on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+  where decision.release_group_mbid = new.release_group_mbid and decision.state = 'release';
+  return null;
+end;
+$$;
+revoke all on function library.mark_musicbrainz_correction_group_albums() from public;
+
+drop trigger if exists musicbrainz_correction_group_editions_insert on integration.musicbrainz_release_group_editions;
+create trigger musicbrainz_correction_group_editions_insert
+  after insert on integration.musicbrainz_release_group_editions
+  for each row execute function library.mark_musicbrainz_correction_group_albums();
+
+drop trigger if exists musicbrainz_correction_group_editions_update on integration.musicbrainz_release_group_editions;
+create trigger musicbrainz_correction_group_editions_update
+  after update of releases on integration.musicbrainz_release_group_editions
+  for each row when (old.releases is distinct from new.releases)
+  execute function library.mark_musicbrainz_correction_group_albums();
 
 -- The one-time pass: cursor, progress and, once completed_at is set, the completion marker.
 create table if not exists library.musicbrainz_release_group_editions_backfill (

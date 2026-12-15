@@ -86,5 +86,5 @@ def test_0408_stores_editions_per_group_and_queues_nothing_itself():
     sql = " ".join(re.sub(r"--[^\n]*", "", text).casefold().split())
     assert "release_group_mbid uuid primary key" in sql
     assert "library.musicbrainz_release_group_editions_backfill" in sql
-    for statement in ("insert into ", "update library.", "update integration.", "delete from", "drop ", "alter table"):
+    for statement in ("insert into ops.", "update library.", "update integration.", "delete from", "drop table", "alter table"):
         assert statement not in sql

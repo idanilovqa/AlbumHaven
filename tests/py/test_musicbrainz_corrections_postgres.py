@@ -999,11 +999,15 @@ def test_an_album_title_keeps_the_words_of_its_release_groups_series(monkeypatch
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update library.local_albums set title = 'Fixture Opera Amber Cedar' where album_key = 'rel-cedar'")
+    repository.refresh(observed_at=NOW)
+    assert [row[2] for row in _rows(repository, "rel-cedar") if row[0] == "album"] == ["Amber Cedar"]
+
+    # The release group joins the series later: 0407's trigger marks the album, and the change is withdrawn.
+    with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("insert into integration.musicbrainz_series (mbid, name, refreshed_at)"
                            " values ('00000000-0000-4000-8000-0000000000e1', 'Fixture Opera', %s)", (NOW,))
         connection.execute("insert into integration.musicbrainz_release_group_series (release_group_mbid, series_mbid)"
                            " values (%s, '00000000-0000-4000-8000-0000000000e1')", (GROUP,))
-
     repository.refresh(observed_at=NOW)
 
     assert [row for row in _rows(repository, "rel-cedar") if row[0] == "album"] == []

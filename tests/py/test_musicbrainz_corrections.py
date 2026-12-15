@@ -509,3 +509,19 @@ def test_0392_allows_the_write_group_and_marks_only_albums_with_stored_changes()
     assert "check (section in ('applied', 'review', 'needed', 'write'))" in " ".join(code.split())
     assert "insert into library.musicbrainz_correction_refresh_marks (album_id)" in code
     assert "where stored.correction_count > 0" in code
+
+
+def test_0407_marks_only_albums_with_rows_rules_version_8_may_change_and_adds_series_triggers():
+    from music_app.services.musicbrainz_corrections_postgres import COMPARE_RULES_VERSION
+
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0407_mark_musicbrainz_corrections_for_rules_version_8.sql").read_text(encoding="utf-8")
+    code = " ".join(line for line in sql.lower().splitlines() if line.strip() and not line.lstrip().startswith("--"))
+    assert sql.startswith("-- depends on: 0404_compare_discogs_only_albums.sql")
+    # Insert-only: marks, a trigger function and its triggers; no row is updated or deleted.
+    assert not any(word in code for word in ("update library", "update integration", "delete from", "truncate",
+                                             "alter table", "drop table"))
+    assert code.count("insert into library.musicbrainz_correction_refresh_marks (album_id)") == 4
+    for table in ("musicbrainz_release_group_series", "musicbrainz_release_series", "musicbrainz_series"):
+        assert f"on integration.{table}" in code
+    assert COMPARE_RULES_VERSION >= 8

@@ -50,7 +50,8 @@ DECISIONS = frozenset({"undone", "approved"})
 # 0391 for 6, the matcher's placeholders such as "[unknown]" and "Unknown Album" are filled automatically;
 # 0394 for 7, no bilingual value in another script holding a Latin tag's own text; 8, "joined" only for
 # a credit holding every artist of the other, no track artist under another credited form of its own,
-# and wrapper-only titles only on a release group's consensus: its marks migration is still to come).
+# wrapper-only titles only on a release group's consensus, and titles keeping their numerals, series words
+# and featured artists: 0407).
 COMPARE_RULES_VERSION = 8
 
 _DECISION_MATCH = """

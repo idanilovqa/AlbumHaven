@@ -599,7 +599,7 @@ jobs:
   # Shards run on their own runners and databases; tests/py/pytest_shards.py
   # assigns every test file to exactly one of them by measured time.
   test_python:
-    name: "Python Tests: ${{ matrix.shard }}/6 x${{ matrix.workers }}"
+    name: "Python Tests: ${{ matrix.shard }}/8 x${{ matrix.workers }}"
     needs:
       - review_scope
       - review_prerequisites
@@ -614,8 +614,8 @@ jobs:
         # Twelve shards: the slowest-run weights of eleven runs (49224187773 to 49431867433) sum to 117 minutes;
         # each shard weighs 9.8 and setup took up to 3.3, a predicted worst job of 13.1 minutes; even the
         # largest test-step overrun seen (10% over its shard's weight) keeps a job at 14.1.
-        shard: [1, 2, 3, 4, 5, 6]
-        # Measurement only: six shards with three tests at once.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        # Measurement only: eight shards with three tests at once.
         workers: [3]
     env:
       PYTEST_WORKERS: ${{ matrix.workers }}
@@ -840,7 +840,7 @@ jobs:
       # the Cloud Verification Gate checks the evidence of every shard together.
       - name: Run Python tests
         env:
-          ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/6
+          ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/8
           BOUNDED_INTERACTION_EVIDENCE: ${{ runner.temp }}\bounded-interactions-evidence.jsonl
         run: |
           $env:PGPASSWORD = $null

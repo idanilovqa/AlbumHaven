@@ -231,6 +231,10 @@ def test_quiesce_stops_the_app_and_resume_serves_a_new_one(token):
         await _shutdown(*lifespan)
 
     asyncio.run(scenario())
+    # The last app's shutdown signals its threads and does not wait (wait=False, as production's): each
+    # ends once it wakes, which a loaded machine can delay past this line.
+    for thread in [thread for thread in threading.enumerate() if thread.name.startswith("stub-")]:
+        thread.join(5)
     assert not [thread for thread in threading.enumerate() if thread.name.startswith("stub-")]
 
 

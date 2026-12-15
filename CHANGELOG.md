@@ -4,6 +4,10 @@
 
 - Tests only, no change to the app: the phone tests' shared wheel-scroll step now waits until the gallery, album or cover area has actually scrolled and come to rest before the test reads its position. Before, the test could read the position before the browser had applied the scroll. That made the Artist Tree Back test fail now and then with a scroll position of 0.
 
+## 0.12.94 - 2026-12-14
+
+- Android: playing a long or hi-res track no longer holds it in the app's memory. Audio as it arrives is written to the device's track cache and read back a little at a time, for seeks inside it and for replays, instead of being held whole in memory (up to 64 MB per track, plus copies to cache and replay it), which could run the app out of memory on phones with smaller limits. Seeking, quality switches, offline playback and track changes work as before.
+
 ## 0.12.93 - 2026-12-14
 
 - CI (Android): before the API 29 tests, the emulator's heap is checked and logged. One emulator boot gave every process a 16 MB heap instead of 512 MB, and PlaybackNotificationTest ran out of memory. The check reads the heap setting and the heap a started process actually received. If either is wrong, it restarts the emulator's framework with the right setting; if that does not fix it, the step fails with a clear message.

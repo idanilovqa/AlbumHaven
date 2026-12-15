@@ -3,7 +3,8 @@
 -- (library.local_albums.metadata -> 'stray_duplicate_of') decides no release of its own and says
 -- so ('duplicate'). Its artist's album-release job (an album job when it has no artist) runs again
 -- when the copy mark appears or goes away. Only automatic decisions are requeued, insert-only and
--- never over an active job; no decision, match or album row changes here.
+-- never over an active job; no decision, match or album row changes here. Albums with stored
+-- sub-sections are requeued once too ('track_sections').
 alter table library.local_album_musicbrainz_releases
   drop constraint if exists local_album_musicbrainz_releases_diagnostic_check;
 
@@ -54,3 +55,21 @@ join library.local_album_musicbrainz_releases decision
 where nullif(albums.metadata -> 'stray_duplicate_of', 'null'::jsonb) is not null
   and decision.diagnostic is distinct from 'duplicate'
 order by albums.library_id, albums.id;
+
+-- One-time requeue of albums with stored sub-sections: the heading a disc opens with was dropped
+-- before every heading became a section. Owner choices are left alone.
+insert into ops.metadata_enrichment_jobs (
+  library_id, local_artist_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at,
+  created_at, updated_at)
+select distinct albums.library_id, albums.artist_id, case when albums.artist_id is null then albums.id end,
+       case when albums.artist_id is null then 'album' else 'artist' end,
+       'musicbrainz_album_releases', 'track_sections', 'queued', now(), now(), now()
+from library.local_albums albums
+left join library.local_album_musicbrainz_releases decision
+  on decision.library_id = albums.library_id and decision.album_key = albums.album_key
+left join library.local_album_discogs_releases discogs
+  on discogs.library_id = albums.library_id and discogs.album_key = albums.album_key
+where (jsonb_array_length(coalesce(decision.track_sections, '[]')) > 0
+       or jsonb_array_length(coalesce(discogs.track_sections, '[]')) > 0)
+  and decision.decision_source is distinct from 'manual'
+on conflict do nothing;

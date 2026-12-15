@@ -88,9 +88,16 @@ def test_dissection_tracks_9_to_13_sit_under_the_discogs_heading():
     assert discogs_sections(local_discs(_tracks(13)), tracks) == DISSECTION_SECTIONS
 
 
-def test_a_heading_that_opens_the_disc_names_the_disc_not_a_section():
+def _opening_sections(name: str, count: int) -> list[dict[str, object]]:
+    return [{"disc_number": 1, "track_number": number, "section": name} for number in range(1, count + 1)]
+
+
+def test_the_heading_a_disc_opens_with_is_a_section_when_another_follows():
+    """Owner bug: a disc of "Act One" (tracks 1-7) and "Act Two" (8-12) showed only Act Two;
+    the first heading was taken for the disc's name. Only a heading over the whole disc is."""
     tracks = [{"disc": 1, "section": "Storm of the Light's Bane"}] * 8 + [{"disc": 1, "section": SECTION}] * 5
-    assert discogs_sections(local_discs(_tracks(13)), tracks) == DISSECTION_SECTIONS
+    assert discogs_sections(local_discs(_tracks(13)), tracks) == (
+        _opening_sections("Storm of the Light's Bane", 8) + DISSECTION_SECTIONS)
     assert discogs_sections(local_discs(_tracks(13)), [{"disc": 1, "section": "Whole Album"}] * 13) == []
 
 
@@ -117,8 +124,15 @@ def test_tracks_that_differ_from_the_release_get_no_sections():
 # MusicBrainz medium titles ---------------------------------------------------------------
 
 def test_musicbrainz_medium_titles_of_media_on_one_local_disc_are_sections():
-    release = {"media": [_medium(8, title="Storm of the Light's Bane"), _medium(5, title=SECTION, position=2)]}
+    release = {"media": [_medium(8), _medium(5, title=SECTION, position=2)]}
     assert musicbrainz_sections(local_discs(_tracks(13)), release) == DISSECTION_SECTIONS
+
+
+def test_every_titled_medium_on_one_local_disc_is_a_section_the_first_included():
+    release = {"media": [_medium(7, title="Part One"), _medium(5, title="Part Two", position=2)]}
+    assert musicbrainz_sections(local_discs(_tracks(12)), release) == [
+        {"disc_number": 1, "track_number": number, "section": "Part One" if number <= 7 else "Part Two"}
+        for number in range(1, 13)]
 
 
 

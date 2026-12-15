@@ -889,6 +889,39 @@ def test_0406_requeues_each_artist_once_with_its_first_reason_and_never_an_owner
                         named["titled"]: "release_choice", named["parts"]: "track_title_forms"}
 
 
+def test_0410_requeues_albums_with_stored_sections_once_and_never_an_owners_choice(monkeypatch):
+    # Stored sub-sections lacked the heading a disc opens with: each album with stored sections,
+    # from MusicBrainz or a Discogs fallback, has its artist's job queued once.
+    from pathlib import Path
+
+    setup_url, _repository, ids, _albums = _seed(monkeypatch)
+    [migration] = Path(__file__).resolve().parents[2].glob("migrations/postgres/0410_*.sql")
+    section = json.dumps([{"disc_number": 1, "track_number": 8, "section": "Part Two"}])
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
+        for key, source, sections in (("rel-cedar", "automatic", section), ("rel-else", "manual", section),
+                                      ("rel-none", "automatic", "[]")):
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, signals,"
+                " decision_source, matcher_version, observed_at, diagnostic, track_sections)"
+                " values (%s, %s, 'unresolved', '{}', %s, 6, %s, 'tracks_differ', %s::jsonb)",
+                (library_id, key, source, NOW, sections))
+        connection.execute("insert into integration.discogs_releases (id, title, refreshed_at) values (7, 'Harbor', %s)",
+                           (NOW,))
+        connection.execute(
+            "insert into library.local_album_discogs_releases (library_id, album_key, discogs_release_id, observed_at,"
+            " track_sections) values (%s, 'rel-harbor', 7, %s, %s::jsonb)", (library_id, NOW, section))
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+        connection.commit()
+        for _run in range(2):
+            connection.execute(migration.read_text(encoding="utf-8"))
+            connection.commit()
+        queued = connection.execute(
+            "select target_kind, local_artist_id, reason from ops.metadata_enrichment_jobs"
+            " where job_kind = 'musicbrainz_album_releases'").fetchall()
+        assert [tuple(row.values()) for row in queued] == [("artist", ids["amber"], "track_sections")]
+
+
 def test_0410_requeues_copy_albums_once_and_a_change_of_copy_marks_its_artist_again(monkeypatch):
     # A copy album decides no release ('duplicate'). The migration requeues today's automatic copies
     # once; afterwards a copy mark that appears or goes away requeues the album's artist (or the album,

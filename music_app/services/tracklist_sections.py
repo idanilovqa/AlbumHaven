@@ -2,7 +2,7 @@
 
 A sub-section is a named part of one disc, such as "Bonus EP" for tracks 9-13 of
 a one-disc "Album / Bonus EP".
-It is not a CD: a name that starts a local disc names that disc, never a section, and a name
+It is not a CD: one name over a whole local disc names that disc, never a section, and a name
 like "CD 2" never becomes one (two discs are no sections).
 
 Sources, in order, never tags:
@@ -65,18 +65,17 @@ def local_discs(tracks: list[dict[str, object]]) -> list[list[dict[str, object]]
 
 def _sections(discs: list[list[dict[str, object]]], remote: list[list[str | None]]) -> list[dict[str, object]]:
     """Each local disc beside the remote disc it is, as one heading (or None) per remote track.
-    A disc whose track count differs proves nothing, so nothing is shown. The heading a disc
-    starts with names that disc and is dropped until the next heading."""
+    A disc whose track count differs proves nothing, so nothing is shown. One heading over the
+    whole disc names that disc; otherwise every heading is a section, the first included."""
     if len(discs) != len(remote) or any(len(local) != len(names) for local, names in zip(discs, remote)):
         return []
     found = []
     untagged = untagged_disc(track.get("disc_number") for local in discs for track in local)
     for local, names in zip(discs, remote):
-        opening = names[0] if names else None
+        if len(set(names)) < 2:
+            continue
         for track, name in zip(local, names):
-            if name != opening:
-                opening = None
-            if name and opening is None and not _DISC_NAME.match(name):
+            if name and not _DISC_NAME.match(name):
                 found.append({"disc_number": local_disc_number(track.get("disc_number"), untagged),
                               "track_number": int(track.get("track_number") or 0), "section": name})
     return found

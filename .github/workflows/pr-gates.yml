@@ -845,7 +845,7 @@ jobs:
           BOUNDED_INTERACTION_EVIDENCE: ${{ runner.temp }}\bounded-interactions-evidence.jsonl
         run: |
           $env:PGPASSWORD = $null
-          python -m pytest -q -n $env:PYTEST_WORKERS --dist worksteal --junitxml="${{ runner.temp }}\pytest-results.xml" -vv --durations=20 -o faulthandler_timeout=60
+          python -m pytest -q --junitxml="${{ runner.temp }}\pytest-results.xml" -n $env:PYTEST_WORKERS --dist worksteal -vv --durations=20 -o faulthandler_timeout=60
 
       - name: Validate Python skip policy
         if: ${{ !cancelled() }}

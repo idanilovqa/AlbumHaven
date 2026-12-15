@@ -401,6 +401,9 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     deselected = [item for item in items if owners[units[item]] != index]
     config.hook.pytest_deselected(items=deselected)
     items[:] = [item for item in items if owners[units[item]] == index]
+    workers = int(getattr(config, "workerinput", {}).get("workercount", 1))
+    order = pytest_shards.worker_order([units[item] for item in items], weights, workers)
+    items[:] = [items[position] for position in order]
 
 
 @pytest.hookimpl(trylast=True)

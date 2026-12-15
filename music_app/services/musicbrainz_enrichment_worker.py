@@ -226,7 +226,7 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
         album_discogs_processor=_album_discogs_processor(config, discogs),
         series_processor=SeriesWikipediaProcessor(repository=SeriesWikipediaPostgresRepository(config),
                                                   musicbrainz=client),
-        decision_passes=OneTimeDecisionPasses(MusicBrainzReleaseIdentityPostgresRepository(config)),
+        decision_passes=OneTimeDecisionPasses(MusicBrainzReleaseIdentityPostgresRepository(config), client=client),
     )
     return MusicBrainzEnrichmentWorker(
         processor=processor,

@@ -690,7 +690,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0403_queue_albums_without_an_artist.sql",
         "0405_store_whole_discogs_releases.sql",
         "0406_compare_album_releases_again.sql",
-        "0408_keep_musicbrainz_release_group_data.sql",
+        "0408_store_musicbrainz_release_group_editions.sql",
     ]
 
 

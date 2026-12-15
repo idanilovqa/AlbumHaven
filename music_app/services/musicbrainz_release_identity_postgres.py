@@ -231,9 +231,10 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         each compared album's decision. An owner's manual choice is kept; albums no longer
         present simply have no row."""
         observed = _aware_utc(observed_at)
-        groups, releases, albums = {}, {}, []
+        groups, releases, albums, editions = {}, {}, [], {}
         for outcome in outcomes:
             groups.update(outcome.get("release_groups") or {})
+            editions.update(outcome.get("group_editions") or {})
             releases.update(outcome.get("releases") or {})
             for album in outcome.get("albums") or []:
                 albums.append({**album, "artist_mbid": outcome.get("artist_mbid")})
@@ -244,6 +245,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 for release in releases.values():
                     connection.execute(_UPSERT_RELEASE, _release_params(release, groups, observed))
                 _replace_series(connection, groups.values(), releases.values(), observed)
+                _store_group_editions(connection, editions, observed)
                 row = connection.execute(_REPLACE_ALBUMS, {
                     "job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
                     "job_kind": JOB_KIND, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION,
@@ -520,6 +522,45 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         return {"checked": int(progress["checked_decisions"]), "total": int(progress["total_decisions"]),
                 "proposed": int(progress["proposed_albums"]), "completed": progress["completed_at"] is not None}
 
+    def release_group_editions_batch(self, *, limit: int, observed_at: datetime) -> dict[str, object] | None:
+        """The next keyed batch of the one-time release-group editions pass (0408): decided groups
+        with no stored editions after the cursor, each with its automatic whole-release decisions'
+        albums (tracks, tag year, release, artist names) for the release choice. Starts the
+        pass's row once; None once its completion marker is set."""
+        params = {"limit": max(1, min(int(limit), 100)), "observed_at": _aware_utc(observed_at)}
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                connection.execute(_START_GROUP_EDITIONS_BACKFILL, params)
+                state = _row_mapping(connection.execute(_CLAIM_GROUP_EDITIONS_BACKFILL).fetchone())
+                if not state or state.get("completed_at") is not None:
+                    return None
+                groups = [str(_row_mapping(row)["release_group_mbid"]) for row in connection.execute(
+                    _GROUP_EDITIONS_BATCH, {**params, "library_id": state["library_id"],
+                                            "after": state.get("after_release_group_mbid")}).fetchall()]
+                albums = [_row_mapping(row) for row in connection.execute(
+                    _GROUP_EDITIONS_ALBUMS, {"library_id": state["library_id"], "groups": groups}).fetchall()]
+        return {"library_id": state["library_id"], "groups": [
+            {"release_group_mbid": group, "albums": [album for album in albums if album["release_group_mbid"] == group]}
+            for group in groups]}
+
+    def finish_release_group_editions_batch(self, *, library_id: int, editions: dict[str, list[dict[str, object]]],
+                                            requeue_artist_ids: list[int], checked: int, after: str | None,
+                                            completed: bool, observed_at: datetime) -> dict[str, object]:
+        """Store the batch's groups, queue an album-release job (reason release_choice, never over
+        an active one) for each artist whose release the choice would now change, and move the
+        cursor, in one transaction. The pass's progress."""
+        observed = _aware_utc(observed_at)
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                _store_group_editions(connection, editions, observed)
+                requeued = len(connection.execute(_REQUEUE_RELEASE_CHOICE, {
+                    "library_id": library_id, "artist_ids": list(requeue_artist_ids)}).fetchall())
+                progress = _row_mapping(connection.execute(_ADVANCE_GROUP_EDITIONS_BACKFILL, {
+                    "library_id": library_id, "checked": checked, "requeued": requeued, "after": after,
+                    "completed": completed, "observed_at": observed}).fetchone())
+        return {"checked": int(progress["checked_groups"]), "total": int(progress["total_groups"]),
+                "requeued": int(progress["requeued_artists"]), "completed": progress["completed_at"] is not None}
+
     def unsized_series(self, *, limit: int, now: datetime) -> list[str]:
         """Series whose size can still decide their kind, never counted or last counted more
         than 30 days ago, and not failed in the last day; never counted first. A series its
@@ -630,7 +671,6 @@ def _album_row(album: dict[str, object], groups: dict[str, object], releases: di
     original = album.get("original_release_mbid")
     diagnostic = album.get("diagnostic")
     edition = album.get("edition") if album.get("state") == "release" else None
-    group = album.get("release_group_data") if album.get("state") == "release" else None
     decided = album.get("state") in {"release", "release_group"}
     original_year, edition_year, edition_kind = album_years(
         groups.get(album.get("release_group_mbid")) if decided else None,
@@ -651,8 +691,22 @@ def _album_row(album: dict[str, object], groups: dict[str, object], releases: di
             "match_quality": (edition or {}).get("match_quality"),
             "track_pairing": (edition or {}).get("track_pairing") or [],
             "track_order_differs": bool((edition or {}).get("track_order_differs")),
-            "original_year": original_year, "edition_year": edition_year, "edition_kind": edition_kind,
-            **{f"group_{key}": (group or {}).get(key) for key in ("titles", "credits", "track_titles")}}
+            "original_year": original_year, "edition_year": edition_year, "edition_kind": edition_kind}
+
+
+_UPSERT_GROUP_EDITIONS = """
+    insert into integration.musicbrainz_release_group_editions (release_group_mbid, releases, refreshed_at)
+    select rows.release_group_mbid, rows.releases, %(observed_at)s
+    from jsonb_to_recordset(%(rows)s::jsonb) as rows(release_group_mbid uuid, releases jsonb)
+    on conflict (release_group_mbid) do update set releases = excluded.releases, refreshed_at = excluded.refreshed_at
+"""
+
+
+def _store_group_editions(connection, editions: dict[str, list[dict[str, object]]], observed: datetime) -> None:
+    """Each browsed group's releases, one row per group (0408)."""
+    if editions:
+        connection.execute(_UPSERT_GROUP_EDITIONS, {"observed_at": observed, "rows": json.dumps(
+            [{"release_group_mbid": mbid, "releases": rows} for mbid, rows in editions.items()])})
 
 
 def _replace_track_order_proposals(connection, album_ids: list[int], observed_at: datetime) -> None:
@@ -723,6 +777,92 @@ _ADVANCE_TRACK_ORDER_BACKFILL = """
         after_album_key = %(after)s, completed_at = case when %(completed)s then %(observed_at)s end
     where library_id = %(library_id)s
     returning total_decisions, checked_decisions, proposed_albums, completed_at
+"""
+
+
+# The one-time release-group editions pass (0408), on the track-order backfill's pattern: its
+# row is started once, counting the library's decided groups with no stored editions.
+_START_GROUP_EDITIONS_BACKFILL = _active_library_cte() + """
+    insert into library.musicbrainz_release_group_editions_backfill (library_id, total_groups, started_at)
+    select active_library.library_id,
+           (select count(distinct decision.release_group_mbid)
+            from library.local_album_musicbrainz_releases decision
+            where decision.library_id = active_library.library_id and decision.state = 'release'
+              and decision.release_group_mbid is not null
+              and not exists (select 1 from integration.musicbrainz_release_group_editions editions
+                              where editions.release_group_mbid = decision.release_group_mbid)),
+           %(observed_at)s
+    from active_library
+    where not exists (select 1 from library.musicbrainz_release_group_editions_backfill backfill
+                      where backfill.library_id = active_library.library_id)
+    on conflict (library_id) do nothing
+"""
+
+_CLAIM_GROUP_EDITIONS_BACKFILL = _active_library_cte() + """
+    select backfill.library_id, backfill.after_release_group_mbid::text, backfill.completed_at
+    from library.musicbrainz_release_group_editions_backfill backfill
+    join active_library on active_library.library_id = backfill.library_id
+    for update of backfill
+"""
+
+# The next decided groups after the cursor with no stored editions, walked in index order (0408).
+_GROUP_EDITIONS_BATCH = """
+    select decision.release_group_mbid::text
+    from library.local_album_musicbrainz_releases decision
+    where decision.library_id = %(library_id)s and decision.state = 'release'
+      and decision.release_group_mbid is not null
+      and (%(after)s::uuid is null or decision.release_group_mbid > %(after)s::uuid)
+      and not exists (select 1 from integration.musicbrainz_release_group_editions editions
+                      where editions.release_group_mbid = decision.release_group_mbid)
+    group by decision.release_group_mbid
+    order by decision.release_group_mbid
+    limit %(limit)s
+"""
+
+_GROUP_EDITIONS_ALBUMS = """
+    select decision.release_group_mbid::text, decision.release_mbid::text, albums.id, albums.title,
+           albums.release_year as year, albums.artist_id, artists.name as local_name,
+           remote.canonical_name, album_tracks.tracks
+    from library.local_album_musicbrainz_releases decision
+    join library.local_albums albums
+      on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+    join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
+    left join integration.musicbrainz_artists remote on remote.mbid = decision.artist_mbid
+    join lateral (
+      select json_agg(json_build_object(
+               'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
+               'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number)
+               order by nullif(tracks.disc_number, 0) nulls last, tracks.track_number, tracks.title) as tracks
+      from library.local_tracks tracks
+      where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+      having count(*) > 0
+    ) album_tracks on true
+    where decision.library_id = %(library_id)s
+      and decision.release_group_mbid = any(%(groups)s::uuid[])
+      and decision.state = 'release' and decision.disc_position is null
+      and decision.decision_source = 'automatic'
+    order by decision.release_group_mbid, albums.id
+"""
+
+_REQUEUE_RELEASE_CHOICE = """
+    insert into ops.metadata_enrichment_jobs (
+      library_id, local_artist_id, target_kind, job_kind, reason, state, next_attempt_at, created_at, updated_at)
+    select %(library_id)s, artists.id, 'artist', '""" + JOB_KIND + """', 'release_choice', 'queued', now(), now(), now()
+    from library.local_artists artists
+    where artists.library_id = %(library_id)s and artists.id = any(%(artist_ids)s::bigint[])
+    order by artists.id
+    on conflict (library_id, local_artist_id, job_kind) where state in ('queued', 'leased', 'retry_wait')
+    do nothing
+    returning id
+"""
+
+_ADVANCE_GROUP_EDITIONS_BACKFILL = """
+    update library.musicbrainz_release_group_editions_backfill
+    set checked_groups = checked_groups + %(checked)s, requeued_artists = requeued_artists + %(requeued)s,
+        after_release_group_mbid = coalesce(%(after)s::uuid, after_release_group_mbid),
+        completed_at = case when %(completed)s then %(observed_at)s end
+    where library_id = %(library_id)s
+    returning total_groups, checked_groups, requeued_artists, completed_at
 """
 
 
@@ -1120,8 +1260,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
         main_disc_source text, track_artists jsonb, track_sections jsonb, signals text[],
         discogs_section_first_failed_at timestamptz, discogs_section_retry_at timestamptz,
         match_quality text, track_pairing jsonb, track_order_differs boolean,
-        original_year smallint, edition_year smallint, edition_kind text, group_titles jsonb, group_credits jsonb,
-        group_track_titles jsonb)
+        original_year smallint, edition_year smallint, edition_kind text)
       join library.local_albums albums
         on albums.library_id = job.library_id and """ + _job_albums_sql("job") + """
        and albums.id = rows.local_album_id
@@ -1131,7 +1270,6 @@ _REPLACE_ALBUMS = _active_library_cte() + """
         disc_position, diagnostic, main_disc_count, main_disc_source, track_artists, track_sections, signals,
         discogs_section_attempts, discogs_section_first_failed_at, discogs_section_retry_at,
         match_quality, track_pairing, track_order_differs, original_year, edition_year, edition_kind,
-        group_titles, group_credits, group_track_titles,
         decision_source, matcher_version, observed_at, created_at, updated_at)
       select incoming.library_id, incoming.album_key, incoming.state,
              (select mbid from integration.musicbrainz_artists where mbid = incoming.artist_mbid),
@@ -1143,8 +1281,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
              incoming.discogs_section_first_failed_at, incoming.discogs_section_retry_at,
              incoming.match_quality, coalesce(incoming.track_pairing, '[]'::jsonb),
              coalesce(incoming.track_order_differs, false), incoming.original_year, incoming.edition_year,
-             incoming.edition_kind, incoming.group_titles, incoming.group_credits, incoming.group_track_titles,
-             'automatic',
+             incoming.edition_kind, 'automatic',
              %(matcher_version)s, %(observed_at)s, %(observed_at)s, %(observed_at)s
       from incoming
       on conflict (library_id, album_key) do update
@@ -1164,9 +1301,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
           match_quality = excluded.match_quality, track_pairing = excluded.track_pairing,
           track_order_differs = excluded.track_order_differs, original_year = excluded.original_year,
           edition_year = excluded.edition_year, edition_kind = excluded.edition_kind,
-          group_titles = excluded.group_titles, group_credits = excluded.group_credits,
-          group_track_titles = excluded.group_track_titles, signals = excluded.signals,
-          matcher_version = excluded.matcher_version,
+          signals = excluded.signals, matcher_version = excluded.matcher_version,
           observed_at = excluded.observed_at, updated_at = excluded.updated_at
       where library.local_album_musicbrainz_releases.decision_source <> 'manual'
       returning library_id, album_key, release_group_mbid, diagnostic

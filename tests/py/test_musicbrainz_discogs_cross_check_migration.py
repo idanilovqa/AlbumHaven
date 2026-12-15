@@ -79,13 +79,12 @@ def test_0406_requeues_automatic_decisions_only_by_inserting_jobs():
         assert statement not in sql
 
 
-def test_0408_adds_the_group_columns_and_fills_them_lazily_only_by_inserting_jobs():
+def test_0408_stores_editions_per_group_and_queues_nothing_itself():
     [migration] = MIGRATION.parent.glob("0408_*.sql")
     text = migration.read_text(encoding="utf-8")
     assert text.splitlines()[0] == "-- depends on: 0190_create_musicbrainz_release_identity.sql"
     sql = " ".join(re.sub(r"--[^\n]*", "", text).casefold().split())
-    assert sql.count("alter table") == 1 and sql.count("add column if not exists group_") == 3
-    assert sql.count("insert into ops.metadata_enrichment_jobs") == 1 and "do nothing" in sql
-    assert "decision.decision_source = 'automatic' and decision.state = 'release'" in sql
-    for statement in ("update ", "delete from", "drop "):
+    assert "release_group_mbid uuid primary key" in sql
+    assert "library.musicbrainz_release_group_editions_backfill" in sql
+    for statement in ("insert into ", "update library.", "update integration.", "delete from", "drop ", "alter table"):
         assert statement not in sql

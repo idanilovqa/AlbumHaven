@@ -1,0 +1,59 @@
+-- depends on: 0190_create_musicbrainz_release_identity.sql
+-- MusicBrainz Delivery 2: each release group's releases, stored once per group. The matcher
+-- writes a group's row whenever it reads the group (one browse per group). Groups decided before
+-- this get theirs once, by a background pass of keyed batches over the library's decided groups:
+-- one browse per group, shared by every album of it. The pass changes no decision; where the
+-- release choice would now pick another release for an automatic decision, it inserts one album
+-- release job for that artist (reason release_choice, never over an active job). Rollback leaves
+-- both tables unused; neither holds a user choice.
+
+-- jsonb-bound: per release group, at most the 100 releases one browse returns:
+-- [{"release_mbid", "title", "artist_credit": [{"name", "artist_mbid", "join_phrase"}],
+--   "tracks": {"<medium>:<position>": [recording_mbid, title]}}]; positions count audio tracks.
+create table if not exists integration.musicbrainz_release_group_editions (
+  release_group_mbid uuid primary key,
+  releases jsonb not null check (jsonb_typeof(releases) = 'array'),
+  refreshed_at timestamptz not null
+);
+
+comment on table integration.musicbrainz_release_group_editions is
+  'Each MusicBrainz release group''s releases: titles, credits and track titles by recording, once per group.';
+
+-- The pass walks each library's decided groups in order, a batch at a time.
+create index if not exists local_album_musicbrainz_releases_release_group_idx
+  on library.local_album_musicbrainz_releases (library_id, release_group_mbid)
+  where state = 'release' and release_group_mbid is not null;
+
+-- The one-time pass: cursor, progress and, once completed_at is set, the completion marker.
+create table if not exists library.musicbrainz_release_group_editions_backfill (
+  library_id bigint primary key references library.libraries(id) on delete cascade,
+  total_groups bigint not null check (total_groups >= 0),
+  checked_groups bigint not null default 0 check (checked_groups >= 0),
+  requeued_artists bigint not null default 0 check (requeued_artists >= 0),
+  after_release_group_mbid uuid,
+  started_at timestamptz not null,
+  completed_at timestamptz
+);
+
+comment on table library.musicbrainz_release_group_editions_backfill is
+  'The one-time release-group editions pass for groups decided before 0408: cursor, progress and completion marker.';
+
+revoke all on table integration.musicbrainz_release_group_editions,
+  library.musicbrainz_release_group_editions_backfill from public;
+
+do $privileges$
+begin
+  if pg_catalog.to_regrole('album_haven_app') is not null then
+    grant select, insert, update on table integration.musicbrainz_release_group_editions,
+      library.musicbrainz_release_group_editions_backfill to album_haven_app;
+  end if;
+  if pg_catalog.to_regrole('album_haven_readonly') is not null then
+    grant select on table integration.musicbrainz_release_group_editions,
+      library.musicbrainz_release_group_editions_backfill to album_haven_readonly;
+  end if;
+  if pg_catalog.to_regrole('album_haven_migrator') is not null then
+    grant select, insert, update, delete on table integration.musicbrainz_release_group_editions,
+      library.musicbrainz_release_group_editions_backfill to album_haven_migrator;
+  end if;
+end
+$privileges$;

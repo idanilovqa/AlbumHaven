@@ -551,31 +551,92 @@ def test_one_disc_of_a_larger_release_keeps_its_release():
     assert result["release_mbid"] == CHOSEN
 
 
-# The release group's data stored with each decision -------------------------------------
+# The release group's editions, stored once per group -----------------------------------
 
-def test_the_decision_keeps_every_group_releases_title_credit_and_track_titles():
+def test_the_group_browse_is_kept_once_per_group_with_titles_credits_and_track_titles_by_recording():
     renamed = _edition(OTHER, title="Heavy Metal Book", credit=["Vela", "Guest"])
     renamed["artist_credit"][0]["join_phrase"] = " & "
-    renamed["media"][0]["tracks"][0]["title"] = "Book of Heavy Metal (intro)"
-    # The same song at another place is found by its recording; an unknown recording by its place.
-    first, second = renamed["media"][0]["tracks"][1:3]
-    first["title"], second["title"] = second["title"], first["title"]
-    first["recording_id"], second["recording_id"] = second["recording_id"], first["recording_id"]
-    renamed["media"][0]["tracks"][4]["recording_id"] = "elsewhere"
-    result, _calls, _releases = _decide(_local(), _release(CHOSEN), [_edition(CHOSEN, credit=["Vela"]), renamed], {})
-    data = result["release_group_data"]
-    assert data["titles"] == [{"release_mbid": CHOSEN, "title": "The Book of Heavy Metal"},
-                              {"release_mbid": OTHER, "title": "Heavy Metal Book"}]
-    assert data["credits"][1] == {"release_mbid": OTHER, "artist_credit": [
-        {"name": "Vela", "artist_mbid": None, "join_phrase": " & "}, {"name": "Guest", "artist_mbid": None,
-                                                                      "join_phrase": ""}]}
-    tracks = data["track_titles"]
-    assert len(tracks) == 12
-    assert tracks["1:1"] == ["The Book of Heavy Metal", "Book of Heavy Metal (intro)"]
-    assert tracks["1:2"] == ["Into the Fire", "Into the Fire"] and tracks["1:3"] == ["Let Me Out", "Let Me Out"]
-    assert tracks["1:5"] == ["No Way", "No Way"]
+    result = {"local_album_id": 1, "local_title": "The Book of Heavy Metal", "state": "release",
+              "release_group_mbid": GROUP, "release_mbid": CHOSEN, "disc_position": None, "signals": [],
+              "diagnostic": None}
+    twin = {**result, "local_album_id": 2}
+    mirror = _Mirror([_edition(CHOSEN, credit=["Vela"]), renamed], {})
+    album = {"id": 1, "title": "The Book of Heavy Metal", "tracks": _local()}
+    outcome = _complete([album, {**album, "id": 2}], [result, twin], mirror, {CHOSEN: _release(CHOSEN)})
+    assert [call[0] for call in mirror.calls].count("release_group_editions") == 1, "one browse for both albums"
+    [first, second] = outcome["group_editions"][GROUP]
+    assert (first["release_mbid"], first["title"], second["title"]) == (CHOSEN, "The Book of Heavy Metal",
+                                                                      "Heavy Metal Book")
+    assert second["artist_credit"] == [{"name": "Vela", "artist_mbid": None, "join_phrase": " & "},
+                                       {"name": "Guest", "artist_mbid": None, "join_phrase": ""}]
+    assert len(first["tracks"]) == 12 and first["tracks"]["1:2"] == ["rec-1", "Into the Fire"]
+    assert all(len(pair) == 2 for pair in second["tracks"].values()), "the recording and title only, no lengths"
 
 
-def test_without_the_group_browse_the_decision_keeps_no_group_data():
+def test_without_the_group_browse_nothing_is_kept_for_the_group():
     result, _calls, _releases = _decide(_local(), _release(CHOSEN), [_edition(EXACT)], {}, remaining=1)
-    assert result["release_mbid"] == CHOSEN and result.get("release_group_data") is None
+    assert result["release_mbid"] == CHOSEN
+
+
+# The one-time editions backfill (0408) ------------------------------------------------
+
+class _BackfillRepository:
+    def __init__(self, groups):
+        self.groups, self.finished = groups, []
+
+    def release_group_editions_batch(self, *, limit, observed_at):
+        return {"library_id": 7, "groups": self.groups[:limit]} if self.groups is not None else None
+
+    def finish_release_group_editions_batch(self, **kwargs):
+        self.finished.append(kwargs)
+        return {"checked": kwargs["checked"], "total": 2, "requeued": len(kwargs["requeue_artist_ids"]),
+                "completed": kwargs["completed"]}
+
+
+class _BrowseClient:
+    def __init__(self, answers):
+        self.answers, self.calls = answers, []
+
+    def release_group_editions(self, mbid):
+        self.calls.append(mbid)
+        return self.answers.get(mbid, {"classification": "rate_limited"})
+
+
+def _backfill_album(artist_id, release, name="Vela Fraternity"):
+    return {"id": artist_id, "artist_id": artist_id, "title": "The Book of Heavy Metal", "year": None,
+            "tracks": _local(), "release_mbid": release, "local_name": name, "canonical_name": name}
+
+
+def test_the_backfill_stores_each_group_once_and_requeues_only_an_artist_whose_release_would_change():
+    from music_app.services.musicbrainz_release_identity import backfill_release_group_editions
+
+    other_group = "7c5e1b8a-0d2f-4a7e-9b1c-000000000002"
+    repository = _BackfillRepository([
+        {"release_group_mbid": GROUP, "albums": [_backfill_album(11, CHOSEN), _backfill_album(12, EXACT)]},
+        {"release_group_mbid": other_group, "albums": [_backfill_album(13, SECOND)]}])
+    editions = [_edition(CHOSEN, credit=["VF"]), _edition(EXACT, credit=["Vela Fraternity"])]
+    client = _BrowseClient({GROUP: {"classification": "complete", "releases": editions},
+                            other_group: {"classification": "complete", "releases": [_edition(SECOND)]}})
+
+    progress = backfill_release_group_editions(repository, client, observed_at=None, limit=20)
+
+    assert client.calls == [GROUP, other_group], "one browse per group"
+    [finished] = repository.finished
+    assert finished["requeue_artist_ids"] == [11], "only the album the credit tie-break moves"
+    assert set(finished["editions"]) == {GROUP, other_group} and finished["after"] == other_group
+    assert progress == {"checked": 2, "total": 2, "requeued": 1, "completed": True}
+
+
+def test_a_group_musicbrainz_does_not_answer_stops_the_batch_without_completing_it():
+    from music_app.services.musicbrainz_release_identity import backfill_release_group_editions
+
+    other_group = "7c5e1b8a-0d2f-4a7e-9b1c-000000000002"
+    repository = _BackfillRepository([{"release_group_mbid": GROUP, "albums": []},
+                                      {"release_group_mbid": other_group, "albums": []}])
+    client = _BrowseClient({GROUP: {"classification": "complete", "releases": []}})
+
+    progress = backfill_release_group_editions(repository, client, observed_at=None, limit=20)
+
+    assert (repository.finished[0]["checked"], repository.finished[0]["after"]) == (1, GROUP)
+    assert progress["completed"] is False
+    assert backfill_release_group_editions(_BackfillRepository(None), client, observed_at=None) is None

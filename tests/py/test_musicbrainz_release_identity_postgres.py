@@ -724,35 +724,78 @@ def test_an_edition_disc_sets_edition_is_stored_with_its_media_so_the_disc_shows
     assert [(medium["position"], medium["title"]) for medium in stored["media"]] == [(1, None), (2, "Bonus Disc")]
 
 
-def test_a_release_decision_keeps_its_groups_titles_credits_and_track_titles(monkeypatch):
+def test_a_decided_groups_editions_are_stored_once_per_group(monkeypatch):
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     from music_app.services import musicbrainz_release_identity as module
-    group_data = {"titles": [{"release_mbid": RELEASE, "title": "Amber Cedar"}],
-                  "credits": [{"release_mbid": RELEASE, "artist_credit": [
-                      {"name": "Amberline", "artist_mbid": None, "join_phrase": ""}]}],
-                  "track_titles": {"1:1": ["Song 1"], "1:2": ["Song 2"]}}
+    rows = [{"release_mbid": RELEASE, "title": "Amber Cedar", "artist_credit": [
+        {"name": "Amberline", "artist_mbid": None, "join_phrase": ""}], "tracks": {"1:1": [None, "Song 1"]}}]
 
     def outcome(context):
-        result = _outcome(context)
-        for album in result["albums"]:
-            album["release_group_data"] = group_data if album.get("state") == "release" else None
-        return result
+        return {**_outcome(context), "group_editions": {GROUP: rows}}
 
     monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: outcome(context))
     processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
     repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
     processor.process_next(worker_id="w")
     with isolatedPostgres._connect(setup_url) as connection:
-        rows = {row["album_key"]: row for row in connection.execute(
-            "select album_key, state, group_titles, group_credits, group_track_titles"
-            " from library.local_album_musicbrainz_releases").fetchall()}
-    stored = rows["rel-cedar"]
-    assert (stored["group_titles"], stored["group_credits"], stored["group_track_titles"]) == (
-        group_data["titles"], group_data["credits"], group_data["track_titles"])
-    assert all(row["group_titles"] is None for row in rows.values() if row["state"] != "release")
+        stored = connection.execute("select release_group_mbid::text, releases"
+                                    " from integration.musicbrainz_release_group_editions").fetchall()
+    assert [(row["release_group_mbid"], row["releases"]) for row in stored] == [(GROUP, rows)]
 
 
-def test_0406_and_0408_requeue_each_artist_once_with_its_reason_and_never_an_owners_choice(monkeypatch):
+def test_the_editions_backfill_browses_each_decided_group_once_and_requeues_only_a_changed_choice(monkeypatch):
+    from music_app.services.musicbrainz_release_identity import backfill_release_group_editions
+
+    setup_url, repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Amber Cedar', %s) on conflict do nothing", (GROUP, NOW))
+        connection.execute(
+            "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, media,"
+            " refreshed_at) values (%s, %s, 'Amber Cedar', '[]'::jsonb, '[]'::jsonb, %s) on conflict do nothing",
+            (RELEASE, GROUP, NOW))
+        connection.execute(
+            "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+            " release_mbid, signals, decision_source, matcher_version, observed_at, match_quality)"
+            " select library_id, album_key, 'release', %s, %s, '{track_list}', 'automatic', 6, %s, 'order_exact'"
+            " from library.local_albums where album_key = 'rel-cedar'", (GROUP, RELEASE, NOW))
+        tracks = connection.execute(
+            "select tracks.title, tracks.duration_seconds from library.local_tracks tracks"
+            " join library.local_albums albums on albums.id = tracks.album_id where albums.album_key = 'rel-cedar'"
+            " order by tracks.track_number").fetchall()
+        connection.commit()
+    other = "00000000-0000-4000-8000-0000000000d9"
+
+    def edition(mbid, credit):
+        return {"id": mbid, "title": "Amber Cedar", "date": None, "artist_credit": [
+            {"name": credit, "artist_mbid": None, "join_phrase": ""}], "media": [{"position": 1, "tracks": [
+                {"position": number, "title": track["title"], "length": int((track["duration_seconds"] or 0) * 1000),
+                 "recording_id": None} for number, track in enumerate(tracks, start=1)]}]}
+
+    class Client:
+        calls = []
+
+        def release_group_editions(self, mbid):
+            self.calls.append(mbid)
+            return {"classification": "complete", "releases": [edition(RELEASE, "AL"), edition(other, "Amberline")]}
+
+    progress = backfill_release_group_editions(repository, Client(), observed_at=NOW)
+
+    assert progress == {"checked": 1, "total": 1, "requeued": 1, "completed": True}
+    assert Client.calls == [GROUP]
+    assert backfill_release_group_editions(repository, Client(), observed_at=NOW) is None, "the marker ends it"
+    with isolatedPostgres._connect(setup_url) as connection:
+        jobs = connection.execute("select reason, state from ops.metadata_enrichment_jobs").fetchall()
+        stored = connection.execute("select count(*) as groups from integration.musicbrainz_release_group_editions"
+                                    ).fetchone()["groups"]
+        decision = connection.execute("select release_mbid::text from library.local_album_musicbrainz_releases"
+                                      " where album_key = 'rel-cedar'").fetchone()["release_mbid"]
+    assert [(job["reason"], job["state"]) for job in jobs] == [("release_choice", "queued")]
+    assert (stored, decision) == (1, RELEASE), "the group is stored; the decision is untouched"
+
+
+def test_0406_requeues_each_artist_once_with_its_first_reason_and_never_an_owners_choice(monkeypatch):
     from pathlib import Path
 
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
@@ -762,7 +805,6 @@ def test_0406_and_0408_requeue_each_artist_once_with_its_reason_and_never_an_own
              "titled": ("release", None, "automatic", "Dark Rooms (special edition)", "Dark Rooms"),
              "parts": ("unresolved", None, "automatic", None, "Dark Rooms"),
              "plain": ("unresolved", None, "automatic", None, "Dark Rooms"),
-             "agrees": ("release", None, "automatic", "Dark Rooms", "Dark Rooms"),
              "chosen": ("release", 2, "manual", "Dark Rooms", "Dark Rooms")}
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("delete from ops.metadata_enrichment_jobs")
@@ -796,28 +838,12 @@ def test_0406_and_0408_requeue_each_artist_once_with_its_reason_and_never_an_own
                  ("reordered" if key == "order" else "order_exact") if release else None,
                  None if release else "tracks_differ"))
         connection.commit()
-        def jobs():
-            return {row["local_artist_id"]: row["reason"] for row in connection.execute(
-                "select local_artist_id, reason from ops.metadata_enrichment_jobs"
-                " where job_kind = 'musicbrainz_album_releases' and local_artist_id = any(%s)",
-                (list(named.values()),)).fetchall()}
-
         for _run in range(2):
             connection.execute(migration.read_text(encoding="utf-8"))
             connection.commit()
-        requeued = jobs()
-        # 0408 fills the group data lazily: each artist with an automatic release decision still
-        # lacking it gets one job, beside any job already queued.
-        [group_data] = Path(__file__).resolve().parents[2].glob("migrations/postgres/0408_*.sql")
-        connection.execute("update library.local_album_musicbrainz_releases set group_titles = '[]'::jsonb"
-                           " where album_key = 'od-titled'")
-        connection.execute("delete from ops.metadata_enrichment_jobs where reason <> 'standalone_disc_release'")
-        connection.commit()
-        for _run in range(2):
-            connection.execute(group_data.read_text(encoding="utf-8"))
-            connection.commit()
-        lazily = jobs()
+        requeued = {row["local_artist_id"]: row["reason"] for row in connection.execute(
+            "select local_artist_id, reason from ops.metadata_enrichment_jobs"
+            " where job_kind = 'musicbrainz_album_releases' and local_artist_id = any(%s)",
+            (list(named.values()),)).fetchall()}
     assert requeued == {named["disc"]: "standalone_disc_release", named["order"]: "release_choice",
                         named["titled"]: "release_choice", named["parts"]: "track_title_forms"}
-    assert lazily == {named["disc"]: "standalone_disc_release", named["order"]: "release_group_data",
-                      named["agrees"]: "release_group_data"}

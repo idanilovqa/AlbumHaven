@@ -226,8 +226,63 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
                 and _fetch_tracks(evidence, album, mirror) is None:
             break
 
-    return _complete(albums, [_decision(album, evidence) for album, evidence in zip(albums, candidate["albums"])],
-                     mirror, {})
+    results = [_decision(album, evidence) for album, evidence in zip(albums, candidate["albums"])]
+    releases: dict[str, dict[str, object]] = {}
+    for index, (album, result) in enumerate(zip(albums, results)):
+        if result.get("disc_position") and result.get("release_group_mbid"):
+            standalone = _standalone_release(album, result, names, candidate["mbid"], mirror)
+            if standalone:
+                results[index], release = standalone
+                releases[release["id"]] = release
+    return _complete(albums, results, mirror, releases)
+
+
+# Standalone release groups a disc decision compares, in MusicBrainz's order.
+_MAX_STANDALONE_GROUPS = 3
+
+
+def _standalone_release(album: dict[str, object], result: dict[str, object], names: tuple[str, ...],
+                        artist_mbid: str, mirror: _Mirror) -> tuple[dict[str, object], dict[str, object]] | None:
+    """An album decided as one disc of a multi-disc release (a double album of two albums) is that
+    disc's own album when MusicBrainz also has it as a release group of its own: one the combined
+    group includes, else one a search finds by the album's title. Its release decides the album
+    on the usual evidence, and its credit is the album's; a credit without the artist is
+    ``artist_differs``. None keeps the disc decision."""
+    found = mirror.call("release_group_inclusions", result["release_group_mbid"])
+    if found is None:
+        return None
+    groups = [(group["id"], group["title"]) for group in found.get("release_groups") or []]
+    if not groups:
+        searched = mirror.call("search_releases", album["title"])
+        if searched is None:
+            return None
+        groups = list(dict.fromkeys(
+            (release["release_group_id"], release.get("release_group_title") or release["title"])
+            for release in searched.get("releases") or []
+            if release.get("release_group_id") and release["release_group_id"] != result["release_group_mbid"]))
+    count = len(album.get("tracks") or [])
+    titled = [(group_id, agreement) for group_id, title in groups
+              for agreement in [title_agreement(album["title"], title, names)] if agreement]
+    for group_id, agreement in titled[:_MAX_STANDALONE_GROUPS]:
+        listed = mirror.call("release_group_tracks", group_id, track_count=count)
+        if listed is None:
+            return None
+        if not listed.get("release_id"):
+            continue
+        signals = album_signals(album, {"tracks": listed.get("tracks") or []})
+        decided = _decision(album, {"title": agreement, "group": {"id": group_id}, "signals": signals,
+                                    "level": album_level(agreement, signals), "release_id": listed["release_id"],
+                                    "disc": None})
+        if decided["state"] != "release":
+            continue
+        looked_up = mirror.call("lookup_release_tracklist", listed["release_id"])
+        release = (looked_up or {}).get("release")
+        if not release:
+            return None
+        if artist_mbid not in {part.get("artist_mbid") for part in release.get("artist_credit") or []}:
+            decided["signals"] = sorted(set(decided["signals"]) | {"artist_differs"})
+        return decided, release
+    return None
 
 
 def _complete(albums: list[dict[str, object]], results: list[dict[str, object]], mirror: _Mirror,

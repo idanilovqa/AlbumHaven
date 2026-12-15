@@ -712,6 +712,24 @@ class MusicBrainzClient:
             **({"artist_credit": _artist_credit(payload.get("artist-credit"))} if artist_credit else {}),
         }}
 
+    def release_group_inclusions(self, release_group_mbid: object) -> JsonDict:
+        """The release groups MusicBrainz says are "included in" this one: the albums a double
+        album or box set collects, each also released on its own."""
+        normalized = _valid_mbid(release_group_mbid)
+        if not normalized:
+            return {"classification": "invalid_request", "release_groups": []}
+        query = urllib.parse.urlencode({"inc": "release-group-rels", "fmt": "json"})
+        payload, transport = self.get_json(f"{self.base_url}/release-group/{normalized}?{query}", self.user_agent)
+        if not isinstance(payload, dict):
+            return {"classification": _transport_classification(transport), "release_groups": [],
+                    "transport": transport}
+        groups = [relation["release_group"] for relation in payload.get("relations") or []
+                  if isinstance(relation, dict) and relation.get("type") == "included in"
+                  and relation.get("direction") == "backward" and isinstance(relation.get("release_group"), dict)]
+        return {"classification": "complete", "release_groups": [
+            {"id": _valid_mbid(group.get("id")), "title": _text(group.get("title"))}
+            for group in groups if _valid_mbid(group.get("id"))]}
+
     def lookup_series(self, series_mbid: object) -> JsonDict:
         """How many release groups and releases MusicBrainz lists in a series, counted up to
         SERIES_SIZE_CUTOFF: a list or an award names far more albums than a real series.

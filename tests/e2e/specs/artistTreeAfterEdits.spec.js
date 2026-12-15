@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test } from '../support/baseFixtures.js';
 import { createArtistTreeFixture, removeArtistTreeFixture } from '../helpers/artistTreeEditFixture.js';
 import { GalleryStructureFrames } from '../poms/galleryStructureFrames.js';
+import { ArtistTreeCountRecorder } from '../poms/artistTreeCountRecorder.js';
 import { AlbumDetailsFrames } from '../poms/albumDetailsFrames.js';
 import { GalleryRegressions } from '../poms/galleryRegressions.js';
 import { holdInventoryPublication, holdSaveBeforeMediaWrite } from '../helpers/structuralSavePollWindowHelpers.js';
@@ -362,12 +363,21 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await tagEditorActions.selectAllTracks();
     await tagEditorActions.setArtist(renamed);
     await tagEditorActions.setAlbumArtist(renamed);
+    const treeCounts = new ArtistTreeCountRecorder(page,
+      navigationPanelActions.navigationPanel.sidebarArtistSelectorByName(renamed), renamed);
+    await treeCounts.start();
     // At the click: the tree lists the new artist, Album Details names it, and the band's page shows the album
     // as its new artist's, a family member's.
-    await saveAndExpectOneRender(page, tagEditorActions,
-      frame => sectionsOf(frame).map(({ name, blocks }) => [name, blocks.flatMap(({ albums }) => albums)]),
-      [[band, [[kept, 2]]], [renamed, [[moved, 3]]]], { adds: renamed, details: renamed });
-    expect(await navigationPanelActions.readSidebarArtistAlbumCount(renamed)).toBe(1);
+    let renamedCount;
+    try {
+      await saveAndExpectOneRender(page, tagEditorActions,
+        frame => sectionsOf(frame).map(({ name, blocks }) => [name, blocks.flatMap(({ albums }) => albums)]),
+        [[band, [[kept, 2]]], [renamed, [[moved, 3]]]], { adds: renamed, details: renamed });
+      renamedCount = await navigationPanelActions.readSidebarArtistAlbumCount(renamed);
+    } finally {
+      await treeCounts.stopAndPrint(`FTC-TAGS-052 read count=${renamedCount}`);
+    }
+    expect(renamedCount).toBe(1);
     await trackModalActions.close();
     await openArtist(galleryActions, renamed, { exclusive: false });
     await expect(galleryActions.galleryPage.albumCard.cardsByArtistAndAlbum(renamed, moved)

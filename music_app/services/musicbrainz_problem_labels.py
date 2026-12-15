@@ -17,11 +17,55 @@ from music_app.services.musicbrainz_corrections import DATA_CORRECTION_LABEL
 from music_app.services.musicbrainz_corrections_postgres import NEEDED_SECTION
 from music_app.services.musicbrainz_enrichment_postgres import MUSICBRAINZ_HAS_NO_INFO_LABEL
 
-LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL})
+# MusicBrainz's own gap, not the local copy's (owner, 2026-12-15): its decided release lacks track lengths.
+REMOTE_INFO_LABEL = "MBID: Remote info update needed"
+LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
-_LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction")
+_LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths")
 _CORRECTION_FIELDS = ("correction_count", "auto_count", "review_count", "review_whole")
+
+# A flagged album's release tracks without a length (its compared disc, or every disc), each with the local track
+# at its place: a stored pairing's, else the same disc and number. Read by key (the decision's and the release's
+# primary keys, the album's tracks); only for an album with the flag.
+_REMOTE_LENGTH_ROWS_SQL = """
+      select count(*)::integer as total,
+             coalesce(jsonb_agg(jsonb_build_object(
+               'disc_number', remote.disc, 'track_number', remote.position,
+               'title_here', local_track.title, 'length_here', local_track.duration_seconds,
+               'title_musicbrainz', remote.title) order by remote.disc, remote.position)
+               filter (where remote.missing), '[]'::jsonb) as rows
+      from library.local_album_musicbrainz_releases decisions
+      join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
+      cross join lateral (
+        select (media.medium ->> 'position')::integer as disc, (tracks.track ->> 'position')::integer as position,
+               tracks.track ->> 'title' as title,
+               coalesce((tracks.track ->> 'length')::numeric, 0) <= 0 as missing
+        from jsonb_array_elements(releases.media) media(medium)
+        cross join lateral jsonb_array_elements(coalesce(media.medium -> 'tracks', '[]'::jsonb)) tracks(track)
+        where decisions.disc_position is null or (media.medium ->> 'position')::integer = decisions.disc_position
+      ) remote
+      left join lateral (
+        select tracks.title, tracks.duration_seconds from library.local_tracks tracks
+        where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+          and (
+            exists (select 1 from jsonb_array_elements(decisions.track_pairing) pairs(pair)
+                    where (pairs.pair ->> 'release_disc')::integer = remote.disc
+                      and (pairs.pair ->> 'release_position')::integer = remote.position
+                      and (pairs.pair ->> 'disc_number')::integer = coalesce(nullif(tracks.disc_number, 0), 1)
+                      and (pairs.pair ->> 'track_number')::integer = tracks.track_number)
+            or (jsonb_array_length(decisions.track_pairing) = 0
+                and tracks.track_number = remote.position
+                and (decisions.disc_position is not null or coalesce(nullif(tracks.disc_number, 0), 1) = remote.disc)))
+        order by tracks.id limit 1
+      ) local_track on true
+      where decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
+        and decisions.state = 'release'
+        and exists (select 1 from library.musicbrainz_contribution_flags flags
+                    where flags.library_id = albums.library_id and flags.album_key = albums.album_key
+                      and flags.target_kind = 'album' and flags.source = 'automatic'
+                      and flags.reason = 'musicbrainz_track_length_missing')
+"""
 
 # The given albums' labels, each read by key (0191's flag index, 0288's and 0196's primary keys).
 _ALBUM_LABELS_SQL = f"""
@@ -31,11 +75,13 @@ _ALBUM_LABELS_SQL = f"""
                    where tracks.library_id = albums.library_id and tracks.album_id = albums.id) as has_tracks,
            array(
              select found.label from (
-               select %(no_info)s::text as label, 0 as position
+               select case flags.reason when 'missing_from_musicbrainz' then %(no_info)s::text
+                        else %(remote)s::text end as label,
+                      case flags.reason when 'missing_from_musicbrainz' then 0 else 2 end as position
                from library.musicbrainz_contribution_flags flags
                where flags.library_id = albums.library_id and flags.album_key = albums.album_key
                  and flags.target_kind = 'album' and flags.source = 'automatic'
-                 and flags.reason = 'missing_from_musicbrainz'
+                 and flags.reason in ('missing_from_musicbrainz', 'musicbrainz_track_length_missing')
                union
                select %(extra)s::text, 1
                from library.local_album_musicbrainz_leftovers leftovers
@@ -45,11 +91,13 @@ _ALBUM_LABELS_SQL = f"""
            exists (select 1 from library.local_album_musicbrainz_correction_groups groups
                    where groups.library_id = albums.library_id and groups.album_key = albums.album_key
                      and groups.section = '{NEEDED_SECTION}') as needs_correction,
-           stored.correction_count, stored.auto_count, stored.review_count, stored.review_whole
+           stored.correction_count, stored.auto_count, stored.review_count, stored.review_whole,
+           remote_lengths.rows as remote_length_rows, remote_lengths.total as remote_length_total
     from library.local_albums albums
     left join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
     left join library.local_album_musicbrainz_corrections stored
       on stored.library_id = albums.library_id and stored.album_key = albums.album_key
+    left join lateral ({_REMOTE_LENGTH_ROWS_SQL}) remote_lengths on true
     where albums.library_id = %(library_id)s and albums.id = any(%(album_ids)s::bigint[])
 """
 # For the index backfill (once, with its progress): the albums listed by a label alone.
@@ -60,7 +108,7 @@ LABELLED_ALBUM_IDS_SQL = """
       exists (select 1 from library.musicbrainz_contribution_flags flags
               where flags.library_id = albums.library_id and flags.album_key = albums.album_key
                 and flags.target_kind = 'album' and flags.source = 'automatic'
-                and flags.reason = 'missing_from_musicbrainz')
+                and flags.reason in ('missing_from_musicbrainz', 'musicbrainz_track_length_missing'))
       or exists (select 1 from library.local_album_musicbrainz_leftovers leftovers
                  where leftovers.library_id = albums.library_id and leftovers.album_key = albums.album_key
                    and leftovers.outcome = 'none'))
@@ -82,7 +130,7 @@ def read_album_labels(connection: Any, library_id: int, album_ids: Iterable[int]
         return {}
     rows = connection.execute(_ALBUM_LABELS_SQL, {
         "library_id": library_id, "album_ids": ids,
-        "no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL,
+        "no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL, "remote": REMOTE_INFO_LABEL,
     }).fetchall()
     found = {}
     for row in rows:
@@ -105,15 +153,28 @@ def label_item(item: dict[str, object], album: Mapping[str, object]) -> dict[str
     labelled = {**item, "problem_reasons": [*reasons, *(label for label in added if label not in reasons)]}
     if album.get("labels"):
         labelled["musicbrainz_album_key"] = str(album["album_key"])
+    if remote := remote_lengths(album):
+        labelled["musicbrainz_remote_lengths"] = remote
     if album.get("needs_correction"):
         labelled["musicbrainz_correction"] = correction_payload(album)
     return labelled
 
 
+def remote_lengths(album: Mapping[str, object]) -> dict[str, object] | None:
+    """What "MBID: Remote info update needed" names: the release's tracks without a length, of how many."""
+    if REMOTE_INFO_LABEL not in (album.get("labels") or ()):
+        return None
+    rows = list(album.get("remote_length_rows") or [])
+    return {"field": "track length", "missing": len(rows), "total": album.get("remote_length_total") or 0,
+            "rows": rows}
+
+
 def album_item(album: Mapping[str, object]) -> dict[str, object]:
     """An album listed by its flags alone, as a summary row; its detail is the row itself."""
     album_key = str(album["album_key"])
+    remote = remote_lengths(album)
     return {
+        **({"musicbrainz_remote_lengths": remote} if remote else {}),
         "key": f"{ALBUM_ITEM_KEY_PREFIX}{album_key}",
         "entity_kind": ALBUM_ENTITY_KIND,
         "musicbrainz_album_key": album_key,

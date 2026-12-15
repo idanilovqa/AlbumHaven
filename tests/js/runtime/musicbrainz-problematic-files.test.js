@@ -622,3 +622,50 @@ test('an artist MusicBrainz lacks shows the "MusicBrainz has no info" info label
   assert.match(flagged, /alert-label--info"[^>]*>MusicBrainz has no info</);
   assert.doesNotMatch(await labels(['MBID: Not found']), /MusicBrainz has no info/);
 });
+
+test('a release without track lengths names the field, with its label in the standard row and "No length" as a label', () => {
+  const remote = { field: 'track length', missing: 2, total: 3, rows: [
+    { disc_number: 1, track_number: 2, title_here: 'Part <II>', length_here: 309, title_musicbrainz: 'II' },
+    { disc_number: 1, track_number: 3, title_here: 'Part III', length_here: null, title_musicbrainz: 'III' },
+  ] };
+  const item = { key: 'musicbrainz-album:a', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'a',
+    name: 'Example', album_artist: 'Example Artist', problem_reasons: ['MBID: Remote info update needed'],
+    musicbrainz_remote_lengths: remote };
+  const { context } = loadContext({ item });
+  context.buildUtilityAlbumArtbox = () => '<span class="artbox"></span>';
+
+  const html = context.buildMusicBrainzAlbumProblemDetail(item);
+
+  const label = html.indexOf('>MBID: Remote info update needed<');
+  const heading = html.indexOf('Detected problems</h4>');
+  assert.ok(label > 0 && heading > label, 'the label sits in the problem-label row above Detected problems');
+  assert.match(html.slice(0, heading), /utility-album-problem-labels/);
+  assert.match(html.slice(heading), /MusicBrainz has no track length for 2 of this release's 3 tracks\. Missing on MusicBrainz: track length\./);
+  assert.equal((html.match(/alert-label--info"[^>]*>No length</g) || []).length, 2);
+  assert.match(html, /Part &lt;II&gt;/);
+  assert.match(html, />5:09</);
+  // No "has no info" explanation for an album that has a release.
+  assert.doesNotMatch(html, /No release of this artist/);
+});
+
+test('an opened album shows its MusicBrainz label with its other problems, never under Detected problems', () => {
+  const { context } = loadContext({});
+  context.state.utility.problemExclusionSelections = {};
+  context.state.utility.proposalSelections = {};
+  context.getVisibleProblemSuggestions = () => [];
+  context.getIgnorableProblemRows = () => [];
+  context.getIgnoredRepairRowKeys = () => [];
+  context.normalizeProblemFilterReason = value => value;
+  const album = { key: 'k', problem_reasons: ['Missing cover art', 'MBID: Remote info update needed'],
+    album_problem_rows: [{ reason: 'Missing cover art', row_key: 'r' }], track_problem_rows: [], allowed_actions: {},
+    musicbrainz_remote_lengths: { field: 'track length', missing: 1, total: 1, rows: [
+      { disc_number: 1, track_number: 1, title_here: 'One', length_here: 60, title_musicbrainz: 'One' }] } };
+
+  const html = context.buildDetectedProblemsHtml(album, context.buildMusicBrainzAlbumSectionsHtml(album));
+
+  const heading = html.indexOf('Detected problems</h4>');
+  const labels = html.slice(0, heading);
+  assert.match(labels, />Missing cover art</);
+  assert.match(labels, />MBID: Remote info update needed</);
+  assert.match(html.slice(heading), /No length/);
+});

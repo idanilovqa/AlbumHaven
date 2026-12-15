@@ -1126,7 +1126,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
           signals = excluded.signals, matcher_version = excluded.matcher_version,
           observed_at = excluded.observed_at, updated_at = excluded.updated_at
       where library.local_album_musicbrainz_releases.decision_source <> 'manual'
-      returning library_id, album_key, release_group_mbid, diagnostic
+      returning library_id, album_key, state, release_group_mbid, release_mbid, disc_position, diagnostic
     ), flagged as (
       -- "MusicBrainz has no info" (S5): no release of the artist has this album's title. An
       -- owner's manual decision is never stored here, so it never raises a flag.
@@ -1135,14 +1135,45 @@ _REPLACE_ALBUMS = _active_library_cte() + """
       select library_id, 'album', album_key, 'automatic', 'missing_from_musicbrainz',
              %(observed_at)s, %(observed_at)s
       from stored where release_group_mbid is null and diagnostic = 'no_title_match'
-      on conflict (library_id, album_key, source) where target_kind = 'album' do nothing
+      on conflict (library_id, album_key, source, reason) where target_kind = 'album' do nothing
       returning 1
     ), cleared as (
-      -- Cleared once the album resolves; the owner's own flags (source manual) stay.
+      -- Cleared once the album resolves; the owner's own flags (source manual) and other writers' reasons stay.
       delete from library.musicbrainz_contribution_flags flags using stored
       where flags.library_id = stored.library_id and flags.album_key = stored.album_key
         and flags.target_kind = 'album' and flags.source = 'automatic'
+        and flags.reason = 'missing_from_musicbrainz'
         and stored.release_group_mbid is not null
+      returning 1
+    ), lengths_missing as (
+      -- "MBID: Remote info update needed" (owner, 2026-12-15): the decided release lists a track of the compared
+      -- disc (or of every disc) without a length. Its media is the stored release's, read by primary key.
+      select stored.library_id, stored.album_key,
+             coalesce(bool_or(coalesce((tracks.track ->> 'length')::numeric, 0) <= 0), false) as missing
+      from stored
+      left join integration.musicbrainz_releases releases on releases.mbid = stored.release_mbid
+      left join lateral jsonb_array_elements(coalesce(releases.media, '[]'::jsonb)) media(medium)
+        on stored.disc_position is null or (media.medium ->> 'position')::integer = stored.disc_position
+      left join lateral jsonb_array_elements(coalesce(media.medium -> 'tracks', '[]'::jsonb)) tracks(track) on true
+      where stored.state = 'release'
+      group by stored.library_id, stored.album_key
+    ), length_flagged as (
+      insert into library.musicbrainz_contribution_flags (
+        library_id, target_kind, album_key, source, reason, created_at, updated_at)
+      select library_id, 'album', album_key, 'automatic', 'musicbrainz_track_length_missing',
+             %(observed_at)s, %(observed_at)s
+      from lengths_missing where missing
+      on conflict (library_id, album_key, source, reason) where target_kind = 'album' do nothing
+      returning 1
+    ), length_cleared as (
+      -- Cleared when the decided release has every length, or the album is no longer decided to a release.
+      delete from library.musicbrainz_contribution_flags flags using stored
+      where flags.library_id = stored.library_id and flags.album_key = stored.album_key
+        and flags.target_kind = 'album' and flags.source = 'automatic'
+        and flags.reason = 'musicbrainz_track_length_missing'
+        and not exists (select 1 from lengths_missing
+                        where lengths_missing.library_id = stored.library_id
+                          and lengths_missing.album_key = stored.album_key and lengths_missing.missing)
       returning 1
     )
     select count(*)::integer as stored from stored;

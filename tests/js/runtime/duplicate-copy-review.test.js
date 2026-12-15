@@ -630,6 +630,6 @@ test('each copy names its album, and a Duplicate files row names its song in the
 test('an open entry shows its Duplicate copies before its Detected problems', () => {
   const source = fs.readFileSync(path.join(runtime, 'utility-list-builders.js'), 'utf8');
   const copies = source.indexOf('${buildDuplicateCopyReviewHtml(album)}');
-  const problems = source.indexOf('${buildDetectedProblemsHtml(album)}');
+  const problems = source.indexOf('${buildDetectedProblemsHtml(album,');
   assert.ok(copies > 0 && problems > copies, 'Duplicate copies must come before Detected problems');
 });

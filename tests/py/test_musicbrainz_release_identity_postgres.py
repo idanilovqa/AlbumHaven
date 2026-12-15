@@ -808,3 +808,79 @@ def test_an_edition_disc_sets_edition_is_stored_with_its_media_so_the_disc_shows
         ("edition_disc", edition, 2)]
     assert stored["group_mbid"] == GROUP
     assert [(medium["position"], medium["title"]) for medium in stored["media"]] == [(1, None), (2, "Bonus Disc")]
+
+
+def _album_flags(setup_url):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return sorted((row["album_key"], row["source"], row["reason"]) for row in connection.execute(
+            "select album_key, source, reason from library.musicbrainz_contribution_flags where target_kind = 'album'"
+        ).fetchall())
+
+
+def _record_with_media(monkeypatch, repository, media):
+    from music_app.services import musicbrainz_release_identity as module
+
+    def outcome(context, client=None):
+        result = _outcome(context)
+        if RELEASE in result["releases"]:
+            result["releases"][RELEASE]["media"] = media
+        return result
+    monkeypatch.setattr(module, "resolve_album_releases", outcome)
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    while processor.process_next(worker_id="w").get("processed", True):
+        pass
+
+
+def _medium(*lengths):
+    return [{"position": 1, "title": "", "format": "CD", "track_count": len(lengths), "tracks": [
+        {"position": number, "title": f"Remote {number}", "length": length}
+        for number, length in enumerate(lengths, start=1)]}]
+
+
+def test_one_albums_flags_of_two_writers_coexist_and_each_writer_clears_only_its_own(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
+        # Another writer's reasons (the Edits Queue's credit check) on both albums this run decides.
+        for album_key in ("rel-cedar", "rel-else"):
+            connection.execute(
+                "insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)"
+                " values (%s, 'album', %s, 'automatic', 'musicbrainz_credit_differs')", (library_id, album_key))
+        # A stale "has no info" flag on the album that now resolves to a release.
+        connection.execute(
+            "insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)"
+            " values (%s, 'album', 'rel-cedar', 'automatic', 'missing_from_musicbrainz')", (library_id,))
+    repository.enqueue(reason="test", observed_at=NOW)
+
+    _record_with_media(monkeypatch, repository, _medium(200000, 200000))
+
+    assert _album_flags(setup_url) == [
+        ("rel-cedar", "automatic", "musicbrainz_credit_differs"),
+        ("rel-else", "automatic", "missing_from_musicbrainz"),
+        ("rel-else", "automatic", "musicbrainz_credit_differs"),
+    ]
+
+
+def test_a_release_without_track_lengths_flags_its_album_until_musicbrainz_has_them(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    repository.enqueue(reason="test", observed_at=NOW)
+    _record_with_media(monkeypatch, repository, _medium(200000, None))
+
+    assert ("rel-cedar", "automatic", "musicbrainz_track_length_missing") in _album_flags(setup_url)
+    from music_app.services import musicbrainz_problem_labels as labels
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id, album_id = (lambda row: (row["library_id"], row["id"]))(connection.execute(
+            "select library_id, id from library.local_albums where album_key = 'rel-cedar'").fetchone())
+        album = labels.read_album_labels(connection, library_id, [album_id])[album_id]
+    item = labels.label_item({"problem_reasons": []}, album)
+    assert item["problem_reasons"] == [labels.REMOTE_INFO_LABEL]
+    remote = item["musicbrainz_remote_lengths"]
+    assert (remote["field"], remote["missing"], remote["total"]) == ("track length", 1, 2)
+    assert remote["rows"] == [{"disc_number": 1, "track_number": 2, "title_here": "Song 2", "length_here": 200,
+                               "title_musicbrainz": "Remote 2"}]
+
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    processor.queue_artist(ids["amber"])
+    _record_with_media(monkeypatch, repository, _medium(200000, 201000))
+
+    assert ("rel-cedar", "automatic", "musicbrainz_track_length_missing") not in _album_flags(setup_url)

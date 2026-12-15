@@ -20,8 +20,8 @@ def _ci_shard_count() -> int:
     return len(shards)
 
 
-def test_the_pr_pipeline_runs_five_python_shards_within_the_thirty_minute_step():
-    assert _ci_shard_count() == 5
+def test_the_pr_pipeline_runs_twelve_python_shards_within_the_thirty_minute_step():
+    assert _ci_shard_count() == 12
     assert "timeout-minutes: 30" in _python_job()
 
 
@@ -60,3 +60,27 @@ def test_a_malformed_shard_selection_is_refused(selection):
 
 def test_shard_selection_parses_index_and_count():
     assert pytest_shards.parse_shard("2/3") == (2, 3)
+
+
+def test_a_test_the_weights_list_by_node_id_is_its_own_unit_apart_from_its_file():
+    weights = {"a.py": 5.0, "a.py::test_long": 50.0}
+
+    assert pytest_shards.shard_unit("a.py::test_long", weights) == "a.py::test_long"
+    assert pytest_shards.shard_unit("a.py::test_short[1]", weights) == "a.py"
+    owners = pytest_shards.shard_owners(["a.py", "a.py::test_long"], weights, 2)
+    assert owners["a.py"] != owners["a.py::test_long"]
+
+
+def test_refreshed_weights_split_off_tests_by_median_and_weigh_each_unit_by_its_slowest_run():
+    long_test, short_test = "tests/py/test_a.py::test_long", "tests/py/test_a.py::test_short"
+    runs = [
+        {long_test: 300.0, short_test: 2.0},
+        {long_test: 100.0, short_test: 4.0},  # a fast runner: still its own unit, by its median
+        {long_test: 200.0, short_test: 3.0, "tests/py/test_b.py::test_new": 1.0},
+    ]
+
+    assert pytest_shards.slowest_weights(runs) == {
+        long_test: 300.0,
+        "tests/py/test_a.py": 4.0,
+        "tests/py/test_b.py": 1.0,
+    }

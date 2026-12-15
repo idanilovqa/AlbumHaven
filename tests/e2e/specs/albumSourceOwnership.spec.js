@@ -40,7 +40,18 @@ async function expectCompleteSourceTracks(payload, fixture, trackModalActions, t
   }
   expect(new Set(duplicatePaths)).toEqual(new Set(expectedPaths));
   await expect(trackModalActions.trackModal.duplicateSourceTabs).toHaveCount(2);
-  const initialIndex = /\bis-active\b/u.test(await trackModalActions.trackModal.duplicateSourceTabs.nth(1).getAttribute('class') || '') ? 1 : 0;
+  // Owner (2026-12-07): Album Details opens on the copy of the card it was opened from, the copy holding its tracks.
+  const initialIndex = album.duplicate_sources.findIndex(source => (
+    source.tracks.some(track => selectedPaths.includes(track.path))
+  ));
+  expect(initialIndex).toBeGreaterThanOrEqual(0);
+  await expect(trackModalActions.trackModal.duplicateSourceTabs.nth(initialIndex)).toHaveClass(/\bis-active\b/u);
+  await expect(trackModalActions.trackModal.duplicateSourceTabs.nth(1 - initialIndex)).not.toHaveClass(/\bis-active\b/u);
+  await trackModalActions.waitForLoadedSummary();
+  await expect(trackModalActions.trackModal.trackRows).toHaveCount(4);
+  const openedPaths = (await withTrackPaths(await Promise.all([0, 1, 2, 3].map(row => trackModalActions.readTrackAt(row)))))
+    .map(track => track.path);
+  expect(new Set(openedPaths)).toEqual(new Set(selectedPaths));
   const displayedPaths = [];
   const tagEditorSources = [];
   for (let index = 0; index < 2; index += 1) {
@@ -376,7 +387,8 @@ test('FTC-COVERS-029 duplicate physical sources keep Cover Lookup and saved cove
   await stepLogger.step('Save only to the selected release and leave the sibling source untouched', async () => {
     const saved = await coverLookupActions.selectLocalCoverByNameAndSave('manual-choice.png');
     expect(saved.candidate.sourcePath).toBe(path.join(selectedRoot, 'manual-choice.png'));
-    expect(saved.selectedCoverPath).toBe(path.join(selectedRoot, 'cover.jpg'));
+    // Owner 2026-12-06: the chosen file itself is the cover; nothing is copied to cover.jpg.
+    expect(saved.selectedCoverPath).toBe(path.join(selectedRoot, 'manual-choice.png'));
     expect(await coverPathForReference(saved.updatedAlbum.cover_ref)).toBe(saved.selectedCoverPath);
     expect(await fs.readFile(path.join(siblingRoot, 'cover.png'))).toEqual(siblingCoverBytes);
     const siblingCanonicalExists = await fs.stat(path.join(siblingRoot, 'cover.jpg'))

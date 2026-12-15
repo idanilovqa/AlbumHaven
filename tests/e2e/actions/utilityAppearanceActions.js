@@ -141,10 +141,11 @@ export class UtilityAppearanceActions {
   }
 
   async setAlbumPlayingRowAnimation(enabled) {
-    const value = enabled ? 'enabled' : 'disabled';
-    const button = this.utilityAppearanceTab.albumPlayingRowAnimationButton(value);
-    await button.click();
-    await expect(button).toHaveAttribute('aria-pressed', 'true');
+    const toggle = this.utilityAppearanceTab.albumPlayingRowAnimationSwitch;
+    const pressed = String(Boolean(enabled));
+    if (await toggle.getAttribute('aria-pressed') !== pressed) await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-pressed', pressed);
+    await expect(toggle).toHaveText(enabled ? 'On' : 'Off');
   }
 
   async selectAlbumPreviewState(previewState) {
@@ -317,10 +318,21 @@ export class UtilityAppearanceActions {
       .toHaveText('Saved to your account', { timeout: 60000 });
   }
 
+  // SETTINGS-NETZERO-01 (owner): Cancel is always enabled and always closes Settings. A draft that really differs
+  // from the saved appearance (the footer says so) first asks in the close button's discard dialog, accepted here;
+  // a clean or net-zero draft closes without asking.
   async cancel() {
-    await expect(this.utilityAppearanceTab.editorFooter.secondary.root).toBeEnabled();
-    await this.utilityAppearanceTab.editorFooter.secondary.root.click();
-    await expect(this.utilityAppearanceTab.editorFooter.status).toHaveText('Saved to your account');
+    const { appConfirmDialog, editorFooter, settingsModal } = this.utilityAppearanceTab;
+    const unsaved = (await editorFooter.status.textContent())?.trim() === 'Unsaved appearance changes';
+    await expect(editorFooter.secondary.root).toBeEnabled();
+    await editorFooter.secondary.root.click();
+    if (unsaved) {
+      await expect(appConfirmDialog.title).toHaveText('Discard appearance changes?');
+      await expect(appConfirmDialog.cancelButton).toHaveText('Keep editing');
+      await appConfirmDialog.acceptButton.click();
+    }
+    await expect(appConfirmDialog.overlay).toBeHidden();
+    await expect(settingsModal).toBeHidden();
   }
 
   async readPreviewStyles() {

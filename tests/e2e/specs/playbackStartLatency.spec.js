@@ -41,14 +41,43 @@ function startStages(playbackEvidence, eventMark, clickedAtEpochMs) {
     .join(', ');
 }
 
+// What one press asked of the server (Sandbox1, 2026-12-08: a press opened its song at a guessed rate,
+// was refused and opened it again): one claim, at most one stream open for the song (a switch may
+// sound from bytes already primed for it), and no refused open.
+function pressRequests(playbackEvidence, eventMark, claims) {
+  const events = playbackEvidence.eventsSince(eventMark);
+  return {
+    // A claim names the song; the press's later PUT only reports where it plays.
+    claims: claims.filter((body) => !body.position).length,
+    currentOpens: events.filter((event) => event.direction === 'sent' && event.type === 'open'
+      && event.role === 'current').length,
+    rateMismatches: events.filter((event) => event.direction === 'received' && event.type === 'rate-mismatch').length,
+  };
+}
+
 async function measureStart(context, rowIndex, label) {
   const { page, trackModalActions, playbackEvidence } = context;
   const eventMark = playbackEvidence.eventMark();
+  const claims = [];
+  const onRequest = (request) => {
+    if (request.method() === 'PUT' && new URL(request.url()).pathname === '/playback/state') {
+      claims.push(request.postDataJSON() || {});
+    }
+  };
+  page.on('request', onRequest);
   const clickedAtEpochMs = Date.now();
-  const attempt = await measureAlbumTrackPlaybackStart({
-    page, trackModalActions, traffic: playbackEvidence, rowIndex, label,
-  });
+  let attempt;
+  try {
+    attempt = await measureAlbumTrackPlaybackStart({
+      page, trackModalActions, traffic: playbackEvidence, rowIndex, label,
+    });
+  } finally {
+    page.off('request', onRequest);
+  }
   attempt.stages = startStages(playbackEvidence, eventMark, clickedAtEpochMs);
+  attempt.requests = pressRequests(playbackEvidence, eventMark, claims);
+  attempt.statePuts = claims.map((body) => `${body.state || '?'}${body.claimToken ? ' token' : ''}${
+    body.track ? ' track' : ''}${body.takeover ? ' takeover' : ''}${body.position ? ' position' : ''}`).join(', ');
   return attempt;
 }
 
@@ -107,9 +136,16 @@ test(`${CASE_ID} the first song after the page opens and a switch to another son
     for (const attempt of [first, switched]) {
       testInfo.annotations.push({
         type: `click to sound, ${attempt.label} (ms)`,
-        description: `${Math.round(attempt.elapsedMs)} (${attempt.stages})`,
+        description: `${Math.round(attempt.elapsedMs)} (${attempt.stages}; state PUTs: ${attempt.statePuts})`,
       });
-      stepLogger.note(`${attempt.label}: ${Math.round(attempt.elapsedMs)} ms; ${attempt.stages}`, 1);
+      stepLogger.note(`${attempt.label}: ${Math.round(attempt.elapsedMs)} ms; ${attempt.stages}; state PUTs: ${attempt.statePuts}`, 1);
+    }
+    for (const attempt of [first, switched]) {
+      const { claims, currentOpens, rateMismatches } = attempt.requests;
+      expect({ claims, rateMismatches }, `${attempt.label}: one claim, no refused open`).toEqual({
+        claims: 1, rateMismatches: 0,
+      });
+      expect(currentOpens, `${attempt.label}: no second open of the song`).toBeLessThanOrEqual(1);
     }
     expectTimingBudget(expect, first.elapsedMs, CLICK_TO_SOUND_BUDGET, 'First song click to sound');
     expectTimingBudget(expect, switched.elapsedMs, CLICK_TO_SOUND_BUDGET, 'Switch click to sound');

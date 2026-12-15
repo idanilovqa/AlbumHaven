@@ -236,7 +236,10 @@ class NativePlaybackController(
 ) {
     private val decoders: EncodedDecoders? = decoders?.invoke { task -> post(task) }
 
-    /** Codecs whose decoder failed in this session; their streams fall back to server PCM. */
+    /**
+     * Codecs whose decoder failed in this session. Raw audio is never sent (owner decision, 2026-12-08):
+     * their songs stream as another passing codec, else as FLAC unless FLAC itself failed.
+     */
     private val failedCodecs = mutableSetOf<AudioCodec>()
 
     /** When the output last ran dry while playing, on [clock]; a recent stall asks for 320 kbps FLAC. */
@@ -867,7 +870,7 @@ class NativePlaybackController(
             NativePcmEngine(
                 PcmEngineConfig(rate), newSink, sender, lastGeneration, clock,
                 decoders = decoders,
-                codecs = { codecs() - failedCodecs },
+                codecs = { (codecs() - failedCodecs).ifEmpty { setOf(AudioCodec.FLAC) - failedCodecs } },
                 quality = { lowBitrateWanted(rate) },
                 cache = cache,
                 events = ::onEngineEvent,

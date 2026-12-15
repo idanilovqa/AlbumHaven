@@ -259,3 +259,63 @@ function parseUrlStateFromUrl(url, baseOrigin) {
 function parseUrlState(url) {
   return parseUrlStateFromUrl(url, window.location.origin);
 }
+
+// The track-title highlight ranges the server reported, by search and title (owner 2026-11-21: only track names
+// are highlighted). The Loose Tracks response carries them; /search/highlights answers for Album Details titles.
+// A title the server was asked about and did not match is known, with no ranges. The latest few searches are
+// kept: a new search's tracks can arrive while the previous search's page is still shown.
+function searchHighlightTexts(query, create = false) {
+  state.searchHighlights ||= { byQuery: new Map() };
+  const { byQuery } = state.searchHighlights;
+  if (!byQuery.has(query) && create) {
+    byQuery.set(query, new Map());
+    while (byQuery.size > 3) byQuery.delete(byQuery.keys().next().value);
+  }
+  return byQuery.get(query) || null;
+}
+
+function activeSearchHighlightQuery() {
+  return String(state?.view?.query || '').trim();
+}
+
+function rememberSearchHighlights(highlights, askedTexts = []) {
+  const query = String(highlights?.query || '').trim();
+  const texts = highlights?.texts;
+  if (!query || !texts || typeof texts !== 'object') return;
+  const known = searchHighlightTexts(query, true);
+  for (const text of askedTexts) known.set(String(text), []);
+  for (const [text, ranges] of Object.entries(texts)) {
+    if (Array.isArray(ranges)) known.set(text, ranges);
+  }
+}
+
+function searchHighlightRanges(value) {
+  const query = activeSearchHighlightQuery();
+  if (!query) return null;
+  const ranges = searchHighlightTexts(query)?.get(String(value ?? ''));
+  return ranges?.length ? ranges : null;
+}
+
+// A search tints a track row when its title or the artist the row shows matches (owner 2026-11-22: "The name
+// of the artist should be on the track. And that track should be tinted").
+function searchMatchesTrackRow(title, shownArtist) {
+  return Boolean(searchHighlightRanges(title) || (shownArtist && searchHighlightRanges(shownArtist)));
+}
+
+async function requestSearchHighlights(values) {
+  const query = activeSearchHighlightQuery();
+  const known = searchHighlightTexts(query);
+  const texts = [...new Set((values || []).map((value) => String(value ?? '')).filter(Boolean))]
+    .filter((text) => !known?.has(text))
+    .slice(0, 1000);
+  if (!query || !texts.length) return false;
+  const response = await fetch('/search/highlights', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ q: query, texts }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || !payload?.ok || payload.search_highlights?.query !== query) return false;
+  rememberSearchHighlights(payload.search_highlights, texts);
+  return true;
+}

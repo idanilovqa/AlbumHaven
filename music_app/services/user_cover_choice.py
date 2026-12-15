@@ -78,15 +78,25 @@ def read_chosen_image(connect: Callable[[], Any], path: Path) -> ChosenImage:
     In this order a write that commits between the two reads is not new under the lock, so the save fails readably.
     The save is accepted here, after the bytes it shows were read.
     """
-    with path.open("rb") as image:
-        file_state = _file_state(os.fstat(image.fileno()))
-        raw_bytes = image.read()
+    return read_chosen_images(connect, [path])[0]
+
+
+def read_chosen_images(connect: Callable[[], Any], paths: list[Path]) -> list[ChosenImage]:
+    """read_chosen_image for every image of one save, on one connection: all the clicked bytes, then their writes."""
+    files = []
+    for path in paths:
+        with path.open("rb") as image:
+            files.append((path, _file_state(os.fstat(image.fileno())), image.read()))
     with connect() as connection:
-        writes = _automatic_writes(connection, path, accept=True)
-    before = frozenset(str(write["write_id"]) for write in writes if write["write_id"] is not None)
-    return ChosenImage(
-        path, raw_bytes, hashlib.sha256(raw_bytes).hexdigest(), file_state, before, int(writes[0]["accepted_order"]),
-    )
+        recorded = [_automatic_writes(connection, path, accept=True) for path, _state, _bytes in files]
+    chosen = []
+    for (path, file_state, raw_bytes), writes in zip(files, recorded):
+        before = frozenset(str(write["write_id"]) for write in writes if write["write_id"] is not None)
+        chosen.append(ChosenImage(
+            path, raw_bytes, hashlib.sha256(raw_bytes).hexdigest(), file_state, before,
+            int(writes[0]["accepted_order"]),
+        ))
+    return chosen
 
 
 def measure_if_replaced(chosen: ChosenImage, decode_dimensions) -> ChosenImage:

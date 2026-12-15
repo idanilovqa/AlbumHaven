@@ -231,6 +231,9 @@ def test_every_storable_policy_in_the_source_is_a_listed_decision():
         ("compressed_static_files.py", "public, max-age=31536000, immutable"),  # versioned static assets
         ("api_wave_b_asgi_routes.py", "public, max-age=300"),  # the app's own foobar help assets
         ("api_wave_d_asgi_routes.py", "private, max-age=3600"),  # a candidate image, named by its web URL
+        # A Custom Collection's artwork, named by its revision: another revision answers 404.
+        ("api_wave_d_asgi_routes.py", "private, max-age=31536000, immutable"),
+        ("ordered_cover_presentation.py", "private, max-age=86400"),  # selected covers (owner 2026-11-17)
         ("playback_control_asgi.py", "private, max-age=3600"),  # notification artwork, named by a token
         ("web_asgi.py", "private, max-age={max_age}"),  # covers by reference
         ("web_asgi.py", ", immutable"),  # added to it for a versioned cover

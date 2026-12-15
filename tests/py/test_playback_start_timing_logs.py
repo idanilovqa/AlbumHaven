@@ -10,6 +10,7 @@ from tests.py.test_playback_stream_asgi import (  # noqa: F401 - pytest fixtures
     decoder_factory,
     media_path,
     open_command,
+    opening_with,
     open_stream,
     playback_app,
 )
@@ -49,7 +50,7 @@ def test_a_stream_open_logs_each_milestone_once_when_its_first_frame_is_sent(
 
     [line] = stream_open_lines(caplog)
     assert line["generation"] == "1" and line["stream"] == "1" and line["role"] == "current"
-    assert line["decoder"] == "ffmpeg-pcm"
+    assert line["decoder"] == "encoded-flac"
     assert line["outcome"] == "first_frame"
     milestones = [int(line[key]) for key in ("resolve", "decoder_start", "first_credit", "first_decoded", "first_sent")]
     assert milestones == sorted(milestones)
@@ -61,7 +62,7 @@ def test_a_refused_rate_logs_how_long_the_decoder_took_to_say_so(playback_app, m
     async def refuse(_command):
         raise playback_stream_asgi.SampleRateMismatch(48_000)
 
-    monkeypatch.setattr(playback_stream_asgi.PcmDecoderProcess, "start", refuse)
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", opening_with(refuse))
 
     async def scenario():
         async with websocket_session(playback_app, "/playback/pcm") as socket:
@@ -95,7 +96,9 @@ def test_a_stream_closed_before_its_first_frame_logs_how_far_it_got(
     [line] = stream_open_lines(caplog)
     assert line["outcome"] == "closed"
     assert line["decoder_start"] != "-"
-    assert (line["first_credit"], line["first_sent"]) == ("-", "-")
+    # The server grants a stream its first credit as it opens; nothing was sent.
+    assert line["first_credit"] != "-"
+    assert line["first_sent"] == "-"
 
 
 def test_a_first_claim_logs_its_time_and_a_fast_heartbeat_logs_nothing(playback_app, monkeypatch, caplog):
@@ -129,24 +132,35 @@ def test_a_first_claim_logs_its_time_and_a_fast_heartbeat_logs_nothing(playback_
 
 
 def test_reference_batches_log_their_time_and_size_without_naming_a_track(playback_app, monkeypatch, caplog):
+    from music_app.services.playback_references import PlaybackContractError
+
     class References:
         def __init__(self, _config):
             pass
 
         def issue_batch(self, _actor, tracks, on_media=None):
+            if any(track.get("cueSegmentRef") == "gone-cue-track" for track in tracks):
+                raise PlaybackContractError(404)
             return {"protocol": 1, "tracks": [{"clientKey": track["clientKey"], "playbackRef": "r", "resumeToken": "t"} for track in tracks]}
 
     monkeypatch.setattr(playback_control_asgi, "PlaybackReferenceService", References)
     track = {"clientKey": "queue-item", "path": "/private/library/song.flac"}
+    cue_track = {"clientKey": "cue-item", "cueSegmentRef": "cue-track-key"}
 
     with caplog.at_level("INFO", logger=CONTROL_LOGGER):
         status, _, _ = run_asgi_request(playback_app, "POST", "/playback/refs",
-                                        json_body={"protocol": 1, "tracks": [track, track]})
+                                        json_body={"protocol": 1, "tracks": [track, cue_track]})
         assert status == 200
         status, _, _ = run_asgi_request(playback_app, "POST", "/playback/refs", json_body={"protocol": 1, "tracks": []})
         assert status == 400
+        # Sandbox1, 2026-12-09: a refusal (404) whose line could not say whether a CUE track was asked for.
+        status, _, _ = run_asgi_request(playback_app, "POST", "/playback/refs", json_body={
+            "protocol": 1, "tracks": [{"clientKey": "cue-item", "cueSegmentRef": "gone-cue-track"}]})
+        assert status == 404
 
-    issued, refused = control_lines(caplog, "refs")
-    assert re.fullmatch(r"Playback refs timing status=200 elapsed_ms=\d+ tracks=2", issued)
-    assert re.fullmatch(r"Playback refs timing status=400 elapsed_ms=\d+ tracks=-", refused)
+    issued, refused, missing = control_lines(caplog, "refs")
+    assert re.fullmatch(r"Playback refs timing status=200 elapsed_ms=\d+ tracks=2 cue_tracks=1", issued)
+    assert re.fullmatch(r"Playback refs timing status=400 elapsed_ms=\d+ tracks=- cue_tracks=-", refused)
+    assert re.fullmatch(r"Playback refs timing status=404 elapsed_ms=\d+ tracks=1 cue_tracks=1", missing)
+    assert "cue-track-key" not in caplog.text and "gone-cue-track" not in caplog.text
     assert "/private/library" not in caplog.text

@@ -85,3 +85,38 @@ test('cache eviction cannot keep obsolete sibling cards reachable through retain
   });
   expect(result).toEqual({ cached: 48, roots: 48, reachableCards: 48, isolated: true, obsoleteReachable: false, mountedNext: true });
 });
+
+// FTC-SEARCH-NAV-020: the render after row measurement updates a mounted section in place. Its unchanged
+// heading stays the same mounted element (a focused Artist Info button keeps focus), and only the parts
+// whose markup changed are replaced.
+test('a section update keeps its unchanged heading mounted and focused', async ({ page }) => {
+  await mountCacheFixture(page);
+  const result = await page.evaluate(() => {
+    const header = '<div class="family-artist-header"><h2 class="artist-name">Neal Morse</h2><button type="button" class="artist-info-button">i</button></div>';
+    const section = (height, cards) => ({
+      key: 'artist:neal morse',
+      html: `<section>${header}<div class="artist-top-spacer" style="height: ${height}px"></div><div class="artist-rows">${cards}</div></section>`,
+    });
+    grid.patchRenderedSections([section(0, cardMarkup('first', false))]);
+    const heading = grid.containerEl.querySelector('.artist-name');
+    const info = grid.containerEl.querySelector('.artist-info-button');
+    info.focus();
+    const removedNodes = [];
+    const observer = new MutationObserver((records) => records.forEach((record) => removedNodes.push(...record.removedNodes)));
+    observer.observe(grid.containerEl, { childList: true, subtree: true });
+    grid.patchRenderedSections([section(48, cardMarkup('first', false) + cardMarkup('second', false))], {
+      preserveExistingChildren: true,
+    });
+    removedNodes.push(...observer.takeRecords().flatMap((record) => [...record.removedNodes]));
+    return {
+      headingKept: grid.containerEl.querySelector('.artist-name') === heading,
+      headingNeverRemoved: !removedNodes.some((node) => node === heading || node.contains?.(heading)),
+      infoFocused: document.activeElement === info,
+      spacerUpdated: grid.containerEl.querySelector('.artist-top-spacer').style.height,
+      cards: [...grid.containerEl.querySelectorAll('[data-gallery-card-key]')].map((card) => card.dataset.galleryCardKey),
+    };
+  });
+  expect(result).toEqual({
+    headingKept: true, headingNeverRemoved: true, infoFocused: true, spacerUpdated: '48px', cards: ['first', 'second'],
+  });
+});

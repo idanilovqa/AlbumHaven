@@ -11,6 +11,8 @@ from __future__ import annotations
 from contextlib import contextmanager
 from types import SimpleNamespace
 
+import threading
+
 import pytest
 
 from music_app.services import library_browse_postgres as browse
@@ -43,8 +45,8 @@ def repository(monkeypatch):
     monkeypatch.setattr(browse, "_non_album_entries_from_inventory_candidates", lambda rows, **_: list(rows))
     monkeypatch.setattr(repository, "queue_utility_projection_prewarm", lambda kind: None)
     monkeypatch.setattr(loose_track_store, "marked_track_ids", lambda _connection, **_: [])
-    monkeypatch.setattr(loose_track_store, "read_list_page", lambda _connection, _categories, **_: [
-        {"candidate": dict(row), "key": ()} for row in STORED])
+    monkeypatch.setattr(loose_track_store, "read_candidates", lambda _connection, **_: list(STORED))
+    monkeypatch.setattr(loose_track_store, "read_page", lambda _connection, **_: (list(STORED), None, []))
     monkeypatch.setattr(loose_track_store, "read_scoped_candidates", lambda _connection, _keys, **_: list(STORED))
     repository.test_connection = connection
     return repository
@@ -110,6 +112,9 @@ def test_a_request_queued_loose_track_drain_never_builds_the_store(monkeypatch, 
 def test_a_request_queued_drain_drains_a_ready_store(monkeypatch):
     drained = iter([3, 0])
     calls = []
+    # A start-up owner thread another test left preparing would hold the process-wide lock, and the drain
+    # rightly steps aside for it; this test owns its own.
+    monkeypatch.setattr(loose_track_store, "_PREPARE_LOCK", threading.Lock())
     monkeypatch.setattr(loose_track_store, "load_state", lambda _connection: {
         "status": "ready", "builder_version": loose_track_store.BUILDER_VERSION,
     })

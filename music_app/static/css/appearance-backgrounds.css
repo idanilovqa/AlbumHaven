@@ -13,7 +13,7 @@
 }
 /* Dark table bodies and headers share the owning panel's exact surface. */
 :root[data-appearance-mode='dark'] :is(.compact-data-table, .compact-data-table-header),
-:root[data-appearance-palette='parchment-pine'] :is(.utility-modal-dialog, .confirm-modal-dialog, .non-album-modal-dialog, .cover-lookup-modal-dialog) :is(.compact-data-table, .compact-data-table-header) {
+:root[data-appearance-palette='parchment-pine'] :is(.utility-modal-dialog, .confirm-modal-dialog, .cover-lookup-modal-dialog) :is(.compact-data-table, .compact-data-table-header) {
   --appearance-table-surface: var(--appearance-panel-background, var(--panel, #101a29));
   --appearance-table-header-tint: 0%;
   background: var(--appearance-table-surface);
@@ -146,17 +146,13 @@ html .cover-lookup-drawer {
 .background-status { min-height: 17px; margin: 12px 0 0; color: var(--appearance-muted); font-size: 12px; }
 .utility-modal-footer { flex: 0 0 auto; padding: 0 16px; border-top: 1px solid var(--appearance-line,var(--border)); background: var(--appearance-panel-background,var(--panel)); }
 .editor-footer { display: flex; align-items: center; gap: 10px; min-height: 54px; width: 100%; }
-.editor-footer .button { height: 34px; padding: 0 13px; border: 1px solid var(--appearance-line); border-radius: 8px; color: var(--appearance-ink); background: var(--appearance-control); font: inherit; white-space: nowrap; }
-.editor-footer .background-save { color: var(--appearance-primary-button-ink); background: var(--appearance-primary-button); border-color: var(--appearance-primary-button); font-weight: 600; }
-.editor-footer-reset { background: transparent !important; color: var(--appearance-muted) !important; }
 .editor-footer-status { min-width: 0; margin: 0; color: var(--appearance-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .editor-footer-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-.editor-footer .button { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-height: 34px; line-height: 1; }
-.editor-footer .ui-button__content { display: inline-flex; align-items: center; line-height: 1; }
 .editor-footer-status { display: flex; align-items: center; min-height: 34px; line-height: 1; }
 .utility-modal-footer[hidden], .editor-footer [hidden] { display: none; }
-:root :is(.editor-footer, .background-actions) :is([data-background-cancel], [data-background-save]):not(:disabled) { cursor: pointer; }
-:root :is(.editor-footer, .background-actions) [data-background-save]:disabled {
+/* The shared Button owns the EditorFooter's buttons (shape, type, primary colours, disabled state). */
+:root .background-actions :is([data-background-cancel], [data-background-save]):not(:disabled) { cursor: pointer; }
+:root .background-actions [data-background-save]:disabled {
   opacity: .38;
   cursor: default;
   box-shadow: none;
@@ -315,10 +311,10 @@ html .cover-lookup-drawer {
 :root:is([data-appearance-palette], [data-appearance-item-selected]) :is(.utility-list-item.is-active, .navigation-tree-item.is-selected) { background: var(--appearance-item-selected, var(--appearance-hover)); }
 .shell-navigation-rail .artist-link.navigation-tree-item:hover { background: var(--appearance-item-hover, var(--appearance-hover, #ffffff07)); }
 .shell-navigation-rail .artist-link.navigation-tree-item.is-selected { background: var(--appearance-item-selected, var(--appearance-hover, var(--app-active))); }
-:root :is(button, .button, [role='button'], [data-actionable]):not(.utility-loop-control button):not(.utility-loop-repeat):not(.utility-loop-speed-step):not(.utility-loop-speed-value):not(.loop-edit-action):not(.loop-range-handle):not(.gallery-switch):not(.gallery-type-choice):not(.gallery-menu-action):not(.album-card *):not(.tag-editor-track):not(.tag-editor-track *):not(.track-modal-cover-button):not(.gallery-info-button):not(.ui-text-link):not(.navigation-tree-item):not(.search-field-button):not(.cover-lookup-task-open):not(.global-player *):hover:not(:disabled):not([aria-disabled='true']) {
+:root :is(button, .button, [role='button'], [data-actionable]):not(.utility-loop-control button):not(.utility-loop-repeat):not(.utility-loop-speed-step):not(.utility-loop-speed-value):not(.loop-edit-action):not(.loop-range-handle):not(.gallery-switch):not(.gallery-type-choice):not(.gallery-menu-action):not(.album-card *):not(.tag-editor-track):not(.tag-editor-track *):not(.track-modal-cover-button):where(:not(.track-modal-duplicate-tab)):not(.gallery-info-button):not(.ui-text-link):not(.navigation-tree-item):not(.search-field-button):not(.cover-lookup-task-open):not(.global-player *):hover:not(:disabled):not([aria-disabled='true']) {
   border-color: var(--appearance-item-action-hover-border, var(--appearance-line));
 }
-:root:is([data-appearance-palette], [data-appearance-item-action-hover-background]) :is(button, .button, [role='button'], [data-actionable]):not(.appearance-muted-spectrum button):where(:not(.gallery-switch):not(.gallery-bar__actions .gallery-action-button):not(.gallery-bar__actions .gallery-view-choice)):not(.artist-family-panel__artist):not(.navigation-tree-item):not(.track-modal-cover-button):not(.tag-editor-track):not(.tag-editor-track *):not(.utility-list-item):not(.account-menu-item):not(.ui-button--quiet):not(.ui-text-link):not(.in-page-tabs > [role='tab']):not(.loop-edit-action):not(.loop-range-handle):not(.album-card *):not(.global-player *):hover:not(:disabled):not([aria-disabled='true']) {
+:root:is([data-appearance-palette], [data-appearance-item-action-hover-background]) :is(button, .button, [role='button'], [data-actionable]):not(.appearance-muted-spectrum button):where(:not(.gallery-switch):not(.gallery-bar__actions .gallery-action-button):not(.gallery-bar__actions .gallery-view-choice):not(.track-modal-duplicate-tab)):not(.artist-family-panel__artist):not(.navigation-tree-item):not(.track-modal-cover-button):not(.tag-editor-track):not(.tag-editor-track *):not(.utility-list-item):not(.account-menu-item):not(.ui-button--quiet):not(.ui-text-link):not(.in-page-tabs > [role='tab']):not(.loop-edit-action):not(.loop-range-handle):not(.album-card *):not(.global-player *):hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--appearance-item-action-hover-background, var(--appearance-control));
 }
 :root :is(button, .button, [role='button'], [data-actionable]):not(.navigation-tree-item):not(.tag-editor-track):not(.tag-editor-track *):not(.track-modal-cover-button):not(.loop-edit-action):not(.loop-range-handle):not(.global-player *):active:not(:disabled):not([aria-disabled='true']) {
@@ -870,21 +866,26 @@ html .cover-lookup-drawer {
 
 /* Album page choices and preview. */
 .appearance-album-page { container: appearance-album-page / inline-size; }
-.appearance-album-page__workspace {
+/* Each group is one panel: its switches on the left, the preview of what they change on the right (owner option B, 2026-11-18). */
+.appearance-album-page__groups { display: grid; gap: 14px; margin-top: 18px; }
+.appearance-album-page__panel {
   display: grid;
   grid-template-columns: minmax(250px, .78fr) minmax(410px, 1.4fr);
-  gap: 14px;
-  margin-top: 18px;
-}
-@container appearance-album-page (max-width: 673px) {
-  .appearance-album-page__workspace { grid-template-columns: minmax(0, 1fr); }
-}
-.appearance-album-page__controls {
   min-width: 0;
-  padding: 16px;
+  /* clip, not hidden: a hidden panel would become the sticky preview's scroll container and pin it in place. */
+  overflow: clip;
   border: 1px solid color-mix(in srgb, var(--appearance-line) 72%, transparent);
   border-radius: 16px;
   background: color-mix(in srgb, var(--appearance-card) 90%, transparent);
+}
+.appearance-album-page__controls { min-width: 0; padding: 16px; }
+/* The Album Details preview stays in view while its panel scrolls, stopping at the panel's bottom edge. */
+.appearance-album-page__preview-sticky { position: sticky; top: 0; }
+.appearance-album-page__panel > .appearance-album-page__preview { border: 0; border-left: 1px solid color-mix(in srgb, var(--appearance-line) 72%, transparent); border-radius: 0; }
+/* Narrow panels stack the switches above their preview. */
+@container appearance-album-page (max-width: 673px) {
+  .appearance-album-page__panel { grid-template-columns: minmax(0, 1fr); }
+  .appearance-album-page__panel > .appearance-album-page__preview { border-left: 0; border-top: 1px solid color-mix(in srgb, var(--appearance-line) 72%, transparent); }
 }
 /* Every layout choice is the same size, whatever the length of its description. */
 .appearance-album-layout-grid { display: grid; grid-auto-rows: 1fr; gap: 9px; margin-top: 13px; }
@@ -929,6 +930,20 @@ html .cover-lookup-drawer {
 .appearance-album-layout-card__diagram--editorial_canvas em { top: 13px; height: 7px; }
 .appearance-album-motion { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; padding-top: 15px; border-top: 1px solid color-mix(in srgb, var(--appearance-line) 55%, transparent); }
 .appearance-album-motion .background-help { margin: 4px 0 0; font-size: 10px; }
+/* Library source and cover samples are real GalleryCard, AlbumArtbox and CoverSourceBadge components; the
+   draft switches drive them through [data-library-source-scope] and the local-badge attribute below. */
+/* The real cards read the app's content tokens; resolve them here from the sample's own draft palette. */
+.appearance-source-preview {
+  --text: var(--appearance-ink); --muted: var(--appearance-muted);
+  --panel: var(--appearance-card); --panel-2: var(--appearance-control); --border: var(--appearance-line);
+  display: grid; grid-template-columns: repeat(3, minmax(0, 170px)); gap: 12px; margin-top: 14px;
+}
+.appearance-source-preview > .album-card { min-width: 0; }
+.appearance-cover-badge-preview { display: grid; grid-template-columns: repeat(2, minmax(0, 150px)); gap: 14px; margin: 14px 0 0; }
+.appearance-cover-badge-preview__sample { min-width: 0; margin: 0; }
+.appearance-cover-badge-preview__art { position: relative; display: block; overflow: hidden; border-radius: 9px; }
+.appearance-cover-badge-preview[data-local-cover-badges="false"] [data-cover-badge-sample="local"] .cover-source-badge { display: none; }
+.appearance-cover-badge-preview__sample figcaption { margin-top: 6px; color: var(--appearance-muted); font-size: 10px; }
 .appearance-album-preview {
   margin-top: 14px;
   overflow: hidden;
@@ -968,7 +983,7 @@ html .cover-lookup-drawer {
 .appearance-album-preview__actions button:disabled { opacity: .35; filter: grayscale(1); }
 .appearance-album-preview__actions svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .appearance-album-preview__body { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 14px; padding: 14px; }
-.appearance-album-preview__art { display: grid; place-items: center; width: 100%; aspect-ratio: 1; border: 1px solid var(--appearance-line); border-radius: 9px; background: color-mix(in srgb, var(--appearance-control) 76%, transparent); }
+.appearance-album-preview__art { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 1; border: 1px solid var(--appearance-line); border-radius: 9px; background: color-mix(in srgb, var(--appearance-control) 76%, transparent); }
 .appearance-album-preview__art > span { position: relative; width: 48px; aspect-ratio: 1; border: 2px solid var(--appearance-muted); border-radius: 50%; opacity: .75; background: repeating-radial-gradient(circle, transparent 0 5px, color-mix(in srgb, var(--appearance-muted) 42%, transparent) 6px 7px); }
 .appearance-album-preview__art > span::after { content: ''; position: absolute; width: 62px; height: 3px; left: 50%; top: 50%; border-radius: 999px; background: var(--appearance-muted); transform: translate(-50%, -50%) rotate(45deg); }
 .appearance-album-preview__content { min-width: 0; }
@@ -1009,6 +1024,8 @@ html .cover-lookup-drawer {
   pointer-events: none;
 }
 .appearance-album-preview[data-album-playing-row-animation="disabled"] .appearance-album-preview__track.is-playing::after { display: none; }
+/* Like Album Details, a missing album has no art-quality alert. */
+.appearance-album-preview[data-preview-state="missing"] .album-details-art-quality-alert { display: none; }
 .appearance-album-preview__total { display: flex; justify-content: flex-end; padding: 8px 10px; background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--appearance-accent) 7%, transparent) 55%, color-mix(in srgb, var(--appearance-accent) 13%, transparent) 100%); }
 .appearance-album-preview__total strong { font-size: 9px; }
 .appearance-album-preview [data-album-preview-missing] .on-page-alert { min-height: 100px; padding: 13px; grid-template-columns: 34px minmax(0, 1fr); gap: 10px; }
@@ -1027,7 +1044,8 @@ html .cover-lookup-drawer {
 @media (max-width: 760px) {
   .appearance-alert-family-grid,
   .appearance-alert-preview-grid,
-  .appearance-album-page__workspace { grid-template-columns: minmax(0, 1fr); }
+  .appearance-album-page__panel { grid-template-columns: minmax(0, 1fr); }
+  .appearance-album-page__panel > .appearance-album-page__preview { border-left: 0; border-top: 1px solid color-mix(in srgb, var(--appearance-line) 72%, transparent); }
   .appearance-album-preview__body { grid-template-columns: 104px minmax(0, 1fr); }
   .appearance-preview-heading { align-items: stretch; flex-direction: column; }
   .appearance-alert-preview__toast { align-items: flex-start; flex-direction: column; }
@@ -1259,7 +1277,8 @@ html .cover-lookup-drawer {
   --appearance-content-action-hover-background: var(--appearance-item-action-hover-background);
   --appearance-content-action-pressed: var(--appearance-item-action-pressed);
 }
-:root :is(.is-mobile-page > .utility-modal-dialog, .is-mobile-page > .cover-lookup-modal-dialog, .is-mobile-page > .non-album-modal-dialog, .trigger-anchor-surface[data-trigger-anchor-context='content']) {
+/* Loose Tracks is deliberately absent: its page and AlbumTrackTable resolve the same tokens as Album Details. */
+:root :is(.is-mobile-page > .utility-modal-dialog, .is-mobile-page > .cover-lookup-modal-dialog, .trigger-anchor-surface[data-trigger-anchor-context='content']) {
   --appearance-ink: var(--appearance-content-ink);
   --appearance-muted: var(--appearance-content-muted);
   --appearance-focus-outline: var(--appearance-content-focus-outline);
@@ -1299,10 +1318,10 @@ html .cover-lookup-drawer {
   --search-field-border: var(--appearance-line);
 }
 :root .is-mobile-page .utility-tab { --trigger-anchor-background: var(--appearance-card); }
-:root .is-mobile-page > :is(.utility-modal-dialog, .cover-lookup-modal-dialog, .non-album-modal-dialog) { --appearance-panel-background: var(--appearance-main-surface); }
+:root .is-mobile-page > :is(.utility-modal-dialog, .cover-lookup-modal-dialog) { --appearance-panel-background: var(--appearance-main-surface); }
 
 :root[data-appearance-palette='parchment-pine'] { --appearance-content-muted: var(--appearance-content-ink); }
 
 :root[data-appearance-mode='light'], :root[data-appearance-palette='parchment-pine'] { --appearance-content-color-scheme: light; }
 
-:root[data-appearance-item-selected] :is(.is-mobile-page > .utility-modal-dialog, .is-mobile-page > .cover-lookup-modal-dialog, .is-mobile-page > .non-album-modal-dialog, .trigger-anchor-surface[data-trigger-anchor-context='content'], .mobile-settings-drawer) { --selection-body-background: var(--appearance-item-selected); }
+:root[data-appearance-item-selected] :is(.is-mobile-page > .utility-modal-dialog, .is-mobile-page > .cover-lookup-modal-dialog, .trigger-anchor-surface[data-trigger-anchor-context='content'], .mobile-settings-drawer) { --selection-body-background: var(--appearance-item-selected); }

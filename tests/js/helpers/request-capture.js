@@ -97,12 +97,28 @@ function repeatedRequestViolations(id, first, second) {
 // so `alreadyShown(cardinality)` must also load a fresh page in the state the
 // app starts in, perform the navigation toward the view that page already
 // shows, and return `{ requests }`, which must be empty.
-async function measureInteractionContract(id, { setup, act, alreadyShown }) {
-  const { cardinalities, budgets, growth, requestOwnership, alreadyShown: navigates } = contractEntry(id);
+//
+// The unrelated-change rule: an entry registered with `unrelatedChange` holds a
+// view that a state it does not show can move under (owner 2026-12-07: cover
+// lookups moved the library revision several times a second, and an open Loose
+// Tracks collection read every loose track again on each move). After both
+// passes, `unrelatedChange(context, cardinality)` moves that state in the same
+// context, as often as it moves in production, and returns `{ requests }`, which
+// must be empty: the view on screen is never read again for a change it does
+// not show. Repeating the interaction in one state cannot catch this.
+async function measureInteractionContract(id, { setup, act, alreadyShown, unrelatedChange }) {
+  const {
+    cardinalities, budgets, growth, requestOwnership, alreadyShown: navigates, unrelatedChange: holdsView,
+  } = contractEntry(id);
   if (Boolean(navigates) !== (typeof alreadyShown === 'function')) {
     throw new Error(navigates
       ? `${id}: a navigation contract must navigate from a fresh page toward the view already shown (alreadyShown)`
       : `${id}: alreadyShown is only for entries registered with alreadyShown`);
+  }
+  if (Boolean(holdsView) !== (typeof unrelatedChange === 'function')) {
+    throw new Error(holdsView
+      ? `${id}: a contract registered with unrelatedChange must move a state its view does not show (unrelatedChange)`
+      : `${id}: unrelatedChange is only for entries registered with unrelatedChange`);
   }
   const pass = async (context, number) => {
     const { requests, metrics = {} } = await act(context, number) || {};
@@ -126,6 +142,13 @@ async function measureInteractionContract(id, { setup, act, alreadyShown }) {
     const second = await pass(context, 2);
     const violations = repeatedRequestViolations(id, first.requests, second.requests);
     if (violations.length) throw new Error(violations.join('\n'));
+    if (unrelatedChange) {
+      const { requests } = await unrelatedChange(context, cardinality) || {};
+      if (!Array.isArray(requests)) throw new Error(`${id}: unrelatedChange did not return the requests it sent`);
+      if (requests.length) {
+        throw new Error(`${id}: a change the view does not show sent ${requests.length} request(s): ${requests.map(capturedUrl).join(', ')}`);
+      }
+    }
     return first.metrics;
   };
   return measureScalePair({

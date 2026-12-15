@@ -7,8 +7,8 @@ export class UtilityLogHistoryActions {
 
   async waitForReady(options = {}) {
     await expect(this.utilityLogHistoryTab.console).toBeVisible({ timeout: options.timeout || 60000 });
-    await expect(this.utilityLogHistoryTab.refresh).toBeEnabled({ timeout: options.timeout || 60000 });
-    await expect(this.utilityLogHistoryTab.refresh).toHaveAccessibleName('Refresh');
+    // Refresh is only on list views (a single entry never changes), so readiness is the console's own busy state.
+    await expect(this.utilityLogHistoryTab.consoleDetail).toHaveAttribute('aria-busy', 'false', { timeout: options.timeout || 60000 });
   }
 
   async readSummary() {
@@ -70,6 +70,18 @@ export class UtilityLogHistoryActions {
 
   async readPersistedEntry(entryId) {
     return this.utilityLogHistoryTab.readPersistedEntry(String(entryId));
+  }
+
+  // The listed entries top to bottom, each with its stored action and timestamp.
+  async readListedEntries() {
+    const entries = [];
+    const count = await this.utilityLogHistoryTab.listItems.count();
+    for (let index = 0; index < count; index += 1) {
+      const id = String(await this.utilityLogHistoryTab.listItems.nth(index).getAttribute('data-utility-log-history-id') || '');
+      const { entry } = await this.readPersistedEntry(id);
+      entries.push({ id, action: String(entry?.action || ''), timestamp: String(entry?.timestamp || '') });
+    }
+    return entries;
   }
 
   async reloadBrowserPage() {

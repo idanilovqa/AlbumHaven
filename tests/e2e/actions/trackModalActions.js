@@ -480,12 +480,7 @@ export class TrackModalActions {
   }
 
   async readTrackCreditAt(index) {
-    const titleElement = this.trackModal.trackTitleAt(index);
-    const secondaryArtistElement = this.trackModal.secondaryArtistAt(index);
-    const fullTitle = String(await titleElement.textContent() || '').trim();
-    const secondaryArtist = await secondaryArtistElement.count()
-      ? String(await secondaryArtistElement.textContent() || '').trim()
-      : '';
+    const { fullTitle, secondaryArtist } = await this.trackModal.readTrackTitleTextsAt(index);
     const title = secondaryArtist && fullTitle.endsWith(secondaryArtist)
       ? fullTitle.slice(0, -secondaryArtist.length).trim()
       : fullTitle;
@@ -823,6 +818,26 @@ export class TrackModalActions {
     await expect(this.trackModal.lightboxPreviousButton).toBeEnabled({ timeout });
     await expect(this.trackModal.lightboxNextButton).toBeVisible({ timeout });
     await expect(this.trackModal.lightboxNextButton).toBeEnabled({ timeout });
+  }
+
+  // The full-size viewer's arrows: shown and usable, or hidden and disabled.
+  async expectCoverLightboxArrows({ previous, next }, options = {}) {
+    const timeout = options.timeout || 15000;
+    for (const [button, shown] of [[this.trackModal.lightboxPreviousButton, previous], [this.trackModal.lightboxNextButton, next]]) {
+      if (shown) {
+        await expect(button).toBeVisible({ timeout });
+        await expect(button).toBeEnabled({ timeout });
+      } else {
+        await expect(button).toBeHidden({ timeout });
+        await expect(button).toBeDisabled({ timeout });
+      }
+    }
+  }
+
+  async stepCoverLightbox(direction, options = {}) {
+    const button = direction < 0 ? this.trackModal.lightboxPreviousButton : this.trackModal.lightboxNextButton;
+    if (options.touch) await button.tap();
+    else await button.click();
   }
 
   async expectCoverLightboxKeyboardFocusPresentation(options = {}) {

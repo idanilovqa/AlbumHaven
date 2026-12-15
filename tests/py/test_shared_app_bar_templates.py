@@ -194,21 +194,19 @@ def test_loose_tracks_is_a_side_panel_mode_with_its_own_collections_tree(render)
     shell = render().one(id="app-shell")
     toolbar = render().one(**{"class": "toolbar-right"})
     assert toolbar.find_all(**{"data-open-non-album-tracks": None}) == []
-    modes = shell.one(**{"class": "mobile-artists-mode"}).find_all(**{"data-navigation-mode": None})
-    assert [mode.attrs["data-navigation-mode"] for mode in modes] == ["artists", "collections"]
+    # The follow-on's side panel (43c09cd6c, kept by the #159 merge): its view rail switches between the
+    # Artists tree and Custom Collections, whose tree (drawn by the client) holds Loose Tracks.
+    rail = shell.one(**{"aria-label": "Library views"})
+    modes = rail.find_all(**{"data-library-navigation-mode": None})
+    assert [mode.attrs["data-library-navigation-mode"] for mode in modes] == ["artists", "custom-collections"]
     assert [mode.attrs["aria-pressed"] for mode in modes] == ["true", "false"]
     artists = shell.one(id="sidebar-list")
+    assert artists.attrs["data-navigation-tree"] == "artists"
     assert artists.find_all(**{"data-open-non-album-tracks": None}) == []
-    collections = shell.one(id="sidebar-collections")
-    assert collections.attrs["data-navigation-tree"] == "collections"
-    assert collections.attrs["aria-label"] == "Custom Collections"
-    assert "hidden" in collections.attrs
-    item = collections.one(**{"data-navigation-tree-key": "collection:loose-tracks"})
-    assert item.attrs["data-library-wide"] == "1"
     compact = shell.one(id="shell-navigation-compact")
     buttons = compact.find_all("button")
     assert buttons[0].attrs["id"] == "artist-tree-navigation-button"
-    assert buttons[1].attrs["data-open-non-album-tracks"] == "1"
+    assert buttons[1].attrs["data-library-navigation-mode"] == "custom-collections"
     assert "disabled" not in buttons[1].attrs
 
 

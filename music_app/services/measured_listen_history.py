@@ -13,7 +13,15 @@ _SERVER_FIELDS = {
     "scrobble_reauthentication_required", "scrobble_submission_state",
     "scrobble_retry_count", "scrobble_retry_exhausted", "last_scrobble_attempt_at",
     "scrobbled_at", "sync_problem", "scrobble_verification_failures", "last_scrobble_verification_at",
+    # The reload handoff that ended the listen's latest part, and the parts of a continued listen.
+    "handoff_id", "listen_parts",
 }
+# A listen joins the account's most recent one when it plays the same track on the same device from
+# within this many seconds of where that one stopped (owner decision 2026-12-11)...
+CONTINUATION_POSITION_TOLERANCE_SECONDS = 5.0
+# ...and it follows that one's reload handoff, or starts within this many seconds of that one's end.
+CONTINUATION_GAP_SECONDS = 120.0
+CREDENTIAL_UNAVAILABLE = "Account-scoped Last.fm credential is unavailable"
 _HANDOFF_FINGERPRINT_DOMAIN = b"album-haven:playback-handoff-completion:v1:json\0"
 NO_HANDOFF_COMPLETION_DIGEST = hashlib.sha256(
     b"album-haven:playback-handoff-completion:v1:null"
@@ -84,6 +92,13 @@ def validate_playback_completion(entry):
                     or end < start):
                 raise MeasuredListenError("Invalid playback completion")
 
+    if "continues" in entry:
+        continues = entry["continues"]
+        if (type(continues) is not dict or "session_id" not in continues
+                or not set(continues) <= {"session_id", "handoff_id"}
+                or any(type(value) is not str for value in continues.values())):
+            raise MeasuredListenError("Invalid playback completion")
+
     if "request_origin" in entry:
         origin = entry["request_origin"]
         fields = {"client_kind", "origin_type", "origin_id"}
@@ -99,10 +114,11 @@ def normalize_measurement(entry, *, account_id, library_id):
         raise MeasuredListenError("Unsupported listen measurement")
     item = dict(entry)
     for key in ("device_id", "session_id"):
-        try:
-            item[key] = str(uuid.UUID(item[key]))
-        except (ValueError, TypeError, AttributeError):
-            raise MeasuredListenError("Invalid listen identity") from None
+        item[key] = _listen_id(item.get(key))
+    if item.get("continues") is not None:
+        item["continues"] = {key: _listen_id(value) for key, value in item["continues"].items()}
+        if item["continues"]["session_id"] == item["session_id"]:
+            raise MeasuredListenError("Invalid listen identity")
     for key in ("measured_listened_seconds", "max_measured_contiguous_seconds"):
         value = item.get(key)
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
@@ -126,6 +142,30 @@ def normalize_measurement(entry, *, account_id, library_id):
     return item
 
 
+def _listen_id(value):
+    try:
+        return str(uuid.UUID(value))
+    except (ValueError, TypeError, AttributeError):
+        raise MeasuredListenError("Invalid listen identity") from None
+
+
+def seed_provider_state(entry):
+    """A listen not yet scrobbled: an eligible one waits for its account's Last.fm session."""
+    eligible = bool(entry["scrobble_eligible"])
+    return {
+        **entry,
+        "scrobbled": False,
+        "scrobble_error": CREDENTIAL_UNAVAILABLE if eligible else "",
+        "scrobble_retryable": eligible,
+        "sync_problem": {
+            "provider": "lastfm",
+            "kind": "scrobble",
+            "status": "account_credential_unavailable",
+            "message": CREDENTIAL_UNAVAILABLE,
+        } if eligible else None,
+    }
+
+
 def playback_handoff_completion_digest(entry):
     """The fingerprint of a [normalize_measurement]-normalized handoff entry, or of none."""
     if entry is None:
@@ -141,31 +181,57 @@ def playback_handoff_completion_digest(entry):
     return hashlib.sha256(_HANDOFF_FINGERPRINT_DOMAIN + canonical).digest()
 
 
+def _submitted_fields(value):
+    return {key: item for key, item in value.items()
+            if key not in _SERVER_FIELDS and not key.startswith("scrobble_")}
+
+
+def _lock_identity(connection, identity):
+    # The transaction-scoped identity lock also serializes first-row creation.
+    lock_key = int.from_bytes(hashlib.sha256(identity.encode()).digest()[:8], "big", signed=True)
+    connection.execute("select pg_advisory_xact_lock(%s)", (lock_key,))
+
+
+def _stored_listen(connection, *, account_id, library_id, device_id, session_id):
+    return connection.execute("""select * from integration.listen_history
+        where account_id=%s and library_id=%s and device_id=%s and session_id=%s
+          and measurement_version=%s for update""",
+        (account_id, library_id, device_id, session_id, VERSION)).fetchone()
+
+
 def append_measured(adapter, entry, *, account_id, library_id, connection=None):
+    """Stores one measured listen write; returns the stored listen, or None for a continuation that
+    joins no listen and is too short to keep on its own."""
     from psycopg.types.json import Jsonb
     item = normalize_measurement(entry, account_id=account_id, library_id=library_id)
     identity = f"{account_id}:{library_id}:{item['device_id']}:{item['session_id']}"
     item["id"] = hashlib.sha256(identity.encode()).hexdigest()
-    def submitted_fields(value):
-        return {key: item for key, item in value.items()
-                if key not in _SERVER_FIELDS and not key.startswith("scrobble_")}
     connection_scope = (nullcontext(connection) if connection is not None
                         else adapter.connect())
     with connection_scope as connection:
-        # The transaction-scoped identity lock also serializes first-row creation.
-        lock_key = int.from_bytes(hashlib.sha256(identity.encode()).digest()[:8], "big", signed=True)
-        connection.execute("select pg_advisory_xact_lock(%s)", (lock_key,))
+        _lock_identity(connection, identity)
         path = str(item.get("path") or item.get("track_ref") or "")
         claimed = str((item.get("canonical_match") or {}).get("library_track_id") or "")
-        track = connection.execute("""select t.id,t.track_key from library.local_tracks t
-            join library.local_track_files f on f.track_id=t.id
-            where t.library_id=%s and f.private_path=%s""", (library_id, path)).fetchone()
+        if claimed and not path:
+            track = connection.execute("""select t.id,t.track_key from library.local_tracks t
+                where t.library_id=%s and t.id=%s""", (library_id, claimed)).fetchone()
+        else:
+            track = connection.execute("""select t.id,t.track_key from library.local_tracks t
+                join library.local_track_files f on f.track_id=t.id
+                where t.library_id=%s and f.private_path=%s""", (library_id, path)).fetchone()
         if track is None or (claimed and claimed != str(track["id"])):
             raise MeasuredListenError("Listen track does not belong to the current library")
-        current = connection.execute("""select * from integration.listen_history
-            where account_id=%s and library_id=%s and device_id=%s and session_id=%s
-              and measurement_version=%s for update""",
-            (account_id, library_id, item["device_id"], item["session_id"], VERSION)).fetchone()
+        current = _stored_listen(connection, account_id=account_id, library_id=library_id,
+                                 device_id=item["device_id"], session_id=item["session_id"])
+        if current is None and item.get("continues"):
+            joined = _continued_listen(connection, item, track, account_id=account_id, library_id=library_id)
+            if joined is not None:
+                return _store_part(connection, joined, item, track)
+            from music_app.services.listen_history import is_meaningful_listen_session
+            if not is_meaningful_listen_session(item):
+                return None
+        if current is not None and current["metadata"]["source_payload"].get("listen_parts"):
+            return _store_part(connection, current, item, track)
         if current is not None:
             previous = dict(current["metadata"]["source_payload"])
             if item["sequence"] < current["last_sequence"]:
@@ -174,7 +240,7 @@ def append_measured(adapter, entry, *, account_id, library_id, connection=None):
                     for key in ("started_at", "source_provenance", "measurement_version")):
                 raise MeasuredListenError("Listen identity changed", 409)
             if item["sequence"] == current["last_sequence"]:
-                if submitted_fields(item) != submitted_fields(previous):
+                if _submitted_fields(item) != _submitted_fields(previous):
                     raise MeasuredListenError("Conflicting listen sequence", 409)
                 return previous
             if (item["measured_listened_seconds"] < current["measured_listened_seconds"]
@@ -183,7 +249,7 @@ def append_measured(adapter, entry, *, account_id, library_id, connection=None):
                 raise MeasuredListenError("Listen counters cannot regress", 409)
             # Provider state belongs to the server's exact-row update path.
             for key in _SERVER_FIELDS:
-                if key in previous:
+                if key in previous and not (key == "handoff_id" and item.get(key)):
                     item[key] = previous[key]
         item.setdefault("recorded_at", datetime.now(timezone.utc).isoformat())
         metadata = Jsonb({"source_payload": item})
@@ -202,6 +268,114 @@ def append_measured(adapter, entry, *, account_id, library_id, connection=None):
                 (account_id,library_id,track["id"],track["track_key"],item["started_at"],SOURCE,identity,
                  item["device_id"],item["session_id"],VERSION,*values))
     return item
+
+
+def _listen_parts(view):
+    """The parts a stored listen joined, first to last: its own write alone until one continued it."""
+    return [dict(part) for part in view.get("listen_parts") or [_submitted_fields(view)]]
+
+
+def _continued_listen(connection, item, track, *, account_id, library_id):
+    """The stored listen [item] continues, or None. Reads that listen by its identity and the account's
+    most recent listen, each one indexed row; never more of the history."""
+    device_id, session_id = item["device_id"], item["continues"]["session_id"]
+    _lock_identity(connection, f"{account_id}:{library_id}:{device_id}:{session_id}")
+    row = _stored_listen(connection, account_id=account_id, library_id=library_id,
+                         device_id=device_id, session_id=session_id)
+    if row is None or row["track_id"] != track["id"]:
+        return None
+    view = row["metadata"]["source_payload"]
+    parts = _listen_parts(view)
+    if any(part["session_id"] == item["session_id"] for part in parts):
+        return row
+    latest = connection.execute("""select id from integration.listen_history where account_id=%s
+        order by played_at desc limit 1""", (account_id,)).fetchone()
+    if latest is None or latest["id"] != row["id"]:
+        return None
+    return row if _continues(parts[-1], view.get("handoff_id"), item) else None
+
+
+def _continues(last, handoff_id, item):
+    """Whether [item] starts where the [last] part stopped, after its handoff or soon after its end."""
+    stopped = (last.get("segments") or [{}])[-1].get("end_seconds")
+    started = (item.get("segments") or [{}])[0].get("start_seconds")
+    if stopped is None or started is None or abs(started - stopped) > CONTINUATION_POSITION_TOLERANCE_SECONDS:
+        return False
+    if handoff_id and item["continues"].get("handoff_id") == handoff_id:
+        return True
+    try:
+        gap = (datetime.fromisoformat(item["started_at"])
+               - datetime.fromisoformat(str(last.get("ended_at") or "").replace("Z", "+00:00"))).total_seconds()
+    except (ValueError, TypeError):
+        return False
+    return 0 <= gap <= CONTINUATION_GAP_SECONDS
+
+
+def _store_part(connection, row, item, track):
+    """Stores [item] as its part of the continued listen [row]: one row whose counters sum its parts."""
+    from psycopg.types.json import Jsonb
+    if row["track_id"] != track["id"]:
+        raise MeasuredListenError("Listen identity changed", 409)
+    view = dict(row["metadata"]["source_payload"])
+    parts = _listen_parts(view)
+    submitted = _submitted_fields(item)
+    index = next((index for index, part in enumerate(parts) if part["session_id"] == item["session_id"]), None)
+    if index is None:
+        parts.append(submitted)
+    else:
+        part = parts[index]
+        if item["sequence"] < part["sequence"]:
+            return view
+        if any(item.get(key) != part.get(key) for key in ("started_at", "source_provenance", "measurement_version")):
+            raise MeasuredListenError("Listen identity changed", 409)
+        if item["sequence"] == part["sequence"]:
+            if submitted != part:
+                raise MeasuredListenError("Conflicting listen sequence", 409)
+            return view
+        if (item["measured_listened_seconds"] < part["measured_listened_seconds"]
+                or item["max_measured_contiguous_seconds"] < part["max_measured_contiguous_seconds"]
+                or (part["finalized"] and not item["finalized"])):
+            raise MeasuredListenError("Listen counters cannot regress", 409)
+        parts[index] = submitted
+    joined = _joined_listen(view, parts, handoff_id=item.get("handoff_id"))
+    connection.execute("""update integration.listen_history set
+        measured_listened_seconds=%s,max_measured_contiguous_seconds=%s,
+        last_sequence=%s,finalized=%s,metadata=%s where id=%s""",
+        (joined["measured_listened_seconds"], joined["max_measured_contiguous_seconds"],
+         parts[0]["sequence"], joined["finalized"], Jsonb({"source_payload": joined}), row["id"]))
+    return joined
+
+
+def _joined_listen(view, parts, *, handoff_id):
+    """One listen of [parts]: the first part's identity and start, every part's heard seconds, and
+    the latest part's end. Its scrobble state is the stored listen's; it becomes eligible once the
+    parts together reach Last.fm's point."""
+    from music_app.services.lastfm_listen_sync import playback_scrobble_threshold_seconds
+    first, last = parts[0], parts[-1]
+    heard = sum(part["measured_listened_seconds"] for part in parts)
+    joined = {**first, **{key: value for key, value in view.items()
+                          if key in _SERVER_FIELDS or key.startswith("scrobble_")}}
+    joined.update({
+        "measured_listened_seconds": heard,
+        "max_measured_contiguous_seconds": max(part["max_measured_contiguous_seconds"] for part in parts),
+        "total_listened_seconds": sum(float(part.get("total_listened_seconds") or 0) for part in parts),
+        "max_contiguous_seconds": max(float(part.get("max_contiguous_seconds") or 0) for part in parts),
+        "segments": [segment for part in parts for segment in part.get("segments") or []],
+        "ended_at": next((part["ended_at"] for part in reversed(parts) if part.get("ended_at")), ""),
+        "finished_fully": bool(last.get("finished_fully")),
+        "skipped": bool(last.get("skipped")),
+        "completion_reason": str(last.get("completion_reason") or ""),
+        # A finalized part stays counted while a later part plays on.
+        "finalized": any(part["finalized"] for part in parts),
+        "listen_parts": parts,
+    })
+    threshold = playback_scrobble_threshold_seconds(first.get("duration_seconds"))
+    joined["scrobble_eligible"] = threshold > 0 and heard >= threshold
+    if joined["scrobble_eligible"] and not view.get("scrobble_eligible") and not view.get("scrobbled"):
+        joined = seed_provider_state(joined)
+    if handoff_id:
+        joined["handoff_id"] = handoff_id
+    return joined
 
 
 def load_measured(connection, *, account_id, library_id, device_id, session_id):

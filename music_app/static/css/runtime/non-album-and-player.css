@@ -24,16 +24,46 @@ box-shadow: 0 24px 58px rgba(0, 0, 0, 0.34);
 overflow: auto;
 padding: 14px 20px 20px;
 }
-/* Desktop page: Loose Tracks covers the gallery inside the main surface, on its background. */
+/* Desktop page: Loose Tracks or a Custom Collection covers the gallery inside the main surface, on its background. */
 .shell-main-surface:has(> .non-album-modal--page:not([hidden])) { position: relative; }
-.non-album-modal.non-album-modal--page { position: absolute; inset: 0; z-index: 70; box-sizing: border-box; display: flex; align-items: stretch; justify-content: stretch; padding: var(--app-page-header-top) var(--app-page-inline) 0; background: var(--appearance-main-surface, var(--bg)); }
+.non-album-modal.non-album-modal--page { position: absolute; inset: 0; z-index: 70; display: flex; align-items: stretch; justify-content: stretch; padding: 0; background: var(--appearance-main-surface, var(--bg)); }
 .non-album-modal--page > .non-album-modal-dialog { width: 100%; height: 100%; max-height: none; border: 0; border-radius: 0; box-shadow: none; background: transparent; }
-.non-album-modal--page .non-album-modal-table-wrap { flex: 1 1 auto; min-height: 0; padding: 4px 0 24px; }
+/* The page covers the main surface, so its frame repeats the main surface's own header-top and inline
+   insets (the tokens the Gallery header and navigation tree align to). The shared GalleryBar then sits
+   exactly where the Gallery header sits, and the content adds no inset of its own. */
+.non-album-modal--page:not(.is-mobile-page) > .non-album-modal-dialog { box-sizing: border-box; padding: var(--app-page-header-top, 6px) var(--app-page-inline, 24px) 0; }
+.non-album-modal--page:not(.is-mobile-page) .custom-collection-detail.track-modal-body { padding: 0; }
+/* Page headers have no bottom rule (the modal header's divider stays on dialogs). */
+.non-album-modal--page .non-album-modal-header { border-bottom: 0; }
+.non-album-modal--page .non-album-modal-table-wrap { flex: 1 1 auto; min-height: 0; padding: 0 0 24px; }
+.is-mobile-page .non-album-modal-table-wrap { padding-inline: 0; }
 /* Mobile page: the shell's page header is the only header. */
 .is-mobile-page .non-album-modal-header { display: none; }
 .non-album-modal-table {
 display: grid;
 gap: 8px;
+}
+.custom-collection-detail { overflow: visible; }
+.custom-collection-detail:has(> .custom-collection-detail__art[hidden]) { grid-template-columns: minmax(0, 1fr); }
+.custom-collection-header-art {
+display: block;
+width: 40px;
+height: 40px;
+flex: 0 0 40px;
+border-radius: 6px;
+overflow: hidden;
+}
+.custom-collection-header-art[hidden] { display: none; }
+.custom-collection-header-art .album-artbox { height: 40px; }
+.custom-collection-header-art .album-artbox__add { gap: 0; }
+.custom-collection-header-art .album-artbox__add-plus { font-size: 1.75rem; transform: translateY(-1px); }
+.custom-collection-header-art .album-artbox__add > span:last-of-type { display: none; }
+@media (min-width: 901px) {
+.custom-collection-detail > .custom-collection-detail__art {
+position: sticky;
+top: 0;
+align-self: start;
+}
 }
 /* Keep the decorative focus glow inside the gallery's horizontal bounds. */
 .albums-viewport { position: relative; min-width: 0; max-width: 100%; min-height: 100%; overflow-x: clip; overflow-anchor: none; }
@@ -125,19 +155,25 @@ box-shadow:
 pointer-events: none;
 transition: border-color 240ms ease, box-shadow 300ms ease, opacity 260ms ease;
 }
+[data-component-preview-hover] .album-card::before,
 .album-card:hover::before,
-.album-card:focus-within::before {
+.album-card:has(:focus-visible)::before,
+.album-card[data-album-surface-open]::before {
 opacity: 1;
 filter: blur(26px);
 transform: scale(1.03);
 }
+[data-component-preview-hover] .album-card,
 .album-card:hover,
-.album-card:focus-within {
+.album-card:has(:focus-visible),
+.album-card[data-album-surface-open] {
 border-color: var(--gallery-artbox-hover-frame, rgba(233, 223, 198, 0.6));
 box-shadow: 0 10px 24px rgba(0, 0, 0, 0.2);
 }
+[data-component-preview-hover] .album-card::after,
 .album-card:hover::after,
-.album-card:focus-within::after {
+.album-card:has(:focus-visible)::after,
+.album-card[data-album-surface-open]::after {
 box-shadow: none;
 }
 .cover {
@@ -166,10 +202,14 @@ inset 0 0 0 0 rgba(255, 250, 240, 0),
 pointer-events: none;
 transition: border-color 240ms ease, box-shadow 300ms ease, opacity 260ms ease;
 }
+[data-component-preview-hover] .album-card .cover,
 .album-card:hover .cover,
-.album-card:focus-within .cover { filter: brightness(1.04); }
+.album-card:has(:focus-visible) .cover,
+.album-card[data-album-surface-open] .cover { filter: brightness(1.04); }
+[data-component-preview-hover] .album-card .cover::after,
 .album-card:hover .cover::after,
-.album-card:focus-within .cover::after {
+.album-card:has(:focus-visible) .cover::after,
+.album-card[data-album-surface-open] .cover::after {
 border-color: var(--gallery-artbox-hover-frame, rgba(248, 244, 234, 0.94));
 box-shadow:
 inset 0 0 0 1px var(--gallery-artbox-hover-inner, rgba(255, 250, 240, 0.35)),
@@ -230,8 +270,10 @@ gap: 6px;
 flex: 1 1 auto;
 transition: background 220ms ease, box-shadow 240ms ease;
 }
+[data-component-preview-hover] .album-card .album-body,
 .album-card:hover .album-body,
-.album-card:focus-within .album-body {
+.album-card:has(:focus-visible) .album-body,
+.album-card[data-album-surface-open] .album-body {
 background: color-mix(in srgb, var(--panel) 88%, rgba(255, 248, 236, 0.12));
 box-shadow: inset 0 1px 0 rgba(255, 250, 240, 0.06);
 }
@@ -302,6 +344,7 @@ align-items: center;
 column-gap: 0.5em;
 min-width: 0;
 }
+.rating-row[data-rating-maximum="5"] { --rating-star-interval-count: 4; }
 .rating-row::after {
 content: "10/10";
 visibility: hidden;
@@ -330,6 +373,15 @@ font-size: calc(100cqi / var(--rating-star-interval-count));
 .star:first-child { text-align: left; }
 .star:last-child { text-align: right; }
 .star.filled { color: var(--star-on); }
+.star-button {
+appearance: none;
+border: 0;
+padding: 0;
+background: transparent;
+font-family: inherit;
+cursor: pointer;
+}
+.star-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .rating-text {
 grid-column: 2;
 grid-row: 1;
@@ -455,7 +507,7 @@ border-radius var(--compact-motion-duration) var(--compact-motion-easing);
 }
 .global-player.is-docked-compact {
 left: var(--compact-docked-left, 0px); right: auto; bottom: 0;
-width: var(--compact-player-width, 240px);
+  width: var(--compact-player-width, 320px);
 height: 72px; border: 0; border-radius: 0;
 transform: translate3d(var(--stay-docked-drag-x, 0px), var(--stay-docked-drag-y, 0px), 0);
 }
@@ -489,6 +541,18 @@ animation: running-line-pan var(--running-line-duration) linear infinite alterna
 will-change: transform;
 }
 [data-compact-player-artist] { opacity: .65; font-size: 11px; }
+/* Nothing playing / playing elsewhere (owner 2026-12-05): the big player's idle label ("NOTHING IS PLAYING",
+   "PLAYING IN ANOTHER TAB"), centred in the mini player and smaller to fit. Same golden ink under every palette. */
+.compact-player-shell[data-compact-player-idle] .compact-player-metadata { top: 0; bottom: 0; align-content: center; justify-items: center; }
+.compact-player-shell[data-compact-player-idle] [data-compact-player-artist] { display: none; }
+.compact-player-shell[data-compact-player-idle] [data-compact-player-title] > span {
+  color: #d9f99d;
+  font-size: 0.6rem;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  animation: none;
+}
 .compact-player-hover-bubble {
 position: absolute; z-index: 2; left: 58px; bottom: 16px;
 max-width: min(320px, calc(100vw - 92px)); min-height: 40px; padding: 10px 16px;
@@ -532,7 +596,7 @@ width: 44px; height: 44px; line-height: 1;
 transition: width var(--compact-motion-duration) var(--compact-motion-easing),
 height var(--compact-motion-duration) var(--compact-motion-easing);
 }
-:root.has-docked-compact-player #shell-navigation-rail { height: calc(100% - 72px); padding-bottom: 20px; }
+:root.has-docked-compact-player #shell-navigation-rail { height: calc(100% - 72px); padding-bottom: 0; }
 :root.has-follow-sidebar-compact-player #shell-navigation-rail { height: calc(100% - 100px); }
 :root.has-floating-compact-player #shell-navigation-rail { height: 100%; padding-bottom: 20px; }
 .global-player.is-rail-compact {
@@ -936,6 +1000,12 @@ background: radial-gradient(ellipse 70% 150% at 50% 50%, rgba(3, 9, 12, 0.95) 0%
 .global-player.is-compact .player-elsewhere-overlay {
 display: none;
 }
+/* Nothing playing shows in the overlay above (owner 2026-12-05): the boxed idle label under it goes. */
+.global-player.is-empty:not(.is-compact) .player-timeline-wrap.is-idle::before,
+.global-player.is-empty:not(.is-compact) .player-timeline-wrap.is-idle::after,
+.global-player.is-empty:not(.is-compact) .player-empty-message {
+display: none;
+}
 /* Golden like "Nothing is playing", and larger. The idle label keeps this
    ink under every player palette (the appearance rule's `:is()` cannot match its ::after), so this
    label takes no palette ink either, so it keeps its golden tint. */
@@ -947,14 +1017,19 @@ letter-spacing: 0.12em;
 text-transform: uppercase;
 white-space: nowrap;
 }
-.global-player.is-playing-elsewhere:not(.is-compact) #player-play {
+.global-player:is(.is-playing-elsewhere, .is-track-unplayable):not(.is-compact) #player-play {
 position: relative;
 z-index: 6;
 }
 /* At phone width the cluster holding Play is its own stacking layer: it rises above the overlay too. */
-.global-player.is-playing-elsewhere:not(.is-compact) .player-play-cluster {
+.global-player:is(.is-playing-elsewhere, .is-track-unplayable):not(.is-compact) .player-play-cluster {
 position: relative;
 z-index: 6;
+}
+/* A song with no file to play (owner 2026-12-09): the overlay says so above a disabled Play, and no
+   empty waveform box or time stays under it. */
+.global-player.is-track-unplayable :is(.player-timeline-wrap, .player-time) {
+display: none;
 }
 .player-timeline-wrap.is-idle :is(.player-waveform-canvas) {
 opacity: 0;

@@ -308,8 +308,8 @@ REQUESTS.update({
             "album": library.album_payload(), "data_url": _pasted_image(library)}),
     "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_additional_artwork": lambda library: library.request(
         "POST", "/utilities/cover-lookup/additional-artwork", json_body={
-            "album": library.album_payload(), "slot": 1, "source_kind": "local",
-            "source_cover_ref": _candidate_ref(library, library.folder / "front.jpg")}),
+            "album": library.album_payload(), "slot": 1,
+            "covers": [{"source_kind": "local", "source_path": str(library.folder / "front.jpg")}]}),
     "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_additional_artwork_remove": lambda library: library.request(
         "POST", "/utilities/cover-lookup/additional-artwork/remove", json_body={
             "album": library.album_payload(), "slot": 1}),

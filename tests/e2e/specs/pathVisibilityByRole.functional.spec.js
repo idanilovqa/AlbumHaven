@@ -66,7 +66,7 @@ test('FTC-PATH-VIS-001 the owner sees library paths as one indented Paths list i
     await expect(trackModalActions.trackModal.duplicateSourceTabs).toHaveCount(2);
     await expect(trackModalActions.trackModal.duplicateFolderButtons).toHaveCount(2);
     const folders = await readDuplicateFolders(trackModalActions);
-    expect(folders.tabLabels).toEqual(['Files 1', 'Files 2']);
+    expect(folders.tabLabels).toEqual(['Copy 1', 'Copy 2']);
     expect([...folders.tabTitles].sort()).toEqual([...fixture.duplicateFolders].sort());
     expect([...folders.folderButtonTitles].sort()).toEqual([...fixture.duplicateFolders].sort());
     await trackModalActions.close();

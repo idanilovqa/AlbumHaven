@@ -13,7 +13,7 @@ export class AdminServerPage {
     this.folderChooser = page.getByRole('dialog', { name: 'Choose server folder' });
     this.folderChooserEntries = this.folderChooser.locator('[data-folder-path]');
     this.moveFailedToast = page.locator('#toast-layer .toast')
-      .filter({ hasText: 'Move album previews failed. Your attention is needed.' });
+      .filter({ hasText: 'Move album previews failed.' });
     this.moveAttention = page.locator('#preview-move-attention [data-preview-move-attention]');
   }
 

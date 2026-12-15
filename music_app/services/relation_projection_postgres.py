@@ -20,6 +20,7 @@ from music_app.services.relation_projection_builder import (
     COMPATIBILITY_SEMANTICS_SQL,
     build_postgres_relation_views,
 )
+from music_app.services.postgres_connections import tcp_keepalives
 
 try:  # pragma: no cover - exercised when psycopg is installed locally.
     import psycopg
@@ -1200,7 +1201,7 @@ def _persist_failed_projection_status(
 def _connect(database_url: str) -> Any:
     if psycopg is None:
         raise RuntimeError("psycopg is required for Postgres relation projection readiness.")
-    return psycopg.connect(database_url, row_factory=dict_row)
+    return psycopg.connect(database_url, row_factory=dict_row, **tcp_keepalives(database_url))
 
 
 def _jsonb(value: object) -> object:
@@ -1890,8 +1891,9 @@ def _relation_source_rows_sql(*, scoped: bool) -> str:
     return sql
 
 
-def inventory_publication_advisory_lock_sql() -> str:
-    return "select pg_advisory_xact_lock(hashtext('album-haven:local-inventory-publication'));"
+def inventory_publication_advisory_lock_sql(*, shared: bool = False) -> str:
+    lock = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
+    return f"select {lock}(hashtext('album-haven:local-inventory-publication'));"
 
 
 def relation_projection_advisory_lock_sql() -> str:

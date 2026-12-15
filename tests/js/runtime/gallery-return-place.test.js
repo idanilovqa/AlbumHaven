@@ -167,6 +167,22 @@ test('IAR-W27: deep in All artists, the way back is one anchored window, then th
   assert.equal(calls.done, 1);
 });
 
+// Owner (2026-12-05): back at All artists on a machine at 100% CPU, the gallery stayed empty. A
+// view still loading after the settle limit is a slow server: the return asks for no window over
+// it, which cancelled or queued behind the view on the way and left the gallery empty.
+test('a view still loading after the settle limit is left to load: no anchored window is asked over it', async () => {
+  const { context, calls } = page({ groups: [], place: PLACE, sidebar, fetched: deep });
+  context.state.busy = true;
+  let clock = 0;
+  // Each frame is a second, so the 10 s settle limit passes at once.
+  context.Date = { now: () => (clock += 1000) };
+
+  await context.initReturnPlace();
+
+  assert.deepEqual(calls.fetch, [], 'the slow view is never cancelled or queued behind');
+  assert.deepEqual(calls.anchors, []);
+});
+
 test('IAR-W27: an album later in a long artist is reached by the next pages, a bounded number of them', async () => {
   const filler = index => [{ artist: 'Artist 041', albums: [album(2000 + index, 'Artist 041')] }];
   const found = page({ groups: first, place: PLACE, sidebar, fetched: filler(0), nextPages: [filler(1), deep] });

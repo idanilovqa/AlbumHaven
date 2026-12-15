@@ -283,8 +283,8 @@ test('foundation validator enforces the approved portable and Windows gate contr
     [workflow.replaceAll('151.0.7922.138', '151.0.7922.139'), /Chrome 151\.0\.7922\.138/i],
     [workflow.replaceAll('ExpectedMajorVersion 17', 'ExpectedMajorVersion 16'), /PostgreSQL 17/i],
     [
-      workflow.replaceAll('7.1-essentials_build-www.gyan.dev', '7.2-essentials_build-www.gyan.dev'),
-      /FFmpeg 7\.1-essentials_build-www\.gyan\.dev/i,
+      workflow.replaceAll('9.0.2-essentials_build-www.gyan.dev', '9.0.3-essentials_build-www.gyan.dev'),
+      /FFmpeg 9\.0\.2-essentials_build-www\.gyan\.dev/i,
     ],
     [
       replaceInJob(workflow, 'test_js', /cache:\s*npm/, 'cache: false'),
@@ -349,10 +349,10 @@ test('foundation validator enforces the approved portable and Windows gate contr
     assertWorkflowDrift(validator, workflow, changedWorkflow, expectedError);
   }
 
-  const unpinnedFfmpeg = requirements.replace('imageio-ffmpeg==0.6.0', 'imageio-ffmpeg');
+  const unpinnedFfmpeg = requirements.replace('imageio-ffmpeg==0.8.2', 'imageio-ffmpeg');
   assert.match(
     validator.validateDependencyContract(unpinnedFfmpeg).join('\n'),
-    /imageio-ffmpeg 0\.6\.0/i,
+    /imageio-ffmpeg 0\.8\.2/i,
   );
 });
 

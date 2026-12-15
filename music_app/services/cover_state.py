@@ -248,57 +248,6 @@ def _file_sha256(path: Path, *, cancel_requested=None) -> str:
     return digest.hexdigest()
 
 
-def _redundant_generated_cover_backup_paths(
-    candidates: list[dict[str, object]],
-    selected_source_path: str | None,
-) -> set[str]:
-    def is_generated_backup(item: Mapping[str, object]) -> bool:
-        name = Path(str(item.get("path") or "")).name.casefold()
-        suffix = name.removeprefix("cover-existing-").removesuffix(".jpg")
-        return name.startswith("cover-existing-") and name.endswith(".jpg") and suffix.isdigit()
-
-    backups = [candidate for candidate in candidates if is_generated_backup(candidate)]
-    if not backups:
-        return set()
-
-    sizes: dict[str, int] = {}
-    digests: dict[str, str] = {}
-
-    def size(item: Mapping[str, object]) -> int:
-        path = str(item.get("path") or "")
-        if path not in sizes:
-            try:
-                sizes[path] = Path(path).stat().st_size
-            except OSError:
-                sizes[path] = -1
-        return sizes[path]
-
-    def digest(item: Mapping[str, object]) -> str:
-        path = str(item.get("path") or "")
-        if path not in digests:
-            try:
-                digests[path] = str(item.get("sha256") or _file_sha256(Path(path)))
-            except OSError:
-                digests[path] = ""
-        return digests[path]
-
-    backup_sizes = {size(candidate) for candidate in backups}
-    ordinary_hashes = {
-        digest(candidate)
-        for candidate in candidates
-        if not is_generated_backup(candidate) and size(candidate) in backup_sizes
-    }
-    return {
-        str(candidate["path"])
-        for candidate in candidates
-        if is_generated_backup(candidate)
-        and not candidate.get("is_active")
-        and str(candidate["path"]) != str(selected_source_path or "")
-        and digest(candidate) in ordinary_hashes
-        and digest(candidate)
-    }
-
-
 def _inventory_cover_backup_name(candidates: list[dict[str, object]], folder: Path) -> str | None:
     """planned_cover_backup_name from an indexed inventory, without reading the album folder."""
     cover_path = folder / "cover.jpg"
@@ -516,30 +465,6 @@ def serialize_cover_gallery_payload(
             )
             or selected_source_path
         )
-        redundant_backups = _redundant_generated_cover_backup_paths(
-            local_candidates,
-            selected_source_path,
-        )
-        local_candidates = [
-            candidate for candidate in local_candidates
-            if str(candidate["path"]) not in redundant_backups
-        ]
-        # Owner (2026-11-15, one card per picture): a cover.jpg the app copied from the selected file
-        # is not a picture of its own; the selected file's card stays, in place, and is the selection.
-        app_copy = next((
-            candidate for candidate in local_candidates
-            if candidate.get("is_active")
-            and Path(str(candidate["path"])).name.casefold() == "cover.jpg"
-            and selected_source_path
-            and str(candidate["path"]) != str(selected_source_path)
-        ), None)
-        source = app_copy and next((
-            candidate for candidate in local_candidates
-            if str(candidate["path"]) == str(selected_source_path)
-        ), None)
-        if source:
-            local_candidates.remove(app_copy)
-            source["is_active"] = True
     if active_cover_path and not active_cover_revision and not active_remote_cover:
         if local_inventory is not None:
             active_hash = next((item.get("sha256") for item in local_candidates if item.get("is_active")), None)
@@ -673,6 +598,7 @@ def apply_cover_selection_for_tracks(
     cover_revision: str | None = None,
     persist_cache_update: bool = True,
     manual_selection: bool = False,
+    local_cover_dimensions: tuple[int | None, int | None] | None = None,
 ) -> tuple[list[dict[str, object]], dict[str, object] | None]:
     file_cache = library_state.get("file_cache") or {}
     updated_entries: dict[str, dict[str, object]] = {}
@@ -693,7 +619,7 @@ def apply_cover_selection_for_tracks(
         "cover_selection_provenance": "explicit" if cover_value or remote_url_value else None,
     } if manual_selection else {}
     if manual_selection:
-        width, height = image_dimensions(cover_path) if cover_path else (None, None)
+        width, height = local_cover_dimensions if local_cover_dimensions is not None else (image_dimensions(cover_path) if cover_path else (None, None))
         selection_authority.update(local_cover_width=width or None, local_cover_height=height or None)
     for track_path in track_paths:
         entry = file_cache.get(track_path)
@@ -781,6 +707,7 @@ def apply_authoritative_local_cover_fallback(
     cover_path: Path,
     cover_revision: str,
     selected_local_cover_source_path: Path | None = None,
+    local_cover_dimensions: tuple[int | None, int | None] | None = None,
 ) -> None:
     """Apply the minimal in-memory state required after a committed selection."""
     normalized_paths = {
@@ -813,7 +740,7 @@ def apply_authoritative_local_cover_fallback(
 
     cover_value = str(cover_path)
     revision_value = str(cover_revision or "").strip()
-    width, height = image_dimensions(cover_path)
+    width, height = local_cover_dimensions if local_cover_dimensions is not None else image_dimensions(cover_path)
     updated_entries: dict[str, dict[str, object]] = {}
     for track_path in normalized_paths:
         entry = dict(current_file_cache[track_path])

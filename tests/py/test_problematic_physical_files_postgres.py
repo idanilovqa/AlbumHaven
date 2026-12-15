@@ -78,7 +78,7 @@ def physical_catalog(request):
             owned = {}
 
             def album(label, directory, *, root_name="main", stale=False, size=1024,
-                      cached_size="same", compilation=False):
+                      cached_size="same", compilation=False, identity=(None, None)):
                 library = other_library if root_name == "foreign" else library_id
                 artist = connection.execute("""
                     insert into library.local_artists(library_id, artist_key, name)
@@ -105,10 +105,11 @@ def physical_catalog(request):
                          "disc_number": 1, "size": size if cached_size == "same" else cached_size}
                 connection.execute("""
                     insert into library.local_track_files
-                      (track_id, library_root_id, private_path, file_size_bytes, metadata)
-                    values (%s, %s, %s, %s, %s::jsonb)
+                      (track_id, library_root_id, private_path, file_size_bytes, metadata,
+                       file_volume_id, file_object_id)
+                    values (%s, %s, %s, %s, %s::jsonb, %s, %s)
                 """, (track, roots[root_name], path, size,
-                      json.dumps({"scan_cache": {"stale": stale, "file_entry": entry}})))
+                      json.dumps({"scan_cache": {"stale": stale, "file_entry": entry}}), *identity))
                 if compilation:
                     second_track = connection.execute("""
                         insert into library.local_tracks
@@ -410,3 +411,65 @@ def test_exception_disc_container_preserves_source_boundaries(physical_catalog, 
                                  exception_cte + ") select source_album_id, id from exception_source_tracks").fetchall()
     assert {(row["source_album_id"], row["id"]) for row in sources} == (
         {(source, item["id"]), (exception, item["id"])} if exception_type else set())
+
+
+def test_a_file_indexed_under_two_paths_lists_the_reason_on_both_albums(physical_catalog):
+    """Design 2026-12-08, section 6: rows indexed twice before the scan prevented it stay, and are reported."""
+    connection, album, owned = physical_catalog
+    first = album("Linked One", "linked-one", identity=(7, 4242))
+    second = album("Linked Two", "linked-two", identity=(7, 4242))
+    album("Linked Stale", "linked-stale", identity=(7, 5151))
+    album("Linked Fresh", "linked-fresh", stale=True, identity=(7, 5151))
+    album("Own Identity", "own", identity=(7, 6161))
+    album("No Identity", "none")
+
+    candidate_ids = {row["album_id"] for row in _query(
+        connection, candidate_summary=True, candidate_ids_only=True)}
+    owned_ids = {value[0] for value in owned.values()}
+    assert candidate_ids & owned_ids == {first, second}
+    for album_id in (first, second):
+        rows = _query(connection, candidate_summary=True, selected_album_ids=True,
+                      params={"album_ids": [album_id]})
+        key = next(key for identifier, key in owned.values() if identifier == album_id)
+        selected = [item for item in browse._problematic_album_projection_payloads(rows)
+                    if item["_persisted_album_key"] == key]
+        summary = browse._problematic_album_summary_payload(selected[0])
+        assert browse.FILE_IDENTITY_ALIAS_REASON in summary["problem_reasons"]
+        details = [browse._problematic_album_detail_payload(item) for item in
+                   browse._problematic_album_projection_payloads(_query(connection, params={"album_key": key}))]
+        assert browse.FILE_IDENTITY_ALIAS_REASON in details[0]["problem_reasons"]
+
+
+def test_an_identity_shared_or_left_and_a_withheld_alias_mark_their_albums_for_the_index(physical_catalog):
+    """0360: identity-only updates and withheld aliases are the index's input; unrelated identity writes mark nothing."""
+    connection, album, _owned = physical_catalog
+    first, second, alone = album("Mark One", "mark-one"), album("Mark Two", "mark-two"), album("Mark Alone", "alone")
+
+    def file_id(album_id):
+        return connection.execute("""
+            select files.id from library.local_track_files files
+            join library.local_tracks tracks on tracks.id = files.track_id where tracks.album_id = %s
+        """, (album_id,)).fetchone()["id"]
+
+    def marked_after(statement, params):
+        connection.execute("delete from library.problematic_index_dirty_albums where album_id = any(%s)",
+                           ([first, second, alone],))
+        connection.execute(statement, params)
+        return {row["album_id"] for row in connection.execute(
+            "select album_id from library.problematic_index_dirty_albums where album_id = any(%s)",
+            ([first, second, alone],)).fetchall()}
+
+    identify = "update library.local_track_files set file_volume_id = %s, file_object_id = %s where id = %s"
+    assert marked_after(identify, (9, 777, file_id(first))) == set(), "a first identity shared with no row"
+    assert marked_after(identify, (9, 888, file_id(alone))) == set()
+    assert marked_after(identify, (9, 777, file_id(second))) == {first, second}, "now one file under two paths"
+    assert marked_after(identify, (9, 999, file_id(second))) == {first, second}, "no longer shared"
+    assert marked_after("""
+        insert into library.prevented_file_aliases
+          (library_id, alias_path, track_file_id, file_volume_id, file_object_id)
+        select tracks.library_id, 'C:/elsewhere/mark.flac', files.id, 9, 888
+        from library.local_track_files files join library.local_tracks tracks on tracks.id = files.track_id
+        where files.id = %s
+    """, (file_id(alone),)) == {alone}
+    assert marked_after("delete from library.prevented_file_aliases where track_file_id = %s",
+                        (file_id(alone),)) == {alone}

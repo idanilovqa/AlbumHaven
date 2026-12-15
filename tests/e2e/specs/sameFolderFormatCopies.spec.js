@@ -8,10 +8,10 @@ import {
 import { withTrackPaths } from '../helpers/trackReferences.js';
 
 // Owner, 2026-12-01 (FEAT-DUP-004 option A): FLAC and MP3 copies of one album in one folder are duplicate
-// copies, each its own "Files N · FORMAT" tab with one row per track and its own total.
+// copies, each its own "Copy N · FORMAT" tab with one row per track and its own total.
 const COPIES = [
-  { label: 'Files 1 · FLAC', extension: '.flac' },
-  { label: 'Files 2 · MP3', extension: '.mp3' },
+  { label: 'Copy 1 · FLAC', extension: '.flac' },
+  { label: 'Copy 2 · MP3', extension: '.mp3' },
 ];
 
 let ownedFixture;
@@ -61,13 +61,24 @@ test('FTC-DUPES-004 an album folder holding FLAC and MP3 copies of its tracks sh
     await expect(albumCard.duplicateMarkerByAlbumName(SAME_FOLDER_COPIES_ALBUM)).toHaveCount(1);
   });
 
-  await stepLogger.step('Open Album Details on the duplicate files alert with one folder button and two copy tabs', async () => {
+  await stepLogger.step('Open Album Details on the duplicate files alert and two copy tabs, each with its folder and "!"', async () => {
     await galleryActions.clickAlbumDetailsByAlbumName(SAME_FOLDER_COPIES_ALBUM);
     await trackModalActions.waitForLoadedSummary();
     await expect(trackModal.duplicateWarning).toBeVisible();
     await expect(trackModal.duplicateWarning).toContainText('Duplicate album files');
-    await expect(trackModal.duplicateFolderButtons).toHaveCount(1);
+    // Owner (2026-12-07): the folders moved from the alert onto the copy tabs; both copies share this one folder.
+    await expect(trackModal.duplicateWarningButtons).toHaveCount(0);
     await expect(trackModal.duplicateSourceTabs).toHaveText(COPIES.map(copy => copy.label));
+    await expect(trackModal.duplicateCopyChips).toHaveCount(COPIES.length);
+    for (const [index, copy] of COPIES.entries()) {
+      const chip = trackModal.duplicateCopyChips.nth(index);
+      await expect(trackModal.duplicateCopyChipTab(chip)).toHaveText(copy.label);
+      await expect(trackModal.duplicateCopyChipFolderButton(chip)).toHaveCount(1);
+      await expect(trackModal.duplicateCopyChipProblemButton(chip)).toHaveAccessibleName(`Open Copy ${index + 1} in Problematic Files`);
+    }
+    const folderTitles = await Promise.all((await trackModal.duplicateFolderButtons.all()).map(button => button.getAttribute('title')));
+    expect(folderTitles).toHaveLength(COPIES.length);
+    expect(new Set(folderTitles).size).toBe(1);
   });
 
   for (const [index, copy] of COPIES.entries()) {
@@ -97,5 +108,21 @@ test('FTC-DUPES-004 an album folder holding FLAC and MP3 copies of its tracks sh
     const summary = await utilityProblematicFilesActions.selectAlbumByTitle(SAME_FOLDER_COPIES_ALBUM);
     expect(summary.artist).toBe(ownedFixture.artist);
     expect(summary.problemReasons).toContain('Duplicate files');
+  });
+
+  await stepLogger.step('Copy 2\'s "!" opens the album\'s Problematic Files entry without switching the copy tab', async () => {
+    await settingsModalAppBarActions.closeSettings();
+    await galleryActions.clickAlbumDetailsByAlbumName(SAME_FOLDER_COPIES_ALBUM);
+    await trackModalActions.waitForLoadedSummary();
+    await expect(trackModal.duplicateSourceTabs.nth(0)).toHaveClass(/\bis-active\b/u);
+    await trackModal.duplicateProblemButtons.nth(1).click();
+    await utilityProblematicFilesActions.waitForReady();
+    await utilityProblematicFilesActions.waitForSelectedDetailSelection({ expectedTitle: SAME_FOLDER_COPIES_ALBUM });
+    const summary = await utilityProblematicFilesActions.readSelectedDetailSummary();
+    expect(summary.title).toBe(SAME_FOLDER_COPIES_ALBUM);
+    expect(summary.artist).toBe(ownedFixture.artist);
+    expect(summary.problemReasons).toContain('Duplicate files');
+    await expect(trackModal.duplicateSourceTabs.nth(0)).toHaveClass(/\bis-active\b/u);
+    await expect(trackModal.duplicateSourceTabs.nth(1)).not.toHaveClass(/\bis-active\b/u);
   });
 });

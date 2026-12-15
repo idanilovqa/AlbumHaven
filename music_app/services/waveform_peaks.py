@@ -492,10 +492,12 @@ def _segment_decode_options(
     gapless: Mp3GaplessInfo | None,
     start_frame: int,
     end_frame: int | None,
+    exact_end: bool = False,
 ) -> tuple[tuple[str, ...], str]:
     """Return input options and leading filters that decode exactly one segment.
 
-    Frames count at the analysis rate; `end_frame` is None for the last segment.
+    Frames count at the analysis rate; `end_frame` is None for the last segment of a file.
+    `exact_end` stops the decode at `end_frame` (a CUE track's boundary) instead of shortly past it.
     """
     start_seconds = start_frame / WAVEFORM_ANALYSIS_SAMPLE_RATE
     if gapless is not None:
@@ -521,7 +523,8 @@ def _segment_decode_options(
     if end_frame is not None:
         # Stop decoding shortly past an interior boundary instead of at the end of the file.
         end_seconds = end_frame / WAVEFORM_ANALYSIS_SAMPLE_RATE
-        input_options = (*input_options, "-t", f"{end_seconds - seek_seconds + 1:.9f}")
+        slack_seconds = 0 if exact_end else 1
+        input_options = (*input_options, "-t", f"{end_seconds - seek_seconds + slack_seconds:.9f}")
     return input_options, filters
 
 
@@ -733,6 +736,24 @@ async def _settle_segment_tasks(tasks: list[asyncio.Future[list[_PeakBin]]]) -> 
             continue
 
 
+def _source_segment(
+    start_frame: int | None,
+    end_frame: int | None,
+    sample_rate: int | None,
+) -> tuple[int, int, int] | None:
+    values = (start_frame, end_frame, sample_rate)
+    if all(value is None for value in values):
+        return None
+    if (
+        not all(isinstance(value, int) and not isinstance(value, bool) for value in values)
+        or start_frame < 0
+        or end_frame <= start_frame
+        or sample_rate <= 0
+    ):
+        raise ValueError("waveform segment bounds must be complete and ascending")
+    return start_frame, end_frame, sample_rate
+
+
 async def build_waveform_peaks(
     path: Path,
     *,
@@ -741,18 +762,30 @@ async def build_waveform_peaks(
     current: bool = False,
     decoders: WaveformDecoderPool | None = None,
     progress: Callable[[WaveformPeaks], None] | None = None,
+    start_frame: int | None = None,
+    end_frame: int | None = None,
+    sample_rate: int | None = None,
 ) -> WaveformPeaks:
-    """Build stereo peaks; the playing song uses a started decoder or parallel segments."""
+    """Build stereo peaks; the playing song uses a started decoder or parallel segments.
+
+    ``start_frame``/``end_frame`` at ``sample_rate`` limit the peaks to one CUE track of the file.
+    """
     if bins < 1:
         raise ValueError("waveform bin count must be positive")
+    source_segment = _source_segment(start_frame, end_frame, sample_rate)
 
     executable = resolve_ffmpeg_executable()
     if not executable:
         raise RuntimeError("ffmpeg executable is unavailable")
     # A started decoder learns the file from a one-line script, which a line break would
-    # break; such a file decodes the slower way instead.
+    # break; such a file decodes the slower way instead. It reads the whole file, so a CUE
+    # track never uses one.
     nameable = not any(character in str(path) for character in "\r\n")
-    decoder = decoders.take() if current and decoders is not None and nameable else None
+    decoder = (
+        decoders.take()
+        if current and decoders is not None and nameable and source_segment is None
+        else None
+    )
     if decoder is not None:
         return await _build_with_warm_decoder(
             decoder,
@@ -761,7 +794,14 @@ async def build_waveform_peaks(
             cancel_event=cancel_event,
             progress=progress,
         )
-    duration_seconds = await asyncio.to_thread(_audio_duration_seconds, path)
+    if source_segment is None:
+        duration_seconds = await asyncio.to_thread(_audio_duration_seconds, path)
+        offset_frame = 0
+    else:
+        source_start, source_end, source_rate = source_segment
+        duration_seconds = (source_end - source_start) / source_rate
+        # The segment's start at the analysis rate: every decode window below starts from it.
+        offset_frame = round(source_start * WAVEFORM_ANALYSIS_SAMPLE_RATE / source_rate)
     from music_app.services.mp3_gapless import ignored_mp3_gapless_info
 
     gapless = await ignored_mp3_gapless_info(path, executable, cancel_event=cancel_event)
@@ -778,11 +818,19 @@ async def build_waveform_peaks(
     segments = []
     for first_bin, end_bin in zip(boundaries, boundaries[1:]):
         last = end_bin == bins
+        # A CUE track's last window stops exactly at its boundary, not at the rounded-up last bin:
+        # the next track follows in the file.
+        track_end = last and source_segment is not None
         input_options, source_filters = _segment_decode_options(
             path,
             gapless=gapless,
-            start_frame=first_bin * frames_per_bin,
-            end_frame=None if last else end_bin * frames_per_bin,
+            start_frame=offset_frame + first_bin * frames_per_bin,
+            end_frame=(
+                offset_frame + round(duration_seconds * WAVEFORM_ANALYSIS_SAMPLE_RATE) if track_end
+                else None if last
+                else offset_frame + end_bin * frames_per_bin
+            ),
+            exact_end=track_end,
         )
         segments.append(
             _build_segment_peak_bins(
@@ -804,7 +852,7 @@ async def build_waveform_peaks(
 
 @dataclass(eq=False, slots=True)
 class _BuildJob:
-    key: tuple[str, int]
+    key: tuple[object, ...]
     current: bool
     cancel_event: asyncio.Event
     task: asyncio.Task[WaveformPeaks] | None = None
@@ -835,6 +883,13 @@ class _BuildJob:
             self.linger_timer = None
 
 
+def _job_key(path: Path, bins: int, segment: dict[str, int]) -> tuple[object, ...]:
+    """One build per file, bin count and CUE span: two tracks of one file never share a build."""
+    if not segment:
+        return (str(path), bins)
+    return (str(path), bins, segment["start_frame"], segment["end_frame"], segment["sample_rate"])
+
+
 class WaveformPeaksRegistry:
     """Admit waveform builds so the playing song never waits behind a prefetch.
 
@@ -856,7 +911,7 @@ class WaveformPeaksRegistry:
         self._analyzer_version = analyzer_version
         self._decoder_pool = decoder_pool
         self._jobs: set[_BuildJob] = set()
-        self._newest_songs: dict[PlaybackClient | None, tuple[str, int]] = {}
+        self._newest_songs: dict[PlaybackClient | None, tuple[object, ...]] = {}
         self._shutting_down = False
 
     @property
@@ -934,6 +989,7 @@ class WaveformPeaksRegistry:
         bins: int,
         job: _BuildJob,
         cache_identity: dict[str, object] | None,
+        segment: dict[str, int],
     ) -> WaveformPeaks:
         try:
             peaks = await playback_timing.timed_waveform_build(
@@ -942,6 +998,7 @@ class WaveformPeaksRegistry:
                     bins=bins,
                     cancel_event=job.cancel_event,
                     current=job.current,
+                    **segment,
                     **(
                         {"decoders": self._decoder_pool, "progress": job.publish}
                         if self._decoder_pool is not None
@@ -977,10 +1034,11 @@ class WaveformPeaksRegistry:
         bins: int,
         current: bool,
         cache_identity: dict[str, object] | None,
+        segment: dict[str, int],
     ) -> _BuildJob:
         # Admission never awaits, so it is atomic on the event loop.
         self._ensure_open()
-        key = (str(path), bins)
+        key = _job_key(path, bins, segment)
         active = [job for job in self._jobs if not job.task.done()]  # type: ignore[union-attr]
         for job in active:
             if job.key == key and not job.stopping and (job.current or not current):
@@ -1002,7 +1060,9 @@ class WaveformPeaksRegistry:
             raise WaveformPeaksBusyError("waveform peak job already active")
         job = _BuildJob(key=key, current=current, cancel_event=asyncio.Event())
         job.task = asyncio.create_task(
-            self._build_and_cache(path, bins=bins, job=job, cache_identity=cache_identity)
+            self._build_and_cache(
+                path, bins=bins, job=job, cache_identity=cache_identity, segment=segment,
+            )
         )
         self._jobs.add(job)
         job.task.add_done_callback(lambda task, job=job: self._retire(job, task))
@@ -1025,18 +1085,30 @@ class WaveformPeaksRegistry:
         current: bool = False,
         on_progress: Callable[[WaveformPeaks], None] | None = None,
         client: PlaybackClient | None = None,
+        start_frame: int | None = None,
+        end_frame: int | None = None,
+        sample_rate: int | None = None,
     ) -> WaveformPeaks:
         """Return the song's peaks; `on_progress` sees the waveform built so far.
 
         `client` is who asks for a playing song: its newest song replaces only its own.
         The playing song's build starts without waiting for the cache read, which can take
         seconds on a busy database; a cache hit that arrives first answers and stops it.
+        A CUE track (``start_frame``/``end_frame`` at ``sample_rate``) is built for its own
+        span and never cached: the cache is keyed by the whole file.
         """
         self._ensure_open()
+        source_segment = _source_segment(start_frame, end_frame, sample_rate)
+        segment_requested = source_segment is not None
+        segment = (
+            dict(zip(("start_frame", "end_frame", "sample_rate"), source_segment))
+            if source_segment is not None
+            else {}
+        )
         if current:
-            self._song_asked_for(client, (str(path), bins))
+            self._song_asked_for(client, _job_key(path, bins, segment))
         cache_identity: dict[str, object] | None = None
-        if self._cache_repository is not None:
+        if self._cache_repository is not None and not segment_requested:
             try:
                 cache_identity = await asyncio.to_thread(self._cache_identity, path, bins=bins)
             except OSError as error:
@@ -1058,7 +1130,9 @@ class WaveformPeaksRegistry:
                 _LOGGER.warning("Waveform peak cache identity failed: %s", error)
                 cache_identity = None
         try:
-            job = self._admit(path, bins=bins, current=current, cache_identity=cache_identity)
+            job = self._admit(
+                path, bins=bins, current=current, cache_identity=cache_identity, segment=segment,
+            )
         except BaseException:
             if cache_read is not None:
                 cache_read.cancel()
@@ -1104,7 +1178,7 @@ class WaveformPeaksRegistry:
             job.waiters -= 1
             job.listeners.discard(on_progress)
 
-    def _song_asked_for(self, client: PlaybackClient | None, key: tuple[str, int]) -> None:
+    def _song_asked_for(self, client: PlaybackClient | None, key: tuple[object, ...]) -> None:
         # Before anything is awaited: on a busy host looking at the pressed file takes long
         # enough for the previous song's decoders to hold up the pressed song's audio.
         self._newest_songs.pop(client, None)

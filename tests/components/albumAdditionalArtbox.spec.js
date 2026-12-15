@@ -126,3 +126,34 @@ test('the second-artbox quick-search spinner stays centered without moving its t
   expect(spinner.translateX).toBeCloseTo(-7, 1);
   expect(spinner.translateY).toBeCloseTo(-7, 1);
 });
+
+// Owner 2026-12-11: the second artbox holds up to three covers and shows them as the album cover does, in the same
+// stack, browsing only its own covers.
+test('a second artbox with three covers shows its own stack beside the album cover stack', async ({ page }) => {
+  await mountCoverColumn(page, { saved: true });
+  await page.evaluate(() => {
+    const album = state.modalReleases[0];
+    album.additional_artworks = ['back.jpg', 'booklet.jpg', 'cd.jpg']
+      .map((name, index) => ({ slot: 1, position: index + 1, source_kind: 'local', cover_ref: `ref:${name}` }));
+    const cover = document.getElementById('track-modal-cover');
+    cover.querySelector('.track-modal-cover-shell').innerHTML = buildAlbumDetailsCoverStackHtml({
+      frontHtml: buildAlbumArtboxHtml({ state: 'ready', label: 'Album cover', coverHtml: '<span style="display:block;width:100%;height:100%;background:#345"></span>' }),
+      slots: [1, 2].map((index) => ({ selection_id: `s${index}`, image_url: `/cover?selection_id=s${index}` })),
+      albumName: album.name,
+    });
+    renderAlbumAdditionalArtbox(cover, album);
+  });
+  const first = page.locator('#track-modal-cover .album-details-cover-stack[data-album-details-artbox="0"]');
+  const second = page.locator('.track-modal-additional-artbox .album-details-cover-stack[data-album-details-artbox="1"]');
+  await expect(first).toHaveAttribute('data-album-details-cover-count', '2');
+  await expect(second).toHaveAttribute('data-album-details-cover-count', '3');
+  await expect(second).toHaveAttribute('data-album-details-cover-active-index', '0');
+  await expect(second.locator('.album-details-cover-stack__rear')).toHaveCount(2);
+  await expect(second.getByRole('button', { name: 'Show cover 2 of 3 for Testimony' })).toBeVisible();
+  await expect(second.getByRole('button', { name: 'Show cover 3 of 3 for Testimony' })).toBeVisible();
+  await expect(second.getByRole('button', { name: 'Show next selected cover' })).toHaveCount(1);
+  const shells = page.locator('#track-modal-cover .track-modal-cover-shell');
+  const [firstBox, secondBox] = await Promise.all([shells.nth(0).boundingBox(), shells.nth(1).boundingBox()]);
+  expect(Math.abs(secondBox.width - secondBox.height)).toBeLessThan(2);
+  expect(Math.abs(secondBox.width - firstBox.width)).toBeLessThan(2);
+});

@@ -327,6 +327,10 @@ def test_favicon_route_returns_cacheable_empty_response(asgi_app):
     assert body == b""
 
 
+def test_loose_tracks_page_route_is_registered(asgi_app):
+    assert "/loose-tracks" in {route.path for route in asgi_app.routes}
+
+
 def test_legacy_root_albums_query_redirects_to_canonical_path(asgi_app):
     status, headers, _body = run_asgi_request(
         asgi_app,

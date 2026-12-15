@@ -139,11 +139,16 @@ def test_mp3_map_and_client_decoder_match_reference_at_every_seek(
         _assert_exact(kept, reference[start:], f"{variant} at {start}")
 
 
-def _read_stream(command: PcmOpenCommand, *, quality: str = "original") -> tuple[object, bytes]:
+def _read_stream(
+    command: PcmOpenCommand,
+    *,
+    quality: str = "original",
+    codecs: frozenset[str] = frozenset({"mp3", "flac"}),
+) -> tuple[object, bytes]:
     async def scenario():
         stream = await open_encoded_stream(
             command,
-            codecs=frozenset({"mp3", "flac"}),
+            codecs=codecs,
             quality=quality,
         )
         assert stream is not None
@@ -159,7 +164,9 @@ def _read_stream(command: PcmOpenCommand, *, quality: str = "original") -> tuple
     return asyncio.run(scenario())
 
 
-def _open_command(path: Path, start_frame: int, sample_rate: int) -> PcmOpenCommand:
+def _open_command(
+    path: Path, start_frame: int, sample_rate: int, end_frame: int | None = None,
+) -> PcmOpenCommand:
     return PcmOpenCommand(
         generation=1,
         stream_id=1,
@@ -168,7 +175,66 @@ def _open_command(path: Path, start_frame: int, sample_rate: int) -> PcmOpenComm
         start_frame=start_frame,
         sample_rate=sample_rate,
         provisional_duration_seconds=6,
+        end_frame=end_frame,
     )
+
+
+SEGMENTS = ((0, 88_201), (44_101, 97_338), (200_000, 254_000))
+
+
+@pytest.mark.parametrize("variant", ["cbr-320", "vbr", "no-xing"])
+@pytest.mark.parametrize("start, end", SEGMENTS)
+def test_cue_segment_of_an_mp3_streams_compressed_to_its_exact_end(
+    tools, decode_with_client, tmp_path, variant, start, end
+):
+    ffmpeg, _node = tools
+    rate, encoding = MP3_VARIANTS[variant]
+    source = tmp_path / f"{variant}.mp3"
+    _generate(ffmpeg, source, rate, *encoding)
+    reference = _reference(ffmpeg, source)
+    stream, payload = _read_stream(_open_command(source, start, rate, end))
+    assert stream.codec == "mp3"
+    assert stream.total_frames == end - start
+    assert len(payload) < source.stat().st_size * ((end - start) / len(reference) + 0.2), "not the rest of the image"
+    assert stream.seek_table.offsets[-1] == len(payload)
+    decoded = decode_with_client("mp3", payload, tmp_path)
+    kept = decoded[stream.skip_frames:stream.skip_frames + stream.total_frames]
+    _assert_exact(kept, reference[start:end], f"{variant} {start}-{end}")
+
+
+@pytest.mark.parametrize("start, end", SEGMENTS)
+def test_cue_segment_of_a_flac_streams_lossless_to_its_exact_end(
+    tools, decode_with_client, tmp_path, start, end
+):
+    ffmpeg, _node = tools
+    source = tmp_path / "source.flac"
+    _generate(ffmpeg, source, 44_100, "-ac", "2", "-c:a", "flac")
+    reference = _reference(ffmpeg, source)
+    stream, payload = _read_stream(_open_command(source, start, 44_100, end))
+    assert stream.codec == "flac"
+    assert stream.total_frames == end - start
+    _assert_exact(decode_with_client("flac", payload, tmp_path), reference[start:end], f"flac {start}-{end}")
+
+
+@pytest.mark.parametrize("rate", [44_100, 96_000])
+def test_cue_segment_at_320_is_aligned_and_ends_on_its_sample(tools, decode_with_client, tmp_path, rate):
+    ffmpeg, _node = tools
+    source = tmp_path / "source.flac"
+    _generate(ffmpeg, source, rate, "-ac", "2", "-c:a", "flac")
+    output_rate = min(rate, 48_000)
+    start, end = output_rate + 1, output_rate * 3
+    stream, payload = _read_stream(_open_command(source, start, output_rate, end), quality="320")
+    assert stream.codec == "mp3"
+    assert stream.total_frames == end - start
+    decoded = decode_with_client("mp3", payload, tmp_path)
+    kept = decoded[stream.skip_frames:stream.skip_frames + stream.total_frames]
+    assert len(kept) == end - start
+    assert len(decoded) < stream.skip_frames + (end - start) + 3 * 1152, "encoded on through the image"
+    if rate == output_rate:
+        reference = _reference(ffmpeg, source)[start:end]
+        span = range(1000, 1000 + 2048)
+        energy = sum(reference[index] ** 2 for index in span)
+        assert sum(kept[index] * reference[index] for index in span) / energy > 0.8, "not sample-aligned"
 
 
 @pytest.mark.parametrize("sample_format", ["s16", "s32"])
@@ -207,6 +273,366 @@ def test_weak_connection_fallback_keeps_the_timeline_exact(
     )
     energy = sum(reference[start + index] ** 2 for index in range(1000, 1000 + window))
     assert correlation / energy > 0.8, "the fallback is not sample-aligned with the source"
+
+
+# Owner decision (2026-12-08): compressed streaming, PCM only as a fallback. A whole lossless file
+# that is not FLAC streams as FLAC encoded on the fly; ffmpeg has no Monkey's Audio encoder, so APE is
+# covered by its path selection in test_playback_encoded_selection.py.
+LOSSLESS_SOURCES = {
+    "wav": ("-c:a", "pcm_s16le"),
+    "aiff": ("-c:a", "pcm_s16be"),
+    "wv": ("-c:a", "wavpack"),
+    "tta": ("-c:a", "tta"),
+    "m4a": ("-c:a", "alac"),
+}
+LOSSY_SOURCES = {
+    "ogg": ("-c:a", "libvorbis", "-q:a", "6"),
+    "opus": ("-c:a", "libopus", "-b:a", "128k"),
+    "aac.m4a": ("-c:a", "aac", "-b:a", "192k"),
+}
+PCM_BYTES_PER_SECOND = 44_100 * 8
+STEP_BITS_PER_SECOND = {"320": 320_000, "192": 192_000, "128": 128_000}
+
+
+def _assert_aligned(kept: array, reference: array, label: str) -> None:
+    span = range(1000, 1000 + 2048)
+    energy = sum(reference[index] ** 2 for index in span)
+    assert sum(kept[index] * reference[index] for index in span) / energy > 0.8, f"{label}: not sample-aligned"
+
+
+def _bytes_per_second(payload: bytes, frames: int, rate: int) -> float:
+    return len(payload) / (frames / rate)
+
+
+@pytest.mark.parametrize("suffix", LOSSLESS_SOURCES)
+@pytest.mark.parametrize("fraction", [0, 0.37])
+def test_a_whole_lossless_file_streams_as_flac_keeping_every_sample(
+    tools, decode_with_client, tmp_path, suffix, fraction
+):
+    ffmpeg, _node = tools
+    source = tmp_path / f"source.{suffix}"
+    _generate(ffmpeg, source, 44_100, "-ac", "2", *LOSSLESS_SOURCES[suffix])
+    reference = _reference(ffmpeg, source)
+    start = int(len(reference) * fraction)
+    stream, payload = _read_stream(_open_command(source, start, 44_100))
+    assert stream.codec == "flac"
+    assert stream.total_frames == len(reference) - start
+    _assert_exact(decode_with_client("flac", payload, tmp_path), reference[start:], f"{suffix} at {start}")
+    assert _bytes_per_second(payload, stream.total_frames, 44_100) < PCM_BYTES_PER_SECOND / 2, "not well below PCM"
+
+
+# FFmpeg's FLAC encoder refuses fewer than 16 samples: a start in a file's last few samples once
+# failed its stream (owner decision, 2026-12-08: raw audio, which played them, is never sent).
+@pytest.mark.parametrize("suffix", ["flac", "wav", "m4a"])
+@pytest.mark.parametrize("remaining", [1, 15])
+def test_a_start_in_a_lossless_files_last_samples_streams_exactly_them(
+    tools, decode_with_client, tmp_path, suffix, remaining
+):
+    ffmpeg, _node = tools
+    source = tmp_path / f"source.{suffix}"
+    _generate(ffmpeg, source, 44_100, "-ac", "2", *(("-c:a", "flac") if suffix == "flac" else LOSSLESS_SOURCES[suffix]))
+    reference = _reference(ffmpeg, source)
+    start = len(reference) - remaining
+    stream, payload = _read_stream(_open_command(source, start, 44_100))
+    assert stream.codec == "flac"
+    assert stream.total_frames == remaining
+    decoded = decode_with_client("flac", payload, tmp_path)
+    _assert_exact(decoded[:stream.total_frames], reference[start:], f"{suffix} at {start}")
+
+
+@pytest.mark.parametrize("suffix", ["wav", "wv"])
+@pytest.mark.parametrize("quality", STEP_BITS_PER_SECOND)
+def test_a_whole_lossless_file_steps_down_to_each_mp3_rate(
+    tools, decode_with_client, tmp_path, suffix, quality
+):
+    ffmpeg, _node = tools
+    source = tmp_path / f"source.{suffix}"
+    _generate(ffmpeg, source, 44_100, "-ac", "2", *LOSSLESS_SOURCES[suffix])
+    reference = _reference(ffmpeg, source)
+    start = 44_101
+    stream, payload = _read_stream(_open_command(source, start, 44_100), quality=quality)
+    assert stream.codec == "mp3"
+    assert stream.total_frames == len(reference) - start
+    decoded = decode_with_client("mp3", payload, tmp_path)
+    kept = decoded[stream.skip_frames:stream.skip_frames + stream.total_frames]
+    assert len(kept) == len(reference) - start
+    _assert_aligned(kept, reference[start:], f"{suffix} at {quality}")
+    assert _bytes_per_second(payload, stream.total_frames, 44_100) <= STEP_BITS_PER_SECOND[quality] / 8 * 1.05
+
+
+# Owner decision (2026-12-08): OGG, Opus and AAC stream as their own audio at the top step when the
+# client lists their codec, and as FLAC of their decoded audio when it does not.
+LOSSY_CODECS = {"ogg": "vorbis", "opus": "opus", "aac.m4a": "aac"}
+# Tones, not noise: AAC and WMA code noise bands as noise the decoder makes up afresh (AAC's PNS),
+# so noise never decodes the same twice from different starting points.
+TONES = (
+    "aevalsrc=0.3*sin(2*PI*(220+200*t)*t)+0.1*sin(2*PI*3000*t)"
+    "|0.3*sin(2*PI*(330+150*t)*t)+0.1*sin(2*PI*5000*t):s={rate}:d={seconds}"
+)
+
+
+def _generate_tones(ffmpeg: str, path: Path, rate: int, *encoding: str, seconds: int = 6) -> None:
+    subprocess.run(
+        [ffmpeg, "-y", "-loglevel", "error", "-f", "lavfi", "-i", TONES.format(rate=rate, seconds=seconds),
+         *encoding, str(path)],
+        check=True,
+    )
+
+
+def _lossy_rate(suffix: str) -> int:
+    return 48_000 if suffix == "opus" else 44_100
+
+
+def _web_decode(tools, codec: str, payload: bytes, work: Path) -> array:
+    """The web client's decode of a stream; the Android app does not list these codecs yet."""
+    ffmpeg, node = tools
+    if codec == "aac":
+        # The web client decodes AAC with the browser's own decoder (WebCodecs), which Node lacks;
+        # FFmpeg's decoder, the one Chromium uses, stands in for it on the same ADTS bytes.
+        decoded = subprocess.run(
+            [ffmpeg, "-loglevel", "error", "-f", "aac", "-i", "pipe:0", "-f", "f32le",
+             "-af", "pan=mono|c0=c0", "-c:a", "pcm_f32le", "pipe:1"],
+            input=payload, check=True, capture_output=True,
+        ).stdout
+    else:
+        bytes_path = work / "stream.bin"
+        output_path = work / "decoded.f32"
+        bytes_path.write_bytes(payload)
+        request_json = {"codec": codec, "bytesPath": str(bytes_path), "outputPath": str(output_path)}
+        subprocess.run([node, str(DECODER_SCRIPT)], input=json.dumps(request_json).encode(),
+                       check=True, capture_output=True)
+        decoded = output_path.read_bytes()
+    samples = array("f")
+    samples.frombytes(decoded)
+    return samples
+
+
+@pytest.mark.parametrize("suffix", LOSSY_SOURCES)
+@pytest.mark.parametrize("fraction", [0, 0.37])
+def test_a_lossy_file_streams_its_own_audio_when_the_client_decodes_it(tools, tmp_path, suffix, fraction):
+    ffmpeg, _node = tools
+    codec = LOSSY_CODECS[suffix]
+    rate = _lossy_rate(suffix)
+    source = tmp_path / f"source.{suffix}"
+    _generate_tones(ffmpeg, source, rate, *LOSSY_SOURCES[suffix])
+    reference = _reference(ffmpeg, source)
+    start = int(len(reference) * fraction)
+    stream, payload = _read_stream(
+        _open_command(source, start, rate), codecs=frozenset({"mp3", "flac", codec})
+    )
+    assert stream.codec == codec
+    assert stream.total_frames == len(reference) - start
+    decoded = _web_decode(tools, codec, payload, tmp_path)
+    kept = decoded[stream.skip_frames:stream.skip_frames + stream.total_frames]
+    _assert_exact(kept, reference[start:], f"{suffix} at {start}")
+    # Its own bytes from about the start, nothing re-encoded: no more than the part of the file it
+    # plays, plus the headers and the page or frames decoded before the start.
+    assert len(payload) <= source.stat().st_size * (1 - fraction) + 8 * 1024, "nothing re-encoded"
+
+
+@pytest.mark.parametrize("suffix", LOSSY_SOURCES)
+def test_a_long_lossy_file_seeks_into_its_own_audio_reading_only_near_the_target(tools, tmp_path, suffix):
+    ffmpeg, _node = tools
+    codec = LOSSY_CODECS[suffix]
+    rate = _lossy_rate(suffix)
+    source = tmp_path / f"long.{suffix}"
+    _generate_tones(ffmpeg, source, rate, *LOSSY_SOURCES[suffix], seconds=90)
+    reference = _reference(ffmpeg, source)
+    start = int(len(reference) * 0.81)
+    stream, payload = _read_stream(
+        _open_command(source, start, rate), codecs=frozenset({"mp3", "flac", codec})
+    )
+    decoded = _web_decode(tools, codec, payload, tmp_path)
+    _assert_exact(decoded[stream.skip_frames:stream.skip_frames + stream.total_frames], reference[start:], suffix)
+    # The last 19% of the file, its headers and at most a page (a second, as FFmpeg writes Ogg) or
+    # two frames before the target; AAC frames travel as ADTS, 7 bytes each more.
+    size = source.stat().st_size
+    assert len(payload) <= size * 0.19 * 1.06 + size / 90 * 1.2 + 8 * 1024
+
+
+# Owner decision (2026-12-09): WavPack and TTA stream as their own bytes at the top step to a client
+# that decodes them (ALAC and APE stay FLAC of their audio). A start inside the file begins at the
+# WavPack block or TTA frame holding it, so the client keeps every source sample.
+OWN_LOSSLESS_SOURCES = {
+    "wv-s16": ("wv", "wavpack", ("-ac", "2", "-c:a", "wavpack", "-sample_fmt", "s16p")),
+    "wv-s32": ("wv", "wavpack", ("-ac", "2", "-c:a", "wavpack", "-sample_fmt", "s32p")),
+    "wv-mono": ("wv", "wavpack", ("-ac", "1", "-c:a", "wavpack")),
+    "tta-s16": ("tta", "tta", ("-ac", "2", "-c:a", "tta", "-sample_fmt", "s16")),
+    "tta-s24": ("tta", "tta", ("-ac", "2", "-c:a", "tta", "-sample_fmt", "s32")),
+}
+
+
+def _generate_noise(ffmpeg: str, path: Path, seconds: int, *encoding: str) -> None:
+    noise = f"anoisesrc=color=pink:amplitude=0.3:duration={seconds}:sample_rate=44100:seed=7"
+    subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-f", "lavfi", "-i", noise, *encoding, str(path)], check=True)
+
+
+@pytest.mark.parametrize("variant", OWN_LOSSLESS_SOURCES)
+@pytest.mark.parametrize("fraction", [0, 0.37, 0.97])
+def test_a_wavpack_or_tta_file_streams_its_own_bytes_keeping_every_sample(tools, tmp_path, variant, fraction):
+    ffmpeg, _node = tools
+    suffix, codec, encoding = OWN_LOSSLESS_SOURCES[variant]
+    source = tmp_path / f"source.{suffix}"
+    _generate_noise(ffmpeg, source, 6, *encoding)
+    reference = _reference(ffmpeg, source)
+    start = int(len(reference) * fraction)
+    stream, payload = _read_stream(_open_command(source, start, 44_100), codecs=frozenset({"mp3", "flac", codec}))
+    assert stream.codec == codec
+    assert stream.total_frames == len(reference) - start
+    decoded = _web_decode(tools, codec, payload, tmp_path)
+    _assert_exact(decoded[stream.skip_frames:stream.skip_frames + stream.total_frames], reference[start:], variant)
+    # Its own bytes from the block or frame holding the start (a second at most), and a header.
+    assert len(payload) <= source.stat().st_size * (1 - fraction) + source.stat().st_size / 6 + 8 * 1024
+
+
+@pytest.mark.parametrize("suffix, codec", [("wv", "wavpack"), ("tta", "tta")])
+@pytest.mark.parametrize("remaining", [1, 15])
+def test_a_start_in_a_wavpack_or_tta_files_last_samples_streams_exactly_them(
+    tools, tmp_path, suffix, codec, remaining
+):
+    ffmpeg, _node = tools
+    source = tmp_path / f"source.{suffix}"
+    _generate_noise(ffmpeg, source, 6, "-ac", "2", "-c:a", codec)
+    reference = _reference(ffmpeg, source)
+    start = len(reference) - remaining
+    stream, payload = _read_stream(_open_command(source, start, 44_100), codecs=frozenset({"mp3", "flac", codec}))
+    assert (stream.codec, stream.total_frames) == (codec, remaining)
+    decoded = _web_decode(tools, codec, payload, tmp_path)
+    _assert_exact(decoded[stream.skip_frames:stream.skip_frames + stream.total_frames], reference[start:], suffix)
+
+
+@pytest.mark.parametrize("suffix, codec", [("wv", "wavpack"), ("tta", "tta")])
+def test_a_long_wavpack_or_tta_file_seeks_reading_only_near_the_target(tools, tmp_path, monkeypatch, suffix, codec):
+    from music_app.services import playback_own_lossless
+
+    ffmpeg, _node = tools
+    source = tmp_path / f"long.{suffix}"
+    _generate_noise(ffmpeg, source, 300, "-ac", "2", "-c:a", codec)
+    reference = _reference(ffmpeg, source)
+    start = int(len(reference) * 0.81)
+    read_bytes = []
+    real_read_block = playback_own_lossless._read_block
+
+    def counted_read_block(source_file, offset, length):
+        data = real_read_block(source_file, offset, length)
+        read_bytes.append(len(data))
+        return data
+
+    monkeypatch.setattr(playback_own_lossless, "_read_block", counted_read_block)
+    stream, payload = _read_stream(_open_command(source, start, 44_100), codecs=frozenset({"mp3", "flac", codec}))
+    decoded = _web_decode(tools, codec, payload, tmp_path)
+    _assert_exact(decoded[stream.skip_frames:stream.skip_frames + stream.total_frames], reference[start:], suffix)
+    # Finding the start reads a few blocks of the file, never the file up to it.
+    assert sum(read_bytes) <= 4 * 1024 * 1024 < source.stat().st_size * 0.81
+
+
+def test_a_wavpack_or_tta_file_streams_flac_to_a_client_without_its_decoder(tools, tmp_path):
+    ffmpeg, _node = tools
+    for suffix in ("wv", "tta"):
+        source = tmp_path / f"source.{suffix}"
+        _generate_noise(ffmpeg, source, 6, "-ac", "2", *LOSSLESS_SOURCES[suffix])
+        stream, _payload = _read_stream(_open_command(source, 1000, 44_100))
+        assert stream.codec == "flac", suffix
+
+
+@pytest.mark.parametrize("quality", ["320", "128"])
+def test_a_wavpack_file_steps_down_to_mp3_when_the_client_decodes_wavpack(tools, tmp_path, quality):
+    ffmpeg, _node = tools
+    source = tmp_path / "source.wv"
+    _generate_noise(ffmpeg, source, 6, "-ac", "2", "-c:a", "wavpack")
+    stream, _payload = _read_stream(
+        _open_command(source, 1000, 44_100), quality=quality, codecs=frozenset({"mp3", "flac", "wavpack"})
+    )
+    assert stream.codec == "mp3"
+
+
+# FFmpeg's WMA decode from a later sample is a few thousand samples off its decode from the start,
+# on the PCM path as well: WMA is held to the start here.
+@pytest.mark.parametrize(
+    "suffix, fraction", [*((suffix, fraction) for suffix in LOSSY_SOURCES for fraction in (0, 0.37)), ("wma", 0)]
+)
+def test_a_lossy_file_streams_flac_of_its_audio_when_the_client_lacks_its_decoder(
+    tools, decode_with_client, tmp_path, suffix, fraction
+):
+    ffmpeg, _node = tools
+    rate = _lossy_rate(suffix)
+    source = tmp_path / f"source.{suffix}"
+    encoding = ("-c:a", "wmav2", "-b:a", "192k") if suffix == "wma" else LOSSY_SOURCES[suffix]
+    _generate_tones(ffmpeg, source, rate, *encoding)
+    reference = _reference(ffmpeg, source)
+    start = int(len(reference) * fraction)
+    stream, payload = _read_stream(_open_command(source, start, rate))
+    assert stream.codec == "flac", "FLAC of the decoded audio, never MP3"
+    decoded = decode_with_client("flac", payload, tmp_path)
+    kept = decoded[stream.skip_frames:stream.skip_frames + stream.total_frames]
+    # A length read from the header may overshoot the decode by the encoder's priming; silence pads it.
+    assert 0 <= len(kept) - (len(reference) - start) <= 2112
+    _assert_exact(kept[:len(reference) - start], reference[start:], f"{suffix} at {start}")
+
+
+@pytest.mark.parametrize("quality, codec", [("320", "aac"), ("192", "aac"), ("128", "mp3")])
+def test_a_lossy_file_steps_down_to_mp3_only_below_its_own_bitrate(tools, tmp_path, quality, codec):
+    ffmpeg, _node = tools
+    source = tmp_path / "source.aac.m4a"
+    _generate_tones(ffmpeg, source, 44_100, *LOSSY_SOURCES["aac.m4a"])
+    stream, payload = _read_stream(
+        _open_command(source, 0, 44_100), quality=quality, codecs=frozenset({"mp3", "flac", "aac"})
+    )
+    assert stream.codec == codec
+    if codec == "mp3":
+        assert _bytes_per_second(payload, stream.total_frames, 44_100) <= STEP_BITS_PER_SECOND[quality] / 8 * 1.05
+
+
+@pytest.mark.parametrize("quality", ["192", "128"])
+def test_an_mp3_steps_down_only_below_its_own_bitrate(tools, decode_with_client, tmp_path, quality):
+    ffmpeg, _node = tools
+    source = tmp_path / "source.mp3"
+    _generate(ffmpeg, source, 44_100, *MP3_VARIANTS["cbr-320"][1])
+    reference = _reference(ffmpeg, source)
+    start = 44_101
+    stream, payload = _read_stream(_open_command(source, start, 44_100), quality=quality)
+    assert stream.codec == "mp3"
+    assert stream.total_frames == len(reference) - start
+    decoded = decode_with_client("mp3", payload, tmp_path)
+    kept = decoded[stream.skip_frames:stream.skip_frames + stream.total_frames]
+    assert len(kept) == len(reference) - start
+    _assert_aligned(kept, reference[start:], f"mp3 at {quality}")
+    assert _bytes_per_second(payload, stream.total_frames, 44_100) <= STEP_BITS_PER_SECOND[quality] / 8 * 1.05
+
+
+@pytest.mark.parametrize("quality", ["original", "320", "192"])
+def test_an_mp3_is_never_transcoded_up(tools, tmp_path, quality):
+    ffmpeg, _node = tools
+    source = tmp_path / "source.mp3"
+    _generate(ffmpeg, source, 44_100, "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k")
+    stream, payload = _read_stream(_open_command(source, 0, 44_100), quality=quality)
+    assert stream.codec == "mp3"
+    assert payload in source.read_bytes(), "its own bytes, untouched"
+
+
+def test_a_whole_lossless_file_streams_as_flac_to_a_client_that_lists_no_codecs(tools, decode_with_client, tmp_path):
+    # Owner decision (2026-12-08): raw audio is never sent; every client decodes FLAC.
+    ffmpeg, _node = tools
+    source = tmp_path / "source.wav"
+    _generate(ffmpeg, source, 44_100, "-ac", "2", *LOSSLESS_SOURCES["wav"])
+    reference = _reference(ffmpeg, source)
+    stream, payload = _read_stream(_open_command(source, 0, 44_100), codecs=frozenset())
+    assert stream.codec == "flac"
+    _assert_exact(decode_with_client("flac", payload, tmp_path), reference, "wav for a client listing no codecs")
+
+
+def test_a_file_whose_header_gives_no_length_streams_exactly_its_measured_length(tools, decode_with_client, tmp_path, monkeypatch):
+    from music_app.services import playback_encoded
+
+    ffmpeg, _node = tools
+    source = tmp_path / "source.wv"
+    _generate(ffmpeg, source, 44_100, "-ac", "2", *LOSSLESS_SOURCES["wv"])
+    reference = _reference(ffmpeg, source)
+    monkeypatch.setattr(playback_encoded, "read_native_audio", lambda _path, **_kwargs: ("wavpack", 44_100, None))
+    stream, payload = _read_stream(_open_command(source, 0, 44_100))
+    assert stream.codec == "flac"
+    assert stream.total_frames == len(reference)
+    _assert_exact(decode_with_client("flac", payload, tmp_path), reference, "measured length")
 
 
 def test_flac_header_omits_cover_art_but_keeps_stream_details(tools, tmp_path):
@@ -293,3 +719,94 @@ def test_untagged_album_halves_decode_with_bounded_padding_at_their_join(
     assert trailing <= max_edge_frames
     content = incoming[leading:leading + 480]
     assert max(abs(sample) for sample in content) > 0.05, "real content follows the padding at once"
+
+
+# Owner decision (2026-12-09): the playing song changes step mid-song. The web client plays the old
+# step's stream up to a splice frame and the new step's stream, opened at that frame, from it. Each
+# stream's own priming (the LAME encoder delay, Opus pre-skip, AAC priming) is cut by `skip_frames`,
+# so the joined audio keeps every sample on its frame with no crossfade: these cases prove that the
+# join is as close to the source as each step is anywhere else.
+SPLICE_SOURCES = {
+    "flac": (44_100, None, ("-ac", "2", "-c:a", "flac")),
+    "opus": (48_000, "opus", ("-ac", "2", "-c:a", "libopus", "-b:a", "192k")),
+    "aac.m4a": (44_100, "aac", ("-ac", "2", "-c:a", "aac", "-b:a", "256k")),
+}
+SPLICE_STEPS = [
+    ("flac", "original", "320"),
+    ("flac", "320", "128"),
+    ("flac", "128", "320"),
+    ("flac", "320", "original"),
+    ("opus", "original", "128"),
+    ("opus", "128", "original"),
+    ("aac.m4a", "original", "128"),
+    ("aac.m4a", "128", "original"),
+]
+# Off any codec frame or block boundary.
+SPLICE_SECONDS = 2.3
+# An MP3 encoder's first few milliseconds miss the source by up to about -60 dBFS, at every start and
+# seek alike; below this a join needs no crossfade.
+SPLICE_START_ERROR = 1e-3
+
+
+def _stream_audio(tools, source: Path, rate: int, codecs: frozenset[str], quality: str, start: int, work: Path):
+    stream, payload = _read_stream(_open_command(source, start, rate), quality=quality, codecs=codecs)
+    decoded = _web_decode(tools, stream.codec, payload, work)
+    return stream.codec, decoded[stream.skip_frames:stream.skip_frames + stream.total_frames]
+
+
+def _rms_error(samples: array, reference: array, start: int, length: int) -> float:
+    span = range(start, start + length)
+    return (sum((samples[index] - reference[index]) ** 2 for index in span) / length) ** 0.5
+
+
+@pytest.mark.parametrize("suffix, before, after", SPLICE_STEPS)
+def test_a_step_switch_joins_the_two_streams_on_the_exact_splice_sample(tools, tmp_path, suffix, before, after):
+    ffmpeg, _node = tools
+    rate, own_codec, encoding = SPLICE_SOURCES[suffix]
+    source = tmp_path / f"source.{suffix}"
+    _generate_tones(ffmpeg, source, rate, *encoding)
+    reference = _reference(ffmpeg, source)
+    codecs = frozenset({"mp3", "flac", *((own_codec,) if own_codec else ())})
+    splice = int(rate * SPLICE_SECONDS) + 37
+    first_codec, first = _stream_audio(tools, source, rate, codecs, before, 0, tmp_path)
+    second_codec, second = _stream_audio(tools, source, rate, codecs, after, splice, tmp_path)
+    assert (first_codec == "mp3") == (before != "original") and (second_codec == "mp3") == (after != "original")
+    joined = first[:splice] + second
+    label = f"{suffix} {before}->{after}"
+    # As every transcode of an AAC file: a header's length may overshoot by its priming, padded silent.
+    overshoot = 2_112 if suffix == "aac.m4a" and second_codec == "mp3" else 0
+    assert 0 <= len(joined) - len(reference) <= overshoot, f"{label}: eaten or extra samples"
+    # Each side of the join is on its source sample: lag 0 matches the source best.
+    for side, start in (("before", splice - 1_024), ("after", splice)):
+        span = range(start, start + 1_024)
+        energy = sum(reference[index] ** 2 for index in span)
+        lags = {lag: sum(joined[index] * reference[index + lag] for index in span) / energy for lag in range(-3, 4)}
+        assert max(lags, key=lags.get) == 0 and lags[0] > 0.9, f"{label} {side} the splice: {lags}"
+    # The join is no further from the source than either step is a second away from it: no click.
+    near = _rms_error(joined, reference, splice - 256, 512)
+    away = max(
+        _rms_error(joined, reference, splice - rate, 512),
+        _rms_error(joined, reference, splice + rate, 512),
+    )
+    assert near <= max(away * 1.5, SPLICE_START_ERROR), f"{label}: the join is off by {near}, elsewhere {away}"
+
+
+# An MP3 encoder starts cold: its first milliseconds miss the source by far more than the rest of its
+# stream (FFmpeg 9.0.2's LAME by more than SPLICE_START_ERROR). A step opened mid-song is encoded from
+# a little earlier and the client skips that pre-roll with the encoder delay, so from its first kept
+# sample it is as close to the source as a second later, as the join of a step switch needs.
+@pytest.mark.parametrize("suffix, quality", [("flac", "320"), ("flac", "128"), ("opus", "320"), ("aac.m4a", "320")])
+def test_an_mp3_step_opened_mid_song_is_as_close_to_the_source_from_its_first_kept_sample(
+    tools, tmp_path, suffix, quality
+):
+    ffmpeg, _node = tools
+    rate, _own_codec, encoding = SPLICE_SOURCES[suffix]
+    source = tmp_path / f"source.{suffix}"
+    _generate_tones(ffmpeg, source, rate, *encoding)
+    start = int(rate * SPLICE_SECONDS) + 37
+    reference = _reference(ffmpeg, source)[start:]
+    codec, audio = _stream_audio(tools, source, rate, frozenset({"mp3", "flac"}), quality, start, tmp_path)
+    assert codec == "mp3"
+    first = _rms_error(audio, reference, 0, 256)
+    later = _rms_error(audio, reference, rate, 256)
+    assert first <= later * 1.5, f"{suffix} at {quality} opened at {start}: first samples off by {first}, a second later {later}"

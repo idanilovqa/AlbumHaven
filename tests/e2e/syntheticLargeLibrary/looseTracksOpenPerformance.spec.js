@@ -14,9 +14,9 @@ import { startRequestTimeline } from '../helpers/requestTimeline.js';
 const LIBRARY_LOOSE_TRACKS = 926;
 const ARTIST = 'Synthetic Scale Artist 0020';
 const ARTIST_LOOSE_TRACKS = 154;
+// The library-wide list is read 200 rows at a time (owner, 2026-12-08); its header always names all 926 (2026-12-11).
+const LIBRARY_PAGE_ROWS = 200;
 const LIBRARY_SUMMARY = `${LIBRARY_LOOSE_TRACKS} tracks`;
-// The library-wide list's first answer (loose_track_store.LIST_PAGE_SIZE, migration 0373).
-const FIRST_PAGE_ROWS = 50;
 const ARTIST_SUMMARY = `${ARTIST_LOOSE_TRACKS} tracks · ${ARTIST} and family`;
 // The main-thread freeze guard the synthetic-large interaction targets share.
 const MAX_INTERACTION_LONG_TASK_MS = 200;
@@ -57,17 +57,21 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
     });
 
-    await stepLogger.step('Open library-wide Loose Tracks to its first rows', async () => {
+    await stepLogger.step('Open library-wide Loose Tracks to its first page of rows under the whole total', async () => {
       await artistPageSettingsActions.prepareLibraryWideNonAlbumTracks();
+      // The time is to the first page's 200 rows, under a header that already names all 926.
       await timedOpen(
         'libraryWideOpenMs',
         page,
         () => artistPageSettingsActions.clickLibraryWideNonAlbumTracks(),
-        () => artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY }),
-        // The freeze guard watches until the first page is in the page (0373: later pages come as it scrolls);
-        // the time is to the first rows.
-        () => artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY, rowCount: FIRST_PAGE_ROWS }),
+        () => artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY, rowCount: LIBRARY_PAGE_ROWS }),
       );
+    });
+
+    await stepLogger.step('Scrolling reads the rest until all 926 rows are in the page, the header naming 926 throughout', async () => {
+      await artistPageSettingsActions.scrollNonAlbumTracksUntilRows({
+        summary: LIBRARY_SUMMARY, rowCount: LIBRARY_LOOSE_TRACKS,
+      });
     });
 
     await stepLogger.step('Leave and reopen library-wide Loose Tracks', async () => {
@@ -78,8 +82,8 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
         page,
         () => artistPageSettingsActions.clickLibraryWideNonAlbumTracks(),
         () => artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY }),
-        // The freeze guard watches until the first page is in the page; the time is to the first rows.
-        () => artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY, rowCount: FIRST_PAGE_ROWS }),
+        // The freeze guard watches until every row is in the page; the time is to the first rows.
+        () => artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY, rowCount: LIBRARY_LOOSE_TRACKS }),
       );
       await artistPageSettingsActions.closeNonAlbumTracks();
     });
@@ -133,84 +137,44 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
     }
     looseTracksOpenLocalReport.recordContractCompletion();
   });
-});
 
-test.describe('FTC-LOOSE-PAGE-001 synthetic-large library-wide Loose Tracks pages', () => {
-  test('every loose track is reachable by scrolling, once, numbered in order, under whole-list counts', async ({
+  // Owner (2026-12-11): the list stays read 200 rows at a time, and its header names the whole list, never the rows
+  // read so far: after each page, across a reopen that keeps the pages read, and once every row is in.
+  test('FTC-LOOSE-PAGES-001 the library-wide Loose Tracks header names all 926 while its pages load', async ({
     artistPageSettingsActions,
     galleryActions,
     navigationPanelActions,
     page,
     stepLogger,
   }) => {
-    requirePostgresRuntimeEnv('the Loose Tracks paging case');
-    test.setTimeout(420000);
-    const settings = artistPageSettingsActions.artistPageSettings;
-    const looseRequests = [];
-    page.on('request', (request) => {
-      const url = new URL(request.url());
-      if (url.pathname === '/library/loose-tracks') looseRequests.push(url);
-    });
-    const sectionCounts = async () => (await settings.nonAlbumTrackSectionCounts.allTextContents()).map((text) => Number(/^(\d+)/.exec(text.trim())?.[1]));
-    const rowNumbers = async () => (await settings.nonAlbumNumberCells.allTextContents())
-      .map((text) => Number(text.trim()));
-    // The page chrome names the list, and its first row starts fully below the page header (nothing clipped).
-    const expectListTopUnobscured = async () => {
-      await expect(page.getByRole('heading', { name: 'Loose Tracks', exact: true })).toBeVisible();
-      await expect(settings.nonAlbumTracksSubtitle).toHaveText(LIBRARY_SUMMARY);
-      const firstRow = settings.nonAlbumTrackRows.first();
-      await expect(firstRow).toBeInViewport({ ratio: 1 });
-      const [header, row] = await Promise.all([settings.nonAlbumPageHeader.boundingBox(), firstRow.boundingBox()]);
-      expect(row.y, JSON.stringify({ header, row })).toBeGreaterThanOrEqual(header.y + header.height - 1);
-    };
-
-    await stepLogger.step('Open library-wide Loose Tracks: the first page, under every section\'s whole count', async () => {
+    requirePostgresRuntimeEnv('the paged Loose Tracks header case');
+    await stepLogger.step('Open library-wide Loose Tracks: its first page under the whole total', async () => {
       await galleryActions.goto('/');
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
-      await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
-      await artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY, rowCount: FIRST_PAGE_ROWS });
-      const counts = await sectionCounts();
-      expect(counts.every((count) => count > 0)).toBe(true);
-      expect(counts.reduce((sum, count) => sum + count, 0)).toBe(LIBRARY_LOOSE_TRACKS);
-      await expect(settings.looseTracksSectionEnds.first()).toBeAttached();
-      await expectListTopUnobscured();
-      expect(await rowNumbers()).toEqual(Array.from({ length: FIRST_PAGE_ROWS }, (_, index) => index + 1));
+      await artistPageSettingsActions.prepareLibraryWideNonAlbumTracks();
+      await artistPageSettingsActions.clickLibraryWideNonAlbumTracks();
+      await artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY, rowCount: LIBRARY_PAGE_ROWS });
     });
 
-    await stepLogger.step('Scroll to the end: every loose track arrives once, in order', async () => {
-      await artistPageSettingsActions.scrollLooseTracksToEnd(LIBRARY_LOOSE_TRACKS);
-      expect(await rowNumbers()).toEqual(Array.from({ length: LIBRARY_LOOSE_TRACKS }, (_, index) => index + 1));
-      // parity-check: allow-read-only-measurement-evaluate -- read each row's track path at once
-      const paths = await settings.nonAlbumTrackRows.evaluateAll((rows) => (
-        rows.map((row) => row.getAttribute('data-track-row-path'))));
-      expect(new Set(paths).size).toBe(LIBRARY_LOOSE_TRACKS);
-      // Each section holds exactly the rows its heading counts.
-      const counts = await sectionCounts();
-      for (const [index, count] of counts.entries()) {
-        await expect(settings.nonAlbumTrackSectionRows(index))
-          .toHaveCount(count);
-      }
-      // The last row shows whole inside the window.
-      const lastRow = settings.nonAlbumTrackRows.last();
-      await lastRow.scrollIntoViewIfNeeded();
-      await expect(lastRow).toBeInViewport({ ratio: 1 });
-      await expect(settings.nonAlbumTracksSubtitle).toHaveText(LIBRARY_SUMMARY);
+    await stepLogger.step('Scrolling reads one more page; the header still names 926', async () => {
+      await artistPageSettingsActions.scrollNonAlbumTracksUntilRows({
+        summary: LIBRARY_SUMMARY, rowCount: 2 * LIBRARY_PAGE_ROWS,
+      });
     });
 
-    await stepLogger.step('Each later page was asked once, by its section and position', async () => {
-      const later = looseRequests.filter((url) => url.searchParams.has('section'));
-      expect(later.length).toBeGreaterThanOrEqual(Math.ceil((LIBRARY_LOOSE_TRACKS - FIRST_PAGE_ROWS) / FIRST_PAGE_ROWS));
-      const positions = later.map((url) => `${url.searchParams.get('section')}|${url.searchParams.get('after') || ''}`);
-      expect(new Set(positions).size).toBe(positions.length);
-      expect(later.every((url) => !url.searchParams.has('q'))).toBe(true);
+    await stepLogger.step('A reopen keeps the pages read and names 926', async () => {
+      await artistPageSettingsActions.closeNonAlbumTracks();
+      await artistPageSettingsActions.prepareLibraryWideNonAlbumTracks();
+      await artistPageSettingsActions.clickLibraryWideNonAlbumTracks();
+      await artistPageSettingsActions.waitForNonAlbumTracksShown({
+        summary: LIBRARY_SUMMARY, rowCount: 2 * LIBRARY_PAGE_ROWS,
+      });
     });
 
-    await stepLogger.step('Scroll back to the top: the first row shows whole below the header, nothing reloaded', async () => {
-      const requestsBefore = looseRequests.length;
-      await settings.nonAlbumTrackRows.first().scrollIntoViewIfNeeded();
-      await expectListTopUnobscured();
-      await expect(settings.nonAlbumTrackRows).toHaveCount(LIBRARY_LOOSE_TRACKS);
-      expect(looseRequests.length).toBe(requestsBefore);
+    await stepLogger.step('Scrolling reads the rest until every row is in; the header names 926 throughout', async () => {
+      await artistPageSettingsActions.scrollNonAlbumTracksUntilRows({
+        summary: LIBRARY_SUMMARY, rowCount: LIBRARY_LOOSE_TRACKS,
+      });
     });
   });
 });

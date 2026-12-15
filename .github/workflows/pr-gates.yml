@@ -776,7 +776,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "pg_basebackup for worker $worker failed with exit code $LASTEXITCODE." }
             $env:PGPASSWORD = $null
             & "$env:PGBIN\pg_ctl.exe" -D "$root\data" -l "$root\server.log" -o "-p $port -c listen_addresses=127.0.0.1" -w start
-            if ($LASTEXITCODE -ne 0) { throw "pg_ctl start for worker $worker failed with exit code $LASTEXITCODE." }
+            if ($LASTEXITCODE -ne 0) {
+              Get-ChildItem -Path "$root\server.log", "$root\data\log" -File -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 40 }
+              throw "pg_ctl start for worker $worker failed with exit code $LASTEXITCODE."
+            }
             [IO.File]::AppendAllLines($env:PGPASSFILE, [string[]]($servicePgpass | ForEach-Object { $_ -replace "^127\.0\.0\.1:${servicePort}:", "127.0.0.1:${port}:" }), [Text.UTF8Encoding]::new($false))
             $values = [ordered]@{}
             foreach ($name in $serviceUrls) {

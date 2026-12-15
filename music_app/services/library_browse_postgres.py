@@ -52,6 +52,7 @@ from music_app.services.gallery_scope import (
     normalize_visible_categories,
 )
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members
+from music_app.services.artist_credit_parts import credit_artists_sql
 from music_app.services.library_inventory_postgres import (
     MAX_NON_ALBUM_CANDIDATE_LIMIT,
     PostgresLibraryInventoryRepository,
@@ -11688,7 +11689,8 @@ _ALBUM_RELEASE_COLUMN = """(
                'original_year', decision.original_year, 'edition_year', decision.edition_year,
                'primary_type', release_group.primary_type, 'secondary_types', release_group.secondary_types,
                'artist_credit', release.artist_credit, 'local_title', album.title, 'release_title', release.title,
-               'group_title', release_group.title)
+               'group_title', release_group.title,
+               'credit_artists', """ + credit_artists_sql("release.artist_credit", "album.library_id") + """)
       from library.local_album_musicbrainz_releases decision
       join integration.musicbrainz_release_groups release_group
         on release_group.mbid = decision.release_group_mbid
@@ -11794,7 +11796,7 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
     """The album's MusicBrainz release decision for album details: where the main album
     ends (as the last main disc number), the release type and the track artists shown for
     tags that lost them. Display only; tags never change here."""
-    from music_app.services.musicbrainz_correction_display import credited_artist_name
+    from music_app.services.musicbrainz_correction_display import credit_links, credited_artist_name
     from music_app.services.musicbrainz_release_identity import release_type_label
 
     if not album_id:
@@ -11819,6 +11821,8 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
         "type_label": release_type_label(row.get("primary_type"), row.get("secondary_types")),
         "track_artists": [item for item in track_artists or [] if isinstance(item, Mapping) and item.get("artist")],
         "credited_artist": credited_artist_name(row.get("artist_credit")) if row["state"] == "release" else None,
+        # Each credited artist with its library gallery, for a credit of several (owner, 2026-12-15).
+        "credit_links": credit_links(row.get("artist_credit"), row.get("credit_artists")) if row["state"] == "release" else None,
         "alternative_titles": _alternative_album_titles(
             row.get("local_title"), (row.get("release_title"), row.get("group_title"))),
         # A remaster or remix year, shown beside the original year (musicbrainz_correction_display).

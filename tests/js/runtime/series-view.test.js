@@ -347,6 +347,7 @@ function seriesPage(href, view = {}) {
   context.state.view = { surface: { active: 'albums' }, query: '', selected_artist: '', payload_tier: 'full', ...view };
   context.closeTrackModal = () => {};
   for (const [file, name] of [['bootstrap-gallery-event-handlers.js', 'isMountedViewSettled'],
+    ['gallery-main-interactions.js', 'openLinkedGallery'], ['gallery-main-interactions.js', 'openArtistGallery'],
     ['gallery-main-interactions.js', 'openSeriesGallery'], ['gallery-main-interactions.js', 'openSeriesViewFromLocation']]) {
     vm.runInContext(functionSource(file, name), context);
   }
@@ -402,4 +403,17 @@ test('request capture: a Series view address opens its series once, and a shown 
   // An address without a series opens nothing.
   const plain = seriesPage('http://localhost/albums');
   assert.deepEqual(await seriesPass(plain, () => plain.context.openSeriesViewFromLocation()), []);
+});
+
+test('request capture: a credited artist link opens that artist\'s gallery once, and the artist already shown stays', async () => {
+  // Owner, 2026-12-15 (mock6): a card's or Album Details' credited name opens that artist's gallery in the Artists tree.
+  const shown = seriesPage('http://localhost/albums?artist=Ada%20North', { selected_artist: 'Ada North' });
+  assert.deepEqual(await seriesPass(shown, () => {
+    for (let click = 0; click < 3; click += 1) shown.context.openArtistGallery('Ada North');
+  }), []);
+  assert.equal(shown.context.state.ui.navigationTree, 'artists');
+  const page = seriesPage(`http://localhost/albums?series=${CENDREL}`, { selected_series: CENDREL });
+  assert.deepEqual((await seriesPass(page, () => page.context.openArtistGallery('Ben Sol'))).map(seriesRequestShape),
+    [['/view-data', null, 'Ben Sol']]);
+  assert.equal(page.context.state.ui.navigationTree, 'artists');
 });

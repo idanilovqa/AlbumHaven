@@ -9001,7 +9001,7 @@ test('a refreshed root window anchors on the section of the card on screen, not 
 });
 
 test('request capture: a series link requests its gallery once, also after a phone album page closes, and never the series already shown', async () => {
-  const id = 'js:runtime/gallery-main-interactions.js#openSeriesGallery';
+  const id = 'js:runtime/gallery-main-interactions.js#openLinkedGallery';
   const galleryMainPath = path.join(path.dirname(helperPath), 'gallery-main-interactions.js');
   const galleryMainSource = fs.readFileSync(galleryMainPath, 'utf8');
   const seriesView = {

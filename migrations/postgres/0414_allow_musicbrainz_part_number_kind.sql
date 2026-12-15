@@ -56,3 +56,9 @@ join library.local_album_musicbrainz_releases decision
   on decision.library_id = albums.library_id and decision.album_key = albums.album_key and decision.state = 'release'
 join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
 where decision.disc_position is not null or jsonb_array_length(releases.media) > 1;
+
+-- Credit links (owner, 2026-12-15): a card credited to several artists links each one to its gallery,
+-- found by its matched MusicBrainz artist, one keyed read per page of cards.
+create index if not exists local_artist_musicbrainz_matches_artist_idx
+  on library.local_artist_musicbrainz_matches (library_id, artist_mbid)
+  where state = 'matched';

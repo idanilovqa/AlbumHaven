@@ -6820,6 +6820,17 @@ function buildGalleryRatingHtml(config = {}) {
   return `<div class="${escapeHtml(className)}" data-rating-value="${value}" data-rating-maximum="${maximum}"><div class="stars" role="${ratingRole}" aria-label="${escapeHtml(config.label || `Rated ${value} out of ${maximum}`)}">${points}</div>${value ? `<div class="rating-text">${value}/${maximum}</div>` : ''}</div>`;
 }
 
+// A credit naming several artists (owner, 2026-12-15): each artist in the library is a text link to its
+// gallery, the joins text. Cards on phones pass links: false (a tap opens the album; Album Details has the links).
+function buildArtistCreditHtml(artist, credit, { links = true } = {}) {
+  const parts = Array.isArray(credit) ? credit.filter((part) => part?.name) : [];
+  if (parts.length < 2 || !links || typeof ButtonComponent === 'undefined') return escapeHtml(artist);
+  return parts.map((part) => `${part.artist
+    ? ButtonComponent.renderButton({ label: part.name, className: 'ui-text-link', title: `Show ${part.artist}`,
+      attributes: { 'data-open-artist': part.artist } })
+    : escapeHtml(part.name)}${escapeHtml(part.join || '')}`).join('');
+}
+
 function buildGalleryCardInfoHtml(config = {}) {
   const count = Math.max(0, Number(config.trackCount || 0));
   // J3: the artist's romanized name is hover text on desktop. On phones
@@ -6829,7 +6840,7 @@ function buildGalleryCardInfoHtml(config = {}) {
   const artist = String(config.artist ?? '').trim();
   const year = String(config.year ?? '').trim();
   const romanizedHtml = romanized && artist ? `<span class="gallery-artist-romanized gallery-card__romanized"> (${escapeHtml(romanized)})</span>` : '';
-  const metadata = `${artist ? `<span class="gallery-card__artist"><span data-gallery-metadata-text>${escapeHtml(artist)}${romanizedHtml}</span></span>` : ''}${year ? `<span class="gallery-card__year">${artist ? '· ' : ''}${escapeHtml(year)}</span>` : ''}`;
+  const metadata = `${artist ? `<span class="gallery-card__artist"><span data-gallery-metadata-text>${buildArtistCreditHtml(artist, config.artistCredit, { links: !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) })}${romanizedHtml}</span></span>` : ''}${year ? `<span class="gallery-card__year">${artist ? '· ' : ''}${escapeHtml(year)}</span>` : ''}`;
   // The album's MusicBrainz genre (approved A2), beside artist and year.
   const genre = String(config.genre || '').trim();
   // An album title's Latin form (0256): on phones a small dimmed line in parentheses under
@@ -7332,6 +7343,12 @@ function albumIdentityArtist(album) {
 // same-name artist's album shows its group, "Twin Name (Poland)" (D2 S2).
 function albumDisplayArtist(album) {
   return album?.display_artist || album?.musicbrainz_artist?.group_label || albumIdentityArtist(album);
+}
+
+// The shown artist's credit, each credited artist with its library gallery (owner, 2026-12-15): the server
+// sends it only while the shown artist is the release's credit.
+function albumDetailsArtistCredit(album) {
+  return album?.artist_credit_links || null;
 }
 
 // The romanized form of the album's original-script artist name (J3), or empty.
@@ -7895,7 +7912,11 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   if (variant === 'copy') {
     const title = escapeHtml(config.title || '');
     const subtitle = escapeHtml(config.subtitle || '');
-    const eyebrow = escapeHtml(config.eyebrow || '');
+    const eyebrowText = String(config.eyebrow || '');
+    // The phone identity's artist is its credit, each credited artist a link (owner, 2026-12-15).
+    const eyebrow = config.artistCredit && config.artist && eyebrowText.startsWith(config.artist)
+      ? `${buildArtistCreditHtml(config.artist, config.artistCredit)}${escapeHtml(eyebrowText.slice(config.artist.length))}`
+      : escapeHtml(eyebrowText);
     return `<header class="album-details-header" data-album-details-layout="classic_bar" data-album-details-variant="copy"><div class="album-details-header__identity"><div class="album-details-header__copy">${eyebrow ? `<div class="album-details-header__eyebrow">${eyebrow}</div>${buildAlbumDetailsRomanizedArtistHtml(config.eyebrowRomanized)}` : ''}<div class="album-details-header__primary-row">${leadingHtml}<h3 class="album-details-header__primary" id="${titleId}">${title}</h3></div><div class="album-details-header__secondary" id="${subtitleId}">${subtitle}</div></div></div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}</header>`;
   }
   const artistRomanized = String(config.artistRomanized || '').trim();
@@ -7904,9 +7925,10 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   const artistName = artistRomanized && config.artist
     ? `<span title="${escapeHtml(artistRomanized)}">${escapeHtml(artistParts.name)}</span>`
     : escapeHtml(artistParts.name);
-  const artist = artistParts.qualifier
+  const credited = Array.isArray(config.artistCredit) && config.artistCredit.length > 1;
+  const artist = credited ? buildArtistCreditHtml(config.artist, config.artistCredit) : (artistParts.qualifier
     ? `${artistName} <span class="album-details-header__aka">${escapeHtml(artistParts.qualifier)}</span>`
-    : artistName;
+    : artistName);
   // "Title (a.k.a. Other title)", dimmed, after the title and before the year.
   const alternatives = Array.isArray(config.alternativeTitles) ? config.alternativeTitles.filter(Boolean) : [];
   const album = `${escapeHtml(config.album || 'Album')}${alternatives.length
@@ -8205,6 +8227,7 @@ function syncMobileAlbumComposition(album) {
       const artist = albumDisplayArtist(album);
       identity.innerHTML = buildAlbumDetailsHeaderHtml({
         variant: 'copy', titleId: 'mobile-album-identity-title', subtitleId: 'mobile-album-identity-summary',
+        artist, artistCredit: albumDetailsArtistCredit(album),
         title: album.display_title || album.display_name || album.name || 'Album',
         eyebrow: centered ? [artist, albumShownYear(album)].filter(Boolean).join(' • ') : artist,
         eyebrowRomanized: albumDetailsRomanizedArtist(album),
@@ -11307,32 +11330,44 @@ function openGalleryArtistInfo(anchor) {
   if (overlay) openGalleryMainSurface(`artist:${artist}`, anchor, overlay, 'left');
 }
 
-// A SERIES or FEATURED IN link in album details opens that series' gallery (approved 1B, 4A),
-// in the Series tree.
-function openSeriesGallery(mbid) {
-  state.ui.navigationTree = 'series';
+// A link to a gallery from album details or a card: the gallery opens in its tree, closing Album Details
+// first. The gallery already shown stays: only its tree is brought up.
+function openLinkedGallery({ tree, shown, request }) {
+  state.ui.navigationTree = tree;
   const navigate = () => {
     const view = state.view || {};
-    // The series gallery already shown stays: only its tree is brought up.
-    if (resolveViewSurface(view) === 'albums' && resolveViewSeries(view) === mbid && isMountedViewSettled()) {
+    if (resolveViewSurface(view) === 'albums' && shown(view) && isMountedViewSettled()) {
       renderSidebar();
       return;
     }
     fetchAndRender(buildUrl({
       surface_request: 'albums',
       visible_library_categories: view.visible_library_categories || [],
-      selected_series: mbid,
+      ...request,
     }), true);
   };
   if (document.getElementById('track-modal')?.hidden === false) {
     closeTrackModal();
-    // A phone's album page closes through history: open the series once it has.
+    // A phone's album page closes through history: open the gallery once it has.
     if (typeof hasActiveMobilePage === 'function' && hasActiveMobilePage()) {
       window.addEventListener('popstate', () => setTimeout(navigate, 0), { once: true });
       return;
     }
   }
   navigate();
+}
+
+// A SERIES or FEATURED IN link in album details opens that series' gallery (approved 1B, 4A),
+// in the Series tree.
+function openSeriesGallery(mbid) {
+  openLinkedGallery({ tree: 'series', shown: (view) => resolveViewSeries(view) === mbid, request: { selected_series: mbid } });
+}
+
+// A credited artist's name (owner, 2026-12-15) opens that artist's gallery, in the Artists tree.
+function openArtistGallery(artist) {
+  openLinkedGallery({ tree: 'artists',
+    shown: (view) => !view.query && String(view.selected_artist || '') === artist,
+    request: { selected_artist: artist, all_artists_active: false } });
 }
 
 // The Series tree menu's choice (5B): Series, Featured In, or null for the
@@ -11376,6 +11411,8 @@ function handleSplitAlbumsSwitchKeydown(event) {
 function handleGalleryMainClick(event) {
   const seriesLink = event.target.closest?.('[data-open-series]');
   if (seriesLink) { event.preventDefault(); openSeriesGallery(seriesLink.dataset.openSeries); return true; }
+  const artistLink = event.target.closest?.('[data-open-artist]');
+  if (artistLink) { event.preventDefault(); event.stopPropagation?.(); openArtistGallery(artistLink.dataset.openArtist); return true; }
   if (event.target.closest?.('[data-close-mobile-artist-info]')) { event.preventDefault(); closeGalleryMainSurface(true); return true; }
   const source = event.target.closest?.('[data-gallery-source]');
   if (source) { event.preventDefault(); transitionGalleryMain({ type: 'toggle-source', source: source.dataset.gallerySource }); return true; }
@@ -59890,6 +59927,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
   return buildAlbumDetailsHeaderHtml({
     layout: String(document.documentElement?.getAttribute('data-album-details-layout') || 'classic_bar').trim().toLowerCase(),
     artist: albumDisplayArtist(album),
+    artistCredit: albumDetailsArtistCredit(album),
     artistRomanized: albumDetailsRomanizedArtist(album),
     album: album.display_title || album.display_name || album.name || 'Album',
     alternativeTitles: album.musicbrainz_release?.alternative_titles,
@@ -64440,6 +64478,7 @@ function albumCardHtml(album, options = {}) {
     title: displayName,
     titleLatin: album?.title_latin,
     artist: album.display_artist || album.album_artist,
+    artistCredit: album.artist_credit_links,
     year: displayYear,
     genre: album?.musicbrainz_genre,
     artistRomanized: galleryRomanizedArtistName(album.album_artist),

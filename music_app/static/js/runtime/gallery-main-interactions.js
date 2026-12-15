@@ -1523,32 +1523,44 @@ function openGalleryArtistInfo(anchor) {
   if (overlay) openGalleryMainSurface(`artist:${artist}`, anchor, overlay, 'left');
 }
 
-// A SERIES or FEATURED IN link in album details opens that series' gallery (approved 1B, 4A),
-// in the Series tree.
-function openSeriesGallery(mbid) {
-  state.ui.navigationTree = 'series';
+// A link to a gallery from album details or a card: the gallery opens in its tree, closing Album Details
+// first. The gallery already shown stays: only its tree is brought up.
+function openLinkedGallery({ tree, shown, request }) {
+  state.ui.navigationTree = tree;
   const navigate = () => {
     const view = state.view || {};
-    // The series gallery already shown stays: only its tree is brought up.
-    if (resolveViewSurface(view) === 'albums' && resolveViewSeries(view) === mbid && isMountedViewSettled()) {
+    if (resolveViewSurface(view) === 'albums' && shown(view) && isMountedViewSettled()) {
       renderSidebar();
       return;
     }
     fetchAndRender(buildUrl({
       surface_request: 'albums',
       visible_library_categories: view.visible_library_categories || [],
-      selected_series: mbid,
+      ...request,
     }), true);
   };
   if (document.getElementById('track-modal')?.hidden === false) {
     closeTrackModal();
-    // A phone's album page closes through history: open the series once it has.
+    // A phone's album page closes through history: open the gallery once it has.
     if (typeof hasActiveMobilePage === 'function' && hasActiveMobilePage()) {
       window.addEventListener('popstate', () => setTimeout(navigate, 0), { once: true });
       return;
     }
   }
   navigate();
+}
+
+// A SERIES or FEATURED IN link in album details opens that series' gallery (approved 1B, 4A),
+// in the Series tree.
+function openSeriesGallery(mbid) {
+  openLinkedGallery({ tree: 'series', shown: (view) => resolveViewSeries(view) === mbid, request: { selected_series: mbid } });
+}
+
+// A credited artist's name (owner, 2026-12-15) opens that artist's gallery, in the Artists tree.
+function openArtistGallery(artist) {
+  openLinkedGallery({ tree: 'artists',
+    shown: (view) => !view.query && String(view.selected_artist || '') === artist,
+    request: { selected_artist: artist, all_artists_active: false } });
 }
 
 // The Series tree menu's choice (5B): Series, Featured In, or null for the
@@ -1592,6 +1604,8 @@ function handleSplitAlbumsSwitchKeydown(event) {
 function handleGalleryMainClick(event) {
   const seriesLink = event.target.closest?.('[data-open-series]');
   if (seriesLink) { event.preventDefault(); openSeriesGallery(seriesLink.dataset.openSeries); return true; }
+  const artistLink = event.target.closest?.('[data-open-artist]');
+  if (artistLink) { event.preventDefault(); event.stopPropagation?.(); openArtistGallery(artistLink.dataset.openArtist); return true; }
   if (event.target.closest?.('[data-close-mobile-artist-info]')) { event.preventDefault(); closeGalleryMainSurface(true); return true; }
   const source = event.target.closest?.('[data-gallery-source]');
   if (source) { event.preventDefault(); transitionGalleryMain({ type: 'toggle-source', source: source.dataset.gallerySource }); return true; }

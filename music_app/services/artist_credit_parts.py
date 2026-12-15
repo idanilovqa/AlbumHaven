@@ -54,3 +54,20 @@ def collapsed_release(credit: Sequence[Mapping[str, object]] | None,
         "credit_repeats_artist": repeats_artist(credit)
         or any(repeats_artist(track.get("artist_credit")) for track in tracks),
     }
+
+
+def credit_artists_sql(credit: str, library_id: str) -> str:
+    """A subquery: each artist a credit of several names credits, by MusicBrainz artist, to the name of its
+    gallery in the library (its matched local artist, 0414 index); null for a credit of one artist."""
+    return f"""(select jsonb_object_agg(credited.mbid, linked.name)
+            from (select distinct part ->> 'artist_mbid' as mbid
+                  from jsonb_array_elements({credit}) part
+                  where jsonb_array_length({credit}) > 1 and part ->> 'artist_mbid' is not null) credited
+            cross join lateral (
+              select artists.name
+              from library.local_artist_musicbrainz_matches matches
+              join library.local_artists artists on artists.id = matches.local_artist_id
+              where matches.library_id = {library_id} and matches.state = 'matched'
+                and matches.artist_mbid = credited.mbid::uuid
+              order by artists.name
+              limit 1) linked)"""

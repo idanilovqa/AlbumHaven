@@ -82,11 +82,13 @@ def repaired(value: object) -> str | None:
     return " ".join(words) if changed else None
 
 
-def _numbers_as_digits(text: str) -> str:
-    """Folded English number words as digits: "up to thirty three" is "up to 33"."""
+def _numbers_as_digits(text: str, words: dict[str, int] | None = None) -> str:
+    """Folded number words as digits: "up to thirty three" is "up to 33". English by default;
+    a Cyrillic title passes ``_CYRILLIC_NUMBER_WORDS`` ("Двадцать лет" is "20 лет")."""
+    words = _NUMBER_WORDS if words is None else words
     out: list[str] = []
     for word in text.split():
-        value = _NUMBER_WORDS.get(word)
+        value = words.get(word)
         if value is not None and 0 < value < 10 and out and out[-1].isdigit() \
                 and int(out[-1]) >= 20 and int(out[-1]) % 10 == 0:
             out[-1] = str(int(out[-1]) + value)
@@ -138,6 +140,16 @@ def candidate_name_keys(candidate: dict[str, object]) -> set[str]:
     return keys
 
 
+# Russian number words as they fold ("двадцать" is "dvadtsat"), read only in a Cyrillic title:
+# their Latin spellings ("sto", "tri") are words in other languages.
+_CYRILLIC_NUMBER_WORDS = {fold(word): index for index, word in enumerate(
+    "ноль один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать тринадцать "
+    "четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать".split())}
+_CYRILLIC_NUMBER_WORDS.update({fold(word): 10 * index for index, word in enumerate(
+    "двадцать тридцать сорок пятьдесят шестьдесят семьдесят восемьдесят девяносто".split(), start=2)})
+_CYRILLIC_NUMBER_WORDS[fold("сто")] = 100
+
+
 def title_keys(title: object, artist_names: tuple[str, ...] = ()) -> set[str]:
     """Comparison keys for an album title.
 
@@ -169,6 +181,8 @@ def title_keys(title: object, artist_names: tuple[str, ...] = ()) -> set[str]:
             if not text:
                 continue
             found = {text, _numbers_as_digits(text)}
+            if _CYRILLIC.search(form):
+                found.add(_numbers_as_digits(text, _CYRILLIC_NUMBER_WORDS))
             for band in band_keys:
                 initials = "".join(word[0] for word in band.split()) if len(band.split()) > 1 else ""
                 if text.startswith(band + " "):

@@ -15,14 +15,27 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, timezone
 
-from music_app.services.musicbrainz_discogs_fallback import job_retry_delay, search_certain_release
+from music_app.services.musicbrainz_discogs_fallback import (
+    job_retry_delay,
+    refresh_certain_release,
+    search_certain_release,
+)
 
-# A search and two releases for each of the two names, so six requests an album.
+# A search and two releases for each of the two names and for the title alone: nine requests (a
+# release found before 0405 kept it whole costs one more, fetched again by its id).
 MAX_ALBUMS_PER_JOB = 20
 
 
 def lookup_album(album: dict[str, object], *, discogs) -> dict[str, object]:
-    """``found`` with the release, ``not_found``, or why Discogs did not answer."""
+    """``found`` with the release, ``not_found``, or why Discogs did not answer. The local and
+    MusicBrainz names are searched first; then the title alone, for a release Discogs credits
+    in another script, which counts only when its credit names the local artist. A release
+    found before it was kept whole (``known_release_id``) is fetched again by its id, and
+    searched for only when the album no longer certainly is it."""
+    if album.get("known_release_id"):
+        result = refresh_certain_release(album, release_id=int(album["known_release_id"]), discogs=discogs)
+        if result["classification"] != "not_found":
+            return result
     names = {}
     for value in (album.get("local_name"), album.get("canonical_name")):
         name = str(value or "").strip()
@@ -32,12 +45,16 @@ def lookup_album(album: dict[str, object], *, discogs) -> dict[str, object]:
     for name in names.values():
         result = search_certain_release(album, artist_name=name, barcode=None, discogs=discogs)
         if result["classification"] != "not_found":
-            break
+            return result
+    local_name = str(album.get("local_name") or "").strip()
+    if local_name:
+        result = search_certain_release(album, artist_name=local_name, barcode=None, discogs=discogs,
+                                        title_alone=True)
     return result
 
 
 class AlbumDiscogsLookupProcessor:
-    """Runs one queued artist's lookups."""
+    """Runs one queued artist's lookups, or one album's when it has no local artist."""
 
     def __init__(self, *, repository, discogs, now=None, max_attempts: int = 6) -> None:
         self._repository = repository
@@ -49,6 +66,11 @@ class AlbumDiscogsLookupProcessor:
     def queue_artist(self, local_artist_id: int) -> int:
         """Once an artist's albums are decided: its job, when one of its albums is due."""
         return self._repository.enqueue(local_artist_id=local_artist_id, reason="album_releases_decided",
+                                        observed_at=self._now())
+
+    def queue_album(self, local_album_id: int) -> int:
+        """Once an album without an artist is decided: its own job, when it is due."""
+        return self._repository.enqueue(local_album_id=local_album_id, reason="album_releases_decided",
                                         observed_at=self._now())
 
     def process_next(self, *, worker_id: str) -> dict[str, object]:
@@ -75,9 +97,10 @@ class AlbumDiscogsLookupProcessor:
             found += classification == "found"
         self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", classification="complete",
                                 observed_at=observed_at)
-        if len(albums) == MAX_ALBUMS_PER_JOB:
+        if len(albums) == MAX_ALBUMS_PER_JOB and job.get("local_artist_id"):
             self._repository.enqueue(local_artist_id=int(job["local_artist_id"]), observed_at=observed_at,
                                      reason="album_discogs_lookup_continues")
-        logging.getLogger(__name__).info("Discogs album lookups: %d asked, %d found (job %d).",
-                                         len(albums), found, job_id)
+        again = sum(bool(album.get("known_release_id")) for album in albums)
+        logging.getLogger(__name__).info("Discogs album lookups: %d asked (%d found releases fetched again), "
+                                         "%d found (job %d).", len(albums), again, found, job_id)
         return {"processed": True, "state": "succeeded", "job_id": job_id, "asked": len(albums), "found": found}

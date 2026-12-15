@@ -16,9 +16,11 @@ matcher still has to prove on album evidence. Nothing writes media tags.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 
 from music_app.services.discogs_metadata import DiscogsMetadataClient
+from music_app.services.musicbrainz_album_credit_match import credit_names_artist
 from music_app.services.musicbrainz_enrichment import retry_delay
 from music_app.services.musicbrainz_evidence import (
     SPECIAL_PURPOSE_ARTISTS,
@@ -28,6 +30,7 @@ from music_app.services.musicbrainz_evidence import (
     name_keys,
     title_agreement,
 )
+from music_app.services.musicbrainz_track_order import pair_tracks
 from music_app.services.tracklist_sections import discogs_sections, local_discs
 
 _MAX_ARTISTS = 3
@@ -39,6 +42,8 @@ _MAX_DISCOGS_REQUESTS = 120
 _MAX_BARCODES = 6
 _MAX_NAME_SEARCHES = 4
 _CERTAIN = frozenset({"track_list", "track_count"})
+# What a release keeps besides its tracks and credits (0405).
+_DETAILS = ("extraartists", "genres", "styles", "labels", "country", "formats", "released")
 
 
 class _Budget:
@@ -149,7 +154,8 @@ def _certain_album(album, agreement, release, year) -> dict[str, object] | None:
     for disc, tracks in candidates:
         signals = album_signals(album, {"first_release_date": year, "tracks": tracks})
         if album_level(agreement, signals) == "strong" and _CERTAIN <= signals:
-            return {"local_album_id": album.get("id"), "local_title": album["title"],
+            return {**{key: release.get(key) for key in _DETAILS}, **_pairing(album.get("tracks") or [], tracks),
+                    "local_album_id": album.get("id"), "local_title": album["title"],
                     "discogs_release_id": release["id"], "discogs_master_id": release.get("master_id"),
                     "discogs_title": release["title"], "discogs_year": release.get("year"), "disc_position": disc,
                     "artists": release.get("artists") or [],
@@ -159,23 +165,58 @@ def _certain_album(album, agreement, release, year) -> dict[str, object] | None:
     return None
 
 
+def _pairing(local_tracks: list[dict[str, object]], tracks: list[dict[str, object]]) -> dict[str, object]:
+    """How the local tracks pair with the matched Discogs tracks, every pair listed: each by its
+    disc and place on that disc, and by Discogs' own position ("A1", "2-03")."""
+    media: dict[int, list[dict[str, object]]] = {}
+    for track in tracks:
+        media.setdefault(int(track["disc"]), []).append(track)
+    labels = {(disc, place): track["position"]
+              for disc, listed in media.items() for place, track in enumerate(listed, start=1)}
+    paired = pair_tracks(local_tracks, {"media": [
+        {"position": disc, "tracks": [{"title": track["title"], "length": track["length"], "position": place}
+                                      for place, track in enumerate(listed, start=1)]}
+        for disc, listed in sorted(media.items())]}, every_pair=True)
+    return {"match_quality": paired["quality"], "track_pairing": [
+        {**pair, "position": labels[(pair["release_disc"], pair["release_position"])]} for pair in paired["pairing"]]}
+
+
+def refresh_certain_release(album: dict[str, object], *, release_id: int,
+                            discogs: DiscogsMetadataClient) -> dict[str, object]:
+    """The Discogs release a lookup already found, fetched again for what it now keeps (0405):
+    one request, and "found" only while the album still certainly is that release."""
+    try:
+        looked_up = _call(_Budget(1), discogs.release, release_id)
+    except _Failure as failure:
+        return {"classification": failure.classification}
+    release = (looked_up or {}).get("release")
+    names = tuple(str(album.get(key) or "") for key in ("local_name", "canonical_name") if album.get(key))
+    agreement = release and _agreement(str(album.get("title") or ""), release["title"], names)
+    certain = agreement and _certain_album(album, agreement, release, release.get("year"))
+    return {"classification": "found", "album": certain} if certain else {"classification": "not_found"}
+
+
 # A barcode search, an artist and title search, and two releases from each.
 _SEARCH_REQUESTS = 6
 _SEARCH_RELEASES = 2
 
 
 def search_certain_release(album: dict[str, object], *, artist_name: str, barcode: str | None,
-                           discogs: DiscogsMetadataClient) -> dict[str, object]:
+                           discogs: DiscogsMetadataClient, title_alone: bool = False) -> dict[str, object]:
     """The Discogs release a local album certainly is, found by search (S8: a " / " album whose
     MusicBrainz release links to no Discogs release): the MusicBrainz barcode first, then the
     artist and title. A candidate counts only by the fallback's own rule (title, track titles
-    and track count, a whole release or one disc). ``classification`` is "found" (with
-    ``album``), "not_found" when nothing is certain, or why Discogs did not answer."""
+    and track count, a whole release or one disc). With ``title_alone`` it searches the title
+    only, for a release Discogs credits in another script or spelling, and a candidate counts
+    only when its credit names the artist or one of its participants ("Илья Оринов" for
+    "Ilya Orinov & Solar Lantern"). ``classification`` is "found" (with ``album``),
+    "not_found" when nothing is certain, or why Discogs did not answer."""
     budget = _Budget(_SEARCH_REQUESTS)
     names = (artist_name,)
     # Discogs spells the apostrophe straight; local titles often carry the curly one (U+2019).
+    title = str(album.get("title") or "").replace("’", "'")
     searches = ([{"barcode": barcode}] if barcode else []) + [
-        {"artist": artist_name, "title": str(album.get("title") or "").replace("’", "'")}]
+        {"title": title} if title_alone else {"artist": artist_name, "title": title}]
     try:
         for search in searches:
             found = _call(budget, discogs.search_releases, **search)
@@ -183,7 +224,10 @@ def search_certain_release(album: dict[str, object], *, artist_name: str, barcod
                 looked_up = _call(budget, discogs.release, candidate["id"])
                 release = (looked_up or {}).get("release")
                 agreement = release and _agreement(str(album.get("title") or ""), release["title"], names)
-                certain = agreement and _certain_album(album, agreement, release, release.get("year"))
+                certain = agreement and (not title_alone or credit_names_artist(artist_name, [
+                    {"name": part.get("name"), "artist_name": part.get("anv"), "join_phrase": part.get("join") or " & "}
+                    for part in release.get("artists") or []])) \
+                    and _certain_album(album, agreement, release, release.get("year"))
                 if certain:
                     return {"classification": "found", "album": certain}
     except _Failure as failure:
@@ -257,18 +301,43 @@ class DiscogsFallbackProcessor:
         if not job:
             return {"processed": False, "state": "idle"}
         job_id, attempts = int(job["id"]), int(job.get("attempt_count") or 0)
+        stale = self._repository.stale_releases(job_id=job_id, worker_id=worker_id, observed_at=observed_at)
+        if stale:
+            return self._refresh(job_id, attempts, worker_id, stale, observed_at)
         context = self._repository.load_context(job_id=job_id, worker_id=worker_id) or {}
         outcome = resolve_with_discogs(context, discogs=self._discogs, musicbrainz=self._musicbrainz)
         classification = str(outcome.get("classification") or "provider_unavailable")
         if classification not in {"found", "not_found"}:
-            delay = job_retry_delay(classification, attempts=attempts, max_attempts=self._max_attempts)
-            exhausted = delay is None
-            self._repository.finish(job_id=job_id, worker_id=worker_id, state="exhausted" if exhausted else "retry_wait",
-                                    classification=classification, observed_at=observed_at,
-                                    retry_at=None if exhausted else observed_at + delay)
-            return {"processed": True, "state": "exhausted" if exhausted else "retry_wait",
-                    "classification": classification, "job_id": job_id}
+            return self._retry(job_id, attempts, worker_id, classification, observed_at)
         self._repository.record(job_id=job_id, worker_id=worker_id, outcome=outcome, observed_at=observed_at)
         self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", classification=classification,
                                 observed_at=observed_at)
         return {"processed": True, "state": "succeeded", "job_id": job_id}
+
+    def _refresh(self, job_id, attempts, worker_id, stale, observed_at) -> dict[str, object]:
+        """Releases found before they were kept whole (0405), each fetched again by its id. One
+        the album no longer certainly is stays as it was, for the next whole fallback."""
+        refreshed = 0
+        for album in stale:
+            result = refresh_certain_release(album, release_id=int(album["known_release_id"]), discogs=self._discogs)
+            classification = str(result["classification"])
+            if classification not in {"found", "not_found"}:
+                return self._retry(job_id, attempts, worker_id, classification, observed_at)
+            if classification == "found":
+                self._repository.refresh_release(job_id=job_id, worker_id=worker_id, album=album,
+                                                 found=result["album"], observed_at=observed_at)
+                refreshed += 1
+        self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", classification="complete",
+                                observed_at=observed_at)
+        logging.getLogger(__name__).info("Discogs fallback releases fetched again: %d of %d (job %d).",
+                                         refreshed, len(stale), job_id)
+        return {"processed": True, "state": "succeeded", "job_id": job_id, "refreshed": refreshed}
+
+    def _retry(self, job_id, attempts, worker_id, classification, observed_at) -> dict[str, object]:
+        delay = job_retry_delay(classification, attempts=attempts, max_attempts=self._max_attempts)
+        exhausted = delay is None
+        self._repository.finish(job_id=job_id, worker_id=worker_id, state="exhausted" if exhausted else "retry_wait",
+                                classification=classification, observed_at=observed_at,
+                                retry_at=None if exhausted else observed_at + delay)
+        return {"processed": True, "state": "exhausted" if exhausted else "retry_wait",
+                "classification": classification, "job_id": job_id}

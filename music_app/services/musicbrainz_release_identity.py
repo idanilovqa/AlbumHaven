@@ -19,6 +19,8 @@ only, and are display data until the owner approves a correction.
 """
 from __future__ import annotations
 
+import logging
+
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -32,6 +34,7 @@ from music_app.services.musicbrainz_evidence import (
     fold,
     has_non_latin_letters,
     name_keys,
+    same_collaboration,
     title_agreement,
     year_of,
 )
@@ -563,6 +566,31 @@ def _other_artists_release(album: dict[str, object], others: list[tuple[dict[str
     return _unresolved(album, "artist_differs"), None
 
 
+def artistless_decisions(context: dict[str, object], outcome: dict[str, object]) -> dict[str, object]:
+    """An album with no local artist (a compilation, an "A / B" split), searched by its album
+    artist's name: a decision stands only on its track list and on more than one song, and a
+    split's release must credit every side, or the duo as one artist. Anything less stays
+    unresolved, never a guess."""
+    local_name = str(context.get("local_name") or "")
+    sides = collaboration_participants(local_name)
+    albums = {album.get("id"): album for album in context.get("albums") or []}
+    releases = outcome.get("releases") or {}
+    decided = []
+    for result in outcome.get("albums") or []:
+        album = albums.get(result.get("local_album_id")) or {"id": result.get("local_album_id"),
+                                                               "title": result.get("local_title")}
+        if result.get("state") != "unresolved":
+            credit = (releases.get(result.get("release_mbid") or "") or {}).get("artist_credit") or []
+            if "track_list" not in (result.get("signals") or ()) or len(album.get("tracks") or ()) < 2:
+                result = _unresolved(album, "title_only")
+            elif len(sides) > 1 and not (result.get("state") == "release" and (
+                    all(credit_names_artist(side, credit) for side in sides)
+                    or any(same_collaboration(local_name, part.get("artist_name")) for part in credit))):
+                result = _unresolved(album, "artist_differs")
+        decided.append(result)
+    return {**outcome, "albums": decided}
+
+
 def _unresolved(album: dict[str, object], diagnostic: str) -> dict[str, object]:
     return {"local_album_id": album.get("id"), "local_title": album.get("title"), "local_year": album.get("year"),
             "state": "unresolved",
@@ -776,14 +804,19 @@ class MusicBrainzAlbumReleaseProcessor:
                 if classification == "rate_limited" and delay is not None:
                     result["cooldown_seconds"] = delay.total_seconds()
                 return result
+            if job.get("target_kind") == "album":
+                outcome = artistless_decisions(context, outcome)
             self._add_discogs_sections(context, outcome)
             outcomes.append({**outcome, "artist_mbid": context.get("artist_mbid")})
         self._repository.record(job_id=job_id, worker_id=worker_id, outcomes=outcomes, observed_at=observed_at)
         self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", classification="complete",
                                 observed_at=observed_at)
         self._size_new_series(observed_at)
+        if job.get("target_kind") == "album":
+            compared, waiting = self._repository.artistless_progress()
+            logging.getLogger(__name__).info("Albums without an artist: %d compared, %d waiting.", compared, waiting)
         return {"processed": True, "state": "succeeded", "job_id": job_id,
-                "local_artist_id": job.get("local_artist_id")}
+                "local_artist_id": job.get("local_artist_id"), "local_album_id": job.get("local_album_id")}
 
     def _add_discogs_sections(self, context: dict[str, object], outcome: dict[str, object]) -> None:
         """A certainly matched album titled "A / B" whose MusicBrainz release names no media

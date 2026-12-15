@@ -102,13 +102,15 @@ def test_the_musicbrainz_name_is_tried_before_saying_not_found():
 def test_one_name_is_never_searched_twice():
     discogs = _discogs(hits=0)
     _run(_Repository([_album(local_name="Vela", canonical_name="vela")]), discogs)
-    assert len(discogs.calls) == 1
+    # One artist search, then the title alone.
+    assert [params.get("artist") for _path, params in discogs.calls] == ["Vela", None]
 
 
-def test_one_album_costs_at_most_six_requests():
+def test_one_album_costs_at_most_nine_requests():
+    # Two names and the title alone: a search and two releases each.
     discogs = _discogs(hits=5, tracks=[("Alpha", 91)])
     _run(_Repository([_album()]), discogs)
-    assert len(discogs.calls) == 6
+    assert len(discogs.calls) == 9
 
 
 @pytest.mark.parametrize("fail_after", [0, 1])
@@ -140,7 +142,7 @@ def test_a_job_asks_about_a_bounded_number_of_albums(waiting):
     asked = min(waiting, MAX_ALBUMS_PER_JOB)
     assert repository.limit == MAX_ALBUMS_PER_JOB
     assert len(repository.recorded) == asked
-    assert len(discogs.calls) == 2 * asked
+    assert len(discogs.calls) == 3 * asked
     # A full job queues its artist again; a short one is done.
     assert len(repository.enqueued) == (1 if waiting >= MAX_ALBUMS_PER_JOB else 0)
 
@@ -211,3 +213,70 @@ def test_a_queued_artist_is_asked_with_the_current_time():
     repository = _Repository([])
     AlbumDiscogsLookupProcessor(repository=repository, discogs=_discogs(), now=lambda: NOW).queue_artist(11)
     assert repository.enqueued == [{"local_artist_id": 11, "reason": "album_releases_decided", "observed_at": NOW}]
+
+
+def test_an_album_without_an_artist_is_asked_once_its_own_album_job_is_decided():
+    from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
+
+    queued = []
+
+    class Albums:
+        def process_next(self, **_options):
+            return {"processed": True, "state": "succeeded", "local_artist_id": None, "local_album_id": 31}
+
+    class Lookups:
+        def queue_artist(self, local_artist_id):
+            raise AssertionError("an album job names no artist")
+
+        def queue_album(self, local_album_id):
+            queued.append(local_album_id)
+
+    class Artists:
+        def process_next(self, **_options):
+            return {"processed": False}
+
+    MusicBrainzEnrichmentChain(Artists(), Albums(), None, album_discogs_processor=Lookups()).process_next(
+        worker_id="w")
+    assert queued == [31]
+
+
+def test_a_queued_album_is_asked_with_the_current_time():
+    repository = _Repository([])
+    AlbumDiscogsLookupProcessor(repository=repository, discogs=_discogs(), now=lambda: NOW).queue_album(31)
+    assert repository.enqueued == [{"local_album_id": 31, "reason": "album_releases_decided", "observed_at": NOW}]
+
+
+def _credited_elsewhere(credit_name):
+    """Discogs knows the release only under its own credit: an artist search finds nothing, a
+    search by the title alone finds it, with the local title as its bracketed second title."""
+    calls = []
+
+    def get_json(path, params):
+        calls.append((path, dict(params)))
+        if path == "/database/search":
+            return {"results": [] if params.get("artist") else [{"id": 700, "title": "Тихий Свет"}]}
+        return {"title": "Тихий Свет (Quiet Light)", "year": 2010, "identifiers": [],
+                "artists": [{"id": 9, "name": credit_name, "join": ""}],
+                "tracklist": [{"position": str(number), "type_": "track", "title": title,
+                               "duration": f"{seconds // 60}:{seconds % 60:02d}"}
+                              for number, (title, seconds) in enumerate(TRACKS, start=1)]}
+
+    client = DiscogsMetadataClient(get_json)
+    client.calls = calls
+    return client
+
+
+def test_a_release_found_by_its_title_counts_when_its_credit_names_a_participant_in_any_script():
+    from music_app.services.musicbrainz_album_discogs_lookup import lookup_album
+
+    album = {**_album(local_name="Ilya Orinov & Solar Lantern", canonical_name=None), "title": "Quiet Light"}
+    found = lookup_album(album, discogs=_credited_elsewhere("Илья Оринов"))
+    assert found["classification"] == "found" and found["album"]["discogs_release_id"] == 700
+
+
+def test_a_release_found_by_its_title_alone_never_counts_for_an_unrelated_credit():
+    from music_app.services.musicbrainz_album_discogs_lookup import lookup_album
+
+    album = {**_album(local_name="Ilya Orinov & Solar Lantern", canonical_name=None), "title": "Quiet Light"}
+    assert lookup_album(album, discogs=_credited_elsewhere("Пётр Ветров"))["classification"] == "not_found"
+

@@ -61,8 +61,10 @@ def _in_order(targets: list[int]) -> int:
     return len(tails)
 
 
-def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object]) -> dict[str, object]:
-    """``local_tracks`` in disc and track order against ``release`` (its ``media``)."""
+def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object], *,
+                every_pair: bool = False) -> dict[str, object]:
+    """``local_tracks`` in disc and track order against ``release`` (its ``media``). The pairing
+    lists the reordered tracks' pairs; with ``every_pair``, every pair of an unambiguous one."""
     remote = _flat_remote(release)
     pairs: dict[int, int] = {}
     taken: set[int] = set()
@@ -87,14 +89,13 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
     unpaired = [index for index in range(len(local_tracks)) if index not in pairs]
     if ambiguous:
         return {"quality": "ambiguous", "pairing": [], "aligned": aligned, "unpaired": unpaired}
-    if all(local == other for local, other in pairs.items()):
-        return {"quality": "order_exact", "pairing": [], "aligned": aligned, "unpaired": unpaired}
+    quality = "order_exact" if all(local == other for local, other in pairs.items()) else "reordered"
     untagged = untagged_disc(track.get("disc_number") for track in local_tracks)
-    return {"quality": "reordered", "aligned": aligned, "unpaired": unpaired, "pairing": [
+    return {"quality": quality, "aligned": aligned, "unpaired": unpaired, "pairing": [
         {"disc_number": local_disc_number(local_tracks[index].get("disc_number"), untagged),
          "track_number": int(local_tracks[index].get("track_number") or 0),
          "release_disc": remote[other]["release_disc"], "release_position": remote[other]["release_position"]}
-        for index, other in sorted(pairs.items())]}
+        for index, other in sorted(pairs.items())] if quality == "reordered" or every_pair else []}
 
 
 def track_order_proposals(pairing: list[dict[str, object]], *, one_disc: bool) -> list[dict[str, object]]:

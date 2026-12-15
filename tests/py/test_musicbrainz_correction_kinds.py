@@ -645,22 +645,44 @@ def test_a_track_credited_under_an_abbreviation_of_its_own_artist_keeps_its_tag(
     assert [row for row in _rows(album) if row[0] in ("album_artist", "artist")] == []
 
 
+DECIDED = "00000000-0000-4000-8000-0000000000d0"
+
+
+def _release(index, title="Album", credit=(("Band", ""),), tracks=None):
+    """One entry of 0408's integration.musicbrainz_release_group_editions.releases."""
+    return {"release_mbid": DECIDED if index == 0 else f"00000000-0000-4000-8000-{index:012d}", "title": title,
+            "artist_credit": [{"name": name, "artist_mbid": None, "join_phrase": join} for name, join in credit],
+            "tracks": tracks or {}}
+
+
 def _wrapped(local, remote, group=None, **extra):
-    album = _album([local, "Sail Out"], [remote, "Sail Out"], pairing=ORDER_EXACT, **extra)
+    """``group``: the song's title on each other release of the group (None: that release lacks it)."""
+    album = _album([local, "Sail Out"], [remote, "Sail Out"], pairing=ORDER_EXACT, release_mbid=DECIDED, **extra)
     if group is not None:
-        album["group_track_titles"] = {"1:1": group}
+        recording = "00000000-0000-4000-8000-0000000000a1"
+        album["group_releases"] = [_release(0, tracks={"1:1": [recording, remote]})] + [
+            _release(index, tracks={} if title is None else {"1:4": [recording, title]})
+            for index, title in enumerate(group, start=1)]
     return [(row[2], row[3]) for row in _rows(album) if row[0] == "title"]
 
 
 @pytest.mark.parametrize("local,remote", [("Игра", "«Игра»"), ("Intro", "“Intro”"), ("Sail", "‹Sail›"),
                                           ("«Экспресс»", "Экспресс"), ("(Intro)", "Intro")])
 def test_a_title_only_wrapped_or_unwrapped_is_proposed_where_every_release_of_the_group_has_it(local, remote):
-    """Owner, 2026-12-14: a wrapper on some releases only is no proposal; on every release it is."""
-    assert _wrapped(local, remote, group=[remote, remote]) == [(remote, "punctuation")]
-    assert _wrapped(local, remote, group=[remote, local]) == []
-    assert _wrapped(local, remote) == [], "unknown releases of the group: no proposal"
+    """Owner, 2026-12-14: a wrapper on some releases only is no proposal; on every release it is. Another
+    release's track is found by its recording, wherever it sits."""
+    assert _wrapped(local, remote, group=[remote]) == [(remote, "punctuation")]
+    assert _wrapped(local, remote, group=[local]) == []
+    assert _wrapped(local, remote) == [], "the group not known yet: no proposal"
     assert _wrapped(local, remote, group=[remote, None]) == [(remote, "punctuation")], "a release lacking the song"
-    assert _wrapped(local, remote, group=[None]) == [], "no release of the group has the song"
+
+
+def test_another_release_without_the_recording_is_read_at_the_same_place():
+    album = _album(["Игра"], ["«Игра»"], pairing=ORDER_EXACT, release_mbid=DECIDED)
+    album["group_releases"] = [_release(0, tracks={"1:1": [None, "«Игра»"]}), _release(1, tracks={"1:1": [None, "Игра"]})]
+    assert [row[2] for row in _rows(album) if row[0] == "title"] == []
+    album["group_releases"][1]["tracks"]["1:1"][1] = "«Игра»"
+    assert [row[2] for row in _rows(album) if row[0] == "title"] == ["«Игра»"]
 
 
 def test_another_change_beside_a_wrapper_is_still_proposed():
@@ -675,21 +697,18 @@ def test_an_approved_wrapper_change_stays_proposed():
 
 
 def _group_titles(*titles):
-    """0408's stored shape: one entry per release of the group."""
-    return [{"release_mbid": f"00000000-0000-4000-8000-{index:012d}", "title": title} for index, title in enumerate(titles)]
+    return [_release(index, title=title) for index, title in enumerate(titles)]
 
 
 def _group_credits(*credits):
-    return [{"release_mbid": f"00000000-0000-4000-8000-{index:012d}",
-             "artist_credit": [{"name": name, "artist_mbid": None, "join_phrase": join} for name, join in parts]}
-            for index, parts in enumerate(credits)]
+    return [_release(index, credit=parts) for index, parts in enumerate(credits)]
 
 
 def test_a_title_another_release_of_the_group_carries_is_never_changed():
     """Owner, 2026-12-14: a reissue's own title (an a.k.a.) stays; MusicBrainz's group title is not proposed."""
     album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, title="1313", release_title="Fixture Zero")
-    assert [row[2] for row in _rows({**album, "group_titles": _group_titles("Fixture Zero", "1313 ")}) if row[0] == "album"] == []
-    assert [row[2] for row in _rows({**album, "group_titles": _group_titles("Fixture Zero")}) if row[0] == "album"] == ["Fixture Zero"]
+    assert [row[2] for row in _rows({**album, "group_releases": _group_titles("Fixture Zero", "1313 ")}) if row[0] == "album"] == []
+    assert [row[2] for row in _rows({**album, "group_releases": _group_titles("Fixture Zero")}) if row[0] == "album"] == ["Fixture Zero"]
     assert [row[2] for row in _rows(album) if row[0] == "album"] == ["Fixture Zero"]
 
 
@@ -697,7 +716,7 @@ def test_an_album_artist_another_release_of_the_group_credits_is_never_changed()
     album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, artist_name="Fixture Old Name",
                    release_credit="Fixture New Name")
     album["tracks"] = [{**track, "artist": "Band"} for track in album["tracks"]]
-    rows = lambda credits: [row[2] for row in _rows({**album, "group_credits": credits}) if row[0] == "album_artist"]
+    rows = lambda credits: [row[2] for row in _rows({**album, "group_releases": credits}) if row[0] == "album_artist"]
     assert rows(_group_credits([("Fixture New Name", "")], [("fixture old name", "")])) == []
     assert rows(_group_credits([("Fixture New Name", "")])) == ["Fixture New Name"]
     album["artist_name"] = "Fixture Old & Fixture Other"

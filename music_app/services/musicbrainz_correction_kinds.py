@@ -272,16 +272,42 @@ def _known_form(value: object, forms: object) -> bool:
     return bool(own) and any(plain_letters(comparable(form)) == own for form in forms or ())
 
 
+def _group_releases(album: Mapping[str, object]) -> list[Mapping[str, object]]:
+    """The releases of the matched group, as 0408's release_group_editions row keeps them; none when the
+    group is not known yet."""
+    return [entry for entry in album.get("group_releases") or () if isinstance(entry, Mapping)]
+
+
 def _group_titles(album: Mapping[str, object]) -> list[object]:
-    """The titles of every release of the matched group (0408: [{release_mbid, title}])."""
-    return [entry.get("title") for entry in album.get("group_titles") or () if isinstance(entry, Mapping)]
+    return [entry.get("title") for entry in _group_releases(album)]
 
 
 def _group_credits(album: Mapping[str, object]) -> list[str]:
-    """Each release's credit as shown: its names and join phrases (0408: [{release_mbid, artist_credit}])."""
+    """Each release's credit as shown: its names and join phrases."""
     return ["".join(f"{part.get('name') or ''}{part.get('join_phrase') or ''}"
                     for part in entry.get("artist_credit") or () if isinstance(part, Mapping))
-            for entry in album.get("group_credits") or () if isinstance(entry, Mapping)]
+            for entry in _group_releases(album)]
+
+
+def group_track_titles(album: Mapping[str, object]) -> dict[str, list[object]]:
+    """Each decided-release track's title on every release of the group, keyed "medium:position" (audio
+    tracks only): found by its recording, else at the same place; None where a release lacks the song."""
+    releases = _group_releases(album)
+    decided = next((entry for entry in releases if entry.get("release_mbid") == album.get("release_mbid")), None)
+    if decided is None:
+        return {}
+
+    def title_on(entry, place, recording):
+        tracks = entry.get("tracks") or {}
+        if recording:
+            found = next((track for track in tracks.values() if track and track[0] == recording), None)
+            if found is not None:
+                return found[1]
+        track = tracks.get(place)
+        return track[1] if track and (not recording or not track[0]) else None
+
+    return {place: [title_on(entry, place, (track or [None])[0]) for entry in releases]
+            for place, track in (decided.get("tracks") or {}).items()}
 
 
 def _withheld(field: str, current: object, proposed: object, album: Mapping[str, object],
@@ -449,9 +475,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     # Where the release came from (owner, 2026-12-14): Discogs-only albums compare on this same path.
     source = str(album.get("source") or "musicbrainz")
 
-    # Each release track's titles across the release group, keyed "medium:position" of the decided release's
-    # audio tracks, one per release of the group, null where a release lacks the song (0408; owner, 2026-12-14).
-    group_tracks = album.get("group_track_titles") or {}
+    # Each release track's titles across the release group (owner, 2026-12-14).
+    group_tracks = group_track_titles(album)
     group_keys = {id(track): f"{int(medium.get('position') or 1)}:{int(track.get('position') or 0)}"
                   for medium in album.get("media") or [] for track in medium.get("tracks") or []}
 

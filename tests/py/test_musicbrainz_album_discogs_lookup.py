@@ -215,6 +215,37 @@ def test_a_queued_artist_is_asked_with_the_current_time():
     assert repository.enqueued == [{"local_artist_id": 11, "reason": "album_releases_decided", "observed_at": NOW}]
 
 
+def test_an_album_without_an_artist_is_asked_once_its_own_album_job_is_decided():
+    from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
+
+    queued = []
+
+    class Albums:
+        def process_next(self, **_options):
+            return {"processed": True, "state": "succeeded", "local_artist_id": None, "local_album_id": 31}
+
+    class Lookups:
+        def queue_artist(self, local_artist_id):
+            raise AssertionError("an album job names no artist")
+
+        def queue_album(self, local_album_id):
+            queued.append(local_album_id)
+
+    class Artists:
+        def process_next(self, **_options):
+            return {"processed": False}
+
+    MusicBrainzEnrichmentChain(Artists(), Albums(), None, album_discogs_processor=Lookups()).process_next(
+        worker_id="w")
+    assert queued == [31]
+
+
+def test_a_queued_album_is_asked_with_the_current_time():
+    repository = _Repository([])
+    AlbumDiscogsLookupProcessor(repository=repository, discogs=_discogs(), now=lambda: NOW).queue_album(31)
+    assert repository.enqueued == [{"local_album_id": 31, "reason": "album_releases_decided", "observed_at": NOW}]
+
+
 def _credited_elsewhere(credit_name):
     """Discogs knows the release only under its own credit: an artist search finds nothing, a
     search by the title alone finds it, with the local title as its bracketed second title."""

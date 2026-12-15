@@ -19735,6 +19735,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/musicbrainz_discogs_fallback.py#refresh_certain_release",
+      "action": "Fetch a Discogs release a lookup found again by its id, one request per album",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_discogs_fallback.py#refresh_certain_release:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_discogs_fallback.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/musicbrainz_enrichment.py#MusicBrainzEnrichmentScheduler.schedule",
       "action": "Run scheduler MusicBrainzEnrichmentScheduler.schedule",
       "entrypoints": [

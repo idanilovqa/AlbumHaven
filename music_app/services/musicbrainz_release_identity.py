@@ -761,7 +761,7 @@ class MusicBrainzAlbumReleaseProcessor:
             compared, waiting = self._repository.artistless_progress()
             logging.getLogger(__name__).info("Albums without an artist: %d compared, %d waiting.", compared, waiting)
         return {"processed": True, "state": "succeeded", "job_id": job_id,
-                "local_artist_id": job.get("local_artist_id")}
+                "local_artist_id": job.get("local_artist_id"), "local_album_id": job.get("local_album_id")}
 
     def _add_discogs_sections(self, context: dict[str, object], outcome: dict[str, object]) -> None:
         """A certainly matched album titled "A / B" whose MusicBrainz release names no media

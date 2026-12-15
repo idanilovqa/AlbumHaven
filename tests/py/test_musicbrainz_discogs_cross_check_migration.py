@@ -45,3 +45,19 @@ def test_only_artists_of_cyrillic_number_titles_are_compared_again_and_only_by_i
     assert sql.count("insert into ops.metadata_enrichment_jobs") == 1 and "do nothing" in sql
     for statement in ("update ", "delete from", "drop table", "alter table"):
         assert statement not in sql
+
+
+def test_whole_releases_and_pairings_are_columns_and_stale_releases_are_only_marked():
+    later = MIGRATION.parent / "0405_store_whole_discogs_releases.sql"
+    text = later.read_text(encoding="utf-8")
+    assert text.splitlines()[0] == "-- depends on: 0403_queue_albums_without_an_artist.sql"
+    sql = " ".join(re.sub(r"--[^\n]*", "", text).casefold().split())
+    for column in ("extraartists jsonb", "genres text[]", "styles text[]", "labels jsonb", "country text",
+                   "formats jsonb", "released text", "details_version smallint"):
+        assert f"add column if not exists {column}" in sql
+    for column in ("disc_position integer", "signals text[]", "match_quality text", "track_pairing jsonb"):
+        assert f"add column if not exists {column}" in sql
+    # Found releases are refreshed lazily: one insert-only mark per artist for the existing job.
+    assert sql.count("insert into ops.metadata_enrichment_jobs") == 1 and "do nothing" in sql
+    for statement in ("update ", "delete from", "drop table", "drop column"):
+        assert statement not in sql

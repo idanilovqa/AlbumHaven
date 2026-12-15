@@ -29,6 +29,7 @@ from music_app.services.musicbrainz_evidence import (
     name_keys,
     title_agreement,
 )
+from music_app.services.musicbrainz_track_order import pair_tracks
 from music_app.services.tracklist_sections import discogs_sections, local_discs
 
 _MAX_ARTISTS = 3
@@ -40,6 +41,8 @@ _MAX_DISCOGS_REQUESTS = 120
 _MAX_BARCODES = 6
 _MAX_NAME_SEARCHES = 4
 _CERTAIN = frozenset({"track_list", "track_count"})
+# What a release keeps besides its tracks and credits (0405).
+_DETAILS = ("extraartists", "genres", "styles", "labels", "country", "formats", "released")
 
 
 class _Budget:
@@ -150,7 +153,8 @@ def _certain_album(album, agreement, release, year) -> dict[str, object] | None:
     for disc, tracks in candidates:
         signals = album_signals(album, {"first_release_date": year, "tracks": tracks})
         if album_level(agreement, signals) == "strong" and _CERTAIN <= signals:
-            return {"local_album_id": album.get("id"), "local_title": album["title"],
+            return {**{key: release.get(key) for key in _DETAILS}, **_pairing(album.get("tracks") or [], tracks),
+                    "local_album_id": album.get("id"), "local_title": album["title"],
                     "discogs_release_id": release["id"], "discogs_master_id": release.get("master_id"),
                     "discogs_title": release["title"], "discogs_year": release.get("year"), "disc_position": disc,
                     "artists": release.get("artists") or [],
@@ -158,6 +162,37 @@ def _certain_album(album, agreement, release, year) -> dict[str, object] | None:
                     "barcodes": release["barcodes"], "signals": sorted(signals), "tracks": release["tracks"],
                     "track_sections": discogs_sections(local_discs(album.get("tracks") or []), tracks)}
     return None
+
+
+def _pairing(local_tracks: list[dict[str, object]], tracks: list[dict[str, object]]) -> dict[str, object]:
+    """How the local tracks pair with the matched Discogs tracks, every pair listed: each by its
+    disc and place on that disc, and by Discogs' own position ("A1", "2-03")."""
+    media: dict[int, list[dict[str, object]]] = {}
+    for track in tracks:
+        media.setdefault(int(track["disc"]), []).append(track)
+    labels = {(disc, place): track["position"]
+              for disc, listed in media.items() for place, track in enumerate(listed, start=1)}
+    paired = pair_tracks(local_tracks, {"media": [
+        {"position": disc, "tracks": [{"title": track["title"], "length": track["length"], "position": place}
+                                      for place, track in enumerate(listed, start=1)]}
+        for disc, listed in sorted(media.items())]}, every_pair=True)
+    return {"match_quality": paired["quality"], "track_pairing": [
+        {**pair, "position": labels[(pair["release_disc"], pair["release_position"])]} for pair in paired["pairing"]]}
+
+
+def refresh_certain_release(album: dict[str, object], *, release_id: int,
+                            discogs: DiscogsMetadataClient) -> dict[str, object]:
+    """The Discogs release a lookup already found, fetched again for what it now keeps (0405):
+    one request, and "found" only while the album still certainly is that release."""
+    try:
+        looked_up = _call(_Budget(1), discogs.release, release_id)
+    except _Failure as failure:
+        return {"classification": failure.classification}
+    release = (looked_up or {}).get("release")
+    names = tuple(str(album.get(key) or "") for key in ("local_name", "canonical_name") if album.get(key))
+    agreement = release and _agreement(str(album.get("title") or ""), release["title"], names)
+    certain = agreement and _certain_album(album, agreement, release, release.get("year"))
+    return {"classification": "found", "album": certain} if certain else {"classification": "not_found"}
 
 
 # A barcode search, an artist and title search, and two releases from each.

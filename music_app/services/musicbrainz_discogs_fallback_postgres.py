@@ -131,14 +131,22 @@ class DiscogsFallbackPostgresRepository(EnrichmentJobQueue):
         return bool(_row_mapping(row).get("requeued"))
 
 
+# A release row written with everything the release request returns (0405); older rows are 0.
+RELEASE_DETAILS_VERSION = 1
+
+
 def upsert_discogs_release(connection, album: dict[str, object], observed: datetime) -> None:
-    """Store the Discogs release a certain album names."""
+    """Store the whole Discogs release a certain album names: tracks, credits, label, date."""
     connection.execute(_UPSERT_RELEASE, {
         "id": int(album["discogs_release_id"]), "master_id": album.get("discogs_master_id"),
         "title": _bounded_text(album.get("discogs_title") or album.get("local_title"), 1024) or "[untitled]",
         "release_year": _year(album.get("discogs_year")), "barcodes": list(album.get("barcodes") or [])[:20],
         "tracks": json.dumps(album.get("tracks") or []), "artists": json.dumps(album.get("artists") or []),
-        "observed_at": observed})
+        "extraartists": json.dumps(album.get("extraartists") or []),
+        "genres": list(album.get("genres") or []), "styles": list(album.get("styles") or []),
+        "labels": json.dumps(album.get("labels") or []), "country": _bounded_text(album.get("country"), 128) or None,
+        "formats": json.dumps(album.get("formats") or []), "released": album.get("released"),
+        "details_version": RELEASE_DETAILS_VERSION, "observed_at": observed})
 
 
 def _year(value: object) -> str | None:
@@ -162,13 +170,19 @@ _UPSERT_ARTIST = """
 
 _UPSERT_RELEASE = """
     insert into integration.discogs_releases (id, master_id, title, release_year, barcodes, tracks, artists,
-                                              refreshed_at, created_at, updated_at)
+                                              extraartists, genres, styles, labels, country, formats, released,
+                                              details_version, refreshed_at, created_at, updated_at)
     values (%(id)s, %(master_id)s, %(title)s, %(release_year)s, %(barcodes)s::text[], %(tracks)s::jsonb,
-            %(artists)s::jsonb, %(observed_at)s, %(observed_at)s, %(observed_at)s)
+            %(artists)s::jsonb, %(extraartists)s::jsonb, %(genres)s::text[], %(styles)s::text[], %(labels)s::jsonb,
+            %(country)s, %(formats)s::jsonb, %(released)s, %(details_version)s, %(observed_at)s, %(observed_at)s,
+            %(observed_at)s)
     on conflict (id) do update
-    set master_id = excluded.master_id, title = excluded.title, barcodes = excluded.barcodes,
-        tracks = excluded.tracks, artists = excluded.artists, refreshed_at = excluded.refreshed_at,
-        updated_at = excluded.updated_at;
+    set master_id = excluded.master_id, title = excluded.title, release_year = excluded.release_year,
+        barcodes = excluded.barcodes, tracks = excluded.tracks, artists = excluded.artists,
+        extraartists = excluded.extraartists, genres = excluded.genres, styles = excluded.styles,
+        labels = excluded.labels, country = excluded.country, formats = excluded.formats,
+        released = excluded.released, details_version = excluded.details_version,
+        refreshed_at = excluded.refreshed_at, updated_at = excluded.updated_at;
 """
 
 # Everything for the leased job's own artist only.

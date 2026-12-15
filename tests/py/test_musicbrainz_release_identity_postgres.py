@@ -887,3 +887,60 @@ def test_0406_requeues_each_artist_once_with_its_first_reason_and_never_an_owner
             (list(named.values()),)).fetchall()}
     assert requeued == {named["disc"]: "standalone_disc_release", named["order"]: "release_choice",
                         named["titled"]: "release_choice", named["parts"]: "track_title_forms"}
+
+
+def test_0410_requeues_copy_albums_once_and_a_change_of_copy_marks_its_artist_again(monkeypatch):
+    # A copy album decides no release ('duplicate'). The migration requeues today's automatic copies
+    # once; afterwards a copy mark that appears or goes away requeues the album's artist (or the album,
+    # when it has no artist), and an update that leaves the mark as it was queues nothing.
+    from pathlib import Path
+
+    setup_url, _repository, ids, albums = _seed(monkeypatch)
+    [migration] = Path(__file__).resolve().parents[2].glob("migrations/postgres/0410_*.sql")
+    copy = json.dumps({"album_id": albums["harbor"], "album_key": "rel-harbor"})
+
+    def jobs(connection):
+        return sorted((row["target_kind"], row["local_artist_id"] or row["local_album_id"], row["reason"])
+                      for row in connection.execute(
+                          "select target_kind, local_artist_id, local_album_id, reason from ops.metadata_enrichment_jobs"
+                          " where job_kind = 'musicbrainz_album_releases'").fetchall())
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
+        loose = connection.execute(
+            "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+            " values (%s, null, 'rel-loose', 'Loose Ends', '{}'::jsonb) returning id", (library_id,)).fetchone()["id"]
+        for key, source in (("rel-cedar", "automatic"), ("rel-else", "manual"), ("rel-loose", "automatic"),
+                            ("rel-none", "automatic")):
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, signals,"
+                " decision_source, matcher_version, observed_at, diagnostic)"
+                " values (%s, %s, 'unresolved', '{}', %s, 6, %s, 'tracks_differ')", (library_id, key, source, NOW))
+        connection.execute(
+            "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, signals,"
+            " decision_source, matcher_version, observed_at, diagnostic)"
+            " values (%s, 'rel-harbor', 'unresolved', '{}', 'automatic', 6, %s, 'duplicate')", (library_id, NOW))
+        # Today's copies: cedar (automatic), else (the owner's choice), loose (no artist); none is a plain album.
+        for album_id in (albums["cedar"], albums["else"], loose):
+            connection.execute("update library.local_albums set metadata = jsonb_set(metadata, '{stray_duplicate_of}', %s)"
+                               " where id = %s", (copy, album_id))
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+        connection.commit()
+        for _run in range(2):
+            connection.execute(migration.read_text(encoding="utf-8"))
+            connection.commit()
+        assert jobs(connection) == [("album", loose, "copy_album"), ("artist", ids["amber"], "copy_album")]
+
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+        connection.execute("update library.local_albums set metadata = metadata || '{\"note\": 1}'::jsonb"
+                           " where id = any(%s)", ([albums["cedar"], loose],))
+        connection.execute("update library.local_albums set metadata = jsonb_set(metadata, '{stray_duplicate_of}', 'null')"
+                           " where id = %s", (albums["none"],))
+        assert jobs(connection) == [], "the copy mark did not change"
+        connection.execute("update library.local_albums set metadata = metadata - 'stray_duplicate_of'"
+                           " where id = any(%s)", ([albums["cedar"], albums["else"], loose],))
+        connection.execute("update library.local_albums set metadata = jsonb_set(metadata, '{stray_duplicate_of}', %s)"
+                           " where id = %s", (copy, albums["none"]))
+        connection.commit()
+        assert jobs(connection) == [("album", loose, "copy_album"), ("artist", ids["amber"], "copy_album"),
+                                    ("artist", ids["unmatched"], "copy_album")], "never the owner's choice"

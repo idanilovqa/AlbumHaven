@@ -129,11 +129,11 @@ def test_only_this_artists_albums_musicbrainz_lacks_are_asked(seeded):
     assert due[0]["tracks"][0]["title"] == "Opening"
 
 
-def test_an_album_decided_only_to_a_release_group_is_asked_unless_the_owner_chose_it(seeded):
+def test_an_album_decided_only_to_a_release_group_is_asked_unless_the_owner_chose_it_and_a_copy_never(seeded):
     url, repository, artists, albums = seeded
     with isolatedPostgres._connect(url) as connection:
         library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
-        for key, source in (("grouped", "automatic"), ("grouped-chosen", "manual")):
+        for key, source in (("grouped", "automatic"), ("grouped-chosen", "manual"), ("copy", "automatic")):
             albums[key] = connection.execute(
                 "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
                 " values (%s, %s, %s, %s, '{}'::jsonb) returning id",
@@ -147,10 +147,13 @@ def test_an_album_decided_only_to_a_release_group_is_asked_unless_the_owner_chos
                 " release_group_mbid, signals, decision_source, matcher_version, observed_at)"
                 " values (%s, %s, 'release_group', %s, '{}', %s, 5, %s)",
                 (library_id, f"dl-{key}", GROUP, source, NOW))
+        # A copy of another local album's tracks decides nothing of its own and is never asked.
+        connection.execute("update library.local_album_musicbrainz_releases set state = 'unresolved',"
+                           " release_group_mbid = null, diagnostic = 'duplicate' where album_key = 'dl-copy'")
         connection.commit()
     _job, due = _queue_and_load(repository, artists["matched"])
     assert [(album["id"], album["reason"]) for album in due][-1] == (albums["grouped"], "musicbrainz_unresolved")
-    assert albums["grouped-chosen"] not in {album["id"] for album in due}
+    assert not {albums["grouped-chosen"], albums["copy"]} & {album["id"] for album in due}
 
 
 def test_an_artist_musicbrainz_did_not_find_stays_with_the_artist_fallback(seeded):

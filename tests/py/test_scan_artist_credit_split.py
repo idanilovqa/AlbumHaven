@@ -114,3 +114,10 @@ def test_each_value_of_a_multi_value_tag_follows_the_rule(monkeypatch, tmp_path)
         monkeypatch, tmp_path, ["Transatlantic feat. Neal Morse", "Roine Stolt; Neal Morse"], OWNER)
 
     assert entry["artists"] == ["Transatlantic", "Neal Morse", "Roine Stolt"]
+
+
+def test_a_name_repeated_across_values_is_credited_once_in_first_order(monkeypatch, tmp_path):
+    _path, entry = _scanned_entry(
+        monkeypatch, tmp_path, ["Neal Morse; Roine Stolt", "roine stolt", "Neal Morse"], OWNER)
+
+    assert entry["artists"] == ["Neal Morse", "Roine Stolt"]

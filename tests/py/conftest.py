@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 import pytest
 
 from tests.e2e.support import localPostgresGuard
-from tests.py import xdist_workers
+from tests.py import slow_test_report, xdist_workers
 
 # Before anything reads them: an xdist worker's Postgres targets are its own.
 xdist_workers.apply_worker_environment()
@@ -345,7 +345,17 @@ def _activate_pytest_session_temp(config: pytest.Config) -> Path:
     return session_temp
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None):
+    slow_test_report.begin(item.nodeid)
+    try:
+        yield
+    finally:
+        slow_test_report.end()
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    slow_test_report.start(os.dup(sys.stderr.fileno()))
     config.addinivalue_line(
         "markers",
         "lastfm_loopback_transport(provider_fixture): allow the named fixture-owned loopback Last.fm provider only",

@@ -556,7 +556,6 @@ def _fail_stuck_ignored_repair_intents_sql() -> str:
           select not exists (
             select 1 from pg_catalog.pg_locks locks, lock_key
             where locks.locktype = 'advisory' and locks.granted and locks.objsubid = 1
-              and locks.database = (select oid from pg_catalog.pg_database where datname = current_database())
               and locks.classid = ((lock_key.key >> 32) & 4294967295)::oid
               and locks.objid = (lock_key.key & 4294967295)::oid
           ) as free

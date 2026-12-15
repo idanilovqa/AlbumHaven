@@ -127,3 +127,13 @@ def test_an_album_a_partly_titled_release_with_other_tracks_left_undecided_is_se
     _match_by_track_titles(candidate, [_album()], mirror, NAMES)
 
     assert (candidate["albums"][0]["release_id"], candidate["albums"][0]["level"]) == (WANTED, "strong")
+
+
+def test_a_recording_limited_to_one_length_names_only_its_releases_of_that_length():
+    client = MusicBrainzClient(base_url="http://mirror.invalid/ws/2", user_agent="test")
+    client.get_json = lambda _url, _agent: ({"recordings": [{"id": GROUP, "title": "Cold Harbour", "releases": [
+        {"id": WANTED, "track-count": 12}, {"id": OTHER, "track-count": 30}]}]}, {})
+
+    found = client.search_recordings("Cold Harbour", [ARTIST], track_count=12)
+
+    assert found["recordings"][0]["release_mbids"] == [WANTED]

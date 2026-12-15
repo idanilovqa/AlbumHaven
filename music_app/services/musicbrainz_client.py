@@ -540,7 +540,8 @@ class MusicBrainzClient:
                           track_count: int | None = None) -> JsonDict:
         """Recordings titled like a local track and credited to one of ``artist_mbids``, with
         each one's credited artists and the releases it is on (for a split name's
-        undecided album); with ``track_count``, only on a medium of that many tracks."""
+        undecided album); with ``track_count``, only on a medium of that many tracks and
+        naming only its releases of that many tracks."""
         query_title = _text(title)
         artists = [mbid for mbid in (_valid_mbid(value) for value in artist_mbids) if mbid]
         if not query_title or not artists:
@@ -564,7 +565,8 @@ class MusicBrainzClient:
                     for credit in raw.get("artist-credit") or [] if isinstance(credit, dict)) if mbid],
                 "release_mbids": [mbid for mbid in (
                     _valid_mbid(release.get("id")) for release in raw.get("releases") or []
-                    if isinstance(release, dict)) if mbid],
+                    if isinstance(release, dict)
+                    and (not track_count or _integer(release.get("track-count")) == int(track_count))) if mbid],
             })
         return {"classification": "complete" if recordings else "not_found", "recordings": recordings}
 

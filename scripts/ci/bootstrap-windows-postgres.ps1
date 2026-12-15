@@ -685,7 +685,7 @@ end $probe$;
 '@
     # The probes roll back, but a sequence they advance stays advanced. The template ran them once already,
     # as a migrated database does, so a copy puts its sequences back afterwards.
-    $sequenceStateSql = "select coalesce(string_agg(format('select setval(%L, %s, %s);', quote_ident(s.schemaname) || '.' || quote_ident(s.sequencename), coalesce(s.last_value, s.start_value), s.last_value is not null), ' ' order by s.schemaname, s.sequencename), '') from pg_catalog.pg_sequences s where s.schemaname in ('app', 'integration', 'library', 'ops');"
+    $sequenceStateSql = "select coalesce(string_agg(format('select setval(%L, %s, %L::boolean);', quote_ident(s.schemaname) || '.' || quote_ident(s.sequencename), coalesce(s.last_value, s.start_value), s.last_value is not null), ' ' order by s.schemaname, s.sequencename), '') from pg_catalog.pg_sequences s where s.schemaname in ('app', 'integration', 'library', 'ops');"
     if ($TemplateDatabaseSuffix) {
         $restoreSequencesSql = ((& $psql -X -w -h $HostName -p $Port -U $names.Roles.migrator -d $names.Database -tAc $sequenceStateSql 2>&1 | Out-String).Trim())
         if ($LASTEXITCODE -ne 0) { throw 'Could not read the copied sequence states.' }

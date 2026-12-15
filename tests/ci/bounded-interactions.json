@@ -12206,7 +12206,7 @@
         "production": 14000
       },
       "budgets": {
-        "scanned_rows": 792,
+        "scanned_rows": 761,
         "filesystem_enumerations": 0,
         "stat_calls": 4,
         "open_calls": 0,
@@ -12479,7 +12479,7 @@
         "production": 20000
       },
       "budgets": {
-        "scanned_rows": 279,
+        "scanned_rows": 120,
         "candidate_rows": 50,
         "affected_rows": 100,
         "sql_statements": 12
@@ -13212,7 +13212,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 533
+        "scanned_rows": 532
       },
       "growth": {
         "metric": "scanned_rows",
@@ -13247,7 +13247,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 817
+        "scanned_rows": 785
       },
       "growth": {
         "metric": "scanned_rows",
@@ -13419,7 +13419,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 3034
+        "scanned_rows": 2817
       },
       "growth": {
         "metric": "scanned_rows",
@@ -13569,7 +13569,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 245
+        "scanned_rows": 244
       },
       "growth": {
         "metric": "scanned_rows",
@@ -13844,7 +13844,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 346
+        "scanned_rows": 344
       },
       "growth": {
         "metric": "scanned_rows",
@@ -14561,7 +14561,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 658
+        "scanned_rows": 636
       },
       "growth": {
         "metric": "scanned_rows",
@@ -14712,7 +14712,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 401
+        "scanned_rows": 273
       },
       "growth": {
         "metric": "scanned_rows",
@@ -14754,7 +14754,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 654
+        "scanned_rows": 538
       },
       "growth": {
         "metric": "scanned_rows",
@@ -14817,7 +14817,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 521
+        "scanned_rows": 454
       },
       "growth": {
         "metric": "scanned_rows",
@@ -14926,7 +14926,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 181
+        "scanned_rows": 80
       },
       "growth": {
         "metric": "scanned_rows",

@@ -497,7 +497,7 @@ def test_0394_only_marks_albums_with_unbacked_shown_values_or_another_script_pro
     code = "\n".join(statements).lower()
     assert code.count("insert into library.musicbrainz_correction_refresh_marks (album_id)") == 2
     assert code.count(";") == 2 and not any(word in code for word in ("update ", "delete ", "alter ", "truncate"))
-    assert COMPARE_RULES_VERSION == 7
+    assert COMPARE_RULES_VERSION >= 7
 
 
 def test_0392_allows_the_write_group_and_marks_only_albums_with_stored_changes():

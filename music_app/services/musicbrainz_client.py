@@ -264,7 +264,10 @@ _VIDEO_FORMATS = frozenset({"dvd", "dvd-video", "blu-ray", "hd-dvd", "vhs", "vcd
 
 
 def _is_audio_medium(medium: JsonDict) -> bool:
-    return _text(medium.get("format")).casefold() not in _VIDEO_FORMATS and _integer(medium.get("track-count")) > 0
+    # The video side of a hybrid disc ("DVDplus (DVD-Video side)") is video too.
+    media_format = _text(medium.get("format")).casefold()
+    return media_format not in _VIDEO_FORMATS and "video side" not in media_format \
+        and _integer(medium.get("track-count")) > 0
 
 
 def _audio_tracks(medium: JsonDict) -> list[JsonDict]:
@@ -612,7 +615,9 @@ class MusicBrainzClient:
             return {"classification": "not_found", "tracks": []}
 
         def count(release: JsonDict) -> int:
-            return sum(_integer(medium.get("track-count")) for medium in release.get("media") or [] if isinstance(medium, dict))
+            # Audio media only: a DVD-Video's tracks are never the album's.
+            return sum(_integer(medium.get("track-count")) for medium in release.get("media") or []
+                       if isinstance(medium, dict) and _is_audio_medium(medium))
 
         remaining = [release for release in releases if _valid_mbid(release.get("id")) not in exclude]
         if not remaining:

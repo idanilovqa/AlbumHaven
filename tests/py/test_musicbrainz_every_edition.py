@@ -1,0 +1,229 @@
+"""Release-group evidence from every edition of the group, not only the closest release.
+
+The closest release by track count can carry other titles (an English edition of a Swedish
+album) or count a DVD's tracks as audio; a single local disc can be one disc of a two-disc
+edition. Hand-built groups; nothing calls MusicBrainz.
+"""
+from __future__ import annotations
+
+from music_app.services.musicbrainz_client import MusicBrainzClient
+from music_app.services.musicbrainz_enrichment import _fetch_tracks
+from music_app.services.musicbrainz_evidence import album_level
+
+GROUP = "6b0e2f4c-1d3a-4c5e-8f70-000000000001"
+CLOSEST = "6b0e2f4c-1d3a-4c5e-8f70-0000000000b1"
+FITTING = "6b0e2f4c-1d3a-4c5e-8f70-0000000000b2"
+BOX = "6b0e2f4c-1d3a-4c5e-8f70-0000000000b3"
+TITLES = ["Vela Morning", "Harbour Lights", "Cedar Hall", "Lantern Field", "Quiet Water", "Amber Road"]
+SECONDS = [241, 198, 305, 222, 267, 189]
+
+
+def _local(titles=TITLES, seconds=SECONDS):
+    return {"title": "Vela", "tracks": [{"title": title, "duration_seconds": length, "disc_number": 1,
+                                         "track_number": number}
+                                        for number, (title, length) in enumerate(zip(titles, seconds), start=1)]}
+
+
+def _tracks(titles, seconds=SECONDS):
+    return [{"position": number, "title": title, "length": length * 1000}
+            for number, (title, length) in enumerate(zip(titles, seconds), start=1)]
+
+
+class _Mirror:
+    remaining = 100
+
+    def __init__(self, closest, editions):
+        self.closest, self.editions, self.calls = closest, editions, []
+
+    def call(self, method, *args, **kwargs):
+        self.calls.append(method)
+        if method == "release_group_tracks":
+            return self.closest if not kwargs.get("exclude") else {"classification": "not_found", "tracks": []}
+        if method == "release_group_editions":
+            return {"classification": "complete", "releases": self.editions}
+        raise AssertionError(method)
+
+
+def _evidence():
+    return {"title": "exact", "group": {"id": GROUP}, "remote": {"first_release_date": "1972"},
+            "signals": set(), "level": album_level("exact", set()), "release_id": None, "disc": None}
+
+
+def test_when_the_closest_release_is_not_certain_every_edition_of_the_group_is_compared():
+    english = [f"English {index}" for index in range(6)]
+    closest = {"classification": "complete", "release_id": CLOSEST, "other_releases": True,
+               "tracks": [{"title": track["title"], "length": track["length"]} for track in _tracks(english)]}
+    editions = [{"id": CLOSEST, "media": [{"position": 1, "tracks": _tracks(english)}]},
+                {"id": FITTING, "media": [{"position": 1, "tracks": _tracks(TITLES)}]}]
+    evidence = _evidence()
+    assert _fetch_tracks(evidence, _local(), _Mirror(closest, editions)) is True
+    assert (evidence["release_id"], evidence["disc"]) == (FITTING, None)
+    assert {"track_list", "track_count"} <= evidence["signals"]
+
+
+def test_a_certain_closest_release_never_browses_the_group():
+    closest = {"classification": "complete", "release_id": CLOSEST, "other_releases": True,
+               "tracks": [{"title": track["title"], "length": track["length"]} for track in _tracks(TITLES)]}
+    mirror = _Mirror(closest, [])
+    evidence = _evidence()
+    assert _fetch_tracks(evidence, _local(), mirror) is True
+    assert evidence["release_id"] == CLOSEST and "release_group_editions" not in mirror.calls
+
+
+def test_a_single_local_disc_is_compared_with_each_disc_of_a_multi_disc_edition():
+    other = [f"Other {index}" for index in range(6)]
+    closest = {"classification": "complete", "release_id": BOX, "other_releases": False,
+               "tracks": [{"title": track["title"], "length": track["length"]} for track in _tracks(other + TITLES)]}
+    editions = [{"id": BOX, "media": [{"position": 1, "tracks": _tracks(other)},
+                                      {"position": 2, "tracks": _tracks(TITLES)}]}]
+    evidence = _evidence()
+    assert _fetch_tracks(evidence, _local(), _Mirror(closest, editions)) is True
+    assert (evidence["release_id"], evidence["disc"]) == (BOX, 2)
+    # The negative: an edition whose tracks differ is never taken.
+    editions = [{"id": BOX, "media": [{"position": 1, "tracks": _tracks(other)},
+                                      {"position": 2, "tracks": _tracks(other)}]}]
+    evidence = _evidence()
+    _fetch_tracks(evidence, _local(), _Mirror(closest, editions))
+    assert evidence["release_id"] == BOX and evidence["disc"] is None
+    assert not {"track_list", "track_count"} <= evidence["signals"]
+
+
+def test_the_closest_release_counts_audio_media_only():
+    browsed = [{"id": FITTING, "date": "2014", "status": "Official",
+                "media": [{"format": "CD", "track-count": 12}, {"format": "DVD-Video", "track-count": 15}]},
+               {"id": CLOSEST, "date": "2014", "status": "Official", "media": [{"format": "Digital Media", "track-count": 10}]}]
+
+    def get_json(url, _agent):
+        if "/release?" in url:
+            return {"releases": browsed}, {}
+        return {"media": [{"format": "CD", "tracks": [{"title": "Vela", "length": 200000}]}]}, {}
+
+    client = MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)
+    assert client.release_group_tracks(GROUP, track_count=12)["release_id"] == FITTING
+
+
+# Local copies ------------------------------------------------------------------------------
+
+def _copy_album(first, second):
+    return {"title": "Vela", "tracks": first + second}
+
+
+def test_an_untagged_copy_of_disc_1_is_a_copy_and_copy_titles_may_differ_by_a_guest_or_a_spelling():
+    from music_app.services.musicbrainz_release_identity import fold_copies
+
+    tagged = _local()["tracks"]
+    untagged = [{**track, "disc_number": None} for track in tagged]
+    untagged[1]["title"] = "Harbour Lights (feat. Amberline)"
+    untagged[3]["title"] = "Lantern Feild"
+    untagged[3]["duration_seconds"] += 4
+    folded = fold_copies(_copy_album(tagged, untagged))
+    assert len(folded["tracks"]) == 6 and len(folded["copies"]) == 6
+
+
+def test_copies_of_another_part_or_past_5_seconds_are_never_folded():
+    from music_app.services.musicbrainz_release_identity import fold_copies
+
+    tagged = [{**track, "title": f"Vela Suite Part {number}"} for number, track in enumerate(_local()["tracks"], 1)]
+    other_part = [dict(track) for track in tagged]
+    other_part[0]["title"] = "Vela Suite Part 3"
+    assert len(fold_copies(_copy_album(tagged, other_part))["tracks"]) == 12
+    longer = [{**track, "duration_seconds": track["duration_seconds"] + 9} for track in tagged]
+    assert len(fold_copies(_copy_album(tagged, longer))["tracks"]) == 12
+
+
+# Album signals beyond equal tracklists ---------------------------------------------------------
+
+def _signals(local, titles, seconds=SECONDS):
+    from music_app.services.musicbrainz_evidence import album_signals
+
+    return album_signals(local, {"tracks": [{"title": title, "length": length * 1000}
+                                            for title, length in zip(titles, seconds)]})
+
+
+def test_an_edition_with_extra_local_tracks_in_order_is_certain_and_the_extras_stay_local():
+    local = _local(TITLES[:3] + ["Bonus Alpha"] + TITLES[3:] + ["Bonus Beta"], SECONDS[:3] + [150] + SECONDS[3:] + [160])
+    signals = _signals(local, TITLES)
+    assert {"superset", "track_list", "durations"} <= signals
+    # The negative: the edition's songs out of order are not this album.
+    swapped = _local([TITLES[1], TITLES[0], *TITLES[2:], "Bonus Alpha", "Bonus Beta"],
+                     [SECONDS[1], SECONDS[0], *SECONDS[2:], 150, 160])
+    assert "superset" not in _signals(swapped, TITLES)
+    # A single of three of the album's songs is not the album: an edition holds at least half of it.
+    assert "superset" not in _signals(local, TITLES[:3], SECONDS[:3])
+
+
+def test_most_of_an_edition_in_order_is_an_incomplete_copy_of_it():
+    titles = [*TITLES, "Night Ferry", "Last Lantern", "Cedar Coda", "Amber Reprise"]
+    seconds = [*SECONDS, 201, 233, 178, 144]
+    local = _local([titles[index] for index in (0, 1, 2, 3, 5, 6, 7, 8)], [seconds[index] for index in (0, 1, 2, 3, 5, 6, 7, 8)])
+    assert "incomplete" in _signals(local, titles, seconds)
+    # Under 80 % of the edition, out of its own places, it is not.
+    local = _local(titles[4:], seconds[4:])
+    assert "incomplete" not in _signals(local, titles, seconds)
+
+
+def test_wider_title_forms_count_only_where_every_position_fits_within_3_seconds():
+    local = _local(["Project Blue: a. Vela Morning", "The Harbour Lights", "Cedar Hall (feat. Amberline)",
+                    "Lantern Fields", "Elements I - Quiet Water", "Amber Road"])
+    assert "track_list" in _signals(local, TITLES)
+    longer = _local(local["tracks"] and [track["title"] for track in local["tracks"]], [*SECONDS[:5], SECONDS[5] + 9])
+    assert "track_list" not in _signals(longer, TITLES)
+
+
+def test_placeholder_or_other_script_titles_are_decided_by_every_length_alone():
+    untitled = _local([f"Track {number:02d}" for number in range(1, 7)])
+    assert {"track_list", "lengths_only"} <= _signals(untitled, TITLES)
+    cyrillic = _local(["Утро", "Огни гавани", "Кедровый зал", "Поле фонарей", "Тихая вода", "Янтарная дорога"])
+    assert "lengths_only" in _signals(cyrillic, TITLES)
+    # A length 4 s off, or fewer than four tracks, decides nothing.
+    off = _local([f"Track {number:02d}" for number in range(1, 7)], [*SECONDS[:5], SECONDS[5] + 4])
+    assert "lengths_only" not in _signals(off, TITLES)
+    three = _local([f"Track {number:02d}" for number in range(1, 4)], SECONDS[:3])
+    assert "lengths_only" not in _signals(three, TITLES[:3], SECONDS[:3])
+    # Usable names in the same script still lead: other songs are never decided by length.
+    assert "lengths_only" not in _signals(_local([f"Other {n}" for n in range(6)]), TITLES)
+
+
+# Another same-titled release group ----------------------------------------------------------
+
+def test_when_no_edition_of_the_group_is_certain_another_same_titled_group_is_compared():
+    other_group, soundtrack = "6b0e2f4c-1d3a-4c5e-8f70-000000000002", "6b0e2f4c-1d3a-4c5e-8f70-0000000000b4"
+    english = [f"English {index}" for index in range(6)]
+    closest = {"classification": "complete", "release_id": CLOSEST, "other_releases": False,
+               "tracks": [{"title": track["title"], "length": track["length"]} for track in _tracks(english)]}
+
+    class Mirror(_Mirror):
+        def call(self, method, *args, **kwargs):
+            if method == "release_group_editions" and args[0] == other_group:
+                self.calls.append(method)
+                return {"classification": "complete", "releases": [
+                    {"id": soundtrack, "media": [{"position": 1, "tracks": _tracks(TITLES)}]}]}
+            return super().call(method, *args, **kwargs)
+
+    evidence = {**_evidence(), "alternatives": [({"id": other_group, "title": "Vela: Original Soundtrack"}, "partial")]}
+    assert _fetch_tracks(evidence, _local(), Mirror(closest, [{"id": CLOSEST, "media": [
+        {"position": 1, "tracks": _tracks(english)}]}])) is True
+    assert (evidence["group"]["id"], evidence["release_id"], evidence["title"]) == (other_group, soundtrack, "partial")
+
+
+# Album title forms ---------------------------------------------------------------------------
+
+def test_a_soundtrack_descriptor_a_volume_spelling_a_leading_article_or_a_disc_prefix_is_no_title_difference():
+    from music_app.services.musicbrainz_evidence import title_agreement
+
+    assert title_agreement("Harbour Town - Music From the Motion Picture - Vol. 2", "Harbour Town, Volume 2") == "exact"
+    assert title_agreement("Vela no Basho Original Soundtrack", "Vela no Basho") == "exact"
+    assert title_agreement("Lady In Amber", "The Lady in Amber") == "exact"
+    assert title_agreement("CD 2 - Live at the Harbour", "Live at the Harbour") == "exact"
+    # An article never leaves a letter or two standing for the title.
+    assert title_agreement("A-Z", "Z") != "exact"
+    # Another volume stays another album.
+    assert title_agreement("Harbour Town - Music From the Motion Picture - Vol. 2", "Harbour Town, Volume 3") is None
+
+
+def test_the_video_side_of_a_hybrid_disc_is_no_audio_medium():
+    from music_app.services.musicbrainz_client import _is_audio_medium
+
+    assert not _is_audio_medium({"format": "DVDplus (DVD-Video side)", "track-count": 13})
+    assert _is_audio_medium({"format": "DVDplus (CD side)", "track-count": 12})
+    assert not _is_audio_medium({"format": "DualDisc (DVD-Video side)", "track-count": 4})

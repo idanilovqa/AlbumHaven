@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 from music_app.services import musicbrainz_release_identity as release_identity
 from music_app.services.discogs_metadata import DiscogsMetadataClient
-from music_app.services.library_browse_postgres import _apply_track_sections
+from music_app.services.library_browse_postgres import _apply_disc_names, _apply_track_sections
 from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_discogs_fallback import resolve_with_discogs
 from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumReleaseProcessor
@@ -312,6 +312,41 @@ def test_album_details_ignore_stored_sections_on_a_disc_that_repeats_a_track_num
     rows = _apply_track_sections({"track_rows": clean + doubled},
                                  DISSECTION_SECTIONS + [{"disc_number": 2, "track_number": 2, "section": "Stale"}])["track_rows"]
     assert [row.get("section") for row in rows] == [None] * 8 + [SECTION] * 5 + [None] * 4
+
+
+VERSE_CHORUS = [{"position": 1, "name": "Verse"}, {"position": 2, "name": "Chorus"}]
+
+
+def test_a_flat_album_of_a_two_disc_release_names_each_row_by_its_paired_release_disc():
+    # Owner: "CD: Verse" 1-13 and "CD: Chorus" 1-12 in one untagged folder of 25 tracks.
+    rows = [{"disc_number": None, "track_number": number} for number in range(1, 26)]
+    pairing = [{"disc_number": 1, "track_number": number, "release_disc": 1 if number <= 13 else 2,
+                "release_position": number if number <= 13 else number - 13} for number in range(1, 26)]
+    shown = _apply_disc_names({"track_rows": rows}, VERSE_CHORUS, pairing, [13, 12])["track_rows"]
+    assert [(row["release_disc"], row["disc_name"]) for row in shown] == [(1, "Verse")] * 13 + [(2, "Chorus")] * 12
+
+
+def test_without_a_stored_pairing_a_flat_album_of_the_same_length_is_split_by_medium_size():
+    rows = [{"disc_number": None, "track_number": number} for number in range(1, 13)]
+    shown = _apply_disc_names({"track_rows": rows}, [{"position": 1, "name": "Act One"},
+                                                     {"position": 2, "name": "Act Two"}], [], [7, 5])["track_rows"]
+    assert [row["disc_name"] for row in shown] == ["Act One"] * 7 + ["Act Two"] * 5
+    # The negative: another length is not split by guess.
+    rows = [{"disc_number": None, "track_number": number} for number in range(1, 12)]
+    assert all("disc_name" not in row for row in _apply_disc_names(
+        {"track_rows": rows}, VERSE_CHORUS, [], [7, 5])["track_rows"])
+
+
+def test_a_tagged_multi_disc_album_names_each_disc_by_its_number():
+    rows = [{"disc_number": disc, "track_number": number} for disc in (1, 2) for number in (1, 2)]
+    shown = _apply_disc_names({"track_rows": rows}, VERSE_CHORUS, [], [2, 2])["track_rows"]
+    assert [row["disc_name"] for row in shown] == ["Verse", "Verse", "Chorus", "Chorus"]
+    assert _apply_disc_names({"track_rows": rows}, [], [], [2, 2])["track_rows"] == rows
+    # A song set placed apart (LOCAL EXTRAS, another edition's disc) keeps its own heading.
+    extra = {"disc_number": 2, "track_number": 3, "section": "LOCAL EXTRAS", "local_extra": True}
+    edition = {"disc_number": 2, "track_number": 4, "edition_disc": {"number": 3, "title": "Live"}}
+    shown = _apply_disc_names({"track_rows": [dict(extra), dict(edition)] + rows}, VERSE_CHORUS, [], [2, 2])
+    assert "disc_name" not in shown["track_rows"][0] and "disc_name" not in shown["track_rows"][1]
 
 
 # Discogs unavailable: hourly retries ----------------------------------

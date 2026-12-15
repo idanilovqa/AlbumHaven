@@ -28,7 +28,9 @@ from datetime import datetime, timedelta, timezone
 from music_app.services.family import VA_NAMES
 from music_app.services.musicbrainz_album_credit_match import credit_names_artist
 from music_app.services.musicbrainz_evidence import (
+    GUEST,
     TITLE_RANK,
+    part_numbers,
     album_level,
     album_rank,
     album_signals,
@@ -151,11 +153,11 @@ class _LeftoverMirror:
 
 def _add_leftovers(context: dict[str, object], albums: list[dict[str, object]], outcome: dict[str, object],
                    client) -> None:
-    """Each decided album's songs its release lacks (LOCAL EXTRAS); an album with no release
-    clears its sets."""
+    """Each decided album's songs its release lacks (LOCAL EXTRAS), each song once (a copy of a
+    song is never a leftover); an album with no release clears its sets."""
     if outcome.get("classification") != "complete":
         return
-    by_id = {album.get("id"): album for album in albums}
+    by_id = {album.get("id"): fold_copies(album) for album in albums}
     releases = outcome.setdefault("releases", {})
     for result in outcome.get("albums") or []:
         album, release = by_id.get(result.get("local_album_id")), releases.get(result.get("release_mbid") or "")
@@ -189,14 +191,20 @@ _COPY_SECONDS = 5
 def fold_copies(album: dict[str, object]) -> dict[str, object]:
     """The album with each song once: files at one disc and track place with the same title and
     lengths within a few seconds are copies of one song (``copies`` pairs each with the song kept),
-    and a whole-album file is set aside. Files that disagree at a place leave the album as it is."""
+    and a whole-album file is set aside. A file with no disc tag is at disc 1's place, and a copy's
+    title may differ by a guest ("(feat. …)") or a spelling, never by its part number. Files that
+    disagree at a place leave the album as it is."""
     tracks = list(album.get("tracks") or [])
 
     def seconds(track):
         return float(track.get("duration_seconds") or 0)
 
     def place(track):
-        return int(track.get("disc_number") or 0), int(track.get("track_number") or 0)
+        return int(track.get("disc_number") or 1), int(track.get("track_number") or 0)
+
+    def same_song(track, song):
+        titles = [GUEST.sub("", str(item.get("title") or "")) for item in (track, song)]
+        return same_track_title(*titles) and part_numbers(titles[0]) == part_numbers(titles[1])
 
     whole = [track for track in tracks if seconds(track) >= _WHOLE_ALBUM_SECONDS
              and title_agreement(album.get("title"), track.get("title")) == "exact"]
@@ -209,7 +217,7 @@ def fold_copies(album: dict[str, object]) -> dict[str, object]:
         song = kept.setdefault(place(track), track)
         if song is track:
             continue
-        if fold(track.get("title")) != fold(song.get("title")) or abs(seconds(track) - seconds(song)) > _COPY_SECONDS:
+        if not same_song(track, song) or abs(seconds(track) - seconds(song)) > _COPY_SECONDS:
             return album
         copies.append((track, song))
     if not copies and not set_aside:
@@ -415,9 +423,10 @@ def _ask_once(asked: dict[tuple[str, str], object], mirror: _Mirror, method: str
 def preferred_release(album: dict[str, object], release: dict[str, object], editions: list[dict[str, object]],
                       names: tuple[str, ...], original_year: int | None = None) -> dict[str, object] | None:
     """The release of the group, from its browse (``editions``), to choose over ``release``, or
-    None. A certain fit (its tracklist and count) is required. Ranked by the better fit (lengths
-    that agree), then the local track order, then (fitting equally well) an edition of the group's
-    ``original_year`` (owner: the original year always comes first), the album's own title,
+    None. A certain fit (its tracklist and count) is required. Ranked by the better fit (every
+    track paired, then the local track order), then (fitting equally well) an edition of the
+    group's ``original_year`` (owner: the original year always comes first, even one listing no
+    lengths), lengths that agree, the album's own title,
     a credit naming the album artist as tagged and then as MusicBrainz names it, the tag's year,
     a title in the album title's script, the earliest release (the original edition, while
     ``EARLIEST_EDITION_STEP``) and the release first chosen. A closer title or credit never
@@ -444,9 +453,9 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     def rank(candidate: dict[str, object], signals: set[str]) -> tuple:
         paired = pair_tracks(tracks, candidate)
         credit = fold(_credit_text(candidate.get("artist_credit")))
-        return ("durations" in signals, paired["quality"] == "order_exact", paired["quality"] != "ambiguous",
-                paired["aligned"],
+        return (paired["quality"] != "ambiguous", paired["quality"] == "order_exact", paired["aligned"],
                 bool(original_year) and year_of(candidate.get("date") or dates.get(candidate["id"])) == original_year,
+                "durations" in signals,
                 _same_text_rank(album.get("title"), candidate.get("title")),
                 2 if credit and credit == tag_name else 1 if credit and credit == own_name else 0,
                 bool(tag_year) and year_of(candidate.get("date")) == tag_year,

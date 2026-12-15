@@ -24,7 +24,13 @@ alter table library.local_album_musicbrainz_releases
 -- A MusicBrainz medium title is that CD's name, never a sub-section (owner): each titled medium of
 -- a release on several media, by position, the first included. Albums whose stored sections came
 -- from medium titles are requeued by the 'track_sections' insert below; every other automatic
--- decision on a release with a named medium once more ('disc_names'), and stores them here.
+-- decision on a release with a named medium once more ('disc_names'), and stores them here. A
+-- flat folder (one disc or none) decided to a whole release on several discs now stores each
+-- track's release disc for Edits Queue: requeued once ('flat_multi_disc'). The edition choice
+-- compares every edition of the group, so each automatic group-only decision is requeued once
+-- ('release_group_editions'). LOCAL EXTRAS now count each song once and pair titles in more forms,
+-- and an unclear pairing keeps its certain pairs: each automatic decision holding a set of songs
+-- found nowhere or left waiting is requeued once ('local_extras').
 -- jsonb-bound: per album decision, one entry per medium of its release: [{"position", "name"}].
 alter table library.local_album_musicbrainz_releases
   add column if not exists disc_names jsonb not null default '[]'::jsonb
@@ -146,4 +152,49 @@ where decision.state = 'release' and decision.decision_source = 'automatic'
   and exists (select 1 from jsonb_array_elements(releases.media) medium
               where coalesce(medium->>'title', '') <> ''
                 and medium->>'title' !~* '^\s*(cd|dis[ck])\s*(\d+|[ivx]+)\y')
+on conflict do nothing;
+
+insert into ops.metadata_enrichment_jobs (
+  library_id, local_artist_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at,
+  created_at, updated_at)
+select distinct albums.library_id, albums.artist_id, case when albums.artist_id is null then albums.id end,
+       case when albums.artist_id is null then 'album' else 'artist' end,
+       'musicbrainz_album_releases', 'flat_multi_disc', 'queued', now(), now(), now()
+from library.local_album_musicbrainz_releases decision
+join library.local_albums albums
+  on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
+where decision.state = 'release' and decision.decision_source = 'automatic'
+  and decision.disc_position is null and jsonb_array_length(releases.media) > 1
+  and (select count(distinct nullif(tracks.disc_number, 0)) from library.local_tracks tracks
+       where tracks.library_id = albums.library_id and tracks.album_id = albums.id) <= 1
+on conflict do nothing;
+
+
+insert into ops.metadata_enrichment_jobs (
+  library_id, local_artist_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at,
+  created_at, updated_at)
+select distinct albums.library_id, albums.artist_id, case when albums.artist_id is null then albums.id end,
+       case when albums.artist_id is null then 'album' else 'artist' end,
+       'musicbrainz_album_releases', 'release_group_editions', 'queued', now(), now(), now()
+from library.local_album_musicbrainz_releases decision
+join library.local_albums albums
+  on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+where decision.state = 'release_group' and decision.decision_source = 'automatic'
+on conflict do nothing;
+
+
+insert into ops.metadata_enrichment_jobs (
+  library_id, local_artist_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at,
+  created_at, updated_at)
+select distinct albums.library_id, albums.artist_id, case when albums.artist_id is null then albums.id end,
+       case when albums.artist_id is null then 'album' else 'artist' end,
+       'musicbrainz_album_releases', 'local_extras', 'queued', now(), now(), now()
+from library.local_album_musicbrainz_releases decision
+join library.local_albums albums
+  on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+where decision.state = 'release' and decision.decision_source = 'automatic'
+  and exists (select 1 from library.local_album_musicbrainz_leftovers leftovers
+              where leftovers.library_id = decision.library_id and leftovers.album_key = decision.album_key
+                and leftovers.outcome in ('none', 'waiting'))
 on conflict do nothing;

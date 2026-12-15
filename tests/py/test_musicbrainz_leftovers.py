@@ -99,8 +99,9 @@ def test_leftover_songs_are_grouped_by_their_folder(folders, expected):
 
 def test_while_the_pairing_is_ambiguous_the_unpaired_songs_wait():
     album = _album(extra=[])
-    album["tracks"][1].update(title="Unknown 2", duration_seconds=300)
-    album["tracks"].append({"id": 21, "title": "Unknown 3", "duration_seconds": 301, "disc_number": 1,
+    # Two songs fitting no release track's length or title: unclear, never another edition's.
+    album["tracks"][1].update(title="Unknown 2", duration_seconds=400)
+    album["tracks"].append({"id": 21, "title": "Unknown 3", "duration_seconds": 401, "disc_number": 1,
                             "track_number": 3, "folder": "Cedar"})
     matched = {**MATCHED, "media": [_medium(1, [("Opening", 200), ("Closing", 301), ("Encore", 300)])]}
     mirror = Mirror({})
@@ -146,3 +147,14 @@ def test_the_resolver_adds_each_decided_albums_sets_and_clears_the_others(rate_l
     assert (EDITION in result["releases"]) is (outcome == "edition_disc")
     if outcome == "edition_disc":
         assert [medium["position"] for medium in result["releases"][EDITION]["media"]] == [1, 2]
+
+
+def test_a_second_copy_of_a_paired_song_is_never_a_leftover():
+    from music_app.services.musicbrainz_release_identity import _add_leftovers
+
+    album = _album(extra=[])
+    album["tracks"] += [{**track, "id": 100 + track["id"], "folder": "Cedar/Copy"} for track in album["tracks"]]
+    result = {"classification": "complete", "releases": {RELEASE: MATCHED},
+              "albums": [{"local_album_id": 1, "state": "release", "release_mbid": RELEASE}]}
+    _add_leftovers({"artist_mbid": ARTIST}, [album], result, Client(rate_limited=False))
+    assert result["albums"][0]["leftovers"] == []

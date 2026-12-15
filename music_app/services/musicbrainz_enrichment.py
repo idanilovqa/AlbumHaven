@@ -11,6 +11,7 @@ from typing import Any
 from music_app.services.filename_evidence import is_placeholder
 from music_app.services.musicbrainz_album_credit_match import credited_artist
 from music_app.services.musicbrainz_evidence import (
+    _CERTAIN_SIGNALS,
     has_non_latin_letters,
     name_relation,
     same_collaboration,
@@ -1244,10 +1245,49 @@ def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror)
         group, title = alternatives.pop(0)
         current, tried = {**evidence, "title": title, "group": group, "release_id": None,
                           "remote": {"first_release_date": group.get("first_release_date")}}, []
+    if best is not None and not _CERTAIN_SIGNALS <= best["signals"]:
+        # Every edition of the group, then of each other same-titled group ("X" and "X: Original
+        # Motion Picture Soundtrack"), until one is certain.
+        groups = [best] + [{**best, "title": title, "group": group, "release_id": None,
+                            "remote": {"first_release_date": group.get("first_release_date")}}
+                           for group, title in evidence.get("alternatives") or []]
+        for trial in groups:
+            if mirror.remaining <= _RETRY_RESERVE:
+                break
+            found = _every_edition(album, trial, mirror)
+            if found:
+                best = found
+                break
     if best is None:
         return None if tracks is None else True
     evidence.update({key: best[key] for key in ("title", "group", "remote", "signals", "level", "release_id")})
+    if best.get("disc"):
+        evidence["disc"] = best["disc"]
     return True
+
+
+def _every_edition(album: dict[str, object], best: dict[str, object], mirror) -> dict[str, object] | None:
+    """The closest release left the album uncertain (other titles, another edition's count): every
+    edition of the group, from its one browse, and each disc of a multi-disc edition against one
+    local disc. The most certain fit, or None when none is certain."""
+    listing = mirror.call("release_group_editions", best["group"]["id"])
+    found = None
+    for edition in (listing or {}).get("releases") or []:
+        media = [medium for medium in edition.get("media") or [] if medium.get("tracks")]
+        trials = [(None, [track for medium in media for track in medium["tracks"]])]
+        if len(media) > 1:
+            trials += [(int(medium.get("position") or index), medium["tracks"])
+                       for index, medium in enumerate(media, start=1)]
+        for disc, tracks in trials:
+            remote = {**best["remote"], "tracks": tracks}
+            signals = album_signals(album, remote)
+            if not _CERTAIN_SIGNALS <= signals or "tracks_differ" in signals:
+                continue
+            trial = {**best, "remote": remote, "signals": signals, "level": album_level(best["title"], signals),
+                     "release_id": edition["id"], "disc": disc}
+            if found is None or album_rank(trial) > album_rank(found):
+                found = trial
+    return found
 
 
 def _match_box_set_discs(candidate, albums, local_name, mirror) -> None:

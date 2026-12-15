@@ -1094,6 +1094,105 @@ def test_0410_requeues_decisions_on_a_release_with_named_media_once_and_never_an
         assert [tuple(row.values()) for row in queued] == [("artist", ids["amber"], "disc_names")]
 
 
+def test_0410_requeues_a_flat_album_of_a_multi_disc_release_once_and_never_an_owners_choice(monkeypatch):
+    # A flat folder of a release on several discs now stores each track's release disc: each
+    # automatic whole-release decision whose local tracks sit on one disc has its artist's job
+    # queued once. One disc of a larger release is one medium already.
+    from pathlib import Path
+
+    setup_url, _repository, ids, _albums = _seed(monkeypatch)
+    [migration] = Path(__file__).resolve().parents[2].glob("migrations/postgres/0410_*.sql")
+    group = "00000000-0000-4000-8000-0000000000f1"
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Vela', %s)", (group, NOW))
+        release = group[:-2] + "f2"
+        connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, media,"
+                           " refreshed_at) values (%s, %s, 'Vela', '[{}, {}]'::jsonb, %s)", (release, group, NOW))
+        for key, source, disc in (("rel-cedar", "automatic", None), ("rel-harbor", "automatic", 1),
+                                  ("rel-else", "manual", None)):
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, signals,"
+                " decision_source, matcher_version, observed_at, release_group_mbid, release_mbid, disc_position)"
+                " values (%s, %s, 'release', '{}', %s, 6, %s, %s, %s, %s)",
+                (library_id, key, source, NOW, group, release, disc))
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+        connection.commit()
+        for _run in range(2):
+            connection.execute(migration.read_text(encoding="utf-8"))
+            connection.commit()
+        queued = connection.execute(
+            "select target_kind, local_artist_id, reason from ops.metadata_enrichment_jobs"
+            " where job_kind = 'musicbrainz_album_releases'").fetchall()
+        assert [tuple(row.values()) for row in queued] == [("artist", ids["amber"], "flat_multi_disc")]
+
+
+def test_0410_requeues_automatic_release_group_decisions_once_and_never_an_owners_choice(monkeypatch):
+    # The edition choice now compares every edition of the group: each automatic group-only
+    # decision has its artist's job queued once.
+    from pathlib import Path
+
+    setup_url, _repository, ids, _albums = _seed(monkeypatch)
+    [migration] = Path(__file__).resolve().parents[2].glob("migrations/postgres/0410_*.sql")
+    group = "00000000-0000-4000-8000-0000000000d1"
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Vela', %s)", (group, NOW))
+        for key, source in (("rel-cedar", "automatic"), ("rel-else", "manual")):
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, signals,"
+                " decision_source, matcher_version, observed_at, release_group_mbid)"
+                " values (%s, %s, 'release_group', '{}', %s, 6, %s, %s)", (library_id, key, source, NOW, group))
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+        connection.commit()
+        for _run in range(2):
+            connection.execute(migration.read_text(encoding="utf-8"))
+            connection.commit()
+        queued = connection.execute(
+            "select target_kind, local_artist_id, reason from ops.metadata_enrichment_jobs"
+            " where job_kind = 'musicbrainz_album_releases'").fetchall()
+        assert [tuple(row.values()) for row in queued] == [("artist", ids["amber"], "release_group_editions")]
+
+
+def test_0410_requeues_automatic_decisions_with_unpaired_or_waiting_local_extras_once(monkeypatch):
+    # Copies of a paired song and songs on the release itself were stored as LOCAL EXTRAS, and an
+    # unclear pairing left its songs waiting for good: each automatic decision holding such a set
+    # has its artist's job queued once. A set found on another release stays.
+    from pathlib import Path
+
+    setup_url, _repository, ids, _albums = _seed(monkeypatch)
+    [migration] = Path(__file__).resolve().parents[2].glob("migrations/postgres/0410_*.sql")
+    group = "00000000-0000-4000-8000-0000000000e1"
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Vela', %s)", (group, NOW))
+        release = group[:-2] + "e2"
+        connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, media,"
+                           " refreshed_at) values (%s, %s, 'Vela', '[{}]'::jsonb, %s)", (release, group, NOW))
+        for key, source, outcome in (("rel-cedar", "automatic", "none"), ("rel-harbor", "automatic", "own_release"),
+                                     ("rel-else", "manual", "waiting")):
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, signals,"
+                " decision_source, matcher_version, observed_at, release_group_mbid, release_mbid)"
+                " values (%s, %s, 'release', '{}', %s, 6, %s, %s, %s)", (library_id, key, source, NOW, group, release))
+            connection.execute(
+                "insert into library.local_album_musicbrainz_leftovers (library_id, album_key, folder, outcome,"
+                " track_ids, release_mbid, observed_at) values (%s, %s, 'Vela', %s, array[1], %s, %s)",
+                (library_id, key, outcome, release if outcome == "own_release" else None, NOW))
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+        connection.commit()
+        for _run in range(2):
+            connection.execute(migration.read_text(encoding="utf-8"))
+            connection.commit()
+        queued = connection.execute(
+            "select target_kind, local_artist_id, reason from ops.metadata_enrichment_jobs"
+            " where job_kind = 'musicbrainz_album_releases'").fetchall()
+        assert [tuple(row.values()) for row in queued] == [("artist", ids["amber"], "local_extras")]
+
+
 def test_0410_requeues_copy_albums_once_and_a_change_of_copy_marks_its_artist_again(monkeypatch):
     # A copy album decides no release ('duplicate'). The migration requeues today's automatic copies
     # once; afterwards a copy mark that appears or goes away requeues the album's artist (or the album,

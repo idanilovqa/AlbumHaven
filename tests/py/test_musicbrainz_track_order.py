@@ -80,21 +80,52 @@ def test_duration_pairs_a_track_whose_title_differs_when_it_is_unambiguous():
     assert {"disc_number": 1, "track_number": 11, "release_disc": 1, "release_position": 12} in paired["pairing"]
 
 
-def test_near_equal_durations_without_a_title_match_are_ambiguous():
+def test_leftovers_that_each_fit_within_3_seconds_pair_in_order():
+    # Local 300/301 s against the release's 301/300 s: each fits both, so their order decides.
     seconds = SECONDS[:10] + [300, 301]
     local = [{**track, "title": f"Unknown {track['track_number']}", "duration_seconds": seconds[index]}
              if index >= 10 else track for index, track in enumerate(_local())]
     release = _release(CHOSEN)
     for index in (10, 11):
         release["media"][0]["tracks"][index]["length"] = seconds[21 - index] * 1000
-    assert pair_tracks(local, release) == {"quality": "ambiguous", "pairing": [], "aligned": 10,
-                                           "unpaired": [10, 11]}
+    assert pair_tracks(local, release) == {"quality": "order_exact", "pairing": [], "aligned": 12, "unpaired": []}
+    # The negative: a leftover 4 s off pairs with nothing; the rest stay in order.
+    local[11]["duration_seconds"] = 304
+    paired = pair_tracks(local, release, every_pair=True)
+    assert (paired["quality"], paired["unpaired"]) == ("ambiguous", [11])
 
 
-def test_a_title_mismatch_with_no_duration_within_tolerance_is_ambiguous_too():
+def test_a_title_mismatch_with_no_duration_within_tolerance_is_ambiguous_and_keeps_its_certain_pairs():
     local = _local(titles=TITLES[:10] + ["Unknown", "Only for the Night"])
     local[10]["duration_seconds"] = 100
-    assert pair_tracks(local, _release(CHOSEN))["quality"] == "ambiguous"
+    paired = pair_tracks(local, _release(CHOSEN))
+    assert (paired["quality"], paired["unpaired"]) == ("ambiguous", [10])
+    assert [(item["track_number"], item["release_position"]) for item in paired["pairing"]] == [
+        (number, number) for number in range(1, 13) if number != 11]
+
+
+def test_a_near_title_pairs_its_mutual_best_leftover_where_a_title_pairs_length_agrees():
+    # "Sledge" names "The Sledge"; "Chasing Dragons" is "Chasing the Dragon" reworded. Both files run
+    # 5 s long: past a length-only fit, within a title pair's 3 %.
+    titles = TITLES[:5] + ["Sledge"] + TITLES[6:9] + ["Chasing Dragons"] + TITLES[10:]
+    local = [{**track, "duration_seconds": track["duration_seconds"] + (5 if index in (5, 9) else 0)}
+             for index, track in enumerate(_local(titles=titles))]
+    assert pair_tracks(local, _release(CHOSEN))["quality"] == "order_exact"
+    # The negative: 20 s off, a near title is another recording.
+    local[9]["duration_seconds"] += 15
+    assert pair_tracks(local, _release(CHOSEN))["unpaired"] == [9]
+
+
+def test_a_near_title_never_pairs_another_part_number():
+    titles = [*TITLES[:11], "Only for the Night Part III"]
+    remote = [*TITLES[:11], "Only for the Night Part I"]
+    local = [{**track, "duration_seconds": track["duration_seconds"] + (5 if index == 11 else 0)}
+             for index, track in enumerate(_local(titles=titles))]
+    paired = pair_tracks(local, _release(CHOSEN, titles=remote))
+    assert (paired["quality"], paired["unpaired"]) == ("ambiguous", [11])
+    # The same part number in another spelling is the same song.
+    local[11]["title"] = "Only for the Night, Pt. 1"
+    assert pair_tracks(local, _release(CHOSEN, titles=remote))["quality"] == "order_exact"
 
 
 # Edition choice ------------------------------------------------------------------------
@@ -243,15 +274,13 @@ def test_a_spent_budget_keeps_the_first_choice():
     assert (result["release_mbid"], result["edition"]["match_quality"]) == (CHOSEN, "reordered")
 
 
-def test_an_ambiguous_album_stores_no_pairing_and_the_note():
-    seconds = SECONDS[:10] + [300, 301]
-    local = [{**track, "title": f"Unknown {track['track_number']}", "duration_seconds": seconds[index]}
-             if index >= 10 else track for index, track in enumerate(_local())]
-    chosen = _release(CHOSEN)
-    for index in (10, 11):
-        chosen["media"][0]["tracks"][index]["length"] = seconds[21 - index] * 1000
-    result, _calls, _releases = _decide(local, chosen, [_edition(CHOSEN)], {})
-    assert result["edition"] == {"match_quality": "ambiguous", "track_pairing": [], "track_order_differs": True}
+def test_an_ambiguous_album_stores_its_certain_pairs_and_the_note():
+    local = _local(titles=TITLES[:10] + ["Unknown", "Only for the Night"])
+    local[10]["duration_seconds"] = 100
+    result, _calls, _releases = _decide(local, _release(CHOSEN), [_edition(CHOSEN)], {})
+    edition = result["edition"]
+    assert (edition["match_quality"], edition["track_order_differs"]) == ("ambiguous", True)
+    assert [item["track_number"] for item in edition["track_pairing"]] == [n for n in range(1, 13) if n != 11]
 
 
 def test_only_a_certain_release_stores_its_edition_track_order():
@@ -712,6 +741,14 @@ def test_a_track_named_like_the_first_part_of_a_joined_release_track_pairs_with_
     local = _local()
     local[11]["duration_seconds"] = SECONDS[11] + 400
     assert pair_tracks(local, release)["quality"] == "ambiguous"
+    # A file that has its own same-titled release track keeps it.
+    titles = TITLES[:10] + ["Only for the Night", "Only for the Night / Hidden Song"]
+    release = _release(CHOSEN, titles=titles)
+    release["media"][0]["tracks"][11]["length"] = (SECONDS[11] + 300) * 1000
+    local = _local(titles=titles[:11] + ["Hidden Song"])
+    local[10]["duration_seconds"] = SECONDS[10]
+    paired = pair_tracks(local, release, every_pair=True)
+    assert [(item["track_number"], item["release_position"]) for item in paired["pairing"]][10] == (11, 11)
 
 
 def test_a_bracketed_title_in_another_script_is_the_track_title_too():
@@ -793,6 +830,23 @@ def test_an_original_year_edition_never_outranks_a_better_fit_and_without_one_th
     assert no_original["release_mbid"] == EXACT
 
 
+def test_an_original_year_edition_that_pairs_every_track_wins_even_without_lengths():
+    # A first-year vinyl lists every song in order but no lengths; a later CD has lengths too.
+    vinyl = _edition(EXACT, date="1977-07-25")
+    for track in vinyl["media"][0]["tracks"]:
+        track["length"] = None
+    tracklist = _release(EXACT)
+    for track in tracklist["media"][0]["tracks"]:
+        track["length"] = None
+    result = _decide(_local(), _release(CHOSEN), [_edition(CHOSEN, date="1998"), vinyl], {EXACT: tracklist},
+                     group_date="1977")[0]
+    assert result["release_mbid"] == EXACT
+    # The negative: without the original year, the edition whose lengths agree stays.
+    result = _decide(_local(), _release(CHOSEN), [_edition(CHOSEN, date="1998"), {**vinyl, "date": "1980"}],
+                     {EXACT: tracklist}, group_date="1977")[0]
+    assert result["release_mbid"] == CHOSEN
+
+
 def test_a_pseudo_release_gives_way_to_the_original_it_translates_when_that_fits_too():
     # The pseudo-release spells the tracks in Latin; its original, in the group's first year, has
     # the same recordings and lengths and another script. An unlinked edition never stands in.
@@ -805,7 +859,9 @@ def test_a_pseudo_release_gives_way_to_the_original_it_translates_when_that_fits
         {EXACT: _release(EXACT, titles=native)}, group_date="1988", translates=[SECOND, EXACT])
     assert result["release_mbid"] == EXACT and EXACT in releases
     assert result["edition"]["match_quality"] == "order_exact", "paired through the pseudo-release's own titles"
-    assert [call[0] for call in calls].count("lookup_release_transliteration") == 1
+    # Every length agreeing in place, the original in another script is certain on its own; the
+    # pseudo-release's link is asked at most once.
+    assert [call[0] for call in calls].count("lookup_release_transliteration") <= 1
 
 
 def test_the_original_of_a_pseudo_release_fits_by_the_titled_pair_tolerance_of_3_percent():
@@ -866,3 +922,45 @@ def test_a_long_title_two_letters_off_pairs_where_its_length_agrees():
     local = _local(titles=[*TITLES[:4], "No Day", *TITLES[5:]])
     local[4]["duration_seconds"] += 5
     assert pair_tracks(local, _release(CHOSEN))["quality"] == "ambiguous"
+
+
+# Leftovers: title forms, part numbers, split and merged tracks ---------------------------------
+
+def test_a_release_title_with_its_part_spelled_out_or_a_subtitle_is_the_same_song():
+    from music_app.services.musicbrainz_track_order import same_track_title
+
+    assert same_track_title("Overture (Part 1)", "Overture Pt. 1: Introduction")
+    assert same_track_title("Vela Suite Part One", "Vela Suite, Pt. 1")
+    # A cut-off title never pairs another part: "Part I" is not "Part III".
+    assert not same_track_title("Long Winter Journey Through the Hills, Part I", "Long Winter Journey Through the Hills, Part III")
+
+
+def test_an_exactly_titled_release_track_pairs_before_a_version_in_brackets():
+    titles = [*TITLES[:10], "The Mirror (12 Inch Version)", "The Mirror"]
+    local = _local(titles=[*TITLES[:10], "The Mirror", "The Mirror (12 Inch Version)"])
+    for track in local[10:]:
+        track["duration_seconds"] = 290
+    release = _release(CHOSEN, titles=titles)
+    for track in release["media"][0]["tracks"][10:]:
+        track["length"] = 290_000
+    paired = pair_tracks(local, release, every_pair=True)
+    assert [(item["track_number"], item["release_position"]) for item in paired["pairing"][10:]] == [(11, 12), (12, 11)]
+
+
+def test_two_local_files_of_one_joined_release_track_pair_with_it_together():
+    # The release joins two songs as one track ("The Mirror / Only for the Night", 605 s); the
+    # local files hold each (290 s, 315 s).
+    titles = [*TITLES[:10], "The Mirror / Only for the Night"]
+    release = _release(CHOSEN, titles=titles + ["unused"])
+    release["media"][0]["tracks"] = release["media"][0]["tracks"][:11]
+    release["media"][0]["tracks"][10]["length"] = (290 + 315) * 1000
+    paired = pair_tracks(_local(), release, every_pair=True)
+    assert paired["quality"] != "ambiguous" and paired["unpaired"] == []
+    assert [(item["track_number"], item["release_position"]) for item in paired["pairing"][10:]] == [(11, 11), (12, 11)]
+
+
+def test_one_local_file_of_two_release_tracks_pairs_with_the_first_and_covers_the_second():
+    local = _local()[:11]
+    local[10].update(title="The Mirror / Only for the Night", duration_seconds=290 + 315)
+    paired = pair_tracks(local, _release(CHOSEN), every_pair=True)
+    assert paired["quality"] != "ambiguous" and paired["unpaired"] == []

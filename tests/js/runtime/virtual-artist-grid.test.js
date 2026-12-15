@@ -721,6 +721,43 @@ for (const scrollTop of [0, 840]) {
   });
 }
 
+test('an anchor restored while a phone page hides the gallery books no visual phase', () => {
+  const { context, scrollEl, containerEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  const visibleRect = scrollEl.getBoundingClientRect;
+  scrollEl.scrollTop = 700;
+  context.__albumTitleButtons = [context.createAlbumTitleButton(
+    'anchor-album', { top: -53, bottom: 37 }, 'artist:all:Anchor Artist:0', 'Anchor Album', '2001',
+  )];
+  const anchor = virtualGrid.captureScrollAnchor();
+  assert.equal(anchor.offsetTop, -53);
+
+  // display:none behind the album page: no box, scrollTop reads 0 and ignores writes.
+  let hidden = true;
+  Object.defineProperty(scrollEl, 'scrollTop', {
+    configurable: true,
+    get: () => (hidden ? 0 : 700),
+    set: () => {},
+  });
+  scrollEl.getBoundingClientRect = () => ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 });
+  context.__albumTitleButtons = [context.createAlbumTitleButton(
+    'anchor-album', { top: 0, bottom: 0 }, 'artist:all:Anchor Artist:0', 'Anchor Album', '2001',
+  )];
+  virtualGrid.restoreScrollAnchor(anchor);
+
+  assert.ok(!containerEl.style.translate, 'zero hidden offsets must not shift the gallery content');
+  assert.equal(virtualGrid._scrollAnchorVisualPhase, 0);
+
+  hidden = false;
+  scrollEl.getBoundingClientRect = visibleRect;
+  context.__albumTitleButtons = [context.createAlbumTitleButton(
+    'anchor-album', { top: -53, bottom: 37 }, 'artist:all:Anchor Artist:0', 'Anchor Album', '2001',
+  )];
+  virtualGrid.restoreScrollAnchor(anchor);
+  assert.ok(!containerEl.style.translate);
+  assert.equal(scrollEl.scrollTop, 700);
+});
+
 test('visible cover priming promotes scheduler work discovered after transient layout', () => {
   const { context, scrollEl } = createRuntimeContext();
   Object.setPrototypeOf(scrollEl, context.HTMLElement.prototype);

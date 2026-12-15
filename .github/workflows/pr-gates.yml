@@ -599,7 +599,7 @@ jobs:
   # Shards run on their own runners and databases; tests/py/pytest_shards.py
   # assigns every test file to exactly one of them by measured time.
   test_python:
-    name: "Python Tests: ${{ matrix.shard }}/${{ strategy.job-total }}"
+    name: "Python Tests: ${{ matrix.shard }} freeze=${{ matrix.freeze }}"
     needs:
       - review_scope
       - review_prerequisites
@@ -613,7 +613,8 @@ jobs:
       matrix:
         # Eight shards of three pytest workers each (owner-approved, 2026-12-15): run 49520644147 took at most
         # 10.0 minutes a job and 7.1 a test step; a shard's three workers take its heavy units first.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [8]  # TEMP diagnostic: only the shard that stalled, without and with gc.freeze
+        freeze: ['0', '1']
     env:
       PYTEST_WORKERS: 3
     steps:
@@ -837,11 +838,21 @@ jobs:
       # the Cloud Verification Gate checks the evidence of every shard together.
       - name: Run Python tests
         env:
-          ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/8
+          ALBUM_HAVEN_DIAG_FREEZE: ${{ matrix.freeze }}
           BOUNDED_INTERACTION_EVIDENCE: ${{ runner.temp }}\bounded-interactions-evidence.jsonl
         run: |
           $env:PGPASSWORD = $null
-          python -m pytest -q --junitxml="${{ runner.temp }}\pytest-results.xml" -n $env:PYTEST_WORKERS --dist worksteal -vv --durations=20
+          # TEMP diagnostic: log full-collection pauses, threads and retained objects per test file.
+          $env:ALBUM_HAVEN_COVER_DIAG = "${{ runner.temp }}\cover-diag.txt"
+          try {
+            $env:PYTHONPATH = "$PWD\scripts\ci;$env:PYTHONPATH"
+            python -m pytest -q -p tmp_cover_diag_plugin --junitxml="${{ runner.temp }}\pytest-results.xml" -n $env:PYTEST_WORKERS --dist worksteal -vv --durations=20
+            $code = $LASTEXITCODE
+          } finally {
+            Write-Host '--- in-test phases'; Get-Content $env:ALBUM_HAVEN_COVER_DIAG -ErrorAction SilentlyContinue
+          }
+          exit $code
 
       - name: Validate Python skip policy
         if: ${{ !cancelled() }}
@@ -910,7 +921,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: foundation-versions-python-windows-${{ matrix.shard }}-${{ github.run_attempt }}
+          name: foundation-versions-python-windows-${{ matrix.shard }}-f${{ matrix.freeze }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}\foundation-version-manifest-python-windows.json
             ${{ runner.temp }}\pytest-collection.txt

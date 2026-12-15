@@ -15394,6 +15394,7 @@ def _search_preview_sql(
               null::bigint as artist_discogs_artist_id,
               null::text as artist_credit_name,
               null::jsonb as artist_identities,
+              null::jsonb as artist_collaboration,
               null::text as artist_country,
               array[]::text[] as artist_genres,
               null::jsonb as album_featured_artists,

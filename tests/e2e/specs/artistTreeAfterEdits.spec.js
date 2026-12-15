@@ -65,6 +65,47 @@ const OPTIMISTIC_BUDGET_MS = 150 + 200;
 // From the Save click the page keeps what it showed, or shows the saved result, and draws nothing between.
 // ``describe`` reads a frame as ``expected`` shows it. ``timed``: an artist the tree gains (``adds``) or loses
 // (``removes``), and a title the open Album Details comes to show (``details``), each at the click and kept.
+// DIAG ONLY (P9-CI-033, FTC-TAGS-052 double count): records the tree row's count and the app's responses
+// from just before Save. Never merged.
+async function startTreeCountDiag(page, name) {
+  const t0 = Date.now();
+  const requests = [];
+  const onResponse = async (response) => {
+    const at = Date.now() - t0;
+    const url = response.url().replace(/^https?:\/\/[^/]+/, '');
+    let hit = null;
+    try {
+      if ((response.headers()['content-type'] || '').includes('json')) {
+        const body = await response.text();
+        const index = body.indexOf(name);
+        if (index >= 0) hit = body.slice(Math.max(0, index - 300), index + 400);
+      }
+    } catch { /* a body that is gone */ }
+    requests.push({ at, method: response.request().method(), url: url.slice(0, 200), status: response.status(), hit });
+  };
+  page.on('response', onResponse);
+  await page.evaluate(({ name, t0 }) => {
+    const state = { counts: [] };
+    window.__tags052 = state;
+    const read = () => {
+      const links = [...document.querySelectorAll('a')].filter(
+        link => link.querySelector('.artist-name-label')?.textContent.trim() === name);
+      const counts = links.map(link => link.querySelector('.artist-count')?.textContent?.trim() ?? null);
+      const key = JSON.stringify(counts);
+      if (state.counts.at(-1)?.key !== key) state.counts.push({ at: Date.now() - t0, key, rows: links.length });
+    };
+    read();
+    new MutationObserver(read).observe(document.body, { subtree: true, childList: true, characterData: true });
+  }, { name, t0 });
+  return {
+    async dump(label) {
+      const counts = await page.evaluate(() => window.__tags052?.counts);
+      console.log(`[tags052-diag] ${label} ${JSON.stringify({ counts, requests })}`);
+    },
+    stop() { page.off('response', onResponse); },
+  };
+}
+
 async function saveAndExpectOneRender(page, tagEditorActions, describe, expected, timed = {}) {
   const frames = new GalleryStructureFrames(page);
   await frames.start();
@@ -362,12 +403,18 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await tagEditorActions.selectAllTracks();
     await tagEditorActions.setArtist(renamed);
     await tagEditorActions.setAlbumArtist(renamed);
+    const diag = await startTreeCountDiag(page, renamed);
     // At the click: the tree lists the new artist, Album Details names it, and the band's page shows the album
     // as its new artist's, a family member's.
     await saveAndExpectOneRender(page, tagEditorActions,
       frame => sectionsOf(frame).map(({ name, blocks }) => [name, blocks.flatMap(({ albums }) => albums)]),
       [[band, [[kept, 2]]], [renamed, [[moved, 3]]]], { adds: renamed, details: renamed });
-    expect(await navigationPanelActions.readSidebarArtistAlbumCount(renamed)).toBe(1);
+    const renamedCount = await navigationPanelActions.readSidebarArtistAlbumCount(renamed);
+    await diag.dump(`at-read count=${renamedCount}`);
+    await page.waitForTimeout(8000);
+    await diag.dump('after-8s');
+    diag.stop();
+    expect(renamedCount).toBe(1);
     await trackModalActions.close();
     await openArtist(galleryActions, renamed, { exclusive: false });
     await expect(galleryActions.galleryPage.albumCard.cardsByArtistAndAlbum(renamed, moved)

@@ -453,10 +453,10 @@ function buildGalleryDividerHtml(config = {}) {
   return `<div class="gallery-divider"><span>${escapeHtml(config.label || 'Family')}</span><span class="gallery-divider__line"></span><span>${escapeHtml(galleryMainPlural(config.albumCount, 'album'))}</span></div>`;
 }
 
-// A series has an i only with a stored Wikipedia introduction (approved D2 batch 3, 4);
-// an artist always has one.
+// Every series has an i, as every artist does: its MusicBrainz facts, and its Wikipedia
+// introduction when one is stored.
 function gallerySeriesHasInfo(series) {
-  return Boolean(series?.wikipedia?.extract && series.wikipedia.url);
+  return Boolean(series);
 }
 
 function buildFamilyArtistHeaderHtml(config = {}) {

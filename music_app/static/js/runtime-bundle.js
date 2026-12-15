@@ -6783,10 +6783,10 @@ function buildGalleryDividerHtml(config = {}) {
   return `<div class="gallery-divider"><span>${escapeHtml(config.label || 'Family')}</span><span class="gallery-divider__line"></span><span>${escapeHtml(galleryMainPlural(config.albumCount, 'album'))}</span></div>`;
 }
 
-// A series has an i only with a stored Wikipedia introduction (approved D2 batch 3, 4);
-// an artist always has one.
+// Every series has an i, as every artist does: its MusicBrainz facts, and its Wikipedia
+// introduction when one is stored.
 function gallerySeriesHasInfo(series) {
-  return Boolean(series?.wikipedia?.extract && series.wikipedia.url);
+  return Boolean(series);
 }
 
 function buildFamilyArtistHeaderHtml(config = {}) {
@@ -11184,14 +11184,21 @@ function buildGalleryArtistIdentitiesHtml(artistMusicBrainz) {
   return `<div class="artist-info-overlay__identities" data-artist-info-identities><p class="artist-info-overlay__source">${heading}</p><ul>${items}</ul></div>`;
 }
 
-// A series' i (approved D2 batch 3, 4): only its stored Wikipedia introduction and the
-// Wikipedia link. A series has no picture of its own, so there is no art box; a series
-// without a Wikipedia page has no i (gallerySeriesHasInfo).
+// A series' i: its kind and name; MusicBrainz's disambiguation and "You have X of Y" (the
+// album count when the size is unknown or below it); the stored Wikipedia introduction when
+// there is one; then the MusicBrainz and Wikipedia links. A series has no picture of its own,
+// so there is no art box. Everything is stored; opening it asks no service.
 function renderGallerySeriesInfo(overlay, series) {
   const closeAction = ButtonComponent.renderActionButton({ icon: 'close', ariaLabel: 'Close series information', presentation: 'bare', className: 'mobile-artist-info-close', attributes: { 'data-close-mobile-artist-info': '' } });
-  const link = ButtonComponent.renderExternalServiceLink({ service: 'wikipedia', href: series.wikipedia?.url });
+  const owned = Number(series.album_count || 0);
+  const size = Number(series.member_count || 0);
+  const count = size >= owned && size > 0 ? `You have ${owned} of ${size}` : galleryMainPlural(owned, 'album');
+  const facts = [series.disambiguation, count].filter(Boolean).map(escapeHtml).join(' · ');
+  const summary = series.wikipedia?.extract ? `<p data-series-info-summary>${escapeHtml(series.wikipedia.extract)}</p>` : '';
+  const links = ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', href: series.musicbrainz_url, subject: series.name })
+    + ButtonComponent.renderExternalServiceLink({ service: 'wikipedia', href: series.wikipedia?.url });
   overlay.setAttribute('aria-label', `Information about ${series.name}`);
-  overlay.innerHTML = `${closeAction}<header><div><h2>${escapeHtml(series.name)}</h2></div></header><div class="artist-info-overlay__body gallery-scrollbar"><p data-series-info-summary>${escapeHtml(series.wikipedia?.extract || '')}</p>${link ? `<div class="artist-info-overlay__links"><div class="ui-external-link-list">${link}</div></div>` : ''}</div>`;
+  overlay.innerHTML = `${closeAction}<header><div><span>${escapeHtml(series.type_label || 'Series')}</span><h2>${escapeHtml(series.name)}</h2></div></header><div class="artist-info-overlay__body gallery-scrollbar"><p class="artist-info-overlay__source" data-series-info-facts>${facts}</p>${summary}${links ? `<div class="artist-info-overlay__links"><div class="ui-external-link-list">${links}</div></div>` : ''}</div>`;
   return overlay;
 }
 

@@ -225,14 +225,20 @@ test('external service links render safe plain anchors with a decorative icon sl
   assert.match(button.renderExternalServiceLink({ service: 'discogs', href: 'https://www.discogs.com/artist/309345' }),
     /^<a class="ui-external-link ui-external-link--discogs" href="https:\/\/www\.discogs\.com\/artist\/309345"[^>]*aria-label="Open on Discogs">/);
   assert.equal(button.renderExternalServiceLink({ service: 'discogs', href: 'https://evil.example/artist/1' }), '');
+  // A MusicBrainz series page, for a series' info panel; other MusicBrainz pages and shapes render nothing.
+  assert.match(button.renderExternalServiceLink({ service: 'musicbrainz', href: `https://musicbrainz.org/series/${mbid}`, subject: 'Berlin Trilogy' }),
+    new RegExp(`^<a class="ui-external-link ui-external-link--musicbrainz" href="https://musicbrainz\\.org/series/${mbid}"[^>]*aria-label="Open Berlin Trilogy on MusicBrainz">`));
+  for (const href of [`https://musicbrainz.org/release/${mbid}`, `https://musicbrainz.org/series/${mbid}/edit`, 'https://musicbrainz.org/series/x']) {
+    assert.equal(button.renderExternalServiceLink({ service: 'musicbrainz', href }), '', href);
+  }
   assert.throws(() => button.renderExternalServiceLink({ service: 'invented', href: 'https://example.com' }), /Unknown external service/);
 });
 
-test('a Wikipedia article link is text only, for any Wikipedia language; other hosts and shapes render nothing', () => {
+test('a Wikipedia article link has its icon, for any Wikipedia language; other hosts and shapes render nothing', () => {
   const button = require(componentPath);
   assert.equal(button.renderExternalServiceLink({ service: 'wikipedia', href: 'https://en.wikipedia.org/wiki/Halo_(series)' }),
     '<a class="ui-external-link ui-external-link--wikipedia" href="https://en.wikipedia.org/wiki/Halo_(series)" target="_blank" rel="noopener noreferrer" aria-label="Open on Wikipedia">'
-      + '<span class="ui-external-link__text">Wikipedia</span></a>');
+      + '<span class="ui-external-link__icon" aria-hidden="true"></span><span class="ui-external-link__text">Wikipedia</span></a>');
   assert.match(button.renderExternalServiceLink({ service: 'wikipedia', href: 'https://ja.wikipedia.org/wiki/%E5%A4%A9%E9%96%80' }), /href="https:\/\/ja\.wikipedia\.org\/wiki\//);
   for (const href of ['https://en.wikipedia.org.evil.example/wiki/X', 'http://en.wikipedia.org/wiki/X', 'https://en.wikipedia.org/w/index.php?title=X',
     'https://en.wikipedia.org/wiki/X" onclick="x', 'https://en.wikiquote.org/wiki/X', '', undefined]) {
@@ -270,7 +276,7 @@ test('external service link CSS uses panel text, a non-colour cue and the real s
   }
 
   const icons = path.join(repoRoot, 'music_app', 'static', 'images', 'icons');
-  for (const service of ['musicbrainz', 'discogs']) {
+  for (const service of ['musicbrainz', 'discogs', 'wikipedia']) {
     assert.ok(rule(`.ui-external-link--${service}`).includes(`url("/static/images/icons/${service}-favicon-32.png")`));
     const png = fs.readFileSync(path.join(icons, `${service}-favicon-32.png`));
     assert.equal(png.subarray(1, 4).toString('ascii'), 'PNG');
@@ -281,7 +287,7 @@ test('external service link CSS uses panel text, a non-colour cue and the real s
 
   assert.match(rule(":root:not([data-appearance-mode='light']) .ui-external-link--discogs .ui-external-link__icon"), /^\s*filter:\s*invert\(1\);\s*$/,
     'dark themes, including the default, show the Discogs record in white');
-  assert.equal((css.match(/invert\(/g) || []).length, 1, 'only the dark Discogs icon is inverted');
+  assert.equal((css.match(/invert\(/g) || []).length, 1, 'only the dark Discogs icon is inverted; the white Wikipedia tile shows on every theme');
   for (const [selector, body] of externalLinkRules.filter(([selector]) => selector.includes('--musicbrainz'))) {
     assert.doesNotMatch(body, /filter/, `${selector}: the MusicBrainz hexagon is never recoloured`);
   }

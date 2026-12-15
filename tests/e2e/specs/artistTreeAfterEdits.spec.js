@@ -368,7 +368,33 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
       navigationPanelActions.navigationPanel.sidebarArtistSelectorByName(renamed), renamed);
     await treeCounts.start();
     const diagOrigins = await startRequestOriginLog(page, 'TAGS-052');
-    await dumpRowsMatching(suffix, 'TAGS-052 before-save');
+    await dumpRowsMatching(suffix, 'TAGS-052 before-save', '%(relation|membership|local_albums|local_artists|identity)%');
+    // DIAG: every sidebar answer during Save, as the server sent it, and a row dump the moment the tree first reads 2.
+    const diagSidebarBodies = [];
+    const diagOnResponse = async (response) => {
+      if (!/payload_tier=sidebar|payload_tier=artist_tree/.test(response.url())) return;
+      const at = Date.now();
+      const body = await response.json().catch(() => null);
+      const entries = (body?.artists_sidebar || []).filter((entry) => JSON.stringify(entry).includes(suffix));
+      diagSidebarBodies.push({ at, url: response.url().replace(/^https?:\/\/[^/]+/, '').slice(0, 160), entries, revision: body?.inventory_mutation_revision ?? null });
+    };
+    page.on('response', diagOnResponse);
+    let diagDumped = false;
+    await page.exposeFunction('p9DiagCountTwo', async (shown) => {
+      if (diagDumped) return;
+      diagDumped = true;
+      diagOrigins.mark(`tree reads ${shown}`);
+      await dumpRowsMatching(suffix, 'TAGS-052 at-two', '%(relation|membership|local_albums|local_artists|identity|sidebar|artist_tree)%');
+    });
+    // parity-check: allow-read-only-measurement-evaluate -- DIAG: call back the moment this artist's row reads 2
+    await page.evaluate((selector) => {
+      const check = () => {
+        const shown = [...document.querySelectorAll(selector)].map((row) => row.querySelector('.artist-count')?.textContent?.trim());
+        if (shown.includes('2')) { observer.disconnect(); window.p9DiagCountTwo(JSON.stringify(shown)); }
+      };
+      const observer = new MutationObserver(check);
+      observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    }, navigationPanelActions.navigationPanel.sidebarArtistSelectorByName(renamed));
     diagOrigins.mark('save');
     // At the click: the tree lists the new artist, Album Details names it, and the band's page shows the album
     // as its new artist's, a family member's.
@@ -381,6 +407,8 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     } finally {
       await treeCounts.stopAndPrint(`FTC-TAGS-052 read count=${renamedCount}`);
       diagOrigins.mark('after-save');
+      page.off('response', diagOnResponse);
+      console.log(`[p9-diag] TAGS-052 sidebar-bodies ${JSON.stringify(diagSidebarBodies).slice(0, 8000)}`);
       // parity-check: allow-read-only-measurement-evaluate -- DIAG: the sidebar entries the server sends for this test's artists
       const sidebar = await page.evaluate(async (needle) => {
         const response = await fetch('/view-data?surface=albums&gallery_scope=all&category=main_library&category=hoard&category=new_arrivals&payload_tier=sidebar');
@@ -390,7 +418,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
           Array.isArray(value) ? value.filter(pick) : (pick(value) ? value : undefined)]).filter(([, value]) => value !== undefined && !(Array.isArray(value) && value.length === 0)));
       }, suffix).catch((error) => ({ error: String(error).slice(0, 200) }));
       console.log(`[p9-diag] TAGS-052 sidebar ${JSON.stringify(sidebar).slice(0, 6000)}`);
-      await dumpRowsMatching(suffix, 'TAGS-052 after-save');
+      await dumpRowsMatching(suffix, 'TAGS-052 after-save', '%(relation|membership|local_albums|local_artists|identity)%');
     }
     expect(renamedCount).toBe(1);
     await trackModalActions.close();

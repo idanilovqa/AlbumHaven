@@ -55,6 +55,7 @@ module.exports = defineConfig({
   // The default suite shares one production FastAPI/ASGI process plus isolated Postgres fixtures.
   // Keep the main e2e run single-worker so media and cover-task flows do not race.
   workers: 1,
+  repeatEach: 5, // DIAG (P9-CI-033, never merged)
   expect: {
     timeout: 10000,
   },

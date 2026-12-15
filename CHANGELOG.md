@@ -1,8 +1,32 @@
 # Changelog
 
-## 0.12.75 - 2026-12-13
+## 0.12.87 - 2026-12-14
 
 - Tests only, no change to the app: the album-source cases (FTC-ALBUM-DETAILS-023 and the other cases in that file) no longer time out at random while they wait for the cover pass after a full rescan. The test marks every other album as recently searched, so the rescan searches only the case's own albums. The test app's start-up seed now keeps those marks; this change writes them once the app has started, and also marks the albums the rescan adds from files already on disk, keyed from their files with the app's own reader. Before, the rescan searched those albums at the test provider's pace of about 3 seconds each. After each rescan, the case fails and names any other album the cover pass searched. The wait time is unchanged.
+
+## 0.12.86 - 2026-12-14
+
+- Artist relations: a quick scan that ends while another part of the app is rebuilding the artist relations no longer reports the relations step as finished. The scan used to overwrite that step's progress and mark the relations ready, so the Library status page could show them done while the rebuild was still running, and the open page could miss the refresh when the rebuild did finish. The scan now leaves the step to the rebuild, including when the relations were set aside for a rebuild while the scan was still running.
+
+## 0.12.84 - 2026-12-13
+
+- The first tag save after the app starts is no longer slower than the ones after it. That save used to load the readers for every audio format while it wrote the files; the app now loads them in its start-up warm-up. The consecutive-saves timing test FTC-TAGS-032P also waits for that warm-up to finish before its first save, so the first save is not measured against start-up work.
+
+## 0.12.83 - 2026-12-14
+
+- CI: the Python tests in PR Gates run on ten shards instead of five. Each test file is weighed by its slowest of six measured runs (several files run at one of two speeds from run to run), and any test whose median passes two minutes (today, the 15,000-album journal replay, one production-size gallery refresh and one library-scale file-name search) is placed on its own instead of with its whole file. Only shard 1 collects and checks the test inventory, which is the same on every shard; if it differs, shard 1 fails and so does the run. No test, timeout or budget changed.
+
+## 0.12.81 - 2026-12-14
+
+- Android app: coming back to the app no longer flashes a black screen before the library. Android throws away what the page has drawn while the app is in the background, so until the page drew again the screen showed the app's black background. The app now shows the page as you left it for that moment, and the live page replaces it as soon as it draws, within a second at most. Taps go straight to the page underneath, so nothing waits on the picture.
+
+## 0.12.80 - 2026-12-14
+
+- Tests only, no change to the app: the check that scrolling loads every page of the All artists gallery (FTC-GALLERY-STARTUP-006) no longer waits 30 seconds after a scroll that stopped short. It scrolls to the bottom once room appears below, but that room can appear before the page just loaded is drawn. The page is then drawn under the scroll, which ends a whole page above the bottom, too far for the next page to be due, and the test used to wait without scrolling again. On PR #388's run the gallery stood at Mastodon, the end of the third page, with the fourth already loaded below. While no new page arrives, the test now keeps scrolling to the bottom, as a user would; at the bottom it does not scroll, so a gallery that loads nothing there still fails. A timeout now also reports the scroll position, the last artist drawn, and the last page requested.
+
+## 0.12.76 - 2026-12-14
+
+- Tests (Android): the plain "Paused" notification test now binds only a playback service that read the test's paused-player setting when it started. On the API 29 emulator, Media3 could create the service again from the previous test's last start request, just before this test switched the setting on. The test then bound that copy, which never posted the plain notification, and timed out after 75 seconds. A service started under another setting is now stopped and a new one bound.
 
 ## 0.12.71 - 2026-12-13
 

@@ -873,9 +873,9 @@ def test_0406_requeues_each_artist_once_with_its_first_reason_and_never_an_owner
             connection.execute(
                 "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
                 " release_mbid, disc_position, signals, decision_source, matcher_version, observed_at, match_quality,"
-                " diagnostic) values (%s, %s, %s, %s, %s, %s, '{track_list}', %s, 6, %s, %s, %s)",
+                " track_order_differs, diagnostic) values (%s, %s, %s, %s, %s, %s, '{track_list}', %s, 6, %s, %s, %s, %s)",
                 (library_id, f"od-{key}", state, GROUP if release else None, release, disc, source, NOW,
-                 ("reordered" if key == "order" else "order_exact") if release else None,
+                 ("reordered" if key == "order" else "order_exact") if release else None, key == "order",
                  None if release else "tracks_differ"))
         connection.commit()
         for _run in range(2):

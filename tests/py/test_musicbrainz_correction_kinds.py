@@ -740,3 +740,19 @@ def test_a_title_keeps_feat_when_the_track_credit_does_not_name_the_featured_art
     # Another change to the title is still proposed, keeping its "(feat. …)".
     assert _featured("Ice Sampel (feat. Aubrey Example)", "Ice Sample", credit) == {
         ("title", "Ice Sample (feat. Aubrey Example)")}
+
+
+def _versioned(local, remote, seconds, length_ms):
+    album = _album([local], [remote], pairing=ORDER_EXACT)
+    album["tracks"][0]["duration_seconds"] = seconds
+    if length_ms is not None:
+        album["media"][0]["tracks"][0]["length"] = length_ms
+    return [(row[2], row[3]) for row in _rows(album) if row[0] == "title"]
+
+
+def test_a_version_word_is_added_only_to_a_track_whose_length_agrees():
+    """Owner, 2026-12-14: "(instrumental)", "(demo)", "(live)" are added where the release has them and the
+    track is that version: paired by title, its length agreeing."""
+    assert _versioned("Sail Out", "Sail Out (instrumental)", 241, 242_000) == [("Sail Out (instrumental)", "edition_suffix")]
+    assert _versioned("Sail Out", "Sail Out (demo)", 241, 300_000) == []
+    assert _versioned("Sail Out", "Sail Out (live)", 241, None) == []

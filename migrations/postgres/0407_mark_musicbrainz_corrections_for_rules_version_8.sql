@@ -9,7 +9,8 @@
 -- 2. The albums whose stored rows the new rules may classify, withdraw or re-make are marked once:
 --    artist rows ("joined" only where one credit holds every artist of the other; a track artist under
 --    another credited form of its own keeps its tag), album titles (numerals, series words, a.k.a.), and
---    track titles changed only in punctuation (wrappers), naming a featured artist, or holding a numeral.
+--    track titles changed only in punctuation (wrappers) or by a version word (now only where the track's
+--    length agrees), naming a featured artist, or holding a numeral.
 
 create or replace function library.mark_musicbrainz_correction_series()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
@@ -75,7 +76,7 @@ where exists (
   where correction.library_id = albums.library_id and correction.album_key = albums.album_key
     and (correction.field in ('album', 'album_artist', 'artist')
          or (correction.field = 'title'
-             and (correction.kind = 'punctuation'
+             and (correction.kind in ('punctuation', 'edition_suffix')
                   or correction.current_value ~* '\m(feat|ft|featuring)\M'
                   or correction.current_value ~ '[0-9]'
                   or correction.proposed_value ~ '\m[IVXivx]+\M'))));

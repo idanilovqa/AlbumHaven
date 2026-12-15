@@ -45,6 +45,11 @@ def _fits(local: dict[str, object], remote: dict[str, object]) -> bool:
     return gap is not None and gap <= _LENGTH_TOLERANCE_SECONDS
 
 
+def track_length_agrees(local: dict[str, object], remote: dict[str, object]) -> bool:
+    """Whether a local track's length agrees with a release track's, as the matcher's durations do."""
+    return _fits(local, remote)
+
+
 def same_tracklist(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
     """Every song and every length the same, in order: the same recordings, whoever is credited."""
     return bool(local_tracks) and len(local_tracks) == len(remote_tracks) and all(

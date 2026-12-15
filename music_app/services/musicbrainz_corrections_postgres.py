@@ -173,7 +173,8 @@ _COMPARE_SQL = f"""
            discogs.artists as discogs_artists, {_SERIES_NAMES} as series_names,
            coalesce((select json_agg(json_build_object(
                        'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,
-                       'title', tracks.title, 'artist', track_artists.name)
+                       'title', tracks.title, 'artist', track_artists.name,
+                       'duration_seconds', tracks.duration_seconds)
                        order by tracks.disc_number, tracks.track_number, tracks.id)
                      from library.local_tracks tracks
                      left join library.local_artists track_artists on track_artists.id = tracks.artist_id

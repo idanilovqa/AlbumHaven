@@ -16,7 +16,7 @@ from music_app.services.music_identity_matching import transliterate_cyrillic
 from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID
 from music_app.services.musicbrainz_evidence import collaboration_participants, name_keys
 from music_app.services.musicbrainz_release_identity import credit_text
-from music_app.services.musicbrainz_track_order import same_track_title
+from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
 from music_app.services.tracklist_sections import local_disc_number, local_medium, untagged_disc
 
 KINDS = (
@@ -304,6 +304,12 @@ def _title_words(text: object) -> list[str]:
     return [word for word in map(_title_word, str(text or "").split()) if word]
 
 
+def _adds_version(current: object, proposed: object) -> bool:
+    """Whether a proposal only adds a version or edition suffix to the tag ("Sail Out (live)")."""
+    bare = _without_suffixes(_spaced(comparable(proposed)))
+    return bare != _spaced(comparable(proposed)) and bare.casefold() == _spaced(comparable(current)).casefold()
+
+
 def _numerals_only(current: object, proposed: object) -> bool:
     """Whether two titles differ only by Roman against Arabic numerals ("Episode 1", "Episode I")."""
     plain = lambda text: [plain_letters(comparable(token)) for token in str(text or "").split()]
@@ -339,7 +345,7 @@ def _credit_names(names: str, credit: object) -> bool:
 
 
 def _proposed_value(field: str, current: object, proposed: object, album: Mapping[str, object],
-                    remote: Mapping[str, object] | None) -> str | None:
+                    remote: Mapping[str, object] | None, local: Mapping[str, object] | None = None) -> str | None:
     """The value to propose for a compared change, or None for none. A Roman against an Arabic numeral
     is no change; an album title keeps its series words; a title drops "feat. X" only where the track's
     credit names X, else keeps it (owner, 2026-12-14)."""
@@ -348,6 +354,11 @@ def _proposed_value(field: str, current: object, proposed: object, album: Mappin
         return None
     if field == "album":
         return _series_kept(str(current or ""), proposed, album.get("series_names"))
+    if field == "title" and remote is not None and _adds_version(current, proposed) and not (
+            same_track_title(current, remote.get("title")) and track_length_agrees(dict(local or {}), dict(remote))):
+        # Owner, 2026-12-14: a version word ("(instrumental)", "(live)") only for the track that is that
+        # version: paired by its title, its length agreeing.
+        return None
     if field == "title" and remote is not None:
         featured = _FEATURED.search(comparable(current))
         if featured and not _FEATURED.search(comparable(proposed)) \
@@ -452,7 +463,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     group_keys = {id(track): f"{int(medium.get('position') or 1)}:{int(track.get('position') or 0)}"
                   for medium in album.get("media") or [] for track in medium.get("tracks") or []}
 
-    def add(field, disc, track, current, proposed, kind=None, remote=None):
+    def add(field, disc, track, current, proposed, kind=None, remote=None, local=None):
         if kind is None and (field, disc, track) in proposed_places:
             return
         change = (field, disc, track, str(current or ""), str(proposed or "").strip())
@@ -460,7 +471,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             if _withheld(field, current, proposed, album, group_tracks.get(group_keys.get(id(remote)))):
                 return
             if kind is None:
-                proposed = _proposed_value(field, current, proposed, album, remote)
+                proposed = _proposed_value(field, current, proposed, album, remote, local)
                 if proposed is None:
                     return
                 change = (field, disc, track, str(current or ""), proposed)
@@ -489,7 +500,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             pairs.append((copy[0], copy[1], local, remote))
     compared_titles = len(pairs)
     for disc, number, local, remote in pairs:
-        add("title", disc, number, local.get("title"), remote.get("title"), remote=remote)
+        add("title", disc, number, local.get("title"), remote.get("title"), remote=remote, local=local)
         credit = remote.get("artist_credit") or []
         # Owner, 2026-12-14: "Various Artists" names no one; a track takes only its own artist, and
         # keeps its tag where the credit is only another form of it ("LBN" for "Long Band Name").

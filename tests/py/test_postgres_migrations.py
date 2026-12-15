@@ -684,6 +684,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0394_mark_musicbrainz_corrected_values_without_rows.sql",
         "0395_allow_musicbrainz_track_order_kind.sql",
         "0396_create_musicbrainz_track_order_backfill.sql",
+        "0398_create_series_tree_projection.sql",
         "0400_store_discogs_credits_and_lookup_reasons.sql",
     ]
 

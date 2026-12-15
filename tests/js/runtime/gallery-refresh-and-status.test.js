@@ -9018,6 +9018,7 @@ test('request capture: a series link requests its gallery once, also after a pho
     const getElementById = context.document.getElementById;
     context.document.getElementById = name => (name === 'track-modal' ? albumPage : getElementById(name));
     context.closeTrackModal = () => { albumPage.hidden = true; };
+    context.setLibraryNavigationMode = (mode) => { context.state.ui.libraryNavigationMode = mode; };
     context.hasActiveMobilePage = () => true;
     const historySteps = [];
     context.window.addEventListener = (type, listener) => { if (type === 'popstate') historySteps.push(listener); };
@@ -9036,8 +9037,7 @@ test('request capture: a series link requests its gallery once, also after a pho
     async alreadyShown(presses) {
       const { gallery, openRepeatedly } = seriesPage(seriesView);
       await openRepeatedly(presses);
-      assert.equal(gallery.context.state.ui.navigationTree, 'series');
-      assert.ok(gallery.calls.renderSidebar > 0, 'the Series tree is shown without a request');
+      assert.equal(gallery.context.state.ui.libraryNavigationMode, 'series', 'the Series tree is shown without a request');
       return { requests: gallery.capture.urls() };
     },
     setup: presses => ({ ...seriesPage({ surface_request: 'albums', selected_series: '', selected_artist: 'Broadcast' }), presses }),

@@ -56,6 +56,8 @@
   "notification-history.coverLookupContentMs": { "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }, "ci": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 } },
   "notification-history.coverLookupDecodedArtMs": { "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }, "ci": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 } },
   "notification-history.galleryScrollMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 } },
+  "series-tree-navigation.treeOpenMs": { "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }, "ci": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 } },
+  "series-tree-navigation.seriesGalleryMs": { "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }, "ci": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 } },
   "search-preview.syntheticFirstVisibleMs": { "local": { "targetMs": 400, "graceMs": 100, "hardCeilingMs": 500 }, "ci": { "targetMs": 400, "graceMs": 100, "hardCeilingMs": 500 } },
   "selected-artist.selectedArtistApiMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 } },
   "selected-artist.coldSelectedGalleryMs": { "local": { "targetMs": 1100, "graceMs": 400, "hardCeilingMs": 1500 }, "ci": { "targetMs": 1100, "graceMs": 400, "hardCeilingMs": 1500 } },

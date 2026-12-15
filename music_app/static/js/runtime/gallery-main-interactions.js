@@ -1516,15 +1516,14 @@ function openGalleryArtistInfo(anchor) {
   if (overlay) openGalleryMainSurface(`artist:${artist}`, anchor, overlay, 'left');
 }
 
-// A SERIES or FEATURED IN link in album details opens that series' gallery (approved 1B, 4A),
-// in the Series tree.
+// A SERIES or FEATURED IN link in album details opens that series' gallery (approved 1B, 4A); the side bar follows
+// it into the Series mode.
 function openSeriesGallery(mbid) {
-  state.ui.navigationTree = 'series';
   const navigate = () => {
     const view = state.view || {};
     // The series gallery already shown stays: only its tree is brought up.
     if (resolveViewSurface(view) === 'albums' && resolveViewSeries(view) === mbid && isMountedViewSettled()) {
-      renderSidebar();
+      void setLibraryNavigationMode('series');
       return;
     }
     fetchAndRender(buildUrl({
@@ -1545,8 +1544,8 @@ function openSeriesGallery(mbid) {
 }
 
 // The Series tree menu's choice (5B): Series, Featured In, or null for the
-// MusicBrainz default. Once saved the tree regroups in place: a Series view reloads (its
-// header names the kind), any other gallery stays and only the tree is read again.
+// MusicBrainz default. Once saved the tree is read again and regroups in place; a Series view
+// also reloads (its header names the kind), any other gallery stays.
 async function saveSeriesKind(mbid, kind) {
   try {
     const response = await fetch(`/api/musicbrainz/series/${encodeURIComponent(mbid)}/kind`, {
@@ -1558,9 +1557,10 @@ async function saveSeriesKind(mbid, kind) {
     showToast(error?.message || 'The series could not be saved.', 'error', 3200);
     return false;
   }
-  return String(state.view?.selected_series || '')
-    ? refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true })
-    : loadSeriesTree();
+  const tree = loadSeriesTree({ fresh: true });
+  if (!String(state.view?.selected_series || '')) return tree;
+  const [, reloaded] = await Promise.all([tree, refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true })]);
+  return reloaded;
 }
 
 // A click or drag release on the track picks the nearest position; elsewhere on the row it steps right, wrapping.
@@ -1814,7 +1814,6 @@ function initGalleryMain() {
 function openSeriesViewFromLocation() {
   const locationState = typeof parseBrowserUrlState === 'function' ? parseBrowserUrlState(window.location.href) : {};
   if (typeof resolveViewSeries === 'function' && resolveViewSeries(locationState) && !state.view.selected_series) {
-    state.ui.navigationTree = 'series';
     void fetchAndRender(buildUrl(locationState), false);
   }
 }

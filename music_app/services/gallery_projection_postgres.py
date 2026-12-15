@@ -898,7 +898,10 @@ def drain_journaled_relations(config, *, connect=None, progress=None):
     from music_app.services.relation_projection_postgres import RelationReconciliationRequired
     from music_app.services.relation_reconciliation import request_relation_reconciliation
     from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
+    from music_app.services import series_tree_projection
 
+    # The Series tree's marked albums (0398) go to its own background pass: one queue call.
+    series_tree_projection.queue_maintenance(config)
     try:
         # By key only: proving the legacy contract is the reconciliation owner's one-time, parkable backfill.
         result = ensure_pending_relation_projection_ready(config, connect=connect, keyed_only=True, progress=progress)

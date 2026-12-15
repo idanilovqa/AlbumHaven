@@ -8733,6 +8733,46 @@
       "rollback": "Revert to the static entry and the renderSidebar-driven idle prefetch; the tree then waits for its catalog on first open."
     },
     {
+      "id": "js:runtime/shell-navigation-drawer.js#retrySeriesTree",
+      "action": "Re-ask the Series tree once while its projection first fills, only while the Series mode shows",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/shell-navigation-drawer.js#retrySeriesTree:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/shell-navigation-drawer.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/series-tree"
+        ],
+        "forbidden": [
+          "/view-data",
+          "/home-data",
+          "/library/custom-collections"
+        ]
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 100
+      },
+      "budgets": {
+        "requests": 2
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/shell-navigation-drawer.test.js",
+      "testIdentity": "request capture: the Series tree asks once and re-asks once while its projection fills",
+      "performanceTargets": [],
+      "rollback": "Revert to the Series tree's single read; the tree then waits on the whole-series count on each open."
+    },
+    {
       "id": "js:runtime/shell-navigation-drawer.js#scheduleArtistTreeResizeAfterTransition",
       "action": "transitionend listeners, setTimeout timers installed by scheduleArtistTreeResizeAfterTransition",
       "entrypoints": [
@@ -20931,6 +20971,38 @@
         "BI-14"
       ],
       "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/series_tree_projection.py#_maintain_in_process",
+      "action": "The Series tree pass in this process: the one-time keyed backfill, then marked albums, a batch per transaction",
+      "entrypoints": [
+        "py:music_app/services/series_tree_projection.py#_maintain_in_process:background:executor"
+      ],
+      "owners": [
+        "music_app/services/series_tree_projection.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/series_tree_projection.py#run_maintenance_job",
+      "action": "The Series tree pass on the worker's projections lane: the one-time keyed backfill, then marked albums",
+      "entrypoints": [
+        "py:music_app/services/series_tree_projection.py#run_maintenance_job:worker:job:job dynamic"
+      ],
+      "owners": [
+        "music_app/services/series_tree_projection.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
       "proof": "static"
     },
     {

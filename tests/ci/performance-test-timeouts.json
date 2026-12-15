@@ -33,6 +33,7 @@
     "idle-memory": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 8000, "samples": 56 },
     "loose-tracks-open": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 13200, "samples": 28 },
     "notification-history": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 27600, "samples": 28 },
+    "series-tree-navigation": { "timeoutMs": 240000, "previousTimeoutMs": 300000, "observedMaxMs": 120000, "samples": 0 },
     "paired-search-calibration": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 6700, "samples": 56 },
     "playback-start": { "timeoutMs": 120000, "previousTimeoutMs": 240000, "observedMaxMs": 34600, "samples": 28 },
     "problematic-files-focused": { "timeoutMs": 210000, "previousTimeoutMs": 900000, "observedMaxMs": 96000, "samples": 84 },

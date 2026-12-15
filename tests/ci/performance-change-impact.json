@@ -163,7 +163,12 @@
     "music_app/services/duplicate_copy_retirement.py",
     "migrations/postgres/0189_create_library_change_events.sql",
     "music_app/static/js/runtime/library-live-events.js",
-    "music_app/static/js/runtime/session-csrf-fetch.js"
+    "music_app/static/js/runtime/session-csrf-fetch.js",
+    "music_app/services/series_tree_projection.py",
+    "migrations/postgres/0398_create_series_tree_projection.sql",
+    "music_app/static/js/runtime/shell-navigation-drawer.js",
+    "tests/e2e/syntheticLargeLibrary/seriesTreeNavigation.spec.js",
+    "tests/e2e/helpers/seriesTreeFixture.js"
   ],
   "rules": [
     {
@@ -741,6 +746,22 @@
         "search-browse",
         "utility-problematic-files",
         "problematic-files-focused"
+      ]
+    },
+    {
+      "paths": [
+        "music_app/services/series_tree_projection.py",
+        "migrations/postgres/0398_create_series_tree_projection.sql",
+        "music_app/static/js/runtime/shell-navigation-drawer.js",
+        "music_app/static/js/runtime/render-markup-helpers.js",
+        "music_app/static/js/navigation-tree.js",
+        "music_app/services/library_browse_postgres.py",
+        "music_app/routes/api_read_asgi_routes.py",
+        "tests/e2e/syntheticLargeLibrary/seriesTreeNavigation.spec.js",
+        "tests/e2e/helpers/seriesTreeFixture.js"
+      ],
+      "targets": [
+        "series-tree-navigation"
       ]
     }
   ]

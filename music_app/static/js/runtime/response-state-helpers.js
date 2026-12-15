@@ -897,7 +897,6 @@ function resolveRuntimeSeriesFields(source, base) {
   return {
     selected_series: normalizeRuntimeString(from.selected_series, ''),
     series: isRuntimePlainObject(from.series) ? { ...from.series } : null,
-    series_sidebar: cloneRuntimeArray(from.series_sidebar, []),
   };
 }
 

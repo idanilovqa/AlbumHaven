@@ -424,7 +424,6 @@ test('new cover run explicit zero discards previous completed count', () => {
     query: '123',
     selected_series: '',
     series: null,
-    series_sidebar: [],
     playback_context: {
       kind: 'artist_page',
       end_behavior: 'stop',
@@ -731,7 +730,6 @@ test('new cover run explicit zero discards previous completed count', () => {
       query: '',
       selected_series: '',
       series: null,
-      series_sidebar: [],
       search_filters: {
         genre: [],
         mood: [],

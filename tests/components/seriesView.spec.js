@@ -113,22 +113,43 @@ test('4A: on a phone the SERIES block follows the track table, and an album of n
   await expect(page.locator('[data-album-details-series]')).toHaveCount(0);
 });
 
-test('3A: the folded sidebar stacks the Series button directly below the Artist Tree button', async ({ page }) => {
+// Owner 2026-12-14: Series is a library navigation mode, shown in both rails between Artists and Custom Collections.
+async function loadModeRails(page) {
   const template = fs.readFileSync(path.join(repoRoot, 'music_app/templates/index.html'), 'utf8');
-  const icon = (id) => template.slice(template.indexOf(`id='${id}'`)).match(/<svg[\s\S]*?<\/svg>/)[0];
+  const nav = (marker) => {
+    const at = template.indexOf(marker);
+    return template.slice(template.lastIndexOf('<nav', at), template.indexOf('</nav>', at) + 6);
+  };
+  // Render the rails' Jinja calls as the action_button partial does for presentation='bare'.
+  const html = (block) => block.replace(/\{% call action_button\('([^']*)', class_name='([^']*)'(?:, id='([^']*)')?, title='[^']*', attributes=\{([^}]*)\}, presentation='bare'\) %\}([\s\S]*?)\{% endcall %\}/g,
+    (_m, label, cls, id, attrs, body) => `<button type="button" class="action-button action-button--bare ${cls}"${id ? ` id="${id}"` : ''} aria-label="${label}" ${
+      [...attrs.matchAll(/'([^']+)': '([^']*)'/g)].map(([, k, v]) => `${k}="${v}"`).join(' ')}>${body}</button>`).replace(/\{#[\s\S]*?#\}/g, '');
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.setContent(`<aside class="sidebar shell-navigation-rail is-folded" style="width:64px"><nav class="shell-navigation-compact" id="shell-navigation-compact">
-    <button class="action-button shell-navigation-compact-action" id="artist-tree-navigation-button" aria-label="Artist Tree">${icon('artist-tree-navigation-button')}</button>
-    <button class="action-button shell-navigation-compact-action" id="series-tree-navigation-button" aria-label="Series">${icon('series-tree-navigation-button')}</button>
-  </nav></aside>`);
-  await page.addStyleTag({ path: path.join(staticRoot, 'css/app-chrome.css') });
-  const tree = await page.locator('#artist-tree-navigation-button').boundingBox();
-  const series = await page.locator('#series-tree-navigation-button').boundingBox();
-  expect(series.y).toBeGreaterThanOrEqual(tree.y + tree.height);
-  expect(Math.abs((series.x + series.width / 2) - (tree.x + tree.width / 2))).toBeLessThanOrEqual(1);
-  const svg = await page.locator('#series-tree-navigation-button svg').boundingBox();
-  expect(svg.width).toBeGreaterThan(0);
-  await expect(page.locator('#series-tree-navigation-button svg rect')).toHaveCount(3);
+  await page.setContent(`<aside class="sidebar shell-navigation-rail" style="width:280px"><div class="library-navigation-body navigation-tree-shell">
+    ${html(nav('class="library-navigation-mode-rail'))}</div></aside>
+    <aside class="sidebar shell-navigation-rail is-folded" style="width:64px">${html(nav('id="shell-navigation-compact"')).replace(' hidden>', '>')}</aside>`);
+  for (const css of ['css/button-component.css', 'css/runtime/base-layout.css', 'css/navigation-tree.css', 'css/app-chrome.css']) {
+    await page.addStyleTag({ path: path.join(staticRoot, css) });
+  }
+}
+
+test('both rails stack Artists, Series, Custom Collections alike; Series has the Linked sleeves icon', async ({ page }) => {
+  await loadModeRails(page);
+  for (const rail of ['.library-navigation-mode-rail', '#shell-navigation-compact']) {
+    const buttons = page.locator(`${rail} [data-library-navigation-mode]`);
+    await expect(buttons).toHaveCount(3);
+    expect(await buttons.evaluateAll((items) => items.map((item) => item.dataset.libraryNavigationMode)))
+      .toEqual(['artists', 'series', 'custom-collections']);
+    const boxes = await buttons.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().toJSON()));
+    // One column of equal buttons, Series directly below Artists.
+    for (const box of boxes.slice(1)) {
+      expect(Math.abs(box.width - boxes[0].width)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs((box.x + box.width / 2) - (boxes[0].x + boxes[0].width / 2))).toBeLessThanOrEqual(1);
+    }
+    expect(boxes[1].y).toBeGreaterThanOrEqual(boxes[0].y + boxes[0].height);
+    expect(boxes[2].y).toBeGreaterThanOrEqual(boxes[1].y + boxes[1].height);
+    await expect(page.locator(`${rail} [data-library-navigation-mode="series"] svg rect`)).toHaveCount(3);
+  }
 });
 
 // 4B (two groups under collapsible headings, no "All…" rows) and 5B (the
@@ -155,23 +176,24 @@ async function loadSeriesTree(page) {
     await page.addStyleTag({ path: path.join(staticRoot, css) });
   }
   const render = (collapsed) => page.evaluate(({ tree, groups }) => {
-    document.getElementById('sidebar-list').innerHTML = buildSeriesSidebarHtml(
-      { selected_series: tree[2].mbid, series_sidebar: tree }, groups);
+    state.ui.seriesTree = tree;
+    document.getElementById('sidebar-list').innerHTML = buildSeriesSidebarHtml({ selected_series: tree[2].mbid }, groups);
   }, { tree: TREE, groups: collapsed });
   return render;
 }
 
-test('4B: the Series tree shows Series then Featured In under dimmed collapsible headings, never "All" rows', async ({ page }) => {
+test('4B: the series sit directly under the panel heading, Featured In under its dimmed collapsible heading, never "All" rows', async ({ page }) => {
   const render = await loadSeriesTree(page);
   await render({});
   const list = page.locator('#sidebar-list');
-  await expect(list.locator('.artist-name-label')).toHaveText(['Series', 'Cendrel project', 'Drift Theatre Archive Tapes',
+  // One "Series" heading (owner 2026-12-14): the panel's own, never a group heading as well.
+  await expect(list.locator('.artist-name-label')).toHaveText(['Cendrel project', 'Drift Theatre Archive Tapes',
     'Featured In', '1001 Albums You Must Hear Before You Die', 'Pitchfork: 10/10']);
   await expect(list).not.toContainText('All series');
   await expect(list).not.toContainText('All Featured In');
   const headings = list.locator('button[data-series-tree-group]');
-  await expect(headings).toHaveCount(2);
-  for (const index of [0, 1]) await expect(headings.nth(index)).toHaveAttribute('aria-expanded', 'true');
+  await expect(headings).toHaveCount(1);
+  await expect(headings).toHaveAttribute('aria-expanded', 'true');
   await expect(headings.locator('.navigation-tree-count')).toHaveCount(0);
   await expect(list.locator('[aria-current="true"]')).toHaveText(/1001 Albums/);
   // Headings are dimmed beside the series rows, and start at the rows' left edge.
@@ -179,13 +201,13 @@ test('4B: the Series tree shows Series then Featured In under dimmed collapsible
   const row = await list.locator('a[data-sidebar-series]').first().evaluate((element) => ({ color: getComputedStyle(element).color, left: element.getBoundingClientRect().left }));
   expect(heading.color).not.toBe(row.color);
   expect(Math.abs(heading.left - row.left)).toBeLessThanOrEqual(1);
-  // Without the NavigationTree separator nothing stands between the groups.
-  await expect(list.locator('[role="separator"]')).toHaveCount(0);
+  // NavigationTree's separator stands between the series and Featured In.
+  await expect(list.locator('[role="separator"]')).toHaveCount(1);
 
-  // A collapsed group keeps its heading and hides its series.
-  await render({ series: true, featured_in: false });
-  await expect(list.locator('.artist-name-label')).toHaveText(['Series', 'Featured In', '1001 Albums You Must Hear Before You Die', 'Pitchfork: 10/10']);
-  await expect(list.locator('[data-series-tree-group="series"]')).toHaveAttribute('aria-expanded', 'false');
+  // A collapsed Featured In keeps its heading and hides its series.
+  await render({ featured_in: true });
+  await expect(list.locator('.artist-name-label')).toHaveText(['Cendrel project', 'Drift Theatre Archive Tapes', 'Featured In']);
+  await expect(list.locator('[data-series-tree-group="featured_in"]')).toHaveAttribute('aria-expanded', 'false');
 
   // Where NavigationTree draws a separator, it sits between the last series and Featured In.
   await page.evaluate(() => { window.NavigationTree.renderSeparator = () => '<div role="separator" style="height:1px"></div>'; });
@@ -217,21 +239,21 @@ test('5B: a series menu offers Mark as Series and Mark as Featured In, the curre
   await expect(menu.getByRole('button', { name: 'Mark as Featured In', exact: true })).toBeDisabled();
 });
 
-test('the Series button switches only the tree; the gallery header, URL and history stay and no row is selected unless the gallery shows that series', async ({ page }) => {
+test('the Series mode switches only the tree; the gallery header, URL and history stay and no row is selected unless the gallery shows that series', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const template = fs.readFileSync(path.join(repoRoot, 'music_app/templates/components/navigation-tree-item.html'), 'utf8');
   const index = fs.readFileSync(path.join(repoRoot, 'music_app/templates/index.html'), 'utf8');
   const foldArrow = index.slice(index.indexOf("id='artist-tree-fold-button'")).match(/<svg[\s\S]*?<\/svg>/)[0];
   await page.setContent(`<div id="app-shell"><aside id="shell-navigation-rail" class="sidebar shell-navigation-rail" style="width:240px">
       <div id="artist-tree-expanded"><button id="artist-tree-fold-button" class="action-button shell-navigation-rail-toggle" aria-label="Collapse Artist Tree">${foldArrow}</button>
-      <h2 class="desktop-artists-heading">Artists</h2>
+      <h2 id="library-navigation-heading">Artists</h2>
       <div id="sidebar-list" class="artist-list navigation-tree"></div></div>
       <nav id="shell-navigation-compact" hidden><button id="artist-tree-navigation-button"></button></nav></aside>
     <main><div data-gallery-bar-instance="gallery"><h1 class="gallery-bar__name">Mavra</h1></div></main></div>
     <script id="navigation-tree-item-template" type="text/plain">${template}</script>`);
   await page.addScriptTag({ content: `window.escapeHtml = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"}[c]));
     window.state = { view: { selected_artist: 'Mavra', selected_series: '', visible_library_categories: ['main_library'] },
-      ui: { artistTreeFolded: false, shellLayoutPreferences: {} } };` });
+      ui: { artistTreeFolded: false, shellLayoutPreferences: {}, libraryNavigationMode: 'artists' } };` });
   await page.addScriptTag({ path: path.join(staticRoot, 'js/navigation-tree.js') });
   for (const file of ['view-state-helpers.js', 'browser-navigation-helpers.js', 'view-value-helpers.js', 'markup-format-helpers.js',
     'render-markup-helpers.js', 'shell-navigation-drawer.js']) {
@@ -246,7 +268,7 @@ test('the Series button switches only the tree; the gallery header, URL and hist
     window.fetch = async (url) => { window.__fetched.push(String(url)); return { ok: true, json: async () => ({ series_sidebar: tree }) }; };
   }, TREE);
   await page.addScriptTag({ content: `window.fetchAndRender = () => { window.__navigated = true; };
-    window.renderSidebar = () => { document.getElementById('sidebar-list').innerHTML = showsSeriesTree()
+    window.renderSidebar = () => { document.getElementById('sidebar-list').innerHTML = state.ui.libraryNavigationMode === 'series'
       ? buildSeriesSidebarHtml(state.view)
       : NavigationTree.renderItem({ label: 'Mavra', key: 'artist:Mavra', selected: state.view.selected_artist === 'Mavra',
           attributes: { 'data-sidebar-artist': 'Mavra', 'data-nav': '1' } }); };
@@ -254,18 +276,20 @@ test('the Series button switches only the tree; the gallery header, URL and hist
   const before = await page.evaluate(() => ({ href: location.href, length: history.length }));
   const header = page.locator('[data-gallery-bar-instance="gallery"] .gallery-bar__name');
 
-  await page.evaluate(() => openNavigationTree('series'));
+  await page.evaluate(() => setLibraryNavigationMode('series'));
   const list = page.locator('#sidebar-list');
-  await expect(list.locator('.artist-name-label')).toHaveText(['Series', 'Cendrel project', 'Drift Theatre Archive Tapes',
+  await expect(page.locator('#library-navigation-heading')).toHaveText('Series');
+  await expect(list.locator('.artist-name-label')).toHaveText(['Cendrel project', 'Drift Theatre Archive Tapes',
     'Featured In', '1001 Albums You Must Hear Before You Die', 'Pitchfork: 10/10']);
   await expect(header).toHaveText('Mavra');
   await expect(list.locator('[aria-current], .is-selected')).toHaveCount(0);
-  // Each heading carries the artist tree's fold arrow, pointing down while its group is open.
+  // The Featured In heading carries the artist tree's fold arrow, pointing down while its group is open.
   const arrows = list.locator('.navigation-tree-group-heading__chevron svg');
-  await expect(arrows).toHaveCount(2);
+  await expect(arrows).toHaveCount(1);
   expect(await arrows.first().evaluate((svg) => getComputedStyle(svg).transform)).not.toBe('none');
 
-  await page.evaluate(() => openNavigationTree('artists'));
+  await page.evaluate(() => setLibraryNavigationMode('artists'));
+  await expect(page.locator('#library-navigation-heading')).toHaveText('Artists');
   await expect(list.locator('.artist-name-label')).toHaveText(['Mavra']);
   await expect(header).toHaveText('Mavra');
   expect(await page.evaluate(() => ({ href: location.href, length: history.length }))).toEqual(before);
@@ -275,8 +299,8 @@ test('the Series button switches only the tree; the gallery header, URL and hist
 
   // "Harbour X": from a gallery already showing series X, row X is highlighted.
   await page.evaluate((tree) => {
-    state.view = { ...state.view, selected_artist: '', selected_series: tree[0].mbid, series_sidebar: tree };
-    openNavigationTree('series');
+    state.view = { ...state.view, selected_artist: '', selected_series: tree[0].mbid };
+    setLibraryNavigationMode('series');
   }, TREE);
   await expect(list.locator('[aria-current="true"]')).toHaveText(new RegExp(TREE[0].name));
   await expect(list.locator('[aria-current], .is-selected')).toHaveCount(1);

@@ -102,9 +102,14 @@ const TREE = [
 ];
 const treeTags = (html) => [...html.matchAll(/<(?:a|button|div) [^>]*>/g)].map((match) => match[0]);
 const treeLabels = (html) => [...html.matchAll(/artist-name-label">([^<]*)</g)].map((match) => match[1]);
+// The Series mode's own tree (state.ui.seriesTree, read from /series-tree) drawn for a view.
+function treeHtml(tree, view = {}, groups = {}, helpers = viewHelpers()) {
+  helpers.state.ui = { ...(helpers.state.ui || {}), seriesTree: tree };
+  return helpers.buildSeriesSidebarHtml(view, groups);
+}
 
 test('2 and 4B: the Series tree uses the artist tree items, each with its count, the open one selected', () => {
-  const html = viewHelpers().buildSeriesSidebarHtml({ selected_series: CENDREL, series_sidebar: TREE }, {});
+  const html = treeHtml(TREE, { selected_series: CENDREL }, {});
   const item = treeTags(html).find((tag) => tag.includes(`data-sidebar-series="${CENDREL}"`));
   assert.match(item, /class="artist-link active navigation-tree-item is-selected"/);
   assert.match(item, new RegExp(`href="/albums\\?series=${CENDREL}"`));
@@ -113,18 +118,19 @@ test('2 and 4B: the Series tree uses the artist tree items, each with its count,
   assert.equal(treeTags(html).filter((tag) => tag.includes('is-selected')).length, 1);
 });
 
-test('4B: two groups, Series then Featured In, each under its heading; no "All series" or "All Featured In"', () => {
-  const html = viewHelpers().buildSeriesSidebarHtml({ selected_series: 'all', series_sidebar: TREE }, {});
-  assert.deepEqual(treeLabels(html), ['Series', 'CORVA! TWIN', 'Cendrel Projects', 'Featured In',
+test('one heading: the series sit under the panel\'s own "Series", then Featured In under its heading; no "All" rows', () => {
+  const html = treeHtml(TREE, { selected_series: 'all' }, {});
+  assert.deepEqual(treeLabels(html), ['CORVA! TWIN', 'Cendrel Projects', 'Featured In',
     'Example Press: The 100 Greatest Albums of All Time']);
   assert.doesNotMatch(html, /All series|All Featured In|data-sidebar-all-series/);
   assert.equal(treeTags(html).some((tag) => tag.includes('is-selected')), false);
 });
 
-test('4B: a group heading is a collapsible button, never a link, a selection or a count', () => {
-  const html = viewHelpers().buildSeriesSidebarHtml({ selected_series: 'all', series_sidebar: TREE }, {});
+test('4B: the Featured In heading is a collapsible button, never a link, a selection or a count', () => {
+  const html = treeHtml(TREE, { selected_series: 'all' }, {});
   const headings = treeTags(html).filter((tag) => tag.includes('data-series-tree-group'));
-  assert.equal(headings.length, 2);
+  assert.equal(headings.length, 1);
+  assert.match(headings[0], /data-series-tree-group="featured_in"/);
   for (const heading of headings) {
     assert.match(heading, /^<button [^>]*type="button"/);
     assert.match(heading, /navigation-tree-group-heading/);
@@ -134,75 +140,78 @@ test('4B: a group heading is a collapsible button, never a link, a selection or 
   assert.doesNotMatch(html, /Series<\/span><span class="navigation-tree-count/);
 });
 
-test('4B: a collapsed group keeps its heading and hides its series; the other group stays open', () => {
-  const html = viewHelpers().buildSeriesSidebarHtml({ selected_series: CENDREL, series_sidebar: TREE },
-    { series: true, featured_in: false });
-  assert.deepEqual(treeLabels(html), ['Series', 'Featured In', 'Example Press: The 100 Greatest Albums of All Time']);
-  assert.match(html, /aria-expanded="false" data-series-tree-group="series"|data-series-tree-group="series"[^>]*aria-expanded="false"/);
-  assert.match(html, /aria-expanded="true"[^>]*data-series-tree-group="featured_in"|data-series-tree-group="featured_in"[^>]*aria-expanded="true"/);
+test('4B: a collapsed Featured In keeps its heading and hides its series; the series above stay', () => {
+  const html = treeHtml(TREE, { selected_series: CENDREL },
+    { series: true, featured_in: true });
+  assert.deepEqual(treeLabels(html), ['CORVA! TWIN', 'Cendrel Projects', 'Featured In']);
+  assert.match(html, /aria-expanded="false"[^>]*data-series-tree-group="featured_in"|data-series-tree-group="featured_in"[^>]*aria-expanded="false"/);
 });
 
 test("4B: the collapsed groups come from the viewer's saved preference by default", () => {
   const helpers = viewHelpers();
   helpers.state.ui = { seriesTree: TREE, seriesTreeCollapsedGroups: { series: false, featured_in: true } };
   assert.deepEqual(treeLabels(helpers.buildSeriesSidebarHtml({ selected_artist: 'Mavra' })),
-    ['Series', 'CORVA! TWIN', 'Cendrel Projects', 'Featured In']);
+    ['CORVA! TWIN', 'Cendrel Projects', 'Featured In']);
 });
 
-test('a Series view brings its own tree; any other gallery shows the loaded one, nothing selected', () => {
+test('every gallery shows the Series mode\'s own tree, a series gallery included; nothing else is selected', () => {
   const helpers = viewHelpers();
   helpers.state.ui = { seriesTree: TREE.slice(0, 1) };
-  assert.deepEqual(helpers.resolveSeriesTreeItems({ selected_series: CENDREL, series_sidebar: TREE }).length, 3);
-  assert.deepEqual(helpers.resolveSeriesTreeItems({ selected_artist: 'Mavra', series_sidebar: TREE }).map((item) => item.name),
-    ['CORVA! TWIN']);
+  assert.deepEqual(helpers.resolveSeriesTreeItems().map((item) => item.name), ['CORVA! TWIN']);
   const html = helpers.buildSeriesSidebarHtml({ selected_artist: 'Mavra' }, {});
   assert.equal(treeTags(html).some((tag) => /is-selected|aria-current/.test(tag)), false);
+  // Until the Series mode has read its tree, placeholder rows stand where it will appear, as in Custom Collections.
   helpers.state.ui = {};
+  assert.match(helpers.buildSeriesSidebarHtml({ selected_artist: 'Mavra' }, {}), /data-navigation-tree-skeleton/);
+  helpers.state.ui = { seriesTree: [] };
   assert.equal(helpers.buildSeriesSidebarHtml({ selected_artist: 'Mavra' }, {}), '');
+  // While the projection first fills, its progress stands above the placeholder rows.
+  helpers.state.ui = { seriesTreeIndexing: { done: 500, total: 2000 } };
+  const preparing = helpers.buildSeriesSidebarHtml({ selected_artist: 'Mavra' }, {});
+  assert.match(preparing, /Preparing Series: 500 of 2,000 albums[^]*data-navigation-tree-skeleton/);
 });
 
-test('each group heading carries the fold arrow of the artist tree', () => {
+test('the Featured In heading carries the fold arrow of the artist tree', () => {
   const helpers = viewHelpers();
   const arrow = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"></path></svg>';
   const getElementById = helpers.document.getElementById;
   helpers.document.getElementById = (id) => (id === 'artist-tree-fold-button'
     ? { querySelector: (selector) => (selector === 'svg' ? { outerHTML: arrow } : null) } : getElementById(id));
-  const html = helpers.buildSeriesSidebarHtml({ selected_series: 'all', series_sidebar: TREE }, { featured_in: true });
+  const html = treeHtml(TREE, { selected_series: 'all' }, {}, helpers);
   const chevrons = [...html.matchAll(/<span class="navigation-tree-group-heading__chevron">([^]*?)<\/span>/g)];
-  assert.deepEqual(chevrons.map((match) => match[1]), [arrow, arrow]);
+  assert.deepEqual(chevrons.map((match) => match[1]), [arrow]);
   assert.match(html, /aria-expanded="true"[^>]*>[^]*?navigation-tree-group-heading__chevron/);
   // Rows never carry it.
-  assert.equal((html.match(/navigation-tree-group-heading__chevron/g) || []).length, 2);
+  assert.equal((html.match(/navigation-tree-group-heading__chevron/g) || []).length, 1);
 });
 
 test('4B: the separator comes before Featured In only where NavigationTree draws one', () => {
-  const view = { selected_series: 'all', series_sidebar: TREE };
+  const view = { selected_series: 'all' };
   // NavigationTree now draws separators itself; remove it to check the fallback.
   const without = viewHelpers();
   delete without.window.NavigationTree.renderSeparator;
   assert.equal(typeof without.window.NavigationTree.renderSeparator, 'undefined');
-  assert.doesNotMatch(without.buildSeriesSidebarHtml(view, {}), /separator/);
+  assert.doesNotMatch(treeHtml(TREE, view, {}, without), /separator/);
   const helpers = viewHelpers();
   const labels = [];
   helpers.window.NavigationTree.renderSeparator = ({ label }) => { labels.push(label); return '<div role="separator"></div>'; };
-  const html = helpers.buildSeriesSidebarHtml(view, {});
+  const html = treeHtml(TREE, view, {}, helpers);
   assert.deepEqual(labels, ['Featured In']);
   assert.match(html, /Cendrel Projects<\/span>[^]*<div role="separator"><\/div><button[^>]*data-series-tree-group="featured_in"/);
   // No Series group above it: no separator at the top.
   labels.length = 0;
-  helpers.buildSeriesSidebarHtml({ series_sidebar: TREE.filter((item) => item.kind === 'featured_in') }, {});
+  treeHtml(TREE.filter((item) => item.kind === 'featured_in'), {}, {}, helpers);
   assert.deepEqual(labels, []);
 });
 
 test('4B: a group with no series is left out, heading and all', () => {
-  const html = viewHelpers().buildSeriesSidebarHtml({ selected_series: 'all',
-    series_sidebar: TREE.filter((item) => item.kind === 'series') }, {});
-  assert.deepEqual(treeLabels(html), ['Series', 'CORVA! TWIN', 'Cendrel Projects']);
-  assert.equal(viewHelpers().buildSeriesSidebarHtml({ selected_series: 'all', series_sidebar: [] }, {}), '');
+  const html = treeHtml(TREE.filter((item) => item.kind === 'series'), { selected_series: 'all' });
+  assert.deepEqual(treeLabels(html), ['CORVA! TWIN', 'Cendrel Projects']);
+  assert.equal(treeHtml([], { selected_series: 'all' }, {}), '');
 });
 
 test('3A: a Featured In series is a selectable tree item that opens its gallery', () => {
-  const html = viewHelpers().buildSeriesSidebarHtml({ selected_series: FEATURED, series_sidebar: TREE }, {});
+  const html = treeHtml(TREE, { selected_series: FEATURED }, {});
   const item = treeTags(html).find((tag) => tag.includes(`data-sidebar-series="${FEATURED}"`));
   assert.match(item, /class="artist-link active navigation-tree-item is-selected"/);
   assert.match(item, new RegExp(`href="/albums\\?series=${FEATURED}" data-nav="1"`));
@@ -214,11 +223,11 @@ function seriesKindSaver(response) {
   context.fetch = async (url, options) => { calls.fetch.push([url, options]); return response; };
   context.showToast = (...args) => calls.toasts.push(args);
   context.refreshCurrentViewAfterBackgroundCompletion = async (options) => { calls.refreshes.push(options); return true; };
-  context.loadSeriesTree = async () => { calls.trees = (calls.trees || 0) + 1; return true; };
+  context.loadSeriesTree = async ({ fresh } = {}) => { assert.equal(fresh, true); calls.trees = (calls.trees || 0) + 1; return true; };
   return { save: context.saveSeriesKind, calls, context };
 }
 
-test('5B: a series kind is saved for that series, then the open view reloads in place to regroup the tree', async () => {
+test('5B: a series kind is saved for that series, then the tree is read again and an open Series view reloads in place', async () => {
   const { save, calls, context } = seriesKindSaver({ ok: true, json: async () => ({}) });
   context.state.view = { selected_series: FEATURED };
   assert.equal(await save(FEATURED, 'series'), true);
@@ -227,10 +236,12 @@ test('5B: a series kind is saved for that series, then the open view reloads in 
   assert.equal(options.method, 'PUT');
   assert.deepEqual(JSON.parse(options.body), { kind: 'series' });
   assert.deepEqual(calls.refreshes.map((item) => ({ ...item })), [{ preserveScroll: true }]);
+  // The view's header names the kind; the tree, the Series mode's own read, regroups.
+  assert.equal(calls.trees, 1);
   assert.deepEqual(calls.toasts, []);
   await save(FEATURED, null);
   assert.deepEqual(JSON.parse(calls.fetch[1][1].body), { kind: null });
-  assert.equal(calls.trees, undefined);
+  assert.equal(calls.trees, 2);
 });
 
 test('5B: saved while an artist gallery is open, only the tree is read again; the gallery stays', async () => {
@@ -266,15 +277,36 @@ test('the Series view is part of the page and data URLs only without a search or
   }
 });
 
-test('3A: the folded sidebar has a Series button directly below the Artist Tree button, with the Linked sleeves icon', () => {
+// Owner 2026-12-14: Series is a library navigation mode, in both rails, never an ad hoc element.
+function navBlock(template, marker) {
+  const at = template.indexOf(marker);
+  return template.slice(at, template.indexOf('</nav>', at));
+}
+const modeOrder = (rail) => [...rail.matchAll(/'data-library-navigation-mode': '([a-z-]+)'/g)].map((match) => match[1]);
+const SLEEVES = /<rect x="2\.5" y="2\.5" width="9" height="9" rx="1\.6"><\/rect><circle cx="7" cy="7" r="1\.8"><\/circle><rect x="12\.5" y="12\.5" width="9" height="9" rx="1\.6"><\/rect><circle cx="17" cy="17" r="1\.8"><\/circle>/;
+
+test('both rails offer Artists, Series, Custom Collections as library navigation modes, Series with the Linked sleeves icon', () => {
   const template = fs.readFileSync(path.join(repoRoot, 'music_app', 'templates', 'index.html'), 'utf8');
-  const rail = template.slice(template.indexOf('id="shell-navigation-compact"'), template.indexOf('</nav>', template.indexOf('id="shell-navigation-compact"')));
-  const tree = rail.indexOf("id='artist-tree-navigation-button'");
-  const series = rail.indexOf("id='series-tree-navigation-button'");
-  assert.ok(tree > 0 && series > tree);
-  assert.match(rail.slice(series), /'data-open-series-tree': '1'/);
-  // Linked sleeves: two rounded sleeves, their discs and the link, in the rail's stroke.
-  assert.match(rail.slice(series), /<rect x="2\.5" y="2\.5" width="9" height="9" rx="1\.6"><\/rect><circle cx="7" cy="7" r="1\.8"><\/circle><rect x="12\.5" y="12\.5" width="9" height="9" rx="1\.6"><\/rect><circle cx="17" cy="17" r="1\.8"><\/circle>/);
+  const expanded = navBlock(template, 'class="library-navigation-mode-rail');
+  const compact = navBlock(template, 'id="shell-navigation-compact"');
+  assert.deepEqual(modeOrder(expanded), ['artists', 'series', 'custom-collections']);
+  assert.deepEqual(modeOrder(compact), ['artists', 'series', 'custom-collections']);
+  for (const rail of [expanded, compact]) {
+    const series = rail.slice(rail.indexOf("'data-library-navigation-mode': 'series'"));
+    assert.match(series.slice(0, series.indexOf('{% endcall %}')), SLEEVES);
+  }
+  // The expanded Series button is its rail's own action; the folded one unfolds the tree like its neighbours.
+  assert.match(expanded, /action_button\('Series', class_name='library-navigation-mode-action', title='Series'/);
+  assert.match(compact, /action_button\('Series', class_name='shell-navigation-compact-action', title='Series', attributes=\{'data-toggle-artist-tree-fold': '1', 'data-library-navigation-mode': 'series'/);
+});
+
+test('no Series special case is left: one mode value, no separate Series button or tree flag', () => {
+  const template = fs.readFileSync(path.join(repoRoot, 'music_app', 'templates', 'index.html'), 'utf8');
+  assert.doesNotMatch(template, /series-tree-navigation-button|data-open-series-tree/);
+  for (const file of ['shell-navigation-drawer.js', 'core-state-and-helpers.js', 'gallery-main-interactions.js']) {
+    const source = fs.readFileSync(runtime(file), 'utf8');
+    assert.doesNotMatch(source, /showsSeriesTree|openNavigationTree|ui\.navigationTree|series-tree-navigation-button|data-open-series-tree/, file);
+  }
 });
 
 const WIKI = { extract: 'A reference book of one thousand and one albums <chosen> by critics.', url: 'https://en.wikipedia.org/wiki/1001_Albums_You_Must_Hear_Before_You_Die' };
@@ -363,6 +395,8 @@ function seriesPage(href, view = {}) {
   context.state.ui = { ...(context.state.ui || {}) };
   context.state.view = { surface: { active: 'albums' }, query: '', selected_artist: '', payload_tier: 'full', ...view };
   context.closeTrackModal = () => {};
+  fixture.modes = [];
+  context.setLibraryNavigationMode = (mode) => { fixture.modes.push(mode); context.state.ui.libraryNavigationMode = mode; };
   for (const [file, name] of [['bootstrap-gallery-event-handlers.js', 'isMountedViewSettled'],
     ['gallery-main-interactions.js', 'openSeriesGallery'], ['gallery-main-interactions.js', 'openSeriesViewFromLocation']]) {
     vm.runInContext(functionSource(file, name), context);
@@ -388,15 +422,14 @@ test('request capture: a series link opens its gallery once per click, and the s
   assert.deepEqual(await seriesPass(shown, () => {
     for (let click = 0; click < 3; click += 1) shown.context.openSeriesGallery(CENDREL);
   }), []);
-  assert.equal(shown.calls.renderSidebar, 3);
-  assert.equal(shown.context.state.ui.navigationTree, 'series');
+  // Only the side bar's mode changes; the tree follows a series that opens from the main panel by itself.
+  assert.deepEqual(shown.modes, ['series', 'series', 'series']);
   await measureInteractionContract('js:runtime/gallery-main-interactions.js#navigate', {
     setup: () => ({ page: seriesPage('http://localhost/albums') }),
     async act({ page }, pass) {
       const requests = await seriesPass(page, () => page.context.openSeriesGallery(FEATURED));
       // The first click loads the series; clicked again, the series it left on screen stays.
       assert.deepEqual(requests.map(seriesRequestShape), pass === 1 ? [['/view-data', FEATURED, null]] : []);
-      assert.equal(page.context.state.ui.navigationTree, 'series');
       return { requests };
     },
   });
@@ -412,7 +445,6 @@ test('request capture: a Series view address opens its series once, and a shown 
       const requests = await seriesPass(page, () => page.context.openSeriesViewFromLocation());
       // The unsearched first render opens the address's series; once it is shown, nothing more.
       assert.deepEqual(requests.map(seriesRequestShape), pass === 1 ? [['/view-data', CENDREL, null]] : []);
-      assert.equal(page.context.state.ui.navigationTree, 'series');
       return { requests };
     },
   });

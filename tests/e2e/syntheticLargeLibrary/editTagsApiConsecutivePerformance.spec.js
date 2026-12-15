@@ -26,6 +26,7 @@ import {
 import {
   requirePostgresRuntimeEnv,
   waitForPostgresBrowseWarmRoot,
+  waitForStartupWarmupComplete,
 } from '../helpers/realAppBenchmarkHelpers.js';
 import { expectComparableTimings } from '../helpers/timingComparability.js';
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
@@ -199,6 +200,8 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
       await stepLogger.step('Open the app and read the released album through the API', async () => {
         await galleryActions.goto('/');
         await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
+        // The first save must not compete with the start-up relation warm-up, or it alone is slow.
+        await waitForStartupWarmupComplete(galleryActions.galleryPage);
         const album = await readDdtAlbumPayload(page, REMIXES_ALBUM, { observe });
         expect(album?.tracks?.map(trackFilename).sort()).toEqual([...REMIXES_FILENAMES].sort());
         originalTitle = String(album.tracks.find((track) => trackFilename(track) === TITLE_TRACK).title);

@@ -65,3 +65,14 @@ def test_whole_releases_and_pairings_are_columns_and_stale_releases_are_only_mar
     assert sql.count("insert into ops.metadata_enrichment_jobs") == 2 and sql.count("do nothing") == 2
     for statement in ("update ", "delete from", "drop table", "drop column"):
         assert statement not in sql
+
+
+def test_albums_decided_on_one_disc_are_compared_again_only_by_inserting_a_job():
+    [requeue] = MIGRATION.parent.glob("0406_*.sql")
+    text = requeue.read_text(encoding="utf-8")
+    assert text.splitlines()[0] == "-- depends on: 0190_create_musicbrainz_release_identity.sql"
+    sql = " ".join(re.sub(r"--[^\n]*", "", text).casefold().split())
+    assert sql.count("insert into ops.metadata_enrichment_jobs") == 1 and "do nothing" in sql
+    assert "decision.disc_position is not null and decision.decision_source = 'automatic'" in sql
+    for statement in ("update ", "delete from", "drop table", "alter table"):
+        assert statement not in sql

@@ -5451,7 +5451,8 @@ function buildAlertLabelHtml(config = {}) {
 function buildAlertLabelChangeHtml(config = {}) {
   return `<span class="alert-label-change"><span class="alert-label-change__from">${escapeAlertHtml(config.from)}</span>`
     + '<span class="alert-label-change__arrow" aria-hidden="true">→</span>'
-    + `${buildAlertLabelHtml({ severity: config.severity || 'info', message: config.to })}</span>`;
+    + `${buildAlertLabelHtml({ severity: config.severity || 'info', message: config.to,
+      attributes: { title: String(config.to ?? '').trim() } })}</span>`;
 }
 
 // Optional determinate progress below the actions: `{ value: 0-100, label }`.

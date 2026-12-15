@@ -4,6 +4,10 @@
 
 - The cover lookup's artist-website step now uses the configured MusicBrainz address (`MUSICBRAINZ_BASE_URL`) and web-search addresses (`BING_SEARCH_BASE_URL`, `DUCKDUCKGO_SEARCH_BASE_URL`), the same ones the other cover providers already use. Genius album discovery does too. Before, these steps always called musicbrainz.org, bing.com and duckduckgo.com, ignoring a self-hosted MusicBrainz mirror. With the default settings nothing changes.
 
+## 0.12.94 - 2026-12-14
+
+- Android: playing a long or hi-res track no longer holds it in the app's memory. Audio as it arrives is written to the device's track cache and read back a little at a time, for seeks inside it and for replays, instead of being held whole in memory (up to 64 MB per track, plus copies to cache and replay it), which could run the app out of memory on phones with smaller limits. Seeking, quality switches, offline playback and track changes work as before.
+
 ## 0.12.93 - 2026-12-14
 
 - CI (Android): before the API 29 tests, the emulator's heap is checked and logged. One emulator boot gave every process a 16 MB heap instead of 512 MB, and PlaybackNotificationTest ran out of memory. The check reads the heap setting and the heap a started process actually received. If either is wrong, it restarts the emulator's framework with the right setting; if that does not fix it, the step fails with a clear message.

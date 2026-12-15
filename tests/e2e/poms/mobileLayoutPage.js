@@ -873,7 +873,34 @@ export class MobileLayoutPage {
   async scrollRegion(region, delta) {
     const target = region === 'album' ? this.pageOutlet : region === 'cover' ? this.coverBody : this.galleryScroll;
     await target.hover();
+    const before = await this.readScroll(target);
     await this.page.mouse.wheel(0, delta);
+    // wheel() dispatches input but does not wait for the browser to apply the scroll: wait until the region holds
+    // still having moved in the wheel's direction, or having no room left to move that way.
+    await expect.poll(async () => {
+      const settled = await this.readSettledScroll(target, Math.sign(delta));
+      return settled !== null && (settled.room === 0 || Math.sign(settled.total - before) === Math.sign(delta));
+    }).toBe(true);
+  }
+
+  async readScroll(region) {
+    // parity-check: allow-read-only-measurement-evaluate -- read actual native scroll owners.
+    return region.evaluate(node => [node, ...node.querySelectorAll('*')].reduce((total, item) => total + item.scrollTop, 0));
+  }
+
+  async readSettledScroll(region, direction) {
+    // parity-check: allow-read-only-measurement-evaluate -- read native scroll positions once they hold across two frames.
+    return region.evaluate(async (node, way) => {
+      const owners = [node, ...node.querySelectorAll('*')];
+      const total = () => owners.reduce((sum, item) => sum + item.scrollTop, 0);
+      const first = total();
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      if (total() !== first) return null;
+      const scrollable = owners.filter(item => /auto|scroll|overlay/.test(getComputedStyle(item).overflowY));
+      const room = scrollable.reduce((sum, item) => sum + Math.max(0, way > 0 ? item.scrollHeight - item.clientHeight - item.scrollTop : item.scrollTop), 0);
+      return { total: first, room: Math.floor(room) };
+    }, direction);
   }
 
   // 'collections' names the Custom Collections view, the tree that lists Loose Tracks.

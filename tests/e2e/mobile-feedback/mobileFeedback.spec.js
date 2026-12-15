@@ -4,7 +4,7 @@ import { GlobalPlayer } from '../poms/globalPlayer.js';
 import { UtilityAppearanceTab } from '../poms/utilityAppearanceTab.js';
 import { UtilityIntegrationsTab } from '../poms/utilityIntegrationsTab.js';
 
-test('Artist Tree album Back keeps the restored mobile gallery position stable', async ({ page, app }) => {
+test('Artist Tree album Back keeps the restored mobile gallery position stable', async ({ page, app }, testInfo) => {
   await app.libraryButton.click();
   await app.artist('Northlight').click();
   await expect(app.galleryContextName).toHaveText('Northlight family');
@@ -14,23 +14,33 @@ test('Artist Tree album Back keeps the restored mobile gallery position stable',
   const before = await app.readVisibleGalleryAnchor();
   expect(before.scrollTop).toBeGreaterThan(0);
 
-  await app.openAlbumFromGalleryAnchor(before.albumKey);
-  await expect(app.albumPage).toBeVisible();
-  await app.backButton.click();
-  await expect(app.albumPage).not.toBeVisible();
+  // Every run reports each restore that reaches the gallery while the album page hides it, whether the test passes
+  // or fails, so full CI runs keep hunting the trigger of the old 647-instead-of-700 restore.
+  await app.recordHiddenGalleryRestores();
+  try {
+    await app.openAlbumFromGalleryAnchor(before.albumKey);
+    await expect(app.albumPage).toBeVisible();
+    await app.backButton.click();
+    await expect(app.albumPage).not.toBeVisible();
 
-  const samples = await app.observeGalleryStability(before.albumKey, 2500);
-  expect(samples.length).toBeGreaterThan(30);
-  for (const sample of samples) {
-    expect(sample.scrollTop).toBeCloseTo(before.scrollTop, 0);
-    expect(sample.cardOffsetTop).not.toBeNull();
-    expect(sample.cardOffsetTop).toBeCloseTo(before.offsetTop, 0);
+    const samples = await app.observeGalleryStability(before.albumKey, 2500);
+    expect(samples.length).toBeGreaterThan(30);
+    for (const sample of samples) {
+      expect(sample.scrollTop).toBeCloseTo(before.scrollTop, 0);
+      expect(sample.cardOffsetTop).not.toBeNull();
+      expect(sample.cardOffsetTop).toBeCloseTo(before.offsetTop, 0);
+    }
+    await expect(app.galleryContextName).toHaveText('Aster Lane');
+
+    // The restored place leaves no shifted content: scrolled back to the top, the first artist starts at the edge.
+    await app.scrollRegion('gallery', -2000);
+    await expect.poll(() => app.readGalleryLeadingEdge()).toEqual({ scrollTop: 0, artist: 'Northlight', offsetTop: 0 });
+  } finally {
+    for (const record of await app.readHiddenGalleryRestores()) {
+      testInfo.annotations.push({ type: 'hidden-gallery-restore', description: JSON.stringify(record) });
+      console.log(`[hidden-gallery-restore] ${JSON.stringify(record)}`);
+    }
   }
-  await expect(app.galleryContextName).toHaveText('Aster Lane');
-
-  // The restored place leaves no shifted content: scrolled back to the top, the first artist starts at the edge.
-  await app.scrollRegion('gallery', -2000);
-  await expect.poll(() => app.readGalleryLeadingEdge()).toEqual({ scrollTop: 0, artist: 'Northlight', offsetTop: 0 });
 });
 
 test('mobile touch scrolling moves the gallery monotonically without layout jitter', async ({ page, app }) => {

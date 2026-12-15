@@ -378,8 +378,22 @@ function buildEditsQueueKindTableHtml(section, group) {
     editsQueueShownRows(page.rows))}${page.nextAfter !== null ? editsQueueMoreSentinel(group.kind) : ''}`;
 }
 
+// Flat lists every change by album, then track, so a track's changes sit together (a title losing its
+// "feat. …" beside the credit naming them), each still its own row.
+const editsQueueFlatOrder = (row) => [row.artist_name || '', row.album_title || '', row.album_key,
+  Number(row.disc_number || 0), Number(row.members?.[0]?.track_number || row.track_number || 0), row.field];
+
+function compareEditsQueueFlat(left, right) {
+  const a = editsQueueFlatOrder(left), b = editsQueueFlatOrder(right);
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] < b[index]) return -1;
+    if (a[index] > b[index]) return 1;
+  }
+  return 0;
+}
+
 function buildEditsQueueFlatHtml(section, groups) {
-  const rows = editsQueueShownListedRows();
+  const rows = editsQueueShownListedRows().sort(compareEditsQueueFlat);
   const more = groups.filter((group) => editsQueue.pages[`${section}:${group.kind}`]?.nextAfter != null)
     .map((group) => editsQueueMoreSentinel(group.kind)).join('');
   return `<div class="utility-detail-meta">${rows.length} change${rows.length === 1 ? '' : 's'}</div>`

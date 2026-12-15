@@ -770,3 +770,21 @@ test('request capture: the end of a kind scrolling into view reads only its next
     },
   });
 });
+
+test('Flat lists changes by album and track, so a track\'s title and credit rows sit together, each its own row', async () => {
+  const feat = (field, from, to, kind) => ({ field, disc_number: 1, track_number: 4, current_value: from, proposed_value: to,
+    kind, mode: 'review', state: 'pending', track_title: 'Ice Sample (feat. Aubrey Example)' });
+  const { context, detail } = queueContext({
+    'GET /api/musicbrainz/corrections/edits/edition_suffix?section=review&limit=50': { status: 200, body: { albums: [
+      { ...ALBUM, album_key: 'juke', album_title: 'Jukebox Covers', artist_name: 'Fixture Jukebox',
+        rows: [feat('title', 'Ice Sample (feat. Aubrey Example)', 'Ice Sample', 'edition_suffix')] }], next_after: null } },
+    'GET /api/musicbrainz/corrections/edits/album_artist_renamed?section=review&limit=50': { status: 200, body: { albums: [
+      { ...ALBUM, album_key: 'juke', album_title: 'Jukebox Covers', artist_name: 'Fixture Jukebox',
+        rows: [feat('artist', 'Fixture Jukebox', 'Fixture Jukebox feat. Aubrey Example', 'album_artist_renamed')] }], next_after: null } } });
+  vm.runInContext("editsQueue.section = 'review'; editsQueue.view = 'flat'", context);
+  await context.loadUtilityEditsQueue(true);
+
+  assert.match(text(detail.innerHTML), /2 changes .*Artist Fixture Jukebox → Fixture Jukebox feat\. Aubrey Example.* Approve Undo .*Title Ice Sample \(feat\. Aubrey Example\) → Ice Sample.* Approve Undo$/);
+  assert.equal((detail.innerHTML.match(/data-edits-queue-row-action="approve"/g) || []).length, 2, 'each row its own Approve');
+  assert.doesNotMatch(text(detail.innerHTML), /Approve both|With the title above/);
+});

@@ -2524,7 +2524,7 @@ def test_a_quick_scans_end_makes_the_gallery_scopes_current_after_its_relations(
             events.append(("progress", dict(library_state)))
             return {"artist_count": 3}
 
-    library_state = {"scan_generation": 7}
+    library_state = {"scan_generation": 7, "relation_projection_ready": True}
     publication_state = {"file_cache": {"kept.flac": {}}, "scan_root_identity": "root"}
     monkeypatch.setattr(state_module, "select_scan_cache_adapter", lambda _config: Adapter())
     monkeypatch.setattr(gallery_projection_postgres, "refresh_gallery_after_quick_scan",
@@ -2541,6 +2541,65 @@ def test_a_quick_scans_end_makes_the_gallery_scopes_current_after_its_relations(
     assert events[2] == ("gallery", config)
     assert publication_state["relations_total"] == publication_state["relations_processed"] == 3
     assert publication_state["relations_in_progress"] is False
+
+
+def test_a_quick_scans_end_leaves_the_relations_step_to_the_owner_that_holds_it(config, monkeypatch):
+    """FTC-RELATIONS-RETRY-001: with the relations not ready, the start-up retry owns the relations step. A quick
+    scan ending then must not report it finished: the page refreshed on that edge before the relations existed,
+    and missed the retry's own short busy window. The scan's drain runs without writing the step."""
+    from music_app.services import gallery_projection_postgres
+
+    progress_callbacks = []
+
+    class Adapter:
+        def finish_quick_scan(self, *, progress, **_options):
+            progress_callbacks.append(progress)
+            return {"artist_count": 3}
+
+    retry_step = {
+        "relations_in_progress": True,
+        "relations_phase": "Retrying artist relations in 10 s",
+        "relations_source": "startup",
+        "relations_processed": 0,
+        "relations_total": 0,
+    }
+    library_state = {"scan_generation": 7, "relation_projection_ready": False, **retry_step}
+    publication_state = {"file_cache": {}, "scan_root_identity": "root"}
+    monkeypatch.setattr(state_module, "select_scan_cache_adapter", lambda _config: Adapter())
+    monkeypatch.setattr(gallery_projection_postgres, "refresh_gallery_after_quick_scan", lambda _config: None)
+
+    state_module.finish_quick_scan_for_state(
+        library_state, config, expected_scan_generation=7, publication_state=publication_state,
+        previous_file_cache={},
+    )
+
+    assert progress_callbacks == [None]
+    assert {key: library_state[key] for key in retry_step} == retry_step
+    assert not any(key.startswith("relations_") for key in publication_state)
+
+
+def test_a_quick_scans_end_does_not_report_relations_ready_when_they_were_parked_while_it_ran(config, monkeypatch):
+    """An owner may take the relations step while the scan runs (the reconciliation owner parks the index): the
+    scan's end then reads the readiness again and leaves the step to that owner."""
+    from music_app.services import gallery_projection_postgres
+
+    library_state = {"scan_generation": 7, "relation_projection_ready": True}
+
+    class Adapter:
+        def finish_quick_scan(self, **_options):
+            library_state["relation_projection_ready"] = False
+            return {"artist_count": 3}
+
+    publication_state = {"file_cache": {}, "scan_root_identity": "root"}
+    monkeypatch.setattr(state_module, "select_scan_cache_adapter", lambda _config: Adapter())
+    monkeypatch.setattr(gallery_projection_postgres, "refresh_gallery_after_quick_scan", lambda _config: None)
+
+    state_module.finish_quick_scan_for_state(
+        library_state, config, expected_scan_generation=7, publication_state=publication_state,
+        previous_file_cache={},
+    )
+
+    assert not any(key.startswith("relations_") for key in publication_state)
 
 
 @pytest.mark.parametrize("guarded", [False, True])

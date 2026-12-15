@@ -6,7 +6,8 @@
 // it read while online (gallery pages, artist views, Home, album details), so a reload without the
 // server still opens every view already seen. Data is always server first. Two modes for the page:
 // - `app` (the Android app): a navigation to a page kept recently is answered from the copy at once;
-//   the page then brings itself up to date.
+//   the page then brings itself up to date. Once the server's data names another build, kept pages
+//   of older builds go and a tab opened from one loads once more from the server (serverBuild).
 //   Back and Forward wait for the server as `web` does: nothing of the library paints before it answers.
 // - `web` (a browser, `?mode=web`): the server answers first, however slowly; the copy answers only
 //   when the server cannot be reached or fails at its gateway.
@@ -144,7 +145,7 @@
 
   function createAppCopyWorker({
     caches, fetch, origin, now = Date.now, maxCoverBytes = MAX_COVER_BYTES, mode = 'app', noAnswerMs = NO_ANSWER_MS,
-    dataLimits = {}, checkMs = CHECK_TIMEOUT_MS, keptWaitMs = KEPT_DATA_WAIT_MS, keptCheckMs = KEPT_CHECK_MS,
+    dataLimits = {}, checkMs = CHECK_TIMEOUT_MS, keptWaitMs = KEPT_DATA_WAIT_MS, keptCheckMs = KEPT_CHECK_MS, clients = null,
   }) {
     const limits = {
       views: MAX_DATA_VIEWS, albums: MAX_DATA_ALBUMS, bytes: MAX_DATA_BYTES, entryBytes: MAX_DATA_ENTRY_BYTES,
@@ -185,6 +186,10 @@
     let generation = 0;
     // When a reachability check last found the server down; 0 once the server answers one.
     let unreachableAt = 0;
+    // The Android app's tabs opened from a kept page, by client id, with the build that page loads.
+    const openedFromCopy = new Map();
+    // The build the server last named on its data; a different one is handled once (serverBuild).
+    let serverVersion = '';
 
     // Work that continues after the answer; a storage failure only means nothing is kept.
     const keeping = new Set();
@@ -471,7 +476,38 @@
       const url = new URL(request.url);
       const throughHistory = request.isHistoryNavigation === true || request.cache === 'force-cache';
       if (mode === 'web' || throughHistory) return pageAnswer(await serverFirst(url, event));
-      return pageAnswer((await freshCopy(url)) || (await fetchPage(url, { running: true }, event)));
+      const copy = await readCopy(url);
+      if (!copy) return pageAnswer(await fetchPage(url, { running: true }, event));
+      if (event?.resultingClientId && copy.version !== serverVersion) openedFromCopy.set(event.resultingClientId, copy.version);
+      return pageAnswer(shown(copy));
+    }
+
+    // The Android app opens a kept page at once, of the build it was kept under: after a deploy, a
+    // page of the previous build, which only a save of that same address would replace (owner,
+    // 2026-12-14: the app kept the drawer of the build before). The first data the server answers
+    // names its build; when that differs, kept pages of other builds go, and each tab opened from
+    // one loads once more from the server, which keeps the new page. Once per build and worker.
+    async function serverBuild(version) {
+      if (mode !== 'app' || !version || version === serverVersion) return;
+      serverVersion = version;
+      const outdated = Array.from(openedFromCopy).filter(([, kept]) => kept !== version).map(([id]) => id);
+      openedFromCopy.clear();
+      await exclusive(async () => {
+        const target = await accountCache();
+        if (!target) return;
+        const meta = await readMeta(target.cache);
+        const stale = Object.keys(meta.pages).filter(key => meta.pages[key].version !== version);
+        if (!stale.length) return;
+        for (const key of stale) {
+          delete meta.pages[key];
+          await target.cache.delete(new URL(key, origin).href);
+        }
+        await writeMeta(target.cache, meta);
+      });
+      for (const id of outdated) {
+        const client = await clients?.get(id);
+        if (client?.navigate) await quietly(client.navigate(client.url));
+      }
     }
 
     // [answered]'s outcome, or NO_ANSWER once it has had none for noAnswerMs ([firstWaitMs] the first
@@ -1104,6 +1140,7 @@
         if (response.status === 200 && response.headers.get(COPY_HEADER)) {
           const copy = response.clone();
           later(event, () => keepData(url, copy, fetchedIn, event));
+          later(event, () => serverBuild(response.headers.get(VERSION_HEADER) || ''));
         }
         return response;
       });
@@ -1250,7 +1287,7 @@
   if (root.registration && typeof root.addEventListener === 'function') {
     const mode = new URL(root.location.href).searchParams.get('mode') === 'web' ? 'web' : 'app';
     const worker = createAppCopyWorker({
-      caches: root.caches, fetch: root.fetch.bind(root), origin: root.location.origin, mode,
+      caches: root.caches, fetch: root.fetch.bind(root), origin: root.location.origin, mode, clients: root.clients,
     });
     root.addEventListener('install', event => event.waitUntil(worker.install(event).then(() => root.skipWaiting())));
     // After a new format, the open app pages save as their own saves do. Each is a message to this

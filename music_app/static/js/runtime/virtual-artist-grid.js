@@ -1568,6 +1568,10 @@ class VirtualArtistGrid {
 
   restoreScrollAnchorPosition(anchor) {
     if (!this.scrollEl || !anchor) return;
+    // A gallery hidden behind a phone page has no box: it reports zero offsets and ignores scrollTop writes, so
+    // aligning there would book the anchor's whole offset as a lasting visual phase (restored 647 instead of 700).
+    const layoutRect = this.scrollEl.getBoundingClientRect?.();
+    if (layoutRect && layoutRect.width === 0 && layoutRect.height === 0) return;
     this.scrollEl.scrollLeft = Number(anchor.scrollLeft || 0);
     // At the root, hydration must preserve the top rather than follow a preview card.
     if (Number(anchor.scrollTop || 0) <= 0) {
@@ -3005,8 +3009,9 @@ class VirtualArtistGrid {
     this._deferredResizeOptions = null;
     if (isArtistTreeTransitioning() && !options.artistTreeSettlement) return;
     // The card at the top of the gallery keeps its place through the new layout, unless the caller passes the
-    // anchor it restores itself afterwards (`reflowAnchor`).
-    const anchor = 'reflowAnchor' in options ? null : this.captureScrollAnchor();
+    // anchor it restores itself afterwards (`reflowAnchor`). At the top there is nothing above the viewport to
+    // shift, so no anchor is taken and the new layout is not rendered a second time to restore it.
+    const anchor = 'reflowAnchor' in options || !(this.scrollEl?.scrollTop > 0) ? null : this.captureScrollAnchor();
     this.lastKey = '';
     const before = { layoutWidthBefore: this._layoutWidth, columnsBefore: this.columns, cardTrackWidthBefore: this.cardTrackWidth };
     if (this.recalculate(options) === false) return;

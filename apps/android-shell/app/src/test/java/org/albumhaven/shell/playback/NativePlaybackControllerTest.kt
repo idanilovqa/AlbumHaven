@@ -6,6 +6,7 @@ import org.albumhaven.playback.engine.PcmTransportListener
 
 import org.albumhaven.playback.engine.FakeAhpcServer
 import org.albumhaven.playback.engine.FakeDecoders
+import org.albumhaven.playback.engine.MemoryKeptBytes
 import org.albumhaven.playback.engine.PcmClientControl
 import org.albumhaven.playback.engine.RATE
 import org.albumhaven.playback.engine.RecordingSink
@@ -176,6 +177,7 @@ class ControllerHarness(
         startTimings = { timings += it },
         decoders = { _ -> decoders },
         codecs = { setOf(org.albumhaven.playback.decode.AudioCodec.MP3) },
+        keptBytes = { MemoryKeptBytes() },
         outbox = outbox,
         replayApi = { body ->
             replays += body

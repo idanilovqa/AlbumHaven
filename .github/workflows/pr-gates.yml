@@ -207,6 +207,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           working-directory: apps/android-shell
           script: |
+            bash ../../scripts/ci/android-emulator-heap.sh 512m
             ./gradlew --no-daemon --console=plain connectedStableDebugAndroidTest connectedSandboxDebugAndroidTest -PalbumHavenDevOrigin=http://127.0.0.1:18765 -Pandroid.testInstrumentationRunnerArguments.class=org.albumhaven.shell.PlaybackNotificationTest,org.albumhaven.shell.NetworkChangePlaybackTest,org.albumhaven.shell.MediaStoreDownloadsTest,org.albumhaven.shell.ShellSmokeTest#outdatedWebViewFailsClosedWithoutLoadingTheSite,org.albumhaven.shell.BatteryPromptTest#androidsOwnQuestionSetsUnrestrictedOnAllowAndNothingOnDeny
             ./gradlew --no-daemon --console=plain :playback-engine:connectedDebugAndroidTest -PalbumHavenDevOrigin=http://127.0.0.1:18765
 
@@ -610,9 +611,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Five shards: four ran 27 minutes each, with about 4 minutes of setup (PR Gates 46973386404), near the
-        # 30-minute step; five leave each about 19 minutes of tests.
-        shard: [1, 2, 3, 4, 5]
+        # Twelve shards: the slowest-run weights of eleven runs (49224187773 to 49431867433) sum to 117 minutes;
+        # each shard weighs 9.8 and setup took up to 3.3, a predicted worst job of 13.1 minutes; even the
+        # largest test-step overrun seen (10% over its shard's weight) keeps a job at 14.1.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -675,7 +677,8 @@ jobs:
             -DatabaseSuffix "py_contract_${{ github.run_id }}_${{ github.run_attempt }}" `
             -StatePath "${{ runner.temp }}\album-haven-python-contract-postgres.state.json" `
             -AppPrivilegeMode Inherited `
-            -SkipFixtureLoad
+            -SkipFixtureLoad `
+            -TemplateDatabaseSuffix "py_${{ github.run_id }}_${{ github.run_attempt }}"
 
       - name: Write Python foundation version manifest
         env:
@@ -736,7 +739,10 @@ jobs:
             "$($entry.Key)=$($target | ConvertTo-Json -Compress)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           }
 
+      # The inventory is the same on every shard of one commit; shard 1 checks it, and its
+      # failure fails test_python and with it the Cloud Verification Gate.
       - name: Collect Python test inventory
+        if: ${{ matrix.shard == 1 }}
         run: |
           python -m pytest --collect-only -q 2>&1 | Tee-Object -FilePath "${{ runner.temp }}\pytest-collection.txt"
           $collectionExitCode = $LASTEXITCODE
@@ -745,6 +751,7 @@ jobs:
           }
 
       - name: Validate Python test inventory
+        if: ${{ matrix.shard == 1 }}
         run: node scripts/ci/validate-foundation-gates.cjs --pytest-collection=${{ runner.temp }}\pytest-collection.txt
 
       # Each bounded-interaction contract records which test measured which id;

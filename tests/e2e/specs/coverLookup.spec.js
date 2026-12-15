@@ -45,11 +45,16 @@ const {
 } = COVER_LOOKUP_TEST_TARGETS;
 
 // Set by a case that limits its rescans' cover lookup to its own album; always undone.
-let restoreRecentCoverMisses = null;
+let coverPassScope = null;
 test.afterEach(async () => {
-  const restore = restoreRecentCoverMisses;
-  restoreRecentCoverMisses = null;
-  if (restore) await restore();
+  const scope = coverPassScope;
+  coverPassScope = null;
+  if (!scope) return;
+  try {
+    await scope.expectOnlyOwnedAlbumsSearched();
+  } finally {
+    await scope.restore();
+  }
 });
 
 const COVER_LOOKUP_FILTERED_URL = `/albums?q=${encodeURIComponent(COVER_LOOKUP_TARGET.artist.toLowerCase())}&artist=${encodeURIComponent(COVER_LOOKUP_TARGET.artist)}&gallery_scope=all&category=main_library&category=hoard&category=new_arrivals`;
@@ -4046,7 +4051,7 @@ test('FTC-COVERS-019 automatic improvement preserves a user-owned cover and clea
   let chosenFileSha256 = null;
   const readFileSha256 = async (filePath) => createHash('sha256').update(await fs.promises.readFile(filePath)).digest('hex');
   // Each rescan's cover lookup searches only the user-owned album this case follows.
-  restoreRecentCoverMisses = await rememberRecentCoverMissesExcept({ albums: [USER_OWNED_IMPROVEMENT_TARGET] });
+  coverPassScope = await rememberRecentCoverMissesExcept({ albums: [USER_OWNED_IMPROVEMENT_TARGET] });
   try {
 
   await stepLogger.step('Explicitly confirm the seeded artwork, saved under another name, through the real Save flow', async () => {

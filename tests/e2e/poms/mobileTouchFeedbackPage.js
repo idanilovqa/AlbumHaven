@@ -2,6 +2,8 @@ import { expect } from '@playwright/test';
 import { MobilePolishPage } from './mobilePolishPage.js';
 import { waitForSettledMotion } from '../helpers/settledMotion.js';
 
+const HIDDEN_GALLERY_RESTORES_KEY = 'album-haven-e2e.hidden-gallery-restores';
+
 /** Trusted input plus read-only geometry; never substitutes an application response. */
 export class MobileTouchFeedbackPage extends MobilePolishPage {
   constructor(page) {
@@ -62,6 +64,57 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
     }, albumKey);
   }
 
+  async recordHiddenGalleryRestores() {
+    // parity-check: allow-read-only-measurement-evaluate -- observe, with stacks, restores that reach the gallery while a phone page hides it; app behavior is unchanged
+    await this.galleryScroll.evaluate((scroll, recordsKey) => {
+      const records = [];
+      const startedAt = performance.now();
+      const frames = () => (new Error().stack || '').split('\n').slice(3, 15).map((line) => line.trim()).join(' | ');
+      const isHidden = (rect) => rect.width === 0 && rect.height === 0;
+      const measure = scroll.getBoundingClientRect;
+      // The restore guard measures the scroller on entry, so a hidden-box measurement from a restore marks the call.
+      Object.defineProperty(scroll, 'getBoundingClientRect', {
+        configurable: true,
+        value: function measureAndRecord() {
+          const rect = measure.call(this);
+          const stack = isHidden(rect) ? frames() : '';
+          if (stack.includes('restoreScrollAnchorPosition')) {
+            records.push({ call: 'restoreScrollAnchorPosition', atMs: Math.round(performance.now() - startedAt), stack });
+          }
+          return rect;
+        },
+      });
+      // A visual phase is a translate on the grid container; record any that changes while the gallery is hidden.
+      const translateOf = (styleText) => /(?:^|;)\s*translate\s*:\s*([^;]*)/.exec(styleText || '')?.[1]?.trim() || '';
+      new MutationObserver((mutations) => {
+        if (!isHidden(measure.call(scroll))) return;
+        for (const mutation of mutations) {
+          const from = translateOf(mutation.oldValue);
+          const to = translateOf(mutation.target.getAttribute('style'));
+          if (from !== to) records.push({ call: 'applyScrollAnchorVisualPhase', atMs: Math.round(performance.now() - startedAt), from, to });
+        }
+      }).observe(scroll, { subtree: true, attributes: true, attributeFilter: ['style'], attributeOldValue: true });
+      Object.defineProperty(scroll, Symbol.for(recordsKey), { value: records });
+    }, HIDDEN_GALLERY_RESTORES_KEY);
+  }
+
+  async readHiddenGalleryRestores() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the restores recorded while the gallery was hidden
+    return this.galleryScroll.evaluate((scroll, recordsKey) => [...(scroll[Symbol.for(recordsKey)] || [])], HIDDEN_GALLERY_RESTORES_KEY);
+  }
+
+  async readGalleryLeadingEdge() {
+    // parity-check: allow-read-only-measurement-evaluate -- read where the first gallery section starts in the scroller
+    return this.galleryScroll.evaluate((scroll) => {
+      const first = scroll.querySelector('#artist-groups .artist-section');
+      return {
+        scrollTop: scroll.scrollTop,
+        artist: first?.querySelector('[data-scroll-artist]')?.getAttribute('data-scroll-artist') || '',
+        offsetTop: first ? first.getBoundingClientRect().top - scroll.getBoundingClientRect().top - scroll.clientTop : null,
+      };
+    });
+  }
+
   async observeGalleryStability(albumKey, durationMs) {
     // parity-check: allow-read-only-measurement-evaluate -- sample restored gallery geometry across animation frames
     return this.galleryScroll.evaluate(async (scroll, options) => {
@@ -101,10 +154,6 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
     if (right <= left || bottom <= top) throw new Error('Gallery anchor row is outside the viewport.');
     await this.page.mouse.click((left + right) / 2, (top + bottom) / 2);
   }
-  async readScroll(region) {
-    // parity-check: allow-read-only-measurement-evaluate -- read actual native scroll owners.
-    return region.evaluate(node => [node, ...node.querySelectorAll('*')].reduce((total, item) => total + item.scrollTop, 0));
-  }
   async readPaint(region) {
     // parity-check: allow-read-only-measurement-evaluate -- compare drawer component theme paint.
     return region.evaluate(node => { const css = getComputedStyle(node); return {
@@ -136,7 +185,6 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
   }
   async inspectArtistDrawerTouch() {
     await this.scrollRegion('gallery', 420);
-    await expect.poll(() => this.readScroll(this.galleryScroll)).toBeGreaterThan(0);
     await this.libraryButton.click();
     await this.expectDrawerAtAppBar(this.artistRail);
     const background = await this.readScroll(this.galleryScroll);

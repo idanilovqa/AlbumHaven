@@ -689,24 +689,16 @@ def test_an_album_artist_another_release_of_the_group_credits_is_never_changed()
     assert rows(["Fixture New Name"]) == ["Fixture New Name"]
 
 
-def _titled(local, release, series=None):
+def _titled(local, release):
     album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, title=local, release_title=release)
-    if series is not None:
-        album["series_names"] = series
     return [row[2] for row in _rows(album) if row[0] == "album"]
 
 
-def test_an_album_title_keeps_its_series_words_and_numerals():
-    """Owner, 2026-12-14: internet sources should show the album's full name."""
-    series = ["Fixture Rock Opera"]
-    assert _titled("A Rock Opera Episode 1: A Lamp Into Dreams' World", "Episode I: A Lamp Into Dreams' World", series) == []
-    assert _titled("Fixture Rock Opera Episode 2: Harbour", "Episode II: Harbour", series) == []
-    # A real change elsewhere is proposed with the local series words kept.
-    assert _titled("A Rock Opera Episode 3: Harbor Lght", "Episode III: Harbor Light", series) == [
-        "A Rock Opera Episode III: Harbor Light"]
-    # Words that are not the series' are still dropped as proposed.
-    assert _titled("Extra Words Episode 1: Harbour", "Episode I: Harbour", series) == ["Episode I: Harbour"]
-    assert _titled("A Rock Opera Episode 1: Harbour", "Episode I: Harbour") == ["Episode I: Harbour"]
+def test_an_album_title_is_proposed_as_the_release_has_it_series_words_or_not():
+    """Owner, 2026-12-14 ("Suggest MB title"): the series shows beside the album; the title is MusicBrainz's."""
+    assert _titled("A Rock Opera Episode 1: A Lamp Into Dreams' World", "Episode I: A Lamp Into Dreams' World") == [
+        "Episode I: A Lamp Into Dreams' World"]
+    assert _titled("A Rock Opera Episode 3: Harbor Lght", "Episode III: Harbor Light") == ["Episode III: Harbor Light"]
 
 
 @pytest.mark.parametrize("local,release", [("Volume 2", "Volume II"), ("Part IV", "Part 4"), ("Suite No. 3", "Suite No. III")])

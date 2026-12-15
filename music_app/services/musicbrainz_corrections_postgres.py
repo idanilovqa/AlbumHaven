@@ -50,8 +50,8 @@ DECISIONS = frozenset({"undone", "approved"})
 # 0391 for 6, the matcher's placeholders such as "[unknown]" and "Unknown Album" are filled automatically;
 # 0394 for 7, no bilingual value in another script holding a Latin tag's own text; 8, "joined" only for
 # a credit holding every artist of the other, no track artist under another credited form of its own,
-# wrapper-only titles only on a release group's consensus, and titles keeping their numerals, series words
-# and featured artists: 0407).
+# wrapper-only titles only on a release group's consensus, numerals and featured artists kept, and version
+# words only where a track's length agrees: 0407).
 COMPARE_RULES_VERSION = 8
 
 _DECISION_MATCH = """
@@ -108,16 +108,6 @@ _DISCOGS_RELEASE = """left join lateral (
                           and musicbrainz.state in ('release', 'release_group'))
     ) discogs on true"""
 _COMPARED = "(decision.album_key is not null or discogs.id is not null)"
-# The series names of the matched release group and release, which an album title keeps (owner,
-# 2026-12-14): keyed reads of the two series tables, at most 16 names.
-_SERIES_NAMES = """(select array_agg(names.name order by names.name) from (
-      select distinct series.name from integration.musicbrainz_series series
-      where series.mbid in (select grouped.series_mbid from integration.musicbrainz_release_group_series grouped
-                            where grouped.release_group_mbid = decision.release_group_mbid
-                            union
-                            select released.series_mbid from integration.musicbrainz_release_series released
-                            where released.release_mbid = decision.release_mbid)
-      order by series.name limit 16) names)"""
 
 # The given albums' signatures: everything a comparison reads. A new input needs a mark in 0260's
 # (MusicBrainz) or 0404's (Discogs) triggers. Null parts are skipped, so a MusicBrainz album's holds.
@@ -126,7 +116,7 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
            discogs.id as discogs_release_id,
            md5(concat_ws(E'\\x1f', 'rules-{COMPARE_RULES_VERSION}', nullif(decision.state, 'release'),
              decision.release_mbid, 'discogs:' || discogs.id, discogs.title, discogs.tracks::text,
-             discogs.artists::text, array_to_string({_SERIES_NAMES}, E'\\x1e'),
+             discogs.artists::text,
              releases.refreshed_at, decision.disc_position,
              decision.match_quality, decision.track_pairing::text, albums.title, artists.name,
              (select string_agg(concat_ws(E'\\x1e', tracks.disc_number, tracks.track_number, tracks.title,
@@ -170,7 +160,7 @@ _COMPARE_SQL = f"""
            releases.title as release_title, releases.artist_credit, releases.media, decision.disc_position,
            decision.release_mbid::text, decision.match_quality, decision.track_pairing, decision.track_order_differs,
            discogs.id as discogs_release_id, discogs.title as discogs_title, discogs.tracks as discogs_tracks,
-           discogs.artists as discogs_artists, {_SERIES_NAMES} as series_names,
+           discogs.artists as discogs_artists,
            coalesce((select json_agg(json_build_object(
                        'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,
                        'title', tracks.title, 'artist', track_artists.name,
@@ -660,7 +650,7 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         "media": _json(row.get("media")) or [], "tracks": _json(row.get("tracks")) or [],
         "disc_position": row.get("disc_position"), "pairing": parse_track_pairing(row),
         "exceptions": exceptions, "approved": approved,
-        "proposals": _json(row.get("proposals")) or [], "series_names": row.get("series_names") or [],
+        "proposals": _json(row.get("proposals")) or [],
     })
 
 

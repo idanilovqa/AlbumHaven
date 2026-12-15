@@ -290,7 +290,6 @@ def _withheld(field: str, current: object, proposed: object, album: Mapping[str,
 _ROMAN = {"i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9",
           "x": "10", "xi": "11", "xii": "12", "xiii": "13", "xiv": "14", "xv": "15", "xvi": "16", "xvii": "17",
           "xviii": "18", "xix": "19", "xx": "20"}
-_TITLE_FILLER = frozenset({"a", "an", "the", "of", "and", "-", ":"})
 _FEATURED = re.compile(r"\s*[\(\[]?\s*\b(?:feat\.?|ft\.?|featuring)\s+(?P<names>[^\)\]]+?)\s*[\)\]]?\s*$", re.IGNORECASE)
 
 
@@ -316,26 +315,6 @@ def _numerals_only(current: object, proposed: object) -> bool:
     return plain(current) != plain(proposed) and _title_words(current) == _title_words(proposed)
 
 
-def _series_kept(current: str, proposed: str, series_names: object) -> str | None:
-    """Owner, 2026-12-14: an album keeps its full name. Leading or trailing words of the tag that the
-    proposal drops and that are the release group's series name (or part of it, or filler) stay: None
-    when nothing else changes, else the proposal with those words kept. Unchanged otherwise."""
-    series = {word for name in series_names or () for word in _title_words(name)}
-    tokens, wanted = str(current).split(), _title_words(proposed)
-    if not series or not wanted:
-        return proposed
-    start, end = 0, len(tokens)
-    while start < end and _title_word(tokens[start]) in series | _TITLE_FILLER and _title_word(tokens[start]) != wanted[0]:
-        start += 1
-    while end > start and _title_word(tokens[end - 1]) in series | _TITLE_FILLER and _title_word(tokens[end - 1]) != wanted[-1]:
-        end -= 1
-    if (start, end) == (0, len(tokens)) or not any(_title_word(token) in series for token in tokens[:start] + tokens[end:]):
-        return proposed
-    if _title_words(" ".join(tokens[start:end])) == wanted:
-        return None
-    return " ".join([*tokens[:start], proposed.strip(), *tokens[end:]])
-
-
 def _credit_names(names: str, credit: object) -> bool:
     """Whether a track credit names every artist of a title's "feat. …" (alias-aware keys)."""
     keys = set().union(*(name_keys(part.get(key)) for part in credit or () if isinstance(part, Mapping)
@@ -347,13 +326,11 @@ def _credit_names(names: str, credit: object) -> bool:
 def _proposed_value(field: str, current: object, proposed: object, album: Mapping[str, object],
                     remote: Mapping[str, object] | None, local: Mapping[str, object] | None = None) -> str | None:
     """The value to propose for a compared change, or None for none. A Roman against an Arabic numeral
-    is no change; an album title keeps its series words; a title drops "feat. X" only where the track's
-    credit names X, else keeps it (owner, 2026-12-14)."""
+    is no change; a title drops "feat. X" only where the track's credit names X, else keeps it (owner,
+    2026-12-14). An album title is proposed as the release has it, series words or not."""
     proposed = str(proposed or "").strip()
     if field in ("album", "title") and _numerals_only(current, proposed):
         return None
-    if field == "album":
-        return _series_kept(str(current or ""), proposed, album.get("series_names"))
     if field == "title" and remote is not None and _adds_version(current, proposed) and not (
             same_track_title(current, remote.get("title")) and track_length_agrees(dict(local or {}), dict(remote))):
         # Owner, 2026-12-14: a version word ("(instrumental)", "(live)") only for the track that is that

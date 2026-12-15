@@ -34984,7 +34984,8 @@ function buildDetectedProblemsHtml(album) {
           ? `<span class="utility-suggestion-labels">${neighborSuggestions.map(proposal => buildAlertLabelHtml({
             severity: 'info', message: formatProblemSuggestionLabel(proposal),
           })).join('')}</span>`
-          : buildProblemCurrentValuesHtml(row.folderNeighbor ? row.current_values : (row.current_values || []).map(item => {
+          : !row.folderNeighbor && reasons.includes('Duplicate files') && buildDuplicateOtherCopiesHtml(album, row)
+          || buildProblemCurrentValuesHtml(row.folderNeighbor ? row.current_values : (row.current_values || []).map(item => {
             const repair = repairFor(row.path, item?.field);
             return repair && showConverted ? { ...item, value: `${repair.original} → ${repair.repaired}` } : item;
           })),
@@ -35013,6 +35014,24 @@ function buildDetectedProblemsHtml(album) {
       ${ButtonComponent.renderButton({ label: 'Create Exception', variant: 'primary', className: 'utility-exception-action', disabled: !getIgnoredRepairRowKeys().length || !album.allowed_actions?.['library.rules.manage'], attributes: { 'data-open-exclusion-confirm': '1' } })}
       ${tableRows.length ? ButtonComponent.renderButton({ label: 'Apply', variant: 'primary', className: 'utility-detail-apply', disabled: !selected || !album.allowed_actions?.['library.files.edit_tags'] || !getApplicableProblemSuggestions().length || Boolean(state.utility.proposalApplyBusy), attributes: { 'data-apply-problem-suggestions': '1' } }) : ''}
     </div>` : ''}`;
+}
+
+// A Duplicate files row names its song's other copies (owner, 2026-12-15): the same disc, track number and title
+// in another copy of the Duplicate copies table, each a text link that opens that copy.
+function buildDuplicateOtherCopiesHtml(album, row, idPrefix = 'problematic-duplicate-review') {
+  const copies = Array.isArray(album?.duplicate_copy_review) ? album.duplicate_copy_review : [];
+  const tracksOf = copy => (Array.isArray(copy?.tracks) ? copy.tracks : []);
+  const fileName = String(row?.filename || '');
+  const own = copies.flatMap(copy => tracksOf(copy).map(track => ({ copy, track })))
+    .find(({ track }) => (track.path && track.path === row?.path) || (!track.path && track.file_name === fileName));
+  if (!own || own.track.track_number == null) return '';
+  const songKey = track => [track.disc_number || 1, track.track_number, String(track.title || '').trim().toLocaleLowerCase()].join('|');
+  const key = songKey(own.track);
+  const links = copies.filter(copy => copy !== own.copy).flatMap(copy => tracksOf(copy)
+    .filter(track => track.track_number != null && songKey(track) === key)
+    .slice(0, 1)
+    .map(track => `<span class="duplicate-copy-link"><button class="ui-text-link" type="button" data-open-duplicate-copy="${escapeHtml(`${idPrefix}-${copies.indexOf(copy) + 1}`)}">Copy ${escapeHtml(copy.copy_number)}</button><span class="utility-detail-meta">${escapeHtml([copy.album_title || copy.folder_name, `${track.track_number}. ${track.title || track.file_name || ''}`].filter(Boolean).join(' · '))}</span></span>`));
+  return links.length ? `<span class="duplicate-copy-links" data-duplicate-other-copies>Same song in ${links.join('')}</span>` : '';
 }
 
 function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-review') {
@@ -35099,7 +35118,7 @@ function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-r
         ...(copy.copy_ref ? { 'data-copy-ref': copy.copy_ref } : {}),
       },
       summaryAttributes: { id },
-      summaryHtml: `<span class="duplicate-copy-review__summary"><span><strong>${escapeHtml(copyLabel)}</strong> · ${escapeHtml(copy.track_count)} ${copy.track_count === 1 ? 'track' : 'tracks'} · ${escapeHtml(lengthLabel(copy.total_duration_seconds))}</span>${meta(copy.folder_path || copy.folder_name || 'Unknown folder')}</span>${deleteButton}`,
+      summaryHtml: `<span class="duplicate-copy-review__summary"><span><strong>${escapeHtml(copyLabel)}</strong>${copy.album_title ? ` · ${escapeHtml(copy.album_title)}` : ''} · ${escapeHtml(copy.track_count)} ${copy.track_count === 1 ? 'track' : 'tracks'} · ${escapeHtml(lengthLabel(copy.total_duration_seconds))}</span>${meta(copy.folder_path || copy.folder_name || 'Unknown folder')}</span>${deleteButton}`,
       contentHtml: table,
     });
   }).join('');
@@ -35197,8 +35216,8 @@ function buildProblematicAlbumDetail(album) {
       </div>
     </div>
     ${moveActionsHtml ? buildUtilityCollapsibleSection('moves', 'Move Album', moveActionsHtml) : ''}
-    ${buildDetectedProblemsHtml(album)}
     ${buildDuplicateCopyReviewHtml(album)}
+    ${buildDetectedProblemsHtml(album)}
     ${album.musicbrainz_album_key ? buildMusicBrainzAlbumLookupHtml(album) : ''}
     ${album.musicbrainz_correction ? buildMusicBrainzCorrectionHtml(album) : ''}
   `;
@@ -71474,6 +71493,20 @@ async function handleUtilityBootstrapClick(event) {
       getSelectedProblematicAlbum(),
       moveProblematicAlbumButton.getAttribute('data-move-problematic-album') || '',
     );
+    return;
+  }
+
+  // A Duplicate files row's copy link opens that copy in the Duplicate copies table and brings it into view.
+  const openDuplicateCopyLink = event.target.closest('[data-open-duplicate-copy]');
+  if (openDuplicateCopyLink) {
+    event.preventDefault();
+    const summary = document.getElementById(openDuplicateCopyLink.getAttribute('data-open-duplicate-copy') || '');
+    const copy = summary?.closest('details');
+    if (copy) {
+      copy.open = true;
+      summary.scrollIntoView({ block: 'nearest' });
+      summary.focus({ preventScroll: true });
+    }
     return;
   }
 

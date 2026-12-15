@@ -525,6 +525,10 @@ STRAY_RULE_CTES = """        ), paired_albums as materialized (
                     source_sizes.track_count > small_sizes.track_count
                     and stray_track.title_identity <> ''
                     and source_track.title_identity=stray_track.title_identity
+                    -- A separate file still carries its track number (owner, 2026-12-15): the song is a copy
+                    -- at its own place on the album only; a missing number never matches.
+                    and source_track.track_number=stray_track.track_number
+                    and source_track.disc=stray_track.disc
                     and stray_track.duration_seconds > 0
                     and source_track.duration_seconds > 0
                     and abs(source_track.duration_seconds-stray_track.duration_seconds) <= 2
@@ -595,7 +599,7 @@ def _refresh_stray_duplicate_ownership(connection, library_id, album_ids):
         ), active_tracks as materialized (
           select tracks.id, tracks.album_id,
             library.duplicate_identity_text(tracks.title) as title_identity,
-            tracks.duration_seconds,
+            tracks.duration_seconds, tracks.track_number, coalesce(nullif(tracks.disc_number, 0), 1) as disc,
             row_number() over (
               partition by tracks.album_id
               order by coalesce(tracks.disc_number, 1),
@@ -755,6 +759,9 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
         {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys), 'paths': sorted({variant for path in track_paths for variant in (str(path), str(Path(path)))})}).fetchall()
     ids.update(row['id'] for row in current_albums)
     ids.update(_refresh_stray_duplicate_ownership(connection, library_id, ids))
+    from music_app.services.copy_folder_links import refresh_copy_folders_and_links
+
+    ids.update(refresh_copy_folders_and_links(connection, library_id, ids))
     old = connection.execute("""select * from library.local_relation_album_facts
         where library_id=%s and (album_id=any(%s::bigint[]) or album_key=any(%s::text[]))""",
         (library_id, sorted(ids), sorted(keys))).fetchall()

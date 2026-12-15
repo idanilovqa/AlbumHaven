@@ -6876,11 +6876,14 @@ def _annotate_album_payload_problematic_tracks(
 
 
 def _stray_duplicate_owner_id(payload: Mapping[str, object]) -> int:
-    """The album whose identity this row's tracks take while its album is that one's stray copy."""
-    ownership = _row_json_mapping(payload.get("stray_duplicate_of")) or _row_json_mapping(
-        _row_json_mapping(payload.get("album_metadata")).get("stray_duplicate_of")
-    )
-    return _coerce_int(ownership.get("album_id"))
+    """The album whose identity this row's tracks take while its album is that one's stray copy, or an incomplete
+    copy of it (copy_folder_links: linked, never folded)."""
+    metadata = _row_json_mapping(payload.get("album_metadata"))
+    for link in ("stray_duplicate_of", "incomplete_copy_of"):
+        if owner_id := _coerce_int(
+                (_row_json_mapping(payload.get(link)) or _row_json_mapping(metadata.get(link))).get("album_id")):
+            return owner_id
+    return 0
 
 
 def _linked_duplicate_album_ids(
@@ -7357,15 +7360,17 @@ def _duplicate_candidate_album_ids_for_keys_sql(*, pg17: bool | None = None) -> 
           from requested_albums requested
           {family_related_albums_sql("requested")}
           union
-          -- Stray-copy links in both directions, each a keyed lookup (primary key; 0269's owner index).
+          -- Stray-copy and incomplete-copy links in both directions, each a keyed lookup (primary key; 0269's and
+          -- 0415's owner indexes).
           select linked.id, false
           from requested_albums
+          cross join (values ('stray_duplicate_of'), ('incomplete_copy_of')) links(name)
           join lateral (
             select linked.id from library.local_albums linked
             where linked.library_id = requested_albums.library_id
               and linked.id = case
-                when requested_albums.metadata #>> '{{stray_duplicate_of,album_id}}' ~ '^[0-9]{{1,18}}$'
-                then (requested_albums.metadata #>> '{{stray_duplicate_of,album_id}}')::bigint end
+                when requested_albums.metadata #>> array[links.name, 'album_id'] ~ '^[0-9]{{1,18}}$'
+                then (requested_albums.metadata #>> array[links.name, 'album_id'])::bigint end
             offset 0
           ) linked on true
           union
@@ -7377,6 +7382,15 @@ def _duplicate_candidate_album_ids_for_keys_sql(*, pg17: bool | None = None) -> 
               and stray.metadata #>> '{{stray_duplicate_of,album_id}}' = requested_albums.album_id::text
             offset 0
           ) stray on true
+          union
+          select copied.id, false
+          from requested_albums
+          join lateral (
+            select copied.id from library.local_albums copied
+            where copied.library_id = requested_albums.library_id
+              and copied.metadata #>> '{{incomplete_copy_of,album_id}}' = requested_albums.album_id::text
+            offset 0
+          ) copied on true
         )
         select album_id, bool_and(pg17_superset) as pg17_superset
         from candidate_album_ids
@@ -7679,6 +7693,9 @@ def _problematic_album_projection_payloads(
                 ).strip(),
                 "artists": [str(artist or "").strip() for artist in artists if str(artist or "").strip()],
                 "is_compilation": bool(metadata.get("is_compilation")),
+                # An incomplete copy of a fuller album (copy_folder_links) lacks its other songs by nature.
+                "_incomplete_copy": bool(_row_json_mapping(row_payload.get("incomplete_copy_of"))
+                                         or _row_json_mapping(metadata.get("incomplete_copy_of"))),
                 "cover_path": row_payload.get("album_cover_path"),
                 "spotify_cover_quota_exceeded": bool(row_payload.get("spotify_cover_quota_exceeded")),
                 "file_rating_mismatch": bool(row_payload.get("file_rating_mismatch")),
@@ -8690,7 +8707,7 @@ def _track_order_issue_reason(issue: Mapping[str, object]) -> str:
 
 
 def _track_order_issues(album: Mapping[str, object]) -> list[dict[str, object]]:
-    if _is_problematic_loose_tracks_key(album.get("key")):
+    if _is_problematic_loose_tracks_key(album.get("key")) or album.get("_incomplete_copy"):
         return []
     cached_issues = album.get("_track_order_issues")
     if isinstance(cached_issues, list):
@@ -16169,6 +16186,7 @@ def _duplicate_source_rows_for_album_ids_sql() -> str:
             albums.release_year as album_release_year,
             albums.cover_path as album_cover_path,
             albums.metadata -> 'stray_duplicate_of' as stray_duplicate_of,
+            albums.metadata -> 'incomplete_copy_of' as incomplete_copy_of,
             coalesce(
                 nullif(albums.metadata ->> 'album_artist', ''),
                 artists.name
@@ -16635,6 +16653,13 @@ def _problematic_files_sql(
                 and stray_album.metadata #>> '{stray_duplicate_of,album_id}'
                     = library.local_albums.id::text
             )
+            or library.local_albums.metadata ? 'incomplete_copy_of'
+            or exists (
+              select 1 from library.local_albums copy_album
+              where copy_album.library_id=library.local_albums.library_id
+                and copy_album.metadata #>> '{incomplete_copy_of,album_id}'
+                    = library.local_albums.id::text
+            )
             or library.local_artists.scan_name_problem_candidate is true
             or active_album_rollup.file_problem
              or library.local_albums.id in (
@@ -16869,9 +16894,10 @@ def _problematic_files_sql(
             library.local_albums.release_year,
             library.local_albums.cover_path,
             library.local_albums.metadata -> 'stray_duplicate_of' as stray_duplicate_of,
+            library.local_albums.metadata -> 'incomplete_copy_of' as incomplete_copy_of,
             library.local_albums.metadata ->> 'album_artist' as album_artist
         """
-        album_result_projection = "selected_albums.stray_duplicate_of,"
+        album_result_projection = "selected_albums.stray_duplicate_of, selected_albums.incomplete_copy_of,"
         file_result_projection = "active_track_files.file_entry,"
         album_artist_result_expression = "selected_albums.album_artist"
     elif candidate_summary:
@@ -16884,6 +16910,7 @@ def _problematic_files_sql(
             library.local_albums.release_year,
             library.local_albums.cover_path,
             library.local_albums.metadata -> 'stray_duplicate_of' as stray_duplicate_of,
+            library.local_albums.metadata -> 'incomplete_copy_of' as incomplete_copy_of,
             library.local_albums.metadata ->> 'album_artist' as album_artist,
             library.local_albums.metadata ->> 'artists' as album_artists,
             coalesce((library.local_albums.metadata ->> 'is_compilation')::boolean, false) as album_is_compilation,
@@ -16929,6 +16956,7 @@ def _problematic_files_sql(
         album_result_projection = """
           selected_albums.album_artist,
           selected_albums.stray_duplicate_of,
+          selected_albums.incomplete_copy_of,
           selected_albums.album_artists,
           selected_albums.album_is_compilation,
           selected_albums.album_cover_revision,

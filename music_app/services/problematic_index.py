@@ -54,12 +54,14 @@ _LOGGER = logging.getLogger(__name__)
 # 2026-12-11: "you need to put path to the cue sheet, so user can open it").
 # 12: an album's item holds the owner's MusicBrainz labels, and an album flagged with no other problem is an item of
 # its own (migration 0393); a page no longer lays them over its items.
-BUILDER_VERSION = "12"
+# 13: an incomplete copy of a fuller album (incomplete_copy_of) has no Incomplete track order (owner, 2026-12-15).
+BUILDER_VERSION = "13"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
 # 3: cross-artist copies of one release (owner, 2026-12-06). 4: copies under related album artists, linked in the
-# stored Artist Family (owner, 2026-12-07).
-DUPLICATE_RESULTS_VERSION = "4"
+# stored Artist Family (owner, 2026-12-07). 5: copies at their disc and track number, and incomplete copies linked
+# to their fuller album (copy_folder_links, owner, 2026-12-15); its backfill first classifies every folder and link.
+DUPLICATE_RESULTS_VERSION = "5"
 # What fills the duplicate results, and the migration that creates them: named by the
 # startup refusal.
 PREPARE_COMMAND = "python scripts/prepare_duplicate_results.py"
@@ -935,6 +937,12 @@ def _backfill_duplicate_results(repository: Any, connection: Any, library_id: in
              status = 'building', updated_at = now()""",
         (library_id, DUPLICATE_RESULTS_VERSION),
     )
+    # The copy links the results read, once per version (the state row is the marker), each batch committed
+    # with its progress; a save meanwhile relinks its own albums through the relation pass.
+    from music_app.services.copy_folder_links import refresh_all_copy_folders_and_links
+
+    refresh_all_copy_folders_and_links(connection, library_id, report)
+    connection.commit()
     with connection.transaction():
         connection.execute("set transaction isolation level repeatable read")
         connection.execute("set local work_mem = '16MB'")

@@ -523,3 +523,65 @@ def test_0407_only_marks_albums_with_rows_rules_version_8_may_change():
         "update ", "delete ", "truncate", "alter ", "create ", "drop "))
     assert code.count("insert into library.musicbrainz_correction_refresh_marks (album_id)") == 1
     assert COMPARE_RULES_VERSION >= 8
+
+
+FEAT_TITLE = {"album_key": "j", "field": "title", "disc_number": 1, "track_number": 4,
+              "current_value": "Ice Sample (feat. Aubrey Example)", "proposed_value": "Ice Sample"}
+FEAT_ARTIST = {"album_key": "j", "field": "artist", "disc_number": 1, "track_number": 4,
+               "current_value": "Fixture Jukebox", "proposed_value": "Fixture Jukebox feat. Aubrey Example"}
+
+
+class PairedRepository(Repository):
+    def __init__(self, artist_state="pending"):
+        super().__init__()
+        self.rows = [{**FEAT_TITLE, "state": "pending"}, {**FEAT_ARTIST, "state": artist_state},
+                     {"album_key": "j", "field": "title", "disc_number": 1, "track_number": 5,
+                      "current_value": "x", "proposed_value": "X", "state": "pending"}]
+
+    def album_rows(self, *, album_key):
+        return [{key: value for key, value in row.items() if key != "album_key"} for row in self.rows
+                if row["album_key"] == album_key]
+
+    def decide(self, **kwargs):
+        # Rows take the state the decision gives them, as the store's do.
+        picked = {(row["field"], row["track_number"]) for row in kwargs["rows"]}
+        for row in self.rows:
+            if (row["field"], row["track_number"]) in picked and row["state"] in kwargs["from_states"]:
+                row["state"] = {"approved": "approved", "undone": "undone", None: "pending"}[kwargs["decision"]]
+        return super().decide(**kwargs)
+
+
+def _decided(repository):
+    return [(item["decision"], sorted((row["field"], row["track_number"]) for row in item["rows"]))
+            for item in repository.decisions]
+
+
+def test_approving_a_title_that_drops_its_featured_names_writes_the_credit_naming_them_with_it():
+    # Owner, 2026-12-15: one change per row, each with its own Approve and Undo. A title written without
+    # "(feat. …)" while its track's credit still lacks those names would lose them, so it takes the credit with it.
+    repository = PairedRepository()
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+
+    service.decide_rows(action="approve", section="review", rows=[FEAT_TITLE], actor_account_id=7)
+    service.decide_rows(action="approve", section="review", rows=[FEAT_ARTIST], actor_account_id=7)
+    service.decide_rows(action="unapprove", section="review", rows=[FEAT_ARTIST], actor_account_id=7)
+    service.decide_rows(action="undo", section="review", rows=[FEAT_ARTIST], actor_account_id=7)
+    service.decide_rows(action="unapprove", section="review", rows=[FEAT_TITLE], actor_account_id=7)
+
+    assert _decided(repository) == [
+        ("approved", [("artist", 4), ("title", 4)]),  # the title takes its credit
+        ("approved", [("artist", 4)]),  # the credit alone loses nothing
+        (None, [("artist", 4), ("title", 4)]),  # a title can't stay approved without its credit
+        ("undone", [("artist", 4), ("title", 4)]),
+        (None, [("title", 4)]),
+    ]
+
+
+def test_a_title_whose_credit_already_names_its_featured_artists_is_decided_alone():
+    repository = PairedRepository(artist_state="applied")
+    repository.rows = [row for row in repository.rows if row["field"] != "artist"]
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+
+    service.decide_rows(action="approve", section="review", rows=[FEAT_TITLE], actor_account_id=7)
+
+    assert _decided(repository) == [("approved", [("title", 4)])]

@@ -9166,3 +9166,37 @@ test('desktop artist-tree toggled again mid-motion restores the DOM before captu
   assert.ok(restoredWhenCaptured.every(Boolean));
   assert.notEqual(grid._pinchPreview, first);
 });
+
+test('a resize at the top of the gallery renders its new layout once, and further down keeps its card', () => {
+  // SEARCH-SCAN-001P: revealing a search result resized the grid at the top and rendered the new layout a second
+  // time to restore an anchor that had nothing above it to shift.
+  const { context, scrollEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  const calls = [];
+  virtualGrid.captureScrollAnchor = () => {
+    calls.push('capture');
+    return { albumKey: 'visible-release', scrollTop: scrollEl.scrollTop };
+  };
+  virtualGrid.recalculate = () => { calls.push('recalculate'); };
+  virtualGrid.render = () => { calls.push('render'); };
+  virtualGrid.scheduleMeasureRows = () => { calls.push('measure'); };
+  virtualGrid.measureRenderedRows = () => {};
+  virtualGrid.stabilizeScrollAfterMeasurement = anchor => { calls.push(`stabilize:${anchor.albumKey}`); };
+
+  scrollEl.scrollTop = 0;
+  virtualGrid.onResize();
+  assert.deepEqual(calls, ['recalculate', 'render', 'measure']);
+
+  calls.length = 0;
+  scrollEl.scrollTop = 3600;
+  virtualGrid.onResize();
+  assert.deepEqual(calls, [
+    'capture',
+    'recalculate',
+    'render',
+    'measure',
+    'stabilize:visible-release',
+    'render',
+    'stabilize:visible-release',
+  ]);
+});

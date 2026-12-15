@@ -4,6 +4,10 @@
 
 - CI only, no change to the app: the pull-request pipeline runs the Python tests in eight shards of three parallel pytest workers each, instead of twelve one-at-a-time shards, so the suite can grow without adding shards. Each worker after the first has a Postgres server of its own (a copy of the job's migrated databases on its own port) and its own cluster for the dedicated empty-database tests, because locks, the snapshot horizon and autovacuum are shared across a server. Measured on run 49520644147, the slowest job took 10.0 minutes. Every test still runs exactly once, none runs serially, and no timeout or time budget changed. A test still running after 60 seconds is now named with its stack by a report that cannot crash the test process, in place of faulthandler's timed every-thread dump; faulthandler still reports real crashes.
 
+## 0.12.100 - 2026-12-15
+
+- Tests only, no change to the app: the Album Details test that marks an album as a version now waits after enlarging the window until the gallery has finished re-laying out its cards before it right-clicks a card. That re-layout happens a moment after the window changes size and shifts the gallery's scroll position, and any scroll closes an open context menu. When the test was faster than the re-layout, the menu it had just opened closed again, and the test failed after waiting three minutes for "Mark as a version".
+
 ## 0.12.99 - 2026-12-15
 
 - Tests only, no change to the app: the Android shell's handshake smoke test now keeps only the app's answer to its own handshake. Before, a playback or update event that the app sent right after the answer could replace it before the test read it, so the test failed now and then with "No value for ok".

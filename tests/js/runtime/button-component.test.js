@@ -314,3 +314,28 @@ test('the indicator dot is one solid fill with no ring and leaves an open trigge
   const mobileCss = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'mobile-layout.css'), 'utf8');
   assert.doesNotMatch(mobileCss, /#mobile-search-button::before/, 'no page-local copy of the dot rule');
 });
+
+test('a text link reads as the text around it and is underlined, with a pointer, only on hover', () => {
+  // Owner, 2026-12-15: clickable names are never blue, underlined or hover-filled at rest; hover adds an underline
+  // and the pointer, nothing else; keyboard focus keeps a visible ring.
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = new Map([...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => [selector.trim(), body]));
+  const rest = rules.get('.ui-text-link');
+  assert.match(rest, /color:\s*inherit;/);
+  assert.match(rest, /font:\s*inherit;/);
+  assert.match(rest, /text-decoration:\s*none;/);
+  assert.match(rest, /background:\s*transparent;/);
+  const hover = rules.get('.ui-text-link:hover:not(:disabled)');
+  assert.ok(hover, 'a hover rule of its own');
+  assert.match(hover, /text-decoration-line:\s*underline;/);
+  assert.match(hover, /cursor:\s*pointer;/);
+  assert.doesNotMatch(hover, /color|background|box-shadow/, 'hover changes nothing but the underline and cursor');
+  const focus = rules.get('.ui-text-link:focus-visible:not(:disabled)');
+  assert.ok(focus, 'a keyboard focus rule of its own');
+  assert.match(focus, /outline:\s*2px solid/);
+  assert.doesNotMatch(focus, /text-decoration-line/);
+  for (const [selector, body] of rules) {
+    if (selector.includes('.ui-text-link')) assert.doesNotMatch(body, /color:\s*var\(--text/, `${selector}: no colour change`);
+  }
+});

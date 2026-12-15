@@ -1,4 +1,4 @@
--- depends on: 0171_create_musicbrainz_artist_enrichment.sql
+-- depends on: 0411_store_musicbrainz_release_group_tags.sql
 -- MusicBrainz Delivery 2: MusicBrainz's official genre list, and what each MusicBrainz tag is.
 -- Additive only. The list is stored as rows and replaced only by the explicit refresh job
 -- (scripts/refresh_musicbrainz_genres.py), never on startup. Every tag is classified once, by
@@ -177,18 +177,25 @@ end
 $$;
 
 -- A tag stored by an enrichment write is classified once, by key; a tag already classified (or
--- reviewed) is left as it is. Statement level: one keyed insert per write, whatever its size.
-create or replace function integration.classify_new_musicbrainz_artist_tags()
-returns trigger language plpgsql as $$
-begin
+-- reviewed) is left as it is. Called once per write statement with that write's tags.
+create or replace function integration.classify_new_musicbrainz_tags(tags text[])
+returns void language sql as $$
   insert into integration.musicbrainz_tag_classes (
     tag_normalized, computed_class, computed_genre_name, rule, classified_at)
   select stored.tag_normalized, classified.tag_class, classified.genre_name, classified.rule, now()
-  from (select distinct inserted.tag_normalized from inserted_tags inserted) stored
+  from (
+    select distinct tag as tag_normalized from unnest(tags) as tag
+    where char_length(tag) between 1 and 256
+      and not exists (select 1 from integration.musicbrainz_tag_classes classes where classes.tag_normalized = tag)
+  ) stored
   cross join lateral integration.classify_musicbrainz_tag(stored.tag_normalized) classified
-  where not exists (select 1 from integration.musicbrainz_tag_classes classes
-                    where classes.tag_normalized = stored.tag_normalized)
-  on conflict (tag_normalized) do nothing;
+  on conflict (tag_normalized) do nothing
+$$;
+
+create or replace function integration.classify_new_musicbrainz_artist_tags()
+returns trigger language plpgsql as $$
+begin
+  perform integration.classify_new_musicbrainz_tags(array(select inserted.tag_normalized from inserted_tags inserted));
   return null;
 end
 $$;
@@ -198,6 +205,48 @@ create trigger musicbrainz_artist_tags_classify
   after insert on integration.musicbrainz_artist_tags
   referencing new table as inserted_tags
   for each statement execute function integration.classify_new_musicbrainz_artist_tags();
+
+-- Release-group tags (0411's tags jsonb, [{name, count}]) are keyed like artist tags: the name
+-- casefolded. Only rows whose tags changed are read; 0411's one-time backfill writes through the
+-- same upsert, so every release-group tag reaches this trigger.
+create or replace function integration.musicbrainz_release_group_tag_keys(tags jsonb)
+returns setof text language sql immutable parallel safe as $$
+  select lower(normalize(btrim(tag ->> 'name'), NFC))
+  from jsonb_array_elements(case when jsonb_typeof(tags) = 'array' then tags else '[]'::jsonb end) as tag
+$$;
+
+create or replace function integration.classify_inserted_musicbrainz_release_group_tags()
+returns trigger language plpgsql as $$
+begin
+  perform integration.classify_new_musicbrainz_tags(array(
+    select integration.musicbrainz_release_group_tag_keys(changed.tags) from changed_groups changed));
+  return null;
+end
+$$;
+
+create or replace function integration.classify_updated_musicbrainz_release_group_tags()
+returns trigger language plpgsql as $$
+begin
+  perform integration.classify_new_musicbrainz_tags(array(
+    select integration.musicbrainz_release_group_tag_keys(changed.tags)
+    from changed_groups changed join previous_groups previous on previous.mbid = changed.mbid
+    where previous.tags is distinct from changed.tags));
+  return null;
+end
+$$;
+
+-- Postgres allows no transition tables with a column list, so the update trigger compares old
+-- and new tags itself.
+drop trigger if exists musicbrainz_release_group_tags_classify_insert on integration.musicbrainz_release_groups;
+create trigger musicbrainz_release_group_tags_classify_insert
+  after insert on integration.musicbrainz_release_groups
+  referencing new table as changed_groups
+  for each statement execute function integration.classify_inserted_musicbrainz_release_group_tags();
+drop trigger if exists musicbrainz_release_group_tags_classify_update on integration.musicbrainz_release_groups;
+create trigger musicbrainz_release_group_tags_classify_update
+  after update on integration.musicbrainz_release_groups
+  referencing old table as previous_groups new table as changed_groups
+  for each statement execute function integration.classify_updated_musicbrainz_release_group_tags();
 
 insert into integration.musicbrainz_genre_catalog_state (id) values (1) on conflict (id) do nothing;
 

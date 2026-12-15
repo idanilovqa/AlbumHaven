@@ -72,8 +72,8 @@ def _store_artist_tags(setup_url, artist_name, tags):
     artist = str(uuid.uuid5(uuid.NAMESPACE_URL, f"artist:{artist_name}"))
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute(
-            "insert into integration.musicbrainz_artists (mbid, name, sort_name, refreshed_at)"
-            " values (%s, %s, %s, %s) on conflict do nothing", (artist, artist_name, artist_name, NOW))
+            "insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
+            " values (%s, %s, %s) on conflict do nothing", (artist, artist_name, NOW))
         connection.execute("delete from integration.musicbrainz_artist_tags where artist_mbid = %s", (artist,))
         connection.execute(
             "insert into integration.musicbrainz_artist_tags (artist_mbid, tag_name, tag_normalized, vote_count, is_genre,"
@@ -153,9 +153,9 @@ def test_a_stored_artist_tag_is_classified_once_by_key_and_a_review_survives_wri
 
 def test_the_refresh_job_reclassifies_every_stored_tag_against_the_new_list_with_progress(monkeypatch):
     setup_url, catalog = _setup(monkeypatch)
-    # Tags stored before any list exists are kept as unclassified, then classified by the first refresh.
+    # Before any list is stored, only the word map applies: both are genres, named by no official genre.
     _store_artist_tags(setup_url, "Amberline", ["jazz", "fusion"])
-    assert _classes(setup_url) == {"jazz": ("unclassified", None), "fusion": ("unclassified", None)}
+    assert _classes(setup_url) == {"jazz": ("genre", None), "fusion": ("genre", None)}
     progress = []
 
     result = catalog.refresh(FakeMirror(), now=NOW, progress=progress.append, batch_size=1)
@@ -166,3 +166,28 @@ def test_the_refresh_job_reclassifies_every_stored_tag_against_the_new_list_with
     with isolatedPostgres._connect(setup_url) as connection:
         state = connection.execute("select * from integration.musicbrainz_genre_catalog_state").fetchone()
     assert state["tag_count"] == 2 and state["tags_classified_at"] == NOW
+
+
+def test_release_group_tags_are_classified_by_key_when_inserted_or_changed(monkeypatch):
+    setup_url, catalog = _setup(monkeypatch)
+    catalog.refresh(FakeMirror(), now=NOW)
+    group = str(uuid.uuid5(uuid.NAMESPACE_URL, "group:Cedar Lines"))
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, tags, refreshed_at)"
+            " values (%s, 'Cedar Lines', %s::jsonb, %s)",
+            (group, '[{"name": "Jazz", "count": 3}, {"name": "Melancholic", "count": 1}]', NOW))
+    assert _classes(setup_url) == {"jazz": ("genre", "jazz"), "melancholic": ("mood", None)}
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        # An update that leaves the tags as they were classifies nothing new.
+        connection.execute("delete from integration.musicbrainz_tag_classes where tag_normalized = 'jazz'")
+        connection.execute("update integration.musicbrainz_release_groups set title = 'Cedar Lines.' where mbid = %s",
+                           (group,))
+    assert _classes(setup_url) == {"melancholic": ("mood", None)}
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update integration.musicbrainz_release_groups set tags = %s::jsonb where mbid = %s",
+                           ('[{"name": "Jazz", "count": 3}, {"name": "British", "count": 1}]', group))
+    assert _classes(setup_url) == {
+        "jazz": ("genre", "jazz"), "melancholic": ("mood", None), "british": ("junk", None)}

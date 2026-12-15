@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.95 - 2026-12-15
+## 0.12.96 - 2026-12-15
 
 - Tests only, no change to the app: the phone tests' shared wheel-scroll step now waits until the gallery, album or cover area has actually scrolled and come to rest before the test reads its position. Before, the test could read the position before the browser had applied the scroll. That made the Artist Tree Back test fail now and then with a scroll position of 0.
 

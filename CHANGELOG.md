@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.92 - 2026-12-14
+
+- Showing a search result no longer lays out the gallery an extra time. When the gallery reappeared at the top of a new result, it laid out the whole page a third time to keep the top card in place, even though at the top there is nothing above that card to shift. That extra pass cost about 40 ms each time on a slow computer, more during a scan. Resizing the window while scrolled down still keeps the card you were looking at in place.
+
 ## 0.12.90 - 2026-12-14
 
 - Phone: going Back from an album to the gallery now returns to exactly the place you left. Occasionally it came back about 50 pixels off and stayed that way until you scrolled.

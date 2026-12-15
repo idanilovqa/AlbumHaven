@@ -8886,6 +8886,12 @@ test('offline, a seek re-targets the reopen still waiting for the next socket, h
     'the next socket opens the song only at the seek');
   assert.equal(harness.engine.roles.current?.startFrame, 255 * 48_000);
   assert.notEqual(harness.api.snapshot().mode, 'error');
+  const reopened = harness.engine.roles.current;
+  harness.nodes.at(-1).port.dispatch({
+    type: 'position', generation: reopened.generation, streamId: reopened.streamId, timelineFrame: 48_000,
+  });
+  await settleTwice(harness);
+  assert.equal(harness.api.snapshot().currentTime, 256, 'the song plays on from the seek');
 });
 
 test('a socket prepared while a song waits to reopen keeps the open waiting for it', async () => {

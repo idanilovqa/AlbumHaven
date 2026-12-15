@@ -934,18 +934,18 @@ function seekStreamingAudioHere(detached, startFrame) {
 // A click shows its place at once and the first click moves the head there, CPU at 100% included.
 // The restart that opens the song at the place can
 // take a while on a loaded machine, so the head shows the place and the old audio stops at once,
-// and the old audio's last reports do not move the head until the restart replaces it.
+// and the old audio's last reports do not move the head until the restart replaces it. A song still
+// waiting to reopen has no old audio: it opens at the place, and its reports move the head.
 function jumpWhileDetached(track, startSeconds) {
   const engine = streamingEngineState();
   const detached = engine.detached;
   stopStreamingReconnectTimers(detached);
   detached.kind = 'reopen';
   detached.spliceFrame = null;
-  engine.headHeldGeneration = engine.generation;
   engine.node?.port.postMessage({ type: 'pause', generation: engine.generation });
   const startFrame = streamingFrames(startSeconds);
   Object.assign(engine.snapshot, { currentTime: startSeconds, requestedStartFrame: startFrame });
-  retargetWaitingStreamingReopen(startFrame);
+  engine.headHeldGeneration = retargetWaitingStreamingReopen(startFrame) ? null : engine.generation;
   waitForStreamingTransport();
   refreshPlayerAfterStreamingTransportChange();
   return startStreamingTrack(track, { startSeconds, autoplay: !detached.paused, keepDetached: true });
@@ -960,10 +960,11 @@ function retargetWaitingStreamingReopen(startFrame) {
   const open = current && engine.pendingControls?.find(
     (message) => message.type === 'open' && message.streamId === current.streamId,
   );
-  if (!open) return;
+  if (!open) return false;
   open.startFrame = startFrame;
   current.startFrame = startFrame;
   engine.snapshot.timelineStartFrame = startFrame;
+  return true;
 }
 
 /** The head was put at a place the old audio no longer reports: its reports do not move it. */

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.102 - 2026-12-15
+
+- A seek while the network is gone now moves the song to the new place even if the song was still waiting to reopen at an earlier place. Before, if the connection dropped while a song was starting and you then paused and sought far ahead, the head showed the new place, but when the network came back and you pressed Play, the song reopened at the old place or stayed silent. Now the waiting song opens at the place you sought to. Preparing a new connection also no longer drops a song that is waiting for it.
+
 ## 0.12.99 - 2026-12-15
 
 - Tests only, no change to the app: the Android shell's handshake smoke test now keeps only the app's answer to its own handshake. Before, a playback or update event that the app sent right after the answer could replace it before the test read it, so the test failed now and then with "No value for ok".

@@ -13025,13 +13025,27 @@ function jumpWhileDetached(track, startSeconds) {
   detached.spliceFrame = null;
   engine.headHeldGeneration = engine.generation;
   engine.node?.port.postMessage({ type: 'pause', generation: engine.generation });
-  Object.assign(engine.snapshot, {
-    currentTime: startSeconds,
-    requestedStartFrame: streamingFrames(startSeconds),
-  });
+  const startFrame = streamingFrames(startSeconds);
+  Object.assign(engine.snapshot, { currentTime: startSeconds, requestedStartFrame: startFrame });
+  retargetWaitingStreamingReopen(startFrame);
   waitForStreamingTransport();
   refreshPlayerAfterStreamingTransportChange();
   return startStreamingTrack(track, { startSeconds, autoplay: !detached.paused, keepDetached: true });
+}
+
+// The song still waiting to reopen, its open not yet sent, opens at the new place. The restart
+// that replaces it can wait a long time (for the server's answer about the song, or the decoders),
+// and Play may come first: the song then opened at the old place (hosted FTC-PLAYBACK-OFFLINE-001).
+function retargetWaitingStreamingReopen(startFrame) {
+  const engine = streamingEngineState();
+  const current = engine.roles.current;
+  const open = current && engine.pendingControls?.find(
+    (message) => message.type === 'open' && message.streamId === current.streamId,
+  );
+  if (!open) return;
+  open.startFrame = startFrame;
+  current.startFrame = startFrame;
+  engine.snapshot.timelineStartFrame = startFrame;
 }
 
 /** The head was put at a place the old audio no longer reports: its reports do not move it. */
@@ -15474,7 +15488,8 @@ async function prepareStreamingPlaybackEngine(sampleRate = 0) {
       // The socket connects while the audio graph is built.
       if (!engine.socket) {
         socket = connectStreamingSocket();
-        engine.pendingControls = [];
+        // A song waiting to reopen keeps its open for this socket, as a lost reconnect keeps it.
+        if (engine.detached?.kind !== 'reopen') engine.pendingControls = [];
         engine.nextStreamId ??= 1;
       }
       if (!audioGraphReady) {

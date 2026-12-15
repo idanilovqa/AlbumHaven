@@ -563,9 +563,10 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     compared_titles = len(pairs)
     local_suites = _bare_suites(local.get("title") for local in album.get("tracks") or ())
     for disc, number, local, remote in pairs:
+        # A release naming the part is proposed in its own form, numerals and separator included (owner,
+        # 2026-12-15); "Title: Part N" only where it numbers bare or names no part.
         named = _named_part(local.get("title"), local_suites)
-        if named and (_part(_BARE_PART, remote.get("title")) == _part(_BARE_PART, local.get("title"))
-                      or not _differs(local.get("title"), remote.get("title"))):
+        if named and _part(_NAMED_PART, remote.get("title")) is None:
             add("title", disc, number, local.get("title"), named, "part_number")
         else:
             add("title", disc, number, local.get("title"), remote.get("title"), remote=remote, local=local)
@@ -574,11 +575,14 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         # keeps its tag where the credit is only another form of it ("LBN" for "Long Band Name").
         if not _various_artists_only(credit) and not _credited_form_of(local.get("artist"), credit):
             add("artist", disc, number, local.get("artist"), credit_text(credit))
-    # An album that is one disc of a release (a "(CD2)" folder) takes that disc's number (owner, 2026-12-15); its
-    # title loses the disc marker through the album title row above.
-    if disc_position := int(album.get("disc_position") or 0):
-        for disc, number, local, _remote in pairs:
-            add("disc_number", disc, number, local.get("disc_number") or "", str(disc_position), "disc_split")
+    # Each track takes the number of the release disc it is paired with (owner, 2026-12-15): an album that is one
+    # disc of a release (a "(CD2)" folder, whose title loses the marker through the album title row above), and
+    # an album holding several discs' tracks on one level. A matcher's own disc number at a place wins.
+    if int(album.get("disc_position") or 0) or len(album.get("media") or ()) > 1:
+        for disc, number, local, remote in pairs:
+            if ("disc_number", disc, number) not in proposed_places:
+                medium = group_keys[id(remote)].split(":")[0]
+                add("disc_number", disc, number, local.get("disc_number") or "", medium, "disc_split")
     for proposal, kind in proposals:
         add(proposal["field"], int(proposal.get("disc_number") or 0), int(proposal.get("track_number") or 0),
             proposal.get("current_value"), proposal.get("proposed_value"), kind)

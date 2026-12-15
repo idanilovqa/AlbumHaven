@@ -488,7 +488,9 @@ def _placed(album):
     {"match_quality": "reordered", "pairing": {(1, 1): (1, 1), (1, 2): (1, 2), (0, 1): (2, 1), (0, 2): (2, 2)}},
 ])
 def test_untagged_tracks_beside_a_tagged_disc_are_disc_0_and_pair_with_the_next_medium(pairing):
-    assert _placed(_beside_a_tagged_disc(pairing)) == [("title", 0, 1, "Score One", "case")]
+    # They take that medium's number too (owner, 2026-12-15).
+    assert _placed(_beside_a_tagged_disc(pairing)) == [
+        ("disc_number", 0, 1, "2", "disc_split"), ("disc_number", 0, 2, "2", "disc_split"), ("title", 0, 1, "Score One", "case")]
 
 
 def test_untagged_tracks_of_an_album_without_disc_tags_stay_disc_1():
@@ -841,3 +843,32 @@ def test_a_suites_parts_numbered_bare_are_proposed_as_named_parts_waiting_for_ap
 def test_a_lone_second_take_or_a_run_not_from_1_keeps_its_number():
     assert _rows(_album(["Love Song", "Love Song (2)"], ["Love Song", "Love Song (2)"], pairing=ORDER_EXACT)) == []
     assert _rows(_album(["Suite (2)", "Suite (3)"], ["Suite (2)", "Suite (3)"], pairing=ORDER_EXACT)) == []
+
+
+def test_an_album_holding_several_discs_on_one_level_takes_each_tracks_disc_number():
+    # Owner, 2026-12-15: three CDs' tracks in one folder take the disc numbers of the release discs they pair with.
+    album = {**_album(["Act One", "Waltz", "Act Two", "Finale"], [], disc_position=None,
+                      pairing={"match_quality": "reordered",
+                               "pairing": {(1, 1): (1, 1), (1, 2): (1, 2), (1, 3): (2, 1), (1, 4): (2, 2)}}),
+             "media": [{"position": medium, "tracks": [{"position": index, "title": title, "artist_credit": [{"name": "Band"}]}
+                                                       for index, title in enumerate(titles, start=1)]}
+                       for medium, titles in ((1, ["Act One", "Waltz"]), (2, ["Act Two", "Finale"]))]}
+    assert [row for row in _rows(album) if row[0] == "disc_number"] == [
+        ("disc_number", 3, "2", "disc_split", "auto"), ("disc_number", 4, "2", "disc_split", "auto")]
+    # The matcher's own disc number at a place wins.
+    album["proposals"] = [{"field": "disc_number", "disc_number": 1, "track_number": 3, "current_value": "1",
+                           "proposed_value": "2", "kind": "track_order"}]
+    assert sorted((row[1], row[3]) for row in _rows(album) if row[0] == "disc_number") == [
+        (3, "track_order"), (4, "disc_split")]
+
+
+def test_a_release_naming_its_parts_is_proposed_in_its_own_form():
+    # Owner, 2026-12-15 (batch 6): Roman numerals and ", " where MusicBrainz writes them so; "Title: Part N" only
+    # where MusicBrainz numbers bare or names no part.
+    local = ["Sanctuary (1)", "Sanctuary (2)"]
+    assert [row[2:4] for row in _rows(_album(local, ["Sanctuary, Part I", "Sanctuary, Part II"], pairing=ORDER_EXACT))] == [
+        ("Sanctuary, Part I", "track_title"), ("Sanctuary, Part II", "track_title")]
+    assert _rows(_album(["Sanctuary, Part I", "Sanctuary, Part II"], ["Sanctuary, Part I", "Sanctuary, Part II"],
+                        pairing=ORDER_EXACT)) == []
+    assert [row[2:4] for row in _rows(_album(local, ["Sanctuary", "Sanctuary"], pairing=ORDER_EXACT))] == [
+        ("Sanctuary: Part 1", "part_number"), ("Sanctuary: Part 2", "part_number")]

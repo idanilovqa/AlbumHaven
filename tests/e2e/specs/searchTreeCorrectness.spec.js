@@ -1,4 +1,5 @@
 import { expect, test } from '../support/baseFixtures.js';
+import { logViewState, startRequestOriginLog } from '../helpers/diagP9.js';
 import {
   WHITESPACE_DISPLAY_ARTIST,
   WHITESPACE_SEARCH_ARTIST,
@@ -415,12 +416,14 @@ test('FTC-SEARCH-NAV-026 clears Neal Morse search without remounting the selecte
 });
 
 test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-family search narrow, alphabetical, and selected through full-tree restoration', { tag: '@area:gallery-search' }, async ({
+  page,
   artistFamilyActions,
   galleryActions,
   navigationPanelActions,
   searchToolbarActions,
   stepLogger,
 }) => {
+  const diagOrigins = await startRequestOriginLog(page, 'NAV-002:412');
   const rootSnapshot = await stepLogger.step('Open the canonical root and capture its complete artist context', async () => {
     await galleryActions.goto('/');
     await galleryActions.waitForGalleryReady();
@@ -578,6 +581,8 @@ test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-fa
   });
 
   await stepLogger.step('Clear the query while retaining the manually selected artist and gallery in the restored full tree', async () => {
+    diagOrigins.mark('clear-step');
+    await logViewState(page, 'NAV-002:412 before-clear');
     await artistFamilyActions.waitForViewReady(IN_SEARCH_COMPLETE_ARTIST, {
       queryValue: ONE_FAMILY_QUERY,
     });

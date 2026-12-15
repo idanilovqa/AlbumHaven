@@ -619,6 +619,18 @@ _DISPLAY_ROWS_SQL = f"""
 """
 
 
+def shown_rows_column_sql(album: str = "album") -> str:
+    """The shown rows of the album row ``album`` as one JSON array (null when none): a column of
+    album details' own MusicBrainz statement, which adds no statement for them."""
+    return f"""(
+      select jsonb_agg(jsonb_build_object('field', correction.field, 'disc_number', correction.disc_number,
+                                          'track_number', correction.track_number,
+                                          'proposed_value', correction.proposed_value))
+      from library.local_album_musicbrainz_correction_rows correction
+      where correction.library_id = {album}.library_id and correction.album_key = {album}.album_key
+        and ({_STATE_SQL}) in {_SHOWN_STATES})"""
+
+
 def album_display_rows(connection: Any, *, album_id: object) -> list[dict[str, object]]:
     """The album's shown rows (applied, or waiting for approval), for display."""
     return [_row_mapping(row) for row in connection.execute(_DISPLAY_ROWS_SQL, {"album_id": album_id}).fetchall()]

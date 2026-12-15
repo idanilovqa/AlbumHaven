@@ -70,15 +70,17 @@ def _apply_credited_artist(album: MutableMapping[str, object]) -> None:
         album["display_artist"] = shown
 
 
-def apply_correction_display(connection: Any, album: MutableMapping[str, object], *, album_id: object) -> None:
+def apply_correction_display(connection: Any, album: MutableMapping[str, object], *, album_id: object,
+                             shown: list[Mapping[str, object]] | None = None) -> None:
     """Add the credited name and the shown corrections of the album (by its row id) to its
     details payload. The credited name is added even when it equals the tag: details would
-    otherwise show the main name of a tag that differs from it."""
+    otherwise show the main name of a tag that differs from it. ``shown`` are the rows when the
+    caller read them already (album details' one MusicBrainz statement)."""
     if not album_id:
         return
     _apply_credited_artist(album)
     release = album.get("musicbrainz_release") or {}
-    _apply_shown_rows(album, album_display_rows(connection, album_id=album_id))
+    _apply_shown_rows(album, album_display_rows(connection, album_id=album_id) if shown is None else shown)
     _apply_edition_year(album, release.get("original_year"), release.get("edition_year"))
 
 

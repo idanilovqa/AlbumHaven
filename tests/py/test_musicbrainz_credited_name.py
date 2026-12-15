@@ -67,9 +67,9 @@ def _details(tag, main, credit, *, applied=(), group=None):
     artist = {"canonical_name": main, "tag_differs": tag != main, **({"group_label": group} if group else {})}
     album = {"album_artist": tag, "name": "Album", "tracks": [], "musicbrainz_artist": artist}
     if credit is not None:
-        album["musicbrainz_release"] = _album_musicbrainz_release(_connection([{
+        album["musicbrainz_release"] = _album_musicbrainz_release(_connection([{"release": {
             "state": "release", "release_group_mbid": "g", "release_mbid": "r", "artist_credit": credit,
-        }]), 7, [])
+        }}]), 7, [])
     apply_correction_display(_connection(list(applied)), album, album_id=7)
     return album
 

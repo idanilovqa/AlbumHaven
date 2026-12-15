@@ -50,7 +50,8 @@ env:
   ALBUM_HAVEN_CI_POSTGRES_SERVICE: 127.0.0.1:5432
 
 concurrency:
-  group: heavy-gates-${{ inputs.ref }}-${{ inputs.gates }}-${{ inputs.cases }}-${{ inputs.targets }}
+  # DIAG ONLY (never merged): the case list is too long for a group name; the helper already refuses duplicates.
+  group: heavy-gates-${{ inputs.ref }}-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.102 - 2026-12-15
+
+- Two background checks no longer look past this library's own database on its Postgres server. A waiting Ignore no longer stays unstarted while some other database on the same server holds a lock with the same key; the "stuck" clock starts as soon as this library is free. Loose Tracks no longer re-reads tracks at the next start because a transaction was open in another database while the store was built. Production keeps one Album Haven database per server, so this mattered on servers that hold more than one database, such as test servers or a production copy kept beside production.
+
 ## 0.12.99 - 2026-12-15
 
 - Tests only, no change to the app: the Android shell's handshake smoke test now keeps only the app's answer to its own handshake. Before, a playback or update event that the app sent right after the answer could replace it before the test read it, so the test failed now and then with "No value for ok".

@@ -71,7 +71,9 @@ def test_live_another_databases_open_transaction_leaves_no_covered_mark_for_the_
         other.execute("select pg_current_xact_id()")  # an open transaction with an id, older than the marks
         store.seed(*(store.entry(f"Owner/Loose/{track:02d}.flac", album="") for track in range(TRACKS + 1)))
         store.prepare()
-        assert len(store.loaded) == TRACKS + 1, "the one-time build reads each track once"
+        # A mark the build left behind is drained at once, reading its track a second time.
+        assert sorted(store.loaded) == sorted(set(store.loaded)) and len(store.loaded) == TRACKS + 1, (
+            "the one-time build reads each track once, and no mark it covered is drained after it")
         store.loaded.clear()
 
         store.prepare()  # the next start-up's owner pass, while the other transaction is still open

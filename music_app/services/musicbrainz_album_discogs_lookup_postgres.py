@@ -28,11 +28,12 @@ _UNSURE_ARTIST = """coalesce(matches.decision_source = 'automatic'
 _ASK_AGAIN_AFTER = "30 days"
 
 # The artist's albums that are due, each with why it is asked and the signature of what would be
-# searched: a matched band's album MusicBrainz lacks; any other album MusicBrainz left unresolved,
-# of a matched artist or one it is unsure of (``musicbrainz_unresolved``); a decided release
+# searched: a matched band's album MusicBrainz lacks; any other album MusicBrainz left unresolved
+# or decided only to a release group, of a matched artist or one it is unsure of
+# (``musicbrainz_unresolved``); a decided release
 # credited to another artist (``credit_disagrees``); a release decided for an artist MusicBrainz is
 # unsure of (``artist_unsure``). An album without a local artist (0403) is asked only when
-# MusicBrainz left it unresolved, and only under its album artist tag. An artist MusicBrainz did not find stays with the artist
+# MusicBrainz left it without a release, and only under its album artist tag. An artist MusicBrainz did not find stays with the artist
 # fallback, and an owner's choice, of the album's release or the artist's match, is never asked.
 # A found release kept before it was stored whole, or without its pairing, is due again and is
 # fetched by its id (``known_release_id``).
@@ -57,7 +58,7 @@ _DUE_ALBUMS = f"""
     cross join lateral (
       select case
         when decision.decision_source <> 'automatic' then null
-        when decision.state = 'unresolved' then
+        when decision.state in ('unresolved', 'release_group') then
           case when decision.diagnostic = 'budget_exhausted' then null
                when remote.mbid is not null and decision.diagnostic = any(%(diagnostics)s::text[])
                  then decision.diagnostic

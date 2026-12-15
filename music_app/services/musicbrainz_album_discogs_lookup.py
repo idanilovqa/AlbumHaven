@@ -1,5 +1,6 @@
 """Discogs, asked about a matched band's album that MusicBrainz lacks (Delivery 2): an album counts
-as not found only when neither provider has it. It also cross-checks a release MusicBrainz credits to
+as not found only when neither provider has it. An album MusicBrainz decided only to a release
+group is asked the same way, for the release its tracks fit. It also cross-checks a release MusicBrainz credits to
 another artist, or decided for an artist it is unsure of; the answer, with Discogs' credits, is
 stored beside the decision and never changes it.
 

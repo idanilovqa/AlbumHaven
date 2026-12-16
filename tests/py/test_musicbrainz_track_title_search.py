@@ -137,3 +137,15 @@ def test_a_recording_limited_to_one_length_names_only_its_releases_of_that_lengt
     found = client.search_recordings("Cold Harbour", [ARTIST], track_count=12)
 
     assert found["recordings"][0]["release_mbids"] == [WANTED]
+
+
+def test_a_title_led_by_its_own_track_number_is_searched_without_it():
+    from music_app.services.musicbrainz_enrichment import _searched_titles
+
+    album = _album()
+    for track in album["tracks"]:
+        track["title"] = f"{track['track_number']:02d}. {track['title']}"
+    album["tracks"][4]["title"] = "1999 Salt Road (Ada North)"
+    searched = _searched_titles(album, NAMES)
+    assert "Cold Harbour" in searched and not any(title[:1].isdigit() and ". " in title for title in searched)
+    assert "Salt Road" not in searched, "a number that is not the track's own stays part of its title"

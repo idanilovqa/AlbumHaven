@@ -452,3 +452,50 @@ def test_a_set_of_another_release_is_named_by_that_release_and_marked_by_file():
     rows = _apply_track_sections(album, [{"path": "single/1", "section": "Breathe • Single", "release_set": True}])
     assert rows["track_rows"] == [{"path": "single/1", "track_number": 1, "section": "Breathe • Single",
                                    "release_set": True}]
+
+
+def test_the_songs_to_match_leave_out_disc_images_beside_their_split_tracks_and_pregap_tracks():
+    # One folder: two whole-disc images (CUE sources) and the songs split from them, untagged,
+    # each disc numbered from 1 again after a one-second hidden pregap track.
+    from music_app.services.tracklist_sections import matchable_tracks
+
+    images = [{"id": 1, "title": "Album CD1", "duration_seconds": 900.0, "disc_number": 1, "image": True},
+              {"id": 2, "title": "Album CD2", "duration_seconds": 700.0, "disc_number": 2, "image": True}]
+    split = [{"id": 10 + index, "title": title, "duration_seconds": seconds, "disc_number": None, "track_number": number}
+             for index, (title, seconds, number) in enumerate([
+                 ("Hidden Track One Audio", 0.44, 0), ("Overture", 300.0, 1), ("Waltz", 600.0, 2),
+                 ("Hidden Track One Audio", 0.43, 0), ("Scene", 400.0, 1), ("Finale", 300.0, 2)])]
+    songs = matchable_tracks(images + split)
+    assert [(track["title"], track["disc_number"], track["track_number"]) for track in songs] == [
+        ("Overture", 1, 1), ("Waltz", 1, 2), ("Scene", 2, 1), ("Finale", 2, 2)]
+    # Images alone are the album's only copy; tagged tracks keep their own numbers.
+    assert matchable_tracks(images) == images
+    tagged = [{"id": 5, "title": "A", "duration_seconds": 200.0, "disc_number": 1, "track_number": 1},
+              {"id": 6, "title": "B", "duration_seconds": 200.0, "disc_number": 2, "track_number": 1}]
+    assert matchable_tracks(tagged) == tagged
+
+
+def test_a_pairing_over_renumbered_discs_names_each_file_by_its_own_tag_place():
+    # Matching numbers the untagged CUE discs 1 and 2; the stored pairing names the files as their
+    # tags do (untagged: disc 1), so two files sharing a place propose no move.
+    from music_app.services.musicbrainz_track_order import track_order_proposals
+    from music_app.services.tracklist_sections import matchable_tracks, tag_places
+
+    tracks = matchable_tracks([
+        {"id": 1, "title": "Album CD1", "duration_seconds": 900.0, "disc_number": None, "track_number": None, "image": True},
+        {"id": 2, "title": "Overture", "duration_seconds": 300.0, "disc_number": None, "track_number": 1},
+        {"id": 3, "title": "Waltz", "duration_seconds": 600.0, "disc_number": None, "track_number": 2},
+        {"id": 4, "title": "Scene", "duration_seconds": 400.0, "disc_number": None, "track_number": 1}])
+    edition = {"track_pairing": [
+        {"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 2},
+        {"disc_number": 1, "track_number": 2, "release_disc": 1, "release_position": 1},
+        {"disc_number": 2, "track_number": 1, "release_disc": 2, "release_position": 1}],
+        "unpaired_release_positions": [{"release_disc": 2, "release_position": 2, "disc_number": 2, "track_number": 1}]}
+    tag_places(tracks, {"edition": edition})
+    assert [(item["disc_number"], item["track_number"]) for item in edition["track_pairing"]] == [(1, 1), (1, 2), (1, 1)]
+    assert edition["unpaired_release_positions"][0]["disc_number"] == 1
+    assert track_order_proposals(edition["track_pairing"], one_disc=False) == []
+    tagged = [{"id": 5, "title": "A", "duration_seconds": 200.0, "disc_number": 1, "track_number": 1}]
+    untouched = {"track_pairing": [{"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 1}]}
+    tag_places(matchable_tracks(tagged), {"edition": untouched})
+    assert untouched["track_pairing"][0]["disc_number"] == 1

@@ -1174,3 +1174,18 @@ def test_files_that_lack_edition_tracks_and_hold_others_keep_the_best_fit_marked
     result, _calls, _releases = _decide(local, _release(CHOSEN), [_edition(CHOSEN)], {})
     assert result["release_mbid"] == CHOSEN
     assert result["edition"]["no_matching_edition"] is unmatched
+
+
+def test_a_medley_track_pairs_one_of_its_parts_or_its_parts_run_together():
+    # A soundtrack lists a medley's cues with slashes; the files name one cue, a run of them,
+    # or all of them without the slashes and with a few typos.
+    from music_app.services.musicbrainz_track_order import same_track_title
+
+    medley = "A Visitor / Caught in a Net / Old Tom / Feed the Geese / Supper Is Served"
+    assert same_track_title("Harbour Lights", "Opening Theme / Harbour Lights")
+    assert same_track_title("A Visitor Cought In A Net Oldtom Feed The Geese Super is Served", medley)
+    assert same_track_title("Rescue At Dawn / Finale", "Locked in the Tower / Rescue at Dawn / Finale")
+    assert same_track_title("I'm In The Midle Of Nowhere", "I’m in the Middle of Nowhere (demo recording)")
+    assert not same_track_title("Harbour", "Opening Theme / Harbour Lights")
+    assert not same_track_title("Old Tom", medley)
+    assert not same_track_title("Feed the Geese Supper", "Opening Theme / Harbour Lights")

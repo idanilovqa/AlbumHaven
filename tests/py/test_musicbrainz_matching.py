@@ -654,3 +654,81 @@ def test_a_track_title_led_by_its_place_on_a_continuous_recording_is_that_track(
                         for index, (span, title) in enumerate(zip(spans, titles))]}
     remote = {"tracks": [{"title": title, "length": (300 + index) * 1000} for index, title in enumerate(titles)]}
     assert "track_list" in album_signals(local, remote)
+
+
+def test_a_soundtrack_whose_files_name_its_medleys_by_one_song_or_their_cues_run_together_lists_its_tracks():
+    from music_app.services.musicbrainz_evidence import album_signals
+
+    remote = ["Main Title / Harbour Lights", "Lantern Song", "A Visitor / Caught in a Net / Old Tom / Feed the Geese",
+              "Where Is the Key / Glass Slipper Waltz", "The Midnight Bell / Thank You Kindly", "Lantern Song (reprise)"]
+    local = ["Harbour Lights", "Lantern Song", "A Visitor Cought In A Net Oldtom Feed The Geese",
+             "Glass Slipper Waltz", "Thank You Kindly", "Lantern Song (reprise)"]
+    signals = album_signals({"tracks": [{"title": title, "duration_seconds": 100 + 40 * index}
+                                        for index, title in enumerate(local)]},
+                            {"tracks": [{"title": title, "length": 60000} for title in remote]})
+    assert "track_list" in signals and "tracks_differ" not in signals
+
+
+def test_a_ballet_numbered_by_act_and_number_lists_its_tracks_when_every_length_is_in_place():
+    # The files drop the work and write "ACT 2: 10." where MusicBrainz writes "Act II, no. 10."; a
+    # few words carry a typo. Every length is in place.
+    from music_app.services.musicbrainz_evidence import album_signals
+
+    local = ["Introduction - Moderato assai", "ACT 1: 1. Scene - Allegro guisto", "2. Valse - Tempo di valse",
+             "3. Pas de trois - a. Intrada", "3b. Andante sostenuto", "ACT 2: 4. Scene - Moderato",
+             "5. Danses des Lanternes - a. Tempo di valse", "5b. Moderato assai", "6. Scene - Allecro agitato",
+             "7. Scene finale - Andante"]
+    remote = ["The Lantern Lake, op. 9: Introduction. Moderato assai - Allegro",
+              "The Lantern Lake, op. 9: Act I, no. 1. Scene. Allegro giusto",
+              "The Lantern Lake, op. 9: Act I, no. 2. Valse. Tempo di valse",
+              "The Lantern Lake, op. 9: Act I, no. 3. Pas de trois. 1. Intrada. Allegro",
+              "The Lantern Lake, op. 9: Act I, no. 3. Pas de trois. 2. Andante sostenuto",
+              "The Lantern Lake, op. 9: Act II, no. 4. Scene. Moderato",
+              "The Lantern Lake, op. 9: Act II, no. 5. Danses des lanternes. 1. Tempo di valse",
+              "The Lantern Lake, op. 9: Act II, no. 5. Danses des lanternes. 2. Moderato assai",
+              "The Lantern Lake, op. 9: Act II, no. 6. Scene. Allegro agitato - Molto meno mosso",
+              "The Lantern Lake, op. 9: Act II, no. 7. Scene finale. Andante - Allegro agitato"]
+    seconds = [197, 163, 442, 158, 194, 196, 143, 116, 255, 271]
+    signals = album_signals({"tracks": [{"title": title, "duration_seconds": length + 0.4}
+                                        for title, length in zip(local, seconds)]},
+                            {"tracks": [{"title": title, "length": length * 1000} for title, length in zip(remote, seconds)]})
+    assert "track_list" in signals
+    # The same names one length out of place list nothing.
+    shifted = album_signals({"tracks": [{"title": title, "duration_seconds": length + 40}
+                                        for title, length in zip(local, seconds)]},
+                            {"tracks": [{"title": title, "length": length * 1000} for title, length in zip(remote, seconds)]})
+    assert "track_list" not in shifted
+
+
+def test_an_album_kept_as_one_whole_disc_image_decides_on_its_title_and_year_alone():
+    # One ".iso" file holds the whole disc: its songs have no files of their own, so a tracklist
+    # neither agrees nor differs. The title and the year decide, at the release group.
+    from music_app.services.musicbrainz_evidence import album_level, album_signals
+
+    image = {"year": 2017, "tracks": [{"title": "Lantern Choir - Glass Harbour (2017) (Label LC 1702)",
+                                       "duration_seconds": None, "image": True}]}
+    remote = {"first_release_date": "2017-03-21",
+              "tracks": [{"title": f"Song {number}", "length": 240000} for number in range(1, 9)]}
+    signals = album_signals(image, remote)
+    assert "tracks_differ" not in signals and "year" in signals
+    assert album_level("exact", signals) == "agree"
+    # A near title still needs a second signal; a single file that is a song still differs.
+    assert album_level("partial", signals) is None
+    song = {"year": 2017, "tracks": [{"title": "Glass Harbour", "duration_seconds": 1800.0}]}
+    assert "tracks_differ" in album_signals(song, remote)
+
+
+def test_a_matching_total_length_is_no_evidence_when_the_songs_are_named_differently():
+    # Ten local songs against a twelve-song compilation sharing one of them: the totals agree by
+    # chance. Different names say it is another album; only names that cannot be compared leave
+    # the total to speak.
+    from music_app.services.musicbrainz_evidence import album_signals
+
+    local = [{"title": f"Harbour Song {number}", "duration_seconds": 287.6} for number in range(1, 10)]
+    local.append({"title": "Cedar Shore (bonus track)", "duration_seconds": 287.6})
+    remote = [{"title": "Cedar Shore", "length": 239700}] + [
+        {"title": f"Market Tune {number}", "length": 239700} for number in range(1, 12)]
+    signals = album_signals({"tracks": local}, {"tracks": remote})
+    assert "durations" not in signals and "tracks_differ" in signals
+    placeholders = [{"title": f"Track {number:02d}", "duration_seconds": 287.6} for number in range(1, 11)]
+    assert "durations" in album_signals({"tracks": placeholders}, {"tracks": remote})

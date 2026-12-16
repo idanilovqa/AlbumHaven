@@ -51,6 +51,49 @@ def _tag(disc_number: object) -> int:
         return 0
 
 
+# A pregap hidden track ("Hidden Track One Audio", number 0) this short is no song.
+_PREGAP_SECONDS = 2
+
+
+def matchable_tracks(tracks: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The album's songs as a release lists them. A whole-disc image (``image``: a CUE sheet's
+    source or a ".iso" rip) beside its own split tracks, and a pregap hidden track, are left out;
+    when they were, untagged tracks whose numbers start again, in file order (``id``), are
+    numbered by disc (one folder of several CUE discs), keeping their tag (``tag_disc_number``)."""
+    songs = [track for track in tracks
+             if not (int(track.get("track_number") or 0) == 0
+                     and 0 < float(track.get("duration_seconds") or 0) < _PREGAP_SECONDS)]
+    split = [track for track in songs if not track.get("image")]
+    if split and len(split) < len(songs):
+        songs = split
+    numbers = [track.get("track_number") for track in songs]
+    if len(songs) == len(tracks) or any(track.get("disc_number") for track in songs) \
+            or not all(numbers) or len(set(numbers)) == len(numbers) \
+            or any(track.get("id") is None for track in songs):
+        return songs
+    numbered, disc, last = [], 0, None
+    for track in sorted(songs, key=lambda track: int(track["id"])):
+        disc += last is None or int(track["track_number"]) <= last
+        last = int(track["track_number"])
+        numbered.append({**track, "disc_number": disc, "tag_disc_number": track.get("disc_number")})
+    return sorted(numbered, key=lambda track: (track["disc_number"], int(track["track_number"])))
+
+
+def tag_places(tracks: list[dict[str, object]], decision: dict[str, object]) -> None:
+    """A decision made over discs ``matchable_tracks`` numbered names each file by its own tag
+    place again (its pairing and track artists), as everything reading it does: files that
+    share a place propose no move."""
+    renumbered = {(track["disc_number"], int(track["track_number"])) for track in tracks if "tag_disc_number" in track}
+    if not renumbered:
+        return
+    untagged = untagged_disc(track.get("tag_disc_number") for track in tracks)
+    edition = decision.get("edition") or {}
+    for entry in [*(edition.get("track_pairing") or []), *(edition.get("unpaired_release_positions") or []),
+                  *(decision.get("track_artists") or [])]:
+        if (entry.get("disc_number"), int(entry.get("track_number") or 0)) in renumbered:
+            entry["disc_number"] = untagged
+
+
 def local_discs(tracks: list[dict[str, object]]) -> list[list[dict[str, object]]]:
     """The album's tracks grouped by disc address (``local_disc_number``), tagged discs in
     order and the untagged disc 0 after them, each in track order."""

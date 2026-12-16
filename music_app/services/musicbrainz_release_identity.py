@@ -70,8 +70,10 @@ from music_app.services.tracklist_sections import (
     local_disc_number,
     local_discs,
     local_medium,
+    matchable_tracks,
     musicbrainz_disc_names,
     section_retry_at,
+    tag_places,
     untagged_disc,
     wants_discogs_sections,
 )
@@ -85,8 +87,13 @@ from music_app.services.tracklist_sections import (
 # durations when it is only contained in a compilation or soundtrack. 6: an unrelated credit, one
 # song or a title naming another version never decides an album; one release group's editions
 # put the tag year first; copies of a song and a whole-album file are folded; a trailing format
-# word is no title difference.
-RELEASE_MATCHER_VERSION = 6
+# word is no title difference. 7: the edition chosen by its track pairing (in place across discs,
+# an exact fit before the original year); medleys, a ballet's numbered movements and a few typos
+# pair titles; a matching total length counts only where the names do not differ; whole-disc
+# images beside their split tracks and pregap tracks are left out, and an album kept as one image
+# decides on its title and year; a searched track title drops its own leading track number.
+# tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
+RELEASE_MATCHER_VERSION = 7
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
 _BASE_REQUESTS = 40
@@ -124,7 +131,8 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
     # A stray copy of another local album's tracks (``stray_duplicate_of``) decides no release
     # of its own (owner): Tag warnings shows it as a duplicate. Nothing is asked for it.
     copies = [_unresolved(album, "duplicate") for album in albums if album.get("duplicate_of")]
-    albums = [album for album in albums if not album.get("duplicate_of")]
+    albums = [{**album, "tracks": matchable_tracks(album.get("tracks") or [])}
+              for album in albums if not album.get("duplicate_of")]
     # Where no name says anything, the disc's track lengths may name its tracks (file-name evidence).
     albums = [identify_by_disc_toc(album, client) for album in albums]
     if not albums:
@@ -136,6 +144,9 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
     except _ProviderFailure as failure:
         return failure.outcome
     _add_leftovers(context, albums, outcome, client)
+    tracks = {album.get("id"): album.get("tracks") or [] for album in albums}
+    for result in outcome.get("albums") or []:
+        tag_places(tracks.get(result.get("local_album_id")) or [], result)
     outcome["albums"] = [*(outcome.get("albums") or []), *copies]
     return outcome
 

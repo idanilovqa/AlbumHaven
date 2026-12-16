@@ -20744,6 +20744,76 @@
       ],
       "workClass": "background-batch",
       "proof": "static"
+    },
+    {
+      "id": "py:services/library_scan_job.py#run_scan_job",
+      "action": "Run a library scan in the worker (job library.scan): the same scan on the worker's own library state, its fields announced to web once a second",
+      "entrypoints": [
+        "py:music_app/services/library_scan_job.py#run_scan_job:worker:job:job library.scan"
+      ],
+      "owners": [
+        "music_app/services/library_scan_job.py",
+        "music_app/services/state.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "filesystem_enumerations": 2,
+        "stat_calls": 8,
+        "open_calls": 0,
+        "media_parses": 1
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_refresh_worker_contract_converges_without_rescanning_a_fresh_library_at_production_size",
+      "testIdentity": "test_refresh_worker_contract_converges_without_rescanning_a_fresh_library_at_production_size",
+      "performanceTargets": [
+        "utility-problematic-files",
+        "problematic-files-focused"
+      ],
+      "rollback": "Set ALBUM_HAVEN_BACKGROUND_MODE=inprocess (the default): web runs scans in its own thread again and queues no scan job."
+    },
+    {
+      "id": "py:services/library_scan_job.py#run_scan_job.<locals>.sync_or_log",
+      "action": "Announce the worker scan's fields to web once a second and stop the scan when web cancels its job: one job-state read and at most one NOTIFY per second on one connection held for the scan",
+      "entrypoints": [
+        "py:music_app/services/library_scan_job.py#run_scan_job.<locals>.sync_or_log:background:thread"
+      ],
+      "owners": [
+        "music_app/services/library_scan_job.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_scan_job.py#_MusicBrainzAnnouncer.schedule",
+      "action": "Tell web to schedule MusicBrainz enrichment after a worker scan (one NOTIFY)",
+      "entrypoints": [
+        "py:music_app/services/library_scan_job.py#_MusicBrainzAnnouncer.schedule:scheduler:name"
+      ],
+      "owners": [
+        "music_app/services/library_scan_job.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     }
   ]
 }

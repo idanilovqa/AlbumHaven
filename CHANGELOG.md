@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.118 - 2026-12-15
+
+- Cover lookups no longer rebuild their HTTPS certificate settings for every request: each app process loads the certificate bundle once and every cover provider request and remote image download reuses it. Loading it took 0.1-0.5 s per request on a CI runner and up to 2 s on Windows. Certificate checks are unchanged: the same certificate bundle, host-name check and verification mode.
+
 ## 0.12.115 - 2026-12-15
 
 - On a phone, the Hoard and New Arrival badges on Album Details sit on the cover's top-left corner, as they do on the web, instead of its bottom-left.

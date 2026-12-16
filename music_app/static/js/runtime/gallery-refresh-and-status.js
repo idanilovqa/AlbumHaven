@@ -871,7 +871,9 @@ async function performPendingCoverCompletionViewRefresh() {
   return true;
 }
 
-async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
+// replaceInFlight: the page's own start-up request in flight asks for a view that no longer applies (a page from the
+// app's copy whose saved Sources changed), so the refresh replaces it. A request the user started is never replaced.
+async function refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight = false, ...options } = {}) {
   for (
     let attempt = 0;
     attempt <= BACKGROUND_COMPLETION_VIEW_OWNERSHIP_RETRY_LIMIT;
@@ -881,7 +883,8 @@ async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
       typeof hasPendingTagEditViewMutations === 'function'
       && hasPendingTagEditViewMutations()
     );
-    if (state.busy || hasPendingSidebarNavigation() || tagEditOwnsGalleryResources) {
+    if ((state.busy && (!replaceInFlight || userNavigationOwnsViewRequestSlot()))
+      || hasPendingSidebarNavigation() || tagEditOwnsGalleryResources) {
       return false;
     }
     const originatingRevision = readViewStateRevision();

@@ -29664,7 +29664,9 @@ async function performPendingCoverCompletionViewRefresh() {
   return true;
 }
 
-async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
+// replaceInFlight: the page's own start-up request in flight asks for a view that no longer applies (a page from the
+// app's copy whose saved Sources changed), so the refresh replaces it. A request the user started is never replaced.
+async function refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight = false, ...options } = {}) {
   for (
     let attempt = 0;
     attempt <= BACKGROUND_COMPLETION_VIEW_OWNERSHIP_RETRY_LIMIT;
@@ -29674,7 +29676,8 @@ async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
       typeof hasPendingTagEditViewMutations === 'function'
       && hasPendingTagEditViewMutations()
     );
-    if (state.busy || hasPendingSidebarNavigation() || tagEditOwnsGalleryResources) {
+    if ((state.busy && (!replaceInFlight || userNavigationOwnsViewRequestSlot()))
+      || hasPendingSidebarNavigation() || tagEditOwnsGalleryResources) {
       return false;
     }
     const originatingRevision = readViewStateRevision();
@@ -76164,10 +76167,11 @@ if (shouldStartImmediateHydration) {
 // A page shown from the Android app's copy brings its view up to date in place once the server
 // answers, keeping its scroll position and open album (app-copy.js). It first reads the account's
 // saved preferences again: the kept page holds those of when it was kept, so its Sources could show
-// New Arrivals alone after all three were chosen (owner, 2026-12-15).
+// New Arrivals alone after all three were chosen (owner, 2026-12-15). New Sources replace a request
+// still in flight for the kept ones, which would otherwise keep the refresh from running.
 window.AlbumHavenAppCopy?.onServerAnswer(async () => {
-  if (await window.AlbumHavenDevicePreferences?.refresh?.()) applySavedGallerySources();
-  void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
+  const sourcesChanged = Boolean(await window.AlbumHavenDevicePreferences?.refresh?.() && applySavedGallerySources());
+  void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true, replaceInFlight: sourcesChanged });
 });
 // A view whose page was never kept may still have its data on the device (an artist opened
 // online, app-copy-worker.js): asked for once, it replaces the Offline message when the worker

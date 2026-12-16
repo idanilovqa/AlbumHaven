@@ -197,3 +197,28 @@ test('on a phone card taller than its card, "…" keeps the rest inside the card
   expect(lastBox.y).toBeGreaterThanOrEqual(card.y);
   expect(lastBox.bottom).toBeLessThanOrEqual(card.bottom);
 });
+
+test('a genre wider than its card ellipsizes inside its pill, and "…" lists its full name', async ({ page }) => {
+  const LONG = 'atmospheric black metal and post-black metal';
+  await mount(page, { width: 390, height: 844, phone: true });
+  await mountCards(page, [
+    { title: 'Only One', artist: 'Avlen', year: '2010', genres: [LONG] },
+    { title: 'Long First', artist: 'Avlen', year: '2012', genres: [LONG, 'black metal', 'folk'] },
+  ], { columns: 2, cardWidth: 170, align: 'start' });
+  for (const [index, rest] of [[0, [LONG]], [1, [LONG, 'black metal', 'folk']]]) {
+    const card = page.locator('section.album-card').nth(index);
+    const list = card.locator('.ui-metadata-pill-list');
+    const first = list.locator('> .ui-metadata-pill--genre').first();
+    const more = list.locator('[data-metadata-pill-more]');
+    await expect(first).toBeVisible();
+    await expect(more).toBeVisible();
+    const [listBox, firstBox, moreBox] = [await box(list), await box(first), await box(more)];
+    // Whole pill borders inside the line: the name is cut by an ellipsis, never by the card's edge.
+    expect(firstBox.right).toBeLessThanOrEqual(moreBox.x);
+    expect(moreBox.right).toBeLessThanOrEqual(listBox.right + 0.5);
+    expect(await first.evaluate((node) => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis')).toBe(true);
+    await more.click();
+    await expect(list.locator('.ui-metadata-pill-popover .ui-metadata-pill--genre')).toHaveText(rest);
+    await more.click();
+  }
+});

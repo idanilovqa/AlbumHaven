@@ -197,7 +197,8 @@ test('GalleryCardInfo shows the album\'s genres on the card\'s bottom line: comp
   const two = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['art pop', 'electronic'] });
   assert.match(two, /data-metadata-pill-more aria-expanded="false" aria-label="Show all 2 genres" hidden>…<\/button>/, 'kept for the fit, hidden while all fit');
   const one = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['art pop'] });
-  assert.doesNotMatch(one, /data-metadata-pill-more/);
+  // A single genre keeps a hidden "…" for when the fit has to ellipsize it.
+  assert.match(one, /<button[^>]*data-metadata-pill-more[^>]*aria-label="Show all 1 genre" hidden>/);
   assert.match(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['<b>'] }), /ui-metadata-pill--genre">&lt;b&gt;</);
 });
 

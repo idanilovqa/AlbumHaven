@@ -6417,9 +6417,8 @@ function buildMetadataPillListHtml(values, { side = 'above', className = '' } = 
   const names = (Array.isArray(values) ? values : []).map((value) => String(value ?? '').trim()).filter(Boolean);
   if (!names.length) return '';
   const tone = 'gold';
-  const more = names.length > 1
-    ? `<button type="button" class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--${tone} ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all ${names.length} genres"${names.length <= METADATA_PILL_LIST_MAX ? ' hidden' : ''}>…</button>`
-    : '';
+  // Every list has its "…": the fit shows it for values the line leaves out, or for a first name it ellipsizes.
+  const more = `<button type="button" class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--${tone} ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all ${names.length} genre${names.length === 1 ? '' : 's'}"${names.length <= METADATA_PILL_LIST_MAX ? ' hidden' : ''}>…</button>`;
   return `<div class="ui-metadata-pill-list${className ? ` ${escapeHtml(className)}` : ''}" data-metadata-pill-list data-metadata-pill-side="${side === 'below' ? 'below' : 'above'}" data-metadata-pill-tone="${tone}" data-metadata-pill-values="${escapeHtml(JSON.stringify(names))}">${names.slice(0, METADATA_PILL_LIST_MAX).map((name) => metadataPillHtml(name, tone)).join('')}${more}</div>`;
 }
 
@@ -6448,8 +6447,11 @@ function fitMetadataPillLists(root) {
       if (used + restWidth > width + 0.5) break;
       shown = index + 1;
     }
+    // A lone first pill wider than the line beside its "…" is ellipsized; "…" then lists its full name too.
+    const truncated = shown === 1 && (widths[0] || 0) + (total > 1 ? gap + moreWidth : 0) > width + 0.5;
     pills.forEach((pill, index) => { pill.hidden = index >= shown; });
-    if (more) more.hidden = shown >= total;
+    if (more) more.hidden = shown >= total && !truncated;
+    if (truncated) list.dataset.metadataPillTruncated = '';
     list.dataset.metadataPillShown = String(shown);
   });
 }
@@ -6479,7 +6481,8 @@ function toggleMetadataPillPopover(button) {
   if (!list) return;
   if (list.querySelector(':scope > .ui-metadata-pill-popover')) { closeMetadataPillPopover(list); return; }
   const values = JSON.parse(list.dataset.metadataPillValues || '[]');
-  const shown = list.querySelectorAll(':scope > .ui-metadata-pill:not([data-metadata-pill-more]):not([hidden])').length;
+  const shown = list.querySelectorAll(':scope > .ui-metadata-pill:not([data-metadata-pill-more]):not([hidden])').length
+    - (list.hasAttribute('data-metadata-pill-truncated') ? 1 : 0);
   const popover = document.createElement('div');
   popover.className = 'ui-metadata-pill-popover';
   popover.dataset.side = list.dataset.metadataPillSide || 'above';

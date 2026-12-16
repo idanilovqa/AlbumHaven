@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.142 - 2026-12-16
+
+- Gallery: scrolling up from a page the gallery opened at (after a reload, or a jump to an artist) no longer skips or repeats albums. A previous page used to be cut a page length back and rounded to whole artists, so it could end before or after the page below it. Its cursor now carries where that page begins, and the server returns exactly the albums in between. Cursors that do not match their page boundary are refused.
+
 ## 0.12.132 - 2026-12-16
 
 - Tests only, no change to the app: the cover viewer check (FTC-COVERS-030) now reads the recovered full-size cover only after the viewer has swapped it in. After Retry the viewer still shows the preview while it loads the full-size picture, and a read that started on the preview could be cut off by the swap, failing with an image-decode error. No assertion, budget or timeout changed.

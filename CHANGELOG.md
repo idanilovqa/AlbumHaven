@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.133 - 2026-12-16
+
+- A Settings tab now shows its own search text as soon as you select it. The tabs share one search box; before, it kept the previous tab's text until the new tab's content loaded, and a render that landed late could put the saved text back while you typed, doubling what you typed (for example "??" instead of "?").
+
 ## 0.12.131 - 2026-12-16
 
 - CI only, no change to the app: the functional E2E shard packer is now stable. Adding or removing a case moves no other case and no shard is renamed; moving cases takes an explicit rebalance or full repack. Its timing weights are re-measured from five recent green main runs, so each shard's estimate now matches its measured time within about a minute and a half (it was about 10 to 14 minutes too high). The shard assignment itself is unchanged.

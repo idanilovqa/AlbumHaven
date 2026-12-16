@@ -166,18 +166,27 @@ def _certain_album(album, agreement, release, year) -> dict[str, object] | None:
     return None
 
 
-def _pairing(local_tracks: list[dict[str, object]], tracks: list[dict[str, object]]) -> dict[str, object]:
-    """How the local tracks pair with the matched Discogs tracks, every pair listed: each by its
-    disc and place on that disc, and by Discogs' own position ("A1", "2-03")."""
+def _media(tracks: list[dict[str, object]]) -> dict[int, list[dict[str, object]]]:
     media: dict[int, list[dict[str, object]]] = {}
     for track in tracks:
         media.setdefault(int(track["disc"]), []).append(track)
-    labels = {(disc, place): track["position"]
-              for disc, listed in media.items() for place, track in enumerate(listed, start=1)}
-    paired = pair_tracks(local_tracks, {"media": [
+    return media
+
+
+def pair_discogs_tracks(local_tracks: list[dict[str, object]], tracks: list[dict[str, object]]) -> dict[str, object]:
+    """``pair_tracks`` against Discogs tracks: each by its disc and place on that disc."""
+    return pair_tracks(local_tracks, {"media": [
         {"position": disc, "tracks": [{"title": track["title"], "length": track["length"], "position": place}
                                       for place, track in enumerate(listed, start=1)]}
-        for disc, listed in sorted(media.items())]}, every_pair=True)
+        for disc, listed in sorted(_media(tracks).items())]})
+
+
+def _pairing(local_tracks: list[dict[str, object]], tracks: list[dict[str, object]]) -> dict[str, object]:
+    """How the local tracks pair with the matched Discogs tracks, every pair listed: each by its
+    disc and place on that disc, and by Discogs' own position ("A1", "2-03")."""
+    labels = {(disc, place): track["position"]
+              for disc, listed in _media(tracks).items() for place, track in enumerate(listed, start=1)}
+    paired = pair_discogs_tracks(local_tracks, tracks)
     return {"match_quality": paired["quality"], "track_pairing": [
         {**pair, "position": labels[(pair["release_disc"], pair["release_position"])]} for pair in paired["pairing"]]}
 

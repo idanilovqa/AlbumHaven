@@ -294,7 +294,8 @@ def test_she_and_her_cat_is_its_mixed_mode_release_with_its_track_artists():
     assert (album["state"], album["release_mbid"]) == ("release", "dc94c5b7-640a-4344-a5b2-a7041f31034e")
     release = outcome["releases"][album["release_mbid"]]
     assert [track["title"] for track in release["media"][0]["tracks"]][:1] == ["MainTheme"]  # no data track
-    assert [item["track_number"] for item in album["track_artists"]] == [1, 2, 3, 4, 5]
+    # The preview, a tag cut short, pairs in order by its length (69 s, 70 s).
+    assert [item["track_number"] for item in album["track_artists"]] == [1, 2, 3, 4, 5, 6]
     assert {item["artist"] for item in album["track_artists"]} == {"天門"}
 
 

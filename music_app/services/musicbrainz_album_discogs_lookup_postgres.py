@@ -37,10 +37,11 @@ _ASK_AGAIN_AFTER = "30 days"
 # MusicBrainz left it without a release, and only under its album artist tag. An artist MusicBrainz did not find stays with the artist
 # fallback, and an owner's choice, of the album's release or the artist's match, is never asked.
 # A found release kept before it was stored whole, or without its pairing, is due again and is
-# fetched by its id (``known_release_id``).
+# fetched by its id (``known_release_id``). A decided release whose files follow no MusicBrainz
+# edition's order (``order_differs``) is asked once for a Discogs version in their order.
 _DUE_ALBUMS = f"""
     select albums.id, albums.album_key, albums.title, albums.release_year as year, named.local_name,
-           remote.canonical_name, asked.reason, searched.signature, searched.tracks,
+           remote.canonical_name, asked.reason, asked.order_differs, searched.signature, searched.tracks,
            case when stored.state = 'found' and stored.searched_signature = searched.signature
                 then stored.discogs_release_id end as known_release_id
     from scope
@@ -67,7 +68,10 @@ _DUE_ALBUMS = f"""
         when artists.id is null then null
         when 'artist_differs' = any(decision.signals) then 'credit_disagrees'
         when remote.mbid is null and {_UNSURE_ARTIST} then 'artist_unsure'
-      end as reason
+        when decision.state = 'release' and decision.match_quality = 'reordered' then 'order_differs'
+      end as reason,
+      decision.decision_source = 'automatic' and artists.id is not null and decision.state = 'release'
+        and decision.match_quality = 'reordered' as order_differs
     ) asked
     join lateral (
       select md5(concat_ws(E'\\x1f', albums.title, named.local_name, remote.canonical_name,
@@ -90,7 +94,8 @@ _DUE_ALBUMS = f"""
            or stored.searched_signature <> searched.signature
            or stored.observed_at < %(observed_at)s - interval '{_ASK_AGAIN_AFTER}'
            or (stored.state = 'found'
-               and (stored.match_quality is null or stored_release.details_version < %(details_version)s)))
+               and (stored.match_quality is null or stored_release.details_version < %(details_version)s))
+           or (asked.order_differs and not stored.order_checked))
 """
 
 
@@ -156,7 +161,8 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
     def record(self, *, job_id: int, worker_id: str, album: dict[str, object], found: dict[str, object] | None,
                observed_at: datetime) -> None:
         """One album's answer, with why it was asked, the signature of what was searched and, when
-        found, how the local tracks pair with the release."""
+        found, how the local tracks pair with the release and the Discogs release whose track order
+        the files follow (``order_release_id``), which drops the album's reorder proposals."""
         observed = _aware_utc(observed_at)
         found = found or {}
         params = {**self._job_params(job_id, worker_id), "album_id": _positive_id(album["id"]),
@@ -165,14 +171,16 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
                   "discogs_release_id": int(found["discogs_release_id"]) if found else None,
                   "disc_position": found.get("disc_position"), "signals": list(found.get("signals") or []),
                   "match_quality": found.get("match_quality"),
-                  "track_pairing": json.dumps(found.get("track_pairing") or [])}
+                  "track_pairing": json.dumps(found.get("track_pairing") or []),
+                  "order_release_id": found.get("order_release_id"), "order_checked": bool(album.get("order_differs"))}
         sql = _active_library_cte() + f"""
             , scope as ({_LEASED_JOB})
             insert into library.local_album_discogs_lookups (
               library_id, album_key, state, discogs_release_id, reason, searched_signature, observed_at,
-              disc_position, signals, match_quality, track_pairing)
+              disc_position, signals, match_quality, track_pairing, order_release_id, order_checked)
             select albums.library_id, albums.album_key, %(state)s, %(discogs_release_id)s, %(reason)s, %(signature)s,
-                   %(observed_at)s, %(disc_position)s, %(signals)s::text[], %(match_quality)s, %(track_pairing)s::jsonb
+                   %(observed_at)s, %(disc_position)s, %(signals)s::text[], %(match_quality)s, %(track_pairing)s::jsonb,
+                   %(order_release_id)s, %(order_checked)s
             from scope
             join library.local_albums albums
               on albums.library_id = scope.library_id and {_job_albums_sql("scope")} and albums.id = %(album_id)s
@@ -180,18 +188,29 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
             set state = excluded.state, discogs_release_id = excluded.discogs_release_id, reason = excluded.reason,
                 searched_signature = excluded.searched_signature, observed_at = excluded.observed_at,
                 disc_position = excluded.disc_position, signals = excluded.signals,
-                match_quality = excluded.match_quality, track_pairing = excluded.track_pairing;
+                match_quality = excluded.match_quality, track_pairing = excluded.track_pairing,
+                order_release_id = excluded.order_release_id, order_checked = excluded.order_checked;
         """
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
                 if found:
                     upsert_discogs_release(connection, found, observed)
                 connection.execute(sql, params)
+                if params["order_release_id"]:
+                    # The files follow a Discogs version's order: no reorder is proposed.
+                    connection.execute(_DROP_REORDER_PROPOSALS, {"album_id": params["album_id"]})
 
     def _job_params(self, job_id: int, worker_id: str) -> dict[str, object]:
         return {"job_id": _positive_id(job_id), "job_kind": JOB_KIND,
                 "worker_id": _bounded_text(worker_id, 128, required=True)}
 
+
+_DROP_REORDER_PROPOSALS = """
+    delete from library.local_album_musicbrainz_proposals proposals
+    using library.local_albums albums
+    where albums.id = %(album_id)s and proposals.library_id = albums.library_id
+      and proposals.album_key = albums.album_key and proposals.kind = 'track_order'
+"""
 
 _LEASED_JOB = """
     select jobs.library_id, jobs.local_artist_id, jobs.local_album_id

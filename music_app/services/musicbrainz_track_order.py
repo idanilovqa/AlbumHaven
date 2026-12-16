@@ -11,10 +11,16 @@ only with songs of another length), pair in order, each within the matcher's 3 s
 a similar title where the release has no length); a title naming a part or version of another
 release song is that song, never the one its length happens to fit.
 
-- ``order_exact``: every pair is at its own position; nothing to store, unless one flat folder
-  holds a release on several discs (every pair is stored, for each track's disc).
-- ``reordered``: every track paired, some elsewhere; the pairing is stored.
-- ``ambiguous``: a local track and a release track are both left over; the certain pairs are
+Order is judged by the release positions the files pair with, in the files' own order, never
+by list places; every pair is stored either way.
+
+- ``order_exact``: the pairs keep the release's order. A gap (a release track no file holds),
+  an extra file, one disc of a larger release, an untagged disc beside a tagged one that is
+  wholly another release disc, and a file left at the slot of a release track left too (that
+  track, unconfirmed) are all in order. At least half the files pair.
+- ``reordered``: every track paired, some elsewhere; ``cause`` says when the files are numbered
+  by title or their title tags are crossed while the audio is in order.
+- ``ambiguous``: files and release tracks left over that no slot places; the certain pairs are
   stored and only the leftovers are unclear.
 """
 from __future__ import annotations
@@ -119,10 +125,15 @@ def _in_order(targets: list[int]) -> int:
     return len(tails)
 
 
-def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object], *,
-                every_pair: bool = False) -> dict[str, object]:
+def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object]) -> dict[str, object]:
     """``local_tracks`` in disc and track order against ``release`` (its ``media``). The pairing
-    lists the reordered tracks' pairs; with ``every_pair``, every pair of an unambiguous one."""
+    lists every pair: the local and release places, the local length minus the release's in
+    seconds (``length_delta_s``, summed over a joined track; None when a length is unknown) and
+    ``joined``: "merged" where the release joins songs the local side holds as files of their own,
+    "split" where one file holds several release tracks, else False. ``missing`` lists the
+    release tracks no file holds; one a file left at its slot holds unconfirmed names that file
+    (``disc_number``, ``track_number``), and ``unconfirmed`` lists such files. ``cause``: why a
+    reordered album differs (``_order_cause``)."""
     remote = _flat_remote(release)
     works = work_titles(track.get("title") for track in remote) | work_titles(
         track.get("title") for track in local_tracks)
@@ -145,22 +156,29 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
         return difference is None or abs(difference - offset) <= max(
             _LENGTH_TOLERANCE_SECONDS, _TITLED_LENGTH_SHARE * length)
 
+    untagged = untagged_disc(track.get("disc_number") for track in local_tracks)
     pairs: dict[int, int] = {}
     taken: set[int] = set()
     # A title pair holds only where the lengths agree too (or one is unknown); a title that
     # agrees with a song of another length is a misnamed file, paired by its length below.
     misnamed: set[int] = set()
-    covered = _joined_pairs(local_tracks, remote, pairs, taken, titled)
+    splits = _joined_pairs(local_tracks, remote, pairs, taken, titled)
+    covered = {other for run in splits.values() for other in run[1:]}
     for index, others in titled.items():
         if index in pairs:
             continue
         agreeing = [other for other in others if other not in taken and length_agrees(index, other)]
         if agreeing:
             # The same title, brackets and all, before a version in brackets ("Wild Frontier" before
-            # "Wild Frontier (12" Version)"); then the closest length and place.
+            # "Wild Frontier (12" Version)"); then the copy at the file's own disc and number (a song
+            # a release repeats on another disc); then the closest length and place.
             exact = fold(local_tracks[index].get("title"))
-            best = min(agreeing, key=lambda other: (fold(remote[other].get("title")) != exact, gap(index, other),
-                                                    abs(other - index)))
+            place = (local_disc_number(local_tracks[index].get("disc_number"), untagged),
+                     int(local_tracks[index].get("track_number") or 0))
+            best = min(agreeing, key=lambda other: (
+                fold(remote[other].get("title")) != exact,
+                (remote[other]["release_disc"], remote[other]["release_position"]) != place,
+                gap(index, other), abs(other - index)))
             pairs[index] = best
             taken.add(best)
         elif others:
@@ -196,39 +214,136 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
                                                      if leftover_fits(index, other)}):
         pairs[index] = other
     taken = set(pairs.values()) | covered
-    # A local track left unpaired while a release track is also left could be either. The certain
-    # pairs are kept either way; only the leftovers are unclear.
-    ambiguous = (any(index not in pairs for index in range(len(local_tracks))) and len(taken) < len(remote)
-                 or any(index not in pairs for index in misnamed))
+    # Order is judged by the release positions the files pair with, in the files' own order: a
+    # gap (a release track no file holds), an extra file or one disc of a larger release is no
+    # reorder. A file left where a release track is left too (same slot) is that track,
+    # unconfirmed; files left on both sides in other numbers, or beside a moved pair, are unclear.
+    order = _judged_order(local_tracks, remote, pairs, untagged)
+    ends = {index: (splits[index][-1] if index in splits else other) for index, other in pairs.items()}
+    slots = _slots(order, pairs, ends, taken, len(remote)) if order is not None else None
+    leftover_both = (any(index not in pairs for index in range(len(local_tracks))) and len(taken) < len(remote)
+                     or any(index not in pairs for index in misnamed))
     aligned = _in_order([pairs[index] for index in sorted(pairs)])
-    # The local tracks left without a release track (LOCAL EXTRAS).
+    # The local tracks left without a release track (LOCAL EXTRAS, or unconfirmed at their slot).
     unpaired = [index for index in range(len(local_tracks)) if index not in pairs]
-    quality = "ambiguous" if ambiguous else \
-        "order_exact" if all(local == other for local, other in pairs.items()) else "reordered"
-    untagged = untagged_disc(track.get("disc_number") for track in local_tracks)
+    if order is None:
+        quality = "ambiguous" if leftover_both else "reordered"
+    else:
+        quality = "order_exact" if slots is not None and 2 * len(pairs) >= len(local_tracks) else "ambiguous"
+    sharing = {other: [index for index in sorted(pairs) if pairs[index] == other] for other in set(pairs.values())}
+
+    def delta(index: int, other: int) -> float | None:
+        seconds = [float(local_tracks[shared].get("duration_seconds") or 0) for shared in sharing[other]]
+        lengths = [float(remote[part].get("length") or 0) / 1000 for part in splits.get(index, [other])]
+        return round(sum(seconds) - sum(lengths), 1) if all(seconds) and all(lengths) else None
+
+    def joined(index: int, other: int) -> str | bool:
+        if index in splits:
+            return "split"
+        hidden = _JOINED.search(str(remote[other].get("title") or "")) \
+            and not _JOINED.search(str(local_tracks[index].get("title") or ""))
+        return "merged" if len(sharing[other]) > 1 or hidden else False
+
     pairing = [{"disc_number": local_disc_number(local_tracks[index].get("disc_number"), untagged),
                 "track_number": int(local_tracks[index].get("track_number") or 0),
-                "release_disc": remote[other]["release_disc"], "release_position": remote[other]["release_position"]}
+                "release_disc": remote[other]["release_disc"], "release_position": remote[other]["release_position"],
+                "length_delta_s": delta(index, other), "joined": joined(index, other)}
                for index, other in sorted(pairs.items())]
-    # One flat folder of a release on several discs: every pair, so each track's disc can be proposed.
-    flat = len({item["disc_number"] for item in pairing}) == 1 and len({item["release_disc"] for item in pairing}) > 1
-    return {"quality": quality, "aligned": aligned, "unpaired": unpaired,
-            "pairing": pairing if quality != "order_exact" or every_pair or flat else []}
+    at_slot = {other: index for index, other in (slots or {}).items()}
+    missing = [{"release_disc": track["release_disc"], "release_position": track["release_position"],
+                **({"disc_number": local_disc_number(local_tracks[at_slot[other]].get("disc_number"), untagged),
+                    "track_number": int(local_tracks[at_slot[other]].get("track_number") or 0)}
+                   if other in at_slot and quality == "order_exact" else {})}
+               for other, track in enumerate(remote) if other not in taken]
+    cause = _order_cause(local_tracks, remote, pairs) if quality == "reordered" else None
+    return {"quality": quality, "aligned": aligned, "unpaired": unpaired, "pairing": pairing, "missing": missing,
+            "unconfirmed": sorted(slots) if slots and quality == "order_exact" else [], "cause": cause}
+
+
+def _keeps_order(order: list[int], pairs: dict[int, int]) -> bool:
+    targets = [pairs[index] for index in order if index in pairs]
+    return all(first <= second for first, second in zip(targets, targets[1:]))
+
+
+def _judged_order(local_tracks: list[dict[str, object]], remote: list[dict[str, object]],
+                  pairs: dict[int, int], untagged: int) -> list[int] | None:
+    """The local tracks in the order whose pairs keep the release's, or None. An untagged disc
+    beside a tagged one (disc 0) whose every pair is at its own position of one release disc no
+    tagged disc names is that disc (its disc tag is missing), wherever its files sort."""
+    order = list(range(len(local_tracks)))
+    if _keeps_order(order, pairs):
+        return order
+    if untagged:
+        return None
+    discs = [local_disc_number(track.get("disc_number"), 0) for track in local_tracks]
+    bare = [index for index in order if discs[index] == 0 and index in pairs]
+    release_discs = {remote[pairs[index]]["release_disc"] for index in bare}
+    if len(release_discs) != 1 or release_discs & set(discs) or any(
+            remote[pairs[index]]["release_position"] != int(local_tracks[index].get("track_number") or 0)
+            for index in bare):
+        return None
+    (disc,) = release_discs
+    order.sort(key=lambda index: (discs[index] or disc, index))
+    return order if _keeps_order(order, pairs) else None
+
+
+def _slots(order: list[int], pairs: dict[int, int], ends: dict[int, int], taken: set[int],
+           remote_count: int) -> dict[int, int] | None:
+    """Between two pairs in ``order`` (``ends``: the last release track each pair holds), the files
+    left matched one to one with the release tracks left, where both sides leave as many. None
+    where a gap leaves files on both sides in other numbers."""
+    slots: dict[int, int] = {}
+    previous, waiting = -1, []
+
+    def close(upto: int) -> bool:
+        free = [other for other in range(previous + 1, upto) if other not in taken]
+        if waiting and free:
+            if len(waiting) != len(free):
+                return False
+            slots.update(zip(waiting, free))
+        return True
+
+    for index in order:
+        if index not in pairs:
+            waiting.append(index)
+            continue
+        if not close(pairs[index]):
+            return None
+        previous, waiting = max(previous, ends[index]), []
+    return slots if close(remote_count) else None
+
+
+def _order_cause(local_tracks: list[dict[str, object]], remote: list[dict[str, object]],
+                 pairs: dict[int, int]) -> str | None:
+    """Why a reordered album's files differ, where it is not simply another order:
+    ``alphabetical_order`` (files numbered by title), or ``titles_on_wrong_files`` (each moved
+    file's audio fits the release track at its own place, within 3 s and closer than the track
+    its title names: the title tags are crossed, the files are in order)."""
+    titles = [str(track.get("title") or "").casefold() for track in local_tracks]
+    paired_titles = [str(remote[other].get("title") or "").casefold() for other in sorted(set(pairs.values()))]
+    if len(titles) >= 4 and titles == sorted(titles) and paired_titles != sorted(paired_titles):
+        return "alphabetical_order"
+    moved = [index for index, other in pairs.items() if other != index]
+    if moved and len(local_tracks) == len(remote) and all(
+            _fits(local_tracks[index], remote[index]) and abs(_difference(local_tracks[index], remote[index]))
+            < abs(_difference(local_tracks[index], remote[pairs[index]]) or 0) for index in moved):
+        return "titles_on_wrong_files"
+    return None
 
 
 def _joined_pairs(local_tracks: list[dict[str, object]], remote: list[dict[str, object]],
-                  pairs: dict[int, int], taken: set[int], titled: dict[int, list[int]]) -> set[int]:
+                  pairs: dict[int, int], taken: set[int], titled: dict[int, list[int]]) -> dict[int, list[int]]:
     """Songs one side joins in one track ("Quiet Harbour / Hidden Song") and the other holds as
     one file each, in order, their lengths adding up (within 3 s or 3 %): every such file pairs
     with the joined release track; a joined local file pairs with the first of its release
-    tracks and covers the rest (returned). A shorter file named like a joined release track's
-    first song (a hidden track after a silence) pairs with it too. A file with a same-titled
-    release track of its own (``titled``) keeps it."""
+    tracks and covers the rest (returned: each such file's run of release tracks). A shorter file
+    named like a joined release track's first song (a hidden track after a silence) pairs with it
+    too. A file with a same-titled release track of its own (``titled``) keeps it."""
     def adds_up(seconds: float, length: float) -> bool:
         return not seconds or not length or abs(seconds - length) <= max(_LENGTH_TOLERANCE_SECONDS,
                                                                          _TITLED_LENGTH_SHARE * length)
 
-    covered: set[int] = set()
+    splits: dict[int, list[int]] = {}
     for other, track in enumerate(remote):
         parts = _JOINED.split(str(track.get("title") or ""))
         if len(parts) < 2 or other in taken:
@@ -261,9 +376,9 @@ def _joined_pairs(local_tracks: list[dict[str, object]], remote: list[dict[str, 
                                 sum(float(remote[other].get("length") or 0) / 1000 for other in run)):
                 pairs[index] = start
                 taken.update(run)
-                covered.update(run[1:])
+                splits[index] = list(run)
                 break
-    return covered
+    return splits
 
 
 def _in_order_pairs(locals_left: list[int], remotes_left: list[int],
@@ -288,16 +403,27 @@ def _in_order_pairs(locals_left: list[int], remotes_left: list[int],
     return found
 
 
-def track_order_proposals(pairing: list[dict[str, object]], *, one_disc: bool) -> list[dict[str, object]]:
+def track_order_proposals(pairing: list[dict[str, object]], *, one_disc: bool,
+                          in_order: bool = False) -> list[dict[str, object]]:
     """The changes that put a reordered album's files in its edition's order, at their local
     places: each moved track's new number and, where the album spans discs, its new disc. One
     disc of a larger release (``one_disc``) is reordered within that disc. An untagged disc
     beside a tagged one is its own disc, so which release disc it stands for is not certain:
     such an album moves no disc. Files that share a place (two tagged disc 1, track 3) cannot be
-    told apart by it, so such an album proposes nothing."""
+    told apart by it, so such an album proposes nothing. An album already in order
+    (``in_order``) proposes only the disc of an untagged disc beside a tagged one whose every pair
+    is on one release disc, each tagged disc being its own: its disc tag is missing."""
     places = [(int(item["disc_number"]), int(item["track_number"])) for item in pairing]
     if len(set(places)) != len(places):
         return []
+    if in_order:
+        bare = [item for item in pairing if int(item["disc_number"]) == 0]
+        discs = {int(item["release_disc"]) for item in bare}
+        if one_disc or len(discs) != 1 or any(int(item["release_disc"]) != int(item["disc_number"])
+                                              for item in pairing if int(item["disc_number"])):
+            return []
+        return [{"field": "disc_number", "disc_number": 0, "track_number": int(item["track_number"]),
+                 "current_value": "0", "proposed_value": str(item["release_disc"])} for item in bare]
     local_discs = {disc for disc, _number in places}
     certain_discs = not one_disc and not (0 in local_discs and len(local_discs) > 1)
     spans_discs = certain_discs and len({disc or 1 for disc in local_discs}

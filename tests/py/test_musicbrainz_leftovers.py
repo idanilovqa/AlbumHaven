@@ -237,3 +237,18 @@ def test_a_second_copy_of_a_paired_song_is_never_a_leftover():
               "albums": [{"local_album_id": 1, "state": "release", "release_mbid": RELEASE}]}
     _add_leftovers({"artist_mbid": ARTIST}, [album], result, Client(rate_limited=False))
     assert result["albums"][0]["leftovers"] == []
+
+
+def test_a_file_left_at_the_slot_of_a_release_track_is_that_track_unconfirmed_never_an_extra():
+    album = _album(extra=[])
+    album["tracks"].insert(1, {"id": 3, "title": "Track 2", "duration_seconds": 400, "disc_number": 1,
+                               "track_number": 2, "folder": "Cedar"})
+    album["tracks"][2]["track_number"] = 3
+    matched = {**MATCHED, "media": [_medium(1, [("Opening", 200), ("Middle", 250), ("Closing", 300)])]}
+    mirror = Mirror({})
+    assert album_leftovers(album, matched, [ARTIST], mirror, observed_at=NOW) == []
+    assert mirror.calls == []
+    # The negative: a file past the release's end is no slot's, and is searched as an extra.
+    album["tracks"].append({"id": 4, "title": "Bonus", "duration_seconds": 100, "disc_number": 1,
+                            "track_number": 4, "folder": "Cedar"})
+    assert [entry["track_ids"] for entry in album_leftovers(album, matched, [ARTIST], Mirror({}), observed_at=NOW)] == [[4]]

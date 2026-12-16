@@ -30,24 +30,69 @@ alter table library.local_album_musicbrainz_releases
 -- compares every edition of the group, so each automatic group-only decision is requeued once
 -- ('release_group_editions'). LOCAL EXTRAS now count each song once and pair titles in more forms,
 -- and an unclear pairing keeps its certain pairs: each automatic decision holding a set of songs
--- found nowhere or left waiting is requeued once ('local_extras').
+-- found nowhere or left waiting is requeued once ('leftovers'). File names are read per file now:
+-- each album with file-name evidence whose decision is not manual is requeued once
+-- ('filename_evidence'). Every release decision stores each pair (track_pairing, with its length
+-- difference and whether a joined track is merged or split) and the release tracks no file holds
+-- (unpaired_release_positions), not only a reordered album's: each automatic release decision is
+-- requeued once ('track_pairing').
 -- jsonb-bound: per album decision, one entry per medium of its release: [{"position", "name"}].
 alter table library.local_album_musicbrainz_releases
   add column if not exists disc_names jsonb not null default '[]'::jsonb
     check (jsonb_typeof(disc_names) = 'array');
+
+-- jsonb-bound: per album decision, one entry per release track with no local file:
+-- [{"release_disc", "release_position"}]. track_pairing holds every pair of any release decision:
+-- [{"disc_number", "track_number", "release_disc", "release_position", "length_delta_s", "joined"}].
+-- An entry of unpaired_release_positions that also names "disc_number" and "track_number" is the
+-- file left at that release track's slot: the track, unconfirmed (another title or length).
+alter table library.local_album_musicbrainz_releases
+  add column if not exists unpaired_release_positions jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(unpaired_release_positions) = 'array'),
+  -- Why a reordered album's files differ, where it is not simply another order: the files are
+  -- numbered by title, or their title tags are crossed while the audio is in order.
+  add column if not exists track_order_cause text
+    check (track_order_cause is null or track_order_cause in ('alphabetical_order', 'titles_on_wrong_files')),
+  -- The files lack some of the release's tracks and hold others it lacks, and no edition of the
+  -- group fits better: the release is the best fit, kept, and flagged ('musicbrainz_no_matching_edition').
+  add column if not exists no_matching_edition boolean not null default false,
+  drop constraint if exists local_album_musicbrainz_releases_track_order_check,
+  add constraint local_album_musicbrainz_releases_track_order_check check (
+    (match_quality is null or state = 'release')
+    and track_order_differs = coalesce(match_quality in ('reordered', 'ambiguous'), false)
+    and (track_order_cause is null or match_quality = 'reordered')
+    and (not no_matching_edition or state = 'release'));
+
+-- One album flag per reason (shared with the copy-folder change): each writer clears only its own.
+drop index if exists library.musicbrainz_contribution_flags_album_idx;
+create unique index if not exists musicbrainz_contribution_flags_album_reason_idx
+  on library.musicbrainz_contribution_flags (library_id, album_key, source, reason) where target_kind = 'album';
 
 alter table library.local_album_discogs_lookups
   drop constraint if exists local_album_discogs_lookups_reason_check;
 alter table library.local_album_discogs_lookups
   add constraint local_album_discogs_lookups_reason_check
   check (reason in ('no_title_match', 'credit_disagrees', 'artist_unsure', 'musicbrainz_unresolved',
-                    'musicbrainz_tracklist_malformed'));
+                    'musicbrainz_tracklist_malformed', 'order_differs'));
+
+-- An album whose files follow no MusicBrainz edition's order ('order_differs') is compared with its
+-- Discogs master's versions: order_release_id is the Discogs release whose order the files follow
+-- (the MusicBrainz release stays the album's), order_checked that the comparison was made.
+alter table library.local_album_discogs_lookups
+  add column if not exists order_release_id bigint,
+  add column if not exists order_checked boolean not null default false,
+  drop constraint if exists local_album_discogs_lookups_order_check,
+  add constraint local_album_discogs_lookups_order_check
+    check (order_release_id is null or state = 'found' and order_checked);
 
 alter table library.musicbrainz_contribution_flags
   drop constraint if exists musicbrainz_contribution_flags_reason_check;
 alter table library.musicbrainz_contribution_flags
   add constraint musicbrainz_contribution_flags_reason_check
-  check (reason in ('missing_from_musicbrainz', 'owner_marked', 'musicbrainz_tracklist_malformed'));
+  -- The same list as the other flag writers' migrations (0399, 0415), so whichever applies last keeps all.
+  check (reason in ('missing_from_musicbrainz', 'owner_marked', 'musicbrainz_credit_differs',
+                    'musicbrainz_tracklist_malformed', 'musicbrainz_track_length_missing',
+                    'musicbrainz_lengths_differ', 'musicbrainz_incomplete', 'musicbrainz_no_matching_edition'));
 
 -- One album's job, when the album has an automatic decision to revisit.
 create or replace function library.queue_musicbrainz_copy_album(album library.local_albums)
@@ -189,7 +234,7 @@ insert into ops.metadata_enrichment_jobs (
   created_at, updated_at)
 select distinct albums.library_id, albums.artist_id, case when albums.artist_id is null then albums.id end,
        case when albums.artist_id is null then 'album' else 'artist' end,
-       'musicbrainz_album_releases', 'local_extras', 'queued', now(), now(), now()
+       'musicbrainz_album_releases', 'leftovers', 'queued', now(), now(), now()
 from library.local_album_musicbrainz_releases decision
 join library.local_albums albums
   on albums.library_id = decision.library_id and albums.album_key = decision.album_key
@@ -197,4 +242,32 @@ where decision.state = 'release' and decision.decision_source = 'automatic'
   and exists (select 1 from library.local_album_musicbrainz_leftovers leftovers
               where leftovers.library_id = decision.library_id and leftovers.album_key = decision.album_key
                 and leftovers.outcome in ('none', 'waiting'))
+on conflict do nothing;
+
+
+insert into ops.metadata_enrichment_jobs (
+  library_id, local_artist_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at,
+  created_at, updated_at)
+select distinct albums.library_id, albums.artist_id, case when albums.artist_id is null then albums.id end,
+       case when albums.artist_id is null then 'album' else 'artist' end,
+       'musicbrainz_album_releases', 'filename_evidence', 'queued', now(), now(), now()
+from library.local_album_filename_evidence evidence
+join library.local_albums albums
+  on albums.library_id = evidence.library_id and albums.album_key = evidence.album_key
+left join library.local_album_musicbrainz_releases decision
+  on decision.library_id = albums.library_id and decision.album_key = albums.album_key
+where evidence.subject_kind = 'album' and decision.decision_source is distinct from 'manual'
+on conflict do nothing;
+
+
+insert into ops.metadata_enrichment_jobs (
+  library_id, local_artist_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at,
+  created_at, updated_at)
+select distinct albums.library_id, albums.artist_id, case when albums.artist_id is null then albums.id end,
+       case when albums.artist_id is null then 'album' else 'artist' end,
+       'musicbrainz_album_releases', 'track_pairing', 'queued', now(), now(), now()
+from library.local_album_musicbrainz_releases decision
+join library.local_albums albums
+  on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+where decision.state = 'release' and decision.decision_source = 'automatic'
 on conflict do nothing;

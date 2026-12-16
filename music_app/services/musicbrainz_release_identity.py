@@ -427,7 +427,7 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
                       names: tuple[str, ...], original_year: int | None = None) -> dict[str, object] | None:
     """The release of the group, from its browse (``editions``), to choose over ``release``, or
     None. A certain fit (its tracklist and count) is required. Ranked by the better fit (every
-    track paired, then the local track order), then (fitting equally well) an edition of the
+    track paired, then the local track order, then the files' own disc and number), then (fitting equally well) an edition of the
     group's ``original_year`` (owner: the original year always comes first, even one listing no
     lengths), lengths that agree, the album's own title,
     a credit naming the album artist as tagged and then as MusicBrainz names it, the tag's year,
@@ -456,7 +456,9 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     def rank(candidate: dict[str, object], signals: set[str]) -> tuple:
         paired = pair_tracks(tracks, candidate)
         credit = fold(_credit_text(candidate.get("artist_credit")))
-        return (paired["quality"] != "ambiguous", paired["quality"] == "order_exact", paired["aligned"],
+        in_place = sum((item["release_disc"], item["release_position"]) == (item["disc_number"] or 1, item["track_number"])
+                       for item in paired["pairing"])
+        return (paired["quality"] != "ambiguous", paired["quality"] == "order_exact", paired["aligned"], in_place,
                 bool(original_year) and year_of(candidate.get("date") or dates.get(candidate["id"])) == original_year,
                 "durations" in signals,
                 _same_text_rank(album.get("title"), candidate.get("title")),
@@ -508,8 +510,34 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
     releases[best_release["id"]] = best_release
     result["release_mbid"] = best_release["id"]
     result["edition"] = {"match_quality": best["quality"], "track_pairing": best["pairing"],
-                         "track_order_differs": best["quality"] != "order_exact"}
+                         "track_order_differs": best["quality"] != "order_exact",
+                         "unpaired_release_positions": best["missing"], "track_order_cause": best["cause"],
+                         "no_matching_edition": no_matching_edition(
+                             best, tracks, {"media": [medium]} if medium and best_release is release else best_release)}
     return best_release
+
+
+def no_matching_edition(paired: dict[str, object], tracks: list[dict[str, object]],
+                        release: dict[str, object]) -> bool:
+    """The files lack some of the edition's tracks and hold others it lacks: the edition is the best
+    fit, not the album's own. Cautious: a release track no file holds (a gap) beside a file no
+    track holds, either an extra or a file at a lacking track's own place whose length is more than
+    3 s from it. A renamed file at its own place, with nothing lacking, is that track."""
+    gaps = [entry for entry in paired["missing"] if "disc_number" not in entry]
+    if not gaps:
+        return False
+    lengths = {(int(medium.get("position") or 1), int(track.get("position") or 0)): track.get("length")
+               for medium in release.get("media") or [] for track in medium.get("tracks") or []}
+    files = {(int(track.get("disc_number") or 1), int(track.get("track_number") or 0)): track.get("duration_seconds")
+             for track in tracks}
+
+    def far(entry: dict[str, object]) -> bool:
+        seconds = files.get((int(entry["disc_number"] or 1), int(entry["track_number"])))
+        length = lengths.get((entry["release_disc"], entry["release_position"]))
+        return not (seconds and length and abs(float(seconds) - float(length) / 1000) <= 3)
+
+    extras = [index for index in paired["unpaired"] if index not in paired["unconfirmed"]]
+    return bool(extras) or any(far(entry) for entry in paired["missing"] if "disc_number" in entry)
 
 
 def translated_original(tracks: list[dict[str, object]], pseudo_id: str, editions: list[dict[str, object]],

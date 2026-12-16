@@ -69,10 +69,13 @@ def test_a_release_pins_the_edition():
 
     found = verify_musicbrainz_reference(client, f"https://musicbrainz.org/release/{EDITIONS[0]}", _local(), album_title=ALBUM)
 
+    # Every pair is stored, in place here.
+    pairing = found.pop("track_pairing")
     assert found == {
         "status": "ok", "entity": "release", "title": "Album", "year": 2004, "artist_credit": CREDIT,
         "release_group_mbid": GROUP, "release_mbid": MERGED, "match_quality": "order_exact",
-        "track_pairing": [], "tracklist": {"matches": True, "local": 3, "release": 3}}
+        "tracklist": {"matches": True, "local": 3, "release": 3}}
+    assert [(item["track_number"], item["release_position"]) for item in pairing] == [(1, 1), (2, 2), (3, 3)]
     assert client.calls == [("release", EDITIONS[0])]
 
 

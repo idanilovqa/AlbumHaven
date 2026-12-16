@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from urllib.parse import parse_qs, urlparse
 
+import pytest
+
 from music_app.services.musicbrainz_release_identity import _complete
 from music_app.services.musicbrainz_track_order import pair_tracks
 from tests.py.musicbrainz_test_mirror import OK
@@ -19,6 +21,12 @@ TITLES = ["The Book of Heavy Metal", "Into the Fire", "Let Me Out", "Crusaders' 
           "The Sledge", "M.O.D.", "Unbreakable Chain", "Tired", "Chasing the Dragon", "The Mirror",
           "Only for the Night"]
 SECONDS = [262, 228, 251, 305, 219, 244, 237, 268, 276, 233, 290, 315]
+
+
+def _in_place(count):
+    """Every pair of an album whose files are the release's tracks in place, lengths equal."""
+    return [{"disc_number": 1, "track_number": number, "release_disc": 1, "release_position": number,
+             "length_delta_s": 0.0, "joined": False} for number in range(1, count + 1)]
 
 
 def _local(order=range(12), titles=TITLES):
@@ -57,12 +65,13 @@ def test_a_flat_album_of_a_multi_disc_release_keeps_every_pair_with_its_release_
                                                for number in range(1, 13)]
     local = [{**track, "disc_number": 1 if track["track_number"] <= 6 else 2,
               "track_number": (track["track_number"] - 1) % 6 + 1} for track in _local()]
-    assert pair_tracks(local, _two_discs(CHOSEN))["pairing"] == [], "disc tags already in place: nothing to store"
+    assert all(item["disc_number"] == item["release_disc"] for item in pair_tracks(local, _two_discs(CHOSEN))["pairing"]), \
+        "disc tags already in place"
 
 
-def test_the_same_order_is_order_exact_with_no_pairing_to_store():
-    assert pair_tracks(_local(), _release(CHOSEN)) == {"quality": "order_exact", "pairing": [], "aligned": 12,
-                                                       "unpaired": []}
+def test_the_same_order_is_order_exact_and_stores_every_pair_in_place():
+    assert pair_tracks(_local(), _release(CHOSEN)) == {"quality": "order_exact", "pairing": _in_place(12), "aligned": 12,
+                                                       "unpaired": [], "missing": [], "unconfirmed": [], "cause": None}
 
 
 def test_dream_evil_the_mirror_pairs_by_content_not_by_position():
@@ -77,7 +86,9 @@ def test_duration_pairs_a_track_whose_title_differs_when_it_is_unambiguous():
     titles = TITLES[:10] + ["Track 11", "Only for the Night"]
     paired = pair_tracks(_local(titles=titles), _release(CHOSEN, SWAPPED))
     assert paired["quality"] == "reordered"
-    assert {"disc_number": 1, "track_number": 11, "release_disc": 1, "release_position": 12} in paired["pairing"]
+    assert {"disc_number": 1, "track_number": 11, "release_disc": 1, "release_position": 12} in [
+        {key: item[key] for key in ("disc_number", "track_number", "release_disc", "release_position")}
+        for item in paired["pairing"]]
 
 
 def test_leftovers_that_each_fit_within_3_seconds_pair_in_order():
@@ -88,18 +99,20 @@ def test_leftovers_that_each_fit_within_3_seconds_pair_in_order():
     release = _release(CHOSEN)
     for index in (10, 11):
         release["media"][0]["tracks"][index]["length"] = seconds[21 - index] * 1000
-    assert pair_tracks(local, release) == {"quality": "order_exact", "pairing": [], "aligned": 12, "unpaired": []}
-    # The negative: a leftover 4 s off pairs with nothing; the rest stay in order.
+    paired = pair_tracks(local, release)
+    assert (paired["quality"], paired["aligned"], paired["unpaired"], paired["missing"]) == ("order_exact", 12, [], [])
+    assert [(item["track_number"], item["release_position"]) for item in paired["pairing"]] == [(n, n) for n in range(1, 13)]
+    # The negative: a leftover 4 s off pairs with nothing; the rest stay in order, it at its slot.
     local[11]["duration_seconds"] = 304
-    paired = pair_tracks(local, release, every_pair=True)
-    assert (paired["quality"], paired["unpaired"]) == ("ambiguous", [11])
+    paired = pair_tracks(local, release)
+    assert (paired["quality"], paired["unpaired"]) == ("order_exact", [11])
 
 
-def test_a_title_mismatch_with_no_duration_within_tolerance_is_ambiguous_and_keeps_its_certain_pairs():
+def test_a_title_mismatch_with_no_duration_within_tolerance_stays_unpaired_and_keeps_its_certain_pairs():
     local = _local(titles=TITLES[:10] + ["Unknown", "Only for the Night"])
     local[10]["duration_seconds"] = 100
     paired = pair_tracks(local, _release(CHOSEN))
-    assert (paired["quality"], paired["unpaired"]) == ("ambiguous", [10])
+    assert (paired["quality"], paired["unpaired"]) == ("order_exact", [10])
     assert [(item["track_number"], item["release_position"]) for item in paired["pairing"]] == [
         (number, number) for number in range(1, 13) if number != 11]
 
@@ -122,7 +135,7 @@ def test_a_near_title_never_pairs_another_part_number():
     local = [{**track, "duration_seconds": track["duration_seconds"] + (5 if index == 11 else 0)}
              for index, track in enumerate(_local(titles=titles))]
     paired = pair_tracks(local, _release(CHOSEN, titles=remote))
-    assert (paired["quality"], paired["unpaired"]) == ("ambiguous", [11])
+    assert (paired["quality"], paired["unpaired"]) == ("order_exact", [11])
     # The same part number in another spelling is the same song.
     local[11]["title"] = "Only for the Night, Pt. 1"
     assert pair_tracks(local, _release(CHOSEN, titles=remote))["quality"] == "order_exact"
@@ -238,7 +251,8 @@ def test_an_exact_order_edition_is_preferred_over_the_reordered_one_first_chosen
         _local(), _release(CHOSEN, SWAPPED), [_edition(CHOSEN, order=SWAPPED), _edition(OTHER, 15), _edition(EXACT)],
         {EXACT: _release(EXACT)})
     assert (result["release_mbid"], result["edition"]) == (
-        EXACT, {"match_quality": "order_exact", "track_pairing": [], "track_order_differs": False})
+        EXACT, {"match_quality": "order_exact", "track_pairing": _in_place(12), "track_order_differs": False,
+                "unpaired_release_positions": [], "track_order_cause": None, "no_matching_edition": False})
     assert EXACT in releases
     # One browse, then only the chosen edition's whole release.
     assert [call[0] for call in calls] == ["lookup_release_group", "release_group_editions", "lookup_release_tracklist"]
@@ -275,12 +289,14 @@ def test_a_spent_budget_keeps_the_first_choice():
 
 
 def test_an_ambiguous_album_stores_its_certain_pairs_and_the_note():
-    local = _local(titles=TITLES[:10] + ["Unknown", "Only for the Night"])
-    local[10]["duration_seconds"] = 100
+    # The first two files are swapped, and the last file's title and length are another song's:
+    # beside a moved pair, the leftover can't be placed.
+    local = _local([1, 0, *range(2, 10), 11, 10], titles=TITLES[:10] + ["Unknown", "Only for the Night"])
+    local[11]["duration_seconds"] = 100
     result, _calls, _releases = _decide(local, _release(CHOSEN), [_edition(CHOSEN)], {})
     edition = result["edition"]
     assert (edition["match_quality"], edition["track_order_differs"]) == ("ambiguous", True)
-    assert [item["track_number"] for item in edition["track_pairing"]] == [n for n in range(1, 13) if n != 11]
+    assert [item["track_number"] for item in edition["track_pairing"]] == list(range(1, 12))
 
 
 def test_only_a_certain_release_stores_its_edition_track_order():
@@ -475,15 +491,15 @@ def test_an_album_whose_files_repeat_a_place_proposes_no_order():
 def test_a_track_named_as_another_song_pairs_by_its_length_and_takes_that_title():
     titles = list(TITLES)
     titles[2], titles[3] = titles[3], titles[2]  # the files' audio is in order; two names are swapped
-    paired = pair_tracks(_local(titles=titles), _release(CHOSEN), every_pair=True)
+    paired = pair_tracks(_local(titles=titles), _release(CHOSEN))
     assert paired["quality"] == "order_exact"
     assert [(row["track_number"], row["release_position"]) for row in paired["pairing"]][2:4] == [(3, 3), (4, 4)]
 
 
-def test_a_title_pair_whose_length_fits_no_track_is_ambiguous():
+def test_a_title_pair_whose_length_fits_no_track_stays_unpaired():
     local = _local()
     local[4]["duration_seconds"] = 600
-    assert pair_tracks(local, _release(CHOSEN))["quality"] == "ambiguous"
+    assert pair_tracks(local, _release(CHOSEN))["unpaired"] == [4]
 
 
 def test_a_misnamed_track_fitting_two_lengths_is_ambiguous():
@@ -526,7 +542,7 @@ def test_a_track_whose_title_loosely_names_another_track_never_pairs_by_length_a
     titles = TITLES[:3] + ["Crusaders' Anthem (pt. I)", "Farewell"] + TITLES[5:]
     local = _local(titles=titles)
     local[4]["title"] = "Crusaders' Anthem, Pt.2"
-    assert pair_tracks(local, _release(CHOSEN, titles=titles))["quality"] == "ambiguous"
+    assert pair_tracks(local, _release(CHOSEN, titles=titles))["unpaired"] == [4]
     local[4]["title"] = "Track 5"
     assert pair_tracks(local, _release(CHOSEN, titles=titles))["quality"] == "order_exact", "no loose counterpart"
 
@@ -727,7 +743,7 @@ def test_a_title_pair_holds_within_three_percent_of_its_length_while_length_alon
     assert pair_tracks(local, _release(CHOSEN))["quality"] == "order_exact"
     # Without its title, such a track is never paired by length.
     local[3]["title"] = "Track 4"
-    assert pair_tracks(local, _release(CHOSEN))["quality"] == "ambiguous"
+    assert pair_tracks(local, _release(CHOSEN))["unpaired"] == [3]
 
 
 def test_a_track_named_like_the_first_part_of_a_joined_release_track_pairs_with_it_when_shorter():
@@ -740,14 +756,14 @@ def test_a_track_named_like_the_first_part_of_a_joined_release_track_pairs_with_
     # Longer than the joined track, it is another file.
     local = _local()
     local[11]["duration_seconds"] = SECONDS[11] + 400
-    assert pair_tracks(local, release)["quality"] == "ambiguous"
+    assert pair_tracks(local, release)["unpaired"] == [11]
     # A file that has its own same-titled release track keeps it.
     titles = TITLES[:10] + ["Only for the Night", "Only for the Night / Hidden Song"]
     release = _release(CHOSEN, titles=titles)
     release["media"][0]["tracks"][11]["length"] = (SECONDS[11] + 300) * 1000
     local = _local(titles=titles[:11] + ["Hidden Song"])
     local[10]["duration_seconds"] = SECONDS[10]
-    paired = pair_tracks(local, release, every_pair=True)
+    paired = pair_tracks(local, release)
     assert [(item["track_number"], item["release_position"]) for item in paired["pairing"]][10] == (11, 11)
 
 
@@ -921,7 +937,7 @@ def test_a_long_title_two_letters_off_pairs_where_its_length_agrees():
     # A short title a letter off is another song.
     local = _local(titles=[*TITLES[:4], "No Day", *TITLES[5:]])
     local[4]["duration_seconds"] += 5
-    assert pair_tracks(local, _release(CHOSEN))["quality"] == "ambiguous"
+    assert pair_tracks(local, _release(CHOSEN))["unpaired"] == [4]
 
 
 # Leftovers: title forms, part numbers, split and merged tracks ---------------------------------
@@ -943,7 +959,7 @@ def test_an_exactly_titled_release_track_pairs_before_a_version_in_brackets():
     release = _release(CHOSEN, titles=titles)
     for track in release["media"][0]["tracks"][10:]:
         track["length"] = 290_000
-    paired = pair_tracks(local, release, every_pair=True)
+    paired = pair_tracks(local, release)
     assert [(item["track_number"], item["release_position"]) for item in paired["pairing"][10:]] == [(11, 12), (12, 11)]
 
 
@@ -954,7 +970,7 @@ def test_two_local_files_of_one_joined_release_track_pair_with_it_together():
     release = _release(CHOSEN, titles=titles + ["unused"])
     release["media"][0]["tracks"] = release["media"][0]["tracks"][:11]
     release["media"][0]["tracks"][10]["length"] = (290 + 315) * 1000
-    paired = pair_tracks(_local(), release, every_pair=True)
+    paired = pair_tracks(_local(), release)
     assert paired["quality"] != "ambiguous" and paired["unpaired"] == []
     assert [(item["track_number"], item["release_position"]) for item in paired["pairing"][10:]] == [(11, 11), (12, 11)]
 
@@ -962,5 +978,199 @@ def test_two_local_files_of_one_joined_release_track_pair_with_it_together():
 def test_one_local_file_of_two_release_tracks_pairs_with_the_first_and_covers_the_second():
     local = _local()[:11]
     local[10].update(title="The Mirror / Only for the Night", duration_seconds=290 + 315)
-    paired = pair_tracks(local, _release(CHOSEN), every_pair=True)
+    paired = pair_tracks(local, _release(CHOSEN))
     assert paired["quality"] != "ambiguous" and paired["unpaired"] == []
+
+
+# The stored per-pair record ------------------------------------------------------------------
+
+def test_every_pair_is_recorded_with_its_length_difference_and_the_release_tracks_left_without_a_file():
+    local = _local()[:11]
+    local[3]["duration_seconds"] = SECONDS[3] + 2
+    paired = pair_tracks(local, _release(CHOSEN))
+    assert paired["quality"] == "order_exact" and len(paired["pairing"]) == 11
+    assert paired["pairing"][3] == {"disc_number": 1, "track_number": 4, "release_disc": 1, "release_position": 4,
+                                    "length_delta_s": 2.0, "joined": False}
+    assert paired["missing"] == [{"release_disc": 1, "release_position": 12}]
+
+
+def test_files_of_one_joined_release_track_are_merged_and_a_joined_file_is_split():
+    titles = [*TITLES[:10], "The Mirror / Only for the Night"]
+    release = _release(CHOSEN, titles=titles + ["unused"])
+    release["media"][0]["tracks"] = release["media"][0]["tracks"][:11]
+    release["media"][0]["tracks"][10]["length"] = (290 + 315 + 4) * 1000
+    paired = pair_tracks(_local(), release)
+    assert [(item["joined"], item["length_delta_s"]) for item in paired["pairing"][10:]] == [("merged", -4.0)] * 2
+    assert paired["missing"] == []
+
+    local = _local()[:11]
+    local[10].update(title="The Mirror / Only for the Night", duration_seconds=290 + 315)
+    paired = pair_tracks(local, _release(CHOSEN))
+    assert [(item["release_position"], item["joined"], item["length_delta_s"]) for item in paired["pairing"][10:]] \
+        == [(11, "split", 0.0)]
+    assert paired["missing"] == [], "the second song of the split file is covered"
+
+
+# Order is judged by the release positions the files pair with, never by list places -------------
+
+def _places(paired):
+    return [(item["track_number"], item["release_disc"], item["release_position"]) for item in paired["pairing"]]
+
+
+def test_a_missing_release_track_is_a_gap_and_every_later_track_is_still_in_place():
+    local = [track for track in _local() if track["track_number"] != 3]
+    paired = pair_tracks(local, _release(CHOSEN))
+    assert (paired["quality"], paired["unpaired"]) == ("order_exact", [])
+    assert paired["missing"] == [{"release_disc": 1, "release_position": 3}]
+    # The negative: the same files with two of them swapped still differ in order.
+    local[8], local[9] = {**local[9], "track_number": local[8]["track_number"]}, {**local[8], "track_number": local[9]["track_number"]}
+    assert pair_tracks(local, _release(CHOSEN))["quality"] == "reordered"
+
+
+def test_an_ordered_subset_numbered_without_the_gap_is_in_order_and_incomplete():
+    local = [{**track, "track_number": number} for number, track in
+             enumerate((track for track in _local() if track["track_number"] != 11), start=1)]
+    paired = pair_tracks(local, _release(CHOSEN))
+    assert paired["quality"] == "order_exact"
+    assert paired["missing"] == [{"release_disc": 1, "release_position": 11}]
+    assert _places(paired)[-1] == (11, 1, 12)
+
+
+def test_one_extra_local_track_after_the_release_order_is_a_local_extra_not_a_reorder():
+    local = [*_local(), {"title": "Hidden Bonus", "duration_seconds": 61, "disc_number": 1, "track_number": 13}]
+    paired = pair_tracks(local, _release(CHOSEN))
+    assert (paired["quality"], paired["unpaired"], paired["missing"]) == ("order_exact", [12], [])
+
+
+def test_a_track_left_at_the_same_slot_as_a_release_track_is_in_order_and_unconfirmed():
+    local = _local(titles=TITLES[:4] + ["Untitled Take"] + TITLES[5:])
+    local[4]["duration_seconds"] = 400
+    paired = pair_tracks(local, _release(CHOSEN))
+    assert (paired["quality"], paired["unpaired"]) == ("order_exact", [4])
+    # The release track no file confirms names the file at its slot.
+    assert paired["missing"] == [{"release_disc": 1, "release_position": 5, "disc_number": 1, "track_number": 5}]
+    # The negatives: two files left where one release track is, or a leftover beside a moved
+    # pair, cannot be placed.
+    two = [*local[:5], {"title": "Second Take", "duration_seconds": 500, "disc_number": 1, "track_number": 6},
+           *[{**track, "track_number": track["track_number"] + 1} for track in local[5:]]]
+    assert pair_tracks(two, _release(CHOSEN))["quality"] == "ambiguous"
+    assert pair_tracks(local, _release(CHOSEN, SWAPPED))["quality"] == "ambiguous"
+
+
+def test_one_disc_of_a_two_disc_release_is_in_order_with_the_other_disc_missing():
+    local = [{**track, "track_number": number} for number, track in enumerate(_local()[6:], start=1)]
+    paired = pair_tracks(local, _two_discs(CHOSEN))
+    assert paired["quality"] == "order_exact"
+    assert _places(paired) == [(number, 2, number) for number in range(1, 7)]
+    assert [item["release_disc"] for item in paired["missing"]] == [1] * 6
+
+
+def test_an_untagged_disc_beside_a_tagged_one_is_the_release_disc_it_matches_and_proposes_only_its_disc():
+    from music_app.services.musicbrainz_track_order import track_order_proposals
+
+    # The untagged files (release disc 2) sort before the tagged disc 1.
+    local = [{**track, "disc_number": None, "track_number": number} for number, track in enumerate(_local()[6:], start=1)]
+    local += [{**track, "disc_number": 1} for track in _local()[:6]]
+    paired = pair_tracks(local, _two_discs(CHOSEN))
+    assert paired["quality"] == "order_exact"
+    assert track_order_proposals(paired["pairing"], one_disc=False, in_order=True) == [
+        {"field": "disc_number", "disc_number": 0, "track_number": number, "current_value": "0", "proposed_value": "2"}
+        for number in range(1, 7)]
+    # The negative: untagged files spread over both release discs are not one disc.
+    mixed = [{**track, "disc_number": None} for track in local[:6]]
+    mixed[0], mixed[1] = {**local[6], "disc_number": None, "track_number": 1}, {**local[7], "disc_number": None, "track_number": 2}
+    assert pair_tracks(mixed + local[8:], _two_discs(CHOSEN))["quality"] != "order_exact"
+    # A tagged album in place proposes nothing.
+    assert track_order_proposals(pair_tracks(_local(), _release(CHOSEN))["pairing"], one_disc=False, in_order=True) == []
+
+
+def test_files_numbered_alphabetically_by_title_say_so():
+    order = sorted(range(12), key=lambda index: TITLES[index].casefold())
+    local = [{**track, "track_number": number} for number, track in enumerate((_local()[index] for index in order), start=1)]
+    paired = pair_tracks(local, _release(CHOSEN))
+    assert (paired["quality"], paired["cause"]) == ("reordered", "alphabetical_order")
+    # The negative: two swapped tracks are just another order.
+    assert pair_tracks(_local(SWAPPED), _release(CHOSEN))["cause"] is None
+
+
+def test_title_tags_crossed_between_files_whose_audio_is_in_place_say_so():
+    # The Mirror and Only for the Night run 290 s and 296 s: each file's audio fits its own slot,
+    # while its title names the other track (within a title pair's 3 %).
+    release = _release(CHOSEN)
+    release["media"][0]["tracks"][11]["length"] = 296_000
+    local = _local(titles=TITLES[:10] + ["Only for the Night", "The Mirror"])
+    local[11]["duration_seconds"] = 296
+    paired = pair_tracks(local, release)
+    assert (paired["quality"], paired["cause"]) == ("reordered", "titles_on_wrong_files")
+    # The negative: files whose audio moved with their titles are in another order.
+    local = _local(SWAPPED)
+    assert pair_tracks(local, _release(CHOSEN))["cause"] is None
+
+
+def test_the_decision_stores_why_a_reordered_album_differs():
+    order = sorted(range(12), key=lambda index: TITLES[index].casefold())
+    local = [{**track, "track_number": number} for number, track in enumerate((_local()[index] for index in order), start=1)]
+    result, _calls, _releases = _decide(local, _release(CHOSEN), [_edition(CHOSEN)], {})
+    assert (result["edition"]["match_quality"], result["edition"]["track_order_cause"]) == ("reordered", "alphabetical_order")
+    result, _calls, _releases = _decide(_local(), _release(CHOSEN), [_edition(CHOSEN)], {})
+    assert result["edition"]["track_order_cause"] is None
+
+
+def test_a_song_on_two_discs_pairs_with_the_copy_at_its_own_place_before_a_closer_length():
+    # Disc 2 repeats "The Sledge" a second closer to the file's length; disc 1 holds it at track 6.
+    release = _two_discs(CHOSEN)
+    release["media"][1]["tracks"].append({"position": 7, "title": "The Sledge", "length": (SECONDS[5] + 1) * 1000,
+                                          "artist_credit": []})
+    local = [{**track, "duration_seconds": track["duration_seconds"] + (1 if index == 5 else 0)}
+             for index, track in enumerate(_local())]
+    local = [{**track, "disc_number": 1 if track["track_number"] <= 6 else 2,
+              "track_number": (track["track_number"] - 1) % 6 + 1} for track in local]
+    paired = pair_tracks(local, release)
+    assert (paired["quality"], _places(paired)[5]) == ("order_exact", (6, 1, 6))
+
+
+def test_of_editions_in_the_files_order_the_one_whose_numbers_are_the_files_own_wins():
+    # The first chosen edition opens with an intro no file holds, so every track sits one place on.
+    def with_intro(release):
+        tracks = release["media"][0]["tracks"]
+        release["media"][0]["tracks"] = [{"position": 1, "title": "Intro", "length": 60_000, "recording_id": "intro"},
+                                         *[{**track, "position": track["position"] + 1} for track in tracks]]
+        release["media"][0]["track_count"] = 13
+        return release
+
+    chosen = with_intro(_release(CHOSEN))
+    result, _calls, _releases = _decide(_local(), chosen, [with_intro(_edition(CHOSEN)), _edition(EXACT, date="2005")],
+                                        {EXACT: _release(EXACT)})
+    assert (result["release_mbid"], result["edition"]["match_quality"]) == (EXACT, "order_exact")
+    # The negative: with no edition in place, the first chosen stays, in order with a gap.
+    result, _calls, _releases = _decide(_local(), chosen, [with_intro(_edition(CHOSEN))], {})
+    assert (result["release_mbid"], result["edition"]["unpaired_release_positions"]) == (
+        CHOSEN, [{"release_disc": 1, "release_position": 1}])
+
+
+def _with_extra(local):
+    return [*local, {"title": "Hidden Extra", "duration_seconds": 61, "disc_number": 1,
+                     "track_number": len(local) + 1}]
+
+
+def _another_at_six(local):
+    return [{**track, "title": "Another Song", "duration_seconds": 100} if track["track_number"] == 6 else track
+            for track in local]
+
+
+@pytest.mark.parametrize(("local", "unmatched"), [
+    # Files lack two of the edition's tracks and hold one it lacks: the best fit, marked.
+    (_with_extra(_local(range(10))), True),
+    # A lacking track's place holds a file of another length, and another track is lacking.
+    (_another_at_six(_local(range(11))), True),
+    # Only lacking tracks, only an extra file, or a renamed file at a lacking track's own place
+    # (even of another length, with nothing else lacking): an edition.
+    (_local(range(10)), False), (_with_extra(_local()), False),
+    (_local(titles=[*TITLES[:5], "Renamed Here", *TITLES[6:]]), False),
+    (_another_at_six(_local()), False),
+])
+def test_files_that_lack_edition_tracks_and_hold_others_keep_the_best_fit_marked_as_no_matching_edition(
+        local, unmatched):
+    result, _calls, _releases = _decide(local, _release(CHOSEN), [_edition(CHOSEN)], {})
+    assert result["release_mbid"] == CHOSEN
+    assert result["edition"]["no_matching_edition"] is unmatched

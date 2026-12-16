@@ -75,7 +75,8 @@ def test_a_found_album_names_every_pair_of_local_and_discogs_tracks():
     assert "track_list" in found["signals"]
     assert found["track_pairing"] == [
         {"disc_number": 1, "track_number": number, "release_disc": 1, "release_position": number,
-         "position": f"A{number}"} for number in (1, 2, 3)]
+         "length_delta_s": pair["length_delta_s"], "joined": False, "position": f"A{number}"}
+        for number, pair in zip((1, 2, 3), found["track_pairing"])]
 
 
 def test_a_reordered_album_pairs_each_local_track_with_its_discogs_track():

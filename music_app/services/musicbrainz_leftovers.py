@@ -40,7 +40,9 @@ def album_leftovers(album: dict[str, object], release: dict[str, object], artist
     paired = pair_tracks(tracks, release)
     release_seconds = sum((track.get("length") or 0) / 1000 for medium in release.get("media") or []
                           for track in medium.get("tracks") or [])
-    unpaired = [tracks[index] for index in paired["unpaired"] if not _whole_release(tracks[index], release_seconds)]
+    # A file left at a release track's slot is that track, unconfirmed: never an extra.
+    unpaired = [tracks[index] for index in paired["unpaired"]
+                if index not in paired["unconfirmed"] and not _whole_release(tracks[index], release_seconds)]
     leftover = {id(track) for track in unpaired}
     unpaired += [copy for copy, song in album.get("copies") or () if id(song) in leftover]
     sets: dict[str, list[dict[str, object]]] = {}

@@ -48,9 +48,10 @@ def library():
         def album(key: str, *, title: str, artist_name: str | None, folder: str,
                   files: list[tuple[str, str]], cue_source: str | None = None) -> None:
             artist_id = artist(artist_name)
-            row = connection.execute("""insert into library.local_albums (library_id,artist_id,album_key,title)
-                values(%s,%s,%s,%s) returning id, album_key""",
-                (library_id, artist_id, f"{token}-{key}", title)).fetchone()
+            # Several fixtures share an artist and title; each is its own edition, as separate releases are.
+            row = connection.execute("""insert into library.local_albums (library_id,artist_id,album_key,title,metadata)
+                values(%s,%s,%s,%s,%s) returning id, album_key""",
+                (library_id, artist_id, f"{token}-{key}", title, Jsonb({"edition": key}))).fetchone()
             albums[key] = dict(row)
             for number, (file_name, track_title) in enumerate(files, start=1):
                 track_id = connection.execute("""insert into library.local_tracks
@@ -82,7 +83,7 @@ def library():
               folder="New 2\\Example Band — 1999 — Harbour Lights",
               files=[("Harbour Lights.mp3", "Harbour Lights"), ("Evening Set.mp3", "Evening Set"),
                      ("Low Tide.mp3", "Low Tide")])
-        album("cue image", title="Harbour Lights", artist_name="Example Band", folder="Example Band\\Harbour Lights",
+        album("cue image", title="", artist_name="Example Band", folder="Example Band\\Harbour Lights",
               files=[("Example Band - Harbour Lights.flac", "Example Band - Harbour Lights"),
                      (f"cue:{token}-1", "Opening"), (f"cue:{token}-2", "Track 02")],
               cue_source="Example Band - Harbour Lights.flac")
@@ -211,3 +212,28 @@ def test_a_lone_disc_image_gives_its_folder_but_no_track_name():
     row = _evidence({"album_key": "k", "album_title": "", "artist_name": "Example Band"}, files)
     assert (row["state"], row["parsed_album"], row["parsed_year"], row["tracks"]) == \
         ("parsed", "Harbour Lights", 1999, [])
+
+
+def test_an_album_job_refreshes_its_own_albums_file_name_evidence_before_matching(library):
+    # An album with no local artist is matched by an album job: its file names are read first,
+    # as an artist job reads its artist's albums.
+    from music_app.services.musicbrainz_release_identity_postgres import (
+        JOB_KIND,
+        MusicBrainzReleaseIdentityPostgresRepository,
+    )
+
+    setup_url, library_id, albums = library
+    with isolatedPostgres._connect(setup_url) as connection:
+        job_id = connection.execute(
+            "insert into ops.metadata_enrichment_jobs (library_id, local_album_id, target_kind, job_kind, reason,"
+            " state, lease_owner, lease_expires_at, next_attempt_at, created_at, updated_at)"
+            " values (%s, %s, 'album', %s, 'test', 'leased', 'w', now() + interval '5 minutes', now(), now(), now())"
+            " returning id", (library_id, albums["unparsed"]["id"], JOB_KIND)).fetchone()["id"]
+        connection.commit()
+    repository = MusicBrainzReleaseIdentityPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    repository.load_context(job_id=job_id, worker_id="w")
+    with isolatedPostgres._connect(setup_url) as connection:
+        rows = filename_evidence(connection, library_id, [albums[key]["album_key"] for key in albums])
+    # The job's own album only.
+    assert set(rows) == {albums["unparsed"]["album_key"]}

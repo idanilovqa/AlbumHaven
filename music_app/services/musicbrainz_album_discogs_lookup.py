@@ -18,13 +18,18 @@ from datetime import datetime, timedelta, timezone
 
 from music_app.services.musicbrainz_discogs_fallback import (
     job_retry_delay,
+    pair_discogs_tracks,
     refresh_certain_release,
     search_certain_release,
 )
 
 # A search and two releases for each of the two names and for the title alone: nine requests (a
-# release found before 0405 kept it whole costs one more, fetched again by its id).
+# release found before 0405 kept it whole costs one more, fetched again by its id). An album whose
+# files follow no MusicBrainz edition's order costs the master's versions and up to
+# MAX_ORDER_VERSIONS of them more.
 MAX_ALBUMS_PER_JOB = 20
+MAX_ORDER_VERSIONS = 6
+_NOT_AUDIO = ("dvd", "blu-ray", "vhs", "video")
 
 
 def lookup_album(album: dict[str, object], *, discogs) -> dict[str, object]:
@@ -32,7 +37,52 @@ def lookup_album(album: dict[str, object], *, discogs) -> dict[str, object]:
     MusicBrainz names are searched first; then the title alone, for a release Discogs credits
     in another script, which counts only when its credit names the local artist. A release
     found before it was kept whole (``known_release_id``) is fetched again by its id, and
-    searched for only when the album no longer certainly is it."""
+    searched for only when the album no longer certainly is it. An album whose files follow no
+    MusicBrainz edition's order (``order_differs``) also gets ``order_release_id``: the found
+    release, or a version of its master, in the files' order (``order_source``), or None."""
+    result = _find_release(album, discogs=discogs)
+    if result["classification"] != "found" or not album.get("order_differs"):
+        return result
+    order = order_source(album, result["album"], discogs=discogs)
+    if order["classification"] != "complete":
+        return order
+    return {**result, "album": {**result["album"], "order_release_id": order["release_id"]}}
+
+
+def order_source(album: dict[str, object], found: dict[str, object], *, discogs) -> dict[str, object]:
+    """The Discogs release the local files follow the order of: the found release, else the
+    first of up to MAX_ORDER_VERSIONS audio versions of its master, by the matcher's own pairing.
+    A release counts when the files keep its order and every one of its tracks pairs (more local
+    files, such as a bonus track, are allowed). ``release_id`` None when none does; a one-disc
+    match is never compared. Or why Discogs did not answer."""
+    if found.get("disc_position") is not None:
+        return {"classification": "complete", "release_id": None}
+    if _in_local_order(album, found.get("tracks") or []):
+        return {"classification": "complete", "release_id": int(found["discogs_release_id"])}
+    if not found.get("discogs_master_id"):
+        return {"classification": "complete", "release_id": None}
+    listed = discogs.master_versions(int(found["discogs_master_id"]))
+    if listed["classification"] != "complete":
+        return listed
+    versions = [version["id"] for version in listed["versions"] if version["id"] != found["discogs_release_id"]
+                and not any(word in version["format"].casefold() for word in _NOT_AUDIO)]
+    for version in versions[:MAX_ORDER_VERSIONS]:
+        looked_up = discogs.release(version)
+        if looked_up["classification"] == "not_found":
+            continue
+        if looked_up["classification"] != "complete":
+            return looked_up
+        if _in_local_order(album, looked_up["release"]["tracks"]):
+            return {"classification": "complete", "release_id": version}
+    return {"classification": "complete", "release_id": None}
+
+
+def _in_local_order(album: dict[str, object], tracks: list[dict[str, object]]) -> bool:
+    paired = pair_discogs_tracks(album.get("tracks") or [], tracks) if tracks else None
+    return bool(paired) and paired["quality"] == "order_exact" and not paired["missing"]
+
+
+def _find_release(album: dict[str, object], *, discogs) -> dict[str, object]:
     if album.get("known_release_id"):
         result = refresh_certain_release(album, release_id=int(album["known_release_id"]), discogs=discogs)
         if result["classification"] != "not_found":

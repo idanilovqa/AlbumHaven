@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.115 - 2026-12-15
+
+- On a phone, the Hoard and New Arrival badges on Album Details sit on the cover's top-left corner, as they do on the web, instead of its bottom-left.
+
 ## 0.12.112 - 2026-12-15
 
 - Tests only, no change to the app: each pytest process now freezes what test collection leaves alive (about 525,000 objects) before the first test, so full garbage collections no longer rescan them. On a three-worker CI shard those collections paused a worker for up to 1.5 s, and up to 2.9 s within three seconds, inside tests with tight time budgets; the cover lookup test that checks a request uses its remaining 3-second budget failed once that way. With the freeze the longest pause fell to 0.7 s, and the time tests spent paused by about two thirds. No budget, timeout or assertion changed.

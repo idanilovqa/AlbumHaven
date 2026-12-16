@@ -377,8 +377,10 @@ color: var(--ui-metadata-pill-gold-ink);
 /* Pill list: compact pills on one line, at most four whole ones, then a "…" pill (fitMetadataPillLists hides what
    does not fit; a lone first pill ellipsizes). "…" opens the rest in a popover anchored to the list in the
    surface's own colour, over its neighbours, so the card or header never changes size. */
-/* The list takes its line's free width (in a flex row too), which is the width its fit fills. */
-.ui-metadata-pill-list { position: relative; display: flex; flex: 1 1 0; flex-wrap: nowrap; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
+.ui-metadata-pill-list { position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
+/* A list whose rest opens above (a card's own genre line) takes the line's free width, so the rest opens as wide as
+   the line; one whose rest opens below sits among other header items at its own width. */
+.ui-metadata-pill-list[data-metadata-pill-side="above"] { flex: 1 1 0; }
 .ui-metadata-pill-list > .ui-metadata-pill { flex: none; }
 /* Shrinks only once fitted, so the fit reads every pill's own width. */
 .ui-metadata-pill-list[data-metadata-pill-shown] > .ui-metadata-pill:first-child { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

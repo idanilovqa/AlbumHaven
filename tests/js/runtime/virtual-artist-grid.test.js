@@ -6638,7 +6638,7 @@ test('gallery cover activation shows a cover the startup preview decoded and sti
   const preview = image('preview');
   const other = image('other');
 
-  virtualGrid.activateGalleryCoverImages({ querySelectorAll: () => [preview, other] });
+  virtualGrid.activateGalleryCoverImages({ querySelectorAll: (selector) => (selector.startsWith('img') ? [preview, other] : []) });
 
   assert.equal(preview.getAttribute('src'), 'http://127.0.0.1/cover/preview');
   assert.equal(preview.getAttribute('data-gallery-cover-src') || null, null);

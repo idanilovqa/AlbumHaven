@@ -6433,14 +6433,15 @@ function buildMetadataPillListHtml(values, { side = 'above', className = '' } = 
 function fitMetadataPillLists(root) {
   if (!root?.querySelectorAll) return;
   const plans = Array.from(root.querySelectorAll('[data-metadata-pill-list]:not([data-metadata-pill-shown])')).map((list) => {
-    const width = list.clientWidth;
+    // Fractional widths: a list sized to its own pills must still fit them all.
+    const width = list.getBoundingClientRect().width;
     if (!width) return null;
     const pills = Array.from(list.children).filter((child) => child.classList.contains('ui-metadata-pill') && !child.hasAttribute('data-metadata-pill-more'));
     const more = list.querySelector(':scope > [data-metadata-pill-more]');
     const total = JSON.parse(list.dataset.metadataPillValues || '[]').length;
     const gap = parseFloat(getComputedStyle(list).columnGap) || 0;
-    const moreWidth = more ? (more.hidden ? 0 : more.offsetWidth) : 0;
-    const widths = pills.map((pill) => pill.offsetWidth);
+    const moreWidth = more ? (more.hidden ? 0 : more.getBoundingClientRect().width) : 0;
+    const widths = pills.map((pill) => pill.getBoundingClientRect().width);
     return { list, pills, more, total, gap, moreWidth: moreWidth || (more ? 18 : 0), widths, width };
   }).filter(Boolean);
   plans.forEach(({ list, pills, more, total, gap, moreWidth, widths, width }) => {
@@ -6449,7 +6450,7 @@ function fitMetadataPillLists(root) {
     for (let index = 1; index < widths.length; index += 1) {
       used += gap + widths[index];
       const restWidth = index + 1 < total ? gap + moreWidth : 0;
-      if (used + restWidth > width) break;
+      if (used + restWidth > width + 0.5) break;
       shown = index + 1;
     }
     pills.forEach((pill, index) => { pill.hidden = index >= shown; });

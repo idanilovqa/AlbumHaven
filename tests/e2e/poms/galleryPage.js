@@ -1682,6 +1682,15 @@ export class GalleryPage extends BasePage {
     };
   }
 
+  // The gallery has applied a /view-data answer at least as new as this library revision (a save's
+  // inventory_mutation_revision), so work started now is not overtaken by that save's refresh.
+  async waitForAppliedInventoryRevision(revision, options = {}) {
+    await this.waitForPageCondition((expected) => (
+      typeof state !== 'undefined'
+      && Number(state.ui?.appliedViewInventoryMutationRevision || 0) >= expected
+    ), { timeout: options.timeout || 30000 }, Number(revision));
+  }
+
   async waitForFirstDecodedVisibleCover(options = {}) {
     await this.waitForPageCondition(hasFirstDecodedVisibleGalleryCover, {
       timeout: options.timeout || 10000,

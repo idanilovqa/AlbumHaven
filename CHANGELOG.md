@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.117 - 2026-12-15
+
+- Gallery cards that overlap while you pinch to change their size now pass behind or over one another whole. Before, the problem alert, source icons and release year of a card behind could show through the card in front of it, and pieces of two cards looked cut into each other. A card whose alert is expanded still comes in front of its neighbours.
+
 ## 0.12.116 - 2026-12-15
 
 - The Android app no longer keeps showing the previous build's pages after a deploy. It still opens its saved copy at once, but when the server's first data names a newer build, the app drops pages saved under older builds and reloads the screen once from the server, which saves the new page. Before, the Home page the app opens on a start was replaced only once it was a week old, so a deploy could stay invisible in the app for up to seven days, even after force-stopping it.

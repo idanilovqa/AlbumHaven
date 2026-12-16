@@ -1042,10 +1042,12 @@ def _build_view_data_payload(request: Request) -> dict[str, object] | JSONRespon
         return _build_transient_scan_view_payload(request, browse_state)
 
     if _is_postgres_root_artist_tree_request(request):
-        # The root page's first screen carries only the tree's first rows; the whole tree follows from here.
+        # The root page's first screen carries only the tree's first rows; the whole tree follows from here. Like
+        # the page, it serves a header an edit has moved the generation past: a keyed republish moves no publication
+        # revision, so a tree waiting on one would never ask again (FTC-GALLERY-NAV-035, run 49860196863).
         try:
             payload = PostgresLibraryBrowseRepository(_app_config(request)).build_projected_root_sidebar_payload(
-                query_params=request.query_params,
+                query_params=request.query_params, allow_stale=True,
             )
         except GalleryProjectionPending as pending:
             return _root_tree_pending_response(pending)

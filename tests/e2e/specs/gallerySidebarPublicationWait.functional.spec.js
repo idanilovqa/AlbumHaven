@@ -53,7 +53,8 @@ test('FTC-GALLERY-PUBLICATION-001 an artist opened before its gallery is publish
     expect(pending.status).toBe(503);
     missed = pending.body.publication_revision;
     expect(typeof missed, 'The pending answer names the publication it missed.').toBe('string');
-    expect(await navigationPanelActions.readSidebarArtistNames()).toEqual([]);
+    // The selected page lists its artist alone until the library's tree is published (as FTC-GALLERY-STARTUP-005Q).
+    expect(await navigationPanelActions.readSidebarArtistNames()).toEqual([ARTIST]);
   });
 
   await stepLogger.step('Status polls reporting that publication ask nothing', async () => {

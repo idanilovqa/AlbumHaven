@@ -1656,7 +1656,7 @@ class PostgresLibraryBrowseRepository:
             # never a recount of every file (2-6 s). Like the page, it serves a header an edit has moved the
             # generation past until the journal's owner republishes it; a scope not yet published answers
             # pending until startup, a scan, the watcher or a save publishes it (6.5).
-            projected_sidebar = _load_root_tree_projection(connection, view_state)
+            projected_sidebar = _load_root_tree_projection(connection, view_state, allow_stale=True)
             relation_alias_maps = self._load_keyed_alias_maps(connection=connection)
             root_alias_to_canonical = _root_alias_view(relation_alias_maps)
             support_state = self._inventory_repository.load_support_state(
@@ -1776,12 +1776,14 @@ class PostgresLibraryBrowseRepository:
         self,
         *,
         query_params: Mapping[str, object] | None = None,
+        allow_stale: bool = False,
     ) -> dict[str, object]:
         with self._browse_connection_context() as connection:
             connection.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
             )
-            artists_sidebar, album_count = _load_root_tree_projection(connection, _root_sidebar_view_state(query_params))
+            artists_sidebar, album_count = _load_root_tree_projection(
+                connection, _root_sidebar_view_state(query_params), allow_stale=allow_stale)
         return {
             "artists_sidebar": artists_sidebar,
             "artist_count": len(artists_sidebar),
@@ -9723,16 +9725,15 @@ def _utility_problem_ignore_payload(row_payload: Mapping[str, object]) -> dict[s
     }
 
 
-def _load_root_tree_projection(connection, view_state):
-    """The scope's published artist tree and album count. Like the page, a header an edit has moved the generation
-    past still answers until its owner republishes it: a keyed republish moves no publication revision, so a tree
-    waiting on one would never ask again (FTC-GALLERY-NAV-035, run 49860196863). Only a scope never published
-    raises GalleryProjectionPending, with the publication revision of the same snapshot; its owners (startup,
-    scans, the watcher, saves) publish it, a request never does (6.5)."""
+def _load_root_tree_projection(connection, view_state, *, allow_stale=False):
+    """The scope's published artist tree and album count. A scope not yet published raises GalleryProjectionPending
+    with the publication revision of the same snapshot; its owners (startup, scans, the watcher, saves) publish it,
+    a request never does (6.5). With ``allow_stale``, as for the page, a header an edit has moved the generation past
+    still answers until its owner republishes it."""
     from music_app.services.gallery_projection_postgres import gallery_projection_context, load_gallery_projection_sidebar
 
     context = gallery_projection_context(connection)
-    tree = load_gallery_projection_sidebar(connection, view_state, context=context, allow_stale=True)
+    tree = load_gallery_projection_sidebar(connection, view_state, context=context, allow_stale=allow_stale)
     if tree is None:
         raise GalleryProjectionPending(
             "Gallery is being prepared.", publication_revision=context["publication_revision"] if context else None)

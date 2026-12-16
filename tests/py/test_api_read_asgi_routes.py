@@ -2643,8 +2643,9 @@ def test_asgi_root_artist_tree_answers_the_projected_tree_alone(monkeypatch, pen
         def __init__(self, _config):
             pass
 
-        def build_projected_root_sidebar_payload(self, *, query_params=None):
+        def build_projected_root_sidebar_payload(self, *, query_params=None, allow_stale=False):
             assert query_params.getlist("category") == ["main_library", "hoard"], "the page's own root view"
+            assert allow_stale, "the deferred tree serves the published header an edit has moved past"
             if pending:
                 raise asgi_read_routes.GalleryProjectionPending("Gallery is being prepared.", publication_revision=7)
             return {"artists_sidebar": tree, "artist_count": 1, "album_count": 3,

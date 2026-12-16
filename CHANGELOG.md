@@ -1,8 +1,36 @@
 # Changelog
 
-## 0.12.102 - 2026-12-15
+## 0.12.120 - 2026-12-15
 
 - A seek while the network is gone now moves the song to the new place even if the song was still waiting to reopen at an earlier place. Before, if the connection dropped while a song was starting and you then paused and sought far ahead, the head showed the new place, but when the network came back and you pressed Play, the song reopened at the old place or stayed silent. Now the waiting song opens at the place you sought to. Preparing a new connection also no longer drops a song that is waiting for it.
+
+## 0.12.115 - 2026-12-15
+
+- On a phone, the Hoard and New Arrival badges on Album Details sit on the cover's top-left corner, as they do on the web, instead of its bottom-left.
+
+## 0.12.112 - 2026-12-15
+
+- Tests only, no change to the app: each pytest process now freezes what test collection leaves alive (about 525,000 objects) before the first test, so full garbage collections no longer rescan them. On a three-worker CI shard those collections paused a worker for up to 1.5 s, and up to 2.9 s within three seconds, inside tests with tight time budgets; the cover lookup test that checks a request uses its remaining 3-second budget failed once that way. With the freeze the longest pause fell to 0.7 s, and the time tests spent paused by about two thirds. No budget, timeout or assertion changed.
+
+## 0.12.111 - 2026-12-15
+
+- A library scan now splits a track artist tag into separate artists by the same rule a tag edit and the track display already use. "Transatlantic; Neal Morse" on a Transatlantic album credits Transatlantic and Neal Morse, not one artist named "Transatlantic; Neal Morse"; "Owner feat. Guest" and "Owner / Guest" split only when Owner is the album artist; repeated names are credited once. A tag with several separate values keeps them in order. Albums already in the library change only when their files are read again (a changed file, an artist tag edit, or a Full Rescan); nothing is rewritten on update.
+
+## 0.12.106 - 2026-12-15
+
+- Two background checks no longer look past this library's own database on its Postgres server. A waiting Ignore no longer stays unstarted while some other database on the same server holds a lock with the same key; the "stuck" clock starts as soon as this library is free. Loose Tracks no longer re-reads tracks at the next start because a transaction was open in another database while the store was built. Production keeps one Album Haven database per server, so this mattered on servers that hold more than one database, such as test servers or a production copy kept beside production.
+
+## 0.12.105 - 2026-12-15
+
+- Tests only, no change to the app: the selected-artist performance test that counts gallery requests during an artist selection now waits, when the app's start-up work is still running, until it finishes and then loads the library again before it starts. It shares its app with the stale-projection test before it. When that test failed early, it skipped its own wait for the projection rebuild, so the rebuild was still running here, and the gallery refresh that follows a rebuild landed in the measured selection as a second request.
+
+## 0.12.101 - 2026-12-15
+
+- CI only, no change to the app: the pull-request pipeline runs the Python tests in eight shards of three parallel pytest workers each, instead of twelve one-at-a-time shards, so the suite can grow without adding shards. Each worker after the first has a Postgres server of its own (a copy of the job's migrated databases on its own port) and its own cluster for the dedicated empty-database tests, because locks, the snapshot horizon and autovacuum are shared across a server. Measured on run 49520644147, the slowest job took 10.0 minutes. Every test still runs exactly once, none runs serially, and no timeout or time budget changed. A test still running after 60 seconds is now named with its stack by a report that cannot crash the test process, in place of faulthandler's timed every-thread dump; faulthandler still reports real crashes.
+
+## 0.12.100 - 2026-12-15
+
+- Tests only, no change to the app: the Album Details test that marks an album as a version now waits after enlarging the window until the gallery has finished re-laying out its cards before it right-clicks a card. That re-layout happens a moment after the window changes size and shifts the gallery's scroll position, and any scroll closes an open context menu. When the test was faster than the re-layout, the menu it had just opened closed again, and the test failed after waiting three minutes for "Mark as a version".
 
 ## 0.12.99 - 2026-12-15
 

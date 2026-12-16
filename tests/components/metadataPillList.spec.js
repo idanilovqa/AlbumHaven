@@ -174,3 +174,26 @@ test('phone cards line their genre rows up whether or not a card has a source ic
   await expect(cards.nth(0).getByRole('button', { name: 'Show all 17 genres' })).toBeVisible();
   await page.screenshot({ path: 'test-results/metadata-pill-list-phone-cards.png' });
 });
+
+test('on a phone card taller than its card, "…" keeps the rest inside the card and lets it scroll to the last genre', async ({ page }) => {
+  await mount(page, { width: 390, height: 844, phone: true });
+  await mountCards(page, [
+    { title: 'Debut', artist: 'Avlen', year: '1993', genres: GENRES, rating: 4 },
+    { title: 'Post', artist: 'Avlen', year: '1995', genres: GENRES.slice(0, 3), sourceCategories: ['hoard'] },
+  ], { columns: 3, cardWidth: 112 });
+  const debut = page.locator('section.album-card').nth(0);
+  await debut.getByRole('button', { name: 'Show all 17 genres' }).click();
+  const popover = debut.locator('.ui-metadata-pill-popover');
+  await expect(popover).toBeVisible();
+  const [card, open] = [await box(debut), await box(popover)];
+  expect(open.y).toBeGreaterThanOrEqual(card.y);
+  expect(open.bottom).toBeLessThanOrEqual(card.bottom);
+  // Every genre not on the line is in the popover, and the last one can be scrolled into view inside the card.
+  const shown = Number(await debut.locator('[data-metadata-pill-list]').getAttribute('data-metadata-pill-shown'));
+  await expect(popover.locator('.ui-metadata-pill')).toHaveCount(GENRES.length - shown);
+  const last = popover.locator('.ui-metadata-pill').last();
+  await last.scrollIntoViewIfNeeded();
+  const lastBox = await box(last);
+  expect(lastBox.y).toBeGreaterThanOrEqual(card.y);
+  expect(lastBox.bottom).toBeLessThanOrEqual(card.bottom);
+});

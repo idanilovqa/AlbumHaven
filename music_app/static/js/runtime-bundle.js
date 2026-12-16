@@ -6468,6 +6468,17 @@ function closeMetadataPillPopover(list) {
 }
 
 // "…" opens the values the line does not show; a second press, Escape or a press outside closes them.
+// The rest opens inside whatever clips the list (a card hides its overflow): it is never taller than the room between
+// the list and that edge, and scrolls when it holds more.
+function fitMetadataPillPopover(list, popover) {
+  let clip = list.parentElement;
+  while (clip && clip !== document.body && getComputedStyle(clip).overflowY === 'visible') clip = clip.parentElement;
+  const edge = clip && clip !== document.body ? clip.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+  const own = list.getBoundingClientRect();
+  const room = Math.floor(popover.dataset.side === 'below' ? edge.bottom - own.bottom - 8 : own.top - edge.top - 8);
+  if (popover.getBoundingClientRect().height > room) popover.style.maxHeight = `${Math.max(room, 24)}px`;
+}
+
 function toggleMetadataPillPopover(button) {
   const list = button?.closest?.('[data-metadata-pill-list]');
   if (!list) return;
@@ -6481,6 +6492,7 @@ function toggleMetadataPillPopover(button) {
   popover.setAttribute('aria-label', 'More genres');
   popover.innerHTML = values.slice(shown).map((value) => metadataPillHtml(value, list.dataset.metadataPillTone || 'gold')).join('');
   list.append(popover);
+  fitMetadataPillPopover(list, popover);
   button.setAttribute('aria-expanded', 'true');
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(popover, () => closeMetadataPillPopover(list), { anchor: button });
 }

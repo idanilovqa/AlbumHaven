@@ -27,3 +27,34 @@ def test_counting_window_returns_only_statements_run_inside_it(monkeypatch):
     background.execute("set local statement_timeout = 2000")
 
     assert counts.sql_statements == 1
+
+
+def test_counting_window_holds_the_gallery_projection_work_it_queues_until_it_ends(monkeypatch):
+    """The relation drain a save queues is its own entry. It once raced the counted request, so part of it was
+    counted into the route, a few rows more or fewer on each run; it now waits until the window has closed."""
+    import threading
+
+    from music_app.services import gallery_projection_postgres, postgres_connections, tag_edit_catch_up
+
+    @contextmanager
+    def lease(*_args, **_kwargs):
+        yield _Connection()
+
+    drained = threading.Event()
+
+    def drain(_config, **_kwargs):
+        with postgres_connections._lease_connection() as connection:
+            connection.execute("set local statement_timeout = 1000")
+        drained.set()
+
+    monkeypatch.setattr(postgres_connections, "_lease_connection", lease)
+    monkeypatch.setattr(tag_edit_catch_up, "retry_waiting_catch_ups", lambda: None)
+    monkeypatch.setattr(gallery_projection_postgres, "drain_journaled_relations", drain)
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://counting-window-test/held"}
+    counts = OperationCounts()
+    with counting_postgres(monkeypatch, counts):
+        gallery_projection_postgres.queue_journaled_relation_drain(config)
+        assert not drained.wait(timeout=1), "the queued drain ran inside the counted window"
+
+    assert drained.wait(timeout=30), "the held drain never ran after the window"
+    assert counts.sql_statements == 0

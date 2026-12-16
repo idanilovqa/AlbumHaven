@@ -27,13 +27,15 @@ class _ScanCountingConnection(CountingConnection):
 def counting_postgres(monkeypatch, counts: OperationCounts):
     """Counts statements, rows and scanned table rows on every Postgres connection used inside the block.
 
-    `counts` holds what ran inside the block only. Background work the block queued (the journaled relation
-    drain) can keep running on a connection it leased inside the block; its later statements go to a window
-    that has closed, never to `counts`.
+    `counts` holds what the block itself ran. The gallery projection work it queues (the journaled relation
+    drain and the full refresh, each its own entry) is held until the block ends and queued then, so none of its
+    statements land in `counts` however the threads are timed. Before, the drain raced the request and part of
+    it was counted, a few rows more or fewer on each run. Other work on the cache-write executor still runs:
+    a save's finalize waits on its own cache write there, and that write is the route's.
     """
     import psycopg
 
-    from music_app.services import postgres_connections
+    from music_app.services import gallery_projection_postgres, postgres_connections
 
     lease, connect = postgres_connections._lease_connection, psycopg.connect
     window = OperationCounts()
@@ -46,14 +48,22 @@ def counting_postgres(monkeypatch, counts: OperationCounts):
     def counted_connect(*args, **kwargs):
         return _ScanCountingConnection(connect(*args, **kwargs), window, scan_rows=True)
 
+    queue, held = gallery_projection_postgres._queue, []
+
+    def held_queue(*args, **kwargs):
+        held.append((args, kwargs))  # None is what _queue answers when the slot is already taken
+
     try:
         with monkeypatch.context() as patch:
             patch.setattr(postgres_connections, "_lease_connection", counted_lease)
             patch.setattr(psycopg, "connect", counted_connect)
+            patch.setattr(gallery_projection_postgres, "_queue", held_queue)
             yield counts
     finally:
         for field in fields(OperationCounts):
             counts.count(field.name, getattr(window, field.name))
+        for args, kwargs in held:
+            queue(*args, **kwargs)
 
 
 def settle_background_writes(*, rounds: int = 5) -> None:

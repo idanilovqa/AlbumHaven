@@ -4978,7 +4978,8 @@ test('playing a stopped restored CUE track gets its segment reference before the
 
 // A reloaded page restores its song paused, and that open waits on its reference, decoders and rate. A Play
 // before it opened has no stream to resume: a resume there showed Pause and stayed silent (hosted
-// FTC-PLAYER-031). The song starts afresh at its saved place, also while the claim is still being asked.
+// FTC-PLAYER-031). The song starts afresh at its saved place, also while the claim is still being asked. The
+// engine reads 0 until that open, so the place is the one the restore kept (hosted FTC-PLAYER-038 heard 0.06 s).
 for (const [title, claim] of [
   ['Play before a restored song opened starts it at its saved place', true],
   ['Play before a restored song opened starts it once the claim is granted, without an early resume', null],
@@ -4990,14 +4991,14 @@ for (const [title, claim] of [
       state: {
         player: {
           current: track, listenSession: null, loopActive: false, loopStart: 0, loopEnd: 30, saveBusy: false,
-          waveform: { renderToken: 0 },
+          waveform: { renderToken: 0 }, restoredPlace: { path: 'cue:four', seconds: 3.5 },
         },
         utility: {
           loops: [], loopsLoaded: false, selectedLoopId: '', selectedLoopGroupKey: '',
           selectedLoopDetailMode: '', activeTab: '',
         },
       },
-      getPlayerPlaybackSnapshot: () => ({ currentTime: 3.5, paused: true, ended: false, mode: 'prepared', src: track.src }),
+      getPlayerPlaybackSnapshot: () => ({ currentTime: 0, paused: true, ended: false, mode: 'prepared', src: track.src }),
       canStartPlaybackInThisTab: () => (claim === true ? true : Promise.resolve(true)),
       resumeStreamingPlayback: async () => { calls.push(['resume']); return true; },
       startStreamingTrack: async (started, options) => {
@@ -5016,6 +5017,7 @@ for (const [title, claim] of [
     for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
 
     assert.deepEqual(calls, [['refs'], ['stream', 'segment-ref', 3.5]]);
+    assert.equal(context.state.player.restoredPlace, null);
   });
 }
 

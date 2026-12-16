@@ -8276,6 +8276,9 @@ const state = {
     selectedTrack: null,
     // What the player shows: the current song once it sounds (resolveShownPlayerTrack).
     shown: null,
+    // A reloaded page's saved place for its restored song, held until that song's stream opens: the engine
+    // knows the place only from then, and a Play before it starts the song there (restoreSavedPlayer).
+    restoredPlace: null,
     streaming: {
       mode: 'stopped',
       generation: 0,
@@ -59615,16 +59618,20 @@ function restoreSavedPlayer(parsed, resumesThisTab, pageShown) {
       }
       return startRestoredStream(allowed);
     };
+    state.player.restoredPlace = { path: track.path, seconds: boundedTime };
     const startRestoredStream = (allowed) => {
       canResumePlayback = Boolean(allowed)
         && (typeof isActivePlaybackOwner !== 'function' || isActivePlaybackOwner());
-      return startStreamingTrack(track, {
+      return Promise.resolve(startStreamingTrack(track, {
       startSeconds: boundedTime,
       autoplay: canResumePlayback,
       ...(canResumePlayback ? {
         allowSuspendedAutoplayFallback: true,
         onAutoplayStarted: completeRestoredAutoplay,
       } : {}),
+      })).then((opened) => {
+        if (opened && state.player.restoredPlace?.path === track.path) state.player.restoredPlace = null;
+        return opened;
       });
     };
     if (typeof restTrackWaveform === 'function') restTrackWaveform(track.path);
@@ -67790,8 +67797,11 @@ function togglePlayerPlayback(options = {}) {
           await attachCuePlaybackRef(track);
           if (track !== state.player.current || selectionToken !== playerTrackSelectionToken) return false;
         }
+        // Before its restored stream opens, the engine does not know the song's place yet: the restore does.
+        const restored = state.player.restoredPlace?.path === track.path ? state.player.restoredPlace : null;
+        state.player.restoredPlace = null;
         return Boolean(await startStreamingTrack(track, {
-          startSeconds: playback.ended ? 0 : (Number(playback.currentTime) || 0),
+          startSeconds: playback.ended ? 0 : (Number(playback.currentTime) || Number(restored?.seconds) || 0),
         }));
       }
       if (playback.ended && typeof seekStreamingPlayback === 'function') await seekStreamingPlayback(0);

@@ -3,6 +3,12 @@
 ## 0.12.136 - 2026-12-16
 
 - Cover search: Stop on a cover search that has just finished no longer marks it "Canceling...". The server now decides each cancel against the search's own state. A search that already ended stays as it ended, and you see "This search had already finished." A cancel that reaches a running search always ends it as Canceled, never as completed. The FTC-COVERS-012 check now keeps its search running until the cancel arrives. New check FTC-COVERS-074 lets the search finish first and confirms the finished answer.
+## 0.12.135 - 2026-12-16
+
+- Playback: pressing Play on a paused song just after the page reloads now plays it from where it was paused. If Play came before the reloaded page had finished reopening that song, the player showed Pause but nothing sounded (hosted FTC-PLAYER-031). The song now starts at its saved place. This also applies inside the Android app, through its web layer, with no change to the app itself. New check FTC-PLAYER-038 delays the reopening on purpose and presses Play during it.
+## 0.12.133 - 2026-12-16
+
+- A Settings tab now shows its own search text as soon as you select it. The tabs share one search box; before, it kept the previous tab's text until the new tab's content loaded, and a render that landed late could put the saved text back while you typed, doubling what you typed (for example "??" instead of "?").
 
 ## 0.12.132 - 2026-12-16
 

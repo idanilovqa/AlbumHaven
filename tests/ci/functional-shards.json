@@ -1278,6 +1278,14 @@
               "case": "FTC-ARTIST-FAMILY-016 reuses complete virtualized family data for no-query member navigation",
               "area": "gallery-search",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
+              "case": "FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place",
+              "area": "playback",
+              "suite": "playback-utilities"
             }
           ]
         },
@@ -1300,7 +1308,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2065.7
+      "predictedSeconds": 2102.9
     },
     {
       "name": "functional-4",

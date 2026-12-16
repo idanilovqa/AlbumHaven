@@ -143,7 +143,7 @@ _LIBRARY_SQL = """
 # were last indexed. Also each scoped album's current identities.
 # Lateral subqueries with OFFSET 0 keep every read a lookup per track, identity or album. As
 # plain joins the planner hash-joined every active file once an album was a large share of it.
-_SCOPE_SQL = """
+_SCOPE_TEMPLATE = """
     with own as materialized (
       -- The marked albums' files, read once: their identities and their track artists (cross-artist arm).
       select distinct library.duplicate_identity_text(files.scan_file_artist) as track_artist_identity,
@@ -166,7 +166,7 @@ _SCOPE_SQL = """
       union
       select split_part(old, chr(31), 1), split_part(old, chr(31), 2),
              nullif(split_part(old, chr(31), 3), '')::integer
-      from unnest(%(old_identities)s::text[]) old
+      {old_identities}
     ), scoped as (
       select unnest(%(album_ids)s::bigint[]) as id
       union
@@ -261,6 +261,13 @@ _SCOPE_SQL = """
       offset 0
     ) albums on true
 """
+# The scope of the albums ``%(album_ids)s`` names, with the duplicate identities they had before (a copy they no
+# longer match is rewritten too): given as ``%(old_identities)s``, or, for an index batch, read from their stored
+# items in the same statement.
+_SCOPE_SQL = _SCOPE_TEMPLATE.replace("{old_identities}", "from unnest(%(old_identities)s::text[]) old")
+_STORED_SCOPE_SQL = _SCOPE_TEMPLATE.replace("{old_identities}", """from library.problematic_index_items items
+      cross join lateral unnest(items.duplicate_identities) old
+      where items.library_id = %(library_id)s and items.album_id = any(%(album_ids)s::bigint[]) and old <> ''""")
 
 _DUPLICATE_RESULT_SQL = """
     insert into library.album_duplicate_results (library_id, album_id, album_key, result, linked_album_ids)
@@ -367,19 +374,9 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
         album_ids = sorted({int(_value(row, "album_id")) for row in connection.execute(
             _LINKED_ALBUMS_SQL, {"library_id": library_id, "album_ids": album_ids},
         ).fetchall()})
-    old_identities = [
-        identity
-        for row in connection.execute(
-            """select unnest(duplicate_identities) as identity from library.problematic_index_items
-               where library_id = %(library_id)s and album_id = any(%(album_ids)s::bigint[])""",
-            {"library_id": library_id, "album_ids": album_ids},
-        ).fetchall()
-        if (identity := _value(row, "identity"))
-    ] if album_ids else []
     scope = connection.execute(
-        _SCOPE_SQL,
-        {"library_id": library_id, "album_ids": album_ids, "old_identities": old_identities,
-         **musicbrainz_problem_labels.LABEL_PARAMETERS},
+        _STORED_SCOPE_SQL,
+        {"library_id": library_id, "album_ids": album_ids, **musicbrainz_problem_labels.LABEL_PARAMETERS},
     ).fetchall() if album_ids else []
     scoped_ids = sorted({int(_value(row, "album_id")) for row in scope})
     identities_by_album = {int(_value(row, "album_id")): list(_value(row, "identities") or []) for row in scope}

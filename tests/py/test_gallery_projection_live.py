@@ -144,3 +144,64 @@ def test_ready_missing_album_page_hydrates_current_bounded_details(watcher_repai
     assert payload["album_count"] == 12
     assert len(keys) == len(set(keys)) == 8
     assert sum(len(group["albums"]) for group in payload["artist_groups"]) == 8
+
+
+def _recording_connect(statements):
+    """Connects as the app does, recording each statement the request sends."""
+    class Recording:
+        def __init__(self, connection):
+            self._connection = connection
+
+        def __enter__(self):
+            self._connection.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self._connection.__exit__(*args)
+
+        def execute(self, query, *args, **kwargs):
+            statements.append(str(getattr(query, "as_string", lambda _c: query)(self._connection)))
+            return self._connection.execute(query, *args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._connection, name)
+
+    return lambda url: Recording(isolatedPostgres._connect(url))
+
+
+def test_root_sidebar_serves_its_stale_projected_scope_without_recounting_the_library(
+        watcher_repair_inventory, monkeypatch):
+    # FTC-GALLERY-STARTUP-005Q: while the relation projection rebuilt, an edit had moved the gallery generation
+    # past the scope's header, so the sidebar recounted every file (2.3 s) where the page served the header.
+    from music_app.services import library_browse_postgres as browse
+    fixture = watcher_repair_inventory
+    fixture.seed(fixture.entry("Owner/First/one.flac", album="First"),
+                 fixture.entry("Other/Second/two.flac", album="Second", artist="Other"),
+                 startup_baseline=False)
+    prepare(fixture)
+    monkeypatch.setattr(browse, "_queue_display_cover_variants_for_groups", lambda *args: None)
+    ready = browse.PostgresLibraryBrowseRepository(
+        fixture.config, connect=isolatedPostgres._connect).build_root_sidebar_payload()
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.local_albums set title = title || ' changed'")
+    statements = []
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=_recording_connect(statements))
+
+    payload = repository.build_root_sidebar_payload()
+
+    assert [item["artist"] for item in payload["artists_sidebar"]] == ["Other", "Owner"]
+    assert payload["artists_sidebar"] == ready["artists_sidebar"]
+    assert (payload["album_count"], payload["artist_count"]) == (2, 2)
+    assert statements and not [sql for sql in statements if "root_sidebar_rows" in sql]
+
+
+def test_root_sidebar_answers_pending_until_its_scope_is_published(watcher_repair_inventory, monkeypatch):
+    from music_app.services import library_browse_postgres as browse
+    fixture = watcher_repair_inventory
+    fixture.seed(fixture.entry("Owner/First/one.flac", album="First"), startup_baseline=False)
+    statements = []
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=_recording_connect(statements))
+
+    with pytest.raises(browse.GalleryProjectionPending):
+        repository.build_root_sidebar_payload()
+    assert not [sql for sql in statements if "root_sidebar_rows" in sql]

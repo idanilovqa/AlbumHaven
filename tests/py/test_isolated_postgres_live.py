@@ -8888,8 +8888,13 @@ def test_live_scan_snapshot_replaces_only_scan_owned_featured_artist_memberships
         assert not any(artist == "Old Guest" for _album, artist, _kind, _source in membership_facts)
         assert any(artist == "New Guest" for _album, artist, _kind, _source in membership_facts)
 
+        from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
         from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+        from music_app.services.relation_projection_postgres import ensure_relation_projection_ready
 
+        # The tree is the published root scope (startup publishes it in the app; these scans ran without one).
+        ensure_relation_projection_ready(config, connect=isolatedPostgres._connect)
+        ensure_gallery_projection_ready(config, connect=isolatedPostgres._connect)
         browse_payload = PostgresLibraryBrowseRepository(
             config,
             connect=isolatedPostgres._connect,

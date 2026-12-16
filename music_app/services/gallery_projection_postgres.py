@@ -377,11 +377,15 @@ def _latest_compatible_header(connection, context, view_state, *, include_sideba
     """, {**context, "scope_key": gallery_projection_scope_key(view_state), "builder_version": BUILDER_VERSION}))
 
 
-def load_gallery_projection_sidebar(connection, view_state, *, context=None):
+def load_gallery_projection_sidebar(connection, view_state, *, context=None, allow_stale=False):
+    """The scope's tree and album count. With ``allow_stale`` a header an edit has moved the generation past
+    still answers, as it does for the page (``load_gallery_projection_page``) until its owner republishes it."""
     context = context if context is not None else gallery_projection_context(connection)
     if not context:
         return None
     header = _ready_header(connection, context, view_state)
+    if not header and allow_stale:
+        header = _latest_compatible_header(connection, context, view_state)
     if not header:
         return None
     return (

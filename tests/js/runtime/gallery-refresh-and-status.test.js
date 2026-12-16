@@ -2613,6 +2613,50 @@ test('fetchAndRender completes selected artist startup through its sidebar follo
   assert.equal(context.state.view.selected_artist, 'Broadcast');
 });
 
+test('the sidebar followup of a selected startup retries a pending root scope and applies the published tree', async () => {
+  // FTC-GALLERY-STARTUP-005Q: the root sidebar answers pending, never a whole-library recount, until its scope
+  // is published; the followup keeps asking and applies only the tree that arrives.
+  const { context, pendingRequests } = createContext();
+  const fetchAndRender = context.fetchAndRender;
+  let followupRequest;
+  context.fetchAndRender = (...args) => {
+    const result = fetchAndRender(...args);
+    if (args[0] === '/view-data?payload_tier=sidebar') followupRequest = result;
+    return result;
+  };
+  const scheduled = [];
+  context.scheduleBrowserTimeout = (callback) => { scheduled.push(callback); return scheduled.length; };
+  const retries = [];
+  context.setTimeout = (callback) => { retries.push(callback); return retries.length; };
+  context.state.view.selected_artist = 'Broadcast';
+  const request = context.fetchAndRender('/view-data?artist=Broadcast', false, {
+    startupRefresh: true,
+    startupHydrationTier: 'full',
+    startupHydrationFollowupEndpoint: '/view-data?payload_tier=sidebar',
+  });
+  pendingRequests[0].resolveWith({
+    selected_artist: 'Broadcast', query: '', artist_groups: [], payload_tier: 'full',
+  });
+  await request;
+  for (const callback of scheduled.splice(0)) callback();
+  await flushMicrotasks();
+  assert.equal(pendingRequests[1].url, '/view-data?payload_tier=sidebar');
+  pendingRequests[1].resolveWith({ status: 503, ok: false, code: 'gallery_projection_pending' });
+  await flushMicrotasks();
+  assert.equal(context.startupMetrics.completed, 0);
+  assert.equal(retries.length, 1);
+  retries.shift()();
+  await flushMicrotasks();
+  assert.equal(pendingRequests.length, 3);
+  assert.equal(pendingRequests[2].url, '/view-data?payload_tier=sidebar');
+  const tree = [{ artist: 'Alpha', count: 2 }, { artist: 'Broadcast', count: 1 }];
+  pendingRequests[2].resolveWith({ artists_sidebar: tree, payload_tier: 'sidebar' });
+  await followupRequest;
+  assert.equal(context.startupMetrics.completed, 1);
+  assert.deepEqual(context.state.view.artists_sidebar.map((item) => item.artist), ['Alpha', 'Broadcast']);
+  assert.equal(context.state.view.selected_artist, 'Broadcast');
+});
+
 test('fetchAndRender completes startup refresh after sidebar hydration when no followup endpoint is present', async () => {
   const { context, pendingRequests } = createContext();
 

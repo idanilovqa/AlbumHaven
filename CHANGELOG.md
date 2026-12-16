@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.114 - 2026-12-15
+
+- The Artist Tree no longer recounts the whole library when it loads while the library is being updated. After an edit or scan, and while the artist relations rebuild after start-up, the tree used to count every file's albums again for each request (about 2 seconds on a library of about 15,000 albums, longer on larger ones), which slowed the gallery opened at the same time. It now shows the same tree as the gallery's own published copy, which is brought up to date as soon as the update is published. A library whose gallery has never been published asks again until it is ready.
+
 ## 0.12.106 - 2026-12-15
 
 - Two background checks no longer look past this library's own database on its Postgres server. A waiting Ignore no longer stays unstarted while some other database on the same server holds a lock with the same key; the "stuck" clock starts as soon as this library is free. Loose Tracks no longer re-reads tracks at the next start because a transaction was open in another database while the store was built. Production keeps one Album Haven database per server, so this mattered on servers that hold more than one database, such as test servers or a production copy kept beside production.

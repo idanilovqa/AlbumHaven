@@ -1076,7 +1076,8 @@ def _build_view_data_payload(request: Request) -> dict[str, object] | JSONRespon
                 )
             except GalleryProjectionPending:
                 # The selected gallery never waits for the root header's rebuild: the page shows it now
-                # and asks for the sidebar next, from the root sidebar route, which needs no header.
+                # and asks for the sidebar next, from the root sidebar route, which also serves a header an edit
+                # has moved the generation past (and answers pending only for a scope not yet published).
                 root_sidebar_payload = {}
                 payload["root_sidebar_followup_endpoint"] = _root_sidebar_followup_endpoint(request)
             payload.update(

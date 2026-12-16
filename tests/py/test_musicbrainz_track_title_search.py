@@ -104,7 +104,8 @@ def test_an_album_matched_by_its_title_is_never_searched_and_two_albums_a_job_ar
     _match_by_track_titles(candidate, [_album(f"Bootleg {index}") for index in range(4)], mirror, NAMES)
 
     searched = {call[1] for call in mirror.calls}
-    assert len(mirror.calls) == 2 * 3 and len(searched) == 3, "albums 1 and 2, three titles each"
+    assert len(mirror.calls) == 2 * 3 * 2 and len(searched) == 3, \
+        "albums 1 and 2, three titles each, among the artist's recordings and then by its name"
 
 
 def test_a_recording_search_can_be_limited_to_releases_of_one_length():
@@ -149,3 +150,64 @@ def test_a_title_led_by_its_own_track_number_is_searched_without_it():
     searched = _searched_titles(album, NAMES)
     assert "Cold Harbour" in searched and not any(title[:1].isdigit() and ". " in title for title in searched)
     assert "Salt Road" not in searched, "a number that is not the track's own stays part of its title"
+
+
+class CreditMirror(Mirror):
+    """Nothing among the artist's own recordings; a search by credited name finds ``credited``'s."""
+
+    def __init__(self, credited, found, releases):
+        super().__init__(found, releases)
+        self.credited = credited
+
+    def call(self, method, *args, **kwargs):
+        if method == "search_recordings":
+            self.calls.append((method, args[0], kwargs.get("credit_name")))
+            self.remaining -= 1
+            ids = self.found.get(args[0], []) if kwargs.get("credit_name") else []
+            return {"classification": "complete" if ids else "not_found", "recordings": [
+                {"id": None, "title": args[0], "artist_mbids": [OTHER], "artist_names": [self.credited],
+                 "release_mbids": ids}] if ids else []}
+        return super().call(method, *args, **kwargs)
+
+
+_FOUND = {"Cold Harbour": [WANTED], "Ninth Wave": [WANTED], "Low Orbit": [WANTED]}
+
+
+def test_a_release_of_an_artist_whose_name_contains_the_local_one_decides_on_strong_tracks_and_is_flagged():
+    mirror = CreditMirror("Acoustic Ada North", _FOUND, {WANTED: _release(WANTED, _bare())})
+    candidate = _candidate()
+
+    _match_by_track_titles(candidate, [_album()], mirror, NAMES)
+
+    evidence = candidate["albums"][0]
+    assert (evidence["release_id"], evidence["level"]) == (WANTED, "strong")
+    assert "artist_differs" in evidence["signals"], "another artist's release says nothing of who this artist is"
+    assert {call[2] for call in mirror.calls if call[0] == "search_recordings"} == {None, "Ada North"}
+
+
+def test_a_contained_name_with_a_weak_track_match_or_an_unrelated_name_decides_nothing():
+    stretched = [(title, seconds + 40) for title, seconds in _bare()]
+    weak = CreditMirror("Acoustic Ada North", _FOUND, {WANTED: _release(WANTED, stretched)})
+    candidate = _candidate()
+    _match_by_track_titles(candidate, [_album()], weak, NAMES)
+    assert candidate["albums"][0]["level"] is None, "the same titles at other lengths are not a strong match"
+
+    for credited in ("Ada Northwind", "Bella North", "Ada North"):
+        mirror = CreditMirror(credited, _FOUND, {WANTED: _release(WANTED, _bare())})
+        candidate = _candidate()
+        _match_by_track_titles(candidate, [_album()], mirror, NAMES)
+        assert candidate["albums"][0]["level"] is None, f"{credited!r} does not contain the whole local name"
+
+
+def test_a_recording_search_by_credited_name_reads_each_credited_artists_name():
+    client = MusicBrainzClient(base_url="http://mirror.invalid/ws/2", user_agent="test")
+    asked = []
+    client.get_json = lambda url, _agent: (asked.append(url) or ({"recordings": [{"id": GROUP, "title": "Cold Harbour",
+        "artist-credit": [{"name": "AN Acoustic", "artist": {"id": OTHER, "name": "Acoustic Ada North"}}],
+        "releases": [{"id": WANTED, "track-count": 5}]}]}, {}))
+
+    found = client.search_recordings("Cold Harbour", [], credit_name="Ada North", track_count=5)
+
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(asked[0]).query)["query"][0]
+    assert query == 'recording:"Cold Harbour" AND artist:"Ada North" AND tracks:5'
+    assert found["recordings"][0]["artist_names"] == ["Acoustic Ada North"]

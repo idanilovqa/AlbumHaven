@@ -92,7 +92,8 @@ from music_app.services.tracklist_sections import (
 # an exact fit before the original year); medleys, a ballet's numbered movements and a few typos
 # pair titles; a matching total length counts only where the names do not differ; whole-disc
 # images beside their split tracks and pregap tracks are left out, and an album kept as one image
-# decides on its title and year; a searched track title drops its own leading track number.
+# decides on its title and year; a searched track title drops its own leading track number; an
+# artist whose name holds the local one whole (a mistaken local credit) decides on strong tracks.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 RELEASE_MATCHER_VERSION = 7
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
@@ -280,7 +281,8 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
     releases: dict[str, dict[str, object]] = {}
     # An album none of the artist's own releases has may be credited to its ensemble ("Ada North
     # Quartet"): searched by its title as an artist without an identity is, a few albums a job.
-    # Another artist's release never decides an album of an artist MusicBrainz knows.
+    # Another artist's release never decides an album of an artist MusicBrainz knows, but for one
+    # whose name holds the local name whole, on every kind of track evidence (_match_by_track_titles).
     unresolved = [index for index, result in enumerate(results)
                   if result["state"] == "unresolved" and result["diagnostic"] in {"no_title_match", "tracks_differ"}]
     for index in unresolved[:_MAX_CREDIT_SEARCH_ALBUMS]:

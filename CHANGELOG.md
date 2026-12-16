@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.119 - 2026-12-15
+
+- Tests only, no change to the app: the slow-test report test now asks a quarter second past the 60-second threshold. A start time plus 60 s minus that start time can round to just under 60 s, so the report sometimes came back empty and the test failed for nothing.
+
 ## 0.12.115 - 2026-12-15
 
 - On a phone, the Hoard and New Arrival badges on Album Details sit on the cover's top-left corner, as they do on the web, instead of its bottom-left.

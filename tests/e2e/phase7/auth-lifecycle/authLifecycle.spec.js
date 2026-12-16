@@ -210,13 +210,16 @@ test('FTC-PERMISSIONS-006 completes a token-free, single-use reset and revokes p
   expect(page.url()).not.toContain('token=');
 });
 
-test('FTC-PERMISSIONS-007 rejects expired sessions across HTML, API, and media without leaks', async ({ page }) => {
+test('FTC-PERMISSIONS-007 rejects expired sessions across HTML, API, and media without leaks', async ({ page, sameSessionTabs }) => {
   await signIn(page);
   await databaseAction('expire-owner-sessions');
 
-  const html = await page.goto('/account');
+  // Opened in another tab of the same browser: the gallery left open in this one polls /status and,
+  // on its 401, goes to the sign-in page itself, which would race a navigation started in its tab.
+  const tab = (await sameSessionTabs.createPage()).page;
+  const html = await tab.goto('/account');
   expect(html.status()).toBe(401);
-  await expect(page.getByText('Authentication required.')).toBeVisible();
+  await expect(tab.getByText('Authentication required.')).toBeVisible();
   const api = await page.request.get('/status');
   expect(api.status()).toBe(401);
   const privatePath = 'C:\\Private Music\\secret.flac';

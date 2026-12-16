@@ -831,7 +831,7 @@ def test_a_page_of_track_orders_holds_each_album_s_every_move_and_one_move_decid
     with isolatedPostgres._connect(_setup_url) as connection:
         for album_key, count in (("rel-cedar", 3), ("rel-harbor", 2)):
             for track in range(1, count + 1):
-                _propose(connection, album_key, "track_number", str(track), str(count + 1 - track), "track_order",
+                _propose(connection, album_key, "track_number", str(track), str(track % count + 1), "track_order",
                          track=track)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
@@ -841,7 +841,7 @@ def test_a_page_of_track_orders_holds_each_album_s_every_move_and_one_move_decid
                                   after=(first[0]["sort_title"], first[0]["album_key"]), limit=1)
     moves = {page[0]["album_key"]: [(row["track_number"], row["proposed_value"]) for row in page[0]["rows"]]
              for page in (first, second)}
-    assert moves == {"rel-cedar": [(1, "3"), (2, "2"), (3, "1")], "rel-harbor": [(1, "2"), (2, "1")]}
+    assert moves == {"rel-cedar": [(1, "2"), (2, "3"), (3, "1")], "rel-harbor": [(1, "2"), (2, "1")]}
     assert repository.kind_page(section="review", kind="track_order", after=(second[0]["sort_title"],
                                 second[0]["album_key"]), limit=1) == []
 

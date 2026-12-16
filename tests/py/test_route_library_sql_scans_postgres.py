@@ -18,7 +18,7 @@ from music_app.services.generated_preview_relocation import GeneratedPreviewRelo
 from music_app.services.generated_preview_storage_postgres import PostgresGeneratedPreviewStorageRepository
 from tests.e2e.support import isolatedPostgres
 from tests.py.asgi_testing import decode_json, run_asgi_request
-from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair
+from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, largest_reads, measure_scale_pair
 from tests.py.live_route_scans import counting_postgres, live_asgi_app, settle_background_writes
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
@@ -449,7 +449,8 @@ def test_route_reads_library_tables_by_key_at_production_library_size(library, i
         _prepare_loops(library)
         counts = _measure(library, interaction_id)
         print(f"{interaction_id} at {album_count} albums: scanned_rows={counts.scanned_rows} "
-              f"sql_statements={counts.sql_statements} returned_rows={counts.returned_rows}")
+              f"sql_statements={counts.sql_statements} returned_rows={counts.returned_rows}; "
+              f"largest reads: {largest_reads(counts)}")
         return counts
 
     measure_scale_pair(

@@ -21,7 +21,7 @@ import psycopg
 import pytest
 
 from tests.e2e.support import isolatedPostgres
-from tests.py.bounded_interactions import CountingConnection, OperationCounts, measure_scale_pair
+from tests.py.bounded_interactions import CountingConnection, OperationCounts, largest_reads, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
 from tests.py.test_isolated_postgres_live import (
     _clone_first_album_rows,
@@ -432,9 +432,11 @@ def test_live_library_routes_read_a_bounded_number_of_table_rows(published_libra
                 query = query(size)
             counts = measure(monkeypatch, app, path, query)
             print(f"{interaction_id} at {size} {unit}: scanned_rows={counts.scanned_rows} "
-                  f"unmeasured_reads={counts.unmeasured_reads} sql_statements={counts.sql_statements}")
+                  f"unmeasured_reads={counts.unmeasured_reads} sql_statements={counts.sql_statements}; "
+                  f"largest reads: {largest_reads(counts)}")
             results[size][interaction_id] = OperationCounts(
                 scanned_rows=counts.scanned_rows, unmeasured_reads=counts.unmeasured_reads)
+            results[size][interaction_id].scanned_by_statement = getattr(counts, "scanned_by_statement", [])
 
     failures = []
     for interaction_id in interaction_ids:

@@ -169,7 +169,31 @@ def _count_scanned_rows(connection, counts: OperationCounts, query, params) -> N
         cursor.execute(_XACT_ROWS_READ)
         read_in_transaction = cursor.fetchone()[0] - before
     plan = (json.loads(document) if isinstance(document, str) else document)[0]["Plan"]
-    counts.scanned_rows += max(scanned_table_rows(plan), int(read_in_transaction))
+    rows = max(scanned_table_rows(plan), int(read_in_transaction))
+    counts.scanned_rows += rows
+    # Each statement's share, so a count that differs between runs or machines names the statement (largest_reads).
+    counts.__dict__.setdefault("scanned_by_statement", []).append((rows, _statement_label(text, plan)))
+
+
+def _statement_label(text: str | None, plan: Mapping[str, object]) -> str:
+    """The statement's opening words and each relation scan its plan made, with the rows that scan read."""
+    scans: list[str] = []
+
+    def walk(node: Mapping[str, object]) -> None:
+        if node.get("Relation Name"):
+            read = sum(float(node.get(key, 0) or 0) for key in ("Actual Rows", "Rows Removed by Filter", "Rows Removed by Index Recheck"))
+            scans.append(f"{node.get('Node Type')}:{node['Relation Name']}={round(read * float(node.get('Actual Loops', 1) or 0))}")
+        for child in node.get("Plans", ()):
+            walk(child)
+
+    walk(plan)
+    return f"{' '.join(str(text or '').split())[:90]} [{', '.join(scans)}]"
+
+
+def largest_reads(counts: OperationCounts, limit: int = 5) -> str:
+    """The statements that read the most rows, largest first."""
+    reads = sorted(getattr(counts, "scanned_by_statement", ()), key=lambda read: -read[0])[:limit]
+    return "; ".join(f"{rows} rows: {label}" for rows, label in reads)
 
 
 class CountingCursor:
@@ -296,6 +320,7 @@ def _check_budgets(interaction_id: str, label: str, size: int, counts: Operation
             violations.append(
                 f"{interaction_id}: {metric}={values[metric]} at cardinality {size} ({label}) exceeds budget {budget}"
                 f"{_thread_breakdown(counts, metric)}"
+                + (f"; largest reads: {largest_reads(counts)}" if metric == "scanned_rows" else "")
             )
     return violations
 

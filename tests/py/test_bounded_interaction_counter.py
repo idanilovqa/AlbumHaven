@@ -476,3 +476,27 @@ def test_a_scanned_rows_contract_allows_no_unmeasured_read():
             interaction_id=interaction_id, small=1, large=2, run=lambda _size: OperationCounts(unmeasured_reads=1),
             budgets={"scanned_rows": 10}, growth=("scanned_rows", 0), registry={"interactions": [entry]},
         )
+
+
+def test_a_scanned_rows_failure_names_the_statements_that_read_the_most_rows():
+    # A count that differs between runs or machines is a measuring bug to explain (AGENTS.md); the failure names
+    # the statements and their scans, so the hosted log shows which one read more.
+    from tests.py.bounded_interactions import _statement_label, largest_reads
+
+    plan = {"Node Type": "Nested Loop", "Actual Rows": 1, "Actual Loops": 1, "Plans": [
+        {"Node Type": "Seq Scan", "Relation Name": "local_albums", "Actual Rows": 1, "Rows Removed by Filter": 19, "Actual Loops": 1},
+        {"Node Type": "Index Scan", "Relation Name": "local_tracks", "Actual Rows": 2, "Actual Loops": 1},
+    ]}
+    counts = OperationCounts(scanned_rows=27)
+    counts.scanned_by_statement = [
+        (5, "select 1 from library.local_artists [Index Scan:local_artists=5]"),
+        (22, _statement_label("select album.id\n  from library.local_albums album join library.local_tracks", plan)),
+    ]
+
+    assert largest_reads(counts, limit=1) == (
+        "22 rows: select album.id from library.local_albums album join library.local_tracks "
+        "[Seq Scan:local_albums=20, Index Scan:local_tracks=2]"
+    )
+    with pytest.raises(AssertionError, match=r"scanned_rows=27 .* exceeds budget 20; largest reads: 22 rows: select album\.id"):
+        _self_registered_pair(interaction_id="py:routes/example.py#largest_reads", small=1, large=2,
+                              run=lambda _size: counts, budgets={"scanned_rows": 20})

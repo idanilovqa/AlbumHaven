@@ -1,4 +1,5 @@
 import ctypes
+import gc
 from ctypes import wintypes
 import ipaddress
 import json
@@ -393,6 +394,18 @@ def pytest_configure(config: pytest.Config) -> None:
     config._album_haven_test_appdata = _activate_pytest_app_paths(
         Path(config.option.basetemp).resolve()
     )
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    # Each pytest process holds about 525,000 objects after collection (imports and the collected
+    # tests), and every full garbage collection rescanned them all. On a three-worker CI shard those
+    # passes paused a worker for up to 1.5 s, about 2.9 s within one 3 s window, inside tests with
+    # tight time budgets (test_automatic_http_request_uses_remaining_budget failed so in run
+    # 49631361673). Freezing them once moves them out of every later collection: on shard 8/8 the
+    # longest pause fell to 0.7 s and the time spent paused in tests by about two thirds
+    # (run 49664735671). Nothing collected later is frozen, so test data is still collected.
+    gc.collect()
+    gc.freeze()
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

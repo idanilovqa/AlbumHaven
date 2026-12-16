@@ -148,8 +148,29 @@
       }
       return true;
     }
+    // A page the Android app opened from its copy holds the preferences of when it was kept; once the server
+    // answers, the account's saved ones replace them (app-copy.js). Nothing changes while a change of this page
+    // is still being saved, nor on another account's answer or none. True when a preference changed.
+    async function refresh() {
+      if (!enabled || pending.size || inFlight || timer !== null) return false;
+      try {
+        const response = await (options.fetch || env.fetch.bind(env))('/account/layout-preferences', {
+          credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' },
+        });
+        if (!response.ok || response.redirected) return false;
+        const payload = await response.json();
+        if (Number(payload?.account_id) !== accountId || pending.size || inFlight || timer !== null) return false;
+        const saved = payload.profiles && typeof payload.profiles === 'object' ? payload.profiles : {};
+        if (JSON.stringify(saved) === JSON.stringify(profiles)) return false;
+        Object.keys(profiles).forEach((key) => { delete profiles[key]; });
+        Object.assign(profiles, clone(saved));
+        return true;
+      } catch (_error) {
+        return false;
+      }
+    }
     const api = {
-      enabled, profile, read, write, flush,
+      enabled, profile, read, write, flush, refresh,
       handles: (key) => enabled && Object.hasOwn(STORAGE_KEYS, key),
       getItem(key) {
         const field = STORAGE_KEYS[key];

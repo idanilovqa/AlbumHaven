@@ -347,3 +347,41 @@ test('the settings sync notice: none for a save online, even a slow one; each re
   createStore({ window, bootstrap: { account_id: 12, profiles: {}, load_failed: true }, fetch: answer });
   assert.deepEqual(notices, ['Settings could not be loaded. Changes you make are still saved.']);
 });
+
+// Owner (2026-12-15, sandbox app): a page the Android app opened from its copy kept the Sources of when it was
+// kept (New Arrivals alone) after the account had saved all three. Once the server answers, the account's saved
+// preferences replace the kept ones; a change still being saved keeps its newer value.
+test('refresh replaces a kept page\'s preferences with the account\'s saved ones, keeping unsaved changes', async () => {
+  const requests = [];
+  let saved = { mobile: { gallerySources: { main_library: true, new_arrivals: true, hoard: true }, mobileGridColumns: 3 } };
+  const window = { innerWidth: 390, navigator: {}, setTimeout: () => 1, clearTimeout() {}, addEventListener() {} };
+  const store = createStore({
+    window,
+    bootstrap: { account_id: 12, profiles: {
+      mobile: { gallerySources: { main_library: false, new_arrivals: true, hoard: false }, mobileGridColumns: 2 },
+    } },
+    fetch: async (url, init = {}) => {
+      requests.push(`${init.method || 'GET'} ${url}`);
+      return { ok: true, redirected: false, json: async () => ({ account_id: 12, profiles: saved, load_failed: false }) };
+    },
+  });
+  assert.equal(await store.refresh(), true);
+  assert.deepEqual(requests, ['GET /account/layout-preferences']);
+  assert.deepEqual(store.read('gallerySources'), { main_library: true, new_arrivals: true, hoard: true });
+  assert.equal(store.read('mobileGridColumns'), 3);
+  assert.equal(await store.refresh(), false, 'the same saved preferences change nothing');
+
+  // Another account's answer, or none, changes nothing.
+  saved = { mobile: { mobileGridColumns: 1 } };
+  const other = createStore({ window, bootstrap: { account_id: 12, profiles: {} },
+    fetch: async () => ({ ok: true, redirected: false, json: async () => ({ account_id: 99, profiles: saved }) }) });
+  assert.equal(await other.refresh(), false);
+  assert.equal(other.read('mobileGridColumns', null), null);
+  const failing = createStore({ window, bootstrap: { account_id: 12, profiles: {} }, fetch: async () => { throw new TypeError('offline'); } });
+  assert.equal(await failing.refresh(), false);
+
+  // A change made before the answer is not undone by it.
+  store.write('mobileGridColumns', 2);
+  assert.equal(await store.refresh(), false);
+  assert.equal(store.read('mobileGridColumns'), 2);
+});

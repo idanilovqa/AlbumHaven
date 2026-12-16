@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.122 - 2026-12-15
+
+- The Android app no longer opens the Gallery with the Sources of an older visit. When the app starts, it shows the page it kept from your last visit at once, and that page held the Sources chosen when it was kept, such as New Arrivals alone, even after you had turned all three back on. Once the server answers, the app now reads your saved choices again and shows the Sources you saved, unless the address names its own.
+
 ## 0.12.115 - 2026-12-15
 
 - On a phone, the Hoard and New Arrival badges on Album Details sit on the cover's top-left corner, as they do on the web, instead of its bottom-left.

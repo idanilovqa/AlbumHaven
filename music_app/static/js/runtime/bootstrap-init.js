@@ -328,8 +328,11 @@ if (shouldStartImmediateHydration) {
 }
 
 // A page shown from the Android app's copy brings its view up to date in place once the server
-// answers, keeping its scroll position and open album (app-copy.js).
-window.AlbumHavenAppCopy?.onServerAnswer(() => {
+// answers, keeping its scroll position and open album (app-copy.js). It first reads the account's
+// saved preferences again: the kept page holds those of when it was kept, so its Sources could show
+// New Arrivals alone after all three were chosen (owner, 2026-12-15).
+window.AlbumHavenAppCopy?.onServerAnswer(async () => {
+  if (await window.AlbumHavenDevicePreferences?.refresh?.()) applySavedGallerySources();
   void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
 });
 // A view whose page was never kept may still have its data on the device (an artist opened

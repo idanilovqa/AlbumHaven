@@ -992,3 +992,44 @@ def test_0286_marks_and_the_refresh_withdraw_what_rules_4_no_longer_propose_and_
                                    " where track_key = 'rel-cedar-1'").fetchone()["corrected_title"]
     assert (years["release_year"], years["corrected_release_year"]) == (1969, None), "the tag year shows again"
     assert title == "[untitled]", "an approved change stays shown"
+
+
+def test_an_album_moved_from_a_disc_to_its_own_release_withdraws_the_disc_proposals_and_keeps_approvals(monkeypatch):
+    # Decided as disc 2 of a combined release, the album is proposed the combined title and credit; the
+    # owner approves the title. Its own release then decides it (rule O): the normal refresh withdraws
+    # what the combined release proposed and proposes the own release's credit, and the owner's
+    # approval stays recorded as it was. Invented names.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    standalone = "00000000-0000-4000-8000-0000000000d3"
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update integration.musicbrainz_releases set artist_credit = %s where mbid = %s",
+                           (json.dumps(_credit("Amberline", "Shade Project")), BOX))
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+    before = _rows(repository, "rel-harbor")
+    assert ("album", "Harbor Field", "Harbor Field Box", "album_title", "review", "pending") in before
+    assert any(row[0] == "album_artist" and row[2] == "Amberline & Shade Project" for row in before)
+    picked = [{"album_key": "rel-harbor", "field": "album", "disc_number": row["disc_number"],
+               "track_number": row["track_number"], "current_value": "Harbor Field", "proposed_value": "Harbor Field Box"}
+              for row in repository.album_rows(album_key="rel-harbor") if row["field"] == "album"]
+    assert service.decide_rows(action="approve", section="review", rows=picked, actor_account_id=None) == 1
+    with isolatedPostgres._connect(setup_url) as connection:
+        approvals = connection.execute(
+            "select field, current_value, proposed_value, decision, decided_at"
+            " from library.local_album_musicbrainz_correction_decisions where album_key = 'rel-harbor'").fetchall()
+        _store_release(connection, standalone, "Harbor Field", _credit("Shade Project"),
+                       [_medium(1, ("Song 1", "Shade Project"), ("Song 2", "Shade Project"))])
+        connection.execute(
+            "update library.local_album_musicbrainz_releases set release_mbid = %s, disc_position = null,"
+            " signals = '{artist_differs,track_count,track_list}' where album_key = 'rel-harbor'", (standalone,))
+
+    repository.refresh(observed_at=NOW)
+
+    after = _rows(repository, "rel-harbor")
+    assert not any(row[2] in {"Harbor Field Box", "Amberline & Shade Project"} for row in after), "withdrawn"
+    assert any(row[0] == "album_artist" and row[2] == "Shade Project" for row in after), "the own release's credit"
+    with isolatedPostgres._connect(setup_url) as connection:
+        kept = connection.execute(
+            "select field, current_value, proposed_value, decision, decided_at"
+            " from library.local_album_musicbrainz_correction_decisions where album_key = 'rel-harbor'").fetchall()
+    assert kept == approvals, "the owner's approval is never touched"

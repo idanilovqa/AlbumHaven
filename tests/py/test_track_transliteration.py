@@ -140,12 +140,13 @@ def test_latin_words_that_are_no_reading_keep_the_romanized_form(title, monkeypa
 def test_the_linked_transliteration_is_chosen_and_the_translation_beside_it_is_not():
     found = _replay_client().lookup_release_transliteration(CASES["release_with_transliteration"])
     # "English transliteration", not "5 Centimeters Per Second" ("English translation").
-    assert found == {"classification": "complete", "transliteration_mbid": CASES["transliteration"], "language": "jpn"}
+    assert found == {"classification": "complete", "transliteration_mbid": CASES["transliteration"], "language": "jpn",
+                     "translates": []}
 
 
 def test_a_release_linking_no_transliteration_has_none():
     found = _replay_client().lookup_release_transliteration(CASES["release_without_transliteration"])
-    assert found == {"classification": "complete", "transliteration_mbid": None, "language": "jpn"}
+    assert found == {"classification": "complete", "transliteration_mbid": None, "language": "jpn", "translates": []}
 
 
 def test_a_release_without_a_musicbrainz_language_gives_none():
@@ -177,6 +178,16 @@ def test_only_a_forward_latin_transliteration_in_the_releases_language_counts():
     assert chosen(_relation(first, note="English translation")) is None
     assert chosen(_relation(first, direction="backward")) is None
     assert chosen(_relation(first, kind="remaster")) is None
+
+
+def test_a_pseudo_release_names_the_releases_it_translates_by_its_backward_links():
+    first, second = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+    pseudo = {"status": "Pseudo-Release", "relations": [
+        _relation(second, direction="backward", script="Jpan"), _relation(first, direction="backward", script="Jpan"),
+        _relation(first, direction="backward", script="Jpan"), _relation(second, kind="remaster", direction="backward")]}
+    client = MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test",
+                               get_json=lambda _url, _agent, **_kwargs: (pseudo, OK))
+    assert client.lookup_release_transliteration(first)["translates"] == [first, second]
 
 
 def test_the_pseudo_releases_tracklist_is_stored_by_medium_and_position():

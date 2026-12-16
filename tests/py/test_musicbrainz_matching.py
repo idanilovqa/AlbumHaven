@@ -587,3 +587,70 @@ def test_russian_number_words_read_as_digits_in_a_cyrillic_title():
     # A Latin title keeps its words: "Sto" or "Tri" is no number there.
     assert title_agreement("Sto Lanterns", "100 Lanterns") is None
 
+
+
+@pytest.mark.parametrize(("local", "remote", "expected"), [
+    ("The Art of Vela Vol. I", "The Art of Vela II", None),
+    ("The Art of Vela Vol. I", "The Art of Vela, Vol. 2", None),
+    ("The Art of Vela Vol. I", "The Art of Vela, Volume 1", "exact"),
+    ("The Art of Vela Vol. I", "The Art of Vela", "partial"),
+    ("Kingdom of the Vela II", "Kingdom of the Vela", "partial"),
+    ("Kingdom of the Vela II", "Kingdom of the Vela II", "exact"),
+    ("Live 1975", "Live 1975", "exact"),
+    ("The Vela Song Vol. iiii", "The Vela Song", "partial"),
+    ("Vela: Seasons 2 & 3", "Vela: Season 7: Music From the Series", None),
+    # A franchise's episode number before a subtitle is the franchise's, not the album's own.
+    ("Sky Vela Episode V: The Harbor Strikes Back", "Sky Vela: The Harbor Strikes Back", "exact"),
+    ("Sky Vela Part II: The Harbor Strikes Back", "Sky Vela - The Harbor Strikes Back", "exact"),
+    ("Sky Vela Episode V: The Harbor Strikes Back", "Sky Vela Episode VI: The Harbor Strikes Back", None),
+    ("Sky Vela Episode V: The Harbor Strikes Back", "Sky Vela", "partial"),
+    ("Sky Vela Part II", "Sky Vela", "partial"),
+])
+def test_a_volume_number_never_agrees_with_another_volume(local, remote, expected):
+    assert title_agreement(local, remote) == expected
+
+
+@pytest.mark.parametrize(("local", "remote", "expected"), [
+    # Two subtitles of one franchise are two albums: the shared name alone is never exact.
+    ("Sky Vela: Return of the Harbor", "Sky Vela: The Harbor Strikes Back", "partial"),
+    ("Sky Vela - Return of the Harbor", "Sky Vela: The Harbor Strikes Back", "partial"),
+    # A subtitle on one side only still reads as the same album.
+    ("Sky Vela: The Harbor Strikes Back", "Sky Vela", "exact"),
+    ("Sky Vela: The Harbor Strikes Back", "Sky Vela: The Harbor Strikes Back (Remastered)", "exact"),
+    # One title is the other with a further subtitle: the same subtitle, not another one.
+    ("Sky Vela: Seasons 2 & 3", "Sky Vela: Seasons 2 / 3: From the Original Series", "exact"),
+])
+def test_a_shared_name_before_different_subtitles_is_never_an_exact_title(local, remote, expected):
+    assert title_agreement(local, remote) == expected
+
+
+@pytest.mark.parametrize(("local", "remote", "expected"), [
+    # The same parts in another order are the same title; a part's own number still has to agree.
+    ("Vela: Part Two - The Harbor", "The Harbor – Vela: Part Two", "exact"),
+    ("Vela - The Harbor", "The Harbor: Vela", "exact"),
+    ("Vela: Part Two - The Harbor", "The Harbor – Vela: Part Three", None),
+    ("Vela: Part Two - The Harbor", "The Harbor – Vela", "partial"),
+])
+def test_the_same_title_parts_in_another_order_are_the_same_title(local, remote, expected):
+    assert title_agreement(local, remote) == expected
+
+
+@pytest.mark.parametrize("local", [
+    "Vela Live (Deluxe Edition) (Live At Northport, 01/02/1999) - Disc 2",
+    "Vela Live [Deluxe Edition] (Disc 2)",
+    "Vela Live (CD 2 of 2)",
+])
+def test_a_disc_marker_after_the_title_is_no_title_difference(local):
+    assert title_agreement(local, "Vela Live") == "exact"
+
+
+def test_a_track_title_led_by_its_place_on_a_continuous_recording_is_that_track():
+    # "3:50:18 - 4:02:15 / Vision 1. Harbour" names the span a track takes on one long recording.
+    from music_app.services.musicbrainz_evidence import album_signals
+
+    titles = ["Vision 1. Harbour", "Vision 2. Lantern", "Vision 3. Cedar"]
+    spans = ["3:50:18 - 4:02:15", "4:02:16 - 4:10:30", "4:10:31 - 4:17:36"]
+    local = {"tracks": [{"title": f"{span} / {title}", "duration_seconds": 300 + index}
+                        for index, (span, title) in enumerate(zip(spans, titles))]}
+    remote = {"tracks": [{"title": title, "length": (300 + index) * 1000} for index, title in enumerate(titles)]}
+    assert "track_list" in album_signals(local, remote)

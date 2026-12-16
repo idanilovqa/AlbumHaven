@@ -1,6 +1,7 @@
 """Album Discogs lookups (0272) on real isolated PostgreSQL, rule by rule."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -128,6 +129,33 @@ def test_only_this_artists_albums_musicbrainz_lacks_are_asked(seeded):
     assert due[0]["tracks"][0]["title"] == "Opening"
 
 
+def test_an_album_decided_only_to_a_release_group_is_asked_unless_the_owner_chose_it_and_a_copy_never(seeded):
+    url, repository, artists, albums = seeded
+    with isolatedPostgres._connect(url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
+        for key, source in (("grouped", "automatic"), ("grouped-chosen", "manual"), ("copy", "automatic")):
+            albums[key] = connection.execute(
+                "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+                " values (%s, %s, %s, %s, '{}'::jsonb) returning id",
+                (library_id, artists["matched"], f"dl-{key}", f"Album {key}")).fetchone()["id"]
+            connection.execute(
+                "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, track_number,"
+                " duration_seconds, metadata) values (%s, %s, %s, %s, 'Opening', 1, 200, '{}'::jsonb)",
+                (library_id, albums[key], artists["matched"], f"dl-{key}-1"))
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state,"
+                " release_group_mbid, signals, decision_source, matcher_version, observed_at)"
+                " values (%s, %s, 'release_group', %s, '{}', %s, 5, %s)",
+                (library_id, f"dl-{key}", GROUP, source, NOW))
+        # A copy of another local album's tracks decides nothing of its own and is never asked.
+        connection.execute("update library.local_album_musicbrainz_releases set state = 'unresolved',"
+                           " release_group_mbid = null, diagnostic = 'duplicate' where album_key = 'dl-copy'")
+        connection.commit()
+    _job, due = _queue_and_load(repository, artists["matched"])
+    assert [(album["id"], album["reason"]) for album in due][-1] == (albums["grouped"], "musicbrainz_unresolved")
+    assert not {albums["grouped-chosen"], albums["copy"]} & {album["id"] for album in due}
+
+
 def test_an_artist_musicbrainz_did_not_find_stays_with_the_artist_fallback(seeded):
     _url, repository, artists, _albums = seeded
     assert _queue_and_load(repository, artists["unknown"]) == (None, [])
@@ -214,3 +242,226 @@ def test_an_artist_with_an_unresolved_cyrillic_title_naming_a_number_is_compared
             "select local_artist_id from ops.metadata_enrichment_jobs where reason = 'cyrillic_number_words'"
             " order by local_artist_id").fetchall()
     assert [row["local_artist_id"] for row in queued] == sorted([named["numbered"], named["digits"]])
+
+
+_FOUND = {
+    "discogs_release_id": 600, "discogs_title": "Album lacking", "discogs_year": "2010", "barcodes": [],
+    "artists": [{"id": 42, "name": "Vela", "anv": None, "join": ""}],
+    "extraartists": [{"id": 77, "name": "Ann Writer", "anv": None, "role": "Written-By", "tracks": None}],
+    "tracks": [{"position": "A1", "disc": 1, "title": "Opening", "length": 200000, "artists": [], "section": None,
+                "extraartists": [{"id": 79, "name": "Cy Composer", "anv": None, "role": "Music By"}]}],
+    "genres": ["Rock"], "styles": ["Art Rock"], "labels": [{"id": 31, "name": "Quiet Label", "catno": "QL 001"}],
+    "country": "Germany", "formats": [{"name": "CD", "qty": 1, "descriptions": ["Album"], "text": None}],
+    "released": "2010-03", "disc_position": None, "signals": ["track_count", "track_list"],
+    "match_quality": "order_exact", "track_pairing": [
+        {"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 1, "position": "A1"}],
+}
+
+
+def test_a_found_release_is_stored_whole_with_how_the_tracks_pair(seeded):
+    url, repository, artists, _albums = seeded
+    _answer(repository, artists["matched"], found=_FOUND)
+    with isolatedPostgres._connect(url) as connection:
+        stored = connection.execute(
+            "select disc_position, signals, match_quality, track_pairing from library.local_album_discogs_lookups"
+        ).fetchone()
+        release = connection.execute(
+            "select release_year, extraartists, tracks, genres, styles, labels, country, formats, released,"
+            " details_version from integration.discogs_releases where id = 600").fetchone()
+    assert (stored["disc_position"], stored["signals"], stored["match_quality"]) == (
+        None, ["track_count", "track_list"], "order_exact")
+    assert stored["track_pairing"] == _FOUND["track_pairing"]
+    assert release["extraartists"] == _FOUND["extraartists"]
+    assert release["tracks"][0]["extraartists"] == _FOUND["tracks"][0]["extraartists"]
+    assert (release["release_year"], release["genres"], release["styles"], release["country"], release["released"]) == (
+        "2010", ["Rock"], ["Art Rock"], "Germany", "2010-03")
+    assert release["labels"] == _FOUND["labels"] and release["formats"] == _FOUND["formats"]
+    assert release["details_version"] == 1
+
+
+def test_a_not_found_answer_has_no_pairing(seeded):
+    url, _repository, artists, albums = seeded
+    with isolatedPostgres._connect(url) as connection, pytest.raises(Exception, match="pairing"):
+        connection.execute(
+            "insert into library.local_album_discogs_lookups (library_id, album_key, state, searched_signature,"
+            " observed_at, match_quality) select library_id, album_key, 'not_found', 'x', now(), 'order_exact'"
+            " from library.local_albums where id = %s", (albums["lacking"],))
+
+
+def _store_found_before_details(url, repository, artists):
+    """A release found before 0405: its row has no details and its answer no pairing."""
+    _answer(repository, artists["matched"], found=_FOUND)
+    with isolatedPostgres._connect(url) as connection:
+        connection.execute("update integration.discogs_releases set details_version = 0")
+        connection.execute("update library.local_album_discogs_lookups set disc_position = null, signals = '{}',"
+                           " match_quality = null, track_pairing = '[]'")
+        connection.commit()
+
+
+def test_a_release_found_before_its_details_were_kept_is_asked_again_by_its_id(seeded):
+    url, repository, artists, albums = seeded
+    _store_found_before_details(url, repository, artists)
+    _job, due = _queue_and_load(repository, artists["matched"])
+    refreshed = [album for album in due if album["id"] == albums["lacking"]]
+    assert [album["known_release_id"] for album in refreshed] == [600]
+    assert all(album.get("known_release_id") is None for album in due if album["id"] != albums["lacking"])
+
+
+def test_a_found_release_with_its_details_is_not_asked_again(seeded):
+    _url, repository, artists, albums = seeded
+    _answer(repository, artists["matched"], found=_FOUND)
+    _job, due = _queue_and_load(repository, artists["matched"])
+    assert albums["lacking"] not in [album["id"] for album in due]
+
+
+def test_releases_found_before_their_details_are_marked_once_for_the_existing_job(seeded):
+    from pathlib import Path
+
+    url, repository, artists, _albums = seeded
+    _store_found_before_details(url, repository, artists)
+    [migration] = Path(__file__).resolve().parents[2].glob("migrations/postgres/0405_*.sql")
+    with isolatedPostgres._connect(url) as connection:
+        for _run in range(2):
+            connection.execute(migration.read_text(encoding="utf-8"))
+            connection.commit()
+        marked = connection.execute(
+            "select local_artist_id, state from ops.metadata_enrichment_jobs"
+            " where job_kind = 'album_discogs_lookup' and reason = 'discogs_release_details'").fetchall()
+    assert [(row["local_artist_id"], row["state"]) for row in marked] == [(artists["matched"], "queued")]
+
+
+def _artistless(url, key, *, decided, album_artist="Various Artists"):
+    with isolatedPostgres._connect(url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
+        album_id = connection.execute(
+            "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+            " values (%s, null, %s, %s, %s::jsonb) returning id",
+            (library_id, f"va-{key}", f"Sampler {key}",
+             json.dumps({"album_artist": album_artist} if album_artist else {}))).fetchone()["id"]
+        for number, title in ((1, "Opening"), (2, "Closing")):
+            connection.execute(
+                "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, track_number,"
+                " duration_seconds, metadata) values (%s, %s, null, %s, %s, %s, 200, '{}'::jsonb)",
+                (library_id, album_id, f"va-{key}-{number}", title, number))
+        if decided:
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state,"
+                " release_group_mbid, release_mbid, signals, decision_source, matcher_version, observed_at)"
+                " values (%s, %s, 'release', %s, %s, '{track_list}', 'automatic', 6, %s)",
+                (library_id, f"va-{key}", GROUP, RELEASE, NOW))
+        else:
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, diagnostic,"
+                " matcher_version, observed_at) values (%s, %s, 'unresolved', 'no_title_match', 6, %s)",
+                (library_id, f"va-{key}", NOW))
+        connection.commit()
+    return album_id
+
+
+def test_an_album_without_an_artist_musicbrainz_left_unresolved_is_asked_by_its_own_job(seeded):
+    url, repository, _artists, _albums = seeded
+    album_id = _artistless(url, "lacking", decided=False)
+    assert repository.enqueue(local_album_id=album_id, reason="test", observed_at=NOW) == 1
+    assert repository.enqueue(local_album_id=album_id, reason="test", observed_at=NOW) == 0
+    job = repository.claim_due_job(worker_id="worker", now=NOW, lease_duration=timedelta(minutes=10))
+    assert (job["target_kind"], job["local_album_id"], job["local_artist_id"]) == ("album", album_id, None)
+    [album] = repository.load_albums(job_id=job["id"], worker_id="worker", limit=20, observed_at=NOW)
+    assert (album["id"], album["local_name"], album["reason"]) == (album_id, "Various Artists",
+                                                                   "musicbrainz_unresolved")
+    assert [track["title"] for track in album["tracks"]] == ["Opening", "Closing"]
+    repository.record(job_id=job["id"], worker_id="worker", album=album, found=_FOUND, observed_at=NOW)
+    with isolatedPostgres._connect(url) as connection:
+        stored = connection.execute(
+            "select lookups.state, lookups.match_quality from library.local_album_discogs_lookups lookups"
+            " join library.local_albums albums using (library_id, album_key) where albums.id = %s",
+            (album_id,)).fetchall()
+    assert [(row["state"], row["match_quality"]) for row in stored] == [("found", "order_exact")]
+
+
+def test_an_album_without_an_artist_musicbrainz_decided_is_not_asked(seeded):
+    url, repository, _artists, _albums = seeded
+    album_id = _artistless(url, "decided", decided=True)
+    assert repository.enqueue(local_album_id=album_id, reason="test", observed_at=NOW) == 0
+
+
+def test_an_artist_job_never_reaches_an_album_without_an_artist(seeded):
+    url, repository, artists, _albums = seeded
+    album_id = _artistless(url, "apart", decided=False)
+    _job, due = _queue_and_load(repository, artists["matched"])
+    assert album_id not in [album["id"] for album in due]
+
+
+def test_an_album_without_an_artist_or_an_album_artist_tag_is_never_asked(seeded):
+    url, repository, _artists, _albums = seeded
+    album_id = _artistless(url, "nameless", decided=False, album_artist=None)
+    assert repository.enqueue(local_album_id=album_id, reason="test", observed_at=NOW) == 0
+
+
+def test_one_reader_gives_a_lookups_discogs_match_in_the_shared_shape(seeded):
+    from music_app.services.discogs_album_matches_postgres import load_discogs_album_matches
+
+    url, repository, artists, _albums = seeded
+    _answer(repository, artists["matched"], found=_FOUND)
+    with isolatedPostgres._connect(url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
+        matches = load_discogs_album_matches(connection, library_id=library_id, album_keys=["dl-lacking", "dl-agreed"])
+    assert list(matches) == ["dl-lacking"]
+    match = matches["dl-lacking"]
+    assert (match["source"], match["discogs_release_id"], match["match_quality"], match["signals"]) == (
+        "lookup", 600, "order_exact", ["track_count", "track_list"])
+    assert match["release"]["extraartists"] == _FOUND["extraartists"] and match["release"]["released"] == "2010-03"
+
+
+def _reorder(url, key):
+    with isolatedPostgres._connect(url) as connection:
+        connection.execute(
+            "update library.local_album_musicbrainz_releases set match_quality = 'reordered', track_order_differs = true,"
+            " track_pairing = '[{\"disc_number\": 1, \"track_number\": 1, \"release_disc\": 1, \"release_position\": 2}]'"
+            " where album_key = %s", (key,))
+        connection.execute(
+            "insert into library.local_album_musicbrainz_proposals (library_id, album_key, field, disc_number,"
+            " track_number, current_value, proposed_value, kind, observed_at)"
+            " select library_id, album_key, 'track_number', 1, 1, '1', '2', 'track_order', %s"
+            " from library.local_albums where album_key = %s", (NOW, key))
+        connection.commit()
+
+
+def test_an_album_in_no_musicbrainz_editions_order_is_asked_for_its_discogs_order_once(seeded):
+    url, repository, artists, albums = seeded
+    _reorder(url, "dl-agreed")
+    job, due = _queue_and_load(repository, artists["matched"])
+    asked = {album["id"]: (album["reason"], album["order_differs"]) for album in due}
+    assert asked[albums["agreed"]] == ("order_differs", True)
+    assert asked[albums["lacking"]] == ("no_title_match", False)
+    [agreed] = [album for album in due if album["id"] == albums["agreed"]]
+    # A Discogs version in the files' order: the order source; the MusicBrainz release stays, and
+    # no reorder is proposed.
+    repository.record(job_id=job["id"], worker_id="worker", album=agreed,
+                      found={**_FOUND, "order_release_id": 702}, observed_at=NOW)
+    repository.finish(job_id=job["id"], worker_id="worker", state="succeeded", classification="complete",
+                      observed_at=NOW)
+    with isolatedPostgres._connect(url) as connection:
+        stored = connection.execute("select order_release_id, order_checked from library.local_album_discogs_lookups"
+                                    " where album_key = 'dl-agreed'").fetchone()
+        assert (stored["order_release_id"], stored["order_checked"]) == (702, True)
+        assert connection.execute("select count(*) as n from library.local_album_musicbrainz_proposals"
+                                  " where album_key = 'dl-agreed' and kind = 'track_order'").fetchone()["n"] == 0
+        assert connection.execute("select release_mbid::text from library.local_album_musicbrainz_releases"
+                                  " where album_key = 'dl-agreed'").fetchone()["release_mbid"] == RELEASE
+    _job, due = _queue_and_load(repository, artists["matched"])
+    assert albums["agreed"] not in {album["id"] for album in due}
+
+
+def test_an_album_whose_discogs_order_was_checked_and_not_found_is_not_asked_again(seeded):
+    url, repository, artists, albums = seeded
+    _reorder(url, "dl-agreed")
+    job, due = _queue_and_load(repository, artists["matched"])
+    [agreed] = [album for album in due if album["id"] == albums["agreed"]]
+    repository.record(job_id=job["id"], worker_id="worker", album=agreed, found=None, observed_at=NOW)
+    repository.finish(job_id=job["id"], worker_id="worker", state="succeeded", classification="complete",
+                      observed_at=NOW)
+    with isolatedPostgres._connect(url) as connection:
+        assert connection.execute("select count(*) as n from library.local_album_musicbrainz_proposals"
+                                  " where album_key = 'dl-agreed'").fetchone()["n"] == 1, "no order source: kept"
+    _job, due = _queue_and_load(repository, artists["matched"])
+    assert albums["agreed"] not in {album["id"] for album in due}

@@ -12,14 +12,14 @@ from urllib.parse import urlparse
 
 from music_app.services import musicbrainz_release_identity as release_identity
 from music_app.services.discogs_metadata import DiscogsMetadataClient
-from music_app.services.library_browse_postgres import _apply_track_sections
+from music_app.services.library_browse_postgres import _apply_disc_names, _apply_track_sections
 from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_discogs_fallback import resolve_with_discogs
 from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumReleaseProcessor
 from music_app.services.tracklist_sections import (
     discogs_sections,
     local_discs,
-    musicbrainz_sections,
+    musicbrainz_disc_names,
     section_retry_at,
     wants_discogs_sections,
 )
@@ -88,9 +88,16 @@ def test_dissection_tracks_9_to_13_sit_under_the_discogs_heading():
     assert discogs_sections(local_discs(_tracks(13)), tracks) == DISSECTION_SECTIONS
 
 
-def test_a_heading_that_opens_the_disc_names_the_disc_not_a_section():
+def _opening_sections(name: str, count: int) -> list[dict[str, object]]:
+    return [{"disc_number": 1, "track_number": number, "section": name} for number in range(1, count + 1)]
+
+
+def test_the_heading_a_disc_opens_with_is_a_section_when_another_follows():
+    """Owner bug: a disc of "Act One" (tracks 1-7) and "Act Two" (8-12) showed only Act Two;
+    the first heading was taken for the disc's name. Only a heading over the whole disc is."""
     tracks = [{"disc": 1, "section": "Storm of the Light's Bane"}] * 8 + [{"disc": 1, "section": SECTION}] * 5
-    assert discogs_sections(local_discs(_tracks(13)), tracks) == DISSECTION_SECTIONS
+    assert discogs_sections(local_discs(_tracks(13)), tracks) == (
+        _opening_sections("Storm of the Light's Bane", 8) + DISSECTION_SECTIONS)
     assert discogs_sections(local_discs(_tracks(13)), [{"disc": 1, "section": "Whole Album"}] * 13) == []
 
 
@@ -105,32 +112,29 @@ def test_alien_style_cd_names_on_a_real_multi_disc_release_stay_discs():
     discogs = ([{"disc": 1, "section": "CD 1: Alien"}] * 10 + [{"disc": 2, "section": "CD 2: Alien Live"}] * 8)
     assert discogs_sections(local, discogs) == []
     release = {"media": [_medium(10, title="Alien"), _medium(8, title="Alien Live", position=2)]}
-    assert musicbrainz_sections(local, release) == []
+    assert musicbrainz_disc_names(release) == [{"position": 1, "name": "Alien"}, {"position": 2, "name": "Alien Live"}]
 
 
 def test_tracks_that_differ_from_the_release_get_no_sections():
     tracks = _discogs().release(663181)["release"]["tracks"]
     assert discogs_sections(local_discs(_tracks(12)), tracks) == []
-    assert musicbrainz_sections(local_discs(_tracks(12)), {"media": [_medium(8), _medium(5, title=SECTION)]}) == []
 
 
 # MusicBrainz medium titles ---------------------------------------------------------------
 
-def test_musicbrainz_medium_titles_of_media_on_one_local_disc_are_sections():
-    release = {"media": [_medium(8, title="Storm of the Light's Bane"), _medium(5, title=SECTION, position=2)]}
-    assert musicbrainz_sections(local_discs(_tracks(13)), release) == DISSECTION_SECTIONS
+def test_medium_titles_of_a_multi_medium_release_are_its_disc_names_the_first_included():
+    # Owner: "CD: Verse" and "CD: Chorus" are CD names, never sub-sections, whatever the local discs.
+    release = {"media": [_medium(13, title="Verse"), _medium(10, title="Chorus", position=2)]}
+    assert musicbrainz_disc_names(release) == [{"position": 1, "name": "Verse"}, {"position": 2, "name": "Chorus"}]
+    assert musicbrainz_disc_names({"media": [_medium(7, title="Act One"), _medium(5, position=2)]}) == [
+        {"position": 1, "name": "Act One"}]
 
 
+def test_a_single_medium_or_a_bare_cd_number_names_no_disc():
+    assert musicbrainz_disc_names({"media": [_medium(13, title="Verse")]}) == []
+    assert musicbrainz_disc_names({"media": [_medium(8, title="CD 1"), _medium(5, title="Disc 2", position=2)]}) == []
+    assert musicbrainz_disc_names(None) == []
 
-def test_a_local_disc_with_repeated_track_numbers_is_two_discs_and_gets_no_media_sections():
-    """Acceptance 2026-12-13: a second CD tagged with no disc number counts as disc 1, so 13 + 10
-    tracks looked like one disc and the CD's title became a sub-section over the wrong tracks."""
-    tagged = _tracks(13)
-    untagged = [{**track, "disc_number": None} for track in _tracks(10, prefix="Score")]
-    release = {"media": [_medium(13, title="Kestova Songs"), _medium(10, title="Kestova Score", position=2)]}
-    assert musicbrainz_sections(local_discs(tagged + untagged), release) == []
-    # The negative: once tagged as disc 2, it is a real CD, never a section either.
-    assert musicbrainz_sections(local_discs(tagged + [{**track, "disc_number": 2} for track in untagged]), release) == []
 
 # When Discogs is asked ------------------------------------------------------------------
 
@@ -181,7 +185,7 @@ def _process(monkeypatch, *, title=DISSECTION_TITLE, media=None, discogs=None, r
     monkeypatch.setattr(release_identity, "resolve_album_releases", lambda context, client: {
         "classification": "complete", "release_groups": {}, "releases": {release_mbid: release},
         "albums": [{"local_album_id": 5, "local_title": title, "state": "release", "release_mbid": release_mbid,
-                    "track_sections": musicbrainz_sections(local_discs(_tracks(13)), release)}]})
+                    "track_sections": []}]})
     repository, mb_calls = _Repository(title, tracks or _tracks(13)), []
     MusicBrainzAlbumReleaseProcessor(repository=repository, client=_musicbrainz(mb_calls), discogs=discogs,
                                      now=lambda: NOW).process_next(worker_id="w")
@@ -308,6 +312,41 @@ def test_album_details_ignore_stored_sections_on_a_disc_that_repeats_a_track_num
     rows = _apply_track_sections({"track_rows": clean + doubled},
                                  DISSECTION_SECTIONS + [{"disc_number": 2, "track_number": 2, "section": "Stale"}])["track_rows"]
     assert [row.get("section") for row in rows] == [None] * 8 + [SECTION] * 5 + [None] * 4
+
+
+VERSE_CHORUS = [{"position": 1, "name": "Verse"}, {"position": 2, "name": "Chorus"}]
+
+
+def test_a_flat_album_of_a_two_disc_release_names_each_row_by_its_paired_release_disc():
+    # Owner: "CD: Verse" 1-13 and "CD: Chorus" 1-12 in one untagged folder of 25 tracks.
+    rows = [{"disc_number": None, "track_number": number} for number in range(1, 26)]
+    pairing = [{"disc_number": 1, "track_number": number, "release_disc": 1 if number <= 13 else 2,
+                "release_position": number if number <= 13 else number - 13} for number in range(1, 26)]
+    shown = _apply_disc_names({"track_rows": rows}, VERSE_CHORUS, pairing, [13, 12])["track_rows"]
+    assert [(row["release_disc"], row["disc_name"]) for row in shown] == [(1, "Verse")] * 13 + [(2, "Chorus")] * 12
+
+
+def test_without_a_stored_pairing_a_flat_album_of_the_same_length_is_split_by_medium_size():
+    rows = [{"disc_number": None, "track_number": number} for number in range(1, 13)]
+    shown = _apply_disc_names({"track_rows": rows}, [{"position": 1, "name": "Act One"},
+                                                     {"position": 2, "name": "Act Two"}], [], [7, 5])["track_rows"]
+    assert [row["disc_name"] for row in shown] == ["Act One"] * 7 + ["Act Two"] * 5
+    # The negative: another length is not split by guess.
+    rows = [{"disc_number": None, "track_number": number} for number in range(1, 12)]
+    assert all("disc_name" not in row for row in _apply_disc_names(
+        {"track_rows": rows}, VERSE_CHORUS, [], [7, 5])["track_rows"])
+
+
+def test_a_tagged_multi_disc_album_names_each_disc_by_its_number():
+    rows = [{"disc_number": disc, "track_number": number} for disc in (1, 2) for number in (1, 2)]
+    shown = _apply_disc_names({"track_rows": rows}, VERSE_CHORUS, [], [2, 2])["track_rows"]
+    assert [row["disc_name"] for row in shown] == ["Verse", "Verse", "Chorus", "Chorus"]
+    assert _apply_disc_names({"track_rows": rows}, [], [], [2, 2])["track_rows"] == rows
+    # A song set placed apart (LOCAL EXTRAS, another edition's disc) keeps its own heading.
+    extra = {"disc_number": 2, "track_number": 3, "section": "LOCAL EXTRAS", "local_extra": True}
+    edition = {"disc_number": 2, "track_number": 4, "edition_disc": {"number": 3, "title": "Live"}}
+    shown = _apply_disc_names({"track_rows": [dict(extra), dict(edition)] + rows}, VERSE_CHORUS, [], [2, 2])
+    assert "disc_name" not in shown["track_rows"][0] and "disc_name" not in shown["track_rows"][1]
 
 
 # Discogs unavailable: hourly retries ----------------------------------

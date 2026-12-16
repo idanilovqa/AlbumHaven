@@ -38,6 +38,10 @@ def _client(credited, *, by_name=False, remote=TRACKS, aliases=()):
                 "id": RELEASE, "title": "Don't Know Why", "date": "2002", "track-count": len(remote),
                 "release-group": {"id": GROUP, "title": "Don't Know Why"}, "artist-credit": _credit(*credited)}]
             return {"releases": releases}, OK
+        if parsed.path.endswith("/release") and "release-group=" in parsed.query:
+            # The group's browse lists the one release.
+            return {"release-count": 1, "releases": [get_json(url.replace("/release?", f"/release/{RELEASE}?"),
+                                                              _agent)[0]]}, OK
         if parsed.path.endswith(f"/release/{RELEASE}"):
             return {"id": RELEASE, "title": "Don't Know Why", "date": "2002", "artist-credit": _credit(*credited),
                     "release-group": {"id": GROUP, "title": "Don't Know Why", "primary-type": "Single"},
@@ -123,3 +127,41 @@ def test_a_various_artists_album_takes_the_release_musicbrainz_credits_to_a_band
 ])
 def test_a_credit_names_the_local_artist_by_any_participant(local_name, credits, names):
     assert credit_names_artist(local_name, credits) is names
+
+
+def _resolve_matched(credited, monkeypatch, *, albums=1):
+    """A local artist with its own MusicBrainz identity whose album no release of its own has."""
+    from music_app.services import musicbrainz_release_identity as module
+
+    def unresolved(candidate, albums_, *_args, **_kwargs):
+        candidate["albums"] = [{"title": None, "group": None, "remote": {}, "signals": set(), "level": None,
+                                "release_id": None, "disc": None, "alternatives": []} for _ in albums_]
+
+    monkeypatch.setattr(module, "_gather_album_evidence", unresolved)
+    for step in ("_match_release_titles", "_compare_tracks", "_match_tracks_alone", "_match_by_track_titles",
+                 "_match_box_set_discs"):
+        monkeypatch.setattr(module, step, lambda *_args, **_kwargs: None)
+    context = {"local_name": "Ada North", "artist_mbid": "00000000-0000-4000-8000-0000000003a1", "albums": [{
+        "id": index, "title": "Don't Know Why", "year": 2002, "tracks": [
+            {"title": title, "duration_seconds": seconds, "disc_number": 1, "track_number": number}
+            for number, (title, seconds) in enumerate(TRACKS, start=1)]} for index in range(1, albums + 1)]}
+    return resolve_album_releases(context, client=_client(credited, by_name=True))["albums"]
+
+
+def test_an_album_of_a_matched_artist_is_found_under_its_ensembles_credit(monkeypatch):
+    [album] = _resolve_matched(["Ada North Quartet"], monkeypatch)
+
+    assert (album["state"], album["release_mbid"]) == ("release", RELEASE)
+    assert "artist_differs" not in album["signals"]
+
+
+def test_the_credit_search_runs_for_three_unresolved_albums_of_an_artist_at_most(monkeypatch):
+    albums = _resolve_matched(["Ada North Quartet"], monkeypatch, albums=5)
+
+    assert [album["state"] for album in albums] == ["release"] * 3 + ["unresolved"] * 2
+
+
+def test_another_artists_release_never_decides_an_album_of_a_matched_artist(monkeypatch):
+    [album] = _resolve_matched(["Ben South"], monkeypatch)
+
+    assert (album["state"], album["release_mbid"]) == ("unresolved", None)

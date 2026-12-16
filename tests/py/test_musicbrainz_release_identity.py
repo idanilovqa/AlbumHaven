@@ -207,6 +207,8 @@ def _client(*, remote_tracks=TRACKS, group_genres=(("power metal", 2),), titles=
                         {"position": number, "title": name, "length": seconds * 1000,
                          "artist-credit": [{"name": "Angra", "joinphrase": "", "artist": {"id": ARTIST, "name": "Angra"}}]}
                         for number, (name, seconds) in enumerate(remote_tracks, start=1)]}]}, OK
+        if parsed.path.endswith("/recording/"):
+            return {"count": 0, "recordings": []}, OK
         raise AssertionError(f"unexpected request {url}")
 
     return MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)
@@ -292,7 +294,8 @@ def test_she_and_her_cat_is_its_mixed_mode_release_with_its_track_artists():
     assert (album["state"], album["release_mbid"]) == ("release", "dc94c5b7-640a-4344-a5b2-a7041f31034e")
     release = outcome["releases"][album["release_mbid"]]
     assert [track["title"] for track in release["media"][0]["tracks"]][:1] == ["MainTheme"]  # no data track
-    assert [item["track_number"] for item in album["track_artists"]] == [1, 2, 3, 4, 5]
+    # The preview, a tag cut short, pairs in order by its length (69 s, 70 s).
+    assert [item["track_number"] for item in album["track_artists"]] == [1, 2, 3, 4, 5, 6]
     assert {item["artist"] for item in album["track_artists"]} == {"天門"}
 
 
@@ -463,3 +466,39 @@ def test_a_compilation_or_soundtrack_only_containing_the_title_needs_matching_du
         assert _decision(album, candidate({"track_list", "track_count", "year"}))["state"] == "unresolved", kind
         assert _decision(album, candidate({"durations", "track_count"}))["state"] == "release_group", kind
         assert _decision(album, candidate({"track_list", "year"}, title="exact"))["state"] == "release_group", kind
+
+
+def test_a_copy_album_decides_no_release_and_asks_nothing():
+    # A stray copy of another local album's tracks (Tag warnings shows "Duplicate of ..."):
+    # never a release of its own, and never a request for it.
+    asked = []
+    client = MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test",
+                               get_json=lambda url, _agent, **_kwargs: (asked.append(url), (None, {}))[1])
+    copy = {**_album("Angels Cry"), "duplicate_of": {"album_id": 9, "album_key": "various::angels cry"}}
+    outcome = resolve_album_releases({"artist_mbid": ARTIST, "canonical_name": "Angra", "local_name": "Angra",
+                                      "albums": [copy]}, client=client)
+    assert outcome["classification"] == "complete"
+    assert [(album["state"], album["diagnostic"]) for album in outcome["albums"]] == [("unresolved", "duplicate")]
+    assert asked == []
+
+
+def test_a_copy_beside_other_albums_is_set_aside_and_they_are_decided():
+    copy = {**_album("Holy Land", album_id=2), "duplicate_of": {"album_id": 9, "album_key": "various::holy land"}}
+    outcome = resolve_album_releases({"artist_mbid": ARTIST, "canonical_name": "Angra", "local_name": "Angra",
+                                      "albums": [_album("Angels Cry"), copy]}, client=_client())
+    assert sorted((album["local_album_id"], album["state"], album["diagnostic"]) for album in outcome["albums"]) == [
+        (1, "release", None), (2, "unresolved", "duplicate")]
+
+
+def test_0410_sets_the_album_flag_reason_list_every_flag_writer_migration_sets():
+    # 0410, 0413 and 0415 each set the same ten reasons, so whichever applies last keeps all.
+    import re
+    from pathlib import Path
+
+    [migration] = Path(__file__).resolve().parents[2].glob("migrations/postgres/0410_*.sql")
+    check = re.search(r"musicbrainz_contribution_flags_reason_check\s+(?:--[^\n]*\s+)?check \(reason in \(([^)]*)\)",
+                      migration.read_text(encoding="utf-8")).group(1)
+    assert set(re.findall(r"'([a-z_]+)'", check)) == {
+        "missing_from_musicbrainz", "owner_marked", "musicbrainz_credit_differs", "musicbrainz_tracklist_malformed",
+        "musicbrainz_track_length_missing", "musicbrainz_lengths_differ", "musicbrainz_incomplete",
+        "musicbrainz_no_matching_edition", "credit_repeats_artist", "part_number_style"}

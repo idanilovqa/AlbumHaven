@@ -2976,7 +2976,7 @@ class PostgresLibraryBrowseRepository:
                                                          detail_album.get("tracks") or [])
         if musicbrainz_release:
             detail_album["musicbrainz_release"] = musicbrainz_release
-        track_sections, release_links = _album_release_pages(connection, first_row_payload.get("album_id"))
+        track_sections, release_links, release_discs = _album_release_pages(connection, first_row_payload.get("album_id"))
         if release_links:
             detail_album["external_links"] = release_links
         musicbrainz_series = _album_musicbrainz_series(connection, first_row_payload.get("album_id"))
@@ -3003,12 +3003,13 @@ class PostgresLibraryBrowseRepository:
         from music_app.services.album_details import _attach_album_detail_track_rows
         from music_app.services.track_transliteration import apply_track_transliterations
 
-        detail_album = _apply_track_sections(_apply_musicbrainz_track_artists(_attach_album_detail_track_rows(
-            detail_album,
-            client_surface_class=client_surface_class,
-            config=None,
-            viewer_opinion_preferences={},
-        )), track_sections)
+        detail_album = _apply_disc_names(_apply_track_sections(_apply_musicbrainz_track_artists(
+            _attach_album_detail_track_rows(
+                detail_album,
+                client_surface_class=client_surface_class,
+                config=None,
+                viewer_opinion_preferences={},
+            )), track_sections), **release_discs)
         return apply_track_transliterations(connection, detail_album, album_id=first_row_payload.get("album_id"))
 
     def build_non_album_detail_payload(
@@ -11747,19 +11748,29 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
     }
 
 
-def _album_release_pages(connection: Any, album_id: object) -> tuple[list[dict[str, object]], list[dict[str, str]]]:
+def _album_release_pages(connection: Any, album_id: object) -> tuple[
+        list[dict[str, object]], list[dict[str, str]], dict[str, list]]:
     """The album's tracklist sub-sections (S8), the MusicBrainz release's else the Discogs
-    fallback release's, and the release pages shown under the album art: the matched
+    fallback release's; the release pages shown under the album art: the matched
     MusicBrainz release, or its release group when no single release is certain, then the
-    Discogs fallback release. Display only; one keyed read."""
+    Discogs fallback release; and the matched release's CD names with what places each track
+    on its CD (``_apply_disc_names``). Display only; one keyed read."""
+    no_discs = {"disc_names": [], "pairing": [], "media_counts": []}
     if not album_id:
-        return [], []
+        return [], [], no_discs
     rows = connection.execute(
         """
         select coalesce(case when decision.state = 'release' then nullif(decision.track_sections, '[]'::jsonb) end,
                         discogs.track_sections) as track_sections,
                decision.state, decision.release_mbid::text, decision.release_group_mbid::text,
                discogs.discogs_release_id,
+               case when decision.state = 'release' and decision.disc_position is null
+                    then decision.disc_names end as disc_names,
+               case when decision.state = 'release' then decision.track_pairing end as track_pairing,
+               (select coalesce(jsonb_agg(coalesce((item ->> 'track_count')::int,
+                                                   jsonb_array_length(coalesce(item -> 'tracks', '[]'::jsonb)))
+                                          order by ordinality), '[]'::jsonb)
+                from jsonb_array_elements(released.media) with ordinality as media(item, ordinality)) as media_counts,
                (select coalesce(jsonb_agg(jsonb_build_object(
                          'path', files.private_path, 'outcome', leftovers.outcome,
                          'disc_position', leftovers.disc_position, 'disc_title', medium.title,
@@ -11784,6 +11795,7 @@ def _album_release_pages(connection: Any, album_id: object) -> tuple[list[dict[s
           on decision.library_id = album.library_id and decision.album_key = album.album_key
         left join library.local_album_discogs_releases discogs
           on discogs.library_id = album.library_id and discogs.album_key = album.album_key
+        left join integration.musicbrainz_releases released on released.mbid = decision.release_mbid
         where album.id = %(album_id)s
         """,
         {"album_id": album_id},
@@ -11808,7 +11820,49 @@ def _album_release_pages(connection: Any, album_id: object) -> tuple[list[dict[s
     if row.get("discogs_release_id"):
         links.append({"provider": "discogs", "url": f"https://www.discogs.com/release/{row['discogs_release_id']}"})
     sections = [item for item in sections or [] if isinstance(item, Mapping) and item.get("section")]
-    return sections + placed, links
+    def stored(column: str) -> list:
+        value = row.get(column)
+        return (json.loads(value) if isinstance(value, str) else value) or []
+
+    discs = {"disc_names": stored("disc_names"), "pairing": stored("track_pairing"),
+             "media_counts": stored("media_counts")}
+    return sections + placed, links, discs if discs["disc_names"] else no_discs
+
+
+def _apply_disc_names(album: dict[str, object] | None, disc_names: list[dict[str, object]],
+                      pairing: list[dict[str, object]], media_counts: list[int]) -> dict[str, object] | None:
+    """Name each track row's CD from the matched release ("Verse", "Chorus"; owner: a CD
+    name, never a sub-section): ``release_disc`` and ``disc_name``. A row's CD is the release
+    disc it is paired with; without a stored pairing, its own disc tag on a multi-disc album, or
+    on one local disc exactly as long as the release, the medium its place falls in. A song set
+    placed apart (``_apply_track_sections``) keeps its own heading. Track rows only; tags never
+    change."""
+    names = {int(item["position"]): str(item["name"]) for item in disc_names or [] if item.get("name")}
+    rows = [row for row in (album or {}).get("track_rows") or []
+            if not (row.get("local_extra") or row.get("release_set") or row.get("edition_disc"))]
+    if not names or not rows:
+        return album
+    untagged = untagged_disc(row.get("disc_number") for row in rows)
+
+    def address(row: dict[str, object]) -> tuple[int, int]:
+        return local_disc_number(row.get("disc_number"), untagged), _positive_number(row.get("track_number")) or 0
+
+    paired = {(int(item["disc_number"]), int(item["track_number"])): int(item["release_disc"])
+              for item in pairing or [] if item.get("release_disc")}
+    discs = {address(row)[0] for row in rows}
+    ends = [sum(media_counts[:index + 1]) for index in range(len(media_counts))]
+    by_place = len(discs) == 1 and len(media_counts) > 1 and ends and len(rows) == ends[-1]
+    for row in rows:
+        disc, number = address(row)
+        if paired:
+            release_disc = paired.get((disc, number))
+        elif by_place:
+            release_disc = next((index for index, end in enumerate(ends, start=1) if number <= end), None)
+        else:
+            release_disc = disc if len(discs) > 1 else None
+        if release_disc in names:
+            row["release_disc"], row["disc_name"] = release_disc, names[release_disc]
+    return album
 
 
 def _title_form(value: object) -> str:

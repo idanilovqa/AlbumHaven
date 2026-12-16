@@ -134,6 +134,16 @@ export async function setCoverLookupGalleryHeld(testInfo, held) {
   return readJsonResponse(response, `Cover Look Up gallery ${held ? 'hold' : 'release'}`);
 }
 
+// Holds the real cover-search cancel, so a test can let the search end while a pressed Cancel is on its way.
+export async function setCoverLookupCancelHeld(testInfo, held) {
+  const response = await fetch(coverLookupFixtureEndpoint(testInfo, '/cover-lookup-fixture/control'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: held ? 'hold-cover-lookup-cancel' : 'release-cover-lookup-cancel' }),
+  });
+  return readJsonResponse(response, `Cover search cancel ${held ? 'hold' : 'release'}`);
+}
+
 // Arms the isolated app so the next library-wide Loose Tracks answer is the store's "preparing" (deferred) answer;
 // the answers after it are the real projection.
 export async function setNextLibraryLooseTracksAnswerDeferred(testInfo, deferred) {

@@ -4,6 +4,13 @@
 
 - Fewer database reads, no visible change. Saving or choosing a single album cover reads the album once instead of twice. A write that records a library change now adds its pending event row only on the transaction's first change; before, every later write in the transaction checked that row again (migration 0382). Saved-loop delete and reorder no longer read extra rows as they write.
 
+## 0.12.137 - 2026-12-16
+
+- The root page's HTML response budget is now 150 ms with 50 ms grace (200 ms ceiling), down from 1000 ms with 400 ms grace, on both the local and the CI contract: since no request hashes the static asset tree any more, the page answers in about 55 to 140 ms on hosted runners, depending on the runner. No change to the app.
+
+## 0.12.136 - 2026-12-16
+
+- Cover search: Stop on a cover search that has just finished no longer marks it "Canceling...". The server now decides each cancel against the search's own state. A search that already ended stays as it ended, and you see "This search had already finished." A cancel that reaches a running search always ends it as Canceled, never as completed. The FTC-COVERS-012 check now keeps its search running until the cancel arrives. New check FTC-COVERS-074 lets the search finish first and confirms the finished answer.
 ## 0.12.135 - 2026-12-16
 
 - Playback: pressing Play on a paused song just after the page reloads now plays it from where it was paused. If Play came before the reloaded page had finished reopening that song, the player showed Pause but nothing sounded (hosted FTC-PLAYER-031). The song now starts at its saved place. This also applies inside the Android app, through its web layer, with no change to the app itself. New check FTC-PLAYER-038 delays the reopening on purpose and presses Play during it.

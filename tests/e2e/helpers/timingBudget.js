@@ -6,14 +6,16 @@ const {
   classifyPerformanceThreshold,
 } = thresholdClassification;
 const {
+  MAX_GRACE_MS,
+  MIN_GRACE_MS,
   listRequiredPerformanceTimingMetricIds,
+  minimumGraceMs,
   resolvePerformanceContractName,
   resolveTimingBudget,
 } = performanceTimesContract;
 
-export const MIN_PERFORMANCE_GRACE_MS = 200;
-export const MAX_PERFORMANCE_GRACE_MS = 400;
-const SYNTHETIC_SEARCH_METRIC_ID = 'search-preview.syntheticFirstVisibleMs';
+export const MIN_PERFORMANCE_GRACE_MS = MIN_GRACE_MS;
+export const MAX_PERFORMANCE_GRACE_MS = MAX_GRACE_MS;
 
 export const TIMING_BUDGET_STATUS = PERFORMANCE_THRESHOLD_STATUS;
 
@@ -45,10 +47,10 @@ export function defineTimingBudget({ metricId, targetMaximum, graceMs, hardCeili
     throw new TypeError(`Timing target must be a finite non-negative number, received ${targetMaximum}.`);
   }
   if (!Number.isFinite(grace)
-    || grace < (metricId === SYNTHETIC_SEARCH_METRIC_ID ? 100 : MIN_PERFORMANCE_GRACE_MS)
+    || grace < minimumGraceMs(metricId)
     || grace > MAX_PERFORMANCE_GRACE_MS) {
     throw new RangeError(
-      `Timing grace must be between ${MIN_PERFORMANCE_GRACE_MS} and ${MAX_PERFORMANCE_GRACE_MS} ms, received ${graceMs}.`,
+      `Timing grace must be between ${minimumGraceMs(metricId)} and ${MAX_PERFORMANCE_GRACE_MS} ms, received ${graceMs}.`,
     );
   }
   return Object.freeze({
@@ -63,7 +65,8 @@ export function defineTimingBudget({ metricId, targetMaximum, graceMs, hardCeili
 // the target and the hard ceiling at once: no grace band, and anything over it is a hard fail. Its
 // metric id names the surface and `continuity` (`<surface>.continuity.<measure>Ms`), so it can never
 // stand in for a page-ready or response budget from the performance-times contract, which keep their
-// 200-400 ms grace through defineTimingBudget.
+// 200-400 ms grace through defineTimingBudget, except the owner-approved floors in MIN_GRACE_MS_BY_METRIC
+// (scripts/performance-times-contract.cjs).
 export const STRICT_CONTINUITY_MODE = 'strict-continuity';
 const STRICT_CONTINUITY_METRIC_ID = /^[a-z][a-z0-9-]*\.continuity\.[a-z][A-Za-z0-9]*Ms$/;
 

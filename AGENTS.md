@@ -377,7 +377,7 @@ This rule outranks convenience and applies to every agent, chat, and change.
   tests, plus the real-Postgres `artist-tree-scroll-navigation` performance
   target on the full production-calibration synthetic fixture.
 - Keep both first-load and post-browsing document-response measurements:
-  1000 ms target, 400 ms grace, 1400 ms hard ceiling. Scroll placement passing
+  150 ms target, 50 ms grace, 200 ms hard ceiling (owner, 2026-12-16). Scroll placement passing
   does not excuse a slow HTML response. Pending-shell timing does not prove
   gallery readiness; preserve separate readiness and populated-content gates.
 - Preserve live asset invalidation, including same-size/restored-timestamp

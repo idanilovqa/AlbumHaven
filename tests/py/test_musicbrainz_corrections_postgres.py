@@ -824,6 +824,37 @@ def test_the_track_order_is_one_proposal_for_the_album_decided_from_any_of_its_r
         "undone"}
 
 
+def test_a_page_of_track_orders_holds_each_album_s_every_move_and_one_move_decides_them_all(monkeypatch):
+    # The Edits Queue shows an album's order as one row: a page is cut between albums, never inside one, so
+    # the row always holds every move; and a decision named by any move writes all of them.
+    _setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(_setup_url) as connection:
+        for album_key, count in (("rel-cedar", 3), ("rel-harbor", 2)):
+            for track in range(1, count + 1):
+                _propose(connection, album_key, "track_number", str(track), str(count + 1 - track), "track_order",
+                         track=track)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+
+    first = repository.kind_page(section="review", kind="track_order", after=None, limit=1)
+    second = repository.kind_page(section="review", kind="track_order",
+                                  after=(first[0]["sort_title"], first[0]["album_key"]), limit=1)
+    moves = {page[0]["album_key"]: [(row["track_number"], row["proposed_value"]) for row in page[0]["rows"]]
+             for page in (first, second)}
+    assert moves == {"rel-cedar": [(1, "3"), (2, "2"), (3, "1")], "rel-harbor": [(1, "2"), (2, "1")]}
+    assert repository.kind_page(section="review", kind="track_order", after=(second[0]["sort_title"],
+                                second[0]["album_key"]), limit=1) == []
+
+    last = {key: first[0]["rows"][-1][key] for key in ("field", "disc_number", "track_number", "current_value",
+                                                        "proposed_value")}
+    assert service.decide_rows(action="approve", section="review",
+                               rows=[{**last, "album_key": first[0]["album_key"]}], actor_account_id=None) == len(
+        first[0]["rows"])
+    states = {key: {row["state"] for row in repository.album_rows(album_key=key) if row["kind"] == "track_order"}
+              for key in moves}
+    assert states == {key: {"applied" if key == first[0]["album_key"] else "pending"} for key in moves}
+
+
 def test_a_release_group_match_gets_its_original_year_and_nothing_else(monkeypatch):
     # The original year depends on the release group alone; every other field needs the release.
     setup_url, repository, _ids = _corrections(monkeypatch)

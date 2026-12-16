@@ -3996,6 +3996,8 @@ test('stopManagedIsolatedApp refuses PID reuse without stopping the replacement 
 
   await assert.rejects(
     _private.stopManagedIsolatedApp(child, [4322, 4324], {
+      requestManagedIsolatedAppShutdownFn: async () => false,
+      timingWriteFn() {},
       readProcessCreationIdentityFn() {
         return 'replacement-process';
       },
@@ -4023,6 +4025,8 @@ test('stopManagedIsolatedApp uses bind-only port checks after verified process-t
 
   await assert.rejects(
     _private.stopManagedIsolatedApp(child, [4322, 4324], {
+      requestManagedIsolatedAppShutdownFn: async () => false,
+      timingWriteFn() {},
       readProcessCreationIdentityFn() {
         return 'original-python';
       },
@@ -4067,6 +4071,93 @@ test('stopManagedIsolatedApp uses bind-only port checks after verified process-t
     { port: 4324, ownerProbeResult: [] },
   ]);
 });
+
+test('stopManagedIsolatedApp stops a started app cleanly, with one process snapshot and both ports at once', async () => {
+  const child = createFakeChildProcess(5701);
+  child.exitCode = null;
+  child.albumHavenCreationIdentity = 'original-python';
+  const requests = [];
+  const timings = [];
+  const portsStarted = [];
+  let releasePorts;
+  const bothStarted = new Promise((resolve) => { releasePorts = resolve; });
+  await _private.stopManagedIsolatedApp(child, [4322, 4324], {
+    async fetchHttpResponseCompleteFn(url, options) {
+      requests.push({ url, method: options.method, body: JSON.parse(options.body) });
+      child.exitCode = 0;
+      child.emit('exit', 0);
+      return { ok: true, statusCode: 200, body: '{"shutdown":"requested"}' };
+    },
+    readProcessCreationIdentityFn() { throw new Error('a clean stop reads no PID identity'); },
+    stopProcessTreeFn() { throw new Error('a clean stop kills nothing'); },
+    readProcessTreeIdentitiesFn(pid) {
+      assert.equal(pid, 5701);
+      return [];
+    },
+    async waitForPortReleasedFn(port) {
+      portsStarted.push(port);
+      if (portsStarted.length === 2) releasePorts();
+      await bothStarted;
+      return true;
+    },
+    timingWriteFn(line) { timings.push(line); },
+  });
+  assert.deepEqual(requests, [{
+    url: 'http://127.0.0.1:4324/app-fixture/control', method: 'POST', body: { action: 'shutdown' },
+  }]);
+  assert.deepEqual(portsStarted, [4322, 4324]);
+  assert.equal(timings.length, 1);
+  assert.equal(JSON.parse(timings[0].replace('[managed-app-stop-timing] ', '')).stop, 'clean');
+});
+
+test('stopManagedIsolatedApp stops a clean exit\'s surviving descendants, never a later process on its PID', async () => {
+  const child = createFakeChildProcess(5702);
+  child.albumHavenCreationIdentity = 'original-python';
+  const before = _private.creationTicksAt(Date.now() - 60000).toString();
+  const after = _private.creationTicksAt(Date.now() + 3600000).toString();
+  const stopped = [];
+  const waited = [];
+  await _private.stopManagedIsolatedApp(child, [4322, 4324], {
+    async requestManagedIsolatedAppShutdownFn() { return true; },
+    readProcessTreeIdentitiesFn() {
+      return [
+        { pid: 5702, parentPid: 0, depth: 0, creationIdentity: after },
+        { pid: 7701, parentPid: 5702, depth: 1, creationIdentity: before },
+        { pid: 7702, parentPid: 5702, depth: 1, creationIdentity: after },
+      ];
+    },
+    stopProcessTreeFn(pid, options) { stopped.push({ pid, options }); },
+    async waitForReclaimedProcessesExitedFn(owners) { waited.push(owners.map(({ pid }) => pid)); },
+    async waitForPortReleasedFn() { return true; },
+    timingWriteFn() {},
+  });
+  assert.deepEqual(stopped, [{ pid: 7701, options: { expectedCreationIdentity: before } }]);
+  assert.deepEqual(waited, [[7701]]);
+});
+
+for (const [name, request] of [
+  ['refuses the shutdown', { answer: { ok: false, statusCode: 0, body: '' }, exits: false }],
+  ['accepts it but does not exit', { answer: { ok: true, statusCode: 200, body: '{}' }, exits: false }],
+]) {
+  test(`stopManagedIsolatedApp falls back to the identity-checked forced stop when the app ${name}`, async () => {
+    const child = createFakeChildProcess(5703);
+    child.exitCode = null;
+    child.albumHavenCreationIdentity = 'original-python';
+    const stopped = [];
+    const timings = [];
+    await _private.stopManagedIsolatedApp(child, [4322, 4324], {
+      async fetchHttpResponseCompleteFn() { return request.answer; },
+      waitForDirectChildExitFn: async () => { throw new Error('Timed out'); },
+      readProcessCreationIdentityFn() { return 'original-python'; },
+      stopProcessTreeFn(pid, options) { stopped.push({ pid, options }); },
+      async waitForReclaimedProcessesExitedFn() {},
+      async waitForPortReleasedFn() { return true; },
+      timingWriteFn(line) { timings.push(line); },
+    });
+    assert.deepEqual(stopped, [{ pid: 5703, options: { expectedCreationIdentity: 'original-python' } }]);
+    assert.equal(JSON.parse(timings[0].replace('[managed-app-stop-timing] ', '')).stop, 'forced');
+  });
+}
 
 test('managed isolated stop request waits for shutdown without starting a replacement', async () => {
   const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-stop-request-'));

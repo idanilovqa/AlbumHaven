@@ -23,6 +23,7 @@ _POLL_SECONDS = 1.0
 _lock = _thread.allocate_lock()
 _current: dict[str, object] = {}
 _output_fd: int | None = None
+_watchdog_ident: int | None = None
 
 
 def start(output_fd: int) -> None:
@@ -58,7 +59,14 @@ def report_if_overdue(now: float) -> str | None:
             f"its stack:\n{stack}")
 
 
+def is_watchdog_thread() -> bool:
+    """True on the watchdog thread, whose work (formatting a stack stats source files) is observation, not the test's."""
+    return _watchdog_ident is not None and _thread.get_ident() == _watchdog_ident
+
+
 def _watch() -> None:
+    global _watchdog_ident
+    _watchdog_ident = _thread.get_ident()
     while True:
         time.sleep(_POLL_SECONDS)
         report = report_if_overdue(time.monotonic())

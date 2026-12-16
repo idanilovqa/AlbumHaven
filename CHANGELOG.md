@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.132 - 2026-12-16
+## 0.12.134 - 2026-12-16
 
 - The Android app no longer opens the Gallery with the Sources of an older visit. When the app starts, it shows the page it kept from your last visit at once, and that page held the Sources chosen when it was kept, such as New Arrivals alone, even after you had turned all three back on. Once the server answers, the app now reads your saved choices again and shows the Sources you saved, unless the address names its own.
 

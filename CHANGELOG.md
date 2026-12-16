@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.113 - 2026-12-15
+
+- Gallery cards that overlap while you pinch to change their size now pass behind or over one another whole. Before, the problem alert, source icons and release year of a card behind could show through the card in front of it, and pieces of two cards looked cut into each other. A card whose alert is expanded still comes in front of its neighbours.
+
 ## 0.12.106 - 2026-12-15
 
 - Two background checks no longer look past this library's own database on its Postgres server. A waiting Ignore no longer stays unstarted while some other database on the same server holds a lock with the same key; the "stuck" clock starts as soon as this library is free. Loose Tracks no longer re-reads tracks at the next start because a transaction was open in another database while the store was built. Production keeps one Album Haven database per server, so this mattered on servers that hold more than one database, such as test servers or a production copy kept beside production.

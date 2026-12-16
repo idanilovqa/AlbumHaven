@@ -24,6 +24,12 @@ alter table library.local_album_musicbrainz_correction_rows
   add constraint local_album_musicbrainz_correction_rows_field_check check (field in (
     'album', 'album_artist', 'title', 'artist', 'disc_number', 'disc_total', 'track_number', 'year', 'disc_subtitle'));
 
+-- A track-order move of one of the album's own tracks the edition lacks (owner, 2026-12-16): its order keeps it
+-- after the whole edition, and the Edits Queue shows it as an extra. Stored per row, so a deliberate gap in a
+-- partial album never reads as one. The matcher's proposal carries it to the compared row.
+alter table library.local_album_musicbrainz_proposals add column if not exists extra boolean not null default false;
+alter table library.local_album_musicbrainz_correction_rows add column if not exists extra boolean not null default false;
+
 -- A track's disc name is compared: a change to it marks its album (it lives in the track's metadata).
 drop trigger if exists musicbrainz_correction_track_disc_name_update on library.local_tracks;
 create trigger musicbrainz_correction_track_disc_name_update

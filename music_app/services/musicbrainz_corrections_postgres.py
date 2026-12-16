@@ -138,7 +138,9 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
               where exception.library_id = albums.library_id and exception.album_key = albums.album_key),
              -- Null without proposals, so the signatures of the albums the matcher proposes nothing for hold.
              (select string_agg(concat_ws(E'\\x1e', proposal.field, proposal.disc_number, proposal.track_number,
-                                          proposal.current_value, proposal.proposed_value, proposal.kind), E'\\x1d'
+                                          proposal.current_value, proposal.proposed_value, proposal.kind,
+                                          -- Null unless set, so the signatures stored before 0414 hold.
+                                          case when proposal.extra then 'extra' end), E'\\x1d'
                                 order by proposal.field, proposal.disc_number, proposal.track_number)
               {_COMPARED_PROPOSALS}))) as signature,
            stored.signature as stored_signature
@@ -179,7 +181,7 @@ _COMPARE_SQL = f"""
            coalesce((select json_agg(json_build_object(
                        'field', proposal.field, 'disc_number', proposal.disc_number,
                        'track_number', proposal.track_number, 'current_value', proposal.current_value,
-                       'proposed_value', proposal.proposed_value, 'kind', proposal.kind))
+                       'proposed_value', proposal.proposed_value, 'kind', proposal.kind, 'extra', proposal.extra))
               {_COMPARED_PROPOSALS}), '[]'::json) as proposals
     from library.local_albums albums
     {_MUSICBRAINZ_DECISION}
@@ -284,11 +286,12 @@ _STORE_SQL = f"""
 """
 _STORE_ROWS_SQL = """
     insert into library.local_album_musicbrainz_correction_rows (
-      library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode)
-    select library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode
+      library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode, extra)
+    select library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode,
+           coalesce(extra, false)
     from jsonb_to_recordset(%(rows)s::jsonb) as rows(
       library_id bigint, album_key text, field text, disc_number integer, track_number integer,
-      current_value text, proposed_value text, kind text, mode text);
+      current_value text, proposed_value text, kind text, mode text, extra boolean);
 """
 
 # An album needs a correction in Problematic Files while a change waits for approval, or one the owner
@@ -342,7 +345,7 @@ _ALBUM_ROWS_SQL = _active_library_cte() + f"""
       where local.album_key = %(album_key)s
     )
     select correction.field, correction.disc_number, correction.track_number, correction.current_value,
-           correction.proposed_value, correction.kind, correction.mode, {_STATE_SQL} as state,
+           correction.proposed_value, correction.kind, correction.mode, correction.extra, {_STATE_SQL} as state,
            (select stored.source from library.local_album_musicbrainz_corrections stored
             where stored.library_id = correction.library_id and stored.album_key = correction.album_key) as source,
            (select min(album_tracks.title) from album_tracks
@@ -474,7 +477,7 @@ _KIND_PAGE_SQL = _LISTED_SQL + """
            json_agg(json_build_object('field', listed.field, 'disc_number', listed.disc_number,
                                       'track_number', listed.track_number, 'current_value', listed.current_value,
                                       'proposed_value', listed.proposed_value, 'kind', listed.kind,
-                                      'state', listed.state, 'track_title', track.title)
+                                      'state', listed.state, 'track_title', track.title, 'extra', listed.extra)
                     order by listed.disc_number, listed.track_number, listed.field) as rows
     from listed
     join library.local_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key

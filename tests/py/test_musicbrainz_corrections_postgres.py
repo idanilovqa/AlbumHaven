@@ -855,6 +855,22 @@ def test_a_page_of_track_orders_holds_each_album_s_every_move_and_one_move_decid
     assert states == {key: {"applied" if key == first[0]["album_key"] else "pending"} for key in moves}
 
 
+
+def test_an_extra_track_s_move_reads_as_extra_in_the_album_s_order_row(monkeypatch):
+    # Owner, 2026-12-16: the album's own tracks the edition lacks show as extras in the proposed order.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _propose(connection, "rel-cedar", "track_number", "1", "2", "track_order", track=1)
+        _propose(connection, "rel-cedar", "track_number", "2", "3", "track_order", track=2)
+        connection.execute("update library.local_album_musicbrainz_proposals set extra = true"
+                           " where album_key = 'rel-cedar' and track_number = 2")
+    repository.refresh(observed_at=NOW)
+
+    (page,) = repository.kind_page(section="review", kind="track_order", after=None, limit=5)
+    assert [(row["track_number"], row["extra"]) for row in page["rows"]] == [(1, False), (2, True)]
+    assert {row["track_number"]: row["extra"] for row in repository.album_rows(album_key="rel-cedar")
+            if row["kind"] == "track_order"} == {1: False, 2: True}
+
 def test_a_release_group_match_gets_its_original_year_and_nothing_else(monkeypatch):
     # The original year depends on the release group alone; every other field needs the release.
     setup_url, repository, _ids = _corrections(monkeypatch)

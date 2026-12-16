@@ -526,7 +526,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     group_keys = {id(track): f"{int(medium.get('position') or 1)}:{int(track.get('position') or 0)}"
                   for medium in album.get("media") or [] for track in medium.get("tracks") or []}
 
-    def add(field, disc, track, current, proposed, kind=None, remote=None, local=None):
+    def add(field, disc, track, current, proposed, kind=None, remote=None, local=None, extra=False):
         if kind is None and (field, disc, track) in proposed_places:
             return
         change = (field, disc, track, str(current or ""), str(proposed or "").strip())
@@ -546,7 +546,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             rows.append({"field": field, "disc_number": disc, "track_number": track,
                          "current_value": str(current or ""), "proposed_value": str(proposed).strip(),
                          "kind": kind or classify(field, current, proposed), "kept": change in exceptions,
-                         "source": source})
+                         "source": source, "extra": extra})
 
     add("album", 0, 0, album.get("title"), album.get("release_title"))
     # "Various Artists" is proposed like any album artist (owner, 2026-12-14); tracks keep their own.
@@ -594,7 +594,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                 add("track_number", disc, number, str(number), position, "disc_track_number")
     for proposal, kind in proposals:
         add(proposal["field"], int(proposal.get("disc_number") or 0), int(proposal.get("track_number") or 0),
-            proposal.get("current_value"), proposal.get("proposed_value"), kind)
+            proposal.get("current_value"), proposal.get("proposed_value"), kind, extra=bool(proposal.get("extra")))
     substantial = sum(1 for row in rows if row["field"] == "title" and row["kind"] == "track_title")
     review_whole = quality == "ambiguous" or (compared_titles > 0 and substantial / compared_titles > GUARD_SHARE)
     for row in rows:

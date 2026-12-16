@@ -280,6 +280,35 @@ def test_a_reordered_release_proposes_its_track_order_per_album_until_the_files_
 
 
 
+
+def test_a_reordered_album_s_own_extra_track_is_proposed_after_the_whole_edition_as_an_extra(monkeypatch):
+    # Owner, 2026-12-16: local track 1 is not on the two-track edition; tracks 2 and 3 are its 1 and 2.
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, duration_seconds, metadata) select library_id, id, artist_id, 'rel-cedar-3', 'Song 3',"
+            " 1, 3, 200, '{}'::jsonb from library.local_albums where id = %s", (albums["cedar"],))
+
+    def outcome(context):
+        found = _outcome(context)
+        found["albums"][0]["edition"] = {"match_quality": "reordered", "track_order_differs": True, "track_pairing": [
+            {"disc_number": 1, "track_number": 2, "release_disc": 1, "release_position": 1},
+            {"disc_number": 1, "track_number": 3, "release_disc": 1, "release_position": 2}]}
+        found["releases"][RELEASE]["media"] = [{"position": 1, "track_count": 2, "tracks": []}]
+        return found
+
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
+    assert processor.process_next(worker_id="w")["state"] == "succeeded"
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert [tuple(row.values()) for row in connection.execute(
+            "select track_number, current_value, proposed_value, extra from library.local_album_musicbrainz_proposals"
+            " where kind = 'track_order' order by track_number")] == [
+            (1, "1", "3", True), (2, "2", "1", False), (3, "3", "2", False)]
+
 def test_an_album_whose_files_repeat_a_place_proposes_no_order_and_never_fails_its_batch(monkeypatch):
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     from music_app.services import musicbrainz_release_identity as module
@@ -313,8 +342,8 @@ def test_an_album_whose_files_repeat_a_place_proposes_no_order_and_never_fails_i
     assert proposed() == ["rel-cedar"]
     # Whatever an album's moves, one that names a place twice is left out and the batch is stored.
     real = writer.track_order_proposals
-    monkeypatch.setattr(writer, "track_order_proposals", lambda pairing, *, one_disc: 2 * real(swapped, one_disc=one_disc)
-                        if pairing == repeated else real(pairing, one_disc=one_disc))
+    monkeypatch.setattr(writer, "track_order_proposals", lambda pairing, *, one_disc, **places: 2 * real(swapped, one_disc=one_disc)
+                        if pairing == repeated else real(pairing, one_disc=one_disc, **places))
     assert proposed() == ["rel-cedar"]
 
 def test_a_provider_failure_retries_the_job_and_stores_nothing(monkeypatch):

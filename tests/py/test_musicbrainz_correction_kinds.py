@@ -255,6 +255,16 @@ def test_a_track_order_proposal_always_waits_for_approval():
     assert "track_order" not in AUTO_KINDS
 
 
+
+def test_a_track_order_move_of_a_local_extra_keeps_its_extra_mark_and_every_other_row_has_none():
+    # Owner, 2026-12-16: the album's own tracks the edition lacks are shown as extras in the proposed order.
+    album = _album(["Sail Out", "Low Tide"], ["Low Tide", "Sail Out"], pairing=ORDER_EXACT, proposals=[
+        _proposal("track_number", "1", "2", "track_order", disc=1, track=1),
+        {**_proposal("track_number", "3", "4", "track_order", disc=1, track=3), "extra": True}])
+    marks = {(row["field"], row["track_number"], row["kind"]): row["extra"] for row in compare_album(album)["rows"]}
+    assert marks[("track_number", 3, "track_order")] is True
+    assert set(marks.values()) == {True, False} and list(marks.values()).count(True) == 1
+
 def test_an_original_year_proposal_applies_automatically():
     album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT,
                    proposals=[_proposal("year", "", "1977", "original_year")])

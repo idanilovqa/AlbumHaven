@@ -355,9 +355,12 @@ def test_a_reordered_album_proposes_the_editions_number_for_each_moved_track_onl
 
     pairing = [_pair(1, 8, 1, 8), _pair(1, 9, 1, 10), _pair(1, 10, 1, 11), _pair(1, 11, 1, 9)]
     assert track_order_proposals(pairing, one_disc=False) == [
-        {"field": "track_number", "disc_number": 1, "track_number": 9, "current_value": "9", "proposed_value": "10"},
-        {"field": "track_number", "disc_number": 1, "track_number": 10, "current_value": "10", "proposed_value": "11"},
-        {"field": "track_number", "disc_number": 1, "track_number": 11, "current_value": "11", "proposed_value": "9"}]
+        {"field": "track_number", "disc_number": 1, "track_number": 9, "current_value": "9", "proposed_value": "10",
+         "extra": False},
+        {"field": "track_number", "disc_number": 1, "track_number": 10, "current_value": "10", "proposed_value": "11",
+         "extra": False},
+        {"field": "track_number", "disc_number": 1, "track_number": 11, "current_value": "11", "proposed_value": "9",
+         "extra": False}]
 
 
 def test_a_track_moving_to_another_disc_also_gets_its_new_disc_in_the_same_album_proposal():
@@ -365,10 +368,14 @@ def test_a_track_moving_to_another_disc_also_gets_its_new_disc_in_the_same_album
 
     pairing = [_pair(1, 1, 1, 1), _pair(1, 2, 2, 1), _pair(2, 1, 1, 2), _pair(2, 2, 2, 2)]
     assert track_order_proposals(pairing, one_disc=False) == [
-        {"field": "track_number", "disc_number": 1, "track_number": 2, "current_value": "2", "proposed_value": "1"},
-        {"field": "disc_number", "disc_number": 1, "track_number": 2, "current_value": "1", "proposed_value": "2"},
-        {"field": "track_number", "disc_number": 2, "track_number": 1, "current_value": "1", "proposed_value": "2"},
-        {"field": "disc_number", "disc_number": 2, "track_number": 1, "current_value": "2", "proposed_value": "1"}]
+        {"field": "track_number", "disc_number": 1, "track_number": 2, "current_value": "2", "proposed_value": "1",
+         "extra": False},
+        {"field": "disc_number", "disc_number": 1, "track_number": 2, "current_value": "1", "proposed_value": "2",
+         "extra": False},
+        {"field": "track_number", "disc_number": 2, "track_number": 1, "current_value": "1", "proposed_value": "2",
+         "extra": False},
+        {"field": "disc_number", "disc_number": 2, "track_number": 1, "current_value": "2", "proposed_value": "1",
+         "extra": False}]
 
 
 def test_an_untagged_single_disc_album_moves_no_disc():
@@ -401,3 +408,52 @@ def test_an_album_whose_files_repeat_a_place_proposes_no_order():
     assert track_order_proposals([_pair(1, 3, 1, 1), _pair(1, 3, 1, 2), _pair(1, 1, 1, 3)], one_disc=False) == []
     # An untagged disc beside a tagged one is another place, not a repeat.
     assert len(track_order_proposals([_pair(0, 1, 1, 2), _pair(1, 1, 1, 1)], one_disc=False)) == 1
+
+
+# Order-differs suggestions (owner, 2026-12-16): every move waits for approval, one album proposal. ``extras``
+# are the album's own tracks the edition lacks; ``disc_counts`` the edition's track count per release disc.
+def test_an_edition_plus_local_extras_numbers_the_extras_after_the_edition_in_their_own_order():
+    from music_app.services.musicbrainz_track_order import track_order_proposals
+
+    # Five edition tracks, local files 1-7: local 3 and 6 are the album's own extras.
+    pairing = [_pair(1, 1, 1, 2), _pair(1, 2, 1, 1), _pair(1, 4, 1, 3), _pair(1, 5, 1, 4), _pair(1, 7, 1, 5)]
+    rows = track_order_proposals(pairing, one_disc=False, extras=[(1, 6), (1, 3)], disc_counts={1: 5})
+    assert [(row["track_number"], row["proposed_value"], row["extra"]) for row in rows] == [
+        (1, "2", False), (2, "1", False), (3, "6", True), (4, "3", False), (5, "4", False), (6, "7", True),
+        (7, "5", False)]
+
+
+def test_a_subset_takes_the_editions_numbers_and_keeps_the_gaps_and_its_extras_go_after_the_whole_edition():
+    from music_app.services.musicbrainz_track_order import track_order_proposals
+
+    # Edition tracks 1, 2 and 4 of 6 are here; 3, 5 and 6 are missing and are never closed up.
+    pairing = [_pair(1, 1, 1, 2), _pair(1, 2, 1, 1), _pair(1, 3, 1, 4)]
+    rows = track_order_proposals(pairing, one_disc=False, extras=[(1, 4)], disc_counts={1: 6})
+    assert [(row["track_number"], row["proposed_value"], row["extra"]) for row in rows] == [
+        (1, "2", False), (2, "1", False), (3, "4", False), (4, "7", True)]
+
+
+def test_an_extra_already_in_its_place_is_not_moved():
+    from music_app.services.musicbrainz_track_order import track_order_proposals
+
+    rows = track_order_proposals([_pair(1, 1, 1, 2), _pair(1, 2, 1, 1)], one_disc=False,
+                                 extras=[(1, 3)], disc_counts={1: 2})
+    assert [row["extra"] for row in rows] == [False, False]
+
+
+def test_an_extra_follows_its_disc_to_the_release_disc_it_stands_for():
+    from music_app.services.musicbrainz_track_order import track_order_proposals
+
+    # Local disc 2 holds release disc 1's tracks and one extra; local disc 1 holds release disc 2's.
+    pairing = [_pair(1, 1, 2, 1), _pair(2, 1, 1, 1)]
+    rows = track_order_proposals(pairing, one_disc=False, extras=[(2, 2)], disc_counts={1: 1, 2: 1})
+    assert [(row["field"], row["disc_number"], row["track_number"], row["proposed_value"], row["extra"])
+            for row in rows if row["extra"]] == [("disc_number", 2, 2, "1", True)]
+
+
+def test_extras_on_a_disc_holding_two_release_discs_tracks_propose_no_order():
+    from music_app.services.musicbrainz_track_order import track_order_proposals
+
+    pairing = [_pair(1, 1, 1, 1), _pair(1, 2, 2, 1)]
+    assert track_order_proposals(pairing, one_disc=False, extras=[(1, 3)], disc_counts={1: 1, 2: 1}) == []
+

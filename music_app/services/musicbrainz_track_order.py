@@ -14,6 +14,7 @@ and that track fits it alone.
 from __future__ import annotations
 
 from bisect import bisect_left
+from collections.abc import Iterable, Mapping
 
 from music_app.services.musicbrainz_evidence import _compact, _starts_remote_title, _track_title_forms, fold
 from music_app.services.tracklist_sections import local_disc_number, untagged_disc
@@ -102,28 +103,53 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
         for index, other in sorted(pairs.items())]}
 
 
-def track_order_proposals(pairing: list[dict[str, object]], *, one_disc: bool) -> list[dict[str, object]]:
+def track_order_proposals(pairing: list[dict[str, object]], *, one_disc: bool,
+                          extras: Iterable[tuple[int, int]] = (),
+                          disc_counts: Mapping[int, int] | None = None) -> list[dict[str, object]]:
     """The changes that put a reordered album's files in its edition's order, at their local
     places: each moved track's new number and, where the album spans discs, its new disc. One
     disc of a larger release (``one_disc``) is reordered within that disc. An untagged disc
     beside a tagged one is its own disc, so which release disc it stands for is not certain:
     such an album moves no disc. Files that share a place (two tagged disc 1, track 3) cannot be
-    told apart by it, so such an album proposes nothing."""
+    told apart by it, so such an album proposes nothing.
+
+    Owner, 2026-12-16: a paired track takes its edition number even where the album lacks
+    tracks before it (the gaps stay). ``extras``, the album's own tracks the edition lacks, keep
+    their order after the whole edition (``disc_counts``: its track count per release disc) on
+    the release disc their local disc stands for, each row marked ``extra``. Extras on a disc
+    holding tracks of two release discs have no certain place: such an album proposes nothing."""
     places = [(int(item["disc_number"]), int(item["track_number"])) for item in pairing]
+    extras = sorted({(int(disc), int(number)) for disc, number in extras} - set(places))
     if len(set(places)) != len(places):
         return []
     local_discs = {disc for disc, _number in places}
     certain_discs = not one_disc and not (0 in local_discs and len(local_discs) > 1)
     spans_discs = certain_discs and len({disc or 1 for disc in local_discs}
                                         | {int(item["release_disc"]) for item in pairing}) > 1
+    # Each track's place: (local disc, number) -> (release disc, position, extra).
+    targets = {(disc, number): (int(item["release_disc"]), int(item["release_position"]), False)
+               for (disc, number), item in zip(places, pairing)}
+    stands_for: dict[int, set[int]] = {}
+    for (disc, _number), (release_disc, _position, _extra) in targets.items():
+        stands_for.setdefault(disc, set()).add(release_disc)
+    last = {release_disc: int((disc_counts or {}).get(release_disc) or 0) for release_disc in
+            {release_disc for release_discs in stands_for.values() for release_disc in release_discs}}
+    for release_disc, position, _extra in targets.values():
+        last[release_disc] = max(last[release_disc], position)
+    for disc, number in extras:
+        release_discs = stands_for.get(disc, set())
+        if len(release_discs) != 1:
+            return []
+        (release_disc,) = release_discs
+        last[release_disc] += 1
+        targets[(disc, number)] = (release_disc, last[release_disc], True)
     rows = []
-    for item in pairing:
-        disc, number = int(item["disc_number"]), int(item["track_number"])
+    for (disc, number), (release_disc, position, extra) in sorted(targets.items()):
         place = {"disc_number": disc, "track_number": number}
-        if int(item["release_position"]) != number:
+        if position != number:
             rows.append({"field": "track_number", **place, "current_value": str(number),
-                         "proposed_value": str(item["release_position"])})
-        if spans_discs and int(item["release_disc"]) != (disc or 1):
+                         "proposed_value": str(position), "extra": extra})
+        if spans_discs and release_disc != (disc or 1):
             rows.append({"field": "disc_number", **place, "current_value": str(disc),
-                         "proposed_value": str(item["release_disc"])})
+                         "proposed_value": str(release_disc), "extra": extra})
     return rows

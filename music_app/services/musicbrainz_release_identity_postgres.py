@@ -32,7 +32,7 @@ from music_app.services.musicbrainz_evidence import has_non_latin_letters
 from music_app.services.musicbrainz_original_year import album_years
 from music_app.services.musicbrainz_release_identity import DIAGNOSTICS, RELEASE_MATCHER_VERSION
 from music_app.services.musicbrainz_track_order import track_order_proposals
-from music_app.services.tracklist_sections import section_retry_at
+from music_app.services.tracklist_sections import local_disc_number, section_retry_at, untagged_disc
 
 JOB_KIND = "musicbrainz_album_releases"
 _DATE = re.compile(r"^\d{4}(-\d{2}(-\d{2})?)?$")
@@ -643,8 +643,14 @@ def _replace_track_order_proposals(connection, album_ids: list[int], observed_at
     none otherwise. Proposals of other kinds are never touched here."""
     wanted = []
     for row in map(_row_mapping, connection.execute(_REORDERED_DECISIONS, {"album_ids": album_ids}).fetchall()):
+        local_places = [(disc, number) for disc, number in _pairing_list(row.get("local_places"))]
+        untagged = untagged_disc(disc for disc, _number in local_places)
         moves = track_order_proposals(_pairing_list(row.get("track_pairing")),
-                                      one_disc=row.get("disc_position") is not None)
+                                      one_disc=row.get("disc_position") is not None,
+                                      extras=[(local_disc_number(disc, untagged), int(number or 0))
+                                              for disc, number in local_places],
+                                      disc_counts={int(item["position"]): int(item["count"])
+                                                   for item in _pairing_list(row.get("disc_counts"))})
         if len({(move["field"], move["disc_number"], move["track_number"]) for move in moves}) != len(moves):
             # One album naming a place twice would fail the whole batch's upsert: it proposes nothing.
             logging.getLogger(__name__).warning("Track-order proposals skipped for an album that names a place twice")
@@ -714,7 +720,25 @@ def _pairing_list(pairing: object) -> list[dict[str, object]]:
 
 _REORDERED_DECISIONS = """
     select albums.library_id, albums.album_key, decision.track_pairing, decision.disc_position,
-           decision.release_group_mbid::text, decision.release_mbid::text
+           decision.release_group_mbid::text, decision.release_mbid::text,
+           -- Each local track's place, the pairing's and the extras'; a track placed on another edition's disc
+           -- or release (0288) is not this order's.
+           (select coalesce(jsonb_agg(jsonb_build_array(tracks.disc_number, tracks.track_number)), '[]'::jsonb)
+            from library.local_tracks tracks
+            where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+              and not exists (select 1 from library.local_album_musicbrainz_leftovers leftovers
+                              where leftovers.library_id = albums.library_id
+                                and leftovers.album_key = albums.album_key
+                                and leftovers.outcome in ('edition_disc', 'own_release')
+                                and tracks.id = any(leftovers.track_ids))) as local_places,
+           -- The edition's track count per disc, for the extras placed after it.
+           (select coalesce(jsonb_agg(jsonb_build_object(
+                     'position', coalesce((item ->> 'position')::int, ordinality),
+                     'count', coalesce((item ->> 'track_count')::int,
+                                       jsonb_array_length(coalesce(item -> 'tracks', '[]'::jsonb))))), '[]'::jsonb)
+            from integration.musicbrainz_releases released
+            cross join lateral jsonb_array_elements(released.media) with ordinality as media(item, ordinality)
+            where released.mbid = decision.release_mbid) as disc_counts
     from library.local_albums albums
     join library.local_album_musicbrainz_releases decision
       on decision.library_id = albums.library_id and decision.album_key = albums.album_key
@@ -728,7 +752,7 @@ _REPLACE_TRACK_ORDER_PROPOSALS = """
     with moves as (
       select * from jsonb_to_recordset(%(rows)s::jsonb) as rows(
         library_id bigint, album_key text, field text, disc_number integer, track_number integer,
-        current_value text, proposed_value text, release_group_mbid uuid, release_mbid uuid)
+        current_value text, proposed_value text, release_group_mbid uuid, release_mbid uuid, extra boolean)
     ), wanted as (
       select * from moves
       where not exists (
@@ -752,17 +776,18 @@ _REPLACE_TRACK_ORDER_PROPOSALS = """
     )
     insert into library.local_album_musicbrainz_proposals (
       library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind,
-      release_group_mbid, release_mbid, observed_at)
+      release_group_mbid, release_mbid, observed_at, extra)
     select library_id, album_key, field, disc_number, track_number, current_value, proposed_value, 'track_order',
-           release_group_mbid, release_mbid, %(observed_at)s
+           release_group_mbid, release_mbid, %(observed_at)s, extra
     from wanted
     on conflict (library_id, album_key, field, disc_number, track_number) do update
     set current_value = excluded.current_value, proposed_value = excluded.proposed_value,
         release_group_mbid = excluded.release_group_mbid, release_mbid = excluded.release_mbid,
-        observed_at = excluded.observed_at
+        observed_at = excluded.observed_at, extra = excluded.extra
     where (library.local_album_musicbrainz_proposals.current_value,
-           library.local_album_musicbrainz_proposals.proposed_value)
-          is distinct from (excluded.current_value, excluded.proposed_value)
+           library.local_album_musicbrainz_proposals.proposed_value,
+           library.local_album_musicbrainz_proposals.extra)
+          is distinct from (excluded.current_value, excluded.proposed_value, excluded.extra)
 """
 
 

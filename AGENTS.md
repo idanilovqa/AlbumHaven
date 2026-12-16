@@ -71,6 +71,14 @@ operate, or contribute to the application.
   projection but never replace it. A new surface adds its projection, journal
   marks and backfill in the same change. The Problematic Files index
   (`music_app/services/problematic_index.py`, migration 0188) is the reference.
+- Release bump on every merge to main (owner rule): every merge to main,
+  admin and forced merges included, raises the patch version unless the owner
+  says otherwise. No bump, no merge. Run `scripts/prepare_release.py <version>`
+  on the head being merged. The version must be above main's when the merge
+  happens. PRs merge in version order, and a PR that merges out of order takes
+  the next free number through a version-only update. Ask the owner's
+  pipelines orchestrator for the next free number and merge slot before
+  merging.
 - Postgres migrations (owner rule, 2026-11-10): every file in `migrations/postgres`
   has a unique four-digit number. Numbers may leave gaps and may be applied out
   of order, but a new migration never reuses a number that main or any open pull

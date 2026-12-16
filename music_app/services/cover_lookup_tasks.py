@@ -1096,8 +1096,7 @@ def claim_cover_lookup_completion(task_id: str, cancel_event: Event) -> bool:
     and a cancel after the claim answers that the search had already finished.
     """
     with _COVER_LOOKUP_TASKS_LOCK:
-        task = _COVER_LOOKUP_TASKS.get(task_id)
-        if cancel_event.is_set() or bool((task or {}).get("cancel_requested")):
+        if cancel_event.is_set():
             return False
         _COVER_LOOKUP_COMPLETION_CLAIMS.add(cancel_event)
         return True
@@ -1113,13 +1112,18 @@ def cancel_cover_lookup_task(task_id: str, *, config: Mapping[str, object] | Non
         # Finished, or its worker is already writing its result: the cancel changes nothing.
         if status in _TERMINAL_COVER_LOOKUP_STATUSES or cancel_event in _COVER_LOOKUP_COMPLETION_CLAIMS:
             return COVER_LOOKUP_ALREADY_FINISHED
+        # From here the worker can no longer claim its completion (claim_cover_lookup_completion).
         cancel_event.set()
-        task["cancel_requested"] = True
-        if status != "pending":
-            # A running search finishes its current step, then ends canceled (claim_cover_lookup_completion).
-            task.update(progress_label="Canceling...", message="Cancel requested. Finishing the current step...")
-            _COVER_LOOKUP_TASK_REVISIONS[task_id] = _COVER_LOOKUP_TASK_REVISIONS.get(task_id, 0) + 1
-            return COVER_LOOKUP_CANCELED
+    if status != "pending":
+        # A running search finishes its current step, then ends canceled.
+        update_cover_lookup_task(
+            task_id,
+            config=config,
+            cancel_requested=True,
+            progress_label="Canceling...",
+            message="Cancel requested. Finishing the current step...",
+        )
+        return COVER_LOOKUP_CANCELED
     # Pending: it ends canceled now, and a worker that had not started never runs it.
     with _COVER_LOOKUP_TASKS_LOCK:
         futures = list(_COVER_LOOKUP_FUTURES.get(task_id, set()))
@@ -1407,4 +1411,5 @@ def reset_cover_lookup_runtime_state() -> None:
     with _STALE_COVER_LOOKUP_RECONCILIATION_LOCK:
         _NEXT_STALE_COVER_LOOKUP_RECONCILIATION = 0.0
     _COVER_LOOKUP_CANCEL_EVENTS.clear()
+    _COVER_LOOKUP_COMPLETION_CLAIMS.clear()
     _COVER_LOOKUP_FUTURES.clear()

@@ -64,6 +64,7 @@ def test_live_a_release_copied_under_its_track_artist_is_a_duplicate_found_from_
             # A tag save or watcher change of either album re-evaluates the other's stored result.
             scope = connection.execute(problematic_index._SCOPE_SQL, {
                 "library_id": library_id, "album_ids": [requested[0]], "old_identities": [],
+                **problematic_index.musicbrainz_problem_labels.LABEL_PARAMETERS,
             }).fetchall()
             assert twin[0] in {int(row["album_id"]) for row in scope}
         results = repository.compute_duplicate_results_for_album_keys(connection, [ddt[1], shevchuk[1], other[1]])
@@ -126,6 +127,7 @@ def test_live_a_release_copied_under_a_family_linked_artist_is_a_duplicate_found
             assert other["id"] not in candidates
             scope = connection.execute(problematic_index._SCOPE_SQL, {
                 "library_id": requested["library_id"], "album_ids": [requested["id"]], "old_identities": [],
+                **problematic_index.musicbrainz_problem_labels.LABEL_PARAMETERS,
             }).fetchall()
             assert twin["id"] in {int(row["album_id"]) for row in scope}
         results = repository.compute_duplicate_results_for_album_keys(connection, keys)

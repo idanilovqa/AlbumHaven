@@ -21,7 +21,7 @@ alter table library.local_album_musicbrainz_releases
 
 -- A release whose MusicBrainz tracklist lists a heading as a track ('musicbrainz_tracklist_malformed'):
 -- Discogs is asked for the album, and MusicBrainz is flagged "Remote info update needed" for it.
--- A MusicBrainz medium title is that CD's name, never a sub-section (owner): each titled medium of
+-- A MusicBrainz medium title is that CD's name, never a sub-section: each titled medium of
 -- a release on several media, by position, the first included. Albums whose stored sections came
 -- from medium titles are requeued by the 'track_sections' insert below; every other automatic
 -- decision on a release with a named medium once more ('disc_names'), and stores them here. A

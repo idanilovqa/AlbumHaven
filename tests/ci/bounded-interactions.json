@@ -17453,6 +17453,39 @@
       "rollback": "The one-time walk lists each library folder once and writes each root in one statement; a stat or open per file, or a write per folder, fails its budgets. Reverting removes the backfill: folders not yet scanned or seen by the watcher show the dialog's uncounted wording."
     },
     {
+      "id": "py:services/folder_file_counts.py#run_backfill_job",
+      "action": "The one-time folder file count walk as the worker's scan-lane job (worker mode): the same walk as FolderFileCountBackfill.run, its progress on the job row, stopped with the runner; web only queues it",
+      "entrypoints": [
+        "py:music_app/services/folder_file_counts.py#run_backfill_job:worker:job:job library.folder-file-counts"
+      ],
+      "owners": [
+        "music_app/services/folder_file_counts.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "filesystem_enumerations": 2001,
+        "stat_calls": 0,
+        "open_calls": 0,
+        "sql_statements": 3
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_folder_file_counts.py::test_backfill_job_contract_walks_as_the_thread_does_at_production_library_size",
+      "testIdentity": "test_backfill_job_contract_walks_as_the_thread_does_at_production_library_size",
+      "rollback": "The worker's job lists each library folder once and writes each root in one statement, as the in-process walk does; a stat or open per file, or a write per folder, fails its budgets. Reverting (or BACKGROUND_MODE=inprocess) runs the walk on web's own thread again."
+    },
+    {
       "id": "py:services/foreground_requests.py#ForegroundRequestMiddleware.__call__",
       "action": "Count each HTTP request as in flight from its arrival until its response starts, so background warm-up steps aside",
       "entrypoints": [
@@ -17864,6 +17897,56 @@
       "command": "python -m pytest tests/py/test_ignored_repair_intents_bounded_postgres.py::test_live_drain_applies_only_the_kept_intents",
       "testIdentity": "test_live_drain_applies_only_the_kept_intents",
       "rollback": "The drain reads and writes only the kept intents, plus one stuck check (6.5, 11-24: due since the lock was free, a partial index on due_since); reading or rewriting every ignored repair makes sql_statements grow."
+    },
+    {
+      "id": "py:services/lastfm_retry.py#run_check_job",
+      "action": "A listen web left unsent wakes the worker process's Last.fm retry worker (worker mode); constant work",
+      "entrypoints": [
+        "py:music_app/services/lastfm_retry.py#run_check_job:worker:job:job lastfm.check"
+      ],
+      "owners": [
+        "music_app/services/lastfm_retry.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/lastfm_retry.py#run_submission_job",
+      "action": "One Last.fm Submit or reconnection pass as the worker's integrations-lane job (worker mode): the same requested pass the in-process retry worker runs, its failure on the job row as one of two safe messages",
+      "entrypoints": [
+        "py:music_app/services/lastfm_retry.py#run_submission_job:worker:job:job lastfm.submit"
+      ],
+      "owners": [
+        "music_app/services/lastfm_retry.py"
+      ],
+      "rules": [
+        "BI-05",
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 5000
+      },
+      "budgets": {
+        "provider_calls": 100,
+        "transactions": 200,
+        "sql_statements": 403,
+        "pool_leases": 2
+      },
+      "growth": {
+        "metric": "provider_calls",
+        "largeMinusSmallMax": 99
+      },
+      "command": "python -m pytest tests/py/test_lastfm_retry.py::test_lastfm_submission_job_contract_sends_in_batches_of_fifty_and_records_one_history_event",
+      "testIdentity": "test_lastfm_submission_job_contract_sends_in_batches_of_fifty_and_records_one_history_event",
+      "rollback": "One Submit pass sends 5,000 waiting listens in 100 calls of 50 and writes one history event on one extra connection; a Last.fm call or a history write per listen fails the provider_calls or pool_leases budget. Reverting (or BACKGROUND_MODE=inprocess) runs Submit on web's own retry thread again."
     },
     {
       "id": "py:services/lastfm_retry.py#start_lastfm_retry_worker.<locals>.worker",

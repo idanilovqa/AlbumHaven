@@ -550,7 +550,8 @@ async def utilities_lastfm_scrobbles(request: Request) -> JSONResponse:
     ).allows("integration.lastfm.scrobbles.submit")
     return JSONResponse({
         "ok": True, **summary, "can_submit": can_submit,
-        "submission": lastfm_submission_status(scope.account_id),
+        # In worker mode a keyed read of the account's latest Submit job: off the event loop.
+        "submission": await run_in_threadpool(lastfm_submission_status, scope.account_id, config=config),
     })
 
 
@@ -606,7 +607,7 @@ async def utilities_lastfm_scrobbles_submit(request: Request) -> JSONResponse:
         )
         return _json_response(({"ok": False, "error": error, **retry_summary}, 409))
     # The retry worker sends the scrobbles in batches; the page follows the pending count.
-    submission = request_lastfm_submission(scope)
+    submission = await run_in_threadpool(request_lastfm_submission, scope, config=config)
     return JSONResponse({
         "ok": True,
         "scrobbled": int(counts["listen_history_count"]),
@@ -789,7 +790,7 @@ async def utilities_lastfm_settings(request: Request) -> JSONResponse:
                 pass
         raise
 
-    request_lastfm_reconnect_retry(history_scope.account_id)
+    await run_in_threadpool(request_lastfm_reconnect_retry, history_scope.account_id, config=config)
     return JSONResponse({"ok": True, "integration": await run_in_threadpool(_enrich_lastfm_status, config, integration, **owner)})
 
 

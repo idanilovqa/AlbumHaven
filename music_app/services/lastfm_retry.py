@@ -18,6 +18,12 @@ Listed (the same second and the same artist or track, each scrobble standing for
 one listen), it is accepted; not listed, it returns to the send queue, as often
 as it takes. Its result is stored under the same locks as a submission, and only
 while the listen is still unchanged since it was loaded.
+
+In worker mode (`ALBUM_HAVEN_BACKGROUND_MODE=worker`) this worker thread runs in the
+worker process (a hosted service of its integrations lane), never in web. Web
+then queues each Submit and reconnection as a `lastfm.submit` job keyed by
+account and library, and a listen left unsent as one `lastfm.check` job; the
+Submit state it shows is the account's latest such job, read by key.
 """
 from __future__ import annotations
 
@@ -29,6 +35,7 @@ import operator
 import random
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any
 
 from music_app.services.app_logging import log_app_event
@@ -98,6 +105,22 @@ _CHECK_REQUESTED = False
 SUBMISSION_FAILED = "Album Haven could not submit pending scrobbles to Last.fm."
 SUBMISSION_INCOMPLETE = "Some pending scrobbles could not be submitted to Last.fm."
 
+# Worker mode: a requested pass (Submit, a reconnection) and the "a listen is waiting" wake-up.
+SUBMIT_JOB_KIND = "lastfm.submit"
+CHECK_JOB_KIND = "lastfm.check"
+# The job row's state, as the Integrations page names a submission's state.
+_JOB_SUBMISSION_STATES = {"queued": "queued", "retry_wait": "queued", "running": "running", "failed": "failed"}
+
+
+class LastfmSubmissionFailed(RuntimeError):
+    """A requested pass ended with [error] (one of the two safe messages above); its job fails with it."""
+
+
+def _in_worker(config: Any) -> bool:
+    from music_app.worker import web_runs_background
+
+    return not web_runs_background(config)
+
 
 class LastfmRetryBatchError(RuntimeError):
     def __init__(self, summary: dict[str, int]) -> None:
@@ -156,19 +179,41 @@ def pending_scrobble_count(
     ))
 
 
-def request_lastfm_submission(scope: HistoryScope) -> str:
+def request_lastfm_submission(scope: HistoryScope, *, config: Any) -> str:
     """Submit: sends the library's pending scrobbles now, ignoring retry backoff.
 
     Returns the account's submission state. While a pass that already covers the
-    library runs, Submit starts nothing."""
-    return _queue_request(scope.account_id, _RetryRequest(
-        library_ids=frozenset({scope.library_id}), bypass_backoff=True, history_scope=scope,
-    ))
+    library runs, Submit starts nothing (in worker mode it queues one more job,
+    which finds nothing left to send)."""
+    request = _RetryRequest(library_ids=frozenset({scope.library_id}), bypass_backoff=True, history_scope=scope)
+    if _in_worker(config):
+        return _enqueue_request(config, scope.account_id, str(scope.library_id), request)
+    return _queue_request(scope.account_id, request)
 
 
-def request_lastfm_reconnect_retry(account_id: int) -> str:
+def request_lastfm_reconnect_retry(account_id: int, *, config: Any) -> str:
     """After a reconnection, retries the account's scrobbles that were waiting for it."""
-    return _queue_request(account_id, _RetryRequest(library_ids=None, reauthenticated=True))
+    request = _RetryRequest(library_ids=None, reauthenticated=True)
+    if _in_worker(config):
+        return _enqueue_request(config, account_id, "reconnect", request)
+    return _queue_request(account_id, request)
+
+
+def _enqueue_request(config: Any, account_id: int, key: str, request: _RetryRequest) -> str:
+    """Worker mode: one keyed upsert; a request waiting under the same key absorbs this one."""
+    from music_app.worker import enqueue
+
+    scope = request.history_scope
+    enqueue(config, SUBMIT_JOB_KIND, dedupe_key=f"{int(account_id)}:{key}", max_attempts=1, payload={
+        "account_id": int(account_id),
+        "library_ids": None if request.library_ids is None else sorted(request.library_ids),
+        "reauthenticated": request.reauthenticated,
+        "bypass_backoff": request.bypass_backoff,
+        "history_scope": None if scope is None else {
+            "library_id": scope.library_id, "account_id": scope.account_id, "origin_kind": scope.origin_kind,
+        },
+    })
+    return "queued"
 
 
 def _queue_request(account_id: int, request: _RetryRequest) -> str:
@@ -190,8 +235,20 @@ def _queue_request(account_id: int, request: _RetryRequest) -> str:
         return _SUBMISSIONS[account_id]["state"]
 
 
-def lastfm_submission_status(account_id: int) -> dict[str, str]:
-    """The account's latest requested submission: idle, queued, running, or failed with a safe error."""
+def lastfm_submission_status(account_id: int, *, config: Any) -> dict[str, str]:
+    """The account's latest requested submission: idle, queued, running, or failed with a safe error.
+
+    In worker mode, from the account's latest Submit or reconnection job (one read by key, migration 0382)."""
+    if _in_worker(config):
+        from music_app.worker import job_store
+
+        job = job_store(config).latest_keyed_job(SUBMIT_JOB_KIND, f"{int(account_id)}:")
+        state = _JOB_SUBMISSION_STATES.get(str((job or {}).get("state") or ""), "idle")
+        if state != "failed":
+            return {"state": state, "error": ""}
+        # Only the two safe messages ever reach the page, never the job's own error text.
+        incomplete = SUBMISSION_INCOMPLETE in str(job.get("last_error") or "")
+        return {"state": "failed", "error": SUBMISSION_INCOMPLETE if incomplete else SUBMISSION_FAILED}
     with _WORKER_LOCK:
         return dict(_SUBMISSIONS.get(account_id) or {"state": "idle", "error": ""})
 
@@ -551,6 +608,22 @@ def _take_request() -> tuple[int, _RetryRequest] | None:
 def _run_requested_pass(config: dict[str, Any], logger: Any, account_id: int, request: _RetryRequest) -> float | None:
     """Runs one requested pass and records the account's submission state. Returns
     the backoff in seconds when Last.fm failed."""
+    error, retry_in = _submit_requested(config, logger, account_id, request)
+    with _WORKER_LOCK:
+        _RUNNING.pop(account_id, None)
+        if account_id in _REQUESTS:
+            _SUBMISSIONS[account_id] = {"state": "queued", "error": ""}
+        else:
+            _SUBMISSIONS[account_id] = {"state": "failed" if error else "idle", "error": error}
+    return retry_in
+
+
+def _submit_requested(
+    config: dict[str, Any], logger: Any, account_id: int, request: _RetryRequest,
+) -> tuple[str, float | None]:
+    """Sends one requested pass; returns its safe error ("" when every scrobble went)
+    and the backoff in seconds when Last.fm failed. A failure is recorded in the
+    asker's history."""
     summary = {"pending_before": 0, "attempted": 0, "succeeded": 0, "failed": 0, "pending_after": 0}
     error = ""
     retry_in = None
@@ -565,12 +638,6 @@ def _run_requested_pass(config: dict[str, Any], logger: Any, account_id: int, re
     except Exception as exc:
         # The account must never stay "running": any failure ends its pass as failed.
         summary, error = getattr(exc, "summary", summary), SUBMISSION_FAILED
-    with _WORKER_LOCK:
-        _RUNNING.pop(account_id, None)
-        if account_id in _REQUESTS:
-            _SUBMISSIONS[account_id] = {"state": "queued", "error": ""}
-        else:
-            _SUBMISSIONS[account_id] = {"state": "failed" if error else "idle", "error": error}
     if error and request.history_scope is not None:
         log_app_event(
             config,
@@ -587,7 +654,7 @@ def _run_requested_pass(config: dict[str, Any], logger: Any, account_id: int, re
                 "attempted", "succeeded", "failed", "pending_before", "pending_after",
             )},
         )
-    return retry_in
+    return error, retry_in
 
 
 def _run_periodic_pass(config: dict[str, Any], logger: Any) -> float | None:
@@ -722,3 +789,54 @@ def stop_lastfm_retry_worker(app=None, *, wait: bool = False, timeout: float = 5
             _WORKER_WAKE_EVENT = None
 
     return True
+
+
+def run_submission_job(context) -> None:
+    """Worker mode: one Submit or reconnection pass. A failed pass fails its job with
+    the safe message the page shows; what Last.fm's backoff left waiting is sent by
+    this process's retry worker, which this wakes."""
+    payload = context.payload
+    scope = payload.get("history_scope")
+    library_ids = payload.get("library_ids")
+    request = _RetryRequest(
+        library_ids=None if library_ids is None else frozenset(int(item) for item in library_ids),
+        reauthenticated=bool(payload.get("reauthenticated")),
+        bypass_backoff=bool(payload.get("bypass_backoff")),
+        history_scope=None if not scope else HistoryScope(**scope),
+    )
+    error, retry_in = _submit_requested(context.config, context.logger, int(payload["account_id"]), request)
+    if retry_in is not None:
+        wake_lastfm_retry_worker()
+    if error:
+        raise LastfmSubmissionFailed(error)
+
+
+def run_check_job(_context) -> None:
+    """Worker mode: web left a listen unsent; this process's retry worker checks at once."""
+    wake_lastfm_retry_worker()
+
+
+def request_lastfm_check(config: Any) -> None:
+    """A listen was left unsent: wakes the retry worker wherever it runs (in worker mode,
+    one keyed upsert that a waiting check absorbs)."""
+    if _in_worker(config):
+        from music_app.worker import enqueue
+
+        enqueue(config, CHECK_JOB_KIND, dedupe_key="all", max_attempts=1)
+        return
+    wake_lastfm_retry_worker()
+
+
+class LastfmRetryService:
+    """The worker process's hosted retry worker (integrations lane)."""
+
+    def __init__(self, runner) -> None:
+        # The retry worker reads only these two of the web app it was written for.
+        self._app = SimpleNamespace(config=runner.config, logger=runner.logger)
+
+    def start(self) -> None:
+        start_lastfm_retry_worker(self._app)
+
+    def stop(self) -> None:
+        stop_lastfm_retry_worker(self._app, wait=True)
+

@@ -8,8 +8,8 @@ const MAX_GRACE_MS = 400;
 // Owner-approved metrics whose grace may sit below the 200 ms floor.
 const MIN_GRACE_MS_BY_METRIC = Object.freeze({
   'search-preview.syntheticFirstVisibleMs': 100,
-  // Owner (2026-12-16): the root HTML answers in 54-72 ms on hosted runners; 100 ms + 20 ms grace.
-  'artist-tree-scroll-navigation.rootHtmlResponseMs': 20,
+  // Owner (2026-12-16): the root HTML answers in 54-142 ms on hosted runners; 150 ms + 50 ms grace.
+  'artist-tree-scroll-navigation.rootHtmlResponseMs': 50,
 });
 const METRIC_ID_ALIASES = Object.freeze({
   'artist-family.treeCosmicSelectionMs': 'artist-family-local-managed-chrome.treeCosmicSelectionMs',

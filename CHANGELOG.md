@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.120 - 2026-12-15
+
+- A seek while the network is gone now moves the song to the new place even if the song was still waiting to reopen at an earlier place. Before, if the connection dropped while a song was starting and you then paused and sought far ahead, the head showed the new place, but when the network came back and you pressed Play, the song reopened at the old place or stayed silent. Now the waiting song opens at the place you sought to. Preparing a new connection also no longer drops a song that is waiting for it.
+
 ## 0.12.118 - 2026-12-15
 
 - Cover lookups no longer rebuild their HTTPS certificate settings for every request: each app process loads the certificate bundle once and every cover provider request and remote image download reuses it. Loading it took 0.1-0.5 s per request on a CI runner and up to 2 s on Windows. Certificate checks are unchanged: the same certificate bundle, host-name check and verification mode.

@@ -8830,6 +8830,89 @@ test('offline after a lost socket, a seek moves the waiting place and the song o
   assert.equal(harness.api.snapshot().paused, false);
 });
 
+// Hosted FTC-PLAYBACK-OFFLINE-001 (P9-CI-033): the network went while a restart of the song at 0:06
+// was still starting, so the song waited to reopen at 0:06 on the next socket. Paused, a seek to
+// 4:15 moved the head, but its own restart was still waiting (here on the decoder check) when
+// Play came: the song stayed at 0:06, and its waiting open had been dropped, so it never played.
+test('offline, a seek re-targets the reopen still waiting for the next socket, however long its own restart takes', async () => {
+  let online = false;
+  let releaseDecoders = null;
+  const timers = manualTimers();
+  const harness = encodedHarness({
+    refuseConnection: (count) => count > 1 && !online,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    ensureStreamingDecoders: () => new Promise((resolve) => {
+      releaseDecoders = () => {
+        harness.engine.encodedCodecs = ['mp3', 'flac'];
+        resolve();
+      };
+    }),
+  });
+  const track = makeTrack('01.mp3');
+  await startEncoded(harness, track, { totalFrames: 20_000_000, initialCreditBytes: 4_000 });
+  await harness.api.start(track, { startSeconds: 6 });
+  await harness.settle();
+  assert.equal(harness.api.snapshot().mode, 'starting', 'the restart at 0:06 has not sounded yet');
+
+  harness.dispatchWindowEvent('offline');
+  await settleTwice(harness);
+  await settleTwice(harness);
+  assert.equal(harness.engine.detached?.kind, 'reopen');
+  assert.equal(harness.engine.roles.current?.startFrame, 6 * 48_000, 'the song waits to reopen at 0:06');
+  await harness.api.pause();
+  await settleTwice(harness);
+
+  // The seek's own restart waits, here for the decoder check.
+  harness.engine.encodedCodecs = null;
+  void harness.api.seek(255);
+  await settleTwice(harness);
+  assert.ok(harness.engine.pendingStart, "the seek's restart is still waiting");
+  assert.equal(harness.api.snapshot().currentTime, 255);
+  assert.equal(harness.engine.roles.current?.startFrame, 255 * 48_000, 'the waiting reopen follows the seek');
+  assert.equal(harness.api.snapshot().timelineStartFrame, 255 * 48_000);
+
+  online = true;
+  harness.dispatchWindowEvent('online');
+  await settleTwice(harness);
+  await harness.api.resume();
+  await settleTwice(harness);
+  releaseDecoders();
+  await settleTwice(harness);
+  await settleTwice(harness);
+  const opens = harness.sockets.slice(1).flatMap((socket) => socket.sent.filter(({ type }) => type === 'open'));
+  assert.ok(opens.length > 0, 'the song opens on the next socket');
+  assert.deepEqual([...new Set(opens.map(({ startFrame }) => startFrame))], [255 * 48_000],
+    'the next socket opens the song only at the seek');
+  assert.equal(harness.engine.roles.current?.startFrame, 255 * 48_000);
+  assert.notEqual(harness.api.snapshot().mode, 'error');
+  const reopened = harness.engine.roles.current;
+  harness.nodes.at(-1).port.dispatch({
+    type: 'position', generation: reopened.generation, streamId: reopened.streamId, timelineFrame: 48_000,
+  });
+  await settleTwice(harness);
+  assert.equal(harness.api.snapshot().currentTime, 256, 'the song plays on from the seek');
+});
+
+test('a socket prepared while a song waits to reopen keeps the open waiting for it', async () => {
+  const harness = encodedHarness({ refuseConnection: (count) => count > 1 });
+  const track = makeTrack('01.mp3');
+  await startEncoded(harness, track, { totalFrames: 20_000_000, initialCreditBytes: 4_000 });
+  await harness.api.start(track, { startSeconds: 6 });
+  await harness.settle();
+  harness.dispatchWindowEvent('offline');
+  await settleTwice(harness);
+  await harness.api.pause();
+  await settleTwice(harness);
+  const waiting = harness.engine.pendingControls.filter(({ type }) => type === 'open');
+  assert.equal(waiting.length, 1, 'the song waits to reopen');
+  assert.equal(harness.engine.socket, null);
+
+  await harness.api.prepare();
+  await settleTwice(harness);
+  assert.deepEqual(harness.engine.pendingControls.filter(({ type }) => type === 'open'), waiting);
+});
+
 test('the browser coming back online tries at once', async () => {
   const timers = manualTimers();
   const harness = encodedHarness({

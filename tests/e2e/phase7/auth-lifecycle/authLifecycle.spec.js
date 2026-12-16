@@ -212,6 +212,10 @@ test('FTC-PERMISSIONS-006 completes a token-free, single-use reset and revokes p
 
 test('FTC-PERMISSIONS-007 rejects expired sessions across HTML, API, and media without leaks', async ({ page }) => {
   await signIn(page);
+  // The signed-in gallery refreshes itself once the server finishes warming up, and a refresh refused after
+  // the expiry sends its page to /login, cancelling the navigation below (PR Gates run 49094247191). The
+  // page leaves the gallery first; the same browser session and its cookies stay.
+  await page.goto('about:blank');
   await databaseAction('expire-owner-sessions');
 
   const html = await page.goto('/account');

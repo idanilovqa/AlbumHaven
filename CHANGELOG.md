@@ -4,6 +4,10 @@
 
 - CI only, no change to the app: Heavy Regression Gates can now repeat a diagnosis run inside one job. With `--repeat N` (1 to 10), the focused gate runs its cases and targets N times, each in its own process with its own results, and the new `android-update` gate repeats the Android update test on one emulator; `--installed <ref>` picks the build it updates from. Any failed repetition fails the job. Repeats now go through the dispatch helper and its run cap instead of push-triggered workflow files.
 
+## 0.12.128 - 2026-12-16
+
+- Tests only, no change to the app: the expired-session check (FTC-PERMISSIONS-007) now leaves the signed-in gallery before it expires the session. The open gallery's status poll could get the 401 first and send the page to the login screen, cancelling the test's own request for the account page. No assertion, budget or timeout changed.
+
 ## 0.12.127 - 2026-12-16
 
 - Tests only, no change to the app: the slow-test report test now asks a quarter second past the 60-second threshold. A start time plus 60 s minus that start time can round to just under 60 s, so the report sometimes came back empty and the test failed for nothing.

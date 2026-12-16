@@ -8,7 +8,7 @@
 "release_without_series": "135d8915-379c-4b36-bb84-4f6a3171eb2c"
 },
 "responses": {
-"/release-group/586a4cca-5333-418d-aecb-dddb1fa7397a?inc=genres+series-rels&fmt=json": {
+"/release-group/586a4cca-5333-418d-aecb-dddb1fa7397a?inc=genres+tags+series-rels&fmt=json": {
 "disambiguation": "",
 "first-release-date": "2008",
 "genres": [
@@ -33,7 +33,7 @@
 "secondary-types": [],
 "title": "The Empire & the Rebellion"
 },
-"/release-group/bbdbb3d2-bd99-4331-ba59-5c8f818c9222?inc=genres+series-rels&fmt=json": {
+"/release-group/bbdbb3d2-bd99-4331-ba59-5c8f818c9222?inc=genres+tags+series-rels&fmt=json": {
 "disambiguation": "",
 "first-release-date": "2010",
 "genres": [

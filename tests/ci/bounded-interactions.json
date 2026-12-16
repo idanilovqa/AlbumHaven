@@ -19807,6 +19807,54 @@
       "proof": "static"
     },
     {
+      "id": "py:services/musicbrainz_discogs_fallback.py#DiscogsFallbackProcessor._refresh",
+      "action": "Fetch the artist fallback releases found before 0405 again by their ids, one request per album",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_discogs_fallback.py#DiscogsFallbackProcessor._refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_discogs_fallback.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/musicbrainz_discogs_fallback.py#refresh_certain_release",
+      "action": "Fetch a Discogs release a lookup found again by its id, one request per album",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_discogs_fallback.py#refresh_certain_release:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_discogs_fallback.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/musicbrainz_discogs_fallback_postgres.py#DiscogsFallbackPostgresRepository.refresh_release",
+      "action": "Store one fallback album release fetched again, keyed by its album",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_discogs_fallback_postgres.py#DiscogsFallbackPostgresRepository.refresh_release:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_discogs_fallback_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/musicbrainz_enrichment.py#MusicBrainzEnrichmentScheduler.schedule",
       "action": "Run scheduler MusicBrainzEnrichmentScheduler.schedule",
       "entrypoints": [

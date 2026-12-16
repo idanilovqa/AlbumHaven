@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import random
 import re
+from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 from music_app.services.filename_evidence import is_placeholder
 from music_app.services.musicbrainz_album_credit_match import credited_artist
 from music_app.services.musicbrainz_evidence import (
+    _CERTAIN_SIGNALS,
     has_non_latin_letters,
     name_relation,
     same_collaboration,
@@ -21,6 +23,7 @@ from music_app.services.musicbrainz_evidence import (
     recording_sample,
     album_level,
     album_rank,
+    search_title,
     TITLE_RANK,
     album_signals,
     group_title_keys,
@@ -31,6 +34,7 @@ from music_app.services.musicbrainz_evidence import (
     fold,
     name_keys,
     title_agreement,
+    year_of,
     title_keys,
 )
 from music_app.services.musicbrainz_matching import native_name
@@ -419,6 +423,7 @@ _RETRY_RESERVE = 30
 # Releases of the same length compared by their tracks alone, for a same-named artist.
 _MAX_TRACK_ONLY_PER_ALBUM = 3
 _MAX_TRACK_ONLY_PER_CANDIDATE = 6
+_MAX_DISCS_BY_TRACKS_PER_ALBUM = 2
 # After a split, undecided albums are compared by their tracks with this extra budget.
 _SPLIT_REQUESTS_PER_ALBUM = 2
 _MAX_SPLIT_REQUESTS = 40
@@ -1061,8 +1066,11 @@ def _match_tracks_alone(candidate, albums, mirror) -> None:
         # release, not its "Mysterious Realms").
         if not _open_to_other_releases(evidence) or not count:
             continue
-        same_length = [release for release in releases if release.get("release_group_id")
-                       and _audio_track_count_may_be(release, count)]
+        # Nearest the album's year first: an untitled bootleg is a release of its own year.
+        year = year_of(album.get("year"))
+        same_length = sorted((release for release in releases if release.get("release_group_id")
+                              and _audio_track_count_may_be(release, count)),
+                             key=lambda release: abs((year_of(release.get("date")) or 0) - year) if year else 0)
         seen: set[str] = set()
         for release in same_length:
             if release["release_group_id"] in seen or len(seen) >= _MAX_TRACK_ONLY_PER_ALBUM:
@@ -1075,6 +1083,91 @@ def _match_tracks_alone(candidate, albums, mirror) -> None:
             if fetched is None:
                 return
             compared += 1
+            if trial["level"] and _better_than(trial, evidence):
+                candidate["albums"][index] = trial
+                break
+        evidence = candidate["albums"][index]
+        if not _open_to_other_releases(evidence):
+            continue
+        # One disc of a larger release (a bonus disc, a second CD) with as many tracks, compared
+        # with that disc's own tracks; a release titled like the album first.
+        discs = sorted(((release, disc) for release in releases if release.get("release_group_id")
+                        and len(release.get("discs") or []) > 1 for disc in release["discs"]
+                        if int(disc.get("track_count") or 0) == count and disc.get("position")),
+                       key=lambda item: title_agreement(album["title"], item[0].get("title")) is None)
+        for release, disc in discs[:_MAX_DISCS_BY_TRACKS_PER_ALBUM]:
+            if compared >= _MAX_TRACK_ONLY_PER_CANDIDATE or mirror.remaining <= _RETRY_RESERVE:
+                return
+            trial = {**_release_evidence(album, release, title_agreement(album["title"], release.get("title"))
+                                         or "tracks"),
+                     "disc": int(disc["position"])}
+            trial["remote"]["track_count"] = count
+            fetched = _fetch_disc_tracks(trial, album, mirror)
+            if fetched is None:
+                return
+            compared += 1
+            if trial["level"] and _better_than(trial, evidence):
+                candidate["albums"][index] = trial
+                break
+
+
+# Searching a few track titles (an untitled bootleg of a discography longer than the browsed
+# pages): albums a job, titles an album and releases fetched an album, so at most five requests.
+_MAX_TITLE_SEARCH_ALBUMS = 2
+_TITLES_SEARCHED = 3
+_RELEASES_FETCHED_BY_TITLES = 2
+_CLOSING_CREDIT = re.compile(r"\s*[\(\[]([^\)\]]*)[\)\]]\s*$")
+
+
+def _searched_titles(album, names) -> list[str]:
+    """The track titles to search, longest first, without their bracketed additions; a title
+    whose closing bracket credits another name ("Badge (Cream)") last."""
+    own = {fold(name) for name in names if name}
+    titles: dict[str, tuple[bool, int, str]] = {}
+    for track in album.get("tracks") or []:
+        raw = str(track.get("title") or "")
+        credit = _CLOSING_CREDIT.search(raw)
+        title = search_title(raw)
+        if title:
+            titles.setdefault(fold(title), (bool(credit) and fold(credit.group(1)) not in own, -len(title), title))
+    return [title for *_rank, title in sorted(titles.values())[:_TITLES_SEARCHED]]
+
+
+def _match_by_track_titles(candidate, albums, mirror, names) -> None:
+    """Single-disc albums no release title decides (none matches, or the same or a partly
+    titled release has other tracks), by searching a few of their track titles among the
+    artist's recordings on a medium of their length: a release two titles find is compared
+    track by track, and decides only when every track fits."""
+    searched = 0
+    for index, evidence in enumerate(candidate["albums"]):
+        album = albums[index]
+        tracks = album.get("tracks") or []
+        if evidence["level"] or not tracks \
+                or len({int(track.get("disc_number") or 1) for track in tracks}) > 1:
+            continue
+        if searched >= _MAX_TITLE_SEARCH_ALBUMS or mirror.remaining <= _RETRY_RESERVE:
+            return
+        searched += 1
+        hits: Counter[str] = Counter()
+        for title in _searched_titles(album, names):
+            found = mirror.call("search_recordings", title, [candidate["mbid"]], track_count=len(tracks))
+            if found is None:
+                return
+            hits.update({mbid for recording in found.get("recordings") or []
+                         for mbid in recording.get("release_mbids") or []})
+        for release_id, count in hits.most_common(_RELEASES_FETCHED_BY_TITLES):
+            if count < 2:
+                break
+            found = mirror.call("lookup_release_tracklist", release_id)
+            if found is None:
+                return
+            release = found.get("release") or {}
+            media = release.get("media") or []
+            trial = _release_evidence(album, {**release, "discs": media}, "tracks")
+            remote = {**trial["remote"], "tracks": [{"title": track.get("title"), "length": track.get("length")}
+                                                    for medium in media for track in medium.get("tracks") or []]}
+            signals = album_signals(album, remote)
+            trial.update(remote=remote, signals=signals, level=album_level("tracks", signals))
             if trial["level"] and _better_than(trial, evidence):
                 candidate["albums"][index] = trial
                 break
@@ -1152,10 +1245,49 @@ def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror)
         group, title = alternatives.pop(0)
         current, tried = {**evidence, "title": title, "group": group, "release_id": None,
                           "remote": {"first_release_date": group.get("first_release_date")}}, []
+    if best is not None and not _CERTAIN_SIGNALS <= best["signals"]:
+        # Every edition of the group, then of each other same-titled group ("X" and "X: Original
+        # Motion Picture Soundtrack"), until one is certain.
+        groups = [best] + [{**best, "title": title, "group": group, "release_id": None,
+                            "remote": {"first_release_date": group.get("first_release_date")}}
+                           for group, title in evidence.get("alternatives") or []]
+        for trial in groups:
+            if mirror.remaining <= _RETRY_RESERVE:
+                break
+            found = _every_edition(album, trial, mirror)
+            if found:
+                best = found
+                break
     if best is None:
         return None if tracks is None else True
     evidence.update({key: best[key] for key in ("title", "group", "remote", "signals", "level", "release_id")})
+    if best.get("disc"):
+        evidence["disc"] = best["disc"]
     return True
+
+
+def _every_edition(album: dict[str, object], best: dict[str, object], mirror) -> dict[str, object] | None:
+    """The closest release left the album uncertain (other titles, another edition's count): every
+    edition of the group, from its one browse, and each disc of a multi-disc edition against one
+    local disc. The most certain fit, or None when none is certain."""
+    listing = mirror.call("release_group_editions", best["group"]["id"])
+    found = None
+    for edition in (listing or {}).get("releases") or []:
+        media = [medium for medium in edition.get("media") or [] if medium.get("tracks")]
+        trials = [(None, [track for medium in media for track in medium["tracks"]])]
+        if len(media) > 1:
+            trials += [(int(medium.get("position") or index), medium["tracks"])
+                       for index, medium in enumerate(media, start=1)]
+        for disc, tracks in trials:
+            remote = {**best["remote"], "tracks": tracks}
+            signals = album_signals(album, remote)
+            if not _CERTAIN_SIGNALS <= signals or "tracks_differ" in signals:
+                continue
+            trial = {**best, "remote": remote, "signals": signals, "level": album_level(best["title"], signals),
+                     "release_id": edition["id"], "disc": disc}
+            if found is None or album_rank(trial) > album_rank(found):
+                found = trial
+    return found
 
 
 def _match_box_set_discs(candidate, albums, local_name, mirror) -> None:

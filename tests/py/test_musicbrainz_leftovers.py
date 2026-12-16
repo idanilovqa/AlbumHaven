@@ -97,15 +97,91 @@ def test_leftover_songs_are_grouped_by_their_folder(folders, expected):
     assert [entry[0] for entry in _sets(Mirror({}), album)] == expected
 
 
-def test_while_the_pairing_is_ambiguous_the_unpaired_songs_wait():
+def _ambiguous_album():
     album = _album(extra=[])
-    album["tracks"][1].update(title="Unknown 2", duration_seconds=300)
-    album["tracks"].append({"id": 21, "title": "Unknown 3", "duration_seconds": 301, "disc_number": 1,
+    # Two songs fitting no release track's length or title: unclear, never another edition's.
+    album["tracks"][1].update(title="Unknown 2", duration_seconds=400)
+    album["tracks"].append({"id": 21, "title": "Unknown 3", "duration_seconds": 401, "disc_number": 1,
                             "track_number": 3, "folder": "Cedar"})
-    matched = {**MATCHED, "media": [_medium(1, [("Opening", 200), ("Closing", 301), ("Encore", 300)])]}
+    return album, {**MATCHED, "media": [_medium(1, [("Opening", 200), ("Closing", 301), ("Encore", 300)])]}
+
+
+def test_an_ambiguous_pairing_still_searches_and_waits_only_when_nothing_holds_the_set():
+    album, matched = _ambiguous_album()
     mirror = Mirror({})
     entries = album_leftovers(album, matched, [ARTIST], mirror, observed_at=NOW)
-    assert [(entry["outcome"], entry["track_ids"]) for entry in entries] == [("waiting", [2, 21])]
+    # Which songs the release lacks is not certain, so a set found nowhere is no "extra" yet.
+    assert [(entry["outcome"], entry["diagnostic"], entry["track_ids"]) for entry in entries] == [
+        ("waiting", "pairing_ambiguous", [2, 21])]
+    assert "search_recordings" in mirror.calls
+
+
+def test_an_ambiguous_pairing_no_longer_blocks_finding_the_sets_own_release():
+    album, matched = _ambiguous_album()
+    ep = {"id": EP, "release_group_id": "00000000-0000-4000-8000-0000000000b9",
+          "media": [_medium(1, [("Unknown 2", 400), ("Unknown 3", 401)])]}
+    entries = album_leftovers(album, matched, [ARTIST], Mirror({EP: ep}, on=(EP,)), observed_at=NOW)
+    assert [(entry["outcome"], entry["release_mbid"]) for entry in entries] == [("own_release", EP)]
+
+
+def test_copies_of_a_paired_song_are_never_leftovers_and_copies_of_an_extra_follow_it():
+    album = _album()
+    copy_of_paired = {**album["tracks"][0], "id": 31, "folder": "Cedar/Copy"}
+    copy_of_extra = {**album["tracks"][2], "id": 32, "folder": "Cedar/Copy"}
+    folded = {**album, "copies": [(copy_of_paired, album["tracks"][0]), (copy_of_extra, album["tracks"][2])]}
+    assert _sets(Mirror({}), folded) == [("Cedar/Bonus", "none", None, None, [11, 12]),
+                                         ("Cedar/Copy", "none", None, None, [32])]
+
+
+def test_a_file_holding_the_whole_release_is_set_aside():
+    songs = [("Opening", 700), ("Closing", 800)]
+    album = _album(extra=[("Cedar (full album)", 1505)])
+    for track, (title, seconds) in zip(album["tracks"], songs):
+        track.update(title=title, duration_seconds=seconds)
+    mirror = Mirror({})
+    assert album_leftovers(album, {**MATCHED, "media": [_medium(1, songs)]}, [ARTIST], mirror, observed_at=NOW) == []
+    assert mirror.calls == []
+
+
+def test_candidates_are_tried_by_fit_not_by_mbid_past_the_cap():
+    from music_app.services.musicbrainz_leftovers import MAX_CANDIDATES
+
+    ep = "00000000-0000-4000-8000-00000000ffff"  # sorts after every compilation
+    compilations = [f"00000000-0000-4000-8000-0000000001{n:02d}" for n in range(MAX_CANDIDATES + 2)]
+    releases = {ep: {"id": ep, "release_group_id": "g", "media": [_medium(1, EXTRA)]}}
+
+    class Ranked(Mirror):
+        def call(self, method, *args, **kwargs):
+            if method == "search_recordings":
+                self.calls.append(method)
+                # The search ranks the EP's own recording first; compilations hold a loose title match.
+                return {"classification": "complete", "recordings": [
+                    {"id": "r1", "title": args[0], "release_mbids": [ep]},
+                    {"id": "r2", "title": f"{args[0]} (remastered)", "release_mbids": compilations}]}
+            return super().call(method, *args, **kwargs)
+
+    mirror = Ranked(releases)
+    assert _sets(mirror) == [("Cedar/Bonus", "own_release", ep, None, [11, 12])]
+    assert mirror.calls.count("lookup_release_tracklist") == 1
+
+
+def test_past_the_candidate_cap_the_set_waits_and_says_why():
+    from music_app.services.musicbrainz_leftovers import MAX_CANDIDATES
+
+    compilations = tuple(f"00000000-0000-4000-8000-0000000001{n:02d}" for n in range(MAX_CANDIDATES + 1))
+    entries = album_leftovers(_album(), MATCHED, [ARTIST], Mirror({}, on=compilations), observed_at=NOW)
+    assert [(entry["outcome"], entry["diagnostic"]) for entry in entries] == [("waiting", "candidate_cap")]
+
+
+def test_an_album_that_pairs_every_song_has_no_leftovers_whatever_its_titles_say(monkeypatch):
+    """The title-form rule is the pairing's (stub here): once it pairs every song, nothing is left."""
+    from music_app.services import musicbrainz_leftovers
+
+    monkeypatch.setattr(musicbrainz_leftovers, "pair_tracks",
+                        lambda tracks, release: {"quality": "exact", "unpaired": []})
+    album = _album(extra=[("Overture (Part 1)", 105)])
+    mirror = Mirror({})
+    assert album_leftovers(album, MATCHED, [ARTIST], mirror, observed_at=NOW) == []
     assert mirror.calls == []
 
 
@@ -134,15 +210,45 @@ def test_the_resolver_adds_each_decided_albums_sets_and_clears_the_others(rate_l
     from music_app.services.musicbrainz_release_identity import _add_leftovers
 
     albums = [_album(), {**_album(), "id": 2}]
+    # A second copy of each paired song (R1): the resolver folds them, so they are never leftovers.
+    albums[0]["tracks"] += [{**track, "id": 50 + track["id"], "folder": "Cedar/Copy"}
+                            for track in albums[0]["tracks"][:2]]
     result = {"classification": "complete", "releases": {RELEASE: MATCHED}, "albums": [
         {"local_album_id": 1, "state": "release", "release_mbid": RELEASE},
         {"local_album_id": 2, "state": "unresolved", "release_mbid": None}]}
 
     _add_leftovers({"artist_mbid": ARTIST}, albums, result, Client(rate_limited=rate_limited))
 
-    assert [entry["outcome"] for entry in result["albums"][0]["leftovers"]] == [outcome]
+    assert [(entry["outcome"], entry["track_ids"]) for entry in result["albums"][0]["leftovers"]] == [
+        (outcome, [11, 12])]
     assert result["albums"][1]["leftovers"] == []
     # The edition is stored with its media, so its disc shows its medium title.
     assert (EDITION in result["releases"]) is (outcome == "edition_disc")
     if outcome == "edition_disc":
         assert [medium["position"] for medium in result["releases"][EDITION]["media"]] == [1, 2]
+
+
+def test_a_second_copy_of_a_paired_song_is_never_a_leftover():
+    from music_app.services.musicbrainz_release_identity import _add_leftovers
+
+    album = _album(extra=[])
+    album["tracks"] += [{**track, "id": 100 + track["id"], "folder": "Cedar/Copy"} for track in album["tracks"]]
+    result = {"classification": "complete", "releases": {RELEASE: MATCHED},
+              "albums": [{"local_album_id": 1, "state": "release", "release_mbid": RELEASE}]}
+    _add_leftovers({"artist_mbid": ARTIST}, [album], result, Client(rate_limited=False))
+    assert result["albums"][0]["leftovers"] == []
+
+
+def test_a_file_left_at_the_slot_of_a_release_track_is_that_track_unconfirmed_never_an_extra():
+    album = _album(extra=[])
+    album["tracks"].insert(1, {"id": 3, "title": "Track 2", "duration_seconds": 400, "disc_number": 1,
+                               "track_number": 2, "folder": "Cedar"})
+    album["tracks"][2]["track_number"] = 3
+    matched = {**MATCHED, "media": [_medium(1, [("Opening", 200), ("Middle", 250), ("Closing", 300)])]}
+    mirror = Mirror({})
+    assert album_leftovers(album, matched, [ARTIST], mirror, observed_at=NOW) == []
+    assert mirror.calls == []
+    # The negative: a file past the release's end is no slot's, and is searched as an extra.
+    album["tracks"].append({"id": 4, "title": "Bonus", "duration_seconds": 100, "disc_number": 1,
+                            "track_number": 4, "folder": "Cedar"})
+    assert [entry["track_ids"] for entry in album_leftovers(album, matched, [ARTIST], Mirror({}), observed_at=NOW)] == [[4]]

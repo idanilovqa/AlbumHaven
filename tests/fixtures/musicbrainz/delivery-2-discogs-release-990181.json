@@ -1,36 +1,36 @@
 {
- "_comment": "Hand-built from the S8 spec in the shape of Discogs release 663181 and the sandbox6 match (MusicBrainz release 458ab977-..., barcode 0727361664626). The 7d1f4c2e-... MusicBrainz release and Discogs release 1995001 (the 1995 8-track \"Storm Of The Light's Bane\") are placeholders. No live call, no key.",
+ "_comment": "Synthetic: a Discogs release whose tracklist has a sub-section heading, its MusicBrainz release linking to it, and a placeholder 8-track Discogs release 1995001 of the first part alone. No live call, no key.",
  "musicbrainz": {
   "/release/7d1f4c2e-0b8a-4f53-9c51-6c3d2a6e6631?inc=url-rels&fmt=json": {
    "id": "7d1f4c2e-0b8a-4f53-9c51-6c3d2a6e6631",
-   "title": "Storm of the Light's Bane",
+   "title": "Harbour of the Night's Ember",
    "relations": [
     {
      "type": "discogs",
      "target-type": "url",
      "ended": false,
      "url": {
-      "resource": "https://www.discogs.com/release/663181-Dissection-Storm-Of-The-Lights-Bane-Where-Dead-Angels-Lie"
+      "resource": "https://www.discogs.com/release/990181-Velmora-Harbour-Of-The-Nights-Ember-Where-Pale-Lanterns-Sleep"
      }
     }
    ]
   },
-  "/release/458ab977-dfbb-4d44-bbf0-9bdcb426dc19?inc=url-rels&fmt=json": {
-   "id": "458ab977-dfbb-4d44-bbf0-9bdcb426dc19",
-   "title": "Storm of the Light’s Bane",
+  "/release/5a1e0c3d-7b2f-4e6a-9c41-00000990a1b2?inc=url-rels&fmt=json": {
+   "id": "5a1e0c3d-7b2f-4e6a-9c41-00000990a1b2",
+   "title": "Harbour of the Night’s Ember",
    "relations": []
   }
  },
  "discogs": {
-  "/releases/663181": {
-   "id": 663181,
-   "title": "Storm Of The Light's Bane / Where Dead Angels Lie",
+  "/releases/990181": {
+   "id": 990181,
+   "title": "Harbour Of The Night's Ember / Where Pale Lanterns Sleep",
    "year": 2002,
    "master_id": 0,
    "artists": [
     {
-     "id": 101523,
-     "name": "Dissection"
+     "id": 990523,
+     "name": "Velmora"
     }
    ],
    "identifiers": [],
@@ -38,98 +38,98 @@
     {
      "position": "1",
      "type_": "track",
-     "title": "At the Fathomless Depths",
+     "title": "At the Quiet Shoals",
      "duration": "3:58"
     },
     {
      "position": "2",
      "type_": "track",
-     "title": "Night's Blood",
+     "title": "Night's Lantern",
      "duration": "6:41"
     },
     {
      "position": "3",
      "type_": "track",
-     "title": "Unhallowed",
+     "title": "Unmoored",
      "duration": "5:23"
     },
     {
      "position": "4",
      "type_": "track",
-     "title": "Where Dead Angels Lie",
+     "title": "Where Pale Lanterns Sleep",
      "duration": "5:50"
     },
     {
      "position": "5",
      "type_": "track",
-     "title": "Retribution - Storm of the Light's Bane",
+     "title": "Reckoning - Harbour of the Night's Ember",
      "duration": "5:08"
     },
     {
      "position": "6",
      "type_": "track",
-     "title": "Thorns of Crimson Death",
+     "title": "Thorns of Amber Dusk",
      "duration": "6:15"
     },
     {
      "position": "7",
      "type_": "track",
-     "title": "Soulreaper",
+     "title": "Tidewalker",
      "duration": "6:00"
     },
     {
      "position": "8",
      "type_": "track",
-     "title": "No Dreams Breed in Breathless Sleep",
+     "title": "No Lamps Burn in Breathless Fog",
      "duration": "4:39"
     },
     {
      "position": "",
      "type_": "heading",
-     "title": "Where Dead Angels Lie",
+     "title": "Where Pale Lanterns Sleep",
      "duration": ""
     },
     {
      "position": "9",
      "type_": "track",
-     "title": "Where Dead Angels Lie (Demo Version)",
+     "title": "Where Pale Lanterns Sleep (Demo Version)",
      "duration": "5:01"
     },
     {
      "position": "10",
      "type_": "track",
-     "title": "Elisabeth Bathori",
+     "title": "Elsabet Morrow",
      "duration": "4:23"
     },
     {
      "position": "11",
      "type_": "track",
-     "title": "Anti Christ",
+     "title": "Anti Tide",
      "duration": "3:53"
     },
     {
      "position": "12",
      "type_": "track",
-     "title": "Feathers Fell",
+     "title": "Feathers Drift",
      "duration": "3:20"
     },
     {
      "position": "13",
      "type_": "track",
-     "title": "Son of the Mourning",
+     "title": "Son of the Morning Tide",
      "duration": "4:29"
     }
    ]
   },
   "/releases/1995001": {
    "id": 1995001,
-   "title": "Storm Of The Light's Bane",
+   "title": "Harbour Of The Night's Ember",
    "year": 1995,
    "master_id": 0,
    "artists": [
     {
-     "id": 101523,
-     "name": "Dissection"
+     "id": 990523,
+     "name": "Velmora"
     }
    ],
    "identifiers": [],
@@ -137,49 +137,49 @@
     {
      "position": "1",
      "type_": "track",
-     "title": "At the Fathomless Depths",
+     "title": "At the Quiet Shoals",
      "duration": "3:58"
     },
     {
      "position": "2",
      "type_": "track",
-     "title": "Night's Blood",
+     "title": "Night's Lantern",
      "duration": "6:41"
     },
     {
      "position": "3",
      "type_": "track",
-     "title": "Unhallowed",
+     "title": "Unmoored",
      "duration": "5:23"
     },
     {
      "position": "4",
      "type_": "track",
-     "title": "Where Dead Angels Lie",
+     "title": "Where Pale Lanterns Sleep",
      "duration": "5:50"
     },
     {
      "position": "5",
      "type_": "track",
-     "title": "Retribution - Storm of the Light's Bane",
+     "title": "Reckoning - Harbour of the Night's Ember",
      "duration": "5:08"
     },
     {
      "position": "6",
      "type_": "track",
-     "title": "Thorns of Crimson Death",
+     "title": "Thorns of Amber Dusk",
      "duration": "6:15"
     },
     {
      "position": "7",
      "type_": "track",
-     "title": "Soulreaper",
+     "title": "Tidewalker",
      "duration": "6:00"
     },
     {
      "position": "8",
      "type_": "track",
-     "title": "No Dreams Breed in Breathless Sleep",
+     "title": "No Lamps Burn in Breathless Fog",
      "duration": "4:39"
     }
    ]
@@ -189,12 +189,12 @@
   {
    "params": {
     "type": "release",
-    "barcode": "0727361664626"
+    "barcode": "0000009901816"
    },
    "results": [
     {
-     "id": 663181,
-     "title": "Dissection - Storm Of The Light's Bane / Where Dead Angels Lie",
+     "id": 990181,
+     "title": "Velmora - Harbour Of The Night's Ember / Where Pale Lanterns Sleep",
      "year": "2002"
     }
    ]
@@ -202,18 +202,18 @@
   {
    "params": {
     "type": "release",
-    "artist": "Dissection",
-    "release_title": "Storm of the Light's Bane / Where Dead Angels Lie"
+    "artist": "Velmora",
+    "release_title": "Harbour of the Night's Ember / Where Pale Lanterns Sleep"
    },
    "results": [
     {
      "id": 1995001,
-     "title": "Dissection - Storm Of The Light's Bane",
+     "title": "Velmora - Harbour Of The Night's Ember",
      "year": "1995"
     },
     {
-     "id": 663181,
-     "title": "Dissection - Storm Of The Light's Bane / Where Dead Angels Lie",
+     "id": 990181,
+     "title": "Velmora - Harbour Of The Night's Ember / Where Pale Lanterns Sleep",
      "year": "2002"
     }
    ]

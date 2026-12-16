@@ -1415,7 +1415,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
       returning library_id, album_key, release_group_mbid, diagnostic, no_matching_edition
     ), wanted as (
       -- "MusicBrainz has no info" (S5): no release of the artist has this album's title; or its
-      -- release lists a heading as a track; or no edition of its release matches the files. An owner's manual decision is never stored here, so
+      -- release lists a heading as a track; or no edition of its release matches the files. A manual decision is never stored here, so
       -- it never raises a flag.
       select library_id, album_key, release_group_mbid,
              case when release_group_mbid is null and diagnostic = 'no_title_match' then 'missing_from_musicbrainz'
@@ -1432,7 +1432,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
     ), cleared as (
       -- One flag per reason: the matcher clears only its own reasons the album no longer has, once
       -- the album resolves or another of its reasons replaces it; an album still unresolved keeps
-      -- its flag, except "no matching edition", which describes a kept release. The owner's flags
+      -- its flag, except "no matching edition", which describes a kept release. Manual flags
       -- (source manual) and other writers' automatic reasons stay.
       delete from library.musicbrainz_contribution_flags flags using wanted
       where flags.library_id = wanted.library_id and flags.album_key = wanted.album_key

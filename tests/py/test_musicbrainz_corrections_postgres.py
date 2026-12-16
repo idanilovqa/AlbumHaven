@@ -996,8 +996,8 @@ def test_0286_marks_and_the_refresh_withdraw_what_rules_4_no_longer_propose_and_
 
 def test_an_album_moved_from_a_disc_to_its_own_release_withdraws_the_disc_proposals_and_keeps_approvals(monkeypatch):
     # Decided as disc 2 of a combined release, the album is proposed the combined title and credit; the
-    # owner approves the title. Its own release then decides it (rule O): the normal refresh withdraws
-    # what the combined release proposed and proposes the own release's credit, and the owner's
+    # user approves the title. Its own release then decides it (rule O): the normal refresh withdraws
+    # what the combined release proposed and proposes the own release's credit, and the user's
     # approval stays recorded as it was. Invented names.
     setup_url, repository, _ids = _corrections(monkeypatch)
     standalone = "00000000-0000-4000-8000-0000000000d3"
@@ -1032,4 +1032,4 @@ def test_an_album_moved_from_a_disc_to_its_own_release_withdraws_the_disc_propos
         kept = connection.execute(
             "select field, current_value, proposed_value, decision, decided_at"
             " from library.local_album_musicbrainz_correction_decisions where album_key = 'rel-harbor'").fetchall()
-    assert kept == approvals, "the owner's approval is never touched"
+    assert kept == approvals, "the user's approval is never touched"

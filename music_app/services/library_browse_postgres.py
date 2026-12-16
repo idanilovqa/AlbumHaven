@@ -11829,7 +11829,7 @@ def _album_release_pages(connection: Any, album_id: object) -> tuple[
 
 def _apply_disc_names(album: dict[str, object] | None, disc_names: list[dict[str, object]],
                       pairing: list[dict[str, object]], media_counts: list[int]) -> dict[str, object] | None:
-    """Name each track row's CD from the matched release ("Verse", "Chorus"; owner: a CD
+    """Name each track row's CD from the matched release ("Verse", "Chorus": a CD
     name, never a sub-section): ``release_disc`` and ``disc_name``. A row's CD is the release
     disc it is paired with; without a stored pairing, its own disc tag on a multi-disc album, or
     on one local disc exactly as long as the release, the medium its place falls in. A song set

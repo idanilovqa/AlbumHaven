@@ -429,7 +429,7 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     None. A certain fit (its tracklist and count) is required. Ranked by the better fit (every
     track paired, then the local track order, then the files' own disc and number, then an edition listing exactly
     the files: no track missing, no file extra), then (fitting equally well) an edition of the
-    group's ``original_year`` (owner: the original year always comes first, even one listing no
+    group's ``original_year`` (the original year comes first, even one listing no
     lengths), lengths that agree, the album's own title,
     a credit naming the album artist as tagged and then as MusicBrainz names it, the tag's year,
     a title in the album title's script, the earliest release (the original edition, while
@@ -506,7 +506,7 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
         best_release = found["release"]
         best = pair_tracks(tracks, best_release)
     if best_release.get("status") == "Pseudo-Release" and editions and not disc:
-        # Owner: a pseudo-release only spells another release's tracks; that release is the album's.
+        # A pseudo-release only spells another release's tracks; that release is the album's.
         # Its tracks keep the pairing made through the pseudo-release's titles: the same recordings.
         linked = _ask_once(asked, mirror, "lookup_release_transliteration", best_release["id"])
         original = translated_original(tracks, best_release["id"], editions, (linked or {}).get("translates") or (),

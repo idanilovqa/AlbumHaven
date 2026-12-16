@@ -53,7 +53,7 @@ def test_a_placeholder_title_is_unknown_for_that_file_only_and_its_number_still_
 
 
 @pytest.mark.parametrize(("name", "title"), [
-    # The owner reversed the 2026-12-13 rule: a name without a number is still a title.
+    # A name without a number is still a title.
     ("Harbour Lights.mp3", "Harbour Lights"),
     ("Пример песни.mp3", "Пример песни"),
     ("Harbour Lights (bonus).flac", "Harbour Lights (bonus)"),

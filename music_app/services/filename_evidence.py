@@ -1,5 +1,5 @@
-"""File-name evidence for albums whose tags are empty or placeholders (Delivery 2, owner decisions 2026-12-13
-and 2026-12-15: every piece of information available is collected, per file).
+"""File-name evidence for albums whose tags are empty or placeholders (every piece of
+information available is collected, per file).
 
 Pure and deterministic: a file name gives a track number and title, the album folder and its parent give an
 album, a year and an artist hint. A folder artist is only a search hint: the parent folder is often a collection

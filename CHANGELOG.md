@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.124 - 2026-12-16
+
+- Tests only, no change to the app: the expired-session check (FTC-PERMISSIONS-007) now leaves the signed-in gallery before it expires the session. The open gallery's status poll could get the 401 first and send the page to the login screen, cancelling the test's own request for the account page. No assertion, budget or timeout changed.
+
 ## 0.12.120 - 2026-12-15
 
 - A seek while the network is gone now moves the song to the new place even if the song was still waiting to reopen at an earlier place. Before, if the connection dropped while a song was starting and you then paused and sought far ahead, the head showed the new place, but when the network came back and you pressed Play, the song reopened at the old place or stayed silent. Now the waiting song opens at the place you sought to. Preparing a new connection also no longer drops a song that is waiting for it.

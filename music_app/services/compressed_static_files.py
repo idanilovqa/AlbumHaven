@@ -18,6 +18,7 @@ from starlette.staticfiles import NotModifiedResponse, StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from music_app.services.http_compression import accepts_gzip
+from music_app.services.runtime_asset_versions import INTERIM_VERSION_PREFIX
 
 _COMPRESSIBLE_MEDIA_TYPES = (
     "text/",
@@ -162,6 +163,8 @@ def runtime_asset_cache_control(
         status_code == 200
         and _is_versioned_live_asset(path)
         and runtime_asset_version != "missing"
+        # A rebuild's interim token may outlive more edits; only a settled digest is immutable.
+        and not runtime_asset_version.startswith(INTERIM_VERSION_PREFIX)
         and parse_qsl(query_string.decode("latin-1"), keep_blank_values=True)
         == [("v", runtime_asset_version)]
     ):

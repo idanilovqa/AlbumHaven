@@ -1054,6 +1054,47 @@
       "proof": "static"
     },
     {
+      "id": "js:client-device-preferences.js#refresh",
+      "action": "A page opened from the app's copy reads the account's saved preferences once when the server answers; repeating that answer sends nothing more",
+      "entrypoints": [
+        "js:music_app/static/js/client-device-preferences.js#refresh:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/client-device-preferences.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/account/layout-preferences"
+        ],
+        "forbidden": [
+          "/view-data",
+          "/home-data",
+          "/albums"
+        ]
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 100
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/client-device-preferences.test.js",
+      "testIdentity": "request capture: a copy hearing from the server reads the saved preferences once, and a repeated answer sends nothing more",
+      "performanceTargets": [],
+      "rollback": "Revert the refresh and its call in bootstrap-init.js; a page opened from the copy then keeps the preferences of when it was kept."
+    },
+    {
       "id": "js:editor-page.js#mountFooter",
       "action": "click listeners installed by mountFooter",
       "entrypoints": [

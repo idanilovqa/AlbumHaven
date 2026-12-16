@@ -385,3 +385,25 @@ test('refresh replaces a kept page\'s preferences with the account\'s saved ones
   assert.equal(await store.refresh(), false);
   assert.equal(store.read('mobileGridColumns'), 2);
 });
+
+// Request-capture contract (tests/ci/bounded-interactions.json): the copy's server answer reads the saved
+// preferences with one keyed GET, whatever their size, and the same answer again sends nothing more.
+const { measureInteractionContract, createRequestCapture, jsonResponse } = require('./helpers/request-capture');
+
+test('request capture: a copy hearing from the server reads the saved preferences once, and a repeated answer sends nothing more', async () => {
+  await measureInteractionContract('js:client-device-preferences.js#refresh', {
+    setup(fields) {
+      const kept = {}, saved = {};
+      for (let index = 0; index < fields; index += 1) { kept[`field${index}`] = 0; saved[`field${index}`] = index + 1; }
+      const capture = createRequestCapture(() => jsonResponse({ account_id: 12, profiles: { mobile: saved } }));
+      const window = { innerWidth: 390, navigator: {}, setTimeout: () => 1, clearTimeout() {}, addEventListener() {} };
+      return { capture, store: createStore({ window, bootstrap: { account_id: 12, profiles: { mobile: kept } }, fetch: capture.fetch }) };
+    },
+    async act({ capture, store }, pass) {
+      const before = capture.requests.length;
+      const changed = await store.refresh();
+      assert.equal(changed, pass === 1, 'the first answer applies the saved preferences, a repeat changes nothing');
+      return { requests: capture.requests.slice(before).map(({ url, options }) => ({ url, method: options?.method })) };
+    },
+  });
+});

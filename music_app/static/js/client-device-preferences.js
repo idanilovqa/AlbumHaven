@@ -153,8 +153,9 @@
     // is still being saved, nor on another account's answer or none. True when a preference changed.
     async function refresh() {
       if (!enabled || pending.size || inFlight || timer !== null) return false;
+      const fetch = options.fetch || env.fetch.bind(env);
       try {
-        const response = await (options.fetch || env.fetch.bind(env))('/account/layout-preferences', {
+        const response = await fetch('/account/layout-preferences', {
           credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' },
         });
         if (!response.ok || response.redirected) return false;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.131 - 2026-12-16
+
+- CI only, no change to the app: the functional E2E shard packer is now stable. Adding or removing a case moves no other case and no shard is renamed; moving cases takes an explicit rebalance or full repack. Its timing weights are re-measured from five recent green main runs, so each shard's estimate now matches its measured time within about a minute and a half (it was about 10 to 14 minutes too high). The shard assignment itself is unchanged.
+
 ## 0.12.130 - 2026-12-16
 
 - Background work out of the server process, slice 4 (part 1), off by default: with `ALBUM_HAVEN_BACKGROUND_MODE=worker`, a library scan, a root change's rescan and the scan cancel run in the worker process, which reports the scan's progress to web as it runs; web keeps its own copy of the library for now. The default (`inprocess`) mode is unchanged.

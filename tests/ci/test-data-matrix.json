@@ -50673,6 +50673,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/galleryCardStacking.spec.js",
+    "case": "an overlapping gallery card covers every piece of the card behind it, its alert included",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an overlapping gallery card covers every piece of the card behind it, its alert included"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryCardStacking.spec.js",
+    "case": "the album card context menu draws over the cards it opens across",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the album card context menu draws over the cards it opens across"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/galleryPlayerBoundary.spec.js",
     "case": "gallery scroller ends at the player top edge without an empty gutter",
     "profile": null,
@@ -74562,6 +74592,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "IAR-007: a copy older than seven days is not shown"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-008: after a deploy, a copy of the build before is shown once, then the new build replaces it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-008: after a deploy, a copy of the build before is shown once, then the new build replaces it"
     ],
     "ownerApproval": "approved"
   },

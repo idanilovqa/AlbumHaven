@@ -6,6 +6,14 @@
 
 - Tests only, no change to the app: the bounded-interaction filesystem counter no longer charges the slow-test watchdog's work to the interaction it measures. Once a test ran for 60 s, the watchdog printed its stack, which stats every source file in it, and two production-size contracts counted those stats: 16 and 13 of them on the watchdog thread, on a machine where the tests take 99 s and 120 s. The counter already ignored the event-loop watchdog this way. No budget changed.
 
+## 0.12.117 - 2026-12-15
+
+- Gallery cards that overlap while you pinch to change their size now pass behind or over one another whole. Before, the problem alert, source icons and release year of a card behind could show through the card in front of it, and pieces of two cards looked cut into each other. A card whose alert is expanded still comes in front of its neighbours.
+
+## 0.12.116 - 2026-12-15
+
+- The Android app no longer keeps showing the previous build's pages after a deploy. It still opens its saved copy at once, but when the server's first data names a newer build, the app drops pages saved under older builds and reloads the screen once from the server, which saves the new page. Before, the Home page the app opens on a start was replaced only once it was a week old, so a deploy could stay invisible in the app for up to seven days, even after force-stopping it.
+
 ## 0.12.115 - 2026-12-15
 
 - On a phone, the Hoard and New Arrival badges on Album Details sit on the cover's top-left corner, as they do on the web, instead of its bottom-left.

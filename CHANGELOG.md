@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.137 - 2026-12-16
+
+- The root page's HTML response budget is now 100 ms with 20 ms grace (120 ms ceiling), down from 1000 ms with 400 ms grace, on both the local and the CI contract: since no request hashes the static asset tree any more, the page answers in about 55 to 70 ms on hosted runners. No change to the app.
+
 ## 0.12.131 - 2026-12-16
 
 - CI only, no change to the app: the functional E2E shard packer is now stable. Adding or removing a case moves no other case and no shard is renamed; moving cases takes an explicit rebalance or full repack. Its timing weights are re-measured from five recent green main runs, so each shard's estimate now matches its measured time within about a minute and a half (it was about 10 to 14 minutes too high). The shard assignment itself is unchanged.

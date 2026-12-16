@@ -12,6 +12,13 @@ const ARTIST_URL = `/?surface=albums&artist=${encodeURIComponent(ARTIST)}`;
 const WAITING_POLLS = 3;
 const PUBLICATION_BOUND_MS = 180_000;
 
+// The artist's heading and album card on screen. Startup-completion helpers cannot answer while the tree
+// waits: the page's startup ends with the tree's answer.
+async function expectAlbumShown(galleryPage) {
+  await expect(galleryPage.headingByArtistName(ARTIST)).toBeVisible({ timeout: 30_000 });
+  await expect(galleryPage.albumCard.detailsButtonByArtistAndAlbum(ARTIST, ALBUM)).toBeVisible();
+}
+
 function isTreeRead(url) {
   return new URL(url).searchParams.get('payload_tier') === 'sidebar';
 }
@@ -37,7 +44,7 @@ test('FTC-GALLERY-PUBLICATION-001 an artist opened before its gallery is publish
   await stepLogger.step('Open an artist while the whole library\'s gallery scope is unpublished', async () => {
     await removeWholeLibraryGalleryScope();
     await galleryActions.goto(ARTIST_URL);
-    await galleryActions.waitForAlbumVisibleUnderHeading(ARTIST, ALBUM);
+    await expectAlbumShown(galleryActions.galleryPage);
     await expect(navigationPanelActions.navigationPanel.allArtistsLink).toBeVisible();
     await expect.poll(() => treeReads().find((event) => event.body)?.body?.code, {
       timeout: 60_000, message: 'Expected the tree read to answer that the gallery is being prepared',
@@ -57,7 +64,7 @@ test('FTC-GALLERY-PUBLICATION-001 an artist opened before its gallery is publish
     expect(statusesAfter(pendingIndex).map((event) => event.body.gallery_publication_revision))
       .toEqual(statusesAfter(pendingIndex).map(() => missed));
     expect(treeReads(), 'No tree read while the scope stays unpublished.').toHaveLength(1);
-    await galleryActions.waitForAlbumVisibleUnderHeading(ARTIST, ALBUM);
+    await expectAlbumShown(galleryActions.galleryPage);
   });
 
   await stepLogger.step('Full Rescan publishes the scope: the tree is asked for once and shows the artist selected', async () => {

@@ -193,6 +193,11 @@ def test_root_sidebar_serves_its_stale_projected_scope_without_recounting_the_li
     assert payload["artists_sidebar"] == ready["artists_sidebar"]
     assert (payload["album_count"], payload["artist_count"]) == (2, 2)
     assert statements and not [sql for sql in statements if "root_sidebar_rows" in sql]
+    # FTC-GALLERY-NAV-035: the deferred root tree reads the same stale header; pending would wait on a
+    # publication revision that a keyed republish never moves.
+    tree = repository.build_projected_root_sidebar_payload()
+    assert tree["artists_sidebar"] == ready["artists_sidebar"]
+    assert (tree["album_count"], tree["artist_count"]) == (2, 2)
 
 
 def test_root_sidebar_answers_pending_until_its_scope_is_published(watcher_repair_inventory, monkeypatch):

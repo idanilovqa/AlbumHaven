@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.127 - 2026-12-16
+
+- Tests only, no change to the app: the slow-test report test now asks a quarter second past the 60-second threshold. A start time plus 60 s minus that start time can round to just under 60 s, so the report sometimes came back empty and the test failed for nothing.
+
+- Tests only, no change to the app: the bounded-interaction filesystem counter no longer charges the slow-test watchdog's work to the interaction it measures. Once a test ran for 60 s, the watchdog printed its stack, which stats every source file in it, and two production-size contracts counted those stats: 16 and 13 of them on the watchdog thread, on a machine where the tests take 99 s and 120 s. The counter already ignored the event-loop watchdog this way. No budget changed.
+
 ## 0.12.120 - 2026-12-15
 
 - A seek while the network is gone now moves the song to the new place even if the song was still waiting to reopen at an earlier place. Before, if the connection dropped while a song was starting and you then paused and sought far ahead, the head showed the new place, but when the network came back and you pressed Play, the song reopened at the old place or stayed silent. Now the waiting song opens at the place you sought to. Preparing a new connection also no longer drops a song that is waiting for it.

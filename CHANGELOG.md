@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.118 - 2026-12-15
+
+- Cover lookups no longer rebuild their HTTPS certificate settings for every request: each app process loads the certificate bundle once and every cover provider request and remote image download reuses it. Loading it took 0.1-0.5 s per request on a CI runner and up to 2 s on Windows. Certificate checks are unchanged: the same certificate bundle, host-name check and verification mode.
+
 ## 0.12.117 - 2026-12-15
 
 - Gallery cards that overlap while you pinch to change their size now pass behind or over one another whole. Before, the problem alert, source icons and release year of a card behind could show through the card in front of it, and pieces of two cards looked cut into each other. A card whose alert is expanded still comes in front of its neighbours.

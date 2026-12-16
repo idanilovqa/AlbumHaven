@@ -892,6 +892,11 @@ def _record_with_media(monkeypatch, repository, media):
         result = _outcome(context)
         if RELEASE in result["releases"]:
             result["releases"][RELEASE]["media"] = media
+            # The file at release track 2 is unconfirmed there (it names that place): a track without a
+            # length gives its length nothing to agree with.
+            for album in result["albums"]:
+                for entry in (album.get("edition") or {}).get("unpaired_release_positions") or []:
+                    entry.update(disc_number=1, track_number=entry["release_position"])
         return result
     monkeypatch.setattr(module, "resolve_album_releases", outcome)
     processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
@@ -945,7 +950,9 @@ def test_a_release_without_track_lengths_flags_its_album_until_musicbrainz_has_t
             " values (%s, 'album', 'rel-cedar', 'automatic', 'musicbrainz_no_matching_edition')", (library_id,))
         album = _album_labels(connection, library_id, album_id)
     item = labels.label_item({"problem_reasons": []}, album)
-    assert item["problem_reasons"] == [labels.NO_MATCHING_EDITION_LABEL, labels.REMOTE_INFO_LABEL]
+    # The release's titles differ from the files', so the album also needs a data correction.
+    assert item["problem_reasons"] == [labels.NO_MATCHING_EDITION_LABEL, labels.REMOTE_INFO_LABEL,
+                                       labels.DATA_CORRECTION_LABEL]
     remote = item["musicbrainz_remote_lengths"]
     assert (remote["field"], remote["missing"], remote["total"]) == ("track length", 1, 2)
     assert remote["rows"] == [{"disc_number": 1, "track_number": 2, "title_here": "Song 2", "length_here": 200,

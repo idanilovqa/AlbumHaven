@@ -1663,12 +1663,15 @@ def _ordered_cover_selection_conflict_response() -> JSONResponse:
 
 
 async def _legacy_cover_mutation_preflight(config, track_paths, *, deleting_source_path=None):
+    return await _cover_selection_preflight(
+        select_scan_cache_adapter(config).assert_legacy_cover_mutation_allowed,
+        track_paths=track_paths, deleting_source_path=deleting_source_path,
+    )
+
+
+async def _cover_selection_preflight(check, **arguments):
     try:
-        await run_in_threadpool(
-            select_scan_cache_adapter(config).assert_legacy_cover_mutation_allowed,
-            track_paths=track_paths,
-            deleting_source_path=deleting_source_path,
-        )
+        await run_in_threadpool(check, **arguments)
     except OrderedCoverSelectionConflict:
         return _ordered_cover_selection_conflict_response()
     except ValueError:
@@ -1687,8 +1690,8 @@ async def _legacy_cover_save_preflight(config, track_paths):
     """
     if not str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
         return None
-    return await _demote_single_ordered_cover_selection(config, track_paths) or await _legacy_cover_mutation_preflight(
-        config, track_paths,
+    return await _cover_selection_preflight(
+        select_scan_cache_adapter(config).prepare_single_cover_save, track_paths=track_paths,
     )
 
 

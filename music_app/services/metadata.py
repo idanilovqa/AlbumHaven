@@ -337,27 +337,23 @@ def read_tags(path: Path) -> dict[str, object]:
             data["bit_depth"] = getattr(info, "bits_per_sample", None)
         for key, value in _apev2_tags(handle, path).items():
             data.setdefault(key, value)
-        return data
     except Exception:
         data = _apev2_tags(handle, path)
-        if handle is not None and path.suffix.casefold() == ".wv":
-            data.update(_wavpack_stream(handle))
-        return data
     finally:
         if view is not None:
             view.close()  # non-owning: the handle stays open until the line below
         if handle is not None:
             handle.close()
+    if "duration_seconds" not in data and path.suffix.casefold() == ".wv":
+        data.update(_wavpack_stream(path))
+    return data
 
 
-def _wavpack_stream(handle) -> dict[str, object]:
-    """The duration and codec of a WavPack file mutagen could not read (a rate outside its table)."""
-    from music_app.services.wavpack_stream import wavpack_length
+def _wavpack_stream(path: Path) -> dict[str, object]:
+    """The duration and codec of a WavPack file mutagen gave no length (its stream inside a disc image)."""
+    from music_app.services.playback_own_lossless import wavpack_length_seconds
 
-    try:
-        length = wavpack_length(handle)
-    except OSError:
-        return {}
+    length = wavpack_length_seconds(path)
     return {"duration_seconds": int(length), "codec": "WavPack"} if length else {}
 
 

@@ -1054,31 +1054,18 @@ def test_untagged_cue_image_takes_artist_album_date_and_genre_from_its_cue_sheet
     assert metadata["genre"] == "Rock"
 
 
-def _wavpack(path, *, rate_index, samples, metadata=b"", blocks=1):
-    """A WavPack file of empty blocks: ``samples`` per block, the stored total unknown past one block."""
-    import struct
-
-    total = samples if blocks == 1 else 0xFFFFFFFF
-    with path.open("wb") as output:
-        for index in range(blocks):
-            body = metadata if index == 0 else b""
-            output.write(b"wvpk" + struct.pack("<IHBBIIIII", 24 + len(body), 0x410, 0, 0, total, index * samples,
-                                               samples, (rate_index << 23) | 1, 0) + body)
-
-
-@pytest.mark.parametrize("blocks", [1, 3])
-def test_a_wavpack_image_at_a_rate_outside_wavpacks_table_has_its_duration(tmp_path, blocks):
-    # A DSD image (an SACD rip kept as one .iso.wv) stores its rate in the block: mutagen fails on it, and
-    # without a duration its CUE sheet cannot end the last track.
+def test_a_wavpack_stream_wrapped_in_a_disc_image_has_its_duration(tmp_path):
+    # An ".iso.wv" rip: the WavPack stream starts at byte 51200 of a disc image, where mutagen finds no
+    # stream; without a duration its CUE sheet cannot end the last track.
     from music_app.services.metadata import read_metadata_for_file
+    from tests.py.lossless_formats_testing import wrap_in_iso_image, write_tagged_track
 
-    image = tmp_path / "Concert.iso.wv"
-    rate = (352800).to_bytes(3, "little") + b"\0"
-    _wavpack(image, rate_index=15, samples=352800 * 600, metadata=bytes([0x27, 2]) + rate, blocks=blocks)
+    stream = write_tagged_track(tmp_path / "stream.wv", seconds=3, tags={})
+    image = wrap_in_iso_image(stream, tmp_path / "Concert.iso.wv")
 
     metadata = read_metadata_for_file(image)
 
-    assert metadata["duration_seconds"] == 600 * blocks
+    assert metadata["duration_seconds"] == 3
     assert metadata["codec"] == "WavPack"
 
 

@@ -1,11 +1,14 @@
 """One-time re-read of image albums whose CUE sheet never bound to the image.
 
-A CUE sheet always wins over its image: the album shows the sheet's tracks, never the image and never both. A sheet
-whose FILE line names no file in its folder (the image was renamed after the sheet was written) now plays the
-folder's one audio file (``metadata.sheet_image``). A sheet stored before that has an invalid program with a FILE
-reference problem, and its image stays one track, often without a duration (a DSD WavPack image that mutagen could
-not read, ``wavpack_stream``). This re-reads exactly those sheets and their images, one folder at a time, through
-the watcher's targeted reconciliation, which reads the image again and stores the sheet's tracks as a scan would.
+A CUE sheet always wins over its image: the album shows the sheet's tracks, never the image and never both. Two
+causes left such an image one track:
+- the sheet's FILE line names no file in its folder (the image was renamed after the sheet was written). The sheet
+  was stored invalid with that problem; it now plays the folder's one audio file (``metadata.sheet_image``).
+- the image is a WavPack stream inside a disc image (an ".iso.wv" rip), stored without a duration, so its sheet
+  could not end the last track and was never stored. The stream is now read from its first block
+  (``playback_own_lossless``).
+This re-reads exactly those sheets and their images, one folder at a time, through the watcher's targeted
+reconciliation, which reads the image again and stores the sheet's tracks as a scan would.
 
 Run by an operator with the app stopped (``scripts/reread_unbound_cue_images.py``), never on a request.
 """
@@ -42,6 +45,29 @@ _UNBOUND_SHEETS_SQL = """
     order by programs.library_id, programs.library_root_id, programs.source_identity, programs.id desc
 """
 
+# Albums of one live WavPack file stored without a duration that no active CUE program plays: an image whose sheet
+# could not be stored. One pass over the tracks without a duration: the operator's one-time run.
+_UNTIMED_IMAGES_SQL = """
+    select albums.id as album_id, files.private_path,
+           coalesce(nullif(roots.metadata ->> 'root_id', ''), files.metadata ->> 'library_root_id') as root_id
+    from library.local_tracks tracks
+    join library.local_albums albums on albums.library_id = tracks.library_id and albums.id = tracks.album_id
+    join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
+    left join library.library_roots roots on roots.id = files.library_root_id
+    where tracks.duration_seconds is null and lower(files.private_path) like '%%.wv'
+      and not exists (
+        select 1 from library.local_tracks others
+        join library.local_track_files other_files on other_files.track_id = others.id
+         and other_files.scan_cache_stale is false
+        where others.library_id = albums.library_id and others.album_id = albums.id and others.id <> tracks.id)
+      and not exists (
+        select 1 from library.cue_media_sources media
+        join library.cue_track_segments segments on segments.media_source_id = media.id
+        join library.cue_programs programs
+          on programs.id = segments.program_id and programs.is_active and programs.is_valid
+        where media.library_id = albums.library_id and media.private_path = files.private_path)
+"""
+
 # The image's live album, by the file's unique path.
 _IMAGE_ALBUM_SQL = """
     select tracks.album_id, files.metadata ->> 'library_root_id' as root_id
@@ -60,23 +86,46 @@ _OUTCOME_SQL = """
 """
 
 
+def _program(sheet: Path, source: bytes):
+    return parse_cue_program(decode_cue_text(source), source_name=sheet.name)
+
+
+def _sheet_playing(image: Path) -> Path | None:
+    """The CUE sheet beside ``image`` that plays it (by its FILE line, or as its folder's one image)."""
+    try:
+        sheets = sorted(item for item in image.parent.iterdir() if item.suffix.casefold() == ".cue" and item.is_file())
+    except OSError:
+        return None
+    for sheet in sheets:
+        files = _program(sheet, sheet.read_bytes()).files
+        if any(Path(name.replace("\\", "/")).name.casefold() == image.name.casefold() for name in files) \
+                or sheet_image(sheet.parent, files, set(LIBRARY_AUDIO_EXTENSIONS)) == image:
+            return sheet
+    return None
+
+
 def candidates(connection: Any) -> list[dict[str, object]]:
-    """The stored sheets a re-read now binds: a FILE reference problem, and one audio file in the sheet's folder."""
-    found = []
+    """The images a re-read now splits into their sheets' tracks, each with its album: a stored sheet whose FILE
+    line names no file and that now binds its folder's one image, and a WavPack image without a duration beside a
+    sheet that plays it."""
+    found: dict[str, dict[str, object]] = {}
     for row in connection.execute(_UNBOUND_SHEETS_SQL).fetchall():
         if not set(row["problems"] or ()) & set(_FILE_REFERENCE_PROBLEMS):
             continue
         sheet = Path(str(row["root_path"])) / Path(str(row["source_identity"]))
-        program = parse_cue_program(decode_cue_text(bytes(row["source_bytes"])), source_name=str(row["source_identity"]))
-        image = sheet_image(sheet.parent, program.files, set(LIBRARY_AUDIO_EXTENSIONS))
-        if image is None:
-            continue
-        album = connection.execute(_IMAGE_ALBUM_SQL, {"path": str(image), "library_id": row["library_id"]}).fetchone()
-        if album is None:
-            continue
-        found.append({"album_id": album["album_id"], "sheet_path": str(sheet), "image_path": str(image),
-                      "root_id": row["root_id"] or album["root_id"] or ""})
-    return sorted(found, key=lambda item: (item["album_id"], item["sheet_path"]))
+        image = sheet_image(sheet.parent, _program(sheet, bytes(row["source_bytes"])).files,
+                            set(LIBRARY_AUDIO_EXTENSIONS))
+        album = image and connection.execute(
+            _IMAGE_ALBUM_SQL, {"path": str(image), "library_id": row["library_id"]}).fetchone()
+        if album:
+            found[str(image)] = {"album_id": album["album_id"], "sheet_path": str(sheet), "image_path": str(image),
+                                 "root_id": row["root_id"] or album["root_id"] or ""}
+    for row in connection.execute(_UNTIMED_IMAGES_SQL).fetchall():
+        image = Path(str(row["private_path"]))
+        if str(image) not in found and (sheet := _sheet_playing(image)) is not None:
+            found[str(image)] = {"album_id": row["album_id"], "sheet_path": str(sheet), "image_path": str(image),
+                                 "root_id": row["root_id"] or ""}
+    return sorted(found.values(), key=lambda item: (item["album_id"], item["sheet_path"]))
 
 
 def reread(

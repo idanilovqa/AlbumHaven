@@ -301,9 +301,10 @@ test('background refresh replays an automatic search without narrowing it to the
   assert.equal(requestedViews[1].selected_artist, 'ДДТ');
 });
 
-// FTC-IAR-W17 (hosted run 49866077365): back online, a page from the app's copy read all three saved Sources but kept
-// the empty New Arrivals answer, because the refresh stood down while that page's own request was in flight.
-test('a background refresh stands down while a view request is in flight, unless it replaces the page\'s own start-up request', async () => {
+// FTC-IAR-W17 (hosted runs 49866077365, 49881613284): back online, a page from the app's copy read all three saved
+// Sources but kept the empty New Arrivals answer. Reconnecting had already started a background refresh for New
+// Arrivals alone, and the refresh for the saved Sources stood down behind it.
+test('a background refresh stands down while a view request is in flight, unless it replaces one the page sent itself', async () => {
   const { context } = createContext();
   const loads = [];
   context.buildApiUrl = () => '/view-data?category=main_library&category=new_arrivals&category=hoard';
@@ -313,8 +314,8 @@ test('a background refresh stands down while a view request is in flight, unless
   context.state.ui.activeViewRequestStartupRefresh = false;
   assert.equal(await context.refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight: true }), false,
     'a request the user started is never replaced');
-  context.state.ui.activeViewRequestUrl = '/view-data?category=new_arrivals';
-  context.state.ui.activeViewRequestStartupRefresh = true;
+  context.state.ui.activeViewRequestUrl = '/view-data?category=new_arrivals&payload_tier=full';
+  context.state.ui.activeViewRequestBackgroundRefresh = true;
 
   assert.equal(await context.refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true }), false);
   assert.equal(loads.length, 0);
@@ -325,6 +326,17 @@ test('a background refresh stands down while a view request is in flight, unless
   assert.equal(loads[0].push, false);
   assert.equal(loads[0].options.preserveScroll, true);
   assert.equal('replaceInFlight' in loads[0].options, false, 'the option is not passed on to the render');
+  assert.equal(loads[0].options.backgroundRefresh, true, 'its own request is marked as the page\'s');
+
+  loads.length = 0;
+  context.state.ui.activeViewRequestBackgroundRefresh = false;
+  context.state.ui.activeViewRequestStartupRefresh = true;
+  assert.equal(await context.refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight: true }), true,
+    'the page\'s start-up request is replaced too');
+  context.state.ui.pendingViewRequest = { url: '/view-data?artist=Clicked' };
+  assert.equal(await context.refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight: true }), false,
+    'a click waiting behind the page\'s request is never replaced');
+  assert.equal(loads.length, 1);
 });
 
 test('post-scan search refresh rejects a transient active-scan snapshot', async () => {

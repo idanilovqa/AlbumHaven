@@ -765,6 +765,7 @@ def create_asgi_app():
     from music_app.services.postgres_first_requests import first_request_warmers
     from music_app.services.cover_provider_cache import CoverProviderCachePruner, configure_shared_cover_search_cache
     from music_app.services.gc_policy import freeze_startup_objects
+    from music_app.services.stall_watch import start_if_enabled as start_stall_watch_if_enabled
     from music_app.services.metadata import preload_tag_formats
     from music_app.services.mp3_stream_map import close_stream_map_store, configure_stream_map_store
     from music_app.services.state import (
@@ -1571,9 +1572,12 @@ def create_asgi_app():
             ))
         except Exception:
             runtime.logger.exception("Unable to schedule persisted library watcher recovery.")
+        stall_watch = start_stall_watch_if_enabled()
         try:
             yield
         finally:
+            if stall_watch is not None:
+                stall_watch.stop()
             await shutdown_resources()
 
     app = FastAPI(

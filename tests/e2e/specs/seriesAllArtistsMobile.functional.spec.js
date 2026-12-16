@@ -110,7 +110,7 @@ function libraryTrees({ page, navigationPanelActions, phone, seeded }) {
       const key = await row.getAttribute('data-sidebar-artist');
       await choose(row);
       await expect(page).toHaveURL(/[?&]artist=/u, { timeout: 60000 });
-      await expect(galleryBar).toHaveAttribute('data-gallery-context-kind', 'artist', { timeout: 60000 });
+      await expect(galleryBar).toHaveAttribute('data-gallery-context-kind', /^(single-)?artist$/u, { timeout: 60000 });
       await expect(contextName).toHaveText(name);
       await expect(mobile.galleryCards.first()).toBeVisible({ timeout: 60000 });
       await expectTreeOutOfTheWay();

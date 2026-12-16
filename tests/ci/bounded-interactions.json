@@ -19422,6 +19422,40 @@
       "rollback": "Revert to the full rescan after a root change."
     },
     {
+      "id": "py:services/runtime_asset_versions.py#RuntimeAssetVersionCache._rebuild",
+      "action": "Re-hash the static asset tree once, off the request path, after change notifications were lost (overflow, failed poll, replaced root)",
+      "entrypoints": [
+        "py:music_app/services/runtime_asset_versions.py#RuntimeAssetVersionCache._rebuild:background:thread"
+      ],
+      "owners": [
+        "music_app/services/runtime_asset_versions.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 400
+      },
+      "budgets": {
+        "open_calls": 400,
+        "filesystem_enumerations": 1,
+        "stat_calls": 0,
+        "path_resolves": 0,
+        "media_parses": 0
+      },
+      "growth": {
+        "metric": "open_calls",
+        "largeMinusSmallMax": 390
+      },
+      "command": "python -m pytest tests/py/test_runtime_asset_versions_bounded_contracts.py::test_a_lost_notification_rebuild_reads_each_asset_once_off_the_request_path",
+      "testIdentity": "test_a_lost_notification_rebuild_reads_each_asset_once_off_the_request_path",
+      "rollback": "Reading an asset more than once, or walking more than the static root, breaks the budgets. Production cardinality is the app's own static asset count (about 180 tracked files), not the music library."
+    },
+    {
       "id": "py:services/save_tasks.py#finalize_save_task",
       "action": "Finalize a save task for the edited tracks",
       "entrypoints": [

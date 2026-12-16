@@ -216,9 +216,8 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       const metrics = await page.evaluate((selectors) => {
         const sidebarList = document.querySelector(selectors.sidebarListSelector);
         return {
-          logicalSidebarArtists: Array.isArray(state?.view?.artists_sidebar)
-            ? state.view.artists_sidebar.length
-            : 0,
+          // The library's artist count: the windowed tree (0374) holds only the loaded window of it.
+          libraryArtists: Number(state?.view?.artist_count) || 0,
           mountedSidebarArtists: document.querySelectorAll(selectors.sidebarArtistSelector).length,
           sidebarVirtualized: sidebarList?.dataset?.sidebarVirtualized === 'true',
           totalDomNodes: document.getElementsByTagName('*').length,
@@ -227,11 +226,11 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
         sidebarArtistSelector: navigationPanelActions.navigationPanel.sidebarArtistSelector,
         sidebarListSelector: '#sidebar-list',
       });
-      expect(metrics.logicalSidebarArtists).toBeGreaterThan(MAX_MOUNTED_SIDEBAR_ARTISTS);
+      expect(metrics.libraryArtists).toBeGreaterThan(MAX_MOUNTED_SIDEBAR_ARTISTS);
       expect(metrics.sidebarVirtualized, 'Expected the synthetic-large artist sidebar to use its virtual window.').toBe(true);
       expect(metrics.mountedSidebarArtists).toBeGreaterThan(0);
       expect(metrics.mountedSidebarArtists).toBeLessThanOrEqual(MAX_MOUNTED_SIDEBAR_ARTISTS);
-      expect(metrics.mountedSidebarArtists).toBeLessThan(metrics.logicalSidebarArtists);
+      expect(metrics.mountedSidebarArtists).toBeLessThan(metrics.libraryArtists);
       expect(metrics.totalDomNodes).toBeLessThanOrEqual(MAX_TOTAL_DOM_NODES);
       return metrics;
     });

@@ -88,6 +88,38 @@ def _credits(items: object) -> list[JsonDict]:
             for item in items or [] if isinstance(item, dict) and str(item.get("id") or "").isdigit()]
 
 
+def _text(value: object) -> str | None:
+    return str(value or "").strip() or None
+
+
+def _texts(values: object) -> list[str]:
+    return [text for text in map(_text, values or []) if text]
+
+
+def _extra_credits(items: object, *, applies_to: bool) -> list[JsonDict]:
+    """Discogs' ``extraartists``: writers, composers, producers, each with its role; a release's
+    credit also names the tracks it applies to ("A1, A3"), none when it applies to all."""
+    return [{"id": int(item["id"]), "name": artist_name(item.get("name")), "anv": _text(item.get("anv")),
+             "role": _text(item.get("role")), **({"tracks": _text(item.get("tracks"))} if applies_to else {})}
+            for item in items or [] if isinstance(item, dict) and str(item.get("id") or "").isdigit()]
+
+
+_RELEASED = re.compile(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$")
+
+
+def release_date(value: object) -> str | None:
+    """Discogs' release date, to the precision it knows: "1999-03-00" is "1999-03"."""
+    match = _RELEASED.match(str(value or "").strip())
+    if not match or match.group(1) == "0000":
+        return None
+    parts = [match.group(1)]
+    for part in match.groups()[1:]:
+        if not part or part == "00":
+            break
+        parts.append(part)
+    return "-".join(parts)
+
+
 class DiscogsMetadataClient:
     def __init__(self, get_json: DiscogsGetter) -> None:
         self._get_json = get_json
@@ -157,6 +189,17 @@ class DiscogsMetadataClient:
                 break
         return {"classification": "complete", "releases": items}
 
+    def master_versions(self, master_id: int, *, per_page: int = 100) -> JsonDict:
+        """The master's versions, one page: each release's id and format, for comparing their
+        track order."""
+        found = self._get(f"/masters/{int(master_id)}/versions", per_page=per_page)
+        if found["classification"] != "complete":
+            return found
+        return {"classification": "complete", "versions": [
+            {"id": int(item["id"]), "format": str(item.get("format") or "")}
+            for item in found["payload"].get("versions") or [] if isinstance(item, dict)
+            and str(item.get("id") or "").isdigit()]}
+
     def release(self, release_id: int) -> JsonDict:
         found = self._get(f"/releases/{int(release_id)}")
         if found["classification"] != "complete":
@@ -172,7 +215,8 @@ class DiscogsMetadataClient:
                 # Index entries are not tracks either.
                 tracks.append({"position": str(track.get("position") or ""), "disc": _disc(track.get("position")),
                                "title": str(track.get("title") or ""), "length": duration_ms(track.get("duration")),
-                               "artists": _credits(track.get("artists")), "section": section})
+                               "artists": _credits(track.get("artists")), "section": section,
+                               "extraartists": _extra_credits(track.get("extraartists"), applies_to=False)})
         return {"classification": "complete", "release": {
             "id": int(release_id), "title": str(payload.get("title") or ""),
             "year": str(payload.get("year") or "") or None,
@@ -183,4 +227,16 @@ class DiscogsMetadataClient:
                                 for item in payload.get("identifiers") or []
                                 if isinstance(item, dict) and str(item.get("type") or "") == "Barcode"} - {""}),
             "tracks": tracks,
+            "extraartists": _extra_credits(payload.get("extraartists"), applies_to=True),
+            "genres": _texts(payload.get("genres")), "styles": _texts(payload.get("styles")),
+            "labels": [{"id": int(item["id"]) if str(item.get("id") or "").isdigit() else None,
+                        "name": _text(item.get("name")), "catno": _text(item.get("catno"))}
+                       for item in payload.get("labels") or [] if isinstance(item, dict) and _text(item.get("name"))],
+            "country": _text(payload.get("country")),
+            "formats": [{"name": _text(item.get("name")),
+                         "qty": int(item["qty"]) if str(item.get("qty") or "").isdigit() else None,
+                         "descriptions": _texts(item.get("descriptions")),
+                         "text": _text(item.get("text"))}
+                        for item in payload.get("formats") or [] if isinstance(item, dict) and _text(item.get("name"))],
+            "released": release_date(payload.get("released")),
         }}

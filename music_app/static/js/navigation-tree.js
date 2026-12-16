@@ -46,11 +46,15 @@
   function renderEmpty({ text } = {}) {
     return '<p class="navigation-tree-empty" role="status">' + escape(text) + '</p>';
   }
-  // Placeholder rows where items will appear while a tree's catalog is still loading.
-  function renderSkeleton({ count = 4 } = {}) {
+  // Placeholder rows where items will appear while a tree's catalog is still loading; a `status` (a catalog
+  // being prepared, with its progress) stands above them in the empty answer's style.
+  function renderSkeleton({ count = 4, status = '' } = {}) {
     const row = '<div class="navigation-tree-skeleton" data-navigation-tree-skeleton aria-hidden="true">'
       + '<span class="navigation-tree-skeleton__label"></span><span class="navigation-tree-skeleton__count"></span></div>';
-    return '<div class="navigation-tree-skeletons" role="status" aria-label="Loading">' + row.repeat(Math.max(1, count)) + '</div>';
+    const label = status ? escape(status) : 'Loading';
+    const text = status ? '<p class="navigation-tree-empty" aria-hidden="true">' + label + '</p>' : '';
+    return '<div class="navigation-tree-skeletons" role="status" aria-label="' + label + '">' + text
+      + row.repeat(Math.max(1, count)) + '</div>';
   }
   function setItemSelected(item, selected) {
     if (!item?.classList) return;

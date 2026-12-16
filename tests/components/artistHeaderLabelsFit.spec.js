@@ -11,7 +11,7 @@ const start = source.indexOf('function syncGalleryBarNameFit(');
 const fitSource = source.slice(start, source.indexOf('\n}', start) + 2);
 
 const genres = ['post-rock', 'math rock', 'instrumental']
-  .map((genre) => `<span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--genre">${genre}</span></span>`)
+  .map((genre) => `<span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">${genre}</span></span>`)
   .join('');
 const country = '<span class="gallery-bar__artist-country"><span class="ui-metadata-pill ui-metadata-pill--country">United Kingdom</span></span>';
 const header = (buttons) => `<main class="shell-main-surface" style="display:block">

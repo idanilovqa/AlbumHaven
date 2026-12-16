@@ -1,8 +1,13 @@
 """File-name evidence rows (migration 0285) for albums, refreshed per album on the caller's connection.
 
 A refresh reads only the albums it is given (one statement, with their stored signatures) and writes only the
-ones whose names or tags changed: at most one upsert and one delete. It never reads the whole library; the
-matcher queue calls it per album, and a one-time backfill goes through that queue.
+ones whose names or tags changed (or were parsed by an older parser): at most one upsert and one delete. It
+never reads the whole library; the matcher queue calls it per album, and a one-time backfill goes through that
+queue.
+
+Each file counts on its own: a file whose name says nothing is unknown, never the whole album. A track's
+place comes from its tag number when it has one, else from its name. A CUE sheet's tracks and the whole-disc
+image behind it have no names to read.
 """
 from __future__ import annotations
 
@@ -18,8 +23,11 @@ from music_app.services.filename_evidence import is_placeholder, parse_album_fol
 
 _LOAD_SQL = """
 select albums.id as album_id, albums.album_key, albums.title as album_title, artists.name as artist_name,
-       tracks.id as track_id, tracks.title as track_title, files.private_path, roots.root_path,
-       evidence.names_signature
+       tracks.id as track_id, tracks.title as track_title, tracks.disc_number, tracks.track_number,
+       files.private_path, roots.root_path, evidence.names_signature,
+       exists (select 1 from library.cue_media_sources sources
+               where sources.library_id = albums.library_id and sources.private_path = files.private_path)
+         as cue_source
 from library.local_albums albums
 left join library.local_artists artists
   on artists.library_id = albums.library_id and artists.id = albums.artist_id
@@ -69,35 +77,48 @@ def _relative_folder(private_path: str, root_path: str | None) -> str:
         return folder.name
 
 
+# Stored rows parsed by an older parser are parsed again. 2: per file, names without numbers, em dashes.
+_PARSER_VERSION = 2
+
+
 def _file_name(file: dict[str, object]) -> str:
     return PureWindowsPath(file["private_path"]).name
 
 
+def _named_file(file: dict[str, object]) -> bool:
+    """A file with a song's name: not a CUE track (its path is a "cue:" reference), nor a whole-disc image
+    (the source of a CUE sheet, or a ".iso" rip)."""
+    return not file["private_path"].startswith("cue:") and not file.get("cue_source") \
+        and not PureWindowsPath(file["private_path"]).stem.casefold().endswith(".iso")
+
+
 def _evidence(album: dict[str, object], files: list[dict[str, object]]) -> dict[str, object] | None:
     """The album's row, or None when its tags need nothing from its names."""
+    named = [file for file in files if _named_file(file)]
     if not files or not (is_placeholder("album", album["album_title"]) or is_placeholder("artist", album["artist_name"])
-                         or any(title_missing(file["track_title"], _file_name(file)) for file in files)):
+                         or any(title_missing(file["track_title"], _file_name(file)) for file in named)):
         return None
-    folder = Counter(_relative_folder(file["private_path"], file["root_path"]) for file in files).most_common(1)[0][0]
-    folders = parse_album_folder(folder)
+    folder = Counter(_relative_folder(file["private_path"], file["root_path"])
+                     for file in named or files if not file["private_path"].startswith("cue:"))
+    folders = parse_album_folder(folder.most_common(1)[0][0] if folder else "")
     known_artist = None if is_placeholder("artist", album["artist_name"]) else album["artist_name"]
-    tracks, complete = [], True
-    for file in files:
+    tracks = []
+    for file in named:
         parsed = parse_file_name(_file_name(file), folder_artist=known_artist or folders["artist_hint"])
         if parsed:
-            tracks.append({"track_id": file["track_id"], "file_name": _file_name(file), **parsed})
-        elif title_missing(file["track_title"], _file_name(file)):
-            complete = False
-    if not complete:
-        tracks = []
-    return {"album_key": album["album_key"], "state": "parsed" if complete else "filename_unparsed",
-            "reason": None if complete else "filename_unparsed", "parsed_album": folders["album"],
+            number = file.get("track_number") or parsed["number"]
+            tracks.append({"track_id": file["track_id"], "file_name": _file_name(file),
+                           **parsed, "number": number})
+    usable = bool(tracks or folders["album"])
+    return {"album_key": album["album_key"], "state": "parsed" if usable else "filename_unparsed",
+            "reason": None if usable else "filename_unparsed", "parsed_album": folders["album"],
             "parsed_year": folders["year"], "artist_hint": folders["artist_hint"], "tracks": tracks}
 
 
 def _signature(album: dict[str, object], files: list[dict[str, object]]) -> str:
-    names = [album["album_title"], album["artist_name"],
-             [[file["track_id"], file["track_title"], file["private_path"]] for file in files]]
+    names = [_PARSER_VERSION, album["album_title"], album["artist_name"],
+             [[file["track_id"], file["track_title"], file["private_path"], file.get("disc_number"),
+               file.get("track_number"), bool(file.get("cue_source"))] for file in files]]
     return hashlib.sha256(json.dumps(names, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 

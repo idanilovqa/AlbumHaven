@@ -2980,8 +2980,8 @@ class PostgresLibraryBrowseRepository:
                                                          detail_album.get("tracks") or [], detail=musicbrainz)
         if musicbrainz_release:
             detail_album["musicbrainz_release"] = musicbrainz_release
-        track_sections, release_links = _album_release_pages(connection, first_row_payload.get("album_id"),
-                                                             detail=musicbrainz)
+        track_sections, release_links, release_discs = _album_release_pages(
+            connection, first_row_payload.get("album_id"), detail=musicbrainz)
         if release_links:
             detail_album["external_links"] = release_links
         musicbrainz_series = _album_musicbrainz_series(connection, first_row_payload.get("album_id"),
@@ -3010,12 +3010,13 @@ class PostgresLibraryBrowseRepository:
         from music_app.services.album_details import _attach_album_detail_track_rows
         from music_app.services.track_transliteration import apply_track_transliterations
 
-        detail_album = _apply_track_sections(_apply_musicbrainz_track_artists(_attach_album_detail_track_rows(
-            detail_album,
-            client_surface_class=client_surface_class,
-            config=None,
-            viewer_opinion_preferences={},
-        )), track_sections)
+        detail_album = _apply_disc_names(_apply_track_sections(_apply_musicbrainz_track_artists(
+            _attach_album_detail_track_rows(
+                detail_album,
+                client_surface_class=client_surface_class,
+                config=None,
+                viewer_opinion_preferences={},
+            )), track_sections), **release_discs)
         return apply_track_transliterations(connection, detail_album, album_id=first_row_payload.get("album_id"))
 
     def build_non_album_detail_payload(
@@ -3146,9 +3147,9 @@ class PostgresLibraryBrowseRepository:
 
     def build_series_payload(self, *, query_params: Mapping[str, object] | None = None) -> dict[str, object]:
         """The Series view (Delivery 2, S6): one MusicBrainz series' local albums, whatever
-        their album artist, or with ``series=all`` every series as its own group; plus the
-        Series tree, counted from the same albums. Real series and lists or awards ("Featured
-        In") share the view and the tree. The artist tree stays the client's own."""
+        their album artist, read by that series' key, or with ``series=all`` every series as its
+        own group. Real series and lists or awards ("Featured In") share the view. The tree is
+        the client's Series mode's own read (``build_series_tree``)."""
         params = query_params or {}
         requested = str(params.get("series") or "").strip().casefold()
         try:
@@ -3156,28 +3157,29 @@ class PostgresLibraryBrowseRepository:
         except ValueError:
             series_mbid = ""
         with self._connect_to_database() as connection:
-            rows = [_row_mapping(row) for row in connection.execute(
-                _series_album_rows_sql(), _root_sidebar_params(_root_sidebar_view_state(params))).fetchall()]
-            shown = sorted({str(row["series_mbid"]) for row in rows
-                            if series_mbid is None or str(row["series_mbid"]) == series_mbid})
-            # Only a stored Wikipedia introduction; a page load never asks Wikipedia.
-            wikipedia = {str(row["series_mbid"]): {"extract": row["extract"], "url": row["url"]}
-                         for row in map(_row_mapping, connection.execute(
-                             "select series_mbid::text as series_mbid, extract, url"
-                             " from integration.musicbrainz_series_wikipedia where series_mbid = any(%(mbids)s::uuid[])",
-                             {"mbids": shown}).fetchall())} if shown else {}
-        grouped = _group_series_rows(rows)
+            rows = [] if series_mbid == "" else [_row_mapping(row) for row in connection.execute(
+                _series_album_rows_sql(keyed=series_mbid is not None),
+                {**_root_sidebar_params(_root_sidebar_view_state(params)), "series_mbid": series_mbid}).fetchall()]
+            shown = sorted({str(row["series_mbid"]) for row in rows})
+            # The shown series' stored MusicBrainz facts and Wikipedia introduction, per key; a page
+            # load never asks MusicBrainz or Wikipedia.
+            info = {str(row["series_mbid"]): row for row in map(_row_mapping, connection.execute(
+                "select series.mbid::text as series_mbid, nullif(btrim(series.disambiguation), '') as disambiguation,"
+                " series.member_count, wikipedia.extract, wikipedia.url"
+                " from integration.musicbrainz_series series"
+                " left join integration.musicbrainz_series_wikipedia wikipedia on wikipedia.series_mbid = series.mbid"
+                " where series.mbid = any(%(mbids)s::uuid[])", {"mbids": shown}).fetchall())} if shown else {}
         artist_groups = []
-        for mbid, series_rows in grouped.items():
-            if series_mbid is not None and mbid != series_mbid:
-                continue
+        for mbid, series_rows in _group_series_rows(rows).items():
             series = _series_projection(series_rows[0])
             order = {row["album_id"]: index for index, row in enumerate(series_rows)}
             albums = sorted(_root_album_browse_album_payloads(series_rows, series["name"],
                                                               include_total_duration_seconds=True),
                             key=lambda album: order.get(album["album_id"], len(order)))
-            if mbid in wikipedia:
-                series["wikipedia"] = wikipedia[mbid]
+            stored = info.get(mbid, {})
+            series.update(disambiguation=stored.get("disambiguation"), member_count=stored.get("member_count"))
+            if stored.get("extract") and stored.get("url"):
+                series["wikipedia"] = {"extract": stored["extract"], "url": stored["url"]}
             artist_groups.append({"artist": series["name"], "artist_display": series["name"], "albums": albums,
                                   "sections": [], "series": {**series, "album_count": len(albums)}})
         return {
@@ -3187,20 +3189,21 @@ class PostgresLibraryBrowseRepository:
             "all_artists_active": False,
             "selected_series": "all" if series_mbid is None else series_mbid,
             "series": artist_groups[0]["series"] if series_mbid and artist_groups else None,
-            "series_sidebar": _series_tree(grouped),
             "artist_groups": artist_groups,
             "primary_artist_groups": [],
             "family_artist_groups": [],
             "album_count": sum(len(group["albums"]) for group in artist_groups),
         }
 
-    def build_series_tree(self, *, query_params: Mapping[str, object] | None = None) -> list[dict[str, object]]:
-        """The Series tree alone, counted like the Series view, for the rail's Series button:
-        the tree switches without opening a gallery."""
+    def build_series_tree(self, *, query_params: Mapping[str, object] | None = None) -> dict[str, object]:
+        """The Series tree alone, counted like the Series view, for the Series mode, from its
+        persisted projection (``series_tree_projection``): the tree switches without opening a
+        gallery."""
+        from music_app.services import series_tree_projection
+
         with self._connect_to_database() as connection:
-            rows = [_row_mapping(row) for row in connection.execute(
-                _series_album_rows_sql(), _root_sidebar_params(_root_sidebar_view_state(query_params or {}))).fetchall()]
-        return _series_tree(_group_series_rows(rows))
+            return series_tree_projection.read_tree(
+                connection, query_params, queue=lambda: series_tree_projection.queue_maintenance(self._config))
 
     def build_search_payload(
         self,
@@ -6881,11 +6884,14 @@ def _annotate_album_payload_problematic_tracks(
 
 
 def _stray_duplicate_owner_id(payload: Mapping[str, object]) -> int:
-    """The album whose identity this row's tracks take while its album is that one's stray copy."""
-    ownership = _row_json_mapping(payload.get("stray_duplicate_of")) or _row_json_mapping(
-        _row_json_mapping(payload.get("album_metadata")).get("stray_duplicate_of")
-    )
-    return _coerce_int(ownership.get("album_id"))
+    """The album whose identity this row's tracks take while its album is that one's stray copy, or an incomplete
+    copy of it (copy_folder_links: linked, never folded)."""
+    metadata = _row_json_mapping(payload.get("album_metadata"))
+    for link in ("stray_duplicate_of", "incomplete_copy_of"):
+        if owner_id := _coerce_int(
+                (_row_json_mapping(payload.get(link)) or _row_json_mapping(metadata.get(link))).get("album_id")):
+            return owner_id
+    return 0
 
 
 def _linked_duplicate_album_ids(
@@ -7362,15 +7368,17 @@ def _duplicate_candidate_album_ids_for_keys_sql(*, pg17: bool | None = None) -> 
           from requested_albums requested
           {family_related_albums_sql("requested")}
           union
-          -- Stray-copy links in both directions, each a keyed lookup (primary key; 0269's owner index).
+          -- Stray-copy and incomplete-copy links in both directions, each a keyed lookup (primary key; 0269's and
+          -- 0415's owner indexes).
           select linked.id, false
           from requested_albums
+          cross join (values ('stray_duplicate_of'), ('incomplete_copy_of')) links(name)
           join lateral (
             select linked.id from library.local_albums linked
             where linked.library_id = requested_albums.library_id
               and linked.id = case
-                when requested_albums.metadata #>> '{{stray_duplicate_of,album_id}}' ~ '^[0-9]{{1,18}}$'
-                then (requested_albums.metadata #>> '{{stray_duplicate_of,album_id}}')::bigint end
+                when requested_albums.metadata #>> array[links.name, 'album_id'] ~ '^[0-9]{{1,18}}$'
+                then (requested_albums.metadata #>> array[links.name, 'album_id'])::bigint end
             offset 0
           ) linked on true
           union
@@ -7382,6 +7390,15 @@ def _duplicate_candidate_album_ids_for_keys_sql(*, pg17: bool | None = None) -> 
               and stray.metadata #>> '{{stray_duplicate_of,album_id}}' = requested_albums.album_id::text
             offset 0
           ) stray on true
+          union
+          select copied.id, false
+          from requested_albums
+          join lateral (
+            select copied.id from library.local_albums copied
+            where copied.library_id = requested_albums.library_id
+              and copied.metadata #>> '{{incomplete_copy_of,album_id}}' = requested_albums.album_id::text
+            offset 0
+          ) copied on true
         )
         select album_id, bool_and(pg17_superset) as pg17_superset
         from candidate_album_ids
@@ -7684,6 +7701,9 @@ def _problematic_album_projection_payloads(
                 ).strip(),
                 "artists": [str(artist or "").strip() for artist in artists if str(artist or "").strip()],
                 "is_compilation": bool(metadata.get("is_compilation")),
+                # An incomplete copy of a fuller album (copy_folder_links) lacks its other songs by nature.
+                "_incomplete_copy": bool(_row_json_mapping(row_payload.get("incomplete_copy_of"))
+                                         or _row_json_mapping(metadata.get("incomplete_copy_of"))),
                 "cover_path": row_payload.get("album_cover_path"),
                 "spotify_cover_quota_exceeded": bool(row_payload.get("spotify_cover_quota_exceeded")),
                 "file_rating_mismatch": bool(row_payload.get("file_rating_mismatch")),
@@ -8695,7 +8715,7 @@ def _track_order_issue_reason(issue: Mapping[str, object]) -> str:
 
 
 def _track_order_issues(album: Mapping[str, object]) -> list[dict[str, object]]:
-    if _is_problematic_loose_tracks_key(album.get("key")):
+    if _is_problematic_loose_tracks_key(album.get("key")) or album.get("_incomplete_copy"):
         return []
     cached_issues = album.get("_track_order_issues")
     if isinstance(cached_issues, list):
@@ -11705,12 +11725,20 @@ _ALBUM_PAGES_COLUMN = """(
                                           discogs.track_sections),
                'state', decision.state, 'release_mbid', decision.release_mbid::text,
                'release_group_mbid', decision.release_group_mbid::text,
-               'discogs_release_id', discogs.discogs_release_id, 'leftover_rows', leftovers.rows) end
+               'discogs_release_id', discogs.discogs_release_id, 'leftover_rows', leftovers.rows,
+               'disc_names', case when decision.state = 'release' and decision.disc_position is null
+                                  then decision.disc_names end,
+               'track_pairing', case when decision.state = 'release' then decision.track_pairing end,
+               'media_counts', (select coalesce(jsonb_agg(coalesce((item ->> 'track_count')::int,
+                                                                  jsonb_array_length(coalesce(item -> 'tracks', '[]'::jsonb)))
+                                                         order by ordinality), '[]'::jsonb)
+                                from jsonb_array_elements(released.media) with ordinality as media(item, ordinality))) end
       from (select) as one
       left join library.local_album_musicbrainz_releases decision
         on decision.library_id = album.library_id and decision.album_key = album.album_key
       left join library.local_album_discogs_releases discogs
         on discogs.library_id = album.library_id and discogs.album_key = album.album_key
+      left join integration.musicbrainz_releases released on released.mbid = decision.release_mbid
       cross join lateral (
         select coalesce(jsonb_agg(jsonb_build_object(
                  'path', files.private_path, 'outcome', leftovers.outcome,
@@ -11831,13 +11859,15 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
 
 
 def _album_release_pages(connection: Any, album_id: object, *, detail: Mapping[str, object] | None = None,
-                         ) -> tuple[list[dict[str, object]], list[dict[str, str]]]:
+                         ) -> tuple[list[dict[str, object]], list[dict[str, str]], dict[str, list]]:
     """The album's tracklist sub-sections (S8), the MusicBrainz release's else the Discogs
-    fallback release's, and the release pages shown under the album art: the matched
+    fallback release's; the release pages shown under the album art: the matched
     MusicBrainz release, or its release group when no single release is certain, then the
-    Discogs fallback release. Display only; one keyed read."""
+    Discogs fallback release; and the matched release's CD names with what places each track
+    on its CD (``_apply_disc_names``). Display only; one keyed read."""
+    no_discs = {"disc_names": [], "pairing": [], "media_counts": []}
     if not album_id:
-        return [], []
+        return [], [], no_discs
     if detail is None:
         detail = _album_musicbrainz_detail(connection, album_id)
     row = detail.get("pages") or {}
@@ -11860,7 +11890,49 @@ def _album_release_pages(connection: Any, album_id: object, *, detail: Mapping[s
     if row.get("discogs_release_id"):
         links.append({"provider": "discogs", "url": f"https://www.discogs.com/release/{row['discogs_release_id']}"})
     sections = [item for item in sections or [] if isinstance(item, Mapping) and item.get("section")]
-    return sections + placed, links
+    def stored(column: str) -> list:
+        value = row.get(column)
+        return (json.loads(value) if isinstance(value, str) else value) or []
+
+    discs = {"disc_names": stored("disc_names"), "pairing": stored("track_pairing"),
+             "media_counts": stored("media_counts")}
+    return sections + placed, links, discs if discs["disc_names"] else no_discs
+
+
+def _apply_disc_names(album: dict[str, object] | None, disc_names: list[dict[str, object]],
+                      pairing: list[dict[str, object]], media_counts: list[int]) -> dict[str, object] | None:
+    """Name each track row's CD from the matched release ("Verse", "Chorus"; owner: a CD
+    name, never a sub-section): ``release_disc`` and ``disc_name``. A row's CD is the release
+    disc it is paired with; without a stored pairing, its own disc tag on a multi-disc album, or
+    on one local disc exactly as long as the release, the medium its place falls in. A song set
+    placed apart (``_apply_track_sections``) keeps its own heading. Track rows only; tags never
+    change."""
+    names = {int(item["position"]): str(item["name"]) for item in disc_names or [] if item.get("name")}
+    rows = [row for row in (album or {}).get("track_rows") or []
+            if not (row.get("local_extra") or row.get("release_set") or row.get("edition_disc"))]
+    if not names or not rows:
+        return album
+    untagged = untagged_disc(row.get("disc_number") for row in rows)
+
+    def address(row: dict[str, object]) -> tuple[int, int]:
+        return local_disc_number(row.get("disc_number"), untagged), _positive_number(row.get("track_number")) or 0
+
+    paired = {(int(item["disc_number"]), int(item["track_number"])): int(item["release_disc"])
+              for item in pairing or [] if item.get("release_disc")}
+    discs = {address(row)[0] for row in rows}
+    ends = [sum(media_counts[:index + 1]) for index in range(len(media_counts))]
+    by_place = len(discs) == 1 and len(media_counts) > 1 and ends and len(rows) == ends[-1]
+    for row in rows:
+        disc, number = address(row)
+        if paired:
+            release_disc = paired.get((disc, number))
+        elif by_place:
+            release_disc = next((index for index, end in enumerate(ends, start=1) if number <= end), None)
+        else:
+            release_disc = disc if len(discs) > 1 else None
+        if release_disc in names:
+            row["release_disc"], row["disc_name"] = release_disc, names[release_disc]
+    return album
 
 
 def _title_form(value: object) -> str:
@@ -11910,17 +11982,6 @@ def _group_series_rows(rows: list[Mapping[str, object]]) -> dict[str, list[Mappi
     return grouped
 
 
-def _series_tree(grouped: Mapping[str, list[Mapping[str, object]]]) -> list[dict[str, object]]:
-    """Each series with its album count and kind, by name; the client groups them by kind
-    (4B); a manual choice, if any, lets its menu offer the
-    MusicBrainz default back (5B)."""
-    return [{"mbid": mbid, "name": series_rows[0]["series_name"],
-             "count": len({row["album_id"] for row in series_rows}),
-             "kind": _series_projection(series_rows[0])["kind"],
-             "owner_kind": series_rows[0]["series_owner_kind"]}
-            for mbid, series_rows in grouped.items()]
-
-
 def _album_musicbrainz_series(connection: Any, album_id: object, *,
                               detail: Mapping[str, object] | None = None) -> list[dict[str, object]]:
     """The MusicBrainz series the album is part of, for album details (none: no block)."""
@@ -11959,11 +12020,13 @@ def _series_album_memberships_sql(series_mbid_sql: str) -> str:
     """
 
 
-def _series_album_rows_sql() -> str:
-    """Each visible local album of every series not hidden, whatever its album artist, in the
+def _series_album_rows_sql(*, keyed: bool = False) -> str:
+    """Each visible local album of every series not hidden (``keyed``: of the one series
+    ``%(series_mbid)s`` names, through the series indexes), whatever its album artist, in the
     series' chronological order: the year of the release group's first release (else the
     matched release's, else the local year), then the series number, then the full date.
     MusicBrainz often gives only a year, so within a year the series number decides."""
+    series_key = "and integration.musicbrainz_series.mbid = %(series_mbid)s::uuid" if keyed else ""
     return f"""
         with bootstrap_context as (
           select library.libraries.id as library_id
@@ -11983,6 +12046,7 @@ def _series_album_rows_sql() -> str:
           cross join lateral ({_series_album_memberships_sql("integration.musicbrainz_series.mbid")}) memberships
           join bootstrap_context on bootstrap_context.library_id = memberships.library_id
           where coalesce(integration.musicbrainz_series.owner_kind, integration.musicbrainz_series.computed_kind) <> 'hidden'
+            {series_key}
           order by integration.musicbrainz_series.mbid, memberships.album_id, memberships.level
         ),
         search_candidate_album_ids as materialized (
@@ -13526,6 +13590,7 @@ def _album_detail_sql() -> str:
           library.local_albums.cover_path as album_cover_path,
           library.local_albums.library_id as album_library_id,
           library.local_albums.metadata as album_metadata,
+          __ALBUM_GENRE__,
           __ARTIST_MUSICBRAINZ_COLUMNS__
           (select array_agg(release_key) from library.separate_releases
            where library_id = library.local_albums.library_id) as separate_release_keys,
@@ -13695,6 +13760,10 @@ def _album_detail_sql() -> str:
     return query.replace(
         "__SPLIT_ALBUM_GROUPS__",
         _split_album_groups_cte_sql(),
+    ).replace(
+        # The gallery card's genre, which the Album Details header shows too.
+        "__ALBUM_GENRE__",
+        _album_genre_sql("library.local_albums.id"),
     ).replace(
         "__ARTIST_MUSICBRAINZ_COLUMNS__",
         _artist_musicbrainz_projection_columns_sql(),
@@ -16238,6 +16307,7 @@ def _duplicate_source_rows_for_album_ids_sql() -> str:
             albums.release_year as album_release_year,
             albums.cover_path as album_cover_path,
             albums.metadata -> 'stray_duplicate_of' as stray_duplicate_of,
+            albums.metadata -> 'incomplete_copy_of' as incomplete_copy_of,
             coalesce(
                 nullif(albums.metadata ->> 'album_artist', ''),
                 artists.name
@@ -16704,6 +16774,13 @@ def _problematic_files_sql(
                 and stray_album.metadata #>> '{stray_duplicate_of,album_id}'
                     = library.local_albums.id::text
             )
+            or library.local_albums.metadata ? 'incomplete_copy_of'
+            or exists (
+              select 1 from library.local_albums copy_album
+              where copy_album.library_id=library.local_albums.library_id
+                and copy_album.metadata #>> '{incomplete_copy_of,album_id}'
+                    = library.local_albums.id::text
+            )
             or library.local_artists.scan_name_problem_candidate is true
             or active_album_rollup.file_problem
              or library.local_albums.id in (
@@ -16938,9 +17015,10 @@ def _problematic_files_sql(
             library.local_albums.release_year,
             library.local_albums.cover_path,
             library.local_albums.metadata -> 'stray_duplicate_of' as stray_duplicate_of,
+            library.local_albums.metadata -> 'incomplete_copy_of' as incomplete_copy_of,
             library.local_albums.metadata ->> 'album_artist' as album_artist
         """
-        album_result_projection = "selected_albums.stray_duplicate_of,"
+        album_result_projection = "selected_albums.stray_duplicate_of, selected_albums.incomplete_copy_of,"
         file_result_projection = "active_track_files.file_entry,"
         album_artist_result_expression = "selected_albums.album_artist"
     elif candidate_summary:
@@ -16953,6 +17031,7 @@ def _problematic_files_sql(
             library.local_albums.release_year,
             library.local_albums.cover_path,
             library.local_albums.metadata -> 'stray_duplicate_of' as stray_duplicate_of,
+            library.local_albums.metadata -> 'incomplete_copy_of' as incomplete_copy_of,
             library.local_albums.metadata ->> 'album_artist' as album_artist,
             library.local_albums.metadata ->> 'artists' as album_artists,
             coalesce((library.local_albums.metadata ->> 'is_compilation')::boolean, false) as album_is_compilation,
@@ -16998,6 +17077,7 @@ def _problematic_files_sql(
         album_result_projection = """
           selected_albums.album_artist,
           selected_albums.stray_duplicate_of,
+          selected_albums.incomplete_copy_of,
           selected_albums.album_artists,
           selected_albums.album_is_compilation,
           selected_albums.album_cover_revision,

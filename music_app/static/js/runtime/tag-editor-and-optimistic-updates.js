@@ -2680,6 +2680,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     alternativeTitles: album.musicbrainz_release?.alternative_titles,
     year: albumShownYear(album),
     releaseType: albumDetailsReleaseType(album),
+    genre: album.musicbrainz_genre,
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
     tags: [versionTabs ? '' : album.edition || '', missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
@@ -3354,6 +3355,29 @@ function placeLeftoverSets(groups, trackRowByPath) {
   return [...placed.slice(0, -1), { ...last, tracks: [...last.tracks, ...extras] }];
 }
 
+// The matched release's CD names, as the server marks each row (release_disc, disc_name): a CD's
+// name, never a sub-section (owner). A disc whose songs sit on one release CD takes that CD's name
+// (a tag's own disc subtitle wins); one folder holding several release CDs is shown as those CDs.
+function nameReleaseDiscs(groups, trackRowByPath) {
+  const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
+  const releaseDisc = (track) => Number(rowOf(track)?.release_disc) || 0;
+  const discName = (track) => String(rowOf(track)?.disc_name || '').trim();
+  // A song set placed apart (placeLeftoverSets) has no release CD and never decides one.
+  const placedApart = (track) => Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set || rowOf(track)?.edition_disc);
+  return groups.flatMap((group) => {
+    const own = group.tracks.filter((track) => !placedApart(track));
+    const discs = [...new Set(own.map(releaseDisc))].sort((left, right) => left - right);
+    if (!own.length || discs.includes(0) || (discs.length > 1 && groups.length > 1)) return [group];
+    if (discs.length === 1) return [{ ...group, discSubtitle: group.discSubtitle || discName(own[0]) }];
+    const apart = group.tracks.filter(placedApart);
+    return discs.map((number, index) => {
+      const tracks = own.filter((track) => releaseDisc(track) === number);
+      return { ...group, tracks: index ? tracks : [...tracks, ...apart], discNumber: number, discLabel: `CD${number}`,
+        discSubtitle: discName(tracks[0]) };
+    });
+  });
+}
+
 function buildTrackListHtml(tracks, album = null, totalLength = null) {
   const grouped = groupAlbumTracks(tracks, album);
   const playback = getPlayerPlaybackSnapshot();
@@ -3378,7 +3402,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     (Array.isArray(albumPreference.disc_ratings) ? albumPreference.disc_ratings : [])
       .map((discRating) => [discRating?.disc_key, discRating?.rating])
   );
-  const discGroups = placeLeftoverSets(grouped.groups, trackRowByPath);
+  const discGroups = placeLeftoverSets(nameReleaseDiscs(grouped.groups, trackRowByPath), trackRowByPath);
   const componentGroups = discGroups.map((group) => {
     let discLabel = String(group.discLabel || '').trim();
     if (!discLabel && Number.isInteger(group.discNumber) && group.discNumber > 0) {

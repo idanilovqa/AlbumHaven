@@ -132,6 +132,7 @@ _DECISION_SQL = """
           where album_id = any(array(select id from scoped_albums))
         ), active_tracks as materialized (
           select id, album_id, library.duplicate_identity_text(title) as title_identity, duration_seconds,
+            track_number, coalesce(nullif(disc_number, 0), 1) as disc,
             row_number() over (
               partition by album_id
               order by coalesce(disc_number, 1), coalesce(track_number, 2147483647), id

@@ -200,7 +200,7 @@ def _musicbrainz_titles(tracks: list[Mapping[str, object]], stored: Mapping[str,
                         ) -> dict[tuple[int, int], str]:
     """Each local (disc, track) and its title on the stored pseudo-release, paired as the data
     correction pairs tracks with the matched edition (album_track_pairing): through the stored
-    pairing when reordered, by position when the order is exact (one disc of a larger release
+    pairing, by position when an exact order stored none (one disc of a larger release
     starts at its ``disc_position``), never when the pairing is ambiguous or not yet made."""
     quality = (stored or {}).get("match_quality")
     if quality not in {"order_exact", "reordered"}:
@@ -217,7 +217,7 @@ def _musicbrainz_titles(tracks: list[Mapping[str, object]], stored: Mapping[str,
     untagged = untagged_disc(disc_numbers)
     for track in tracks:
         local = (local_disc_number(track.get("disc_number"), untagged), int(track.get("track_number") or 0))
-        position = pairing.get(local) if quality == "reordered" else (
+        position = pairing.get(local) if quality == "reordered" or pairing else (
             first_medium + local_medium(local[0], disc_numbers), local[1])
         if remote.get(position):
             titles[local] = remote[position]

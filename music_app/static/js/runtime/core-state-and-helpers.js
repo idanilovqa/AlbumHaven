@@ -586,25 +586,8 @@ function holdSearchPendingRail(searching) {
   }
 }
 
-// The Series tree replaces the artists once the rail chose it (approved mockup 2:
-// the tree switches, the gallery stays).
+// The Series mode's tree (approved mockup 2: the tree switches, the gallery stays).
 function renderSeriesSidebar(el, view) {
-  const series = typeof showsSeriesTree === 'function' && showsSeriesTree();
-  const kind = series ? 'series' : 'artists';
-  // The heading and fold button change only when the tree does; a scroll frame reads neither.
-  if (el.dataset.navigationTree !== kind) {
-    const heading = document.getElementById('library-navigation-heading');
-    const label = series ? 'Series' : 'Artists';
-    if (heading && heading.textContent !== label) heading.textContent = label;
-    const fold = document.getElementById('artist-tree-fold-button');
-    const foldLabel = series ? 'Collapse Series Tree' : 'Collapse Artist Tree';
-    if (fold && fold.getAttribute('aria-label') !== foldLabel) {
-      fold.setAttribute('aria-label', foldLabel);
-      fold.setAttribute('title', foldLabel);
-    }
-    el.dataset.navigationTree = kind;
-  }
-  if (!series) return false;
   const html = buildSeriesSidebarHtml(view);
   if (el.dataset.sidebarStructureSignature !== html) {
     el.innerHTML = html;
@@ -612,7 +595,6 @@ function renderSeriesSidebar(el, view) {
     el.dataset.sidebarStructureSignature = html;
     el.albumHavenSidebarVirtualWindow = null;
   }
-  return true;
 }
 
 function renderSidebar() {
@@ -632,8 +614,8 @@ function renderSidebar() {
     }
     return;
   }
-  // Series share the Artists tree's slot, so they render only while the Artists mode is shown.
-  if (renderSeriesSidebar(el, v)) {
+  if (state.ui.libraryNavigationMode === 'series') {
+    renderSeriesSidebar(el, v);
     if (!state.ui?.pendingGallerySearch) releaseSearchPendingRail();
     return;
   }

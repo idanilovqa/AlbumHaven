@@ -238,7 +238,7 @@ def test_a_matched_artist_projects_no_other_musicbrainz_artist():
 
 @pytest.mark.parametrize("query_factory", [
     "_root_album_browse_sql", "_selected_artist_sql", "_root_gallery_page_rows_sql",
-    "_artist_preview_rows_sql", "_search_preview_sql", "_selected_artist_preview_sql",
+    "_artist_preview_rows_sql", "_search_preview_sql", "_selected_artist_preview_sql", "_album_detail_sql",
 ])
 def test_gallery_queries_select_the_card_genre_once_per_album_row(query_factory):
     """A2: the release group's genre, else the album artist's, by key lookups."""

@@ -757,6 +757,8 @@
 #utility-modal.is-mobile-page .utility-modal-body { overflow: visible; }
 #utility-modal.is-mobile-page .utility-detail { overflow: visible; }
 .mobile-loop-count { display: block; }
+/* An album page's genre ends the header's second line; a long line clips the genre, never the artist or year. */
+.mobile-page-genre { flex: none; margin-left: 6px; }
 .mobile-page-romanized { display: block; color: var(--muted); }
 /* Stacked and Editorial show it in the body identity instead; their pinned bar keeps its two lines. */
 .mobile-page-header[data-inline-album-layout="true"] .mobile-page-romanized { display: none; }
@@ -876,6 +878,10 @@
   .album-card .rating-row::after { display: none; }
   .album-card .gallery-card-info > .album-meta-row { grid-column: 1 / -1; grid-row: 2; }
   .album-card .gallery-card-info > .chip-row { display: contents; }
+  /* The genre line at the bottom: a card's own row under tracks and length; a phone list row,
+     wide enough already, keeps its height with the pill at the right of its tracks line, left of the length. */
+  .album-card .gallery-card-info > .gallery-card__genre { grid-column: 1 / -1; margin-top: 0; }
+  .album-card[data-gallery-display="list"] .gallery-card-info > .gallery-card__genre { grid-column: 2; grid-row: 3; justify-self: end; max-width: 65%; }
   .album-card .gallery-card-info .track-count { grid-column: 2; grid-row: 3; }
   .album-card .gallery-card-info .album-length { grid-column: 3; grid-row: 3; justify-self: end; }
   .album-card .gallery-card-info:not(:has(> .gallery-card__status-group > .rating-row:not([data-rating-value="0"]))):not(:has(> .gallery-card__status-group > .gallery-card__source-actions)) .track-count { grid-column: 1 / 3; }

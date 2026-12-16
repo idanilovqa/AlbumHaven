@@ -141,6 +141,17 @@ def test_a_reordered_album_pairs_tracks_by_the_stored_pairing_not_by_position():
         (1, "second song", "Second Song")]
 
 
+def test_an_album_in_order_with_a_gap_pairs_tracks_by_the_stored_pairing_not_by_position():
+    # Local tracks 1 and 2 are the release's 1 and 3: its track 2 has no file.
+    pairing = {"match_quality": "order_exact", "pairing": {(1, 1): (1, 1), (1, 2): (1, 3)}}
+
+    result = compare_album(_album(["First Song", "third song"], ["First Song", "Second Song", "Third Song"],
+                                  pairing=pairing))
+
+    assert [(row["track_number"], row["current_value"], row["proposed_value"]) for row in result["rows"]] == [
+        (2, "third song", "Third Song")]
+
+
 def test_without_a_stored_pairing_tracks_pair_by_position_only_where_titles_agree():
     result = compare_album(_album(["sail out", "The Window"], ["Sail Out", "Only at First Light"], pairing=None))
 

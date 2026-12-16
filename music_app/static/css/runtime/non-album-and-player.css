@@ -397,6 +397,13 @@ align-items: center;
 gap: 8px;
 margin-top: 0;
 }
+/* The card's genre line, last in the card: the pill keeps its own width and never pushes the text above it. */
+.gallery-card__genre {
+display: flex;
+min-width: 0;
+overflow: hidden;
+margin-top: 6px;
+}
 .album-footer-line {
 margin-top: 6px;
 border-top: 1px solid var(--border);

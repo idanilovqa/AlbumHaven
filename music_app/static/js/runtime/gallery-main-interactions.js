@@ -1415,14 +1415,21 @@ function buildGalleryArtistIdentitiesHtml(artistMusicBrainz) {
   return `<div class="artist-info-overlay__identities" data-artist-info-identities><p class="artist-info-overlay__source">${heading}</p><ul>${items}</ul></div>`;
 }
 
-// A series' i (approved D2 batch 3, 4): only its stored Wikipedia introduction and the
-// Wikipedia link. A series has no picture of its own, so there is no art box; a series
-// without a Wikipedia page has no i (gallerySeriesHasInfo).
+// A series' i: its kind and name; MusicBrainz's disambiguation and "You have X of Y" (the
+// album count when the size is unknown or below it); the stored Wikipedia introduction when
+// there is one; then the MusicBrainz and Wikipedia links. A series has no picture of its own,
+// so there is no art box. Everything is stored; opening it asks no service.
 function renderGallerySeriesInfo(overlay, series) {
   const closeAction = ButtonComponent.renderActionButton({ icon: 'close', ariaLabel: 'Close series information', presentation: 'bare', className: 'mobile-artist-info-close', attributes: { 'data-close-mobile-artist-info': '' } });
-  const link = ButtonComponent.renderExternalServiceLink({ service: 'wikipedia', href: series.wikipedia?.url });
+  const owned = Number(series.album_count || 0);
+  const size = Number(series.member_count || 0);
+  const count = size >= owned && size > 0 ? `You have ${owned} of ${size}` : galleryMainPlural(owned, 'album');
+  const facts = [series.disambiguation, count].filter(Boolean).map(escapeHtml).join(' · ');
+  const summary = series.wikipedia?.extract ? `<p data-series-info-summary>${escapeHtml(series.wikipedia.extract)}</p>` : '';
+  const links = ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', href: series.musicbrainz_url, subject: series.name })
+    + ButtonComponent.renderExternalServiceLink({ service: 'wikipedia', href: series.wikipedia?.url });
   overlay.setAttribute('aria-label', `Information about ${series.name}`);
-  overlay.innerHTML = `${closeAction}<header><div><h2>${escapeHtml(series.name)}</h2></div></header><div class="artist-info-overlay__body gallery-scrollbar"><p data-series-info-summary>${escapeHtml(series.wikipedia?.extract || '')}</p>${link ? `<div class="artist-info-overlay__links"><div class="ui-external-link-list">${link}</div></div>` : ''}</div>`;
+  overlay.innerHTML = `${closeAction}<header><div><span>${escapeHtml(series.type_label || 'Series')}</span><h2>${escapeHtml(series.name)}</h2></div></header><div class="artist-info-overlay__body gallery-scrollbar"><p class="artist-info-overlay__source" data-series-info-facts>${facts}</p>${summary}${links ? `<div class="artist-info-overlay__links"><div class="ui-external-link-list">${links}</div></div>` : ''}</div>`;
   return overlay;
 }
 
@@ -1523,14 +1530,13 @@ function openGalleryArtistInfo(anchor) {
   if (overlay) openGalleryMainSurface(`artist:${artist}`, anchor, overlay, 'left');
 }
 
-// A link to a gallery from album details or a card: the gallery opens in its tree, closing Album Details
-// first. The gallery already shown stays: only its tree is brought up.
+// A link to a gallery from album details or a card: the gallery opens, closing Album Details first, and the
+// side bar follows it into its tree. The gallery already shown stays: only its tree is brought up.
 function openLinkedGallery({ tree, shown, request }) {
-  state.ui.navigationTree = tree;
   const navigate = () => {
     const view = state.view || {};
     if (resolveViewSurface(view) === 'albums' && shown(view) && isMountedViewSettled()) {
-      renderSidebar();
+      void setLibraryNavigationMode(tree);
       return;
     }
     fetchAndRender(buildUrl({
@@ -1550,8 +1556,8 @@ function openLinkedGallery({ tree, shown, request }) {
   navigate();
 }
 
-// A SERIES or FEATURED IN link in album details opens that series' gallery (approved 1B, 4A),
-// in the Series tree.
+// A SERIES or FEATURED IN link in album details opens that series' gallery (approved 1B, 4A); the side bar follows
+// it into the Series mode.
 function openSeriesGallery(mbid) {
   openLinkedGallery({ tree: 'series', shown: (view) => resolveViewSeries(view) === mbid, request: { selected_series: mbid } });
 }
@@ -1564,8 +1570,8 @@ function openArtistGallery(artist) {
 }
 
 // The Series tree menu's choice (5B): Series, Featured In, or null for the
-// MusicBrainz default. Once saved the tree regroups in place: a Series view reloads (its
-// header names the kind), any other gallery stays and only the tree is read again.
+// MusicBrainz default. Once saved the tree is read again and regroups in place; a Series view
+// also reloads (its header names the kind), any other gallery stays.
 async function saveSeriesKind(mbid, kind) {
   try {
     const response = await fetch(`/api/musicbrainz/series/${encodeURIComponent(mbid)}/kind`, {
@@ -1577,9 +1583,10 @@ async function saveSeriesKind(mbid, kind) {
     showToast(error?.message || 'The series could not be saved.', 'error', 3200);
     return false;
   }
-  return String(state.view?.selected_series || '')
-    ? refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true })
-    : loadSeriesTree();
+  const tree = loadSeriesTree({ fresh: true });
+  if (!String(state.view?.selected_series || '')) return tree;
+  const [, reloaded] = await Promise.all([tree, refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true })]);
+  return reloaded;
 }
 
 // A click or drag release on the track picks the nearest position; elsewhere on the row it steps right, wrapping.
@@ -1835,7 +1842,6 @@ function initGalleryMain() {
 function openSeriesViewFromLocation() {
   const locationState = typeof parseBrowserUrlState === 'function' ? parseBrowserUrlState(window.location.href) : {};
   if (typeof resolveViewSeries === 'function' && resolveViewSeries(locationState) && !state.view.selected_series) {
-    state.ui.navigationTree = 'series';
     void fetchAndRender(buildUrl(locationState), false);
   }
 }

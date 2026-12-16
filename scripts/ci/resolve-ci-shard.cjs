@@ -31,7 +31,8 @@ const PERFORMANCE_PROFILES = Object.freeze({
     targets: [
       'selected-artist', 'edit-tags-post-edit', 'cover-lookup', 'search-browse',
       'search-all-artists', 'artist-family', 'artist-tree-scroll-navigation', 'notification-history',
-      'edit-tags-split-merge', 'edit-tags-api-consecutive', 'cold-start', 'loose-tracks-open', 'search-during-scan',
+      'edit-tags-split-merge', 'edit-tags-api-consecutive', 'series-tree-navigation', 'cold-start', 'loose-tracks-open',
+      'search-during-scan',
     ],
   },
   'utility-problematic-files': {
@@ -78,17 +79,21 @@ function performancePart(profile, targets) {
   return Object.freeze({ ...PERFORMANCE_PROFILES[profile], targets: Object.freeze(targets) });
 }
 const PERFORMANCE_SHARDS = Object.freeze({
-  'synthetic-production-library-3': performancePart('synthetic-production-library', [
+  'synthetic-production-library-5': performancePart('synthetic-production-library', [
     'artist-tree-scroll-navigation',
   ]),
   'synthetic-production-library-2': performancePart('synthetic-production-library', [
-    'edit-tags-post-edit', 'search-all-artists', 'artist-family', 'notification-history', 'search-during-scan',
+    'cover-lookup', 'cold-start',
   ]),
-  'synthetic-production-library-1': performancePart('synthetic-production-library', [
-    'selected-artist', 'cover-lookup', 'search-browse', 'edit-tags-split-merge', 'loose-tracks-open',
+  'synthetic-production-library-3': performancePart('synthetic-production-library', [
+    'search-browse', 'notification-history', 'series-tree-navigation', 'loose-tracks-open',
   ]),
   'synthetic-production-library-4': performancePart('synthetic-production-library', [
-    'edit-tags-api-consecutive', 'cold-start',
+    'search-all-artists', 'artist-family', 'edit-tags-split-merge', 'edit-tags-api-consecutive',
+    'search-during-scan',
+  ]),
+  'synthetic-production-library-1': performancePart('synthetic-production-library', [
+    'selected-artist', 'edit-tags-post-edit',
   ]),
   'gallery-artwork-diversity': PERFORMANCE_PROFILES['gallery-artwork-diversity'],
   'scan-library': PERFORMANCE_PROFILES['scan-library'],

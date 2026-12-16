@@ -438,8 +438,7 @@ def _differs(current: object, proposed: object) -> bool:
 
 def paired_tracks(album: Mapping[str, object]) -> list[tuple[int, int, Mapping[str, object], Mapping[str, object]]]:
     """Each local track, at its address, with the release track it is compared against: by the stored edition
-    pairing where there is one (reordered, or a flat folder of a multi-disc release, stored in exact order);
-    by position when the order is exact; without a stored pairing, by
+    pairing (every release decision stores one); by position when an exact order stored none; without one, by
     position only where the titles agree. An ambiguous pairing pairs none, and so does a position two
     different local tracks hold (a disc tagged without its number): a row can't tell them apart. An
     untagged track is disc 1, or disc 0 beside a tagged disc, as the matcher's pairing addresses it."""
@@ -462,7 +461,7 @@ def paired_tracks(album: Mapping[str, object]) -> list[tuple[int, int, Mapping[s
     for disc, number, local in addressed:
         if len(titles[(disc, number)]) > 1:
             continue
-        if stored:
+        if quality == "reordered" or stored:
             remote = by_position.get(stored.get((disc, number)))
         else:
             remote = by_position.get((first_medium + local_medium(disc, disc_tags), number))

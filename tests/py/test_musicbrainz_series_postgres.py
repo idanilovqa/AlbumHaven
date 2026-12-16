@@ -136,6 +136,16 @@ def _browse(setup_url):
                                            connect=lambda _url: isolatedPostgres._connect(setup_url))
 
 
+def _series_tree(browse, query_params=None):
+    """The Series mode's tree, read from its projection once the one-time backfill completed."""
+    from music_app.services import series_tree_projection
+
+    with browse._connect_to_database() as connection:
+        while (step := series_tree_projection.backfill_batch(connection, observed_at=NOW)) and not step["completed"]:
+            pass
+    return browse.build_series_tree(query_params=query_params or {})["series_sidebar"]
+
+
 # Storage ---------------------------------------------------------------------------------
 
 def _record_outcome(group_series, release_series):
@@ -257,6 +267,7 @@ def test_a_series_view_lists_its_albums_chronologically_with_the_number_breaking
     assert payload["selected_series"] == CENDREL
     assert payload["series"] == {"mbid": CENDREL, "name": "Cendrel Projects", "type": "Release group series",
                                  "kind": "series", "type_label": "Album series", "album_count": 4,
+                                 "disambiguation": None, "member_count": None,
                                  "musicbrainz_url": f"https://musicbrainz.org/series/{CENDREL}"}
     [group] = payload["artist_groups"]
     assert group["artist"] == "Cendrel Projects"
@@ -265,12 +276,33 @@ def test_a_series_view_lists_its_albums_chronologically_with_the_number_breaking
         ("Kestova", "Various Artists"), ("Garnet! One Suite for the Gardener", "Various Artists"),
         ("Dorin's Island", "Various Artists"), ("Islet, A Grand Piano Excursion", "Cendrel Project")]
     assert payload["album_count"] == 4
+    # The tree is the Series mode's own read (/series-tree), never part of a series' gallery.
+    assert "series_sidebar" not in payload
     # By name, case-insensitively: "Cendrel" before "CORVA!".
-    assert payload["series_sidebar"] == [
+    assert _series_tree(_browse(setup_url)) == [
         {"mbid": CENDREL, "name": "Cendrel Projects", "count": 4, "kind": "series", "owner_kind": None},
         {"mbid": CORVA, "name": "CORVA! TWIN", "count": 1, "kind": "series", "owner_kind": None},
         {"mbid": METAL_LIST, "name": "Example Press: The 100 Greatest Albums of All Time", "count": 2,
          "kind": "featured_in", "owner_kind": None}]
+
+
+def test_a_series_view_reads_only_its_own_series_by_key(monkeypatch):
+    """Owner 2026-12-14 ("Series albums in the gallery load longer"): one series' gallery reads that series'
+    memberships through the series indexes, never every series' albums and tracks to keep one."""
+    from music_app.services import library_browse_postgres as browse_module
+
+    setup_url, _albums = _seed_library(monkeypatch)
+    read = []
+    group = browse_module._group_series_rows
+    monkeypatch.setattr(browse_module, "_group_series_rows",
+                        lambda rows: (read.append(sorted({str(row["series_mbid"]) for row in rows})), group(rows))[1])
+    payload = _browse(setup_url).build_series_payload(query_params={"series": CORVA})
+    assert read == [[CORVA]]
+    assert [len(group["albums"]) for group in payload["artist_groups"]] == [1]
+    read.clear()
+    assert _browse(setup_url).build_series_payload(query_params={"series": "00000000-0000-4000-8000-000000000000"})[
+        "artist_groups"] == []
+    assert read == [[]]
 
 
 def test_all_series_shows_every_series_and_an_unknown_series_shows_nothing(monkeypatch):
@@ -285,6 +317,23 @@ def test_all_series_shows_every_series_and_an_unknown_series_shows_nothing(monke
     missing = browse.build_series_payload(query_params={"series": "00000000-0000-4000-8000-000000000000"})
     assert (missing["series"], missing["artist_groups"], missing["album_count"]) == (None, [], 0)
 
+
+
+def test_a_series_carries_its_stored_disambiguation_and_size_for_its_info_panel(monkeypatch):
+    """The i of every series shows MusicBrainz's disambiguation and how many releases it
+    has; both come from the stored series row, and an unknown one is None."""
+    setup_url, _albums = _seed_library(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update integration.musicbrainz_series set disambiguation = 'piano works',"
+                           " member_count = 22 where mbid = %s", (CENDREL,))
+        connection.execute("update integration.musicbrainz_series set disambiguation = '  ' where mbid = %s",
+                           (CORVA,))
+    browse = _browse(setup_url)
+    one = browse.build_series_payload(query_params={"series": CENDREL})["series"]
+    assert (one["disambiguation"], one["member_count"]) == ("piano works", 22)
+    every = {group["series"]["mbid"]: (group["series"]["disambiguation"], group["series"]["member_count"])
+             for group in browse.build_series_payload(query_params={"series": "all"})["artist_groups"]}
+    assert every == {CENDREL: ("piano works", 22), CORVA: (None, None), METAL_LIST: (None, 100)}
 
 # Series or Featured In ------------------------------------------------
 
@@ -347,7 +396,7 @@ def test_the_owners_kind_always_wins_and_a_hidden_series_shows_nowhere(monkeypat
                            (CENDREL,))
         assert [item["kind"] for item in _album_musicbrainz_series(connection, albums["islet"])] == ["series"]
     browse = _browse(setup_url)
-    assert [item["name"] for item in browse.build_series_payload(query_params={"series": "all"})["series_sidebar"]] == [
+    assert [item["name"] for item in _series_tree(browse)] == [
         "CORVA! TWIN", "Example Press: The 100 Greatest Albums of All Time"]
     assert browse.build_series_payload(query_params={"series": CENDREL})["artist_groups"] == []
     assert "Dorin's Island" not in {row["album_title"] for row in browse._load_search_rows("cendrel", VIEW_STATE)}
@@ -362,14 +411,14 @@ def test_featured_in_is_in_the_series_tree_and_opens_its_gallery_but_a_hidden_se
         "Kestova", "Islet, A Grand Piano Excursion"]
     # 3A: the Series tree lists Featured In too, selectable.
     # 4B: the client groups it by its kind.
-    every = browse.build_series_payload(query_params={"series": "all"})
+    every = {"series_sidebar": _series_tree(browse)}
     assert {"mbid": METAL_LIST, "name": "Example Press: The 100 Greatest Albums of All Time",
             "count": 2, "kind": "featured_in", "owner_kind": None} in every["series_sidebar"]
     # An owner's "hidden" keeps a series out of the tree and its gallery.
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update integration.musicbrainz_series set owner_kind = 'hidden' where mbid = %s",
                            (METAL_LIST,))
-    hidden = browse.build_series_payload(query_params={"series": "all"})
+    hidden = {"series_sidebar": _series_tree(browse)}
     assert METAL_LIST not in {item["mbid"] for item in hidden["series_sidebar"]}
     assert browse.build_series_payload(query_params={"series": METAL_LIST})["artist_groups"] == []
     with isolatedPostgres._connect(setup_url) as connection:
@@ -388,12 +437,9 @@ def test_the_owner_marks_a_series_from_the_tree_and_the_tree_regroups(monkeypatc
 
     def tree():
         return {item["mbid"]: (item["kind"], item["owner_kind"])
-                for item in browse.build_series_payload(query_params={"series": "all"})["series_sidebar"]}
+                for item in _series_tree(browse)}
 
     assert tree()[METAL_LIST] == ("featured_in", None)
-    # The rail's Series button reads the same tree without a gallery.
-    assert browse.build_series_tree(query_params={}) == browse.build_series_payload(
-        query_params={"series": "all"})["series_sidebar"]
     assert repository.set_series_owner_kind(mbid=METAL_LIST, owner_kind="series", observed_at=NOW) == {
         "mbid": METAL_LIST, "kind": "series", "owner_kind": "series"}
     assert tree()[METAL_LIST] == ("series", "series")

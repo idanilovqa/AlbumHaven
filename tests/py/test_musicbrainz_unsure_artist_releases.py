@@ -117,8 +117,14 @@ def test_the_artists_own_one_song_album_or_single_still_decides():
 # C. A year in the local title names its version; a tag year only orders one group's editions.
 
 def test_a_year_in_the_local_title_that_the_release_lacks_names_another_version():
+    from music_app.services.musicbrainz_release_identity import _resolve
+
     album = _album(title="Lantern Gate 2021", year=2021)
-    assert _state(album, "Lantern Collective", _Mirror(date="2015-12-28")) == ("unresolved", "title_only")
+    # Only another version exists: MusicBrainz lacks this one, so it is missing (flagged), never
+    # its release group.
+    [result] = _resolve({"local_name": "Lantern Collective"}, [album], _Mirror(date="2015-12-28"))["albums"]
+    assert (result["state"], result["diagnostic"]) == ("unresolved", "no_title_match")
+    assert result["release_group_mbid"] is None and result["release_mbid"] is None
     assert _state(album, "Lantern Collective", _Mirror(title="Lantern Gate 2021", date="2021-04-01"))[0] == "release"
 
 

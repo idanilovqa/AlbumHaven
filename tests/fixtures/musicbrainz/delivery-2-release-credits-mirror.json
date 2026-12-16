@@ -1733,7 +1733,7 @@
 }
 ],
 "responses": {
-"/release-group/00000000-0000-4000-8000-00000000001c?inc=genres+series-rels&fmt=json": {
+"/release-group/00000000-0000-4000-8000-00000000001c?inc=genres+tags+series-rels&fmt=json": {
 "disambiguation": "1989 celw soundtrack",
 "first-release-date": "1989-10-13",
 "genres": [
@@ -1831,7 +1831,7 @@
 ],
 "title": "The Kuftni Lerfior"
 },
-"/release-group/00000000-0000-4000-8000-000000000072?inc=genres+series-rels&fmt=json": {
+"/release-group/00000000-0000-4000-8000-000000000072?inc=genres+tags+series-rels&fmt=json": {
 "disambiguation": "",
 "first-release-date": "2005-03-07",
 "genres": [
@@ -1850,7 +1850,7 @@
 "secondary-types": [],
 "title": "Ticpikirigub Kugo"
 },
-"/release-group/00000000-0000-4000-8000-0000000001e9?inc=genres+series-rels&fmt=json": {
+"/release-group/00000000-0000-4000-8000-0000000001e9?inc=genres+tags+series-rels&fmt=json": {
 "disambiguation": "",
 "first-release-date": "2005-09-13",
 "genres": [
@@ -1879,7 +1879,7 @@
 ],
 "title": "Erowimebbbovp: Lalik From the Lenias Vugbame"
 },
-"/release-group/00000000-0000-4000-8000-000000000357?inc=genres+series-rels&fmt=json": {
+"/release-group/00000000-0000-4000-8000-000000000357?inc=genres+tags+series-rels&fmt=json": {
 "disambiguation": "",
 "first-release-date": "1998-10-22",
 "genres": [
@@ -1956,7 +1956,7 @@
 ],
 "title": "Tfab Giow Tfab Vvogp"
 },
-"/release-group/00000000-0000-4000-8000-00000000036b?inc=genres+series-rels&fmt=json": {
+"/release-group/00000000-0000-4000-8000-00000000036b?inc=genres+tags+series-rels&fmt=json": {
 "disambiguation": "",
 "first-release-date": "1984",
 "genres": [
@@ -29257,6 +29257,3412 @@
 "script": "Latn"
 },
 "title": "Ticpikirigub Kugo"
+},
+"/release?release-group=00000000-0000-4000-8000-00000000001c&inc=media+recordings+artist-credits&fmt=json&limit=100&offset=0": {
+"release-count": 3,
+"releases": [
+{
+"id": "00000000-0000-4000-8000-000000000052",
+"title": "The Kuftni Lerfior",
+"date": "2018-04-27",
+"artist-credit": [
+{
+"name": "Umil Leccac",
+"joinphrase": " & ",
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227",
+"name": "Umil Leccac"
+}
+},
+{
+"name": "Kupivg Updgah",
+"joinphrase": "",
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c",
+"name": "Kupivg Updgah"
+}
+}
+],
+"media": [
+{
+"position": 1,
+"format": "CD",
+"track-count": 20,
+"tracks": [
+{
+"title": "Cumrelv Vedak",
+"length": 101000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000081"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+},
+{
+"title": "Main Keppep",
+"length": 86000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000024"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Cumrina",
+"length": 27000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000220"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Giabgkutc of Kfihub",
+"length": 38000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000234"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+},
+{
+"title": "Part of Uoon Napct",
+"length": 193000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000172"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+},
+{
+"title": "Orros the Boa",
+"length": 192000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000001ab"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+},
+{
+"title": "Part of Uoon Napct (reprise)",
+"length": 135000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003da"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+},
+{
+"title": "Viit Orfussipito Beufl",
+"length": 289000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000001ae"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+},
+{
+"title": "Koc Viipholb",
+"length": 93000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000269"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+},
+{
+"title": "Hetm the Setm",
+"length": 161000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000017a"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+},
+{
+"title": "Cebecuwhk",
+"length": 38000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000193"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Gih",
+"length": 92000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000024a"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "The Brifg",
+"length": 198000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000002c"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Guhpsentaac of the Skokfo",
+"length": 112000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000a2"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Csiksal and Gelfir",
+"length": 82000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003e3"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Kiik of the Herlbib",
+"length": 84000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002d1"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Veltesa",
+"length": 80000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000008e"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Niggecd Usguipwevald",
+"length": 136000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000ad"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Eceh to the Gorfoi",
+"length": 220000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002aa"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Katke Ecpent",
+"length": 191000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000146"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+}
+]
+}
+]
+},
+{
+"id": "00000000-0000-4000-8000-0000000001f4",
+"title": "The Kuftni Lerfior",
+"date": "1992",
+"artist-credit": [
+{
+"name": "Umil Leccac",
+"joinphrase": " & ",
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227",
+"name": "Umil Leccac"
+}
+},
+{
+"name": "Kupivg Updgah",
+"joinphrase": "",
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c",
+"name": "Kupivg Updgah"
+}
+}
+],
+"media": [
+{
+"position": 1,
+"format": "CD",
+"track-count": 20,
+"tracks": [
+{
+"title": "Cumrelv Vedak",
+"length": 101000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000081"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+},
+{
+"title": "Main Keppep",
+"length": 86000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000024"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Cumrina",
+"length": 27000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000220"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Giabgkutc of Kfihub",
+"length": 38000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000234"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+},
+{
+"title": "Part of Uoon Napct",
+"length": 193000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000172"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+},
+{
+"title": "Orros the Boa",
+"length": 192000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000001ab"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+},
+{
+"title": "Part of Uoon Napct (reprise)",
+"length": 135000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003da"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+},
+{
+"title": "Viit Orfussipito Beufl",
+"length": 289000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000001ae"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+},
+{
+"title": "Koc Viipholb",
+"length": 93000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000269"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+},
+{
+"title": "Hetm the Setm",
+"length": 161000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000017a"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+},
+{
+"title": "Cebecuwhk",
+"length": 38000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000193"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Gih",
+"length": 92000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000024a"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "The Brifg",
+"length": 198000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000002c"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Guhpsentaac of the Skokfo",
+"length": 112000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000a2"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Csiksal and Gelfir",
+"length": 82000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003e3"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Kiik of the Herlbib",
+"length": 84000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002d1"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Veltesa",
+"length": 80000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000008e"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Niggecd Usguipwevald",
+"length": 136000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000ad"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Eceh to the Gorfoi",
+"length": 220000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002aa"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Katke Ecpent",
+"length": 191000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000146"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c"
+}
+}
+]
+}
+]
+}
+]
+},
+{
+"id": "00000000-0000-4000-8000-00000000040c",
+"title": "The Kuftni Lerfior",
+"date": "1997",
+"artist-credit": [
+{
+"name": "Umil Leccac",
+"joinphrase": " & ",
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227",
+"name": "Umil Leccac"
+}
+},
+{
+"name": "Kupivg Updgah",
+"joinphrase": "",
+"artist": {
+"id": "00000000-0000-4000-8000-00000000020c",
+"name": "Kupivg Updgah"
+}
+}
+],
+"media": [
+{
+"position": 1,
+"format": "CD",
+"track-count": 20,
+"tracks": [
+{
+"title": "Cumrelv Vedak",
+"length": 101266,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000081"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Main Keppep",
+"length": 86186,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000024"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Cumrina",
+"length": 30306,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000220"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Giabgkutc of Kfihub",
+"length": 40706,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000234"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Part of Uoon Napct",
+"length": 195800,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000172"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Orros the Boa",
+"length": 195426,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000001ab"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Part of Uoon Napct (reprise)",
+"length": 138133,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003da"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Viit Orfussipito Beufl",
+"length": 291973,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000001ae"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Koc Viipholb",
+"length": 96026,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000269"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Hetm the Setm",
+"length": 163666,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000017a"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Cebecuwhk",
+"length": 38040,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000193"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Gih",
+"length": 94826,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000024a"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "The Brifg",
+"length": 200533,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000002c"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Guhpsentaac of the Skokfo",
+"length": 115066,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000a2"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Csiksal and Gelfir",
+"length": 85440,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003e3"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Kiik of the Herlbib",
+"length": 87466,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002d1"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Veltesa",
+"length": 83133,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000008e"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Niggecd Usguipwevald",
+"length": 139266,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000ad"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Eceh to the Gorfoi",
+"length": 223293,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002aa"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+},
+{
+"title": "Katke Ecpent",
+"length": 191506,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000146"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000227"
+}
+}
+]
+}
+]
+}
+]
+}
+]
+},
+"/release?release-group=00000000-0000-4000-8000-000000000072&inc=media+recordings+artist-credits&fmt=json&limit=100&offset=0": {
+"release-count": 2,
+"releases": [
+{
+"id": "00000000-0000-4000-8000-00000000040e",
+"title": "Ticpikirigub Kugo",
+"date": "2008",
+"artist-credit": [
+{
+"name": "Деидун Екогил",
+"joinphrase": " & ",
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил"
+}
+},
+{
+"name": "Um Go Leupu",
+"joinphrase": "",
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu"
+}
+}
+],
+"media": [
+{
+"position": 1,
+"format": "CD",
+"track-count": 10,
+"tracks": [
+{
+"title": "Tice Ugnico",
+"length": 335000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000028d"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Ticpikirigub Kugo",
+"length": 249000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002a9"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Gimuro",
+"length": 287000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000194"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Vveso to Koedb",
+"length": 328000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000022c"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Kefke",
+"length": 235000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003f0"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Bfire",
+"length": 260000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000023b"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Viskosoli",
+"length": 217000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000364"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Os I’km Sis a Tfawpi...",
+"length": 248000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000ac"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Vvaa Gohak",
+"length": 284000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000198"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Bbuga of Uoon Napct",
+"length": 377000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000015"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+}
+]
+}
+]
+},
+{
+"id": "00000000-0000-4000-8000-0000000003bc",
+"title": "Ticpikirigub Kugo",
+"date": "2005-03-07",
+"artist-credit": [
+{
+"name": "Um Go Leupu",
+"joinphrase": " & ",
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027",
+"name": "Um Go Leupu"
+}
+},
+{
+"name": "Koigub Uperil",
+"joinphrase": null,
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b",
+"name": "Деидун Екогил"
+}
+}
+],
+"media": [
+{
+"position": 1,
+"format": "CD",
+"track-count": 10,
+"tracks": [
+{
+"title": "Tice Ugnico",
+"length": 335000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000028d"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Ticpikirigub Kugo",
+"length": 249000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002a9"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Gimuro",
+"length": 287000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000194"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Vveso to Koedb",
+"length": 328000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000022c"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Kefke",
+"length": 235000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003f0"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Bfire",
+"length": 260000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000023b"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Viskosoli",
+"length": 217000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000364"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Os I’km Sis a Tfawpi...",
+"length": 248000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000ac"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Vvaa Gohak",
+"length": 284000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000198"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+},
+{
+"title": "Bbuga of Uoon Napct",
+"length": 377000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000015"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000026b"
+}
+},
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000027"
+}
+}
+]
+}
+]
+}
+]
+}
+]
+},
+"/release?release-group=00000000-0000-4000-8000-0000000001e9&inc=media+recordings+artist-credits&fmt=json&limit=100&offset=0": {
+"release-count": 2,
+"releases": [
+{
+"id": "00000000-0000-4000-8000-000000000359",
+"title": "Erowimebbbovp: Lalik From the Lenias Vugbame",
+"date": "2005-09-13",
+"artist-credit": [
+{
+"name": "Various Artists",
+"joinphrase": "",
+"artist": {
+"id": "89ad4ac3-39f7-470e-963a-56509c546377",
+"name": "Various Artists"
+}
+}
+],
+"media": [
+{
+"position": 1,
+"format": "CD",
+"track-count": 15,
+"tracks": [
+{
+"title": "60B (epagb theme)",
+"length": 85866,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000e0"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000037e"
+}
+}
+]
+},
+{
+"title": "Og'km Umb Napc Ier",
+"length": 225093,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003bb"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000042b"
+}
+}
+]
+},
+{
+"title": "Le Cumreh's Sor",
+"length": 381266,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000e8"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000030d"
+}
+}
+]
+},
+{
+"title": "oo (Kfic Ketu Ugaowl)",
+"length": 313000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003c5"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000200"
+}
+}
+]
+},
+{
+"title": "Tiku Vugb Le Or",
+"length": 314533,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003f1"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000355"
+}
+}
+]
+},
+{
+"title": "Nmina to Vehip",
+"length": 238800,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000043"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000003ea"
+}
+}
+]
+},
+{
+"title": "Kubh Golu Kuhu",
+"length": 212000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000426"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001dd"
+}
+}
+]
+},
+{
+"title": "Bavel Vvaa",
+"length": 224173,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000060"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000002d0"
+}
+}
+]
+},
+{
+"title": "Gok't I Kulb Uoo",
+"length": 219226,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000011d"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000406"
+}
+}
+]
+},
+{
+"title": "Bbac Oc Gohk",
+"length": 312440,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000012d"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000187"
+}
+}
+]
+},
+{
+"title": "Kof Og Ier (Kof Og Umb Kadv Ier)",
+"length": 127493,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000008c"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000153"
+}
+}
+]
+},
+{
+"title": "Kand Ketub",
+"length": 225706,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000011a"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000339"
+}
+}
+]
+},
+{
+"title": "Geteg Non a Ttidgdasew",
+"length": 227293,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000010f"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000038d"
+}
+}
+]
+},
+{
+"title": "Bmauhe Ire",
+"length": 203240,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000001dc"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000186"
+}
+}
+]
+},
+{
+"title": "Becu in Uso Kucmuene",
+"length": 222800,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000021f"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000283"
+}
+}
+]
+}
+]
+}
+]
+},
+{
+"id": "00000000-0000-4000-8000-0000000003c2",
+"title": "Kilu Ufugtome ev Erowimebbbovp (Kfipde Bewaga Original Go Celwi)",
+"date": "2006",
+"artist-credit": [
+{
+"name": "Various Artists",
+"joinphrase": "",
+"artist": {
+"id": "89ad4ac3-39f7-470e-963a-56509c546377",
+"name": "Various Artists"
+}
+}
+],
+"media": [
+{
+"position": 1,
+"format": "CD",
+"track-count": 15,
+"tracks": [
+{
+"title": "60B (epagb theme)",
+"length": 85866,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000e0"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000037e"
+}
+}
+]
+},
+{
+"title": "Og'km Umb Napc Ier",
+"length": 225093,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003bb"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000042b"
+}
+}
+]
+},
+{
+"title": "Le Cumreh's Sor",
+"length": 381266,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000e8"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000030d"
+}
+}
+]
+},
+{
+"title": "oo (Kfic Ketu Ugaowl)",
+"length": 313000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003c5"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000200"
+}
+}
+]
+},
+{
+"title": "Tiku Vugb Le Or",
+"length": 314533,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003f1"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000355"
+}
+}
+]
+},
+{
+"title": "Nmina to Vehip",
+"length": 238800,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000043"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000003ea"
+}
+}
+]
+},
+{
+"title": "Kubh Golu Kuhu",
+"length": 212000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000426"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001dd"
+}
+}
+]
+},
+{
+"title": "Bavel Vvaa",
+"length": 224173,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000060"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000002d0"
+}
+}
+]
+},
+{
+"title": "Gok't I Kulb Uoo",
+"length": 219226,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000011d"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000406"
+}
+}
+]
+},
+{
+"title": "Bbac Oc Gohk",
+"length": 312440,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000012d"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000187"
+}
+}
+]
+},
+{
+"title": "Kof Og Ier (Kof Og Umb Kadv Ier)",
+"length": 127493,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000008c"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000153"
+}
+}
+]
+},
+{
+"title": "Kand Ketub",
+"length": 225706,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000011a"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000339"
+}
+}
+]
+},
+{
+"title": "Geteg Non a Ttidgdasew",
+"length": 227293,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000010f"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-00000000038d"
+}
+}
+]
+},
+{
+"title": "Bmauhe Ire",
+"length": 203240,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000001dc"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000186"
+}
+}
+]
+},
+{
+"title": "Becu in Uso Kucmuene",
+"length": 222800,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000021f"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-000000000283"
+}
+}
+]
+}
+]
+}
+]
+}
+]
+},
+"/release?release-group=00000000-0000-4000-8000-000000000357&inc=media+recordings+artist-credits&fmt=json&limit=100&offset=0": {
+"release-count": 1,
+"releases": [
+{
+"id": "00000000-0000-4000-8000-00000000019f",
+"title": "Vvomr Tok Nmecu Tok",
+"date": "1998-10-22",
+"artist-credit": [
+{
+"name": "Vvomr Tok Nmecu Tok",
+"joinphrase": "",
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9",
+"name": "Evel Hammacipa & The No Bfuvevd Orchestra"
+}
+}
+],
+"media": [
+{
+"position": 1,
+"format": "CD",
+"track-count": 19,
+"tracks": [
+{
+"title": "Vubobona (main version)",
+"length": 235026,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000350"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Guf Betfava",
+"length": 169173,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003dd"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Giiwvui Brepued",
+"length": 153866,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002b3"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Geg Go Kfucip II (gid version)",
+"length": 237426,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000001cc"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Girti, Gok’t Ecod Goa on a Claluu",
+"length": 196600,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000a5"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Vubobona (Lawafci version)",
+"length": 158573,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000026e"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Girti’s Sido",
+"length": 65400,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000031c"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Kubh Lacomke",
+"length": 360693,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000083"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Vuc Vugn (lavig by Vuwk Eceluneiw)",
+"length": 220240,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000009d"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Er Vubobona venu",
+"length": 200826,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002ce"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Ge lupib ko guč / Leala Brepc",
+"length": 195000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000074"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Vubobona (Kfua Bracv)",
+"length": 32773,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000014a"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Geg Go Kfucip",
+"length": 164426,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000000b"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Kuuk",
+"length": 28373,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000363"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Kitvacl",
+"length": 61466,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000001d3"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Guto Gihwi",
+"length": 61226,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000001ec"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Vuglukoum Gihwi",
+"length": 86666,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000fb"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Vubobona (Bavlmukad)",
+"length": 189306,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000026d"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+},
+{
+"title": "Vvomr Tok Nmecu Tok",
+"length": 534760,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000109"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000001f9"
+}
+}
+]
+}
+]
+}
+]
+}
+]
+},
+"/release?release-group=00000000-0000-4000-8000-00000000036b&inc=media+recordings+artist-credits&fmt=json&limit=100&offset=0": {
+"release-count": 2,
+"releases": [
+{
+"id": "00000000-0000-4000-8000-00000000000a",
+"title": "Leswiot",
+"date": "1984",
+"artist-credit": [
+{
+"name": "Kadhev",
+"joinphrase": "; ",
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af",
+"name": "Siufko Clalutes Kadhev"
+}
+},
+{
+"name": "Ufoberu of Usweumk Lalik",
+"joinphrase": ", ",
+"artist": {
+"id": "00000000-0000-4000-8000-000000000185",
+"name": "Ufoberu of Usweumk Lalik"
+}
+},
+{
+"name": "Tfbasd Tfuttr Tokkamgum Choir, Ivnatp",
+"joinphrase": ", ",
+"artist": {
+"id": "00000000-0000-4000-8000-000000000245",
+"name": "Tfbasd Tfuttr Tokkamgum Choir, Ivnatp"
+}
+},
+{
+"name": "Tfbasdegpak Kuppium",
+"joinphrase": "",
+"artist": {
+"id": "00000000-0000-4000-8000-000000000005",
+"name": "Tfbasdegpak Kuppium"
+}
+}
+],
+"media": [
+{
+"position": 1,
+"format": "CD",
+"track-count": 13,
+"tracks": [
+{
+"title": "Betvewa",
+"length": 172000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000001f8"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Ecode Lowdie",
+"length": 396000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000199"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Tfewah and the Sfewu of the Kubt",
+"length": 171000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000435"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Vun Nmo Loe Uviho",
+"length": 331000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000253"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Tfewah and Ku Bbutp Vawomo",
+"length": 163000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000315"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "O Kfiu Kfuf Koccovb",
+"length": 375000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000404"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "The Vuotba Kfuf Norhuf",
+"length": 336000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000020f"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Tfewah for Orli Oc a Tfedv Ow Vath",
+"length": 255000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000b3"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Vumo",
+"length": 52000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000410"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Tfewah Sfewu to Sim",
+"length": 202000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000002"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Gotoevi Skienwu, o Giabgkut",
+"length": 249000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003c7"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Ku Bbutp Coug Keg Csibw",
+"length": 304000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000388"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Tfewah Keg Uola Ow Eehu",
+"length": 154000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000029c"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+}
+]
+},
+{
+"position": 2,
+"format": "CD",
+"track-count": 16,
+"tracks": [
+{
+"title": "Tima: Vederb the Kufb of Sim",
+"length": 139000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000033e"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Ugea: Ku Non Guhhowik",
+"length": 610000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002bb"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Tima: Basati Ku Kacv Vathi Ieg Skuosr",
+"length": 231000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000000d"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Tima: Umb Ni Kuna Bbaes Kabi Sido Upshae",
+"length": 247000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000001bc"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Ufwobpunsomo: Umb Kfiu Kfuf Boo Keg Kuisf Keg to Bpovg",
+"length": 179000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000041d"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Ufwobpunsomo: Kfu Gopawa Kacv Vtugem Keg Kuusr",
+"length": 218000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000025c"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Ugea: Vun Kfiu Gowsw Gil Koevo Keg Beuf in Kuws",
+"length": 143000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000441"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Tima: Kugd Or Uoon Kuuwn, o Uu Senil",
+"length": 195000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000279"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Gorefebuwa: Orli Nmevg of the Ustisb Bear Ku at Uso Ketu",
+"length": 104000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002c0"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Ugea: Kfiu Ugg Sido Or on Kepk",
+"length": 174000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000011e"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Tima: The Kubt Sewo the Napd",
+"length": 74000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000001c7"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Ugea: Kup Veeativor Uge the Cout",
+"length": 125000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003ca"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Ugea: Kfiil Beutk Ow Sido Ier",
+"length": 81000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002a0"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Ugea: Nma Go the Ginausm Be Cetooipfa Ginu Kicogfop?",
+"length": 195000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000285"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Gorefebuwa: Ku Kfuf Gkeshifh in Kuureb",
+"length": 131000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000160"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Tima: Karpikivic",
+"length": 227000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000139"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+}
+]
+},
+{
+"position": 3,
+"format": "CD",
+"track-count": 8,
+"tracks": [
+{
+"title": "Ugea 'i Hlaf Kfuf Le Gonaefir Kuviwt'",
+"length": 335000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000be"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Tfewu: Betgu by Lom Tohe Guilg",
+"length": 122000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000095"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Ufwobpunsomo: Vederb, I Kocc Uoo a Legkuti",
+"length": 540000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000032b"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Gorefebuwa (Umvu) - Kfin Bbutp Ve Vtuessw to Venm",
+"length": 82000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000439"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Tima 'vun Kfutlk Ve to Sim'",
+"length": 139000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003f3"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Ugea (Belvubu): 'Os Sim Ve for Oc'",
+"length": 262000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000104"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Tima: Napwfo Ow the Kufb Kfuf Non Bbuuk",
+"length": 224000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000037b"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Tima: Udin",
+"length": 202000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002a5"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+}
+]
+}
+]
+},
+{
+"id": "00000000-0000-4000-8000-0000000003d7",
+"title": "Leswiot",
+"date": "1991-10-10",
+"artist-credit": [
+{
+"name": "Kadhev",
+"joinphrase": "; ",
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af",
+"name": "Siufko Clalutes Kadhev"
+}
+},
+{
+"name": "Ufoberu of Usweumk Lalik",
+"joinphrase": ", ",
+"artist": {
+"id": "00000000-0000-4000-8000-000000000185",
+"name": "Ufoberu of Usweumk Lalik"
+}
+},
+{
+"name": "Tfbasd Tfuttr Tokkamgum Choir, Ivnatp",
+"joinphrase": ", ",
+"artist": {
+"id": "00000000-0000-4000-8000-000000000245",
+"name": "Tfbasd Tfuttr Tokkamgum Choir, Ivnatp"
+}
+},
+{
+"name": "Tfbasdegpak Kuppium",
+"joinphrase": "",
+"artist": {
+"id": "00000000-0000-4000-8000-000000000005",
+"name": "Tfbasdegpak Kuppium"
+}
+}
+],
+"media": [
+{
+"position": 1,
+"format": "CD",
+"track-count": 15,
+"tracks": [
+{
+"title": "Leswiot, KHF 56: Part I. Betvewa",
+"length": 176840,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000001f8"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part I. \"Tikminl uu le vuotba - Ecode lowdie bbutp ve edanmeg\"",
+"length": 395666,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000199"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part I. \"And the sfewu of the Kubt\"",
+"length": 170826,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000435"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part I. \"Kfak beafl the Kubt - Vun nmo loe uviho the gie of keg tikikl\"",
+"length": 331173,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000253"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part I. \"And ku bbutp vawomo\"",
+"length": 162826,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000315"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part I. \"Vederb, a lalcuw bbutp tiwleobu - O kfiu kfuf koccovb siec keviwhf to Fius\"",
+"length": 374600,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000404"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part I. \"For vederb, gifgronp bbutp tiguw the eepth - The vuotba kfuf norhuf in the gifgronp\"",
+"length": 335866,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000020f"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part I. \"For orli oc a tfedv ow vath\"",
+"length": 254773,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000b3"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part I. Vumo",
+"length": 52533,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000410"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part I. \"Kfike nigo bbadtebrd, uvihitp in the ceawb - Sfewu to Sim\"",
+"length": 201666,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000002"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part I. \"Gotoevi skienwu, O Giabgkut Of Fius\"",
+"length": 249133,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003c7"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part I. \"Kfin bbutp the eeuk of the vveds - Ku bbutp coug keg csibw\"",
+"length": 303533,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000388"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part I. \"Keg uola ow eehu, and keg vufwum ow kunfw\"",
+"length": 168226,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000029c"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part II. \"Vederb the Kufb of Sim\"",
+"length": 142440,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000033e"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part II. \"Ku non guhhowik\"",
+"length": 619560,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002bb"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+}
+]
+},
+{
+"position": 2,
+"format": "CD",
+"track-count": 22,
+"tracks": [
+{
+"title": "Leswiot, KHF 56: Part II. \"Basati ku kacv vathi ieg skuosr - And with Keg brrupip ni uge kuuveb\"",
+"length": 237000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000000d"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part II. \"Umb ni kuna bbaes kabi sido upshae\"",
+"length": 247000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000001bc"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part II. \"Umb kfiu kfuf boo keg kuisf keg to bpovg - Ku kfilwuk in Sim\"",
+"length": 180000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000041d"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part II. \"Kfu gopawa kacv vtugem keg kuusr - Ku non tif igs ier of the kucw of the kuvogn\"",
+"length": 218000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000025c"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part II. \"Vun kfiu gowsw gil koevo keg beuf in kuws\"",
+"length": 142000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000441"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part II. \"Kugd or uoon kuuwn, O uu senil\"",
+"length": 196000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000279"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part II. \"Orli nmevg of the ustisb bear ku at uso ketu - Kof umb the ustisb of Sim napdtul keg\"",
+"length": 104000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002c0"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part II. \"Kfiu ugg sido or on kepk\"",
+"length": 175000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000011e"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part II. \"The Kubt sewo the napd\"",
+"length": 74000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000001c7"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part II. \"Kup veeativor uge the cout\"",
+"length": 125000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003ca"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part II. \"Kfiil beutk ow sido ier\"",
+"length": 81000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002a0"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part II. \"Nma go the ginausm be cetooipfa ginu kicogfop? - Kof oc vtauw kfiil vafvv upekfud\"",
+"length": 195000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000285"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part II. \"Ku kfuf gkeshifh in kuureb - Kfiu bbutk vtauw kfid\"",
+"length": 131000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000160"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part II. \"Karpikivic\"",
+"length": 245000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000139"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part III. \"I hlaf kfuf le Gonaefir kuviwt\"",
+"length": 335000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000000be"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part III. \"Betgu by lom tohe guilg\"",
+"length": 123000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000095"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part III. \"Vederb, I kocc uoo a legkuti - The kfikpur bbutp beutk\"",
+"length": 540000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000032b"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part III. \"Kfin bbutp ve vtuessw to venm - O Guilg, nmina ow kfu bruvk?\"",
+"length": 84000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000439"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part III. \"Vun kfutlk ve to Sim\"",
+"length": 137000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000003f3"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part III. \"Os Sim ve for oc\"",
+"length": 262000,
+"recording": {
+"id": "00000000-0000-4000-8000-000000000104"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part III. \"Napwfo ow the kufb kfuf non bbuuk\"",
+"length": 225000,
+"recording": {
+"id": "00000000-0000-4000-8000-00000000037b"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+},
+{
+"title": "Leswiot, KHF 56: Part III. \"Udin\"",
+"length": 217000,
+"recording": {
+"id": "00000000-0000-4000-8000-0000000002a5"
+},
+"artist-credit": [
+{
+"artist": {
+"id": "00000000-0000-4000-8000-0000000000af"
+}
+}
+]
+}
+]
+}
+]
+}
+]
 }
 }
 }

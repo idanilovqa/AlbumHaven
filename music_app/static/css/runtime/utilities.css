@@ -1026,6 +1026,10 @@
   line-height: 1.5;
 }
 .duplicate-copy-review__track-title { display: block; }
+/* A Duplicate files row's other copies: "Same song in" Copy N (a text link) with its album and track below. */
+.duplicate-copy-links { display: grid; gap: 4px; font-size: 0.8125rem; }
+.duplicate-copy-link { display: block; }
+.duplicate-copy-link .utility-detail-meta { display: block; }
 .duplicate-copy-review__path { margin-top: 4px; }
 .duplicate-copy-review__delete {
   flex: 0 0 auto;

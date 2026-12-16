@@ -642,3 +642,15 @@ def test_the_same_title_parts_in_another_order_are_the_same_title(local, remote,
 ])
 def test_a_disc_marker_after_the_title_is_no_title_difference(local):
     assert title_agreement(local, "Vela Live") == "exact"
+
+
+def test_a_track_title_led_by_its_place_on_a_continuous_recording_is_that_track():
+    # "3:50:18 - 4:02:15 / Vision 1. Harbour" names the span a track takes on one long recording.
+    from music_app.services.musicbrainz_evidence import album_signals
+
+    titles = ["Vision 1. Harbour", "Vision 2. Lantern", "Vision 3. Cedar"]
+    spans = ["3:50:18 - 4:02:15", "4:02:16 - 4:10:30", "4:10:31 - 4:17:36"]
+    local = {"tracks": [{"title": f"{span} / {title}", "duration_seconds": 300 + index}
+                        for index, (span, title) in enumerate(zip(spans, titles))]}
+    remote = {"tracks": [{"title": title, "length": (300 + index) * 1000} for index, title in enumerate(titles)]}
+    assert "track_list" in album_signals(local, remote)

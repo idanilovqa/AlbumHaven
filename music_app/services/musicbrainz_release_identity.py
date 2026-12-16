@@ -427,7 +427,8 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
                       names: tuple[str, ...], original_year: int | None = None) -> dict[str, object] | None:
     """The release of the group, from its browse (``editions``), to choose over ``release``, or
     None. A certain fit (its tracklist and count) is required. Ranked by the better fit (every
-    track paired, then the local track order, then the files' own disc and number), then (fitting equally well) an edition of the
+    track paired, then the local track order, then the files' own disc and number, then an edition listing exactly
+    the files: no track missing, no file extra), then (fitting equally well) an edition of the
     group's ``original_year`` (owner: the original year always comes first, even one listing no
     lengths), lengths that agree, the album's own title,
     a credit naming the album artist as tagged and then as MusicBrainz names it, the tag's year,
@@ -456,9 +457,15 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     def rank(candidate: dict[str, object], signals: set[str]) -> tuple:
         paired = pair_tracks(tracks, candidate)
         credit = fold(_credit_text(candidate.get("artist_credit")))
-        in_place = sum((item["release_disc"], item["release_position"]) == (item["disc_number"] or 1, item["track_number"])
-                       for item in paired["pairing"])
+        # In place: at the files' own disc and number, or numbered on across the discs from their own.
+        offsets, total = {}, 0
+        for medium in sorted(candidate.get("media") or [], key=lambda medium: int(medium.get("position") or 1)):
+            offsets[int(medium.get("position") or 1)] = total
+            total += len(medium.get("tracks") or [])
+        in_place = sum(offsets.get(item["release_disc"], 0) - offsets.get(item["disc_number"] or 1, 0)
+                       + item["release_position"] == item["track_number"] for item in paired["pairing"])
         return (paired["quality"] != "ambiguous", paired["quality"] == "order_exact", paired["aligned"], in_place,
+                not paired["missing"] and not paired["unpaired"],
                 bool(original_year) and year_of(candidate.get("date") or dates.get(candidate["id"])) == original_year,
                 "durations" in signals,
                 _same_text_rank(album.get("title"), candidate.get("title")),

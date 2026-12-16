@@ -227,3 +227,34 @@ def test_the_video_side_of_a_hybrid_disc_is_no_audio_medium():
     assert not _is_audio_medium({"format": "DVDplus (DVD-Video side)", "track-count": 13})
     assert _is_audio_medium({"format": "DVDplus (CD side)", "track-count": 12})
     assert not _is_audio_medium({"format": "DualDisc (DVD-Video side)", "track-count": 4})
+
+
+def test_an_edition_matching_the_files_exactly_outranks_an_original_year_edition_with_a_bonus_track():
+    # The original year breaks ties between editions that fit the files equally well; an edition
+    # with a track no file holds fits worse than one that lists exactly the files.
+    from music_app.services.musicbrainz_release_identity import preferred_release
+
+    original = {"id": CLOSEST, "date": "1972-03-01", "title": "Vela",
+                "media": [{"position": 1, "tracks": _tracks(TITLES + ["Bonus Hour"], SECONDS + [300])}]}
+    exact = {"id": FITTING, "date": "1975-05-02", "title": "Vela",
+             "media": [{"position": 1, "tracks": _tracks(TITLES)}]}
+    album = _local()
+    assert preferred_release(album, original, [original, exact], ("", ""), original_year=1972) == exact
+    assert preferred_release(album, exact, [original, exact], ("", ""), original_year=1972) is None
+    # Fitting equally well, the original year still comes first.
+    reissue = {**exact, "id": BOX, "date": "1975-05-02"}
+    first = {**exact, "date": "1972-03-01"}
+    assert preferred_release(album, reissue, [reissue, first], ("", ""), original_year=1972) == first
+
+
+def test_one_folder_numbered_across_two_discs_is_in_place_on_the_two_disc_edition():
+    # Files numbered 1-6 in one folder hold a two-disc edition's 3 + 3 tracks in their own order,
+    # as much as a one-medium edition's 6: the original year then decides.
+    from music_app.services.musicbrainz_release_identity import preferred_release
+
+    digital = {"id": CLOSEST, "title": "Vela", "media": [{"position": 1, "tracks": _tracks(TITLES)}]}
+    two_discs = {"id": FITTING, "date": "1972-03-01", "title": "Vela",
+                 "media": [{"position": 1, "tracks": _tracks(TITLES[:3], SECONDS[:3])},
+                           {"position": 2, "tracks": _tracks(TITLES[3:], SECONDS[3:])}]}
+    album = {**_local(), "tracks": [{**track, "disc_number": None} for track in _local()["tracks"]]}
+    assert preferred_release(album, digital, [digital, two_discs], ("", ""), original_year=1972) == two_discs

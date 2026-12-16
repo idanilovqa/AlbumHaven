@@ -480,11 +480,16 @@ def _spelled_out(match: re.Match) -> str:
     return " " + _CONTRACTIONS[match.group(1).casefold()] if match.group(1) else " not"
 
 
+# A track's span on one continuous recording leading its title: "3:50:18 - 4:02:15 / Vision 1".
+_TIME_SPAN = re.compile(r"^\s*\d{1,2}(?::\d{2}){1,2}\s*[-–—]\s*\d{1,2}(?::\d{2}){1,2}\s*/\s*")
+
+
 def _track_title_forms(title: object) -> set[str]:
     """A track title with and without its brackets and edition words ("Malawëlëkaahm
-    (2020 remastered)"), and repaired when its tag was misread."""
+    (2020 remastered)"), repaired when its tag was misread, and without a leading time span."""
     forms = set()
-    for text in {str(title or ""), repaired(title) or "", _CONTRACTION.sub(_spelled_out, str(title or ""))}:
+    for text in {str(title or ""), repaired(title) or "", _CONTRACTION.sub(_spelled_out, str(title or "")),
+                 _TIME_SPAN.sub("", str(title or ""))}:
         # A title and its translation in brackets: "Winter (Зима)" is "Зима" too.
         translations = {inner for inner in _BRACKETS.findall(text)
                         if _scripts(inner) and _scripts(inner).isdisjoint(_scripts(_BRACKETS.sub(" ", text)))}

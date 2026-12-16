@@ -488,3 +488,17 @@ def test_a_copy_beside_other_albums_is_set_aside_and_they_are_decided():
                                       "albums": [_album("Angels Cry"), copy]}, client=_client())
     assert sorted((album["local_album_id"], album["state"], album["diagnostic"]) for album in outcome["albums"]) == [
         (1, "release", None), (2, "unresolved", "duplicate")]
+
+
+def test_0410_sets_the_album_flag_reason_list_every_flag_writer_migration_sets():
+    # 0410, 0413 and 0415 each set the same ten reasons, so whichever applies last keeps all.
+    import re
+    from pathlib import Path
+
+    [migration] = Path(__file__).resolve().parents[2].glob("migrations/postgres/0410_*.sql")
+    check = re.search(r"musicbrainz_contribution_flags_reason_check\s+(?:--[^\n]*\s+)?check \(reason in \(([^)]*)\)",
+                      migration.read_text(encoding="utf-8")).group(1)
+    assert set(re.findall(r"'([a-z_]+)'", check)) == {
+        "missing_from_musicbrainz", "owner_marked", "musicbrainz_credit_differs", "musicbrainz_tracklist_malformed",
+        "musicbrainz_track_length_missing", "musicbrainz_lengths_differ", "musicbrainz_incomplete",
+        "musicbrainz_no_matching_edition", "credit_repeats_artist", "part_number_style"}

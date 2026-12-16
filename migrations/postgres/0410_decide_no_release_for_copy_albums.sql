@@ -89,10 +89,11 @@ alter table library.musicbrainz_contribution_flags
   drop constraint if exists musicbrainz_contribution_flags_reason_check;
 alter table library.musicbrainz_contribution_flags
   add constraint musicbrainz_contribution_flags_reason_check
-  -- The same list as the other flag writers' migrations (0399, 0415), so whichever applies last keeps all.
+  -- The same list as the other flag writers' migrations (0413, 0415), so whichever applies last keeps all.
   check (reason in ('missing_from_musicbrainz', 'owner_marked', 'musicbrainz_credit_differs',
                     'musicbrainz_tracklist_malformed', 'musicbrainz_track_length_missing',
-                    'musicbrainz_lengths_differ', 'musicbrainz_incomplete', 'musicbrainz_no_matching_edition'));
+                    'musicbrainz_lengths_differ', 'musicbrainz_incomplete', 'musicbrainz_no_matching_edition',
+                    'credit_repeats_artist', 'part_number_style'));
 
 -- One album's job, when the album has an automatic decision to revisit.
 create or replace function library.queue_musicbrainz_copy_album(album library.local_albums)

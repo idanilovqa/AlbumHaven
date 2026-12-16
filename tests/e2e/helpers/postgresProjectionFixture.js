@@ -247,3 +247,18 @@ with removed as (
 select count(*) from removed;
 `, options);
 }
+
+// The whole library's root gallery scope (every source) without its published header, under the running app: a
+// database restored without it. No request and no status poll builds a scope; the next Full Rescan publishes it.
+export async function removeWholeLibraryGalleryScope(options = {}) {
+  const removed = Number.parseInt(await runIsolatedSetupStatement(`
+with removed as (
+  delete from library.gallery_membership_headers
+  where view_state ->> 'gallery_scope' = 'all'
+    and jsonb_array_length(view_state -> 'visible_library_categories') = 3
+  returning 1
+)
+select count(*) from removed;
+`, options), 10);
+  if (removed !== 1) throw new Error(`Expected one whole-library gallery header; removed ${removed || 0}.`);
+}

@@ -1656,7 +1656,7 @@ class PostgresLibraryBrowseRepository:
             # never a recount of every file (2-6 s). Like the page, it serves a header an edit has moved the
             # generation past until the journal's owner republishes it; a scope not yet published answers
             # pending until startup, a scan, the watcher or a save publishes it (6.5).
-            projected_sidebar = _load_published_root_tree(connection, view_state, allow_stale=True)
+            projected_sidebar = _load_root_tree_projection(connection, view_state, allow_stale=True)
             relation_alias_maps = self._load_keyed_alias_maps(connection=connection)
             root_alias_to_canonical = _root_alias_view(relation_alias_maps)
             support_state = self._inventory_repository.load_support_state(
@@ -1781,7 +1781,7 @@ class PostgresLibraryBrowseRepository:
             connection.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
             )
-            artists_sidebar, album_count = _load_published_root_tree(connection, _root_sidebar_view_state(query_params))
+            artists_sidebar, album_count = _load_root_tree_projection(connection, _root_sidebar_view_state(query_params))
         return {
             "artists_sidebar": artists_sidebar,
             "artist_count": len(artists_sidebar),
@@ -9723,7 +9723,7 @@ def _utility_problem_ignore_payload(row_payload: Mapping[str, object]) -> dict[s
     }
 
 
-def _load_published_root_tree(connection, view_state, *, allow_stale=False):
+def _load_root_tree_projection(connection, view_state, *, allow_stale=False):
     """The scope's published artist tree and album count. A scope not yet published raises GalleryProjectionPending
     with the publication revision of the same snapshot; its owners (startup, scans, the watcher, saves) publish it,
     a request never does (6.5)."""

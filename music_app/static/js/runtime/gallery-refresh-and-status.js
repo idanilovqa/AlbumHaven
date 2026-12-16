@@ -1193,6 +1193,40 @@ function artistTreeStatusRevision(status = state.status) {
   return typeof revision === 'string' && revision ? revision : null;
 }
 
+// Every read of the library's whole artist tree goes through here. A scope not yet published answers pending with
+// the gallery publication it missed; the read then waits under its own key until /status reports a later
+// publication (owner, 2026-12-16: "i need proper architecture"): one request per publication, no retry loop and
+// no give-up timer. Resolves to the response, or to null while the read waits. `resume` asks again; without it the
+// status poll's own call asks again once the wait is cleared.
+async function fetchArtistTree(key, url, init, resume = null) {
+  const response = await fetchProjectionOnce(url, init);
+  if (response.status !== 503 || isDeviceCopyAnswer(response)) return response;
+  const pending = await response.clone().json().catch(() => null);
+  if (pending?.code !== 'gallery_projection_pending') return response;
+  const revision = pending.publication_revision;
+  state.ui.artistTreePublicationWaits = {
+    ...state.ui.artistTreePublicationWaits,
+    [key]: { revision: typeof revision === 'string' ? revision : null, resume },
+  };
+  return null;
+}
+
+function artistTreeAwaitsPublication(key) {
+  return Boolean(state.ui.artistTreePublicationWaits?.[key]);
+}
+
+// From the status poll: a tree read that missed an earlier publication than /status reports asks again, once.
+function resumeArtistTreeReadsAfterPublication(status = state.status) {
+  const revision = status?.gallery_publication_revision;
+  const waits = state.ui.artistTreePublicationWaits;
+  if (typeof revision !== 'string' || !revision || !waits) return;
+  const due = Object.entries(waits).filter(([, wait]) => wait.revision !== revision);
+  if (!due.length) return;
+  state.ui.artistTreePublicationWaits = Object.fromEntries(
+    Object.entries(waits).filter(([, wait]) => wait.revision === revision));
+  due.forEach(([, wait]) => wait.resume?.());
+}
+
 // Watcher changes reach the tree on their own, without reloading the gallery or an open album.
 async function refreshArtistTreeAfterInventoryMutation(revision) {
   const statusTreeRevision = artistTreeStatusRevision();
@@ -1211,15 +1245,17 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
     state.ui.pendingArtistTreeRefresh = false;
     return;
   }
-  // A gallery request in flight owns the view; the tree waits for the next poll.
+  // A gallery request in flight owns the view, and a tree waiting on a publication asks only once that lands;
+  // either way the tree waits for a later poll.
   const viewBusy = () => Boolean(state.ui.pendingViewTransition || state.ui.activeViewRequestUrl);
-  if (viewBusy()) return;
+  if (viewBusy() || artistTreeAwaitsPublication('inventory')) return;
   const viewRevision = readViewStateRevision();
   const treeUrl = buildApiUrl({ ...state.view, selected_artist: '' }, { payloadTier: 'sidebar' });
   // The purpose header marks a tree-only read; a failed read is retried by the next poll.
-  const response = await fetch(treeUrl, {
+  const response = await fetchArtistTree('inventory', treeUrl, {
     headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
   });
+  if (!response) return;
   const data = await response.json();
   if (!response.ok || !Array.isArray(data?.artists_sidebar)) {
     throw new Error(data?.error || 'Failed to load the artist tree.');
@@ -1242,17 +1278,20 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
 }
 
 // The paged root page arrives with only the tree's first rows (artists_sidebar_deferred); the whole tree
-// follows once the first screen is up, and a failed read is retried by the next status poll. A later view
-// keeps it, as it keeps any tree it was not sent.
+// follows once the first screen is up, and a failed read is retried by the next status poll (one still
+// unpublished, by the poll that reports its publication). A later view keeps it, as it keeps any tree it was
+// not sent.
 async function loadDeferredRootArtistTree() {
-  if (!state.ui.rootArtistTreeDeferred || state.ui.rootArtistTreeLoading) return;
+  if (!state.ui.rootArtistTreeDeferred || state.ui.rootArtistTreeLoading
+    || artistTreeAwaitsPublication('deferred-root')) return;
   state.ui.rootArtistTreeLoading = true;
   let data;
   try {
     const treeUrl = buildApiUrl({ ...state.view, selected_artist: '' }, { payloadTier: 'artist_tree' });
-    const response = await fetchRetryingPendingProjection(treeUrl, {
+    const response = await fetchArtistTree('deferred-root', treeUrl, {
       headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
     });
+    if (!response) return;
     data = await response.json();
     if (!response.ok || !Array.isArray(data?.artists_sidebar)) {
       throw new Error(data?.error || 'Failed to load the artist tree.');
@@ -1632,7 +1671,18 @@ async function fetchAndRender(url, push = true, options = {}) {
     markStartupFollowup('fetch_started', requestOptions, {
       endpoint: apiUrl,
     });
-    let response = await fetchGalleryViewResponse(apiUrl, controller?.signal);
+    // A request that keeps the mounted view reads only the library's tree (a selected page's root sidebar follow-up,
+    // the tree after a search): an unpublished scope waits for its publication, and the view it was asked for, if
+    // still shown, asks again then.
+    let response = retainsMountedSelectedViewState
+      ? await fetchArtistTree('view', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal },
+        () => {
+          if (readViewStateRevision() !== requestViewStateRevision) return;
+          void fetchAndRender(apiUrl, push, { ...requestOptions, retainMountedSelectedViewState: { ...state.view } })
+            .catch(() => {});
+        })
+      : await fetchGalleryViewResponse(apiUrl, controller?.signal);
+    if (!response) return false;
     const ownsInitialResponse = () => requestOwnsCurrentViewState(requestId, requestViewStateRevision);
     if (rootWindow) {
       const recovered = await recoverRootGalleryWindow(
@@ -2632,6 +2682,9 @@ async function pollStatus() {
     } else if (statusTreeRevision ? statusTreeRevision !== state.ui.appliedArtistTreeRevision : inventoryAdvanced) {
       state.ui.pendingArtistTreeRefresh = true;
     }
+    // A tree read answered pending asks again only now that a later publication is reported: the deferred root tree
+    // and the inventory tree from this poll's own calls below, a view's tree through its resume.
+    resumeArtistTreeReadsAfterPublication(normalizedStatus);
     const utility = state.utility;
     const healthChanged = knownWatcherHealth !== null
       && knownWatcherHealth !== watcherHealthRefreshSignature(normalizedStatus);

@@ -27,11 +27,14 @@ from music_app.services.metadata import (
     file_metadata_schema_is_current,
     read_metadata_for_file,
     schema_upgrade_requires_file_read,
+    sheet_image,
     stored_upgrade_changed_tags,
     upgrade_stored_file_entry,
     with_cue_album_fields,
 )
-from music_app.services.cue_program import CueProgram, decode_cue_text, parse_cue_program, resolve_cue_timeline
+from music_app.services.cue_program import (
+    CueProgram, bind_cue_program, decode_cue_text, parse_cue_program, resolve_cue_timeline,
+)
 
 
 _REMOTE_COVER_KEYS = (
@@ -96,6 +99,9 @@ def _cue_media_paths(
             continue
         if resolved not in media_paths:
             media_paths.append(resolved)
+    if not media_paths and (image := sheet_image(source_directory, program.files, supported_extensions)):
+        # A CUE sheet always wins: the folder's one image plays it, whatever its FILE line names.
+        return (image.resolve(strict=False),), bind_cue_program(program, image.name)
     return tuple(media_paths), replace(program, problems=tuple(dict.fromkeys(problems)))
 
 

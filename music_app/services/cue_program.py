@@ -255,6 +255,14 @@ def parse_cue_program(text: str, *, source_name: str) -> CueProgram:
     )
 
 
+def bind_cue_program(program: CueProgram, file_name: str) -> CueProgram:
+    """A one-file sheet played by ``file_name`` instead of the file its FILE line names (an image renamed after
+    the sheet was written): its tracks take that file as their source."""
+    [source_ref] = program.files
+    return replace(program, files=(file_name,), tracks=tuple(
+        replace(track, source_ref=file_name) if track.source_ref == source_ref else track for track in program.tracks))
+
+
 def resolve_cue_timeline(program: CueProgram, *, media_frames: Mapping[str, int]) -> CueProgram:
     """Attach exclusive segment ends using decoded per-source frame counts."""
     problems = list(program.problems)

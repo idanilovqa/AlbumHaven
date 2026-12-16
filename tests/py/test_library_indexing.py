@@ -2028,6 +2028,48 @@ def test_discover_cue_sources_rejects_uncontained_missing_and_unsupported_media(
     assert str(tmp_path) not in " ".join(candidate.program.problems)
 
 
+_RENAMED_SHEET = (
+    'PERFORMER "Sheet Artist"\nTITLE "Sheet Album"\nFILE "{name}" WAVE\n'
+    '  TRACK 01 AUDIO\n    TITLE "First"\n    INDEX 01 00:00:00\n'
+    '  TRACK 02 AUDIO\n    TITLE "Second"\n    INDEX 01 00:10:00\n'
+)
+
+
+@pytest.mark.parametrize("sheet_name", ["Concert.cue", "Concert.flac.cue"])
+def test_a_sheet_whose_file_line_names_no_file_plays_the_folders_one_image(tmp_path, sheet_name):
+    # A CUE sheet always wins: an image renamed after its sheet was written still plays as the sheet's tracks.
+    from music_app.services.library_indexing import discover_cue_sources
+
+    image = tmp_path / "Concert.flac"
+    image.write_bytes(b"synthetic audio")
+    sheet = tmp_path / sheet_name
+    sheet.write_text(_RENAMED_SHEET.format(name="Concert.by.uploader.flac"), encoding="utf-8")
+    (tmp_path / "rip.log").write_text("log", encoding="utf-8")
+
+    [candidate] = discover_cue_sources(tmp_path, [sheet], metadata_by_path={str(image): {"duration_seconds": 20}},
+                                       supported_extensions={".flac"})
+
+    assert candidate.media_paths == (image.resolve(),)
+    assert candidate.program.problems == ()
+    assert candidate.program.files == ("Concert.flac",)
+    assert [(track.source_ref, track.start_frame, track.end_frame) for track in candidate.program.tracks] == [
+        ("Concert.flac", 0, 750), ("Concert.flac", 750, 1500)]
+
+
+def test_a_sheet_whose_file_line_names_no_file_never_guesses_between_two_images(tmp_path):
+    from music_app.services.library_indexing import discover_cue_sources
+
+    for name in ("Concert.flac", "Encore.flac"):
+        (tmp_path / name).write_bytes(b"synthetic audio")
+    sheet = tmp_path / "Concert.cue"
+    sheet.write_text(_RENAMED_SHEET.format(name="Concert.by.uploader.flac"), encoding="utf-8")
+
+    [candidate] = discover_cue_sources(tmp_path, [sheet], supported_extensions={".flac"})
+
+    assert candidate.media_paths == ()
+    assert any("missing" in problem.lower() for problem in candidate.program.problems)
+
+
 def test_discover_cue_sources_reads_embedded_text_from_existing_metadata(tmp_path):
     from music_app.services.library_indexing import discover_cue_sources
 

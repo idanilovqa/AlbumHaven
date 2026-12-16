@@ -1,5 +1,5 @@
 from __future__ import annotations
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Set as AbstractSet
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -339,12 +339,26 @@ def read_tags(path: Path) -> dict[str, object]:
             data.setdefault(key, value)
         return data
     except Exception:
-        return _apev2_tags(handle, path)
+        data = _apev2_tags(handle, path)
+        if handle is not None and path.suffix.casefold() == ".wv":
+            data.update(_wavpack_stream(handle))
+        return data
     finally:
         if view is not None:
             view.close()  # non-owning: the handle stays open until the line below
         if handle is not None:
             handle.close()
+
+
+def _wavpack_stream(handle) -> dict[str, object]:
+    """The duration and codec of a WavPack file mutagen could not read (a rate outside its table)."""
+    from music_app.services.wavpack_stream import wavpack_length
+
+    try:
+        length = wavpack_length(handle)
+    except OSError:
+        return {}
+    return {"duration_seconds": int(length), "codec": "WavPack"} if length else {}
 
 
 def _apev2_tags(handle, path: Path) -> dict[str, object]:
@@ -926,12 +940,27 @@ def known_cue_sheets(sheets_by_folder: Mapping[str, tuple[Path, ...]]) -> Iterat
         _KNOWN_CUE_SHEETS.reset(token)
 
 
+def sheet_image(sheet_folder: Path, file_refs: tuple[str, ...], audio_extensions: AbstractSet[str]) -> Path | None:
+    """The audio file a one-file CUE sheet plays when its FILE line names no file in its folder (the image was
+    renamed after the sheet was written): the folder's only audio file. A CUE sheet always wins over its image,
+    so such a sheet still gives the image its tracks; with no audio file or several, it plays nothing."""
+    if len(file_refs) != 1 or (sheet_folder / Path(file_refs[0].replace("\\", "/")).name).is_file():
+        return None
+    try:
+        found = [item for item in sheet_folder.iterdir()
+                 if item.suffix.casefold() in audio_extensions and item.is_file()]
+    except OSError:
+        return None
+    return found[0] if len(found) == 1 else None
+
+
 def cue_album_tags(path: Path) -> dict[str, list[str]]:
     """Album tags a CUE sheet in the same folder gives the audio file it plays.
 
     Image rips (one FLAC/APE/WAV per disc) usually carry the artist, album, date and genre only
-    in the .cue, not in the audio file. Returns {} when no CUE sheet here names this file.
+    in the .cue, not in the audio file. Returns {} when no CUE sheet here plays this file (``sheet_image``).
     """
+    from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS
     from music_app.services.cue_program import decode_cue_text, parse_cue_program
 
     listed = (_KNOWN_CUE_SHEETS.get() or {}).get(str(path.parent))
@@ -954,7 +983,7 @@ def cue_album_tags(path: Path) -> dict[str, list[str]]:
         plays_file = any(
             Path(str(reference).replace("\\", "/")).name.casefold() == path.name.casefold()
             for reference in program.files
-        )
+        ) or sheet_image(sheet.parent, program.files, {*LIBRARY_AUDIO_EXTENSIONS, path.suffix.casefold()}) == path
         if not plays_file:
             continue
         remarks = {

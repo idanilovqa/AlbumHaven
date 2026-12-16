@@ -55,9 +55,11 @@ export async function removeSeriesTreeSeries() {
   if (left !== 0) throw new Error(`${left} Series Tree Performance rows were left behind.`);
 }
 
-// Decides the first SERIES_TREE_ALBUMS undecided visible albums by key on a release group each, and
-// links them into the series and lists; returns the seeded series, largest first per kind.
-export async function seedSeriesTreeSeries() {
+// Decides the first `albums` undecided visible albums by key on a release group each, and links them into
+// `series` series of five and `lists` lists of 100; returns the seeded series, largest first per kind. The
+// defaults are the performance target's library; a functional case seeds a few series on its small library.
+export async function seedSeriesTreeSeries({ albums = SERIES_TREE_ALBUMS, series: seriesCount = SERIES_TREE_SERIES,
+  lists = SERIES_TREE_LISTS } = {}) {
   await removeSeriesTreeSeries();
   const decided = Number(await executeFixtureSql(`
     with picked as (
@@ -67,7 +69,7 @@ export async function seedSeriesTreeSeries() {
         and not exists (select 1 from library.local_album_musicbrainz_releases decided
                         where decided.library_id = albums.library_id and decided.album_key = albums.album_key)
         and exists (select 1 from library.local_tracks tracks where tracks.album_id = albums.id)
-      order by albums.album_key limit ${SERIES_TREE_ALBUMS}
+      order by albums.album_key limit ${albums}
     ), groups as (
       insert into integration.musicbrainz_release_groups (mbid, title, first_release_date, refreshed_at)
       select md5('series-tree-rg-' || album_key)::uuid, '${PREFIX} ' || n, (1970 + n % 50)::text, now()
@@ -75,10 +77,10 @@ export async function seedSeriesTreeSeries() {
     ), series as (
       insert into integration.musicbrainz_series (mbid, name, series_type, member_count, refreshed_at)
       select md5('series-tree-series-' || s)::uuid, '${PREFIX} Series ' || lpad(s::text, 3, '0'),
-             'Release group series', null, now() from generate_series(1, ${SERIES_TREE_SERIES}) s
+             'Release group series', null, now() from generate_series(1, ${seriesCount}) s
       union all
       select md5('series-tree-list-' || s)::uuid, '${PREFIX} List ' || lpad(s::text, 2, '0'),
-             'Release group series', 100, now() from generate_series(1, ${SERIES_TREE_LISTS}) s
+             'Release group series', 100, now() from generate_series(1, ${lists}) s
       returning mbid
     ), decisions as (
       insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,
@@ -88,16 +90,16 @@ export async function seedSeriesTreeSeries() {
       returning 1
     )
     select count(*) from decisions where (select count(*) from series) > 0`));
-  if (decided !== SERIES_TREE_ALBUMS) throw new Error(`Seeded ${decided} decided albums, not ${SERIES_TREE_ALBUMS}.`);
+  if (decided !== albums) throw new Error(`Seeded ${decided} decided albums, not ${albums}.`);
   await executeFixtureSql(`
     with picked as (
       select groups.mbid, row_number() over (order by groups.title collate "C") - 1 as n
       from integration.musicbrainz_release_groups groups where groups.title like '${PREFIX} %')
     insert into integration.musicbrainz_release_group_series (release_group_mbid, series_mbid, ordering_number,
       ordering_key)
-    select mbid, case when n < ${SERIES_TREE_SERIES * 5}
+    select mbid, case when n < ${seriesCount * 5}
                       then md5('series-tree-series-' || (1 + n / 5))::uuid
-                      else md5('series-tree-list-' || (1 + (n - ${SERIES_TREE_SERIES * 5}) / 100))::uuid end,
+                      else md5('series-tree-list-' || (1 + (n - ${seriesCount * 5}) / 100))::uuid end,
            (1 + n % 100)::text, 1 + n % 100
     from picked`);
   return {
@@ -105,7 +107,7 @@ export async function seedSeriesTreeSeries() {
     firstSeries: `${PREFIX} Series 001`,
     largestList: { mbid: await executeFixtureSql("select md5('series-tree-list-1')::uuid::text"), name: `${PREFIX} List 01`, count: 100 },
     largestSeries: { mbid: await executeFixtureSql("select md5('series-tree-series-1')::uuid::text"), name: `${PREFIX} Series 001`, count: 5 },
-    rows: SERIES_TREE_SERIES + SERIES_TREE_LISTS,
+    rows: seriesCount + lists,
   };
 }
 

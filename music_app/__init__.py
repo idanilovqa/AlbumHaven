@@ -907,6 +907,11 @@ def create_asgi_app():
 
         # Owners registered in music_app.worker.kinds run in the worker process in worker mode, not here.
         web_hosts_background = web_runs_background(runtime.config)
+        if not web_hosts_background and str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+            from music_app.services.library_scan_job import SCAN_RUNS_IN_WORKER_KEY, WorkerScanControl
+
+            # Slice 4: the worker runs library scans; web queues them and shows the fields the worker announces.
+            runtime.library_state[SCAN_RUNS_IN_WORKER_KEY] = WorkerScanControl(runtime.config, runtime.logger)
         # Case 64: the Loose Tracks store's start-up owner (a build only when start-up preparation needs it).
         from music_app.services.loose_track_store import LooseTrackStoreOwner
 
@@ -1541,7 +1546,8 @@ def create_asgi_app():
                 INVENTORY_REVISION_ANNOUNCEMENT,
                 apply_inventory_revision_announcement,
             )
-            from music_app.services import problematic_index
+            from music_app.services import library_scan_job, problematic_index
+            from music_app.services.state import _CACHE_LOCK as state_cache_lock
             from music_app.worker import ROLES, build_runner
 
             # In-process mode hosts every lane here; worker mode records web's version and heartbeat (the worker
@@ -1550,6 +1556,8 @@ def create_asgi_app():
                 INVENTORY_REVISION_ANNOUNCEMENT: apply_inventory_revision_announcement(
                     runtime.library_state, runtime.config),
                 **problematic_index.web_announcements(runtime.config),
+                **library_scan_job.web_announcements(runtime.library_state, runtime.config, state_cache_lock,
+                                                     runtime.logger),
             }
             try:
                 runner = build_runner(runtime.config, mode="inprocess" if web_hosts_background else "web",

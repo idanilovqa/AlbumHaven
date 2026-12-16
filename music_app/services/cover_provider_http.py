@@ -31,6 +31,8 @@ except ImportError:
     certifi = None
 
 _HTTP_TRACE_LOCAL = threading.local()
+_HTTP_SSL_CONTEXT: ssl.SSLContext | None = None
+_HTTP_SSL_CONTEXT_LOCK = threading.Lock()
 # Shortest gap between two requests to one provider, shared by every album the
 # cover lookup searches at once. Apple's search has answered ~22 requests a minute
 # without refusing; Deezer allows 50 requests every 5 seconds; Bandcamp answered
@@ -67,6 +69,20 @@ def _log_verbose(logger, *args) -> None:
 
 
 def _http_ssl_context() -> ssl.SSLContext:
+    """The one context every cover request shares. Loading the CA bundle takes 0.1-0.5 s on a CI
+    runner and up to 2 s on Windows, so it is built once per process; an SSLContext is safe to
+    share between threads."""
+    global _HTTP_SSL_CONTEXT
+    context = _HTTP_SSL_CONTEXT
+    if context is None:
+        with _HTTP_SSL_CONTEXT_LOCK:
+            context = _HTTP_SSL_CONTEXT
+            if context is None:
+                context = _HTTP_SSL_CONTEXT = _build_http_ssl_context()
+    return context
+
+
+def _build_http_ssl_context() -> ssl.SSLContext:
     if certifi is not None:
         try:
             return ssl.create_default_context(cafile=certifi.where())

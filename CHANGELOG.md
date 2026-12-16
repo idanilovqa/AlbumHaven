@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.12.131 - 2026-12-16
+
+- CI only, no change to the app: the functional E2E shard packer is now stable. Adding or removing a case moves no other case and no shard is renamed; moving cases takes an explicit rebalance or full repack. Its timing weights are re-measured from five recent green main runs, so each shard's estimate now matches its measured time within about a minute and a half (it was about 10 to 14 minutes too high). The shard assignment itself is unchanged.
+
+## 0.12.130 - 2026-12-16
+
+- Background work out of the server process, slice 4 (part 1), off by default: with `ALBUM_HAVEN_BACKGROUND_MODE=worker`, a library scan, a root change's rescan and the scan cancel run in the worker process, which reports the scan's progress to web as it runs; web keeps its own copy of the library for now. The default (`inprocess`) mode is unchanged.
+
+## 0.12.129 - 2026-12-16
+
+- CI only, no change to the app: Heavy Regression Gates can now repeat a diagnosis run inside one job. With `--repeat N` (1 to 10), the focused gate runs its cases and targets N times, each in its own process with its own results, and the new `android-update` gate repeats the Android update test on one emulator; `--installed <ref>` picks the build it updates from. Any failed repetition fails the job. Repeats now go through the dispatch helper and its run cap instead of push-triggered workflow files.
+
+## 0.12.128 - 2026-12-16
+
+- Tests only, no change to the app: the expired-session check (FTC-PERMISSIONS-007) now leaves the signed-in gallery before it expires the session. The open gallery's status poll could get the 401 first and send the page to the login screen, cancelling the test's own request for the account page. No assertion, budget or timeout changed.
+
+## 0.12.127 - 2026-12-16
+
+- Tests only, no change to the app: the slow-test report test now asks a quarter second past the 60-second threshold. A start time plus 60 s minus that start time can round to just under 60 s, so the report sometimes came back empty and the test failed for nothing.
+
+- Tests only, no change to the app: the bounded-interaction filesystem counter no longer charges the slow-test watchdog's work to the interaction it measures. Once a test ran for 60 s, the watchdog printed its stack, which stats every source file in it, and two production-size contracts counted those stats: 16 and 13 of them on the watchdog thread, on a machine where the tests take 99 s and 120 s. The counter already ignored the event-loop watchdog this way. No budget changed.
+
+## 0.12.120 - 2026-12-15
+
+- A seek while the network is gone now moves the song to the new place even if the song was still waiting to reopen at an earlier place. Before, if the connection dropped while a song was starting and you then paused and sought far ahead, the head showed the new place, but when the network came back and you pressed Play, the song reopened at the old place or stayed silent. Now the waiting song opens at the place you sought to. Preparing a new connection also no longer drops a song that is waiting for it.
+
+## 0.12.118 - 2026-12-15
+
+- Cover lookups no longer rebuild their HTTPS certificate settings for every request: each app process loads the certificate bundle once and every cover provider request and remote image download reuses it. Loading it took 0.1-0.5 s per request on a CI runner and up to 2 s on Windows. Certificate checks are unchanged: the same certificate bundle, host-name check and verification mode.
+
 ## 0.12.117 - 2026-12-15
 
 - Gallery cards that overlap while you pinch to change their size now pass behind or over one another whole. Before, the problem alert, source icons and release year of a card behind could show through the card in front of it, and pieces of two cards looked cut into each other. A card whose alert is expanded still comes in front of its neighbours.

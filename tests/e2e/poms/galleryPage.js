@@ -1697,6 +1697,30 @@ export class GalleryPage extends BasePage {
     });
   }
 
+  // The browser's own record of when it painted the first of `sources` (gallery covers carry elementtiming), in ms
+  // after navigation start: { url, renderTime } or null.
+  async readFirstGalleryCoverPaint(sources) {
+    // parity-check: allow-read-only-measurement-evaluate -- reads the browser's buffered element paint timings
+    return this.page.evaluate((coverSources) => new Promise((resolve) => {
+      if (!PerformanceObserver.supportedEntryTypes?.includes('element')) {
+        resolve(null);
+        return;
+      }
+      const entries = [];
+      const observer = new PerformanceObserver((list) => entries.push(...list.getEntries()));
+      observer.observe({ type: 'element', buffered: true });
+      setTimeout(() => {
+        entries.push(...observer.takeRecords());
+        observer.disconnect();
+        const [first] = entries
+          .filter((entry) => entry.identifier === 'gallery-cover' && entry.renderTime > 0
+            && coverSources.includes(entry.url))
+          .sort((left, right) => left.renderTime - right.renderTime);
+        resolve(first ? { url: new URL(first.url).pathname, renderTime: Math.round(first.renderTime) } : null);
+      }, 50);
+    }), sources);
+  }
+
   async waitForRootGalleryBoundaryProgress(previous, options = {}) {
     const timeout = Math.min(5000, (options.deadline ?? Date.now() + 5000) - Date.now());
     if (timeout <= 0) throw new Error('Root gallery boundary exceeded its original deadline.');

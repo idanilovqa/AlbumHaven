@@ -28,7 +28,7 @@ def database():
     name = isolatedPostgres._database_name(setup)
     if not (
         name.startswith("album_haven_ci_mrverify_")
-        or re.fullmatch(r"album_haven_ci_py_contract_[0-9]+_[0-9]+", name)
+        or re.fullmatch(r"album_haven_ci_py_contract_[0-9]+_[0-9]+(?:_w[0-9]+)?", name)
     ):
         raise RuntimeError("Requires an owned Appearance verification or CI persistent-contract database")
     lock = isolatedPostgres.IsolatedDatabaseOwnershipLock(database_url=setup)

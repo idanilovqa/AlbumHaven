@@ -721,6 +721,43 @@ for (const scrollTop of [0, 840]) {
   });
 }
 
+test('an anchor restored while a phone page hides the gallery books no visual phase', () => {
+  const { context, scrollEl, containerEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  const visibleRect = scrollEl.getBoundingClientRect;
+  scrollEl.scrollTop = 700;
+  context.__albumTitleButtons = [context.createAlbumTitleButton(
+    'anchor-album', { top: -53, bottom: 37 }, 'artist:all:Anchor Artist:0', 'Anchor Album', '2001',
+  )];
+  const anchor = virtualGrid.captureScrollAnchor();
+  assert.equal(anchor.offsetTop, -53);
+
+  // display:none behind the album page: no box, scrollTop reads 0 and ignores writes.
+  let hidden = true;
+  Object.defineProperty(scrollEl, 'scrollTop', {
+    configurable: true,
+    get: () => (hidden ? 0 : 700),
+    set: () => {},
+  });
+  scrollEl.getBoundingClientRect = () => ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 });
+  context.__albumTitleButtons = [context.createAlbumTitleButton(
+    'anchor-album', { top: 0, bottom: 0 }, 'artist:all:Anchor Artist:0', 'Anchor Album', '2001',
+  )];
+  virtualGrid.restoreScrollAnchor(anchor);
+
+  assert.ok(!containerEl.style.translate, 'zero hidden offsets must not shift the gallery content');
+  assert.equal(virtualGrid._scrollAnchorVisualPhase, 0);
+
+  hidden = false;
+  scrollEl.getBoundingClientRect = visibleRect;
+  context.__albumTitleButtons = [context.createAlbumTitleButton(
+    'anchor-album', { top: -53, bottom: 37 }, 'artist:all:Anchor Artist:0', 'Anchor Album', '2001',
+  )];
+  virtualGrid.restoreScrollAnchor(anchor);
+  assert.ok(!containerEl.style.translate);
+  assert.equal(scrollEl.scrollTop, 700);
+});
+
 test('visible cover priming promotes scheduler work discovered after transient layout', () => {
   const { context, scrollEl } = createRuntimeContext();
   Object.setPrototypeOf(scrollEl, context.HTMLElement.prototype);
@@ -9128,4 +9165,38 @@ test('desktop artist-tree toggled again mid-motion restores the DOM before captu
   assert.ok(restoredWhenCaptured.length > 0);
   assert.ok(restoredWhenCaptured.every(Boolean));
   assert.notEqual(grid._pinchPreview, first);
+});
+
+test('a resize at the top of the gallery renders its new layout once, and further down keeps its card', () => {
+  // SEARCH-SCAN-001P: revealing a search result resized the grid at the top and rendered the new layout a second
+  // time to restore an anchor that had nothing above it to shift.
+  const { context, scrollEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  const calls = [];
+  virtualGrid.captureScrollAnchor = () => {
+    calls.push('capture');
+    return { albumKey: 'visible-release', scrollTop: scrollEl.scrollTop };
+  };
+  virtualGrid.recalculate = () => { calls.push('recalculate'); };
+  virtualGrid.render = () => { calls.push('render'); };
+  virtualGrid.scheduleMeasureRows = () => { calls.push('measure'); };
+  virtualGrid.measureRenderedRows = () => {};
+  virtualGrid.stabilizeScrollAfterMeasurement = anchor => { calls.push(`stabilize:${anchor.albumKey}`); };
+
+  scrollEl.scrollTop = 0;
+  virtualGrid.onResize();
+  assert.deepEqual(calls, ['recalculate', 'render', 'measure']);
+
+  calls.length = 0;
+  scrollEl.scrollTop = 3600;
+  virtualGrid.onResize();
+  assert.deepEqual(calls, [
+    'capture',
+    'recalculate',
+    'render',
+    'measure',
+    'stabilize:visible-release',
+    'render',
+    'stabilize:visible-release',
+  ]);
 });

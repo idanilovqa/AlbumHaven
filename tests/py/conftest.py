@@ -1,4 +1,5 @@
 import ctypes
+import gc
 from ctypes import wintypes
 import ipaddress
 import json
@@ -17,6 +18,10 @@ from urllib.parse import urlparse
 import pytest
 
 from tests.e2e.support import localPostgresGuard
+from tests.py import slow_test_report, xdist_workers
+
+# Before anything reads them: an xdist worker's Postgres targets are its own.
+xdist_workers.apply_worker_environment()
 
 # Before any test or app module can connect: a local run reaches only a throwaway cluster it names.
 if not localPostgresGuard.is_github_actions():
@@ -341,7 +346,17 @@ def _activate_pytest_session_temp(config: pytest.Config) -> Path:
     return session_temp
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None):
+    slow_test_report.begin(item.nodeid)
+    try:
+        yield
+    finally:
+        slow_test_report.end()
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    slow_test_report.start(os.dup(sys.stderr.fileno()))
     config.addinivalue_line(
         "markers",
         "lastfm_loopback_transport(provider_fixture): allow the named fixture-owned loopback Last.fm provider only",
@@ -381,6 +396,18 @@ def pytest_configure(config: pytest.Config) -> None:
     )
 
 
+def pytest_collection_finish(session: pytest.Session) -> None:
+    # Each pytest process holds about 525,000 objects after collection (imports and the collected
+    # tests), and every full garbage collection rescanned them all. On a three-worker CI shard those
+    # passes paused a worker for up to 1.5 s, about 2.9 s within one 3 s window, inside tests with
+    # tight time budgets (test_automatic_http_request_uses_remaining_budget failed so in run
+    # 49631361673). Freezing them once moves them out of every later collection: on shard 8/8 the
+    # longest pause fell to 0.7 s and the time spent paused in tests by about two thirds
+    # (run 49664735671). Nothing collected later is frozen, so test data is still collected.
+    gc.collect()
+    gc.freeze()
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     from tests.py import pytest_shards
 
@@ -397,6 +424,9 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     deselected = [item for item in items if owners[units[item]] != index]
     config.hook.pytest_deselected(items=deselected)
     items[:] = [item for item in items if owners[units[item]] == index]
+    workers = int(getattr(config, "workerinput", {}).get("workercount", 1))
+    order = pytest_shards.worker_order([units[item] for item in items], weights, workers)
+    items[:] = [items[position] for position in order]
 
 
 @pytest.hookimpl(trylast=True)
@@ -437,6 +467,7 @@ def _cleanup_generated_pytest_root(config: pytest.Config) -> None:
 @pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     _report_pytest_cleanup("phase-sessionfinish-start")
+    xdist_workers.merge_worker_evidence()
     _cleanup_generated_pytest_root(session.config)
     _report_pytest_cleanup("phase-sessionfinish-end")
 

@@ -1,5 +1,89 @@
 # Changelog
 
+## 0.12.117 - 2026-12-15
+
+- Gallery cards that overlap while you pinch to change their size now pass behind or over one another whole. Before, the problem alert, source icons and release year of a card behind could show through the card in front of it, and pieces of two cards looked cut into each other. A card whose alert is expanded still comes in front of its neighbours.
+
+## 0.12.116 - 2026-12-15
+
+- The Android app no longer keeps showing the previous build's pages after a deploy. It still opens its saved copy at once, but when the server's first data names a newer build, the app drops pages saved under older builds and reloads the screen once from the server, which saves the new page. Before, the Home page the app opens on a start was replaced only once it was a week old, so a deploy could stay invisible in the app for up to seven days, even after force-stopping it.
+
+## 0.12.115 - 2026-12-15
+
+- On a phone, the Hoard and New Arrival badges on Album Details sit on the cover's top-left corner, as they do on the web, instead of its bottom-left.
+
+## 0.12.112 - 2026-12-15
+
+- Tests only, no change to the app: each pytest process now freezes what test collection leaves alive (about 525,000 objects) before the first test, so full garbage collections no longer rescan them. On a three-worker CI shard those collections paused a worker for up to 1.5 s, and up to 2.9 s within three seconds, inside tests with tight time budgets; the cover lookup test that checks a request uses its remaining 3-second budget failed once that way. With the freeze the longest pause fell to 0.7 s, and the time tests spent paused by about two thirds. No budget, timeout or assertion changed.
+
+## 0.12.111 - 2026-12-15
+
+- A library scan now splits a track artist tag into separate artists by the same rule a tag edit and the track display already use. "Transatlantic; Neal Morse" on a Transatlantic album credits Transatlantic and Neal Morse, not one artist named "Transatlantic; Neal Morse"; "Owner feat. Guest" and "Owner / Guest" split only when Owner is the album artist; repeated names are credited once. A tag with several separate values keeps them in order. Albums already in the library change only when their files are read again (a changed file, an artist tag edit, or a Full Rescan); nothing is rewritten on update.
+
+## 0.12.106 - 2026-12-15
+
+- Two background checks no longer look past this library's own database on its Postgres server. A waiting Ignore no longer stays unstarted while some other database on the same server holds a lock with the same key; the "stuck" clock starts as soon as this library is free. Loose Tracks no longer re-reads tracks at the next start because a transaction was open in another database while the store was built. Production keeps one Album Haven database per server, so this mattered on servers that hold more than one database, such as test servers or a production copy kept beside production.
+
+## 0.12.105 - 2026-12-15
+
+- Tests only, no change to the app: the selected-artist performance test that counts gallery requests during an artist selection now waits, when the app's start-up work is still running, until it finishes and then loads the library again before it starts. It shares its app with the stale-projection test before it. When that test failed early, it skipped its own wait for the projection rebuild, so the rebuild was still running here, and the gallery refresh that follows a rebuild landed in the measured selection as a second request.
+
+## 0.12.101 - 2026-12-15
+
+- CI only, no change to the app: the pull-request pipeline runs the Python tests in eight shards of three parallel pytest workers each, instead of twelve one-at-a-time shards, so the suite can grow without adding shards. Each worker after the first has a Postgres server of its own (a copy of the job's migrated databases on its own port) and its own cluster for the dedicated empty-database tests, because locks, the snapshot horizon and autovacuum are shared across a server. Measured on run 49520644147, the slowest job took 10.0 minutes. Every test still runs exactly once, none runs serially, and no timeout or time budget changed. A test still running after 60 seconds is now named with its stack by a report that cannot crash the test process, in place of faulthandler's timed every-thread dump; faulthandler still reports real crashes.
+
+## 0.12.100 - 2026-12-15
+
+- Tests only, no change to the app: the Album Details test that marks an album as a version now waits after enlarging the window until the gallery has finished re-laying out its cards before it right-clicks a card. That re-layout happens a moment after the window changes size and shifts the gallery's scroll position, and any scroll closes an open context menu. When the test was faster than the re-layout, the menu it had just opened closed again, and the test failed after waiting three minutes for "Mark as a version".
+
+## 0.12.99 - 2026-12-15
+
+- Tests only, no change to the app: the Android shell's handshake smoke test now keeps only the app's answer to its own handshake. Before, a playback or update event that the app sent right after the answer could replace it before the test read it, so the test failed now and then with "No value for ok".
+
+## 0.12.98 - 2026-12-15
+
+- Searching for an artist while a scan runs no longer stalls the page as long. Each search used to copy the whole Artist Tree twice, once when the search started and again when it was cleared, so the browser had to clean up several megabytes of copies, sometimes in the middle of the next search. On a library with about 6,300 artists, each search allocated about 1.3 MB instead of about 0.5 MB. The search now keeps the tree it saved and gives it back as it was. A search that ends on an artist missing from that tree still puts the artist at the top of the restored tree.
+
+## 0.12.97 - 2026-12-15
+
+- Tests only, no change to the app: the phone tests' shared wheel-scroll step now waits until the gallery, album or cover area has actually scrolled and come to rest before the test reads its position. Before, the test could read the position before the browser had applied the scroll. That made the Artist Tree Back test fail now and then with a scroll position of 0.
+
+## 0.12.96 - 2026-12-15
+
+- Showing a search result no longer lays out the gallery an extra time. When the gallery reappeared at the top of a new result, it laid out the whole page a third time to keep the top card in place, even though at the top there is nothing above that card to shift. That extra pass cost about 40 ms each time on a slow computer, more during a scan. Resizing the window while scrolled down still keeps the card you were looking at in place.
+
+## 0.12.95 - 2026-12-15
+
+- The cover lookup's artist-website step now uses the configured MusicBrainz address (`MUSICBRAINZ_BASE_URL`) and web-search addresses (`BING_SEARCH_BASE_URL`, `DUCKDUCKGO_SEARCH_BASE_URL`), the same ones the other cover providers already use. Genius album discovery does too. Before, these steps always called musicbrainz.org, bing.com and duckduckgo.com, ignoring a self-hosted MusicBrainz mirror. With the default settings nothing changes.
+
+## 0.12.94 - 2026-12-14
+
+- Android: playing a long or hi-res track no longer holds it in the app's memory. Audio as it arrives is written to the device's track cache and read back a little at a time, for seeks inside it and for replays, instead of being held whole in memory (up to 64 MB per track, plus copies to cache and replay it), which could run the app out of memory on phones with smaller limits. Seeking, quality switches, offline playback and track changes work as before.
+
+## 0.12.93 - 2026-12-14
+
+- CI (Android): before the API 29 tests, the emulator's heap is checked and logged. One emulator boot gave every process a 16 MB heap instead of 512 MB, and PlaybackNotificationTest ran out of memory. The check reads the heap setting and the heap a started process actually received. If either is wrong, it restarts the emulator's framework with the right setting; if that does not fix it, the step fails with a clear message.
+
+## 0.12.91 - 2026-12-15
+
+- CI only, no change to the app: the Python test job now copies its second, pristine test database from the first one instead of running every migration again. The copy takes 2–4 seconds instead of 32–39. The copy must carry exactly this checkout's migration ledger, and it passes the same privilege probes. Before switching, a proof run compared a copied database with a fully migrated one: schema, privileges, default privileges, owners, sequences and row counts matched on every shard, and the migration-owned rows differed only in the time each migration ran.
+
+## 0.12.90 - 2026-12-14
+
+- Phone: going Back from an album to the gallery now returns to exactly the place you left. Occasionally it came back about 50 pixels off and stayed that way until you scrolled.
+
+## 0.12.89 - 2026-12-14
+
+- CI only, no change to the app: the pull-request pipeline runs the Python tests in twelve shards instead of ten, so no shard's job reaches the 15-minute limit. One shard on main took 15 min 15 s after the move to ten shards. Each test file's weight is now its slowest time across eleven measured runs, so each shard holds about 9.8 minutes of tests plus at most 3.3 minutes of setup. Every test still runs on exactly one shard, and no timeout or time budget changed.
+
+## 0.12.88 - 2026-12-14
+
+- Diagnostics only, no change to how saves behave: the Edit Tags save-timings log line now also reports garbage-collector pauses (full passes and their milliseconds) during the save and in the step they fell in, so the slow first save after start (FTC-TAGS-031P) can be traced to its cause.
+
+## 0.12.87 - 2026-12-14
+
+- Tests only, no change to the app: the album-source cases (FTC-ALBUM-DETAILS-023 and the other cases in that file) no longer time out at random while they wait for the cover pass after a full rescan. The test marks every other album as recently searched, so the rescan searches only the case's own albums. The test app's start-up seed now keeps those marks; this change writes them once the app has started, and also marks the albums the rescan adds from files already on disk, keyed from their files with the app's own reader. Before, the rescan searched those albums at the test provider's pace of about 3 seconds each. After each rescan, the case fails and names any other album the cover pass searched. The wait time is unchanged.
+
 ## 0.12.86 - 2026-12-14
 
 - Artist relations: a quick scan that ends while another part of the app is rebuilding the artist relations no longer reports the relations step as finished. The scan used to overwrite that step's progress and mark the relations ready, so the Library status page could show them done while the rebuild was still running, and the open page could miss the refresh when the rebuild did finish. The scan now leaves the step to the rebuild, including when the relations were set aside for a rebuild while the scan was still running.

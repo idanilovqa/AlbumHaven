@@ -3976,6 +3976,55 @@ test('mounted gallery checkpoints wait for the final unchanged virtual-grid meas
   }
 });
 
+test('after a resize the gallery settles only once the grid has laid out and measured its current width', async () => {
+  const moduleUrl = pathToFileURL(path.join(repoRoot, 'tests/e2e/poms/galleryPage.js')).href;
+  const { hasSettledVirtualGalleryMeasurement } = await import(moduleUrl);
+  class FakeElement {}
+  const gallery = new FakeElement();
+  Object.assign(gallery, { scrollTop: 3258, clientWidth: 1164 });
+  const originalDocument = globalThis.document;
+  const originalHTMLElement = globalThis.HTMLElement;
+  const originalDiagnostics = globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__;
+  globalThis.HTMLElement = FakeElement;
+  globalThis.document = { querySelector: () => gallery };
+  // FTC-GALLERY-032: the earlier layout at 924 px is settled at the old scroll position; the viewport grew since.
+  const grid = {
+    latestScroll: { renderGeneration: 4, renderRafOwner: 12, scrollTop: 3258 },
+    latestRender: { renderGeneration: 4, renderRafOwner: 12, viewportTop: 3258 },
+    latestMeasurement: { changed: false, renderGeneration: 4, scrollTop: 3258 },
+    lastByType: {
+      'resize-applied': { sequence: 20, layoutWidth: 920 },
+      'measure-completed': { sequence: 21, changed: false },
+    },
+  };
+  globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__ = grid;
+  const args = { galleryScrollSelector: '#albums-scroll', atCurrentWidth: true };
+
+  try {
+    assert.equal(hasSettledVirtualGalleryMeasurement({ galleryScrollSelector: '#albums-scroll' }), true,
+      'Without the option only the latest measurement counts.');
+    assert.equal(hasSettledVirtualGalleryMeasurement(args), false,
+      'The layout at the old width is not the settled gallery: its scroll move is still to come.');
+    grid.lastByType['resize-applied'] = { sequence: 30, layoutWidth: 1160 };
+    assert.equal(hasSettledVirtualGalleryMeasurement(args), false,
+      'A layout at the new width that has not been measured since is not settled.');
+    Object.assign(gallery, { scrollTop: 2399 });
+    grid.lastByType['measure-completed'] = { sequence: 31, changed: false };
+    Object.assign(grid.latestScroll, { scrollTop: 2399 });
+    Object.assign(grid.latestRender, { viewportTop: 2399 });
+    Object.assign(grid.latestMeasurement, { scrollTop: 2399 });
+    assert.equal(hasSettledVirtualGalleryMeasurement(args), true,
+      'Laid out and measured at the current width, at the scroll position that layout moved to.');
+  } finally {
+    if (originalDocument === undefined) delete globalThis.document;
+    else globalThis.document = originalDocument;
+    if (originalHTMLElement === undefined) delete globalThis.HTMLElement;
+    else globalThis.HTMLElement = originalHTMLElement;
+    if (originalDiagnostics === undefined) delete globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__;
+    else globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__ = originalDiagnostics;
+  }
+});
+
 test('gallery scroll boundary settles only with current matching virtual-grid diagnostics', async () => {
   const moduleUrl = pathToFileURL(path.join(repoRoot, 'tests/e2e/poms/galleryPage.js')).href;
   const { hasSettledVirtualGalleryRender } = await import(moduleUrl);

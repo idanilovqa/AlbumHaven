@@ -19,6 +19,7 @@ from urllib.parse import quote, urlencode, urlparse
 import pytest
 
 import music_app
+from config import Config
 from tests.e2e.support import isolatedLibraryApp, isolatedPostgres
 from music_app.services import (
     cover_provider_apple,
@@ -1073,6 +1074,58 @@ def test_isolated_environment_uses_inert_filesystem_paths_and_postgres_selectors
     assert isolatedLibraryApp.os.environ["LASTFM_USERNAME"] == ""
     for seam_id in isolatedLibraryApp._REQUIRED_POSTGRES_SEAMS:
         assert isolatedLibraryApp.os.environ[f"ALBUM_HAVEN_PERSISTENCE_{seam_id.upper()}"] == "postgres"
+
+
+def test_isolated_environment_keeps_artist_website_and_genius_discovery_on_the_fixture_host(tmp_path, monkeypatch):
+    # FTC-TAGS-026P: the artist-website step called musicbrainz.org and bing.com directly, so an E2E save
+    # waited up to its 8 s limit on the public internet instead of the provider fixture.
+    _preserve_isolated_environment(monkeypatch)
+    monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)
+    isolatedLibraryApp.configure_isolated_environment(
+        tmp_path, "postgresql://album_haven_app@localhost/album_haven_fake_e2e", 4175,
+    )
+    monkeypatch.setattr(Config, "MUSICBRAINZ_BASE_URL", os.environ["MUSICBRAINZ_BASE_URL"].strip().rstrip("/"))
+    monkeypatch.setattr(Config, "BING_SEARCH_BASE_URL", os.environ["BING_SEARCH_BASE_URL"].strip())
+    monkeypatch.setattr(Config, "DUCKDUCKGO_SEARCH_BASE_URL", os.environ["DUCKDUCKGO_SEARCH_BASE_URL"].strip())
+    requested: list[str] = []
+    matched_artist = {"artists": [{"id": "fixture-artist-id", "name": "Fixture Artist"}]}
+
+    def http_get_json(url, *_args, **_kwargs):
+        requested.append(url)
+        if "/artist/fixture-artist-id" in url:
+            return {"relations": [{"type": "official homepage", "url": {"resource": "https://fixture-artist.example/"}}]}
+        return matched_artist
+
+    def http_get_text(url, *_args, **_kwargs):
+        requested.append(url)
+        return None
+
+    def search(artist):
+        return cover_provider_fallback_web.search_artist_website_candidates(
+            artist, "Fixture Album", None, 2001, "album-haven-test",
+            http_get_text=http_get_text,
+            http_get_json=http_get_json,
+            extract_meta_content=lambda *_args, **_kwargs: "",
+            match_score=lambda *_args, **_kwargs: 0.0,
+            parse_year=lambda _value: None,
+            probe_match_candidates=lambda *_args, **_kwargs: [],
+            log_event=None,
+        )
+
+    search("Fixture Artist")
+    matched_artist = {"artists": []}
+    search("Fixture Artist")
+    cover_provider_fallback_web.discover_genius_album_urls_via_web_search(
+        "Fixture Artist", "Fixture Album", None, 2001, "album-haven-test", http_get_text=http_get_text,
+    )
+
+    assert {urlparse(url).netloc for url in requested} == {"127.0.0.1:4175"}
+    assert {urlparse(url).path for url in requested} == {
+        "/musicbrainz/artist/",
+        "/musicbrainz/artist/fixture-artist-id",
+        "/bing-search",
+        "/duckduckgo-search",
+    }
 
 
 def test_isolated_environment_keeps_seeded_cover_misses_active_for_unrelated_scan_scenarios(

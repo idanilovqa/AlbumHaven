@@ -2969,23 +2969,26 @@ class PostgresLibraryBrowseRepository:
             connection=connection,
             include_disc_ratings=True,
         )
-        musicbrainz_artist = _album_musicbrainz_artist(connection, first_row_payload.get("album_id"))
+        # The album's MusicBrainz parts, read in one keyed statement.
+        musicbrainz = _album_musicbrainz_details(connection, first_row_payload.get("album_id"))
+        musicbrainz_artist = _album_musicbrainz_artist_projection(musicbrainz["artist"])
         if musicbrainz_artist:
             detail_album["musicbrainz_artist"] = musicbrainz_artist
-        musicbrainz_release = _album_musicbrainz_release(connection, first_row_payload.get("album_id"),
-                                                         detail_album.get("tracks") or [])
+        musicbrainz_release = _album_musicbrainz_release_projection(musicbrainz["release"],
+                                                                    detail_album.get("tracks") or [])
         if musicbrainz_release:
             detail_album["musicbrainz_release"] = musicbrainz_release
-        track_sections, release_links, release_discs = _album_release_pages(connection, first_row_payload.get("album_id"))
+        track_sections, release_links, release_discs = _album_release_pages_projection(musicbrainz["pages"])
         if release_links:
             detail_album["external_links"] = release_links
-        musicbrainz_series = _album_musicbrainz_series(connection, first_row_payload.get("album_id"))
+        musicbrainz_series = _album_musicbrainz_series_projection(musicbrainz["series"])
         if musicbrainz_series:
             detail_album["musicbrainz_series"] = musicbrainz_series
         # Applied MusicBrainz data corrections (S4) beside the tag values, never over them.
-        from music_app.services.musicbrainz_correction_display import apply_correction_display
+        if first_row_payload.get("album_id"):
+            from music_app.services.musicbrainz_correction_display import apply_correction_rows
 
-        apply_correction_display(connection, detail_album, album_id=first_row_payload.get("album_id"))
+            apply_correction_rows(detail_album, musicbrainz["corrections"])
         _annotate_album_payload_problematic_tracks(
             [detail_album], rows, duplicate_results=stored[0] if stored is not None else None,
         )
@@ -11679,15 +11682,13 @@ def _root_album_browse_artist_groups(rows: list[object]) -> list[dict[str, objec
     return artist_groups
 
 
-def _album_musicbrainz_artist(connection: Any, album_id: object) -> dict[str, object] | None:
-    """The MusicBrainz artist the album certainly belongs to, for album details."""
-    if not album_id:
-        return None
-    rows = connection.execute(
-        "with " + _split_album_groups_cte_sql(
-            "select library_id from library.local_albums where id = %(album_id)s",
-            artist_filter_sql=" and split_match.local_artist_id ="
-                              " (select artist_id from library.local_albums where id = %(album_id)s)") + """
+@lru_cache(maxsize=1)
+def _album_details_artist_sql() -> str:
+    """The album's certain MusicBrainz artist, by its row id (``%(album_id)s``)."""
+    return "with " + _split_album_groups_cte_sql(
+        "select library_id from library.local_albums where id = %(album_id)s",
+        artist_filter_sql=" and split_match.local_artist_id ="
+                          " (select artist_id from library.local_albums where id = %(album_id)s)") + """
         select identity.artist_mbid::text as mbid, artist.canonical_name, artist.discogs_artist_id,
                identity.tag_differs, artist_group.group_label
         from library.local_albums album
@@ -11698,10 +11699,18 @@ def _album_musicbrainz_artist(connection: Any, album_id: object) -> dict[str, ob
         -- as the tree labels it; only the album's own artist is read.
         left join split_album_groups artist_group on artist_group.album_id = album.id
         where album.id = %(album_id)s
-        """,
-        {"album_id": album_id},
-    ).fetchall()
-    row = _row_mapping(rows[0]) if rows else {}
+        """
+
+
+def _album_musicbrainz_artist(connection: Any, album_id: object) -> dict[str, object] | None:
+    """The MusicBrainz artist the album certainly belongs to, for album details."""
+    if not album_id:
+        return None
+    rows = connection.execute(_album_details_artist_sql(), {"album_id": album_id}).fetchall()
+    return _album_musicbrainz_artist_projection(_row_mapping(rows[0]) if rows else {})
+
+
+def _album_musicbrainz_artist_projection(row: Mapping[str, object]) -> dict[str, object] | None:
     if not row.get("mbid"):
         return None
     projection = {
@@ -11718,13 +11727,13 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
     """The album's MusicBrainz release decision for album details: where the main album
     ends (as the last main disc number), the release type and the track artists shown for
     tags that lost them. Display only; tags never change here."""
-    from music_app.services.musicbrainz_correction_display import credited_artist_name
-    from music_app.services.musicbrainz_release_identity import release_type_label
-
     if not album_id:
         return None
-    rows = connection.execute(
-        """
+    rows = connection.execute(_ALBUM_MUSICBRAINZ_RELEASE_SQL, {"album_id": album_id}).fetchall()
+    return _album_musicbrainz_release_projection(_row_mapping(rows[0]) if rows else {}, tracks)
+
+
+_ALBUM_MUSICBRAINZ_RELEASE_SQL = """
         select decision.state, decision.release_group_mbid::text, decision.release_mbid::text,
                decision.main_disc_count, decision.main_disc_source, decision.track_artists,
                decision.original_year, decision.edition_year,
@@ -11737,10 +11746,14 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
           on release_group.mbid = decision.release_group_mbid
         left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
         where album.id = %(album_id)s and decision.state <> 'unresolved'
-        """,
-        {"album_id": album_id},
-    ).fetchall()
-    row = _row_mapping(rows[0]) if rows else {}
+"""
+
+
+def _album_musicbrainz_release_projection(row: Mapping[str, object],
+                                          tracks: list[object]) -> dict[str, object] | None:
+    from music_app.services.musicbrainz_correction_display import credited_artist_name
+    from music_app.services.musicbrainz_release_identity import release_type_label
+
     if not row.get("release_group_mbid"):
         return None
     discs = sorted({_positive_number(track.get("disc_number") if isinstance(track, Mapping)
@@ -11775,8 +11788,11 @@ def _album_release_pages(connection: Any, album_id: object) -> tuple[
     no_discs = {"disc_names": [], "pairing": [], "media_counts": []}
     if not album_id:
         return [], [], no_discs
-    rows = connection.execute(
-        """
+    rows = connection.execute(_ALBUM_RELEASE_PAGES_SQL, {"album_id": album_id}).fetchall()
+    return _album_release_pages_projection(_row_mapping(rows[0]) if rows else {})
+
+
+_ALBUM_RELEASE_PAGES_SQL = """
         select coalesce(case when decision.state = 'release' then nullif(decision.track_sections, '[]'::jsonb) end,
                         discogs.track_sections) as track_sections,
                decision.state, decision.release_mbid::text, decision.release_group_mbid::text,
@@ -11814,10 +11830,12 @@ def _album_release_pages(connection: Any, album_id: object) -> tuple[
           on discogs.library_id = album.library_id and discogs.album_key = album.album_key
         left join integration.musicbrainz_releases released on released.mbid = decision.release_mbid
         where album.id = %(album_id)s
-        """,
-        {"album_id": album_id},
-    ).fetchall()
-    row = _row_mapping(rows[0]) if rows else {}
+"""
+
+
+def _album_release_pages_projection(row: Mapping[str, object]) -> tuple[
+        list[dict[str, object]], list[dict[str, str]], dict[str, list]]:
+    no_discs = {"disc_names": [], "pairing": [], "media_counts": []}
     sections = row.get("track_sections")
     if isinstance(sections, str):
         sections = json.loads(sections)
@@ -11933,8 +11951,11 @@ def _album_musicbrainz_series(connection: Any, album_id: object) -> list[dict[st
     """The MusicBrainz series the album is part of, for album details (none: no block)."""
     if not album_id:
         return []
-    rows = connection.execute(
-        """
+    rows = connection.execute(_ALBUM_MUSICBRAINZ_SERIES_SQL, {"album_id": album_id}).fetchall()
+    return _album_musicbrainz_series_projection(map(_row_mapping, rows))
+
+
+_ALBUM_MUSICBRAINZ_SERIES_SQL = """
         select membership.series_mbid::text as series_mbid, membership.series_name, membership.series_type,
                membership.series_kind, membership.ordering_number
         from library.local_albums album
@@ -11942,16 +11963,55 @@ def _album_musicbrainz_series(connection: Any, album_id: object) -> list[dict[st
           on membership.library_id = album.library_id and membership.album_key = album.album_key
         where album.id = %(album_id)s
         order by lower(membership.series_name), membership.series_mbid
-        """,
-        {"album_id": album_id},
-    ).fetchall()
+"""
+
+
+def _album_musicbrainz_series_projection(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
     series = []
-    for row in map(_row_mapping, rows):
+    for row in rows:
         projection = _series_projection(row)
         series.append({**{key: projection[key] for key in ("mbid", "name", "type", "kind", "type_label")},
                        "number": row.get("ordering_number") or None,
                        "musicbrainz_url": projection["musicbrainz_url"]})
     return series
+
+
+@lru_cache(maxsize=1)
+def _album_musicbrainz_details_sql() -> str:
+    """Every MusicBrainz part album details shows, in one keyed statement: each reader's own query, as JSON.
+    No row when the album has none of them (no decision, Discogs release, leftover, identity, series or shown
+    correction), as each reader then returns nothing."""
+    from music_app.services.musicbrainz_corrections_postgres import DISPLAY_ROWS_SQL
+
+    return f"""
+        select parts.* from (
+          select (select to_jsonb(part) from ({_album_details_artist_sql()}) part limit 1) as artist,
+                 (select to_jsonb(part) from ({_ALBUM_MUSICBRAINZ_RELEASE_SQL}) part limit 1) as release,
+                 (select to_jsonb(part) from ({_ALBUM_RELEASE_PAGES_SQL}) part limit 1) as pages,
+                 (select coalesce(jsonb_agg(to_jsonb(part) order by lower(part.series_name), part.series_mbid),
+                                  '[]'::jsonb)
+                  from ({_ALBUM_MUSICBRAINZ_SERIES_SQL}) part) as series,
+                 (select coalesce(jsonb_agg(to_jsonb(part)), '[]'::jsonb) from ({DISPLAY_ROWS_SQL}) part)
+                   as corrections
+        ) parts
+        where parts.artist is not null or parts.release is not null or parts.series <> '[]'::jsonb
+           or parts.corrections <> '[]'::jsonb or parts.pages ->> 'state' is not null
+           or parts.pages ->> 'discogs_release_id' is not null or parts.pages -> 'leftover_rows' <> '[]'::jsonb
+    """
+
+
+def _album_musicbrainz_details(connection: Any, album_id: object) -> dict[str, object]:
+    """The album's MusicBrainz parts for album details (``_album_musicbrainz_details_sql``), each as its reader's
+    row: ``artist``, ``release``, ``pages`` (mappings, empty when absent), ``series`` and ``corrections`` (lists)."""
+    row = connection.execute(_album_musicbrainz_details_sql(), {"album_id": album_id}).fetchone() if album_id else None
+    row = _row_mapping(row) if row is not None else {}
+
+    def part(name: str, empty: object) -> object:
+        value = row.get(name)
+        return (json.loads(value) if isinstance(value, str) else value) or empty
+
+    return {"artist": part("artist", {}), "release": part("release", {}), "pages": part("pages", {}),
+            "series": part("series", []), "corrections": part("corrections", [])}
 
 
 def _series_album_memberships_sql(series_mbid_sql: str) -> str:

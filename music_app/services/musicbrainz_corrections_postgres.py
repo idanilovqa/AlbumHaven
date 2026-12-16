@@ -609,18 +609,18 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
 
 
 # The shown rows of one album by its row id, for album details.
-_DISPLAY_ROWS_SQL = f"""
+DISPLAY_ROWS_SQL = f"""
     select correction.field, correction.disc_number, correction.track_number, correction.proposed_value
     from library.local_albums album
     join library.local_album_musicbrainz_correction_rows correction
       on correction.library_id = album.library_id and correction.album_key = album.album_key
-    where album.id = %(album_id)s and ({_STATE_SQL}) in {_SHOWN_STATES};
+    where album.id = %(album_id)s and ({_STATE_SQL}) in {_SHOWN_STATES}
 """
 
 
 def album_display_rows(connection: Any, *, album_id: object) -> list[dict[str, object]]:
     """The album's shown rows (applied, or waiting for approval), for display."""
-    return [_row_mapping(row) for row in connection.execute(_DISPLAY_ROWS_SQL, {"album_id": album_id}).fetchall()]
+    return [_row_mapping(row) for row in connection.execute(DISPLAY_ROWS_SQL, {"album_id": album_id}).fetchall()]
 
 
 class MusicBrainzCorrectionsPostgresRepository:

@@ -73,9 +73,14 @@ def apply_correction_display(connection: Any, album: MutableMapping[str, object]
     otherwise show the main name of a tag that differs from it."""
     if not album_id:
         return
+    apply_correction_rows(album, album_display_rows(connection, album_id=album_id))
+
+
+def apply_correction_rows(album: MutableMapping[str, object], shown: list[Mapping[str, object]]) -> None:
+    """``apply_correction_display`` with the album's shown rows already read."""
     _apply_credited_artist(album)
     release = album.get("musicbrainz_release") or {}
-    _apply_shown_rows(album, album_display_rows(connection, album_id=album_id))
+    _apply_shown_rows(album, shown)
     _apply_edition_year(album, release.get("original_year"), release.get("edition_year"))
 
 

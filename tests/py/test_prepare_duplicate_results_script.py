@@ -7,7 +7,7 @@ from music_app.services import loose_track_store, problematic_index
 from scripts import prepare_duplicate_results
 
 READY = {"problematic_index": "ready", "duplicate_results": "ready", "changed_albums_waiting": 0,
-         "changed_loose_groups_waiting": 0}
+         "changed_loose_groups_waiting": 0, "changed_cue_sheets_waiting": 0}
 REPOSITORY = SimpleNamespace(_inventory_repository="inventory", _owned_connection_context="connect")
 
 
@@ -75,6 +75,7 @@ def test_the_check_does_not_build_the_loose_tracks_store(monkeypatch, _loose_tra
     ("duplicate_results", "building"),
     ("changed_albums_waiting", 3),
     ("changed_loose_groups_waiting", 2),
+    ("changed_cue_sheets_waiting", 1),
 ])
 def test_the_check_changes_nothing_and_fails_while_not_ready(monkeypatch, field, value):
     monkeypatch.setattr(problematic_index, "prepare_for_serving", lambda *_a, **_k: pytest.fail("--check must not write"))

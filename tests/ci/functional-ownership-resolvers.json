@@ -225,6 +225,15 @@
     "library.album_duplicate_results_state": {
       "kind": "aggregate"
     },
+    "library.change_event_pending": {
+      "kind": "ephemeral"
+    },
+    "library.change_event_watermark": {
+      "kind": "aggregate"
+    },
+    "library.change_events": {
+      "kind": "append"
+    },
     "library.change_journal_checkpoints": {
       "kind": "aggregate"
     },
@@ -304,6 +313,9 @@
         ]
       ]
     },
+    "library.file_identity_backfill_state": {
+      "kind": "aggregate"
+    },
     "library.gallery_membership_artists": {
       "owner": [
         [
@@ -376,6 +388,9 @@
     },
     "library.library_memberships": {
       "account": "account_id"
+    },
+    "library.library_root_overlaps": {
+      "kind": "global"
     },
     "library.library_root_provenance": {
       "kind": "global"
@@ -508,6 +523,28 @@
         ]
       ]
     },
+    "library.local_cover_provenance": {
+      "owner": [
+        [
+          "path",
+          "path"
+        ]
+      ]
+    },
+    "library.local_cover_signature_backfill": {
+      "kind": "aggregate"
+    },
+    "library.local_folder_file_count_backfills": {
+      "kind": "aggregate"
+    },
+    "library.local_folder_file_counts": {
+      "owner": [
+        [
+          "folder_key",
+          "folder"
+        ]
+      ]
+    },
     "library.local_mbid_assertions": {
       "owner": [
         [
@@ -555,6 +592,14 @@
     },
     "library.local_relation_projection_state": {
       "kind": "aggregate"
+    },
+    "library.local_track_decoded_lengths": {
+      "owner": [
+        [
+          "track_file_id",
+          "track_file"
+        ]
+      ]
     },
     "library.local_track_file_text_correction_writes": {
       "owner": [
@@ -612,6 +657,9 @@
         ]
       ]
     },
+    "library.media_write_reservations": {
+      "kind": "ephemeral"
+    },
     "library.metadata_enrichment_problems": {
       "owner": [
         [
@@ -652,6 +700,20 @@
     },
     "library.non_album_track_store_state": {
       "kind": "aggregate"
+    },
+    "library.non_album_track_tallies": {
+      "kind": "aggregate"
+    },
+    "library.prevented_file_aliases": {
+      "owner": [
+        [
+          "track_file_id",
+          "track_file"
+        ]
+      ]
+    },
+    "library.problematic_dirty_cue_sources": {
+      "kind": "ephemeral"
     },
     "library.problematic_files_snapshots": {
       "kind": "aggregate"

@@ -25,6 +25,14 @@ STOPPED_RECOVERY_OFF = "stopped_recovery_off"
 UNSUPPORTED = "unsupported"
 
 
+class LibraryRootCatchUpError(RuntimeError):
+    """A catch-up failed for these roots only; the others' changes were not missed."""
+
+    def __init__(self, root_ids: frozenset[str]) -> None:
+        self.root_ids = frozenset(root_ids)
+        super().__init__(f"Library change catch-up could not reconcile roots {sorted(self.root_ids)}.")
+
+
 class LibraryWatchSupervisor:
     def __init__(
         self,
@@ -32,7 +40,8 @@ class LibraryWatchSupervisor:
         watch_service,
         catch_up: Callable[[bool], object],
         automatic_recovery: Callable[[], bool],
-        report_missed_changes: Callable[[], None],
+        # Called with the roots that missed changes, or with none when every root may have.
+        report_missed_changes: Callable[..., None],
         logger,
         ready: Callable[[], bool] = lambda: True,
         clock: Callable[[], float] = monotonic,
@@ -152,6 +161,9 @@ class LibraryWatchSupervisor:
         self._last_catch_up_at = self._clock()
         try:
             self._catch_up(include_journal_less_roots)
+        except LibraryRootCatchUpError as error:
+            self._logger.exception("Library change catch-up failed.")
+            self._report_missed_changes(error.root_ids)
         except Exception:
             self._logger.exception("Library change catch-up failed.")
             self._report_missed_changes()

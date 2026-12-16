@@ -142,7 +142,7 @@ class PostgresPlaybackClaims:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._connect = connect or pooled_connection
 
-    def _track(self, actor, track):
+    def _track(self, actor, track, *, reference_issued=False):
         if not isinstance(track, dict) or set(track) != {"playbackRef", "title", "artist", "album", "artworkUrl"}:
             raise PlaybackContractError()
         for key in ("title", "artist", "album"):
@@ -164,7 +164,10 @@ class PostgresPlaybackClaims:
             # Raw cover paths are not portable native metadata.
             if parsed.query:
                 raise PlaybackContractError()
-        PlaybackReferenceService(self._config, clock=self._clock, connect=self._connect).resolve(actor, track["playbackRef"])
+        # A reference this same call has just issued was read from the inventory a moment ago.
+        if not reference_issued:
+            PlaybackReferenceService(self._config, clock=self._clock, connect=self._connect).resolve(
+                actor, track["playbackRef"])
         return track
 
     def _state(self, row, client_id, path_for=None):
@@ -238,10 +241,12 @@ class PostgresPlaybackClaims:
             _forget_last_played(connection, *require_playback_membership(connection, actor))
 
     def acquire(self, actor, *, client_id, client_surface, track, claim_token=None, handoff=None,
-                takeover=False, position=None, silences_itself=False, yielded_digest=None, paused=False):
-        """[yielded_digest]: the token digest of a holder that has just said nothing of it sounds and dropped
-        its claim; a start replaces that claim only while it is still that holder's. [paused]: a renewal of a
-        holder that paused and keeps its claim for its pause hold."""
+                takeover=False, position=None, silences_itself=False, yielded_digest=None, paused=False,
+                reference_issued=False):
+        """[reference_issued]: the track's reference was issued in this same call (the route's path-named
+        start), so it is not resolved again. [yielded_digest]: the token digest of a holder that has just said
+        nothing of it sounds and dropped its claim; a start replaces that claim only while it is still that
+        holder's. [paused]: a renewal of a holder that paused and keeps its claim for its pause hold."""
         client_id = _client(client_id)
         if not isinstance(client_surface, str) or client_surface not in {"private_web", "mobile"}:
             raise PlaybackContractError()
@@ -251,7 +256,7 @@ class PostgresPlaybackClaims:
         # the holder is silent, so by itself it replaces nothing.
         if type(takeover) is not bool or (takeover and (claim_token is not None or handoff is not None)):
             raise PlaybackContractError()
-        track = self._track(actor, track)
+        track = self._track(actor, track, reference_issued=reference_issued)
         now = self._clock()
         heard = _position(position)
         if type(paused) is not bool or (paused and claim_token is None):

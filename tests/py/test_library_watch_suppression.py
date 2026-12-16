@@ -60,7 +60,7 @@ def test_nested_suppression_remains_active_until_outer_write_finishes(tmp_path: 
         assert suppression.contains(cover) is True
 
 
-def test_suppression_contract_resolves_only_the_written_paths_however_many_are_suppressed(
+def test_suppression_contract_resolves_no_path_however_many_are_suppressed(
     tmp_path: Path,
     monkeypatch,
 ):
@@ -88,8 +88,9 @@ def test_suppression_contract_resolves_only_the_written_paths_however_many_are_s
         small=20,
         large=160_000,
         run=run,
-        budgets={"path_resolves": 2, "stat_calls": 0, "filesystem_enumerations": 0, "open_calls": 0},
+        budgets={"path_resolves": 0, "stat_calls": 0, "filesystem_enumerations": 0, "open_calls": 0},
         growth=("path_resolves", 0),
     )
 
-    assert small.path_resolves == production.path_resolves == len(written)
+    # Keys are path keys as the database compares them (design 2026-12-08): nothing is resolved on disk.
+    assert small.path_resolves == production.path_resolves == 0

@@ -11,6 +11,7 @@ import {
   formatTimingBudgetOutcome,
   measureActionTime,
   measureInteractionToPaint,
+  observeInteractionBreakdown,
   performanceTimingBudget,
 } from '../helpers/index.js';
 import {
@@ -18,6 +19,7 @@ import {
   readRuntimeView,
   requirePostgresRuntimeEnv,
   waitForPostgresBrowseWarmRoot,
+  waitForStartupWarmupComplete,
 } from '../helpers/realAppBenchmarkHelpers.js';
 import { readStartupDiagnostics } from '../helpers/appOpenAllArtistsHelpers.js';
 import { markRelationProjectionStale } from '../helpers/postgresProjectionFixture.js';
@@ -59,13 +61,19 @@ const COLD_HOME_BUDGET = Object.freeze(
 );
 
 // Passing runs must still publish the timing: the gate summary reads {metricId, actualMs} attachments.
-async function expectAttachedTimingBudget(testInfo, name, actualMs, budget, label) {
+// An over-target timing also publishes where its time went (`breakdown`, from observeInteractionBreakdown).
+async function expectAttachedTimingBudget(testInfo, name, actualMs, budget, label, breakdown = null) {
   const outcome = evaluateTimingBudget(actualMs, budget);
   await testInfo.attach(name, {
     body: JSON.stringify({ label, ...outcome }, null, 2),
     contentType: 'application/json',
   });
   console.log(formatTimingBudgetOutcome(label, outcome));
+  if (breakdown && !outcome.targetMet) {
+    const body = JSON.stringify(breakdown, null, 2);
+    await testInfo.attach(`${name}-breakdown.json`, { body, contentType: 'application/json' });
+    console.log(`[${name}-breakdown] ${label} ${Math.round(actualMs)} ms\n${body}`);
+  }
   return expectTimingBudgetOutcome(expect, outcome, label);
 }
 
@@ -139,6 +147,8 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
         .toEqual([COLD_SELECTED_ARTIST]);
     });
 
+    // Kept for an over-target Home only: its requests, long tasks and frames, and phase marks.
+    const homeBreakdown = await observeInteractionBreakdown(page);
     const homeMs = await stepLogger.step(
       'Supersede startup hydration through the visible Home control',
       async () => measureActionTime(
@@ -153,7 +163,15 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
         ]),
       ),
     );
-    await expectAttachedTimingBudget(testInfo, 'cold-home-timing', homeMs, COLD_HOME_BUDGET, 'Cold Home gallery');
+    const homeTimeline = await homeBreakdown.stop();
+    await expectAttachedTimingBudget(
+      testInfo,
+      'cold-home-timing',
+      homeMs,
+      COLD_HOME_BUDGET,
+      'Cold Home gallery',
+      homeTimeline,
+    );
     await expect.poll(
       // parity-check: allow-read-only-measurement-evaluate -- observe startup hydration completion
       () => page.evaluate(() => ({
@@ -191,6 +209,13 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
 
     await stepLogger.step('Warm the real app root through the visible sidebar and gallery path', async () => {
       await galleryActions.goto('/');
+      // The app this test shares may still be rebuilding the projection the previous test staled, when that test
+      // stopped before its own wait. The root is then loaded again once the rebuild is done, so the refresh that
+      // follows a rebuild can't land in the selection measured below.
+      if ((await galleryActions.galleryPage.readStatusPayload())?.startup_warmup_complete !== true) {
+        await waitForStartupWarmupComplete(galleryActions.galleryPage);
+        await galleryActions.goto('/');
+      }
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
     });
 
@@ -439,7 +464,8 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
     for (const [key, measurement] of Object.entries(interactionMetrics)) {
       expect.soft(
         measurement.maxLongTaskMs,
-        `${key} produced a ${measurement.maxLongTaskMs} ms browser main-thread task.`,
+        `${key} produced a ${measurement.maxLongTaskMs} ms browser main-thread task. `
+          + `Longest frames: ${JSON.stringify(measurement.longFrames)}`,
       ).toBeLessThanOrEqual(MAX_INTERACTION_LONG_TASK_MS);
       selectedArtistFocusedLocalReport.recordTerminalTimingOutcome(
         INTERACTION_BUDGETS[key].metricId,

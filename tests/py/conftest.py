@@ -1,4 +1,5 @@
 import ctypes
+import gc
 from ctypes import wintypes
 import ipaddress
 import json
@@ -17,6 +18,10 @@ from urllib.parse import urlparse
 import pytest
 
 from tests.e2e.support import localPostgresGuard
+from tests.py import slow_test_report, xdist_workers
+
+# Before anything reads them: an xdist worker's Postgres targets are its own.
+xdist_workers.apply_worker_environment()
 
 # Before any test or app module can connect: a local run reaches only a throwaway cluster it names.
 if not localPostgresGuard.is_github_actions():
@@ -37,6 +42,8 @@ _SAFE_PYTEST_ENV = {
     "ALBUM_HAVEN_APP_DATABASE_URL": "",
     # Its background backfill must not race other tests' database resets.
     "ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED": "0",
+    # Its one-time walk of the library roots must not race other tests' database resets either.
+    "ALBUM_HAVEN_FOLDER_FILE_COUNT_BACKFILL_ENABLED": "0",
 }
 _LASTFM_SENSITIVE_ENV_KEYS = tuple(key for key in _SAFE_PYTEST_ENV if key.startswith("LASTFM_"))
 _SAFE_RUNTIME_CONFIG = {
@@ -339,7 +346,17 @@ def _activate_pytest_session_temp(config: pytest.Config) -> Path:
     return session_temp
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None):
+    slow_test_report.begin(item.nodeid)
+    try:
+        yield
+    finally:
+        slow_test_report.end()
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    slow_test_report.start(os.dup(sys.stderr.fileno()))
     config.addinivalue_line(
         "markers",
         "lastfm_loopback_transport(provider_fixture): allow the named fixture-owned loopback Last.fm provider only",
@@ -347,6 +364,10 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers",
         "isolated_app_database(database_fixture): allow the named fixture-owned isolated Postgres database only",
+    )
+    config.addinivalue_line(
+        "markers",
+        "real_media_write_reservations: reserve media writes in the configured Postgres, not in this process",
     )
     explicit_basetemp = config.option.basetemp is not None
     generated_token = None
@@ -375,6 +396,18 @@ def pytest_configure(config: pytest.Config) -> None:
     )
 
 
+def pytest_collection_finish(session: pytest.Session) -> None:
+    # Each pytest process holds about 525,000 objects after collection (imports and the collected
+    # tests), and every full garbage collection rescanned them all. On a three-worker CI shard those
+    # passes paused a worker for up to 1.5 s, about 2.9 s within one 3 s window, inside tests with
+    # tight time budgets (test_automatic_http_request_uses_remaining_budget failed so in run
+    # 49631361673). Freezing them once moves them out of every later collection: on shard 8/8 the
+    # longest pause fell to 0.7 s and the time spent paused in tests by about two thirds
+    # (run 49664735671). Nothing collected later is frozen, so test data is still collected.
+    gc.collect()
+    gc.freeze()
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     from tests.py import pytest_shards
 
@@ -385,11 +418,15 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         index, count = pytest_shards.parse_shard(selection)
     except ValueError as error:
         raise pytest.UsageError(str(error)) from None
-    files = {item: item.path.relative_to(config.rootpath).as_posix() for item in items}
-    owners = pytest_shards.shard_owners(files.values(), pytest_shards.load_weights(), count)
-    deselected = [item for item in items if owners[files[item]] != index]
+    weights = pytest_shards.load_weights()
+    units = {item: pytest_shards.shard_unit(item.nodeid, weights) for item in items}
+    owners = pytest_shards.shard_owners(units.values(), weights, count)
+    deselected = [item for item in items if owners[units[item]] != index]
     config.hook.pytest_deselected(items=deselected)
-    items[:] = [item for item in items if owners[files[item]] == index]
+    items[:] = [item for item in items if owners[units[item]] == index]
+    workers = int(getattr(config, "workerinput", {}).get("workercount", 1))
+    order = pytest_shards.worker_order([units[item] for item in items], weights, workers)
+    items[:] = [items[position] for position in order]
 
 
 @pytest.hookimpl(trylast=True)
@@ -430,6 +467,7 @@ def _cleanup_generated_pytest_root(config: pytest.Config) -> None:
 @pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     _report_pytest_cleanup("phase-sessionfinish-start")
+    xdist_workers.merge_worker_evidence()
     _cleanup_generated_pytest_root(session.config)
     _report_pytest_cleanup("phase-sessionfinish-end")
 
@@ -862,6 +900,20 @@ def unreachable_postgres_pool(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(postgres_connections, "ConnectionPool", _UnreachablePool)
     yield
     postgres_connections.close_pools()
+
+
+@pytest.fixture(autouse=True)
+def in_process_media_write_reservations(request, monkeypatch):
+    """Media writes reserve in this process unless a test is marked `real_media_write_reservations`: most configs
+    name a placeholder database (design 2026-12-08, step 3). Each test gets its own queue."""
+    if request.node.get_closest_marker("real_media_write_reservations"):
+        return None
+    from music_app.services import save_tasks
+    from tests.py.media_write_reservation_fakes import InProcessMediaWriteReservations
+
+    reservations = InProcessMediaWriteReservations()
+    monkeypatch.setattr(save_tasks, "_media_writes", lambda: reservations)
+    return reservations
 
 
 @pytest.fixture

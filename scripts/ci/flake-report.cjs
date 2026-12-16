@@ -11,8 +11,10 @@
 //     `metrics.json`, and the failed test from Playwright's `error-context.md`).
 // Every failing test is matched by exact identity against a small history file
 // (tests/ci/flake-history.json) and against the run's other attempts. The report
-// names each failing test already seen failing on another branch, and each test
-// that failed in one attempt and passed in a later one. It only reports: it never
+// names each failing test already seen failing on another branch, each test that
+// failed in one attempt and passed in a later one, and each test that passed on a
+// retry in the same attempt: Playwright's own retry, or the functional shard runner's
+// rerun from restored state (its blob is `<invocation>-retry.zip`). It only reports: it never
 // retries, skips or changes a test's outcome, and CI runs it without affecting
 // pass/fail.
 //
@@ -151,6 +153,7 @@ function blobResults(jsonl) {
         identity: `playwright: ${titles.get(test.testId) || test.testId}`,
         status: failed ? 'failed' : result.status,
         errorSignature: failed ? errorSignature(result.errors?.[0]?.message) : '',
+        retry: Number.isInteger(result.retry) ? result.retry : 0,
       });
     }
   }
@@ -203,7 +206,9 @@ function readResultsFile(filePath) {
   }
   if (name.endsWith('.zip') && name !== 'trace.zip') {
     const report = readZipEntries(fs.readFileSync(filePath)).get('report.jsonl');
-    return report ? blobResults(report.toString('utf8')) : [];
+    // The shard runner's rerun of an invocation's failed cases is their retry.
+    const rerun = name.endsWith('-retry.zip') ? 1 : 0;
+    return report ? blobResults(report.toString('utf8')).map((result) => ({ ...result, retry: result.retry + rerun })) : [];
   }
   return [];
 }
@@ -254,6 +259,11 @@ function buildReport({ results, unreadable }, history, run) {
       attempt: result.attempt,
       errorSignature: result.errorSignature,
       passedInLaterAttempt: latest.attempt > result.attempt && latest.status === 'passed',
+      // Flaky: it passed on a retry within this attempt (a pass that never counts: failOnFlakyTests).
+      passedOnRetry: results.some((other) => (
+        other.identity === result.identity && other.attempt === result.attempt
+        && (other.retry || 0) > (result.retry || 0) && other.status === 'passed'
+      )),
       otherBranches: [...new Set(otherBranches.map((entry) => entry.branch))].sort(),
       seenFailing: otherBranches,
     });
@@ -278,21 +288,22 @@ function markdownCell(value) {
 
 function toMarkdown(report) {
   const recurring = new Set(report.failing
-    .filter((entry) => entry.otherBranches.length || entry.passedInLaterAttempt)
+    .filter((entry) => entry.otherBranches.length || entry.passedInLaterAttempt || entry.passedOnRetry)
     .map((entry) => entry.identity));
   const lines = ['## Flake report', ''];
   lines.push(`Run ${report.run.runId || '(local)'} on \`${report.run.branch || 'unknown'}\`: `
     + `${report.testsRead} test results read, ${report.failing.length} failing, `
-    + `${recurring.size} seen failing elsewhere or passing on a rerun.`);
+    + `${recurring.size} seen failing elsewhere or passing on a rerun or retry.`);
   lines.push('', 'This report never changes the run\'s outcome. A recurring failure needs a root-cause fix, not a retry.');
   if (report.failing.length) {
-    lines.push('', '| Test | Attempt | Failing on other branches | Passed in a later attempt | Error |', '|---|---|---|---|---|');
+    lines.push('', '| Test | Attempt | Failing on other branches | Passed in a later attempt | Passed on a retry (flaky) | Error |', '|---|---|---|---|---|---|');
     for (const entry of report.failing) {
       const branches = entry.otherBranches.length
         ? `${entry.otherBranches.length}: ${entry.otherBranches.join(', ')}`
         : 'none';
       lines.push(`| ${markdownCell(entry.identity)} | ${entry.attempt} | ${markdownCell(branches)} | `
-        + `${entry.passedInLaterAttempt ? 'yes' : 'no'} | ${markdownCell(entry.errorSignature)} |`);
+        + `${entry.passedInLaterAttempt ? 'yes' : 'no'} | ${entry.passedOnRetry ? 'yes' : 'no'} | `
+        + `${markdownCell(entry.errorSignature)} |`);
     }
   }
   if (report.unreadable.length) {

@@ -14,6 +14,7 @@ from music_app.services.auth_mail import DeliveryResult, compose_welcome_email, 
 from music_app.services.auth_mail_outbox_postgres import (
     PostgresWelcomeOutboxService, deliver_welcome, dict_row, psycopg,
 )
+from music_app.services.postgres_connections import tcp_keepalives
 
 _DATABASE_TIMEOUT_SECONDS = 5
 
@@ -32,7 +33,7 @@ def _worker_connect(database_url: str):
         raise RuntimeError("PostgreSQL support is required for welcome delivery.")
     return psycopg.connect(
         database_url, row_factory=dict_row, connect_timeout=_DATABASE_TIMEOUT_SECONDS,
-        options="-c statement_timeout=5000 -c lock_timeout=5000",
+        options="-c statement_timeout=5000 -c lock_timeout=5000", **tcp_keepalives(database_url),
     )
 
 

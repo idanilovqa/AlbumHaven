@@ -15,7 +15,7 @@ import os
 import subprocess
 import sys
 import threading
-from typing import BinaryIO
+from typing import BinaryIO, Iterable
 
 if sys.platform == "win32":
     import _winapi
@@ -208,6 +208,26 @@ class ChildProcess:
             pump.join()
         with suppress(RuntimeError):  # The loop closed first; nobody is waiting.
             self._loop.call_soon_threadsafe(self._exited.set_result, None)
+
+    def feed_stdin(self, chunks: Iterable[bytes]) -> None:
+        """Write `chunks` to the child's stdin on a thread of its own, then close it.
+
+        The thread blocks while the child does not read, so a slow child holds no shared pool's thread and
+        no event loop turn. A child that stopped (cancelled or failed) ends the feed; its exit code tells.
+        """
+        pipe = self._popen.stdin
+        if pipe is None:
+            raise ValueError("the child was started without a stdin pipe")
+        self.stdin = None
+
+        def feed() -> None:
+            with suppress(OSError, ValueError), pipe:
+                for chunk in chunks:
+                    view = memoryview(chunk)
+                    while view:
+                        view = view[pipe.write(view):]
+
+        threading.Thread(target=feed, name="child-process-feed", daemon=True).start()
 
     @property
     def returncode(self) -> int | None:

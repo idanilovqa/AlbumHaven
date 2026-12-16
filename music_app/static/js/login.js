@@ -3,8 +3,8 @@
 
   // Signed out: what this device kept of the account goes, but not the songs kept for offline play:
   // the places Back would return to (return-place.js), the saved player, the app's queue, recent searches,
-  // this tab's playback claim and the Last.fm total last shown.
-  const ACCOUNT_LOCAL_KEYS = ["album-haven-return-places", "albumhaven.playerState.v1", "albumhaven.playerState.v2", "albumhaven.androidNativeQueue.v1", "albumhaven.androidNativeQueue.v2", "albumHaven.lastfmTotal"];
+  // this tab's playback claim, the Last.fm total last shown and the listen a next one would continue.
+  const ACCOUNT_LOCAL_KEYS = ["album-haven-return-places", "albumhaven.playerState.v1", "albumhaven.playerState.v2", "albumhaven.androidNativeQueue.v1", "albumhaven.androidNativeQueue.v2", "albumHaven.lastfmTotal", "album-haven-ended-listen"];
   const ACCOUNT_SESSION_KEYS = ["albumhaven.playerTabState.v1", "albumhaven.recentSearches.v1",
     "albumhaven.playbackHandoff.v1", "albumhaven.playbackSameTab.v1"];
   for (const [storage, keys] of [["localStorage", ACCOUNT_LOCAL_KEYS], ["sessionStorage", ACCOUNT_SESSION_KEYS]]) {
@@ -13,6 +13,15 @@
     } catch (_error) {
       // Storage is switched off, so none were kept.
     }
+  }
+
+  // A sign-in page the server sent in answer to a post (an expired or refused sign-in) must open
+  // afresh on Reload, never post its used one-time token again and say "expired" once more (owner,
+  // 2026-12-07). Replacing the history entry makes Reload a plain load of this address.
+  try {
+    window.history?.replaceState?.(window.history.state, "", window.location.href);
+  } catch (_error) {
+    // Without history control Reload still works; it only shows the notice once more.
   }
 
   const form = document.querySelector(".login-form");

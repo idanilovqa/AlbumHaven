@@ -153,6 +153,32 @@ def test_runtime_cache_save_forwards_complete_snapshot_to_selected_postgres_adap
     ]
 
 
+def test_runtime_cache_save_reconciles_full_scan_cue_candidates_after_inventory(monkeypatch):
+    calls = []
+
+    class Candidate:
+        root_id = "main"
+
+    class Adapter:
+        def save_snapshot(self, *_args, **_kwargs):
+            calls.append("snapshot")
+            return {"ready": True}
+
+        def reconcile_cue_sources(self, **kwargs):
+            calls.append((kwargs["root_id"], kwargs["candidates"]))
+
+    monkeypatch.setattr(cache_module, "_select_runtime_scan_cache_adapter", lambda _config: Adapter())
+
+    candidate = Candidate()
+    result = cache_module.save_cache_to_disk_for_config(
+        {}, {}, "root", 1.0,
+        cue_candidates=(candidate,),
+    )
+
+    assert result == {"ready": True}
+    assert calls == ["snapshot", ("main", (candidate,))]
+
+
 def test_runtime_cache_save_propagates_postgres_adapter_selection_failure(monkeypatch):
     selection_error = ValueError(
         "Postgres runtime persistence adapter is unavailable for scan_cache."
@@ -1015,6 +1041,9 @@ class _OneAlbumLibraryDatabase:
             return _Rows({"private_path": f"/library/{index}.mp3"} for index in range(self.track_count))
         if "bootstrap_context_ready" in text:
             return _Rows([{"bootstrap_context_ready": 1}])
+        if "incoming_memberships" in (params or {}):
+            # The album has no ordered cover selection, so the scan keeps its membership.
+            return _Rows([{"blocked_by_ordered_selection": False}])
         if "update library.libraries" in text and "inventory_mutation_revision" in text:
             self.inventory_mutation_revision += 1
             return _Rows([{"inventory_mutation_revision": self.inventory_mutation_revision}])

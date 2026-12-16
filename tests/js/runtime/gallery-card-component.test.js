@@ -68,6 +68,24 @@ test('GalleryCardInfo keeps artist and year together with ten-point rating, trac
   assert.equal((infoHtml.match(/<span class="star(?: filled)?">/g) || []).length, 10);
 });
 
+test('shared rating renderer optionally exposes accessible star buttons', () => {
+  const context = loadGalleryCard();
+  const html = context.buildGalleryRatingHtml({
+    value: 2,
+    maximum: 5,
+    label: 'Track rating',
+    interactive: true,
+    dataAttributes: { 'track-ref': 'C:/Music/a&b.flac' },
+  });
+
+  assert.match(html, /class="stars" role="group" aria-label="Track rating"/);
+  assert.equal((html.match(/<button class="star-button star/g) || []).length, 5);
+  assert.equal((html.match(/aria-pressed="true"/g) || []).length, 2);
+  assert.equal((html.match(/aria-pressed="false"/g) || []).length, 3);
+  assert.match(html, /data-rating-choice="3" aria-label="Rate 3 out of 5"/);
+  assert.match(html, /data-track-ref="C:\/Music\/a&amp;b\.flac"/);
+});
+
 test('GalleryCardInfo keeps release year outside the artist motion text', () => {
   const context = loadGalleryCard();
   for (const artist of ['Transatlantic', 'A very long collaborative artist credit with several performers']) {
@@ -163,6 +181,25 @@ test('hover year omits unknown values and safely renders supplied release years'
   assert.match(cards, /<span class="gallery-card__year">2005<\/span><\/div>/);
 });
 
+test('GalleryCard never highlights album or artist names (owner 2026-11-21: track names only)', () => {
+  const context = loadGalleryCard();
+  vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'markup-format-helpers.js'), 'utf8'), context);
+  for (const displayMode of ['cards', 'covers']) {
+    const html = context.buildGalleryCardHtml({
+      title: 'Pinta Tu Aldea',
+      artist: 'Alas',
+      year: '1983',
+      titleHighlightRanges: [[9, 14]],
+      artistHighlightRanges: [[0, 4]],
+      trackCount: 6,
+      artboxHtml: '',
+      displayMode,
+    });
+    assert.match(html, /Pinta Tu Aldea/);
+    assert.doesNotMatch(html, /<mark/);
+  }
+});
+
 // Mobile gallery cards observe each metadata row and its text. One resized row
 // must refresh that row only, whatever the number of registered rows.
 function loadMetadataMotion(rowCount) {
@@ -254,4 +291,63 @@ test('gallery card metadata motion re-renders, prunes, and replaces rows without
   flushFrames();
   assert.equal(counter.snapshot().itemsVisited, before + 1, 'only the newly registered row is measured');
   assert.equal(row.classList.contains('is-card-text-overflowing'), true);
+});
+
+// Owner 2026-12-07: the card a surface acts on (its context menu, Album Details or Edit Tags opened
+// from it) keeps its hover frame until that surface closes, by album key, across re-renders.
+test('a surface acting on an album card frames that card by key until it closes', () => {
+  const context = loadGalleryCard();
+  const card = (key) => {
+    const attributes = new Map([['data-gallery-card-key', key]]);
+    return {
+      getAttribute: (name) => attributes.get(name) ?? null,
+      setAttribute: (name, value) => attributes.set(name, value),
+      removeAttribute: (name) => attributes.delete(name),
+      hasAttribute: (name) => attributes.has(name),
+    };
+  };
+  const cards = [card('first'), card('second'), card('third "quoted"')];
+  const selectors = [];
+  context.document = {
+    querySelectorAll(selector) {
+      selectors.push(selector);
+      if (selector === '.album-card[data-album-surface-open]') return cards.filter((node) => node.hasAttribute('data-album-surface-open'));
+      const match = /^\.album-card\[data-gallery-card-key="((?:[^"\\]|\\.)*)"\]$/.exec(selector);
+      assert.ok(match, `looks one key up, not the grid: ${selector}`);
+      const key = match[1].replace(/\\(.)/g, '$1');
+      return cards.filter((node) => node.getAttribute('data-gallery-card-key') === key);
+    },
+  };
+  const framed = () => cards.filter((node) => node.hasAttribute('data-album-surface-open')).map((node) => node.getAttribute('data-gallery-card-key'));
+
+  context.setAlbumCardSurface('album-details', 'first');
+  assert.deepEqual(framed(), ['first']);
+  // A later surface moves the frame; closing it gives the frame back to the surface still open.
+  context.setAlbumCardSurface('tag-editor', 'third "quoted"');
+  assert.deepEqual(framed(), ['third "quoted"']);
+  context.setAlbumCardSurface('tag-editor');
+  assert.deepEqual(framed(), ['first']);
+  // Re-marking the same card does no lookup; closing the last surface removes the frame.
+  selectors.length = 0;
+  context.setAlbumCardSurface('album-details', 'first');
+  context.setAlbumCardSurface('context-menu');
+  assert.deepEqual(selectors, []);
+  context.setAlbumCardSurface('album-details');
+  assert.deepEqual(framed(), []);
+
+  // A card rendered while its surface is open (a save or live update re-renders the gallery) is framed.
+  context.setAlbumCardSurface('album-details', 'second');
+  assert.match(context.buildGalleryCardHtml({ identity: 'second' }), /<section class="album-card"[^>]* data-album-surface-open[\s>]/);
+  assert.doesNotMatch(context.buildGalleryCardHtml({ identity: 'first' }), /data-album-surface-open/);
+  context.setAlbumCardSurface('album-details');
+  assert.doesNotMatch(context.buildGalleryCardHtml({ identity: 'second' }), /data-album-surface-open/);
+
+  // One rule in the card's CSS draws the frame, the year and the brighter cover for an open surface.
+  const css = (file) => fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', file), 'utf8');
+  const playerCss = css('runtime/non-album-and-player.css');
+  assert.match(playerCss, /\.album-card\[data-album-surface-open\]\s*\{\s*border-color: var\(--gallery-artbox-hover-frame/);
+  assert.match(playerCss, /\.album-card\[data-album-surface-open\] \.cover\s*\{\s*filter: brightness/);
+  assert.match(playerCss, /\.album-card\[data-album-surface-open\] \.cover::after\s*\{\s*border-color: var\(--gallery-artbox-hover-frame/);
+  assert.match(css('gallery-main.css'), /\.album-card\[data-album-surface-open\] > \.gallery-card__hover-year/);
+  for (const file of ['runtime/non-album-and-player.css', 'gallery-main.css']) assert.doesNotMatch(css(file), /data-context-menu-open/);
 });

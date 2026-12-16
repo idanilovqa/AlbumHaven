@@ -167,3 +167,34 @@ export async function queryPersistedSyntheticSearchInventory(
   if (!Array.isArray(rows)) throw new Error('Synthetic search inventory must be an array.');
   return rows;
 }
+
+// Keeps an album's release separate with the album under its year key and an older, empty row under the
+// bare release key, as sandbox1 had it (owner, 2026-12-09). Run it with the app stopped. Returns the two
+// album ids, the empty row's first.
+export async function seedSeparateReleaseWithEmptyBareKeyRow(
+  { artist, album },
+  { env = process.env, execFileAsync = execFileAsyncDefault, platform = process.platform } = {},
+) {
+  const { databaseTarget, password } = resolveIsolatedE2ESetupConnection(
+    env.ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL,
+  );
+  const encodeSqlVariable = (value) => Buffer.from(String(value), 'utf8').toString('base64');
+  const childEnv = { ...env, PGCLIENTENCODING: 'UTF8' };
+  delete childEnv.PGDATABASE;
+  if (password) childEnv.PGPASSWORD = password;
+  const { stdout } = await executePsql({
+    args: [
+      '--no-psqlrc', '--quiet', '--tuples-only', '--no-align',
+      `--dbname=${databaseTarget}`, '--set=ON_ERROR_STOP=1',
+      `--variable=artist_b64=${encodeSqlVariable(artist)}`,
+      `--variable=album_b64=${encodeSqlVariable(album)}`,
+      `--file=${fileURLToPath(new URL('./postgresSeparateReleaseSeed.sql', import.meta.url))}`,
+    ],
+    env: childEnv, execFileAsync, platform,
+  });
+  const albumIds = JSON.parse(String(stdout || '').trim() || '{}').album_ids;
+  if (!Array.isArray(albumIds) || albumIds.length !== 2 || !(albumIds[0] < albumIds[1])) {
+    throw new Error(`Seeding the separate release of ${artist} / ${album} returned ${String(stdout).trim()}.`);
+  }
+  return albumIds;
+}

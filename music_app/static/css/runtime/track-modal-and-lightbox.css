@@ -107,20 +107,31 @@
 .track-modal-duplicate-tabs[hidden] {
   display: none;
 }
-.track-modal-duplicate-tab {
+/* One duplicate copy: its tab, folder icon and Problematic Files "!" inside one outline, as tall as the tab. */
+.track-modal-duplicate-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 7px 0 0;
   border: 1px solid var(--border);
   background: rgba(255,255,255,0.03);
   color: var(--muted);
   border-radius: 999px;
-  padding: 6px 10px;
-  font-size: 0.76rem;
-  font-weight: 700;
-  cursor: pointer;
 }
-.track-modal-duplicate-tab.is-active {
+.track-modal-duplicate-copy.is-active {
   color: var(--text);
   background: rgba(239, 68, 68, 0.14);
   border-color: rgba(239, 68, 68, 0.44);
+}
+.track-modal-duplicate-tab {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  border-radius: 999px;
+  padding: 6px 2px 6px 10px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 .track-modal-cover {
@@ -139,6 +150,186 @@
   align-items: start;
   position: relative;
 }
+@media (min-width: 721px) {
+  .track-modal-dialog:has(.album-details-cover-stack) {
+    width: min(892px, calc(100vw - 32px));
+  }
+  .track-modal-body:has(.album-details-cover-stack) {
+    grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
+  }
+  .album-details-cover-stack {
+    margin-inline: 16px;
+  }
+  /* The column is wider only for a stack's rear cards; a one-cover artbox beside a stack keeps the stack's front
+     square and place, so every artbox shows its front art at the same size (owner 2026-12-11). */
+  .track-modal-body:has(.album-details-cover-stack) .track-modal-cover-shell:not(:has(.album-details-cover-stack)) {
+    box-sizing: border-box;
+    padding: 12px 16px;
+  }
+}
+.album-details-cover-stack {
+  --album-cover-pointer-x: 0px;
+  --album-cover-pointer-y: 0px;
+  --album-cover-pointer-rotation: 0deg;
+  position: relative;
+  padding-block: 12px;
+  /* Quick clicks on the cover arrows are double clicks; they must not select nearby text (the "#" header). */
+  user-select: none;
+  animation: album-details-cover-settle 180ms ease-out;
+}
+/* The cover column's scroll range ends a fixed distance below each stack, past every card a shuffle moves (a rear
+   card's tilt, the pointer's 2px and the rising cover peek at most about 12px below the stack). The cards set that end
+   before: as a shuffle moved them it lost a pixel or more, and a column scrolled to its end jumped with it (owner
+   2026-12-11: "the first slightly moves vertically"). */
+.album-details-cover-stack::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  bottom: -13px;
+  height: 1px;
+  visibility: hidden;
+  pointer-events: none;
+}
+@keyframes album-details-cover-settle {
+  from { opacity: 0.86; transform: translateY(2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+/* Card shuffle (owner pick 2026-11-17): the script animates the covers instead of the settle. A shuffled stack
+   never replays the settle: its 2px drop made every cover jump when the shuffle ended (owner 2026-12-05). */
+.album-details-cover-stack.is-shuffled {
+  animation: none;
+}
+/* The rising cover shows its already-decoded rear picture until its own image arrives (owner 2026-11-17). */
+.track-modal-cover-visual .album-details-cover-stack__stand-in {
+  z-index: 1;
+  object-fit: cover;
+  pointer-events: none;
+}
+/* The leaving cover's copies swing over the track table (owner 2026-12-07: "should be over the table everywhere").
+   The Album Details body is their containing block, not the stack: the cover column between them becomes a scroll
+   container once a second artbox shows and clipped the swing at its edge. The body still clips them, as it clips
+   the stack. Layout containment gives a fixed box that containing block; the script places the copies on the
+   front cover. */
+.track-modal-body:has(.album-details-cover-stack__ghost) {
+  contain: layout;
+}
+.album-details-cover-stack__front.album-details-cover-stack__ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+.album-details-cover-stack__front.album-details-cover-stack__ghost.is-over {
+  z-index: 3;
+}
+.album-details-cover-stack__front {
+  position: relative;
+  z-index: 2;
+}
+.album-details-cover-stack__rear-layer,
+.album-details-cover-stack__navigation {
+  position: absolute;
+  inset: 0;
+}
+.album-details-cover-stack__rear-layer {
+  z-index: 1;
+  pointer-events: none;
+}
+.album-details-cover-stack__rear {
+  position: absolute;
+  inset-inline: 6px;
+  width: calc(100% - 12px);
+  aspect-ratio: 1 / 1;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel-2);
+  box-shadow: 0 10px 24px rgba(0,0,0,0.22);
+  cursor: pointer;
+  pointer-events: auto;
+  transition: transform 140ms ease;
+}
+.album-details-cover-stack__rear img {
+  width: 100%;
+  height: 100%;
+  object-fit: var(--album-art-fit);
+}
+.album-details-cover-stack__rear.is-top {
+  top: 2px;
+  transform: translate(
+    calc(-8px + var(--album-cover-pointer-x)),
+    calc(-8px + var(--album-cover-pointer-y))
+  ) rotate(calc(-1.8deg + var(--album-cover-pointer-rotation)));
+}
+.album-details-cover-stack__rear.is-bottom {
+  bottom: 2px;
+  transform: translate(
+    calc(8px + var(--album-cover-pointer-x)),
+    calc(8px + var(--album-cover-pointer-y))
+  ) rotate(calc(1.8deg + var(--album-cover-pointer-rotation)));
+}
+.album-details-cover-stack__rear.is-unavailable {
+  cursor: default;
+  opacity: 0.42;
+}
+.album-details-cover-stack__navigation {
+  z-index: 4;
+  pointer-events: none;
+}
+.album-details-cover-nav {
+  position: absolute;
+  top: 50%;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  pointer-events: auto;
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+/* The arrows have no frame in any state. `outline: none` on hover reset the outline colour to white, and when
+   the cursor left the arrow the shared button faded it back to transparent: a white ring flashed (owner
+   2026-11-16). The outline stays transparent and nothing fades; focus shows on the icon's glow instead. */
+/* The hover/press selector out-ranks the shared bare-button hover fill, which is !important too: the arrows
+   had grown a dark hover circle (owner 2026-11-17: "I asked not to do that"). */
+:root .track-modal-dialog .album-details-cover-stack .album-details-cover-nav.action-button--bare,
+:root .track-modal-dialog .album-details-cover-stack .album-details-cover-nav.action-button--bare:is(:hover, :active):not(:disabled):not([aria-disabled='true']) {
+  border-color: transparent !important;
+  outline: none !important;
+  outline-color: transparent !important;
+  background: transparent !important;
+  box-shadow: none;
+  transition: none;
+}
+:root .album-details-cover-nav:is(:hover, :active):not(:disabled):not([aria-disabled='true']) .ui-icon {
+  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.78));
+}
+:root .album-details-cover-nav:focus-visible:not(:disabled):not([aria-disabled='true']) .ui-icon {
+  filter: drop-shadow(0 0 5px var(--appearance-interaction-outline, var(--appearance-accent, #72baff))) drop-shadow(0 3px 4px rgba(0, 0, 0, 0.78));
+}
+.album-details-cover-nav--previous { left: 2px; }
+.album-details-cover-nav--next { right: 2px; }
+.album-details-cover-nav .ui-icon {
+  width: 18px;
+  height: 18px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .album-details-cover-stack { animation: none; }
+  .album-details-cover-stack__rear {
+    transition: none;
+  }
+  .album-details-cover-stack__rear.is-top {
+    transform: translate(-8px, -8px) rotate(-1.8deg);
+  }
+  .album-details-cover-stack__rear.is-bottom {
+    transform: translate(8px, 8px) rotate(1.8deg);
+  }
+}
 .track-modal-cover-shell .track-modal-cover-button,
 .track-modal-cover-shell .cover-placeholder {
   width: 100%;
@@ -155,7 +346,8 @@
   height: 100%;
 }
 .track-modal-cover-visual .cover-placeholder,
-.track-modal-cover-visual img {
+.track-modal-cover-visual img,
+.track-modal-cover-visual canvas {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -172,58 +364,6 @@
 }
 .track-modal-cover-visual:not(.is-loading) .cover-placeholder {
   display: none;
-}
-.track-modal-cover-source-badge {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  z-index: 2;
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  display: grid;
-  place-items: center;
-  color: #1ed760;
-  background: rgba(15, 23, 42, 0.82);
-  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.28);
-  opacity: 0;
-  transform: translateY(-2px);
-  pointer-events: none;
-  transition: opacity 180ms ease, transform 180ms ease;
-}
-.track-modal-cover-source-badge.is-apple {
-  color: #f6f7fb;
-  background: linear-gradient(135deg, rgba(246, 247, 251, 0.18), rgba(255, 111, 145, 0.24));
-  border: 1px solid rgba(255, 157, 181, 0.34);
-}
-.track-modal-cover-source-badge.is-deezer {
-  color: #ff7a59;
-  background: linear-gradient(135deg, rgba(255, 122, 89, 0.18), rgba(255, 196, 84, 0.18));
-  border: 1px solid rgba(255, 151, 121, 0.32);
-}
-.track-modal-cover-source-badge.is-spotify {
-  color: #1ed760;
-  background: rgba(15, 23, 42, 0.82);
-  border: 1px solid rgba(30, 215, 96, 0.35);
-}
-.track-modal-cover-source-badge.is-youtube-music {
-  color: #ff3b30;
-  background: rgba(48, 10, 10, 0.9);
-  border: 1px solid rgba(255, 59, 48, 0.4);
-}
-.track-modal-cover-source-badge.is-bandcamp {
-  color: #5dade2;
-  background: rgba(10, 29, 43, 0.92);
-  border: 1px solid rgba(93, 173, 226, 0.36);
-}
-.track-modal-cover-source-badge svg {
-  width: 16px;
-  height: 16px;
-}
-.track-modal-cover-shell:hover .track-modal-cover-source-badge,
-.track-modal-cover-shell:focus-within .track-modal-cover-source-badge {
-  opacity: 1;
-  transform: translateY(0);
 }
 .track-modal-cover img {
   width: 100%;
@@ -370,6 +510,13 @@
   font-size: 0.7rem;
   font-weight: 700;
   line-height: 1;
+}
+
+.track-problem-link--compact {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  font-size: 0.6rem;
 }
 
 .track-problem-link:hover {
@@ -521,11 +668,11 @@
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
-  width: 52px;
-  height: 52px;
+  width: 32px;
+  height: 32px;
   border-radius: 999px;
-  border: 1px solid var(--lightbox-control-border);
-  background: rgba(17, 24, 39, 0.88);
+  border: 0;
+  background: transparent;
   color: var(--lightbox-control-ink);
   display: inline-flex;
   align-items: center;
@@ -542,12 +689,12 @@
   outline-offset: 2px !important;
 }
 .image-lightbox-nav:hover {
-  border-color: var(--lightbox-control-accent);
+  background: color-mix(in srgb, var(--lightbox-control-ink) 10%, transparent);
 }
 .image-lightbox-nav svg {
   display: block;
-  width: 24px;
-  height: 24px;
+  width: 18px;
+  height: 18px;
   fill: none;
   stroke: currentColor;
   stroke-width: 2.4;

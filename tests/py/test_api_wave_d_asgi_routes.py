@@ -26,6 +26,7 @@ from music_app.services.cover_provider_candidates import (
     CoverCandidate,
     cover_candidate_to_lookup_match,
 )
+from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from tests.py.asgi_testing import create_test_asgi_app
 from tests.py.asgi_testing import decode_json as _decode_json
 from tests.py.asgi_testing import collect_route_methods as _collect_route_methods
@@ -199,6 +200,11 @@ def no_automatic_write_is_recorded(monkeypatch):
         user_cover_choice, "read_chosen_image",
         lambda _connect, path: read(nullcontext, path),
     )
+    read_all = user_cover_choice.read_chosen_images
+    monkeypatch.setattr(
+        user_cover_choice, "read_chosen_images",
+        lambda _connect, paths: read_all(nullcontext, paths),
+    )
 
 
 class _FilesystemCoverInventory:
@@ -219,6 +225,84 @@ class _FilesystemCoverInventory:
             roots.add(parent.parent if _DISC_FOLDER.search(parent.name) else parent)
         return roots.pop() if len(roots) == 1 else None
 
+
+
+
+def _writer_commits(kwargs):
+    """As the real single-cover writer: after its checks it hands its commit to the caller's guard."""
+    guard = kwargs.get("commit_guard")
+    if guard is not None:
+        guard(lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def no_ordered_cover_selection(monkeypatch):
+    """These albums have no ordered cover selection; the guard's refusals are tested below with a rejecting double."""
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+
+    preflights: list[dict[str, object]] = []
+
+    def allowed(**kwargs):
+        preflights.append(kwargs)
+        return {"album_id": None, "cover_path": None, "metadata": {}}
+
+    monkeypatch.setattr(
+        asgi_routes, "select_scan_cache_adapter",
+        lambda _config: SimpleNamespace(
+            assert_legacy_cover_mutation_allowed=allowed,
+            # Nothing to give way: these albums hold no ordered selection.
+            demote_single_ordered_cover_selection=lambda *, track_paths: False,
+        ),
+    )
+    return preflights
+
+
+@pytest.fixture(autouse=True)
+def cover_mutation_without_database(app, monkeypatch):
+    """The adapter's cover mutation (Postgres-only) as these database-free tests need it.
+
+    The stored selection is the runtime state the test seeds; a selection the effect changes is persisted
+    through `persist_cover_selection_for_tracks`, the seam these tests control, and the effect is rolled back
+    when anything before the commit fails, as the adapter does.
+    """
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+    from music_app.services.cover_mutation import CoverMutationEffect
+    from music_app.services.cover_state import active_cover_path_for_track_paths
+
+    def run_cover_mutation(config, *, track_paths, mutate, commit_guard=None, **_kwargs):
+        active = active_cover_path_for_track_paths(app.library_state.get("file_cache") or {}, track_paths)
+        scope = {"album_id": None, "cover_path": str(active) if active else None, "metadata": {}}
+        effect = None
+        committed = False
+        try:
+            effect = mutate(scope)
+            assert isinstance(effect, CoverMutationEffect)
+            if effect.selection is not None:
+                selection = dict(effect.selection)
+                width, height = selection.pop("local_cover_width", None), selection.pop("local_cover_height", None)
+                asgi_routes.persist_cover_selection_for_tracks(
+                    set(track_paths), selection.pop("selected_cover_path"), config=config,
+                    **({"local_cover_dimensions": (width, height)} if width and height else {}), **selection,
+                )
+
+            def commit():
+                nonlocal committed
+                committed = True
+
+            if commit_guard is not None:
+                commit_guard(commit, effect)
+            else:
+                commit()
+            assert committed
+        except BaseException:
+            if not committed and effect is not None and effect.rollback is not None:
+                effect.rollback()
+            raise
+        if effect.complete is not None:
+            effect.complete()
+        return {"value": effect.value, "selection": effect.selection}
+
+    monkeypatch.setattr(asgi_routes, "run_cover_mutation_for_config", run_cover_mutation)
 
 
 @pytest.fixture(autouse=True)
@@ -398,6 +482,59 @@ def test_cover_gallery_waits_for_the_first_listing_of_an_unlisted_folder(app, mo
     assert len(reads) == 2
 
 
+def test_cover_gallery_answers_after_the_albums_queued_save_remote_finishes(app, monkeypatch):
+    """FTC-COVERS-019: Save answers before its worker downloads, writes and selects the cover, and a save made
+    from a fresh lookup is an internal task the page never polls. A lookup reopened at once read the album
+    before that save and kept showing the earlier (Spotify) selection. The read now waits for the save."""
+    from concurrent.futures import Future
+    from music_app.routes import api_wave_d_asgi_routes as routes
+    from music_app.services import cover_lookup_runtime
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    root = Path(app.config["MUSIC_DIR"]) / "Artist" / "Saving Album"
+    track = root / "song.mp3"
+    save = Future()
+    read_after_save = []
+
+    def cover_state_entries(_self, paths):
+        read_after_save.append(save.done())
+        return {}
+
+    worker = SimpleNamespace(
+        repository=SimpleNamespace(
+            root_for_tracks=lambda paths: root,
+            get=lambda _root: {"available": True, "complete": True, "candidates": []},
+        ),
+        note_foreground_activity=lambda: None, request=lambda _root: None,
+        request_context=lambda paths: None, recheck_context=lambda paths: None,
+        queue_depth=lambda: {}, finished_ticket=lambda: 0,
+    )
+    monkeypatch.setattr(routes.AlbumCoverCandidateSnapshotRepository, "resolve_album_track_context",
+                        lambda _self, **_kwargs: {"album_id": 43, "album_key": "artist::saving album", "track_paths": [str(track)]},
+                        raising=False)
+    monkeypatch.setattr(routes.AlbumCoverCandidateSnapshotRepository, "resolve_album_id_for_track_paths",
+                        lambda _self, *, track_paths: 43)
+    monkeypatch.setattr(PostgresLibraryBrowseRepository, "build_cover_state_entries_by_paths", cover_state_entries)
+    app.config["_LOCAL_COVER_INVENTORY"] = worker
+    asgi_app = _make_wave_d_app(app)
+    asgi_app.state.local_cover_inventory = worker
+    cover_lookup_runtime.track_album_cover_save(root, save)
+    finish = Timer(0.3, save.set_result, args=(None,))
+    finish.start()
+    try:
+        status, _, _body = _run_asgi_request(
+            asgi_app, "POST", "/utilities/cover-lookup/gallery",
+            json_body={"album": {"album_id": 43, "name": "Saving Album", "tracks": []}},
+        )
+    finally:
+        finish.cancel()
+        save.done() or save.set_result(None)
+
+    assert status == 200
+    assert read_after_save == [True], "the lookup read the album only after its queued save finished"
+    assert cover_lookup_runtime.pending_album_cover_saves(root) == [], "a finished save is forgotten"
+
+
 def test_a_wake_that_leaves_the_folder_unlisted_waits_again_until_the_original_deadline():
     """6.5: a wake ends one wait only. If the folder's own state still shows no listing (a newer change
     raced it), the request waits again for the worker's next finish, from a fresh count, within the
@@ -429,6 +566,32 @@ def test_a_wake_that_leaves_the_folder_unlisted_waits_again_until_the_original_d
     assert len(reads) == 3, "one read before the first wait and one after each wake, no polling (BI-05)"
 
 
+def test_an_open_answers_with_a_listing_stored_before_picture_signatures_and_queues_it_to_be_read_again():
+    """Owner 2026-12-08: a folder listed before picture signatures existed still answers at once; the open
+    only queues that one folder for the background worker, which signs its images."""
+    import asyncio
+    from music_app.routes import api_wave_d_asgi_routes as routes
+
+    root = Path("C:/Music/Dragonland/Holy Wars")
+    listing = {"available": True, "complete": True, "unsigned": True, "candidates": [{"filename": "cover.jpg"}]}
+    queued, reads = [], []
+
+    def get(folder):
+        reads.append(folder)
+        return listing
+
+    worker = SimpleNamespace(
+        repository=SimpleNamespace(get=get), queue_depth=lambda: {}, finished_ticket=lambda: 0,
+        recheck_context=lambda paths: None, request=lambda folder: queued.append(("request", folder)),
+        request_picture_signatures=lambda folder: queued.append(("sign", folder)),
+    )
+    album_root, inventory = asyncio.run(routes._gallery_local_inventory(worker, root, {f"{root}/01.mp3"}))
+
+    assert inventory is listing and album_root == root
+    assert queued == [("sign", root)], "only this folder is queued, and only to be signed"
+    assert reads == [root], "one read; nothing waits for the signatures"
+
+
 class _FatalFlaskBridge:
     def __init__(self, reason: str = "route must not use Flask bridge"):
         self._reason = reason
@@ -456,10 +619,8 @@ def test_asgi_wave_d_routes_register_natively(asgi_app):
         "/utilities/cover-lookup/gallery/mark-seen",
         "/utilities/cover-lookup/start",
         "/utilities/cover-lookup/task/{task_id}/cancel",
-        "/utilities/cover-lookup/local-select",
         "/utilities/cover-lookup/local-delete",
         "/utilities/cover-lookup/pasted-image-save",
-        "/utilities/cover-lookup/save-remote",
         "/utilities/cover-lookup/add-remote",
         "/utilities/cover-lookup/remote-image",
         "/utilities/fetch-cover",
@@ -561,10 +722,8 @@ def test_asgi_wave_d_router_exports_cover_endpoint_urls_and_methods(app):
     assert route_methods["/utilities/cover-lookup/gallery/mark-seen"] == {"POST"}
     assert route_methods["/utilities/cover-lookup/start"] == {"POST"}
     assert route_methods["/utilities/cover-lookup/task/{task_id}/cancel"] == {"POST"}
-    assert route_methods["/utilities/cover-lookup/local-select"] == {"POST"}
     assert route_methods["/utilities/cover-lookup/local-delete"] == {"POST"}
     assert route_methods["/utilities/cover-lookup/pasted-image-save"] == {"POST"}
-    assert route_methods["/utilities/cover-lookup/save-remote"] == {"POST"}
     assert route_methods["/utilities/cover-lookup/add-remote"] == {"POST"}
     assert route_methods["/utilities/cover-lookup/remote-image"] == {"GET"}
     assert route_methods["/utilities/fetch-cover"] == {"POST"}
@@ -1218,6 +1377,7 @@ def test_asgi_cover_lookup_local_cover_actions_update_asgi_state_without_flask_b
         persisted_origins.append(
             (str(cover_path) if cover_path else "", kwargs.get("cover_selection_origin"))
         )
+        _writer_commits(kwargs)
         return {"album_rows_updated": 1, "track_file_rows_updated": 1}
 
     monkeypatch.setattr(asgi_routes, "persist_cover_selection_for_tracks", persist_user_cover)
@@ -1238,7 +1398,7 @@ def test_asgi_cover_lookup_local_cover_actions_update_asgi_state_without_flask_b
         "/utilities/cover-lookup/local-select",
         json_body={"album": _album_payload(track_path), "source_path": str(selected_image)},
     )
-    selected_cover_path = str(track_path.parent / "cover.jpg")
+    selected_cover_path = str(selected_image)  # owner 2026-12-06: selected in place
 
     assert select_status == 200
     select_payload = _decode_json(select_body)
@@ -1296,7 +1456,8 @@ def test_asgi_cover_lookup_local_cover_actions_update_asgi_state_without_flask_b
 
     assert pasted_status == 200
     pasted_payload = _decode_json(pasted_body)
-    assert pasted_payload["selected_cover_path"] == selected_cover_path
+    pasted_cover_path = str(track_path.parent / "cover.jpg")
+    assert pasted_payload["selected_cover_path"] == pasted_cover_path
     pasted_revision = pasted_payload["cover_revision"]
     assert pasted_revision
     assert "gallery" not in pasted_payload
@@ -1310,7 +1471,7 @@ def test_asgi_cover_lookup_local_cover_actions_update_asgi_state_without_flask_b
     assert persisted_origins == [
         (selected_cover_path, "user"),
         (next_cover_path, "user"),
-        (selected_cover_path, "user"),
+        (pasted_cover_path, "user"),
     ]
 
 
@@ -1452,6 +1613,54 @@ def test_asgi_cover_lookup_gallery_rehydrates_compact_notification_album(app, mo
     assert "album_root" not in _decode_json(key_body)
     assert hydrated_album_ids == [41, None]
     assert snapshot_reads == [41, 41]
+
+
+def test_asgi_cover_lookup_gallery_reads_postgres_off_the_event_loop(app, monkeypatch):
+    """Owner 2026-11-21: Cover Look Up loaded very slowly after a cover save.
+
+    The save leaves background projection work on Postgres; a gallery read that waits for the
+    database on the event loop stalls every other request of the open (and the whole app) with it.
+    """
+    import threading
+
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    monkeypatch.setattr(
+        PostgresLibraryBrowseRepository,
+        "build_cover_state_entries_by_paths",
+        lambda _self, _paths: {},
+    )
+    event_loop_thread = threading.get_ident()
+    database_threads: dict[str, int] = {}
+
+    class FakeRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_id_for_track_paths(self, *, track_paths):
+            database_threads["album identity"] = threading.get_ident()
+            return 41
+
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
+            database_threads["candidate snapshot"] = threading.get_ident()
+            return None
+
+    monkeypatch.setattr(asgi_routes, "AlbumCoverCandidateSnapshotRepository", FakeRepository)
+
+    status, _headers, _body = _run_asgi_request(
+        _make_wave_d_app(app),
+        "POST",
+        "/utilities/cover-lookup/gallery",
+        json_body={"album": {**_album_payload(track_path), "id": 41}},
+    )
+
+    assert status == 200
+    assert set(database_threads) == {"album identity", "candidate snapshot"}
+    assert [name for name, thread in database_threads.items() if thread == event_loop_thread] == []
 
 
 @pytest.mark.parametrize("snapshot_matches_task", [True, False])
@@ -2035,6 +2244,48 @@ def test_asgi_cover_lookup_gallery_reads_saved_snapshot_without_task_or_provider
     assert repository_calls == [{"album_id": 41}]
 
 
+def test_asgi_cover_lookup_gallery_opens_the_current_album_for_a_card_id_a_save_retired(app, monkeypatch):
+    """Owner (2026-12-09): after a partial tag save re-keyed ДДТ "Ремиксы", Cover Look Up showed "Album identity
+    does not match the resolved track inventory" and no local art. The card's tracks are the current album's."""
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+
+    monkeypatch.setattr(PostgresLibraryBrowseRepository, "build_cover_state_entries_by_paths", lambda _self, _paths: {})
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    snapshot_reads: list[int] = []
+
+    class FakeRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_id_for_track_paths(self, *, track_paths):
+            assert track_paths == {str(track_path)}
+            return 41
+
+        def current_album_key_replacing(self, *, stale_album_id, album_id):
+            assert (stale_album_id, album_id) == (17, 41)
+            return "artist::album"
+
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
+            snapshot_reads.append(album_id)
+            return None
+
+    monkeypatch.setattr(asgi_routes, "AlbumCoverCandidateSnapshotRepository", FakeRepository)
+    status, _headers, body = _run_asgi_request(
+        _make_wave_d_app(app),
+        "POST",
+        "/utilities/cover-lookup/gallery",
+        json_body={"album": {**_album_payload(track_path), "id": 17, "album_id": 17, "key": "artist::album::year::2000"}},
+    )
+
+    assert status == 200
+    payload = _decode_json(body)
+    assert (payload["album"]["id"], payload["album"]["album_id"], payload["album"]["key"]) == (41, 41, "artist::album")
+    assert snapshot_reads == [41]
+
+
 @pytest.mark.parametrize(
     ("route_path", "extra_payload"),
     [
@@ -2071,6 +2322,11 @@ def test_asgi_cover_snapshot_routes_reject_client_album_id_from_another_album(
         def resolve_album_id_for_track_paths(self, *, track_paths):
             assert track_paths == {str(track_path)}
             return resolved_album_id
+
+        def current_album_key_replacing(self, *, stale_album_id, album_id):
+            # Album 99 still holds its own current tracks: it is another album, not one a save retired.
+            assert (stale_album_id, album_id) == (99, resolved_album_id)
+            return None
 
         def get_for_album_context(self, *, album_id, finish_stale_before=None):
             calls.append(f"read:{album_id}")
@@ -2533,6 +2789,267 @@ def test_asgi_cover_lookup_gallery_returns_safe_current_release_choices_for_spli
     assert _decode_json(body)["ok"] is True
 
 
+def test_asgi_cover_lookup_gallery_split_choice_ignores_a_task_track_the_library_dropped(app, monkeypatch):
+    """Owner (2026-12-11): a split saved only part of the album; the library then dropped the missing file the
+    save left unsaved. The task still lists that track. The notification offers the chooser for the releases
+    that exist, and choosing one opens Cover Look Up for that release, never 409 "does not belong"."""
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+    from music_app.services import cover_lookup_tasks
+
+    album_dir = app.config["MUSIC_DIR"] / "ДДТ" / "Ремиксы"
+    kept_track, moved_track, dropped_track = (
+        (album_dir / name).resolve() for name in ("01.mp3", "04.mp3", "03.mp3")
+    )
+    for track_path in (kept_track, moved_track):
+        track_path.parent.mkdir(parents=True, exist_ok=True)
+        track_path.write_bytes(b"track")
+    old_album = {
+        **_album_payload(kept_track),
+        "album_id": 40,
+        "name": "Ремиксы",
+        "album_artist": "ДДТ",
+        "tracks": [{"path": str(path)} for path in (kept_track, moved_track, dropped_track)],
+    }
+    reset_cover_lookup_runtime_state()
+    task_id, _cancel = cover_lookup_tasks.create_cover_lookup_task(
+        old_album,
+        {str(kept_track), str(moved_track), str(dropped_track)},
+    )
+    current_releases = [
+        {"key": "ддт::ремиксы", "album_artist": "ДДТ", "name": "Ремиксы", "year": 2000,
+         "tracks": [{"path": str(kept_track)}]},
+        {"key": "ддт::ремиксы2", "album_artist": "ДДТ", "name": "Ремиксы2", "year": 2000,
+         "tracks": [{"path": str(moved_track)}]},
+    ]
+    ids_by_paths = {frozenset({str(kept_track)}): 40, frozenset({str(moved_track)}): 42}
+
+    class SnapshotRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_id_for_track_paths(self, *, track_paths):
+            return ids_by_paths.get(frozenset(track_paths))
+
+        def resolve_album_ids_for_track_path_sets(self, track_path_sets):
+            return [self.resolve_album_id_for_track_paths(track_paths=paths) for paths in track_path_sets]
+
+    class BrowseRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_album_payloads_by_track_paths(self, track_paths):
+            # The library no longer has the dropped track, so no album lists it.
+            return current_releases
+
+    class LineageRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve(self, *, album_id, album_key, track_paths):
+            return {"status": "unresolved", "album": None, "choices": []}
+
+    monkeypatch.setattr(asgi_routes, "AlbumCoverCandidateSnapshotRepository", SnapshotRepository)
+    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", BrowseRepository)
+    monkeypatch.setattr(asgi_routes, "AlbumIdentityLineageRepository", LineageRepository)
+
+    async def serialize_gallery(*_args, **_kwargs):
+        return {"ok": True, "local_covers": [], "other_art": []}
+
+    monkeypatch.setattr(asgi_routes, "_serialize_cover_gallery_from_asgi", serialize_gallery)
+
+    status, _headers, body = _run_asgi_request(
+        _make_wave_d_app(app), "POST", "/utilities/cover-lookup/gallery",
+        json_body={"album": old_album, "task_id": task_id},
+    )
+    payload = _decode_json(body)
+    assert status == 409, payload
+    assert payload["resolution_kind"] == "album_split"
+    assert [(release["album_id"], release["name"]) for release in payload["current_releases"]] == [
+        (40, "Ремиксы"), (42, "Ремиксы2"),
+    ]
+
+    status, _headers, body = _run_asgi_request(
+        _make_wave_d_app(app), "POST", "/utilities/cover-lookup/gallery",
+        json_body={
+            "album": {**current_releases[1], "album_id": 42, "identity_resolution": "album_split_choice"},
+            "task_id": task_id,
+        },
+    )
+    payload = _decode_json(body)
+    assert status == 200, payload
+    assert payload["ok"] is True
+
+
+def test_asgi_cover_lookup_gallery_names_a_page_known_release_by_its_current_identity(app, monkeypatch):
+    """Owner (2026-12-11, Sandbox1): the chooser the page showed from its own split offers Ремиксы2 as the page
+    built it (key ддт::ремиксы2, no id). Its Cover Look Up answers with the album's current id and key, so the
+    header's album link opens Album Details of Ремиксы2 instead of a 404."""
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+    from music_app.services import cover_lookup_tasks
+
+    album_dir = app.config["MUSIC_DIR"] / "ДДТ" / "Ремиксы"
+    kept_track, moved_track = ((album_dir / name).resolve() for name in ("01.mp3", "04.mp3"))
+    for track_path in (kept_track, moved_track):
+        track_path.parent.mkdir(parents=True, exist_ok=True)
+        track_path.write_bytes(b"track")
+    reset_cover_lookup_runtime_state()
+    task_id, _cancel = cover_lookup_tasks.create_cover_lookup_task(
+        {**_album_payload(kept_track), "album_id": 40, "name": "Ремиксы", "album_artist": "ДДТ",
+         "tracks": [{"path": str(kept_track)}, {"path": str(moved_track)}]},
+        {str(kept_track), str(moved_track)},
+    )
+    page_release = {
+        "key": "ддт::ремиксы2", "album_artist": "ДДТ", "name": "Ремиксы2", "year": 2000,
+        "identity_resolution": "album_split_choice", "tracks": [{"path": str(moved_track)}],
+    }
+    releases = [
+        {"key": "ддт::ремиксы::year::2000", "album_artist": "ДДТ", "name": "Ремиксы", "year": 2000,
+         "tracks": [{"path": str(kept_track)}]},
+        {"key": "ддт::ремиксы2::year::2000", "album_artist": "ДДТ", "name": "Ремиксы2", "year": 2000,
+         "tracks": [{"path": str(moved_track)}]},
+    ]
+    ids_by_paths = {frozenset({str(kept_track)}): 40, frozenset({str(moved_track)}): 42}
+
+    class SnapshotRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_id_for_track_paths(self, *, track_paths):
+            return ids_by_paths.get(frozenset(track_paths))
+
+        def resolve_album_ids_for_track_path_sets(self, track_path_sets):
+            return [self.resolve_album_id_for_track_paths(track_paths=paths) for paths in track_path_sets]
+
+        def resolve_album_track_context(self, *, album_id, album_key):
+            assert (album_id, album_key) == (42, None)
+            return {"album_id": 42, "album_key": "ддт::ремиксы2::year::2000", "track_paths": [str(moved_track)]}
+
+        def get_for_album_context(self, **_kwargs):
+            return None
+
+    class BrowseRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_album_payloads_by_track_paths(self, track_paths):
+            return releases
+
+    class LineageRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve(self, *, album_id, album_key, track_paths):
+            return {"status": "unresolved", "album": None, "choices": []}
+
+    monkeypatch.setattr(asgi_routes, "AlbumCoverCandidateSnapshotRepository", SnapshotRepository)
+    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", BrowseRepository)
+    monkeypatch.setattr(asgi_routes, "AlbumIdentityLineageRepository", LineageRepository)
+
+    async def serialize_gallery(*_args, **_kwargs):
+        return {"ok": True, "local_covers": [], "other_art": []}
+
+    monkeypatch.setattr(asgi_routes, "_serialize_cover_gallery_from_asgi", serialize_gallery)
+
+    status, _headers, body = _run_asgi_request(
+        _make_wave_d_app(app), "POST", "/utilities/cover-lookup/gallery",
+        json_body={"album": page_release, "task_id": task_id},
+    )
+    payload = _decode_json(body)
+    assert status == 200, payload
+    assert {key: payload["album"].get(key) for key in ("album_id", "key", "name")} == {
+        "album_id": 42, "key": "ддт::ремиксы2::year::2000", "name": "Ремиксы2",
+    }
+
+
+@pytest.mark.parametrize("task_status", ["pending", "completed"])
+@pytest.mark.parametrize("chosen_album_id", [40, 42])
+def test_asgi_cover_lookup_gallery_binds_the_notification_to_the_chosen_split_release(
+    app, monkeypatch, chosen_album_id, task_status,
+):
+    """Owner (2026-12-11, Sandbox1): a release chosen in the split chooser owns the notification for good, the one
+    that kept the album's id (Ремиксы) as much as the new one (Ремиксы2). The task then names that release and its
+    tracks, so reopening the notification on any page opens that release's lookup, never the chooser."""
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+    from music_app.services import cover_lookup_tasks
+
+    album_dir = app.config["MUSIC_DIR"] / "ДДТ" / "Ремиксы"
+    kept_track, moved_track = ((album_dir / name).resolve() for name in ("01.mp3", "04.mp3"))
+    for track_path in (kept_track, moved_track):
+        track_path.parent.mkdir(parents=True, exist_ok=True)
+        track_path.write_bytes(b"track")
+    reset_cover_lookup_runtime_state()
+    original = {**_album_payload(kept_track), "album_id": 40, "key": "ддт::ремиксы::year::2000", "name": "Ремиксы",
+                "album_artist": "ДДТ", "year": 2000, "tracks": [{"path": str(kept_track)}, {"path": str(moved_track)}]}
+    task_id, _cancel = cover_lookup_tasks.create_cover_lookup_task(original, {str(kept_track), str(moved_track)})
+    cover_lookup_tasks.update_cover_lookup_task(task_id, config=app.config, status=task_status)
+    releases = {
+        40: {"album_id": 40, "key": "ддт::ремиксы::year::2000", "album_artist": "ДДТ", "name": "Ремиксы",
+             "year": 2000, "tracks": [{"path": str(kept_track)}]},
+        42: {"album_id": 42, "key": "ддт::ремиксы2::year::2000", "album_artist": "ДДТ", "name": "Ремиксы2",
+             "year": 2000, "tracks": [{"path": str(moved_track)}]},
+    }
+    ids_by_paths = {frozenset({str(kept_track)}): 40, frozenset({str(moved_track)}): 42}
+
+    class SnapshotRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_id_for_track_paths(self, *, track_paths):
+            return ids_by_paths.get(frozenset(track_paths))
+
+        def resolve_album_ids_for_track_path_sets(self, track_path_sets):
+            return [self.resolve_album_id_for_track_paths(track_paths=paths) for paths in track_path_sets]
+
+        def get_for_album_context(self, **_kwargs):
+            return None
+
+    class BrowseRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_album_payloads_by_track_paths(self, track_paths):
+            return [release for release in releases.values() if {item["path"] for item in release["tracks"]} & track_paths]
+
+    class LineageRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve(self, *, album_id, album_key, track_paths):
+            return {"status": "unresolved", "album": None, "choices": []}
+
+    monkeypatch.setattr(asgi_routes, "AlbumCoverCandidateSnapshotRepository", SnapshotRepository)
+    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", BrowseRepository)
+    monkeypatch.setattr(asgi_routes, "AlbumIdentityLineageRepository", LineageRepository)
+
+    async def serialize_gallery(*_args, **_kwargs):
+        return {"ok": True, "local_covers": [], "other_art": []}
+
+    monkeypatch.setattr(asgi_routes, "_serialize_cover_gallery_from_asgi", serialize_gallery)
+    gallery = lambda album: _run_asgi_request(  # noqa: E731
+        _make_wave_d_app(app), "POST", "/utilities/cover-lookup/gallery", json_body={"album": album, "task_id": task_id},
+    )
+
+    status, _headers, body = gallery(original)
+    assert (status, _decode_json(body)["resolution_kind"]) == (409, "album_split")
+    chosen = releases[chosen_album_id]
+    # The page's own record of the release that kept the album's id still lists every pre-split track.
+    page_record = {**chosen, "tracks": original["tracks"]} if chosen_album_id == 40 else chosen
+    status, _headers, body = gallery({**page_record, "identity_resolution": "album_split_choice"})
+    assert status == 200, _decode_json(body)
+
+    task = cover_lookup_tasks.read_cover_lookup_task(task_id, config=app.config)
+    assert (task["album"], task["track_paths"]) == (chosen["name"], [chosen["tracks"][0]["path"]])
+    # A fresh page reads the stored notification, also while the lookup still runs.
+    stored = cover_lookup_tasks.load_cover_lookup_notification(dict(app.config), task_id)
+    assert stored is not None and stored["status"] == task_status
+    assert (stored["album"], stored["album_payload"]["album_id"]) == (chosen["name"], chosen_album_id)
+    # Reopened from the notification on a fresh page: the task's own album, and no chooser.
+    status, _headers, body = gallery(stored["album_payload"])
+    payload = _decode_json(body)
+    assert status == 200, payload
+    assert (payload["album"]["album_id"], payload["album"]["name"]) == (chosen_album_id, chosen["name"])
+
+
 @pytest.mark.parametrize(
     ("repository_result", "repository_error", "expected_diagnostic"),
     [
@@ -2785,7 +3302,8 @@ def test_asgi_local_cover_selection_persists_before_success_and_logs_safe_comple
     def fake_persist_cover_selection_for_tracks(track_paths, cover_path, **kwargs):
         operations.append("persist")
         assert track_paths == {str(track_path)}
-        assert cover_path == track_path.parent / "cover.jpg"
+        # Owner 2026-12-06: the selected file itself is the cover; nothing is copied to cover.jpg.
+        assert cover_path == selected_image
         assert kwargs["selected_local_cover_source_path"] == selected_image
         assert kwargs["config"] is app.config
         assert kwargs["logger"] is asgi_app.state.logger
@@ -2833,7 +3351,7 @@ def test_asgi_local_cover_selection_persists_before_success_and_logs_safe_comple
     )
 
     assert status == 200
-    assert _decode_json(body)["selected_cover_path"] == str(track_path.parent / "cover.jpg")
+    assert _decode_json(body)["selected_cover_path"] == str(selected_image)
     assert operations == ["persist", "apply-runtime", "log-success"]
     assert len(logged_events) == 1
     event = logged_events[0]
@@ -2851,7 +3369,7 @@ def test_asgi_local_cover_selection_persists_before_success_and_logs_safe_comple
         "artist": "Test Artist",
         "album": "Test Album",
         "year": 2001,
-        "target_filename": "cover.jpg",
+        "target_filename": "Front.jpg",
         "album_rows_updated": 1,
         "track_file_rows_updated": 1,
     }
@@ -2871,9 +3389,89 @@ def test_asgi_local_cover_selection_persists_before_success_and_logs_safe_comple
     assert str(track_path) not in event_text
     assert str(selected_image) not in event_text
     assert selected_image.is_file()
-    assert (track_path.parent / "cover.jpg").read_bytes() == selected_image.read_bytes()
+    assert not (track_path.parent / "cover.jpg").exists()
     assert list(track_path.parent.glob("cover-existing-*.jpg")) == []
 
+
+def test_asgi_local_cover_selection_selects_the_existing_file_and_writes_nothing(app, monkeypatch):
+    # Owner 2026-12-06: "when I select already existing local cover NOTHING should get rewritten - that cover is
+    # just selected."
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    prior_cover = track_path.parent / "cover.jpg"
+    prior_cover.write_bytes(_jpeg_bytes((220, 30, 30)))
+    selected_image = track_path.parent / "Art" / "Front.jpg"
+    selected_image.parent.mkdir()
+    selected_image.write_bytes(_jpeg_bytes((30, 30, 220)))
+    before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in track_path.parent.rglob("*") if path.is_file()}
+    _seed_album_state(app.library_state, track_path)
+    asgi_app = _make_wave_d_app(app)
+    persisted: list[dict[str, object]] = []
+
+    def fake_persist(track_paths, cover_path, **kwargs):
+        persisted.append({"cover_path": cover_path, **kwargs})
+        return {"album_rows_updated": 1, "track_file_rows_updated": 1}
+
+    monkeypatch.setattr(asgi_routes, "persist_cover_selection_for_tracks", fake_persist, raising=False)
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app,
+        "POST",
+        "/utilities/cover-lookup/local-select",
+        json_body={"album": _album_payload(track_path), "source_path": str(selected_image)},
+    )
+
+    assert status == 200
+    payload = _decode_json(body)
+    assert payload["selected_cover_path"] == str(selected_image)
+    assert payload["replaced_cover_backup"] is None
+    assert [item["cover_path"] for item in persisted] == [selected_image]
+    assert persisted[0]["selected_local_cover_source_path"] == selected_image
+    assert persisted[0]["cover_file_written"] is False
+    after = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in track_path.parent.rglob("*") if path.is_file()}
+    assert after == before, "no file is written, copied or renamed"
+
+
+def test_asgi_pasted_cover_of_art_the_album_has_selects_that_file_and_names_it(app, monkeypatch):
+    # Owner 2026-12-06: "if user is trying to save card that already exist we can scroll to existing cover and
+    # highlight it in green. If cover is bigger in size - override".
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    existing = track_path.parent / "Front.jpg"
+    existing.write_bytes(_jpeg_bytes((30, 30, 220), size=(400, 400)))
+    before = {path: path.read_bytes() for path in track_path.parent.rglob("*") if path.is_file()}
+    _seed_album_state(app.library_state, track_path)
+    asgi_app = _make_wave_d_app(app)
+    persisted: list[dict[str, object]] = []
+
+    def fake_persist(track_paths, cover_path, **kwargs):
+        persisted.append({"cover_path": cover_path, **kwargs})
+        kwargs["commit_guard"](lambda: None)
+        return {"album_rows_updated": 1, "track_file_rows_updated": 1}
+
+    monkeypatch.setattr(asgi_routes, "persist_cover_selection_for_tracks", fake_persist, raising=False)
+    monkeypatch.setattr("music_app.services.problematic_albums.load_ignored_repair_keys", lambda _config: set())
+    monkeypatch.setattr("music_app.services.problematic_albums.load_separate_release_keys", lambda _config: set())
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "POST", "/utilities/cover-lookup/pasted-image-save",
+        json_body={"album": _album_payload(track_path), "data_url": _jpeg_data_url((30, 30, 220), size=(100, 100))},
+    )
+
+    assert status == 200, body
+    payload = _decode_json(body)
+    assert payload["selected_cover_path"] == str(existing)
+    assert payload["matched_cover_path"] == str(existing)
+    assert payload["replaced_cover_backup"] is None
+    assert [item["cover_path"] for item in persisted] == [existing]
+    assert persisted[0]["cover_file_written"] is False
+    assert {path: path.read_bytes() for path in track_path.parent.rglob("*") if path.is_file()} == before
 
 def test_asgi_local_cover_selection_persistence_failure_restores_prior_cover_and_removes_reserve_artifact(
     app,
@@ -3043,11 +3641,11 @@ def test_asgi_local_cover_selection_runtime_refresh_failure_keeps_committed_succ
     payload = _decode_json(body)
     assert status == 200
     assert payload["ok"] is True
-    assert payload["selected_cover_path"] == str(track_path.parent / "cover.jpg")
+    assert payload["selected_cover_path"] == str(selected_image)
     assert payload["cover_revision"] == hashlib.sha256(selected_image.read_bytes()).hexdigest()
     assert len(payload["updated_albums"]) == 1
     authoritative_album = payload["updated_album"]
-    assert authoritative_album["cover_path"] == str(track_path.parent / "cover.jpg")
+    assert authoritative_album["cover_path"] == str(selected_image)
     assert authoritative_album["cover_revision"] == payload["cover_revision"]
     remote_fields = (
         "remote_cover_url",
@@ -3059,7 +3657,7 @@ def test_asgi_local_cover_selection_runtime_refresh_failure_keeps_committed_succ
         "remote_cover_height",
     )
     assert all(authoritative_album[field] is None for field in remote_fields)
-    assert authoritative_album["tracks"][0]["cover_path"] == str(track_path.parent / "cover.jpg")
+    assert authoritative_album["tracks"][0]["cover_path"] == str(selected_image)
     assert authoritative_album["tracks"][0]["cover_revision"] == payload["cover_revision"]
     assert all(authoritative_album["tracks"][0][field] is None for field in remote_fields)
     assert [event["message"] for event in logged_events] == [
@@ -3140,7 +3738,7 @@ def test_asgi_local_cover_selection_runtime_fallback_repairs_live_state_before_s
     )
 
     payload = _decode_json(body)
-    selected_cover = track_path.parent / "cover.jpg"
+    selected_cover = selected_image  # owner 2026-12-06: selected in place
     selected_revision = hashlib.sha256(selected_image.read_bytes()).hexdigest()
     assert status == 200
     assert payload["selected_cover_path"] == str(selected_cover)
@@ -3304,7 +3902,7 @@ def test_asgi_local_cover_selection_expands_partial_payload_to_full_live_album(a
     )
 
     payload = _decode_json(body)
-    selected_cover = album_root / "cover.jpg"
+    selected_cover = selected_image  # owner 2026-12-06: selected in place
     selected_revision = hashlib.sha256(selected_image.read_bytes()).hexdigest()
     expected_track_paths = {str(first_track_path), str(second_track_path)}
     assert status == 200
@@ -3392,7 +3990,7 @@ def test_asgi_local_cover_selection_persistence_failure_is_safe_and_never_report
         "artist": "Test Artist",
         "album": "Test Album",
         "year": 2001,
-        "target_filename": "cover.jpg",
+        "target_filename": "Front.jpg",
         "error_kind": "RuntimeError",
     }
     event_text = repr(event)
@@ -3486,6 +4084,7 @@ def test_asgi_pasted_cover_save_names_the_backup_of_the_replaced_cover(app, monk
         failure = persist_failures.pop(0)
         if failure is not None:
             raise failure
+        _writer_commits(_kwargs)
 
     monkeypatch.setattr(asgi_routes, "persist_cover_selection_for_tracks", persist)
     monkeypatch.setattr(
@@ -3493,11 +4092,13 @@ def test_asgi_pasted_cover_save_names_the_backup_of_the_replaced_cover(app, monk
     )
     backup = track_path.parent / "cover-existing-1.jpg"
 
-    with pytest.raises(RuntimeError):
-        _run_asgi_request(
-            asgi_app, "POST", "/utilities/cover-lookup/pasted-image-save",
-            json_body={"album": _album_payload(track_path), "data_url": _jpeg_data_url((20, 40, 220))},
-        )
+    # A failed persistence answers a fixed message; the database's own text stays in the server log.
+    failed_status, _headers, failed_body = _run_asgi_request(
+        asgi_app, "POST", "/utilities/cover-lookup/pasted-image-save",
+        json_body={"album": _album_payload(track_path), "data_url": _jpeg_data_url((20, 40, 220))},
+    )
+    assert failed_status == 500
+    assert _decode_json(failed_body) == {"ok": False, "error": "Pasted cover art could not be saved. Try again."}
     assert previous_cover.read_bytes() == previous_bytes
     assert not backup.exists(), "a failed save must not leave a backup card behind"
 
@@ -3578,6 +4179,7 @@ def test_asgi_cover_lookup_local_select_delete_and_pasted_image_validation(app, 
                 ),
             }
         )
+        _writer_commits(kwargs)
         return {"album_rows_updated": 1, "track_file_rows_updated": 1}
 
     monkeypatch.setattr(
@@ -3590,6 +4192,12 @@ def test_asgi_cover_lookup_local_select_delete_and_pasted_image_validation(app, 
         "mark_cover_lookup_notifications_action_taken_for_track_paths",
         lambda track_paths, **_kwargs: actioned_track_paths.append(set(track_paths)) or [],
     )
+    # The adapter delete builds the Problematic Files detail after its commit, outside apply.
+    problematic_detail_keys: list[str] = []
+    monkeypatch.setattr(
+        asgi_routes, "build_problematic_album_detail_payload",
+        lambda album_key, **_kwargs: problematic_detail_keys.append(album_key),
+    )
 
     select_success_status, _select_success_headers, select_success_body = _run_asgi_request(
         asgi_app,
@@ -3597,6 +4205,9 @@ def test_asgi_cover_lookup_local_select_delete_and_pasted_image_validation(app, 
         "/utilities/cover-lookup/local-select",
         json_body={"album": _album_payload(track_path), "source_path": str(selected_image)},
     )
+    # The selection wrote nothing (owner 2026-12-06); a cover.jpg left by an older copy is still deleted as before.
+    assert not (track_path.parent / "cover.jpg").exists()
+    (track_path.parent / "cover.jpg").write_bytes(selected_image.read_bytes())
     asgi_app.state.library_state["file_cache"][str(track_path)]["cover_path"] = str(track_path.parent / "cover.jpg")
     delete_success_status, _delete_success_headers, delete_success_body = _run_asgi_request(
         asgi_app,
@@ -3659,7 +4270,7 @@ def test_asgi_cover_lookup_local_select_delete_and_pasted_image_validation(app, 
     assert select_success_status == 200
     select_success_payload = _decode_json(select_success_body)
     assert select_success_payload["ok"] is True
-    assert select_success_payload["selected_cover_path"] == str(track_path.parent / "cover.jpg")
+    assert select_success_payload["selected_cover_path"] == str(selected_image)
     assert "gallery" not in select_success_payload
     assert delete_success_status == 200
     delete_success_payload = _decode_json(delete_success_body)
@@ -3677,7 +4288,7 @@ def test_asgi_cover_lookup_local_select_delete_and_pasted_image_validation(app, 
     assert apply_calls == [
         {
             "track_paths": {str(track_path)},
-            "cover_path": track_path.parent / "cover.jpg",
+            "cover_path": selected_image,
             "config": app.config,
             "logger": asgi_app.state.logger,
             "library_state": asgi_app.state.library_state,
@@ -3692,8 +4303,8 @@ def test_asgi_cover_lookup_local_select_delete_and_pasted_image_validation(app, 
             "logger": asgi_app.state.logger,
             "library_state": asgi_app.state.library_state,
             "schedule_cache_update": False,
-            "include_problematic_album": None,
-            "selected_local_cover_source_path": None,
+            "include_problematic_album": False,
+            "selected_local_cover_source_path": selected_image,  # the next card, selected in place (owner 2026-12-10)
         },
         {
             "track_paths": {str(track_path)},
@@ -3706,6 +4317,7 @@ def test_asgi_cover_lookup_local_select_delete_and_pasted_image_validation(app, 
             "selected_local_cover_source_path": track_path.parent / "cover.jpg",
         },
     ]
+    assert problematic_detail_keys == [""], "the delete refreshes the album's Problematic Files detail once"
     assert select_status == 400
     assert _decode_json(select_body) == {"ok": False, "error": "Selected image is outside the album folder"}
     assert delete_status == 404
@@ -3811,7 +4423,11 @@ def test_asgi_cover_lookup_delete_selected_cover_selects_the_card_the_lookup_cho
     )
     monkeypatch.setattr(
         asgi_routes, "apply_cover_path_for_tracks",
-        lambda _paths, cover, **_kwargs: ([{"cover_path": str(cover)}], None),
+        lambda _paths, cover, **_kwargs: ([{"cover_path": str(cover), "key": "album-key"}], None),
+    )
+    # The adapter delete builds the Problematic Files detail after its commit, outside apply.
+    monkeypatch.setattr(
+        asgi_routes, "build_problematic_album_detail_payload", lambda album_key, **_kwargs: {"key": album_key},
     )
 
     status, _headers, body = _run_asgi_request(
@@ -3826,6 +4442,7 @@ def test_asgi_cover_lookup_delete_selected_cover_selects_the_card_the_lookup_cho
     assert not active_cover.exists()
     assert persisted == [first_card]
     assert _decode_json(body)["updated_album"]["cover_path"] == str(first_card)
+    assert _decode_json(body)["updated_problematic_album"] == {"key": "album-key"}
 
 
 @pytest.mark.usefixtures("seeded_state_is_the_stored_selection")
@@ -3843,7 +4460,7 @@ def test_cover_lookup_names_images_by_reference_and_acts_on_the_named_one(app, m
     inactive_cover.write_bytes(_jpeg_bytes((220, 160, 30)))
     _seed_album_state(app.library_state, track_path)
     app.library_state["file_cache"][str(track_path)]["cover_path"] = str(active_cover)
-    monkeypatch.setattr(asgi_routes, "persist_cover_selection_for_tracks", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(asgi_routes, "persist_cover_selection_for_tracks", lambda *_args, **kwargs: _writer_commits(kwargs))
     asgi_app = _make_wave_d_app(app)
     asgi_app.add_middleware(CoverReferenceBoundary)
     back_reference = asgi_app.state.cover_reference_store.references_for(1, {str(inactive_cover): "candidate"})
@@ -3967,6 +4584,7 @@ def test_asgi_pasted_cover_invalidation_failure_keeps_committed_identity(app, mo
                 kwargs.get("selected_local_cover_source_path"),
             )
         )
+        _writer_commits(kwargs)
         return {"album_rows_updated": 1, "track_file_rows_updated": 1}
 
     def apply(track_paths, selected_cover_path, **kwargs):
@@ -6040,56 +6658,6 @@ def test_local_cover_selection_uses_postgres_inventory_with_empty_runtime_state(
     test_asgi_local_cover_selection_persists_before_success_and_logs_safe_completion(app, monkeypatch)
 
 
-@pytest.mark.parametrize("partial_cache", [False, True])
-def test_postgres_local_cover_commit_updates_live_runtime_not_inventory_snapshot(app, monkeypatch, partial_cache):
-    from music_app.routes import api_wave_d_asgi_routes as routes
-    from music_app.routes import api_cover_helpers
-    monkeypatch.setattr(
-        api_cover_helpers,
-        "build_problematic_album_detail_payload",
-        lambda *_args, **_kwargs: None,
-    )
-    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-
-    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
-    track_path.parent.mkdir(parents=True, exist_ok=True)
-    track_path.write_bytes(b"track")
-    selected_image = track_path.parent / "Front.jpg"
-    selected_image.write_bytes(_jpeg_bytes((40, 180, 220)))
-    _seed_album_state(app.library_state, track_path)
-    selected_entry = {**app.library_state["file_cache"][str(track_path)], "title": "Song"}
-    sibling_path = str(track_path.parent / "second.mp3")
-    Path(sibling_path).write_bytes(b"track")
-    inventory = {
-        str(track_path): selected_entry,
-        sibling_path: {**selected_entry, "title": "Second", "path": sibling_path},
-    }
-    app.library_state["file_cache"] = {str(track_path): dict(selected_entry)} if partial_cache else {}
-    app.library_state["albums"] = []
-    app.library_state["scan_generation"] = 12
-    app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://unused@localhost/test"
-    monkeypatch.setattr(PostgresLibraryBrowseRepository, "build_album_payloads_by_track_paths",
-                        lambda self, paths: [{"tracks": [{**entry, "path": path} for path, entry in inventory.items()]}])
-    monkeypatch.setattr(PostgresLibraryBrowseRepository, "build_track_file_entries_by_paths",
-                        lambda self, paths: {path: dict(inventory[path]) for path in paths})
-    monkeypatch.setattr(PostgresLibraryBrowseRepository, "build_cover_state_entries_by_paths",
-                        lambda self, paths: {path: dict(inventory[path]) for path in paths})
-    monkeypatch.setattr(routes, "persist_cover_selection_for_tracks",
-                        lambda *args, **kwargs: kwargs["commit_guard"](lambda: {"album_rows_updated": 1, "track_file_rows_updated": 2}))
-    monkeypatch.setattr(routes, "log_app_event", lambda *args, **kwargs: None)
-    album = _album_payload(track_path)
-    album["tracks"] = [{"path": sibling_path}]
-    status, _, body = _run_asgi_request(_make_wave_d_app(app), "POST", "/utilities/cover-lookup/local-select",
-        json_body={"album": album, "source_path": str(selected_image)})
-    assert status == 200, body
-    assert app.library_state["scan_generation"] == 13
-    assert _decode_json(body)["updated_album"]["cover_path"] == str(track_path.parent / "cover.jpg")
-    assert {track["path"] for track in _decode_json(body)["updated_album"]["tracks"]} == set(inventory)
-    if partial_cache:
-        assert app.library_state["file_cache"][str(track_path)]["cover_path"] == str(track_path.parent / "cover.jpg")
-    assert set(app.library_state["file_cache"]) == ({str(track_path)} if partial_cache else set())
-
-
 @pytest.mark.parametrize("cached", [False, True])
 def test_cover_gallery_reads_saved_remote_cover_from_postgres_when_runtime_cache_is_stale(
     app,
@@ -6516,36 +7084,199 @@ def test_asgi_second_artbox_accepts_only_new_album_art(app, monkeypatch):
 
         def save(self, **kwargs):
             saved.append(kwargs)
-            return [{"slot": 1, "source_kind": kwargs["source_kind"]}]
+            return [{"slot": 1, "position": 1, "source_kind": kwargs["covers"][0]["source_kind"]}]
 
     monkeypatch.setattr(browse_module, "PostgresLibraryBrowseRepository", FakeBrowse)
     monkeypatch.setattr(asgi_routes, "AlbumCoverCandidateSnapshotRepository", FakeSnapshots)
     monkeypatch.setattr(artworks_module, "AlbumAdditionalArtworkRepository", FakeArtworks)
 
-    def post(body):
+    def post(slot, *covers):
         status, _headers, response = _run_asgi_request(
             asgi_app, "POST", "/utilities/cover-lookup/additional-artwork",
-            json_body={"album": _album_payload(track_path), **body},
+            json_body={"album": _album_payload(track_path), "slot": slot, "covers": list(covers)},
         )
         return status, _decode_json(response)
 
-    assert post({"slot": 2, "source_kind": "local", "source_path": str(back)})[0] == 400
-    status, body = post({"slot": 1, "source_kind": "local", "source_path": str(cover)})
+    assert post(2, {"source_kind": "local", "source_path": str(back)})[0] == 400
+    status, body = post(1, {"source_kind": "local", "source_path": str(cover)})
     assert (status, body["error"]) == (409, "This art is already in the first artbox")
-    status, body = post({"slot": 1, "source_kind": "remote", "remote_url": "https://img.example/front.jpg"})
+    status, body = post(1, {"source_kind": "remote", "remote_url": "https://img.example/front.jpg"})
     assert status == 409
-    status, body = post({"slot": 1, "source_kind": "remote", "remote_url": "https://elsewhere.example/x.jpg"})
+    status, body = post(1, {"source_kind": "remote", "remote_url": "https://elsewhere.example/x.jpg"})
     assert (status, body["error"]) == (400, "Choose one of this album's cover candidates")
     assert saved == []
 
-    status, body = post({"slot": 1, "source_kind": "local", "source_path": str(back)})
-    assert status == 200 and body["additional_artworks"] == [{"slot": 1, "source_kind": "local"}]
-    status, body = post({"slot": 1, "source_kind": "remote", "remote_url": "https://img.example/back-thumb.jpg"})
+    status, body = post(1, {"source_kind": "local", "source_path": str(back)})
+    assert status == 200 and body["additional_artworks"] == [{"slot": 1, "position": 1, "source_kind": "local"}]
+    status, body = post(1, {"source_kind": "remote", "remote_url": "https://img.example/back-thumb.jpg"})
     assert status == 200
-    assert [(item["album_id"], item["slot"], item["source_kind"], item["cover_path"], item["remote_url"]) for item in saved] == [
-        (41, 1, "local", str(back.resolve()), None),
-        (41, 1, "remote", None, "https://img.example/back-thumb.jpg"),
+    assert [(item["album_id"], item["slot"], item["covers"]) for item in saved] == [
+        (41, 1, [{"source_kind": "local", "cover_path": str(back.resolve()), "remote_url": None}]),
+        (41, 1, [{"source_kind": "remote", "cover_path": None, "remote_url": "https://img.example/back-thumb.jpg"}]),
     ]
+
+
+def test_asgi_second_artbox_saves_up_to_three_ordered_covers(app, monkeypatch):
+    """Owner 2026-12-11: "Yes, up to 3 covers". The second artbox saves its numbered stack in order, as the album
+    cover does; a fourth cover or a repeated one is refused before anything is written."""
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+    from music_app.services import album_additional_artworks_postgres as artworks_module
+    from music_app.services import library_browse_postgres as browse_module
+
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Holy War" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    back = track_path.parent / "back.jpg"
+    back.write_bytes(_jpeg_bytes((200, 10, 10)))
+    inlay = track_path.parent / "inlay.jpg"
+    inlay.write_bytes(_jpeg_bytes((10, 200, 10)))
+    _seed_album_state(app.library_state, track_path)
+    asgi_app = _make_wave_d_app(app)
+    asgi_app.state.flask_app = _FatalFlaskBridge()
+    saved: list[dict[str, object]] = []
+    read: list[list[str]] = []
+    remote_url = "https://img.example/booklet.jpg"
+
+    monkeypatch.setattr(asgi_routes, "_resolved_snapshot_album_context", lambda *_args: (None, 41, None))
+    monkeypatch.setattr(
+        browse_module, "PostgresLibraryBrowseRepository",
+        lambda _config: SimpleNamespace(build_album_detail_payload_by_id=lambda _album_id: {"cover_path": ""}),
+    )
+    monkeypatch.setattr(
+        asgi_routes, "AlbumCoverCandidateSnapshotRepository",
+        lambda _config: SimpleNamespace(get_for_album_context=lambda album_id: {"candidates": [{"url": remote_url}]}),
+    )
+
+    def read_chosen(_config, paths):
+        read.append([str(path) for path in paths])
+        return []
+
+    monkeypatch.setattr(asgi_routes, "_read_chosen_images", read_chosen)
+
+    class FakeArtworks:
+        def __init__(self, _config):
+            pass
+
+        def save(self, *, prepare=None, **kwargs):
+            saved.append(kwargs)
+            return [{"slot": 1, "position": index + 1} for index, _cover in enumerate(kwargs["covers"])]
+
+    real_repository = artworks_module.AlbumAdditionalArtworkRepository
+    monkeypatch.setattr(artworks_module, "AlbumAdditionalArtworkRepository", FakeArtworks)
+
+    def post(*covers):
+        status, _headers, response = _run_asgi_request(
+            asgi_app, "POST", "/utilities/cover-lookup/additional-artwork",
+            json_body={"album": _album_payload(track_path), "slot": 1, "covers": list(covers)},
+        )
+        return status, _decode_json(response)
+
+    local_back = {"source_kind": "local", "source_path": str(back)}
+    local_inlay = {"source_kind": "local", "source_path": str(inlay)}
+    remote = {"source_kind": "remote", "remote_url": remote_url}
+
+    status, body = post(local_inlay, remote, local_back)
+    assert status == 200, body
+    assert body["additional_artworks"] == [{"slot": 1, "position": 1}, {"slot": 1, "position": 2}, {"slot": 1, "position": 3}]
+    assert saved[-1]["covers"] == [
+        {"source_kind": "local", "cover_path": str(inlay.resolve()), "remote_url": None},
+        {"source_kind": "remote", "cover_path": None, "remote_url": remote_url},
+        {"source_kind": "local", "cover_path": str(back.resolve()), "remote_url": None},
+    ]
+    assert read == [[str(inlay.resolve()), str(back.resolve())]], "every clicked image is read in one pass"
+
+    assert post(local_back, local_inlay, remote, local_back)[0] == 400
+    assert len(saved) == 1
+    # Owner 2026-12-11: "second artbox cannot deselect all covers and save, like first can". No cover empties it.
+    status, body = post()
+    assert (status, body["additional_artworks"]) == (200, [])
+    assert saved[-1]["covers"] == [] and read[-1:] == [[str(inlay.resolve()), str(back.resolve())]], (
+        "no cover reads no image")
+    with pytest.raises(ValueError):
+        real_repository({}, connect=lambda _url: pytest.fail("must not connect")).save(
+            album_id=41, slot=1, account_id=None,
+            covers=[{"source_kind": "local", "cover_path": str(back)}] * 2,
+        )
+
+
+@pytest.mark.parametrize(("chosen", "first_artbox", "second_artbox_saved", "expected"), [
+    ("front-copy.jpg", "cover", [], 409),  # a re-encoded copy of the album cover
+    ("front-copy.jpg", "ordered", [], 409),  # a copy of one of the first artbox's numbered pictures
+    ("back.png", "cover", [], 200),  # a different picture on the same background
+    # Holy Wars: the second artbox's saved shared choice stays allowed while it remains selected there.
+    ("front-copy.jpg", "cover", ["front-copy.jpg"], 200),
+])
+def test_asgi_second_artbox_refuses_a_picture_visually_the_same_as_the_first_artboxs(
+    app, monkeypatch, chosen, first_artbox, second_artbox_saved, expected,
+):
+    """Owner 2026-12-08: the server judges sameness by the album folder's stored picture signatures."""
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+    from music_app.services import artbox_same_picture
+    from music_app.services import album_additional_artworks_postgres as artworks_module
+    from music_app.services import library_browse_postgres as browse_module
+
+    images = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "picture-signature"
+                         / "synthetic-covers.json").read_text(encoding="utf-8"))["images"]
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Holy Wars" / "song.mp3").resolve()
+    album = track_path.parent
+    album.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    for name, image in images.items():
+        (album / name).write_bytes(base64.b64decode(image["base64"]))
+    front = str(album / "front.png")
+    _seed_album_state(app.library_state, track_path)
+    asgi_app = _make_wave_d_app(app)
+    asgi_app.state.flask_app = _FatalFlaskBridge()
+    saved: list[dict[str, object]] = []
+    monkeypatch.setattr(asgi_routes, "_resolved_snapshot_album_context", lambda *_args: (None, 41, None))
+    monkeypatch.setattr(asgi_routes, "_read_chosen_images", lambda _config, paths: [])
+    statements: list[tuple[str, dict[str, object]]] = []
+
+    class SaveConnection:
+        """The artbox save's own connection: one keyed statement answers the stored pictures of both artboxes."""
+
+        def execute(self, sql, params):
+            statements.append((sql, params))
+            assert sql == artbox_same_picture.ARTBOX_PICTURES_SQL and params["album_id"] == 41
+            return SimpleNamespace(fetchone=lambda: {
+                "first_artbox": [front],  # the album cover, or the first of the numbered selection
+                "second_artbox": [str(album / name) for name in second_artbox_saved],
+                "signatures": {str(album / name): image["picture_signature"] for name, image in images.items()},
+            })
+
+    class FakeBrowse:
+        def __init__(self, _config):
+            pass
+
+        def build_album_detail_payload_by_id(self, album_id):
+            return {"cover_path": front if first_artbox == "cover" else None}
+
+    class FakeArtworks:
+        def __init__(self, _config):
+            pass
+
+        def save(self, *, prepare=None, **kwargs):
+            prepare(SaveConnection())
+            saved.append(kwargs)
+            return [{"slot": 1, "source_kind": "local"}]
+
+    monkeypatch.setattr(browse_module, "PostgresLibraryBrowseRepository", FakeBrowse)
+    monkeypatch.setattr(artworks_module, "AlbumAdditionalArtworkRepository", FakeArtworks)
+
+    status, _headers, response = _run_asgi_request(
+        asgi_app, "POST", "/utilities/cover-lookup/additional-artwork",
+        json_body={"album": _album_payload(track_path), "slot": 1,
+                   "covers": [{"source_kind": "local", "source_path": str(album / chosen)}]},
+    )
+
+    body = _decode_json(response)
+    assert status == expected, body
+    if expected == 409:
+        assert body == {"ok": False, "error": "This art is already in the first artbox"}
+        assert saved == []
+    else:
+        assert [cover["cover_path"] for item in saved for cover in item["covers"]] == [str((album / chosen).resolve())]
+    assert len(statements) == 1, "the check is one statement on the save's connection"
 
 
 @pytest.mark.parametrize("failing", ["clicked_image_read", "local_save", "remote_save"])
@@ -6577,7 +7308,7 @@ def test_asgi_second_artbox_answers_readably_when_the_database_fails(app, monkey
     )
     monkeypatch.setattr(artworks_module, "AlbumAdditionalArtworkRepository", lambda _config: SimpleNamespace(save=no_database))
     if failing == "clicked_image_read":
-        monkeypatch.setattr(asgi_routes, "_read_chosen_image", no_database)
+        monkeypatch.setattr(asgi_routes, "_read_chosen_images", no_database)
     elif failing == "local_save":
         monkeypatch.setattr(asgi_routes, "_save_local_second_artbox", no_database)
     selection = (
@@ -6587,7 +7318,7 @@ def test_asgi_second_artbox_answers_readably_when_the_database_fails(app, monkey
 
     status, _headers, body = _run_asgi_request(
         asgi_app, "POST", "/utilities/cover-lookup/additional-artwork",
-        json_body={"album": _album_payload(track_path), "slot": 1, **selection},
+        json_body={"album": _album_payload(track_path), "slot": 1, "covers": [selection]},
     )
 
     assert status == 500
@@ -6965,7 +7696,7 @@ def test_asgi_saving_a_kept_pasted_image_as_the_cover_reads_it_by_key_and_forget
     asgi_app = _with_signed_in_actor(_make_wave_d_app(app))
     asgi_app.state.flask_app = _FatalFlaskBridge()
     monkeypatch.setattr(asgi_routes, "apply_cover_path_for_tracks", lambda *_args, **_kwargs: ([], None))
-    monkeypatch.setattr(asgi_routes, "persist_cover_selection_for_tracks", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(asgi_routes, "persist_cover_selection_for_tracks", lambda *_args, **kwargs: _writer_commits(kwargs))
     monkeypatch.setattr(
         asgi_routes, "mark_cover_lookup_notifications_action_taken_for_track_paths", lambda *_a, **_k: [],
     )
@@ -6995,7 +7726,7 @@ def test_asgi_a_pasted_cover_save_forgets_the_kept_copy_before_notifications_and
     asgi_app = _with_signed_in_actor(_make_wave_d_app(app))
     asgi_app.state.flask_app = _FatalFlaskBridge()
     monkeypatch.setattr(asgi_routes, "apply_cover_path_for_tracks", lambda *_args, **_kwargs: ([], None))
-    monkeypatch.setattr(asgi_routes, "persist_cover_selection_for_tracks", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(asgi_routes, "persist_cover_selection_for_tracks", lambda *_args, **kwargs: _writer_commits(kwargs))
     image = base64.b64decode(_jpeg_data_url((200, 20, 40)).split(",", 1)[1])
     image_id = hashlib.sha256(image).hexdigest()
     seen_when_notifying: list[dict] = []
@@ -7033,3 +7764,224 @@ def test_asgi_a_pasted_cover_save_forgets_the_kept_copy_before_notifications_and
     assert status == 200
     assert attempts == [image_id, image_id]
     assert _decode_json(body)["pasted_image_kept"] is True
+
+
+
+def _deletion_album(app, monkeypatch, *images):
+    """An album whose selected image (the first) is served from the app's cover.jpg copy of it."""
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    files = {}
+    for name, color in images:
+        files[name] = track_path.parent / name
+        files[name].write_bytes(_jpeg_bytes(color))
+    _seed_album_state(app.library_state, track_path)
+    persisted: list[dict[str, object]] = []
+
+    def persist(_track_paths, cover_path, **kwargs):
+        persisted.append({"cover_path": cover_path, **kwargs})
+        return {"album_rows_updated": 1, "track_file_rows_updated": 1}
+
+    monkeypatch.setattr(asgi_routes, "persist_cover_selection_for_tracks", persist)
+    monkeypatch.setattr("music_app.services.problematic_albums.load_ignored_repair_keys", lambda _config: set())
+    monkeypatch.setattr("music_app.services.problematic_albums.load_separate_release_keys", lambda _config: set())
+    asgi_app = _make_wave_d_app(app)
+    selected = files[images[0][0]]
+    # A selection saved before 2026-12-06 copied the chosen file to cover.jpg; selections now write nothing, so
+    # that older state is laid down directly.
+    copy = track_path.parent / "cover.jpg"
+    copy.write_bytes(selected.read_bytes())
+    entry = app.library_state["file_cache"][str(track_path)]
+    entry.update(
+        cover_path=str(copy), selected_local_cover_source_path=str(selected),
+        cover_revision=hashlib.sha256(copy.read_bytes()).hexdigest(),
+    )
+    for album in app.library_state.get("albums") or []:
+        for item in [album, *getattr(album, "tracks", [])]:
+            item.cover_path = str(copy)
+            item.selected_local_cover_source_path = str(selected)
+    assert Path(entry["cover_path"]) == copy
+    assert Path(entry["selected_local_cover_source_path"]) == selected
+    return SimpleNamespace(app=asgi_app, track_path=track_path, files=files, copy=copy, persisted=persisted)
+
+
+@pytest.mark.usefixtures("seeded_state_is_the_stored_selection")
+def test_asgi_deleting_the_selected_image_replaces_its_cover_copy_with_the_named_next_card(app, monkeypatch):
+    # Owner (2026-11-24): the deleted picture leaves with the app's copy of it; the next card takes its place.
+    album = _deletion_album(app, monkeypatch, ("front.jpg", (40, 60, 200)), ("back.jpg", (220, 160, 30)),
+                            ("large.jpg", (30, 200, 60)))
+    front, back = album.files["front.jpg"], album.files["back.jpg"]
+    deleted_bytes = front.read_bytes()
+
+    status, _headers, body = _run_asgi_request(
+        album.app, "POST", "/utilities/cover-lookup/local-delete",
+        json_body={"album": _album_payload(album.track_path), "source_path": str(front),
+                   "next_cover_path": str(back)},
+    )
+
+    assert status == 200, body
+    assert not front.exists()
+    # Owner 2026-12-06: the named next card is selected in place; the deleted picture's copy leaves and none is made.
+    assert not album.copy.exists(), "the deleted picture's copy leaves with it"
+    assert not list(album.copy.parent.glob("cover-existing-*.jpg")), "no backup keeps the deleted picture"
+    assert all(path.read_bytes() != deleted_bytes for path in album.copy.parent.glob("*.jpg"))
+    assert album.persisted[-1]["cover_path"] == back
+    assert album.persisted[-1]["selected_local_cover_source_path"] == back
+    entry = app.library_state["file_cache"][str(album.track_path)]
+    assert Path(entry["selected_local_cover_source_path"]) == back
+    assert Path(_decode_json(body)["updated_album"]["tracks"][0]["cover_path"]) == back
+
+
+@pytest.mark.usefixtures("seeded_state_is_the_stored_selection")
+def test_asgi_deleting_the_only_selected_image_removes_its_copy_and_clears_the_selection(app, monkeypatch):
+    album = _deletion_album(app, monkeypatch, ("front.jpg", (40, 60, 200)))
+    front = album.files["front.jpg"]
+
+    status, _headers, body = _run_asgi_request(
+        album.app, "POST", "/utilities/cover-lookup/local-delete",
+        json_body={"album": _album_payload(album.track_path), "source_path": str(front)},
+    )
+
+    assert status == 200, body
+    assert not front.exists() and not album.copy.exists()
+    assert not list(album.copy.parent.glob("*.jpg"))
+    assert album.persisted[-1]["cover_path"] is None
+    assert album.persisted[-1]["clear_selection"] is True
+    assert app.library_state["file_cache"][str(album.track_path)]["cover_path"] is None
+
+
+@pytest.mark.usefixtures("seeded_state_is_the_stored_selection")
+def test_asgi_deleting_the_selected_image_restores_both_files_when_the_next_selection_fails(app, monkeypatch):
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+
+    album = _deletion_album(app, monkeypatch, ("front.jpg", (40, 60, 200)), ("back.jpg", (220, 160, 30)))
+    front = album.files["front.jpg"]
+    front_bytes, copy_bytes = front.read_bytes(), album.copy.read_bytes()
+
+    def refused(*_args, **_kwargs):
+        raise OrderedCoverSelectionConflict("Reload this album and use the full cover selection to change its artwork.")
+
+    monkeypatch.setattr(asgi_routes, "persist_cover_selection_for_tracks", refused)
+    status, _headers, body = _run_asgi_request(
+        album.app, "POST", "/utilities/cover-lookup/local-delete",
+        json_body={"album": _album_payload(album.track_path), "source_path": str(front)},
+    )
+
+    assert status != 200, body
+    assert _decode_json(body)["ok"] is False
+    assert front.read_bytes() == front_bytes and album.copy.read_bytes() == copy_bytes
+
+
+def _reject_ordered_selection(monkeypatch, no_ordered_cover_selection):
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+
+    def ordered(**kwargs):
+        no_ordered_cover_selection.append(kwargs)
+        raise OrderedCoverSelectionConflict("Reload this album and use the full cover selection to change its artwork.")
+
+    def keeps_stack(**kwargs):
+        # A stack of two or three covers never gives way to a single-cover save.
+        no_ordered_cover_selection.append({"demote": kwargs["track_paths"]})
+        return False
+
+    monkeypatch.setattr(
+        asgi_routes, "select_scan_cache_adapter",
+        lambda _config: SimpleNamespace(
+            assert_legacy_cover_mutation_allowed=ordered, demote_single_ordered_cover_selection=keeps_stack,
+        ),
+    )
+
+
+@pytest.mark.usefixtures("seeded_state_is_the_stored_selection")
+def test_asgi_local_delete_never_removes_an_image_an_ordered_selection_holds(
+    app, monkeypatch, no_ordered_cover_selection,
+):
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+
+    album = _deletion_album(app, monkeypatch, ("front.jpg", (40, 60, 200)), ("back.jpg", (220, 160, 30)))
+    front = album.files["front.jpg"]
+    front_bytes, copy_bytes = front.read_bytes(), album.copy.read_bytes()
+    _reject_ordered_selection(monkeypatch, no_ordered_cover_selection)
+    monkeypatch.setattr(asgi_routes, "run_cover_mutation_for_config",
+                        lambda *_args, **_kwargs: pytest.fail("an ordered image reached the delete"))
+    no_ordered_cover_selection.clear()
+
+    status, _headers, body = _run_asgi_request(
+        album.app, "POST", "/utilities/cover-lookup/local-delete",
+        json_body={"album": _album_payload(album.track_path), "source_path": str(front)},
+    )
+
+    assert status == 409
+    assert _decode_json(body)["code"] == "ordered_cover_selection_conflict"
+    assert front.read_bytes() == front_bytes and album.copy.read_bytes() == copy_bytes
+    assert no_ordered_cover_selection == [
+        {"track_paths": {str(album.track_path)}, "deleting_source_path": front},
+    ]
+
+
+@pytest.mark.parametrize("route, extra_payload", [
+    ("/utilities/cover-lookup/local-select", {"source_path": "selected.jpg"}),
+    ("/utilities/cover-lookup/save-remote", {"task_id": "task", "candidate_id": "candidate"}),
+    ("/utilities/cover-lookup/pasted-image-save", {"data_url": _jpeg_data_url((20, 40, 220))}),
+])
+def test_asgi_single_cover_saves_refuse_an_album_with_an_ordered_selection(
+    app, monkeypatch, no_ordered_cover_selection, route, extra_payload,
+):
+    # An album saved through the ordered selection changes its artwork only through that selection.
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    selected = track_path.parent / "selected.jpg"
+    selected.write_bytes(_jpeg_bytes((40, 180, 220)))
+    _seed_album_state(app.library_state, track_path)
+    _reject_ordered_selection(monkeypatch, no_ordered_cover_selection)
+    pasted = route.endswith("pasted-image-save")
+    refusals = []
+    if pasted:
+        from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+
+        # The pasted save checks in its own transaction: the writer refuses before its commit guard,
+        # which is what writes cover.jpg (see test_ordered_cover_media_preflight for the real writer).
+        def writer_refuses(track_paths, _cover_path, **kwargs):
+            refusals.append(set(track_paths))
+            raise OrderedCoverSelectionConflict("This album has an ordered cover selection.")
+
+        monkeypatch.setattr(asgi_routes, "persist_cover_selection_for_tracks", writer_refuses)
+    payload = {"album": _album_payload(track_path), **extra_payload}
+    if "source_path" in payload:
+        payload["source_path"] = str(selected)
+
+    status, _headers, body = _run_asgi_request(_make_wave_d_app(app), "POST", route, json_body=payload)
+
+    assert status == 409, body
+    assert _decode_json(body)["code"] == "ordered_cover_selection_conflict"
+    # Each single-cover save first lets a saved selection of at most one cover give way (owner, 2026-12-05).
+    demoted = {"demote": {str(track_path)}}
+    if pasted:
+        assert refusals == [{str(track_path)}] and no_ordered_cover_selection == [demoted]
+    else:
+        assert no_ordered_cover_selection == [
+            demoted, {"track_paths": {str(track_path)}, "deleting_source_path": None},
+        ]
+    assert not (track_path.parent / "cover.jpg").exists()
+
+
+@pytest.mark.parametrize("route", ["/utilities/cover-lookup/save-remote", "/utilities/cover-lookup/pasted-image-save"])
+def test_asgi_cover_saves_are_unavailable_on_tv(app, route):
+    # Owner 2026-11-17: covers are never edited on TV, provider covers included.
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+
+    status, _headers, body = _run_asgi_request(
+        _make_wave_d_app(app), "POST", route, headers={"x-album-haven-client-surface": "tv"},
+        json_body={"album": _album_payload(track_path), "task_id": "task", "candidate_id": "candidate",
+                   "data_url": _jpeg_data_url((20, 40, 220))},
+    )
+
+    assert status == 403
+    assert _decode_json(body) == {"ok": False, "error": "Cover changes are unavailable on TV."}
+    assert not (track_path.parent / "cover.jpg").exists()

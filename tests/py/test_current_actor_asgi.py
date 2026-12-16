@@ -40,7 +40,7 @@ class BlockingResolver(Resolver):
         return self.actor
 
 
-def _request(app, cookie=None):
+def _request(app, cookie=None, path="/"):
     headers = []
     if cookie is not None:
         headers.append((b"cookie", f"{SESSION_COOKIE}={cookie}".encode("ascii")))
@@ -51,8 +51,8 @@ def _request(app, cookie=None):
             "http_version": "1.1",
             "method": "GET",
             "scheme": "https",
-            "path": "/",
-            "raw_path": b"/",
+            "path": path,
+            "raw_path": path.encode("ascii"),
             "query_string": b"",
             "headers": headers,
             "client": ("127.0.0.1", 50000),
@@ -150,3 +150,29 @@ def test_request_actor_rejects_invalid_resolver_result_without_caching():
     else:
         raise AssertionError("invalid actor result must fail closed")
     assert not hasattr(request.state, "current_actor")
+
+
+def test_a_playback_request_reads_its_actor_on_playbacks_lane_and_others_do_not():
+    # Sandbox1, 2026-12-08: a press waited behind browse and cover work for its session row.
+    from music_app.services import postgres_connections
+    from music_app.services.current_actor_asgi import current_actor_from_request
+
+    actor = CurrentActor(state=ActorState.ACTIVE, account_id=41, session_id=8, username_display="R",
+                         display_name="R", is_bootstrap_owner=True)
+    lanes = []
+
+    class LaneResolver(Resolver):
+        def resolve(self, raw):
+            lanes.append(postgres_connections._playback.get())
+            return super().resolve(raw)
+
+    app = FastAPI()
+    app.state.current_actor_resolver = LaneResolver(actor)
+
+    async def resolve_both():
+        await current_actor_from_request(_request(app, RAW_SESSION, "/playback/state"))
+        await current_actor_from_request(_request(app, RAW_SESSION, "/albums"))
+        await current_actor_from_request(_request(app, RAW_SESSION, "/playback/state"), refresh=True)
+
+    asyncio.run(resolve_both())
+    assert lanes == [True, False, True]

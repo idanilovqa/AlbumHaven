@@ -543,6 +543,104 @@ before starting application writers. Problematic Files falls back to the inline
 expressions on databases without these columns, so rollback only drops the index
 and the columns; a running server retries with the inline form once it finds them gone.
 
+Migration `0116_add_problematic_text_corrections.sql` is an already-applied
+historical identity with SHA-256
+`0a9ba1063966f69c87b494f9d0be2608cd2c15d9026d94c5a62077c70b206b0d`.
+It preserves derived reversible text corrections in a side table synchronized
+from scan metadata without rewriting `library.local_track_files`. Preserve this
+filename and exact SQL bytes; do not renumber, rewrite, replay, or edit its
+ledger row.
+
+Migration `0121_create_non_album_track_snapshots.sql` is the reserved historical
+identity for the derived Loose Tracks snapshot, with SHA-256
+`62033a60b750a82aeab66728e7ec4045a7a49129aa45fe10dcf4d75979de7ac8`.
+It creates an empty library-scoped cache table and infers no user action or
+owned value. Preserve this filename and exact SQL bytes; do not renumber,
+rewrite, replay, or edit a retained ledger row.
+
+`0179_add_ordered_cover_metadata_constraint.sql` adds a structural CHECK for
+optional ordered cover references in `library.local_albums.metadata`. Existing
+nonobject metadata and objects without `selected_covers` remain legacy values,
+including orphan revision/request fields. No rows, image files or provenance
+are rewritten. A malformed present list fails migration validation and must be
+investigated, not silently cleared or repaired.
+
+The guard bounds each list to one through three source-reference objects and
+checks supported fields/types, plain text, nonempty required text, exact ID and
+source-string uniqueness, nonnegative integer revisions/dimensions and receipt
+shape/hash. Python remains the authority for UUID interpretation, URL/path
+validation, normalized-source uniqueness and source authorization. SQL must not
+substitute locale-dependent lowercasing or stricter UUID parsing for that
+contract. JSONB may erase numeric syntax such as `1e0`; the guard validates the
+stored number representation, not the original request token.
+
+Apply the migration transactionally during a controlled window before starting
+matching writers. CHECK validation scans album metadata and the ALTER TABLE
+locks can block concurrent operations. Audit unexpected explicit lists before
+rollout. The function is immutable, security-invoker and has a fixed catalog
+search path; only existing application/migration roles receive execution, with
+no new table permissions. For rollback, stop incompatible writers first, drop
+`local_albums_selected_cover_metadata_shape`, then drop
+`library.valid_selected_cover_metadata(jsonb)` in a subsequent migration. Keep
+saved metadata and migration ledger history; removing the guard is not proof
+that older servers preserve ordered selections.
+
+
+`0180_add_confirmed_copy_retirement.sql` adds the internal exact-generation
+physical-row retirement function. It follows the existing bounded
+security-definer mutation pattern: the application can execute this function,
+but receives no direct DELETE permission on `local_track_files`. PUBLIC cannot
+execute it. The fixed search path and bootstrap-library, active-root, generation,
+nonoverlap and surviving-release checks restrict its database scope. The caller
+must separately authorize and confirm the selected copy, verify completed
+filesystem deletion, and hold media reservations through inventory publication.
+The database function does not delete media or establish audio equivalence.
+
+Apply it transactionally before deploying the matching internal publisher. It
+changes no existing rows. Retirement preserves semantic album/track and user
+relationships; existing waveform-cache cascades and gallery-invalidation
+triggers remain in effect. Roll back the caller before revoking execution and
+dropping the function in a subsequent migration. Previously retired physical
+rows are not restored by rollback. No standalone HTTP deletion action is added.
+
+`0181_add_cue_virtual_tracks.sql` adds the hidden CUE ingestion foundation:
+immutable external or embedded program revisions, contained physical media
+sources, ordinary-track segment relations, and reversible database correction
+rows. `0178` is already recorded by the retained sandbox6 ledger, while fetched
+branch history and the retained production/sandbox ledgers contain no `0181`;
+the identity was allocated only after those read-only checks.
+
+The schema is additive and does not activate CUE rows in browse or playback.
+Program/source private identities remain backend-only. Runtime reconciliation
+may insert and update programs and media sources, replace segment relations,
+and insert or restore corrections; it receives no broad table privileges or
+program/source/correction delete grant. Roll back application readers and
+writers first. Retaining these tables is harmless; a later contraction may drop
+them only after preserving any correction and revision history still required.
+
+`0189_create_library_change_events.sql` adds the live library change log behind
+`GET /api/live/library-events`. Triggers record, inside the writer's own
+transaction, which library or account surfaces changed: inventory and cover
+revision bumps on `library.libraries`, Custom Collection artwork, library root
+and move-policy settings, MusicBrainz artist matches, album and disc ratings,
+track preferences, saved loops and Appearance. Rows carry kinds and identities
+already present in view payloads, never values, paths or media. A deferred
+trigger writes one row per audience at commit under an advisory lock, so
+revisions become visible in order, and announces the newest revision on the
+`album_haven_library_changes` channel. The running app prunes rows older than
+24 hours and records the highest pruned revision in
+`library.change_event_watermark`; readers below it resync.
+
+The recording functions run as the migration owner, so writers need no
+privileges on the log and a missing grant can never make a library write fail.
+The running app's role reads and prunes it: `select, delete` on
+`library.change_events` and `select, update` on
+`library.change_event_watermark`, granted to `album_haven_app`. A deployment
+with its own app role (for example a sandbox copy) grants the same to that
+role; without them live updates stay off and the status poll keeps pages
+current. Rolling back the application leaves the triggers recording
+harmlessly; a later contraction may drop the triggers, functions and tables
+together.
 Migration `0290_index_user_cover_choices.sql` adds three partial expression
 indexes, so the automatic cover writer can ask which album's user chose a file
 without reading every album: user-chosen album covers, user-chosen cover sources
@@ -648,3 +746,157 @@ a root with no files still journals album zero, as before.
 The migration changes no rows and infers nothing. Rollback: restore the 0312
 function body; the root's albums then stay visible after a removal until the next
 change to each of them.
+
+## 0350: stored "??" credits are found by index
+
+Migration `0350_index_lost_text_credit_candidates.sql` adds the partial index
+`library.local_track_files_lost_text_candidate_idx` over active track files whose
+stored text is a mojibake candidate (`scan_file_text_mojibake_candidate`). At
+startup the application reads these entries (about a hundred on a 163k-file
+library), re-derives the ones whose stored credit lost its characters (reader 7:
+"??" falls back to the album artist) without opening the files, and republishes
+only those files through the targeted publication, which journals their albums.
+A library with nothing to repair costs one empty keyed read.
+
+The migration changes no rows and infers nothing. Rollback: drop the index; the
+startup repair then reads the same rows by a table scan.
+
+## 0351: a downloaded cover keeps its album page
+
+Migration `0351_add_local_cover_provenance_album_url.sql` adds the nullable
+`album_url` column to `library.local_cover_provenance`. When an ordered Cover Look
+Up Save downloads an online cover, it records the provider's page for that album
+(the http(s) link the provider answered with), so the Album Details badge links
+there instead of to the provider's search.
+
+The migration changes no rows and infers nothing: covers downloaded earlier keep a
+null URL and the search link. Rollback: drop the column; badges then link to the
+provider search again.
+
+## 0355: cross-artist copies are found by index
+
+Migration `0355_index_track_artist_duplicate_identity.sql` adds
+`library.local_track_files_active_track_artist_duplicate_identity_idx`, the
+0093 duplicate identity index keyed by the track artist instead of the album
+artist. One release can be copied under two album artists, one album's album
+artist being the other's track artist (an album credited to a band whose every
+track names its singer, and the singer's own copy). The keyed duplicate read and
+the Problematic Files scope find such a copy from either side by index lookups:
+0093's by the requested album's track artists, this one by its album artist.
+Python's exact track-list check then decides each candidate.
+
+The migration changes no rows and infers nothing. Rollback: drop the index; the
+cross-artist lookup by track artist then reads every active file of the server.
+
+## 0356: "Delete this copy" works across album artists
+
+Migration `0356_copy_retirement_across_album_artists.sql` (depends on 0345)
+replaces `library.retire_confirmed_duplicate_copy_files`. It used to retire a
+confirmed copy only when every selected and surviving file belonged to one
+(album artist, title). It now retires exactly the copies the duplicate rule
+joins: one folded title, and album artists that are one, or where every two are
+joined because one's album artist is the other's single track artist, or because
+the two artists are linked in the stored Artist Family
+(`local_artist_family_links_current` or `local_artist_family_links`, either
+direction, never the legacy `folder_derived_runtime` links). Exact physical
+generations, the publication lock, the row locks and the grant are unchanged.
+The Python caller applies the same rule before it reaches the function.
+
+The keyed duplicate read finds a related artist's album through the same family
+links by artist id, then that artist's albums by `local_albums_artist_id_idx`;
+no index was needed for it.
+
+The migration changes no rows. Rollback: apply 0345 again; a copy filed under
+another album artist then conflicts as before.
+
+## 0357: Artist Family link changes mark their albums
+
+Migration `0357_mark_albums_on_artist_family_link_changes.sql` (depends on 0294)
+adds row triggers on `local_artist_family_links` and
+`local_artist_family_links_current`. Adding, removing or re-pointing a link
+marks, with `library.mark_problematic_album_dirty`, the albums its two artists
+share a folded title for (the duplicate read's family candidates; one lookup per
+side by `local_albums_artist_id_idx`), so the Problematic Files drain
+re-evaluates them and their stored duplicate results follow the family change
+album by album. An album the other artist has no title match for cannot change
+and is not marked: a save that relinks an artist costs its title matches, not
+both discographies. A metadata-only rewrite and the legacy
+`folder_derived_runtime` links the Gallery never reads mark nothing.
+
+The migration changes no rows. Rollback: drop both triggers and
+`library.capture_artist_family_link_changes()`; a family change then reaches
+stored duplicate results only when the albums are next saved or rescanned.
+
+## 0361: the library-wide Loose Tracks list is read a page at a time
+
+Migration `0361_page_loose_track_rows.sql` (depends on 0295) adds two columns
+to `library.non_album_track_rows`: `list_key` (`collate "C"`), the row's place
+in the list, and `tally`, one entry per listed file (root, source category,
+section, length). The partial index `non_album_track_rows_list_key` on
+`(library_id, list_key, track_id)` serves "the next page after this key". The
+new table `library.non_album_track_tallies` holds one row per library, root,
+source category and section. Statement-level triggers with transition tables
+keep it current by the difference each write to the stored rows makes, so the
+list's counts and lengths are a read of a few tally rows, never of the list.
+
+The application computes both columns when it writes a stored row. Existing
+rows keep null values, which list and count nothing, until the store's builder
+version change rewrites each row once at the next start, with its visible
+progress. The migration infers nothing from existing data. Rollback: drop the
+triggers, `library.tally_loose_track_rows()`, the tallies table, the index and
+both columns; the page then reads every stored row again.
+## 0363: one-time cover picture signature backfill
+
+Migration `0363_create_local_cover_signature_backfill.sql` (depends on 0125)
+adds `library.local_cover_signature_backfill`, one row per library. Since
+2026-12-08 each listed cover image stores a picture signature, which the two
+Album Details artboxes compare to keep one picture out of both. A background
+pass of the local cover inventory worker reads the listings stored before that
+again, 100 `local_cover_inventories` rows at a time in primary-key order. The
+row keeps the pass's cursor (`after_root_path`) and its progress
+(`walked_folders` of `total_folders`, shown on `/status` as
+`cover_signature_backfill`). The cursor moves past a batch only once its
+folders are listed, so a restart resumes there. `completed_at` is the
+completion marker: from then on a start reads this row and nothing else.
+Opening an unsigned folder still lists it at once, ahead of the pass.
+
+The migration changes no rows. Rollback: run code without the pass, then drop
+the table; unsigned folders are then listed again only when opened.
+
+## 0364: decoded lengths of files whose header gives none
+
+Migration `0364_create_local_track_decoded_lengths.sql` (depends on 0043)
+adds `library.local_track_decoded_lengths`, one row per track file. Raw audio is
+never streamed (owner rule, 2026-12-08), and a stream declares its exact length,
+so a file whose header gives no length is decoded once at its first play to count
+its samples. The row keeps that count with the file's size and modification time;
+a later play reads it by primary key, and a changed file is measured again.
+
+The migration changes no rows. Rollback: run code without the read, then drop
+the table; such files are then measured at every play.
+
+## 0370: un-marking a separate release keeps the album that holds the tracks
+
+Migration `0370_keep_album_with_tracks_when_unmarking_separate_release.sql`
+replaces `library.reconcile_removed_separate_release` (0035), which merges a
+release's albums of one artist, title, year and edition when its separate
+release marker is removed. The survivor was the lowest id; it is now the oldest
+album that holds tracks or a user decision (the empty-album retirement guards
+without the separate-release and cover-task key guards), else the oldest. An
+older empty row kept only under the bare release key no longer takes the tracks
+and changes the album's id (owner, 2026-12-09). The rest of the function is
+unchanged. The migration changes no rows. Rollback: re-run the function
+definition from 0035.
+
+## 0376: CUE sheets without album are journaled for Problematic Files
+
+Migration `0376_list_cue_sheets_without_album_in_problematic_files.sql` adds
+`library.problematic_dirty_cue_sources` and a trigger on `library.cue_programs`
+that marks a sheet's source whenever a revision of it has or had the problem
+"The audio file this CUE sheet plays has no album in the library." The
+Problematic Files index reads each marked source's latest revision by key and
+lists or removes its "CUE sheet without album" entry (owner, 2026-12-11). Item
+keys are a hash of the root and source, never its path. The migration changes
+no rows: sheets stored before it are listed by the index backfill (builder
+version 10, with its progress). Rollback: drop the trigger, the three
+functions and the table; builder version 9 lists none of these entries.

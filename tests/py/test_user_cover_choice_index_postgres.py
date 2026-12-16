@@ -33,7 +33,7 @@ def _grow_to(setup_url, albums):
                select id, 1, 'local', replace(cover_path, 'cover.jpg', 'second.jpg')
                from library.local_albums
                where album_key like 'generated::%' and id % 10 = 0  -- no parameters: a single % is literal
-               on conflict (album_id, slot) do nothing"""
+               on conflict (album_id, slot, position) do nothing"""
         )
         connection.commit()
         connection.execute("analyze library.local_albums")

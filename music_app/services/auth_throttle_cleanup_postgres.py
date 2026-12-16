@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from typing import Any
+from music_app.services.postgres_connections import tcp_keepalives
 
 try:  # pragma: no cover - exercised when the optional driver is installed.
     import psycopg
@@ -79,4 +80,4 @@ def _aware_utc(value: object) -> datetime:
 def _connect(database_url: str):
     if psycopg is None:
         raise RuntimeError("psycopg is required for authentication throttle cleanup.")
-    return psycopg.connect(database_url, row_factory=dict_row)
+    return psycopg.connect(database_url, row_factory=dict_row, **tcp_keepalives(database_url))

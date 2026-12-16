@@ -10,6 +10,9 @@ a restored timestamp still change the version.
 When notifications are lost (a buffer overflow, a failed poll, a replaced root) the
 request serves a fresh interim token, which still busts every client cache, and one
 background thread re-hashes the tree. No request ever hashes the whole tree.
+
+A file that cannot be read when hashed (held open exclusively for a moment) is left out
+until its next change notification; the version still changes with it.
 """
 from __future__ import annotations
 
@@ -24,6 +27,8 @@ from pathlib import Path
 _DIGEST_BYTES = 16
 _UNRELEASED_BUFFERS: list = []
 _VERSION_LENGTH = 20
+# Served while a rebuild runs; never cached as immutable (compressed_static_files.py).
+INTERIM_VERSION_PREFIX = "rebuild-"
 
 
 def _tracked(relative: str) -> bool:
@@ -33,7 +38,7 @@ def _tracked(relative: str) -> bool:
 
 
 def _key(relative: str) -> str:
-    return os.path.normcase(relative.replace("\\", "/")).replace("\\", "/").strip("/")
+    return os.path.normcase(relative).replace("\\", "/").strip("/")
 
 
 def _file_digest(root: Path, relative: str) -> int | None:
@@ -48,18 +53,26 @@ def _file_digest(root: Path, relative: str) -> int | None:
     return int.from_bytes(digest.digest()[:_DIGEST_BYTES], "big")
 
 
+def _may_hold_tracked(key: str) -> bool:
+    return key in {"app.js", "js", "css"} or key.startswith(("js/", "css/"))
+
+
 def _scan(root: Path, relative: str = "") -> list[str]:
     """Tracked files at or under ``relative`` (the whole tree when empty)."""
+    if relative and not _may_hold_tracked(_key(relative)):
+        return []  # An added image folder is never walked.
     base = root / relative if relative else root
     if relative and base.is_file():
         return [_key(relative)] if _tracked(_key(relative)) else []
     found = []
-    for directory, _subdirectories, files in os.walk(base):
+    for directory, subdirectories, files in os.walk(base):
+        if not relative and directory == str(base):
+            subdirectories[:] = [name for name in subdirectories if _key(name) in {"js", "css"}]
         for name in files:
             key = _key(os.path.relpath(os.path.join(directory, name), root))
             if _tracked(key):
                 found.append(key)
-    return sorted(found)
+    return found
 
 
 def _hash_all(root: Path, keys: list[str]) -> dict[str, int]:
@@ -119,9 +132,12 @@ class _WindowsDirectoryChanges:
         if directory in (None, ctypes.c_void_p(-1).value):
             raise ctypes.WinError(ctypes.get_last_error())
         self._directory = directory
-        # On a completion port the read survives the exit of the thread that issued it;
-        # request threads come from a pool that retires idle threads, which would cancel it.
-        self._port = api.CreateIoCompletionPort(directory, None, 0, 1)
+        # On a completion port the read survives the exit of the thread that issued it (request
+        # threads come from a pool that retires idle threads, which would cancel it), and its
+        # completion is queued without waiting for that thread to run. No concurrency limit:
+        # under a limit, a thread that dequeued earlier and is still running counts as active,
+        # and another thread's zero-timeout dequeue then misses a queued change.
+        self._port = api.CreateIoCompletionPort(directory, None, 0, 0x7FFFFFFF)
         self._buffer = ctypes.create_string_buffer(self._BUFFER_BYTES)
         self._overlapped = Overlapped()
         self._pending = False
@@ -203,8 +219,8 @@ class _WindowsDirectoryChanges:
                     drained = self._completed(5000) is not None
                 except OSError:
                     drained = True  # The cancelled read completed with an error.
-                if not drained:
-                    _UNRELEASED_BUFFERS.append(self._buffer)  # Never free memory the kernel may still write.
+                if not drained:  # Never free memory the kernel may still write.
+                    _UNRELEASED_BUFFERS.append((self._buffer, self._overlapped))
                 self._pending = False
             self._api.CloseHandle(self._directory)
             self._directory = None
@@ -342,7 +358,7 @@ class RuntimeAssetVersionCache:
             self._watcher = None
         generation = next(self._generation)
         self._rebuild_generation = generation
-        self._interim = f"rebuild-{time.time_ns():x}-{generation}"
+        self._interim = f"{INTERIM_VERSION_PREFIX}{time.time_ns():x}-{generation}"
         root = self._root
         self._rebuild_thread = threading.Thread(
             target=self._rebuild, args=(root, generation),
@@ -350,14 +366,14 @@ class RuntimeAssetVersionCache:
         )
         self._rebuild_thread.start()
 
-    def _open_watcher(self, root: Path):
+    def _open_change_feed(self, root: Path):
         try:
             return self._factory(root)
         except OSError:
             return _StatChanges(root)
 
     def _rebuild(self, root: Path, generation: int) -> None:
-        watcher = self._open_watcher(root)
+        watcher = self._open_change_feed(root)
         digests = _hash_all(root, _scan(root))
         with self._lock:
             if self._root == root and self._rebuild_generation == generation:
@@ -371,7 +387,7 @@ class RuntimeAssetVersionCache:
                 # A root's first sight is app start-up: open its watcher before hashing so
                 # no edit made during the hash is missed.
                 self._close()
-                watcher = self._open_watcher(root)
+                watcher = self._open_change_feed(root)
                 self._install(root, watcher, _hash_all(root, _scan(root)))
                 return self._version()
             if self._watcher is None:

@@ -137,7 +137,7 @@ def test_missing_app_script_is_reported_and_recovers(tmp_path):
 
 
 @pytest.mark.parametrize("failure", ["overflow", "poll"])
-def test_lost_notifications_rebuild_off_the_request_path(tmp_path, hashed, failure):
+def test_lost_notifications_rebuild_off_the_request_path(tmp_path, monkeypatch, hashed, failure):
     _tree(tmp_path, {"app.js": "a", "js/m.js": "m"})
     watchers = []
 
@@ -154,7 +154,7 @@ def test_lost_notifications_rebuild_off_the_request_path(tmp_path, hashed, failu
         assert release.wait(5)
         return original_scan(root, relative)
 
-    versions._scan = held_scan
+    monkeypatch.setattr(versions, "_scan", held_scan)
     try:
         (tmp_path / "js/m.js").write_text("n", encoding="utf-8")
         if failure == "overflow":
@@ -169,7 +169,6 @@ def test_lost_notifications_rebuild_off_the_request_path(tmp_path, hashed, failu
         assert hashed == []
     finally:
         release.set()
-        versions._scan = original_scan
     _wait_for_rebuild(cache)
     rebuilt = cache.get(tmp_path)
     assert rebuilt not in {first, interim}
@@ -179,7 +178,7 @@ def test_lost_notifications_rebuild_off_the_request_path(tmp_path, hashed, failu
     assert all(watcher.closed == 1 for watcher in watchers)
 
 
-def test_close_drops_a_rebuild_that_finishes_late(tmp_path):
+def test_close_drops_a_rebuild_that_finishes_late(tmp_path, monkeypatch):
     _tree(tmp_path, {"app.js": "a"})
     watchers = []
 
@@ -191,7 +190,7 @@ def test_close_drops_a_rebuild_that_finishes_late(tmp_path):
     cache.get(tmp_path)
     release = threading.Event()
     original_scan = versions._scan
-    versions._scan = lambda root, relative="": (release.wait(5), original_scan(root, relative))[1]
+    monkeypatch.setattr(versions, "_scan", lambda root, relative="": (release.wait(5), original_scan(root, relative))[1])
     try:
         watchers[-1].pending.append(None)
         cache.get(tmp_path)
@@ -199,7 +198,6 @@ def test_close_drops_a_rebuild_that_finishes_late(tmp_path):
         cache.close()
     finally:
         release.set()
-        versions._scan = original_scan
     thread.join(5)
     assert cache._digests is None
     assert all(watcher.closed == 1 for watcher in watchers)
@@ -287,25 +285,38 @@ def test_replacing_the_watched_root_never_reuses_the_old_digest(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows native change-notification contract")
-def test_native_watcher_survives_the_exit_of_the_thread_that_polled_it(tmp_path, hashed):
-    # Request threads come from a pool that retires idle threads; a read they re-issued must
-    # outlive them, or every idle period would lose the watcher and force a rebuild.
+def test_a_change_is_visible_to_any_request_thread_while_another_is_still_running(tmp_path, hashed):
+    # Request threads poll the watcher in turn and keep running other work afterwards; pool
+    # threads also retire. Under a completion-port concurrency limit a thread that dequeued
+    # earlier and is still running counts as active, and another thread's zero-timeout poll
+    # then misses a queued change (the one-off failure seen 2026-12-15). Hold a thread that
+    # has polled in a running (busy, unblocked) state and poll from fresh threads meanwhile.
     _tree(tmp_path, {"app.js": "a", "js/m.js": "one"})
     cache = RuntimeAssetVersionCache()
+    stop = threading.Event()
     try:
         first = cache.get(tmp_path)
-        (tmp_path / "js/m.js").write_text("two", encoding="utf-8")
-        results = []
-        worker = threading.Thread(target=lambda: results.append(cache.get(tmp_path)))
-        worker.start()
-        worker.join(5)
-        assert results and results[0] != first
-        hashed.clear()
-        (tmp_path / "js/m.js").write_text("one", encoding="utf-8")
-        assert cache.get(tmp_path) == first
-        assert hashed == ["js/m.js"]
+
+        def busy_after_polling():
+            cache.get(tmp_path)
+            while not stop.is_set():
+                pass  # Running, never blocked: active for the port's concurrency count.
+
+        busy = threading.Thread(target=busy_after_polling)
+        busy.start()
+        second = None
+        for round_number in range(100):
+            (tmp_path / "js/m.js").write_text("two" if round_number % 2 == 0 else "one", encoding="utf-8")
+            results = []
+            poller = threading.Thread(target=lambda: results.append(cache.get(tmp_path)))
+            poller.start()
+            poller.join(5)
+            second = second or results[0]
+            assert second != first
+            assert results == [first if round_number % 2 else second], round_number
         assert cache._rebuild_thread is None
     finally:
+        stop.set()
         cache.close()
 
 
@@ -330,3 +341,18 @@ def test_a_rebuild_that_dies_is_started_again(tmp_path, monkeypatch):
     _wait_for_rebuild(cache)
     assert cache.get(tmp_path) == first
     cache.close()
+
+
+def test_the_full_scan_walks_only_the_tracked_folders(tmp_path, monkeypatch):
+    _tree(tmp_path, {"app.js": "a", "js/m.js": "m", "css/s.css": "s", "images/deep/x.png": "p", "vendor/v.js": "v"})
+    walked = []
+    original_walk = os.walk
+
+    def recording_walk(top, *args, **kwargs):
+        for directory, subdirectories, files in original_walk(top, *args, **kwargs):
+            walked.append(os.path.relpath(directory, tmp_path))
+            yield directory, subdirectories, files
+
+    monkeypatch.setattr(versions.os, "walk", recording_walk)
+    assert sorted(versions._scan(tmp_path)) == ["app.js", "css/s.css", "js/m.js"]
+    assert sorted(walked) == [".", "css", "js"]

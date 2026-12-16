@@ -83,9 +83,11 @@ test('checked-in timing authority contains the approved local and CI triplets', 
   } = loadAuthority();
   const contract = loadPerformanceTimesContract();
   const approved = {
+    // Owner-approved (2026-12-16): the root HTML measured 54-72 ms on the hosted html-reload gate
+    // once no request hashed the asset tree; 100 ms target, 20 ms grace, 120 ms ceiling.
     'artist-tree-scroll-navigation.rootHtmlResponseMs': {
-      local: [1000, 400, 1400],
-      ci: [1000, 400, 1400],
+      local: [100, 20, 120],
+      ci: [100, 20, 120],
     },
     'artist-tree-scroll-navigation.jumpAlignedMs': {
       local: [800, 400, 1200],

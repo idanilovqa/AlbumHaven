@@ -5,10 +5,19 @@ const DEFAULT_CONTRACT_PATH = path.join(__dirname, '..', 'tests', 'ci', 'perform
 const CONTRACT_NAMES = new Set(['local', 'ci']);
 const MIN_GRACE_MS = 200;
 const MAX_GRACE_MS = 400;
-const SYNTHETIC_SEARCH_METRIC_ID = 'search-preview.syntheticFirstVisibleMs';
+// Owner-approved metrics whose grace may sit below the 200 ms floor.
+const MIN_GRACE_MS_BY_METRIC = Object.freeze({
+  'search-preview.syntheticFirstVisibleMs': 100,
+  // Owner (2026-12-16): the root HTML answers in 54-72 ms on hosted runners; 100 ms + 20 ms grace.
+  'artist-tree-scroll-navigation.rootHtmlResponseMs': 20,
+});
 const METRIC_ID_ALIASES = Object.freeze({
   'artist-family.treeCosmicSelectionMs': 'artist-family-local-managed-chrome.treeCosmicSelectionMs',
 });
+
+function minimumGraceMs(metricId) {
+  return MIN_GRACE_MS_BY_METRIC[metricId] ?? MIN_GRACE_MS;
+}
 
 function finiteNonNegative(value, label) {
   const number = Number(value);
@@ -28,9 +37,10 @@ function validateTriplet(metricId, contractName, value) {
     value.hardCeilingMs,
     `${metricId}.${contractName}.hardCeilingMs`,
   );
-  if (graceMs < (metricId === SYNTHETIC_SEARCH_METRIC_ID ? 100 : MIN_GRACE_MS)
-    || graceMs > MAX_GRACE_MS) {
-    throw new Error(`${metricId}.${contractName} grace must be between 200 and 400 ms.`);
+  if (graceMs < minimumGraceMs(metricId) || graceMs > MAX_GRACE_MS) {
+    throw new Error(
+      `${metricId}.${contractName} grace must be between ${minimumGraceMs(metricId)} and ${MAX_GRACE_MS} ms.`,
+    );
   }
   if (targetMs + graceMs !== hardCeilingMs) {
     throw new Error(`${metricId}.${contractName} hard ceiling must equal target plus grace.`);
@@ -95,8 +105,11 @@ function listRequiredPerformanceTimingMetricIds(contract = null) {
 }
 
 module.exports = {
+  MAX_GRACE_MS,
+  MIN_GRACE_MS,
   listRequiredPerformanceTimingMetricIds,
   loadPerformanceTimesContract,
+  minimumGraceMs,
   resolvePerformanceContractName,
   resolveTimingBudget,
 };

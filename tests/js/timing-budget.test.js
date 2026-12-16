@@ -19,6 +19,22 @@ test('synthetic search enforces the owner-approved 500 ms boundary', async () =>
   }), /grace/i);
 });
 
+test('the root HTML response enforces the owner-approved 120 ms boundary', async () => {
+  const { performanceTimingBudget, evaluateTimingBudget, defineTimingBudget } =
+    await import('../../tests/e2e/helpers/timingBudget.js');
+  const budget = performanceTimingBudget('artist-tree-scroll-navigation.rootHtmlResponseMs');
+  assert.equal(budget.targetMaximum, 100);
+  assert.equal(budget.graceMs, 20);
+  assert.equal(budget.hardCeiling, 120);
+  for (const [actual, status] of [[100, 'target-met'], [101, 'grace-used'],
+    [120, 'grace-used'], [121, 'hard-fail']]) {
+    assert.equal(evaluateTimingBudget(actual, budget).status, status);
+  }
+  assert.throws(() => defineTimingBudget({
+    metricId: 'unrelated.metric', targetMaximum: 100, graceMs: 20, hardCeiling: 120,
+  }), /grace/i);
+});
+
 function listSpecFiles(root) {
   return fs.readdirSync(root, { withFileTypes: true }).flatMap((entry) => {
     const entryPath = path.join(root, entry.name);

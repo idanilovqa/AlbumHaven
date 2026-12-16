@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.137 - 2026-12-16
+
+- The root page's HTML response budget is now 150 ms with 50 ms grace (200 ms ceiling), down from 1000 ms with 400 ms grace, on both the local and the CI contract: since no request hashes the static asset tree any more, the page answers in about 55 to 140 ms on hosted runners, depending on the runner. No change to the app.
+
 ## 0.12.136 - 2026-12-16
 
 - Cover search: Stop on a cover search that has just finished no longer marks it "Canceling...". The server now decides each cancel against the search's own state. A search that already ended stays as it ended, and you see "This search had already finished." A cancel that reaches a running search always ends it as Canceled, never as completed. The FTC-COVERS-012 check now keeps its search running until the cancel arrives. New check FTC-COVERS-074 lets the search finish first and confirms the finished answer.

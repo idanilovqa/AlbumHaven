@@ -384,7 +384,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2874.6
+      "predictedSeconds": 2249.7
     },
     {
       "name": "functional-2",
@@ -788,11 +788,19 @@
               "case": "FTC-ARTIST-TREE-001 folding reflows the virtual gallery without losing browse or player state",
               "area": "gallery-search",
               "suite": "playback-utilities"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/instantReturnBrowser.spec.js",
+              "case": "FTC-IAR-W17 a library page kept with New Arrivals alone shows the three Sources saved since, once the server answers",
+              "area": "gallery-search",
+              "suite": "gallery-search-visual"
             }
           ]
         }
       ],
-      "predictedSeconds": 2871.9
+      "predictedSeconds": 2069.3
     },
     {
       "name": "functional-3",
@@ -1292,7 +1300,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2870.7
+      "predictedSeconds": 2065.7
     },
     {
       "name": "functional-4",
@@ -1677,7 +1685,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2868.8
+      "predictedSeconds": 2232.2
     },
     {
       "name": "functional-5",
@@ -2055,7 +2063,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2860.1
+      "predictedSeconds": 2090.2
     },
     {
       "name": "functional-6",
@@ -2459,7 +2467,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2856.4
+      "predictedSeconds": 2113.3
     },
     {
       "name": "functional-7",
@@ -2868,7 +2876,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2855.1
+      "predictedSeconds": 2185.7
     },
     {
       "name": "functional-8",
@@ -3398,7 +3406,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2854.9
+      "predictedSeconds": 2180.9
     },
     {
       "name": "functional-9",
@@ -3746,7 +3754,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2835.4
+      "predictedSeconds": 2102.6
     }
   ]
 }

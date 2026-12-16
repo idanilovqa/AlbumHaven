@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.128 - 2026-12-16
+
+- Tests only, no change to the app: the expired-session check (FTC-PERMISSIONS-007) now leaves the signed-in gallery before it expires the session. The open gallery's status poll could get the 401 first and send the page to the login screen, cancelling the test's own request for the account page. No assertion, budget or timeout changed.
+
 ## 0.12.127 - 2026-12-16
 
 - Tests only, no change to the app: the slow-test report test now asks a quarter second past the 60-second threshold. A start time plus 60 s minus that start time can round to just under 60 s, so the report sometimes came back empty and the test failed for nothing.

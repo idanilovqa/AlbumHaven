@@ -489,6 +489,18 @@ function buildGalleryRatingHtml(config = {}) {
   return `<div class="${escapeHtml(className)}" data-rating-value="${value}" data-rating-maximum="${maximum}"><div class="stars" role="${ratingRole}" aria-label="${escapeHtml(config.label || `Rated ${value} out of ${maximum}`)}">${points}</div>${value ? `<div class="rating-text">${value}/${maximum}</div>` : ''}</div>`;
 }
 
+// A credit naming several artists (owner, 2026-12-15): each artist in the library is a text link to its
+// gallery, the joins text. Cards on phones pass links: false (a tap opens the album; Album Details has the links).
+// A card's links are no Tab stop (its artbox trigger is the card's only one, like its title button).
+function buildArtistCreditHtml(artist, credit, { links = true, tabStop = true } = {}) {
+  const parts = Array.isArray(credit) ? credit.filter((part) => part?.name) : [];
+  if (parts.length < 2 || !links || typeof ButtonComponent === 'undefined') return escapeHtml(artist);
+  return parts.map((part) => `${part.artist
+    ? ButtonComponent.renderButton({ label: part.name, className: 'ui-text-link', title: `Show ${part.artist}`,
+      attributes: { 'data-open-artist': part.artist, ...(tabStop ? {} : { tabindex: '-1' }) } })
+    : escapeHtml(part.name)}${escapeHtml(part.join || '')}`).join('');
+}
+
 function buildGalleryCardInfoHtml(config = {}) {
   const count = Math.max(0, Number(config.trackCount || 0));
   // J3: the artist's romanized name is hover text on desktop. On phones
@@ -498,7 +510,7 @@ function buildGalleryCardInfoHtml(config = {}) {
   const artist = String(config.artist ?? '').trim();
   const year = String(config.year ?? '').trim();
   const romanizedHtml = romanized && artist ? `<span class="gallery-artist-romanized gallery-card__romanized"> (${escapeHtml(romanized)})</span>` : '';
-  const metadata = `${artist ? `<span class="gallery-card__artist"><span data-gallery-metadata-text>${escapeHtml(artist)}${romanizedHtml}</span></span>` : ''}${year ? `<span class="gallery-card__year">${artist ? '· ' : ''}${escapeHtml(year)}</span>` : ''}`;
+  const metadata = `${artist ? `<span class="gallery-card__artist"><span data-gallery-metadata-text>${buildArtistCreditHtml(artist, config.artistCredit, { links: !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()), tabStop: false })}${romanizedHtml}</span></span>` : ''}${year ? `<span class="gallery-card__year">${artist ? '· ' : ''}${escapeHtml(year)}</span>` : ''}`;
   // The album's MusicBrainz genre (approved A2) on the card's bottom line, under tracks and length, where it cuts
   // neither the title nor artist and year short.
   const genre = String(config.genre || '').trim();

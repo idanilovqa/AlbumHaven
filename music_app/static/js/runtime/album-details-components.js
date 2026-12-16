@@ -21,6 +21,12 @@ function albumDisplayArtist(album) {
   return album?.display_artist || album?.musicbrainz_artist?.group_label || albumIdentityArtist(album);
 }
 
+// The shown artist's credit, each credited artist with its library gallery (owner, 2026-12-15): the server
+// sends it only while the shown artist is the release's credit.
+function albumDetailsArtistCredit(album) {
+  return album?.artist_credit_links || null;
+}
+
 // The romanized form of the album's original-script artist name (J3), or empty.
 function albumDetailsRomanizedArtist(album) {
   return typeof romanizedArtistName === 'function' ? romanizedArtistName(albumDisplayArtist(album)) : '';
@@ -582,7 +588,11 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   if (variant === 'copy') {
     const title = escapeHtml(config.title || '');
     const subtitle = escapeHtml(config.subtitle || '');
-    const eyebrow = escapeHtml(config.eyebrow || '');
+    const eyebrowText = String(config.eyebrow || '');
+    // The phone identity's artist is its credit, each credited artist a link (owner, 2026-12-15).
+    const eyebrow = config.artistCredit && config.artist && eyebrowText.startsWith(config.artist)
+      ? `${buildArtistCreditHtml(config.artist, config.artistCredit)}${escapeHtml(eyebrowText.slice(config.artist.length))}`
+      : escapeHtml(eyebrowText);
     return `<header class="album-details-header" data-album-details-layout="classic_bar" data-album-details-variant="copy"><div class="album-details-header__identity"><div class="album-details-header__copy">${eyebrow ? `<div class="album-details-header__eyebrow">${eyebrow}</div>${buildAlbumDetailsRomanizedArtistHtml(config.eyebrowRomanized)}` : ''}<div class="album-details-header__primary-row">${leadingHtml}<h3 class="album-details-header__primary" id="${titleId}">${title}</h3></div><div class="album-details-header__secondary" id="${subtitleId}">${subtitle}</div></div></div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}</header>`;
   }
   const artistRomanized = String(config.artistRomanized || '').trim();
@@ -591,9 +601,10 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   const artistName = artistRomanized && config.artist
     ? `<span title="${escapeHtml(artistRomanized)}">${escapeHtml(artistParts.name)}</span>`
     : escapeHtml(artistParts.name);
-  const artist = artistParts.qualifier
+  const credited = Array.isArray(config.artistCredit) && config.artistCredit.length > 1;
+  const artist = credited ? buildArtistCreditHtml(config.artist, config.artistCredit) : (artistParts.qualifier
     ? `${artistName} <span class="album-details-header__aka">${escapeHtml(artistParts.qualifier)}</span>`
-    : artistName;
+    : artistName);
   // "Title (a.k.a. Other title)", dimmed, after the title and before the year.
   const alternatives = Array.isArray(config.alternativeTitles) ? config.alternativeTitles.filter(Boolean) : [];
   const album = `${escapeHtml(config.album || 'Album')}${alternatives.length
@@ -895,6 +906,7 @@ function syncMobileAlbumComposition(album) {
       const artist = albumDisplayArtist(album);
       identity.innerHTML = buildAlbumDetailsHeaderHtml({
         variant: 'copy', titleId: 'mobile-album-identity-title', subtitleId: 'mobile-album-identity-summary',
+        artist, artistCredit: albumDetailsArtistCredit(album),
         title: album.display_title || album.display_name || album.name || 'Album',
         eyebrow: centered ? [artist, albumShownYear(album)].filter(Boolean).join(' • ') : artist,
         eyebrowRomanized: albumDetailsRomanizedArtist(album),

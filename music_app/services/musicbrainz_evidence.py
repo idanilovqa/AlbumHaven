@@ -751,7 +751,7 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
                 # length agrees in place.
                 signals.add("track_list")
             elif len(local_tracks) >= _LENGTHS_ONLY_TRACKS and _titles_unusable(local_tracks, remote_tracks):
-                # Owner: names that cannot be compared (placeholders, another script) leave the
+                # Names that cannot be compared (placeholders, another script) leave the
                 # lengths to decide: every one in place, from four tracks.
                 signals |= {"track_list", "lengths_only"}
         if not signals & {"track_list", "durations"}:
@@ -816,7 +816,7 @@ def _titles_unusable(local_tracks: list[dict[str, object]], remote_tracks: list[
 
 
 def _incomplete(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
-    """A few tracks of a longer release (owner: decide it, mark the album incomplete): two
+    """A few tracks of a longer release (decided, with the album marked incomplete): two
     files or more, each in its own place of the release, within 3 s of its length, every word
     of its title in that track's title ("Intro - Low Tide" is "Low Tide (intro) (live)").
     One file never decides an album."""

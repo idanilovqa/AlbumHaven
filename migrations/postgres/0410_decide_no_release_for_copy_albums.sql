@@ -21,7 +21,7 @@ alter table library.local_album_musicbrainz_releases
 
 -- A release whose MusicBrainz tracklist lists a heading as a track ('musicbrainz_tracklist_malformed'):
 -- Discogs is asked for the album, and MusicBrainz is flagged "Remote info update needed" for it.
--- A MusicBrainz medium title is that CD's name, never a sub-section (owner): each titled medium of
+-- A MusicBrainz medium title is that CD's name, never a sub-section: each titled medium of
 -- a release on several media, by position, the first included. Albums whose stored sections came
 -- from medium titles are requeued by the 'track_sections' insert below; every other automatic
 -- decision on a release with a named medium once more ('disc_names'), and stores them here. A
@@ -137,7 +137,7 @@ where nullif(albums.metadata -> 'stray_duplicate_of', 'null'::jsonb) is not null
 order by albums.library_id, albums.id;
 
 -- One-time requeue of albums with stored sub-sections: the heading a disc opens with was dropped
--- before every heading became a section. Owner choices are left alone.
+-- before every heading became a section. Manual choices are left alone.
 insert into ops.metadata_enrichment_jobs (
   library_id, local_artist_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at,
   created_at, updated_at)

@@ -10,7 +10,6 @@ an item for anyone else, and ``PAGE_OWNER_FILTER`` keeps the label-only items of
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Any
 
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
 from music_app.services.musicbrainz_corrections import DATA_CORRECTION_LABEL
@@ -79,8 +78,8 @@ _LABEL_REASONS = ", ".join(f"'{reason}'" for reason in (
     "missing_from_musicbrainz", "musicbrainz_no_matching_edition", "musicbrainz_track_length_missing",
     "credit_repeats_artist", "part_number_style"))
 
-# The given albums' labels, each read by key (0191's flag index, 0288's and 0196's primary keys).
-_ALBUM_LABELS_SQL = f"""
+# An album's labels, each read by key (0191's flag index, 0288's and 0196's primary keys).
+_ALBUM_LABELS_ROW_SQL = f"""
     select albums.id as album_id, albums.album_key, albums.title as album_title, albums.release_year as year,
            albums.cover_path, artists.id as local_artist_id, artists.name as artist_name,
            exists (select 1 from library.local_tracks tracks
@@ -112,7 +111,6 @@ _ALBUM_LABELS_SQL = f"""
     left join library.local_album_musicbrainz_corrections stored
       on stored.library_id = albums.library_id and stored.album_key = albums.album_key
     left join lateral ({_REMOTE_LENGTH_ROWS_SQL}) remote_lengths on true
-    where albums.library_id = %(library_id)s and albums.id = any(%(album_ids)s::bigint[])
 """
 # For the index backfill (once, with its progress): the albums listed by a label alone.
 LABELLED_ALBUM_IDS_SQL = f"""
@@ -137,22 +135,24 @@ PAGE_OWNER_FILTER = f"""
           and (%(musicbrainz_owner)s or items.item ->> 'entity_kind' is distinct from '{ALBUM_ENTITY_KIND}')"""
 
 
-def read_album_labels(connection: Any, library_id: int, album_ids: Iterable[int]) -> dict[int, dict[str, object]]:
-    """The labelled albums among ``album_ids``, by album id: one statement."""
-    ids = sorted({int(album_id) for album_id in album_ids})
-    if not ids:
-        return {}
-    rows = connection.execute(_ALBUM_LABELS_SQL, {
-        "library_id": library_id, "album_ids": ids,
-        "no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL, "remote": REMOTE_INFO_LABEL,
-        "edition": NO_MATCHING_EDITION_LABEL,
-    }).fetchall()
-    found = {}
-    for row in rows:
-        row = dict(row)
-        if row["labels"] or row["needs_correction"]:
-            found[int(row["album_id"])] = row
-    return found
+# The parameters ``album_labels_column`` reads with.
+LABEL_PARAMETERS = {"no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL,
+                    "remote": REMOTE_INFO_LABEL, "edition": NO_MATCHING_EDITION_LABEL}
+
+
+def album_labels_column(*, library_id: str, album_id: str) -> str:
+    """A column of an index batch's own statement: the album's labels as one JSON object, null when it has none.
+    The batch adds no statement for them (the bounded maintenance contract)."""
+    return f"""(
+      select to_jsonb(labelled) from ({_ALBUM_LABELS_ROW_SQL}
+        where albums.library_id = {library_id} and albums.id = {album_id}) labelled
+      where cardinality(labelled.labels) > 0 or labelled.needs_correction)"""
+
+
+def labels_by_album(rows: Iterable[Mapping[str, object]], column: str = "musicbrainz_labels",
+                    ) -> dict[int, dict[str, object]]:
+    """The labelled albums of a batch's rows (``album_labels_column``), by album id."""
+    return {int(labels["album_id"]): dict(labels) for row in rows if isinstance(labels := row.get(column), Mapping)}
 
 
 def correction_payload(album: Mapping[str, object]) -> dict[str, object]:

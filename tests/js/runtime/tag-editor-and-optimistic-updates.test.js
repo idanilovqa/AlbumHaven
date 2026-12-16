@@ -545,6 +545,18 @@ test("buildPlayerTrackPayload carries the server's track reference into trackId,
   assert.equal('trackId' in context.buildPlayerTrackPayload({ path: 'C:/Music/One.flac' }), false);
 });
 
+test('a track with its own artist on a Various Artists album plays under its own artist', () => {
+  // Owner, 2026-12-14: "Various Artists" is shown on the album, never scrobbled for a track that has an artist.
+  const context = loadHelper([]);
+  const album = { name: 'Fixture Sampler', album_artist: 'Various Artists' };
+
+  const own = context.buildPlayerTrackPayload({ path: 'C:/Music/One.flac', title: 'One', artist: 'Fixture Band',
+    album_artist: 'Various Artists' }, album);
+
+  assert.equal(own.artist, 'Fixture Band');
+  assert.equal(own.albumArtist, 'Various Artists');
+});
+
 test('buildPlayerTrackPayload carries numeric duration_seconds into durationSeconds', () => {
   const context = loadHelper([]);
 
@@ -629,13 +641,13 @@ test('track modal hands each track row provider sub-section to the track table, 
   context.buildTrackListHtml(tracks, {
     track_rows: [
       { path: tracks[0].path, track_number: 8 },
-      { path: tracks[1].path, track_number: 9, section: 'Where Dead Angels Lie' },
+      { path: tracks[1].path, track_number: 9, section: 'Where Pale Lanterns Sleep' },
     ],
     // The album-level list no server sends is not read (owner 2026-12-13: one sub-section look).
     track_sections: [{ first_track_path: tracks[0].path, title: 'Not a heading' }],
   });
 
-  assert.deepEqual([...tableConfig.groups[0].tracks].map((track) => track.section), ['', 'Where Dead Angels Lie']);
+  assert.deepEqual([...tableConfig.groups[0].tracks].map((track) => track.section), ['', 'Where Pale Lanterns Sleep']);
   assert.ok([...tableConfig.groups[0].tracks].every((track) => !('sectionTitle' in track)));
 });
 

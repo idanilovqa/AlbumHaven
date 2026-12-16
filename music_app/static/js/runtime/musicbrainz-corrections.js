@@ -4,7 +4,7 @@
 // for approval. Display only: nothing here writes tags (Bulk Correction needs PR 65).
 const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 const EDITS_QUEUE_TABS = { 'data-correction': 'Data Correction', 'musicbrainz-lookup': 'MusicBrainz Look Up' };
-const editsQueue = { tab: 'data-correction', section: 'applied', kinds: null, pages: {}, writeCount: 0,
+const editsQueue = { tab: 'data-correction', section: 'applied', view: 'grouped', kinds: null, pages: {}, writeCount: 0,
   selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, failed: false,
   lookupsFailed: false, busy: false };
 
@@ -110,16 +110,23 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   disc_split: 'Disc of a split album', bonus_disc: 'Bonus disc of the edition', original_year: 'Original release year',
   // Approved 2026-11-21; one proposal per album, decided from any of its rows (owner T2, Q2).
   track_order: 'MusicBrainz: track order differs',
+  part_number: 'Part number named',
+  disc_track_number: 'Track number on its disc',
   whole_album: 'Whole albums to review',
 });
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
   applied: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
 
-function describeMusicBrainzCorrection(correction) {
+// Where an album's proposals came from: MusicBrainz, or Discogs where MusicBrainz has no release.
+function musicBrainzCorrectionSource(rows) {
+  return rows.some((row) => row.source === 'discogs') ? 'Discogs' : 'MusicBrainz';
+}
+
+function describeMusicBrainzCorrection(correction, source = 'MusicBrainz') {
   const auto = Number(correction.auto_count || 0);
   const review = Number(correction.review_count || 0);
   if (correction.review_whole) {
-    return 'Many titles differ from MusicBrainz, so nothing was applied automatically: review the whole album in Settings → Edits Queue.';
+    return `Many titles differ from ${source}, so nothing was applied automatically: review the whole album in Settings → Edits Queue.`;
   }
   return [
     auto ? `${auto} change${auto === 1 ? ' was' : 's were'} applied automatically (display only; your files are unchanged).` : '',
@@ -133,7 +140,7 @@ function buildMusicBrainzCorrectionTableHtml(rows, id = 'musicbrainz-data-correc
     ariaLabel: 'Data correction',
     columns: 'minmax(140px,.8fr) minmax(160px,1fr) minmax(160px,1fr) minmax(110px,.6fr)',
     columnsConfig: [
-      { key: 'tag', label: 'Tag' }, { key: 'now', label: 'In your files' }, { key: 'mb', label: 'MusicBrainz' },
+      { key: 'tag', label: 'Tag' }, { key: 'now', label: 'In your files' }, { key: 'mb', label: musicBrainzCorrectionSource(rows) },
       { key: 'state', label: 'Status' },
     ],
     headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline', selection: 'none',
@@ -161,7 +168,7 @@ function buildMusicBrainzCorrectionHtml(album, { heading = false } = {}) {
     review_count: shown.filter((row) => row.mode === 'review').length };
   return `<div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_DATA_CORRECTION_LABEL })}</div>
     ${heading ? '<h4 class="utility-detail-section-title">Detected problems</h4>' : ''}
-    <p class="utility-detail-meta">${escapeHtml(describeMusicBrainzCorrection(summary))}</p>
+    <p class="utility-detail-meta">${escapeHtml(describeMusicBrainzCorrection(summary, musicBrainzCorrectionSource(rows)))}</p>
     <div class="utility-detected-table">${buildMusicBrainzCorrectionTableHtml(rows)}</div>`;
 }
 
@@ -233,14 +240,56 @@ function buildEditsQueueEntryHtml({ key, title, subtitle, album = null, attribut
 const EDITS_QUEUE_ROW_KEYS = ['album_key', 'field', 'disc_number', 'track_number', 'current_value', 'proposed_value'];
 const editsQueueRowId = (row) => JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) => row[key]));
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
-  disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year' };
+  disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name' };
 
 function editsQueueListedRows() {
   return (editsQueue.kinds || []).flatMap((group) => editsQueue.pages[`${editsQueue.section}:${group.kind}`]?.rows || []);
 }
 
+// One shown row per change (owner review 5, 2026-12-14): the same change on several tracks of an album is one row,
+// "all 12 tracks" when it is every track, else "tracks 1–6" for a run; its decisions decide every track's row.
+function editsQueueTrackRange(numbers) {
+  const runs = [];
+  for (const number of numbers) {
+    const last = runs[runs.length - 1];
+    if (last && number === last[1] + 1) last[1] = number;
+    else runs.push([number, number]);
+  }
+  return runs.map(([from, to]) => (from === to ? `${from}` : `${from}–${to}`)).join(', ');
+}
+
+function editsQueueShownRows(rows) {
+  const shown = [];
+  const groups = new Map();
+  for (const row of rows) {
+    if (!row.track_number) {
+      shown.push({ ...row, members: [row] });
+      continue;
+    }
+    // An album's track order is one change (owner T2/Q2): all its moves are one row.
+    const key = row.kind === 'track_order' ? JSON.stringify([row.album_key, row.kind])
+      : JSON.stringify([row.album_key, row.kind, row.field, row.disc_number, row.current_value, row.proposed_value, row.state]);
+    if (!groups.has(key)) {
+      const group = { ...row, members: [] };
+      groups.set(key, group);
+      shown.push(group);
+    }
+    groups.get(key).members.push(row);
+  }
+  return shown.map((row) => {
+    if (row.members.length === 1 && row.kind !== 'track_order') return { ...row, id: row.members[0].id };
+    const numbers = [...new Set(row.members.map((member) => Number(member.track_number)))].sort((a, b) => a - b);
+    const tracks = Number(row.track_count) === numbers.length ? `all ${numbers.length} tracks` : `tracks ${editsQueueTrackRange(numbers)}`;
+    return { ...row, id: `tracks:${row.members.map((member) => member.id).join('|')}`, tracksLabel: tracks };
+  });
+}
+
+function editsQueueShownListedRows() {
+  return (editsQueue.kinds || []).flatMap((group) => editsQueueShownRows(editsQueue.pages[`${editsQueue.section}:${group.kind}`]?.rows || []));
+}
+
 function editsQueueSelectedRows() {
-  return editsQueueListedRows().filter((row) => editsQueue.selected.has(row.id));
+  return editsQueueShownListedRows().filter((row) => editsQueue.selected.has(row.id)).flatMap((row) => row.members);
 }
 
 // Every row of the section is listed and approved: Approve all shows solid, and clicking it clears the approvals.
@@ -281,35 +330,88 @@ function buildEditsQueueRowActionsHtml(row) {
     attributes: { 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id } })}</span>`;
 }
 
-function buildEditsQueueKindTableHtml(section, group) {
-  const page = editsQueue.pages[`${section}:${group.kind}`];
-  if (!page) return '<div class="utility-empty-state">Loading…</div>';
-  const change = (row) => window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
-  const table = buildCompactDataTable({
-    id: `edits-queue-${section}-${group.kind}`, ariaLabel: MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind,
-    columns: 'minmax(96px,.65fr) minmax(120px,.95fr) minmax(104px,.7fr) minmax(84px,.45fr) minmax(300px,2.1fr) 150px',
+// The release each row comes from, as its service's icon linking to it (owner, 2026-12-15: no service name).
+function buildEditsQueueSourceHtml(row) {
+  const links = [
+    row.release_mbid && ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this release',
+      href: `https://musicbrainz.org/release/${row.release_mbid}` }),
+    row.discogs_release_id && ButtonComponent.renderExternalServiceLink({ service: 'discogs', variant: 'icon', subject: 'this release',
+      href: `https://www.discogs.com/release/${row.discogs_release_id}` }),
+  ].filter(Boolean);
+  return links.length ? `<span class="ui-external-link-list">${links.join('')}</span>` : '';
+}
+
+// An album's proposed order: how many tracks move, opening to each move from old to new (collapsed at first).
+function buildEditsQueueOrderHtml(row) {
+  const moved = new Set(row.members.map((member) => `${member.disc_number}:${member.track_number}`)).size;
+  const moves = row.members.map((member) => `<li>${escapeHtml([member.track_number, member.track_title].filter(Boolean).join(' · '))} `
+    + `${escapeHtml(EDITS_QUEUE_FIELDS[member.field] || member.field)} `
+    + `${window.AlertComponent.buildAlertLabelChangeHtml({ from: member.current_value, to: member.proposed_value })}</li>`).join('');
+  return buildCompactDataTableDisclosure({ className: 'edits-queue-order',
+    summaryHtml: `${moved} track${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''}`,
+    contentHtml: `<ul class="edits-queue-order__moves">${moves}</ul>` });
+}
+
+function buildEditsQueueTableHtml(id, ariaLabel, rows) {
+  const change = (row) => (row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
+    : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value }));
+  return buildCompactDataTable({
+    id, ariaLabel,
+    columns: 'minmax(96px,.65fr) minmax(120px,.95fr) minmax(104px,.7fr) minmax(84px,.45fr) minmax(300px,2.1fr) 64px 150px',
     // Phones (Problematic Files' grouped tables): one cell holds the row's lines, the actions beside it.
     columnsConfig: [{ key: 'artist', label: 'Artist', visibility: 'desktop' }, { key: 'album', label: 'Album', visibility: 'desktop' },
       { key: 'track', label: 'Track', visibility: 'desktop' }, { key: 'field', label: 'Field', visibility: 'desktop' },
-      { key: 'change', label: 'Change', visibility: 'desktop' }, { key: 'summary', label: 'Change', visibility: 'mobile' },
+      { key: 'change', label: 'Change', visibility: 'desktop' }, { key: 'source', label: 'Source', visibility: 'desktop' },
+      { key: 'summary', label: 'Change', visibility: 'mobile' },
       { key: 'actions', label: '', header: 'absent', action: true }],
     headers: 'visible', density: 'compact', overflow: 'local', mobile: 'grouped', mobileColumns: 'minmax(0,1fr) auto',
     frame: 'outline',
-    rows: page.rows.map((row) => {
+    rows: rows.map((row) => {
       const selected = editsQueue.selected.has(row.id);
-      const track = row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ') : '';
-      const field = EDITS_QUEUE_FIELDS[row.field] || row.field;
+      const track = row.tracksLabel || (row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ') : '');
+      const field = row.kind === 'track_order' ? 'Track order' : EDITS_QUEUE_FIELDS[row.field] || row.field;
+      const source = buildEditsQueueSourceHtml(row);
       return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
         className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
         cells: { artist: escapeHtml(row.artist_name || ''), album: escapeHtml(row.album_title || ''), track: escapeHtml(track),
-          field: escapeHtml(field), change: change(row),
+          field: escapeHtml(field), change: change(row), source,
           summary: `<div>${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</div>`
-            + `<div class="edits-queue-row-field">${escapeHtml(field)}</div>${change(row)}`,
+            + `<div class="edits-queue-row-field">${escapeHtml(field)}</div>${change(row)}${source ? `<div>${source}</div>` : ''}`,
           actions: buildEditsQueueRowActionsHtml(row) } };
     }),
   });
-  return `${table}${page.nextAfter !== null ? ButtonComponent.renderButton({ label: 'Show more', disabled: editsQueue.busy,
-    attributes: { 'data-edits-queue-more': group.kind } }) : ''}`;
+}
+
+// A kind's next page is read when the end of its list scrolls into view (no Show more).
+const editsQueueMoreSentinel = (kind) => `<div class="edits-queue-more" data-edits-queue-more-sentinel="${escapeHtml(kind)}"></div>`;
+
+function buildEditsQueueKindTableHtml(section, group) {
+  const page = editsQueue.pages[`${section}:${group.kind}`];
+  if (!page) return '<div class="utility-empty-state">Loading…</div>';
+  return `${buildEditsQueueTableHtml(`edits-queue-${section}-${group.kind}`, MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind,
+    editsQueueShownRows(page.rows))}${page.nextAfter !== null ? editsQueueMoreSentinel(group.kind) : ''}`;
+}
+
+// Flat lists every change by album, then track, so a track's changes sit together (a title losing its
+// "feat. …" beside the credit naming them), each still its own row.
+const editsQueueFlatOrder = (row) => [row.artist_name || '', row.album_title || '', row.album_key,
+  Number(row.disc_number || 0), Number(row.members?.[0]?.track_number || row.track_number || 0), row.field];
+
+function compareEditsQueueFlat(left, right) {
+  const a = editsQueueFlatOrder(left), b = editsQueueFlatOrder(right);
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] < b[index]) return -1;
+    if (a[index] > b[index]) return 1;
+  }
+  return 0;
+}
+
+function buildEditsQueueFlatHtml(section, groups) {
+  const rows = editsQueueShownListedRows().sort(compareEditsQueueFlat);
+  const more = groups.filter((group) => editsQueue.pages[`${section}:${group.kind}`]?.nextAfter != null)
+    .map((group) => editsQueueMoreSentinel(group.kind)).join('');
+  return `<div class="utility-detail-meta">${rows.length} change${rows.length === 1 ? '' : 's'}</div>`
+    + `${buildEditsQueueTableHtml(`edits-queue-${section}-flat`, 'Changes', rows)}${more}`;
 }
 
 function buildEditsQueueCorrectionsHtml() {
@@ -325,13 +427,15 @@ function buildEditsQueueCorrectionsHtml() {
     : 'Off: files are written only when you click Write to files.';
   return `${sections}
     <div class="utility-detected-actions edits-queue-controls">
+      ${groups.length ? ButtonComponent.renderTextSwitch({ label: 'View', attribute: 'data-edits-queue-view', onLabel: 'Grouped',
+    offLabel: 'Flat', onValue: 'grouped', offValue: 'flat', on: editsQueue.view !== 'flat' }) : ''}
       <span class="edits-queue-top-actions" data-edits-queue-top>${buildEditsQueueTopActionsHtml()}</span>
       <span title="${escapeHtml(autoSubmit)}">${buildGallerySwitchHtml({ id: 'edits-queue-auto-submit',
     label: 'Auto submit bulks', inline: true, checked: settings.auto_submit_bulks === true, disabled: editsQueue.busy || !reviewer })}</span>
       <span title="Writing to files arrives with Bulk Correction.">${ButtonComponent.renderButton({
     label: `Write to files (${editsQueue.writeCount})`, variant: 'primary', disabled: true })}</span>
     </div>
-    ${groups.length ? `<div class="edits-queue-tables">${buildAlbumTrackSectionsHtml(groups.map((group) => ({
+    ${groups.length ? `<div class="edits-queue-tables">${editsQueue.view === 'flat' ? buildEditsQueueFlatHtml(section, groups) : buildAlbumTrackSectionsHtml(groups.map((group) => ({
     title: MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind,
     count: `${group.albums} album${group.albums === 1 ? '' : 's'}, ${group.rows} change${group.rows === 1 ? '' : 's'}`,
     bodyHtml: buildEditsQueueKindTableHtml(section, group), attributes: { 'data-edits-queue-kind-group': group.kind } })))}</div>`
@@ -391,6 +495,22 @@ function renderUtilityEditsQueue() {
   editsQueue.selection = null;
   els.detail.innerHTML = buildEditsQueueHtml();
   installEditsQueueSelection(els.detail.querySelector?.('.edits-queue-tables'));
+  observeEditsQueueMore(els.detail);
+}
+
+// Each kind's end, when it scrolls into view, reads that kind's next page (one read at a time per kind).
+function observeEditsQueueMore(root) {
+  editsQueue.moreObserver?.disconnect();
+  editsQueue.moreObserver = null;
+  const sentinels = root?.querySelectorAll?.('[data-edits-queue-more-sentinel]') || [];
+  if (!sentinels.length || typeof IntersectionObserver !== 'function') return;
+  const observer = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      if (entry.isIntersecting) void loadEditsQueueKindPage(entry.target.getAttribute('data-edits-queue-more-sentinel'), { more: true });
+    });
+  }, { rootMargin: '400px 0px' });
+  sentinels.forEach((sentinel) => observer.observe(sentinel));
+  editsQueue.moreObserver = observer;
 }
 
 // The track tables' selection over every kind's rows; a selection change relabels the top pair in place.
@@ -457,15 +577,21 @@ const EDITS_QUEUE_PAGE_SIZE = 50;
 async function loadEditsQueueKindPage(kind, { more = false } = {}) {
   const key = `${editsQueue.section}:${kind}`;
   const previous = more ? editsQueue.pages[key] : null;
+  // Scrolling to a kind's end asks once: a page already on its way, or none left, is not asked for again.
+  if (more && (!previous || previous.nextAfter === null || previous.loadingMore)) return;
+  if (previous) previous.loadingMore = true;
   const after = previous?.nextAfter ? `&after=${encodeURIComponent(previous.nextAfter)}` : '';
   try {
     const payload = await readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${editsQueue.section}${after}&limit=${EDITS_QUEUE_PAGE_SIZE}`);
     const rows = (payload.albums || []).flatMap((album) => (album.rows || []).map((row) => {
-      const listed = { ...row, album_key: album.album_key, album_title: album.album_title, artist_name: album.artist_name };
+      const listed = { ...row, album_key: album.album_key, album_title: album.album_title, artist_name: album.artist_name,
+        source: album.source, release_mbid: album.release_mbid, discogs_release_id: album.discogs_release_id,
+        track_count: album.track_count };
       return { ...listed, id: editsQueueRowId(listed) };
     }));
     editsQueue.pages[key] = { rows: [...(previous?.rows || []), ...rows], nextAfter: payload.next_after ?? null };
   } catch (error) {
+    if (previous) previous.loadingMore = false;
     showToast(error?.message || 'Unable to load these changes.', 'error', 3200);
   }
   if (state.utility.activeTab === 'edits-queue') renderUtilityEditsQueue();
@@ -591,13 +717,13 @@ function handleMusicBrainzCorrectionEvent(event) {
       void loadUtilityEditsQueue(true);
     }],
     ['#edits-queue-auto-submit', (node) => { if (!node.disabled) void setEditsQueueAutoSubmit(node.getAttribute('aria-checked') !== 'true'); }],
-    ['[data-edits-queue-more]', (node) => { void loadEditsQueueKindPage(node.getAttribute('data-edits-queue-more'), { more: true }); }],
+    ['[data-edits-queue-view]', (node) => { editsQueue.view = node.getAttribute('data-edits-queue-view') === 'flat' ? 'flat' : 'grouped'; renderUtilityEditsQueue(); }],
     ['[data-edits-queue-top-action]', (node) => { if (!node.disabled) void decideEditsQueueTop(node.getAttribute('data-edits-queue-top-action')); }],
     ['[data-edits-queue-clear-selection]', () => editsQueue.selection?.clear()],
     ['[data-edits-queue-row-action]', (node) => {
-      const row = editsQueueListedRows().find((entry) => entry.id === node.getAttribute('data-edits-queue-row-id'));
+      const row = editsQueueShownListedRows().find((entry) => entry.id === node.getAttribute('data-edits-queue-row-id'));
       const action = node.getAttribute('data-edits-queue-row-action');
-      if (row && !node.disabled) void decideEditsQueueRows(action === 'approve' && row.state === 'approved' ? 'unapprove' : action, [row]);
+      if (row && !node.disabled) void decideEditsQueueRows(action === 'approve' && row.state === 'approved' ? 'unapprove' : action, row.members);
     }],
     ['[data-remove-edits-queue-lookup]', (node) => { if (!node.disabled) void removeEditsQueueLookup(node.getAttribute('data-edits-queue-lookup')); }],
     ['[data-open-edits-queue-lookup]', (node) => openEditsQueueLookup(node.getAttribute('data-edits-queue-lookup'))],

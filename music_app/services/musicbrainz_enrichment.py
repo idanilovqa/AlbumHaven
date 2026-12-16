@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from music_app.services.filename_evidence import is_placeholder
-from music_app.services.musicbrainz_album_credit_match import credited_artist
+from music_app.services.musicbrainz_album_credit_match import collaboration_credit, credited_artist, is_generic_artist
 from music_app.services.musicbrainz_evidence import (
     _CERTAIN_SIGNALS,
     has_non_latin_letters,
@@ -53,6 +53,10 @@ APPROVED_TRIGGERS = frozenset(
 _TRANSIENT_CLASSIFICATIONS = frozenset(
     {"rate_limited", "provider_unavailable", "catch_up_pending"}
 )
+# The decision notes of a match its albums' release credits made (the second under the local name).
+_CREDITS = "Every album matched to a MusicBrainz release credits this artist."
+_COLLABORATION_CREDITS = "Every album matched to a MusicBrainz release credits each artist this name joins."
+_SAME_NAME_CREDITS = "Every album matched to a MusicBrainz release credits this artist, under this name."
 # Outcomes that store their candidates for an owner decision. A single name
 # match without album agreement is "manual_review": not several matches.
 _CANDIDATE_MATCH_STATES = {"ambiguous": "ambiguous", "unconfirmed": "manual_review"}
@@ -149,28 +153,62 @@ class MusicBrainzArtistEnrichmentProcessor:
         evidence = self._repository.load_album_credit_evidence(local_artist_id=local_artist_id)
         # "Unknown Artist" holds albums of many artists: each album takes its own release's artist
         # through Edits Queue, and the placeholder itself is never matched.
-        if is_placeholder("artist", evidence.get("local_name")):
+        if is_placeholder("artist", evidence.get("local_name")) or is_generic_artist(evidence.get("local_name")):
+            return False
+        if evidence.get("unconfirmed_mbid"):
+            self._settle_same_name(local_artist_id, evidence["local_name"], str(evidence["unconfirmed_mbid"]))
             return False
         found = credited_artist(evidence["match"], evidence["albums"])
+        if found is None:
+            self._settle_collaboration(local_artist_id, evidence)
+            return False
         # The owner undid this match: it is not made again (nor asked about).
-        if found is None or found["artist_mbid"] == evidence.get("undone_mbid"):
+        if found["artist_mbid"] == evidence.get("undone_mbid"):
             return False
         lookup = self._client.lookup_artist(found["artist_mbid"])
         artist = lookup.get("artist") if lookup.get("classification") == "matched" else None
         # A merged artist answers under another MBID: not the credited artist.
         if not artist or str(artist.get("mbid") or "").lower() != found["artist_mbid"]:
             return False
+        relation = name_relation(evidence["local_name"], artist)
+        # Owner, 2026-12-14: a credit unrelated to the local name never makes its match (the
+        # release stage's rule for a credit, mirrored here).
+        if relation == "different":
+            return False
         # A local collaboration is never matched to one of its participants: a credit naming them
         # all is split per participant (S2); MusicBrainz's own artist for it, by its name ("Godley &
         # Creme"; a sort name "Soule, Jeremy" names one artist), is it.
-        if (name_relation(evidence["local_name"], artist) == "collaboration"
-                and not same_collaboration(evidence["local_name"], artist.get("canonical_name"))):
+        if relation == "collaboration" and not same_collaboration(evidence["local_name"], artist.get("canonical_name")):
             return False
+        # Owner, 2026-12-14: credited under the local artist's own name (the matcher's name keys,
+        # aliases included), the match is the matcher's alone; another name stays to confirm.
+        same_name = relation == "same"
         row = self._repository.record_automatic_outcome(
             local_artist_id=local_artist_id, state="matched", artist=artist, confidence=1,
-            evidence_summary="Every album matched to a MusicBrainz release credits this artist.",
-            observed_at=self._now(), album_evidence=found["album_evidence"], from_album_credits=True)
+            evidence_summary=_SAME_NAME_CREDITS if same_name else _CREDITS,
+            observed_at=self._now(), album_evidence=found["album_evidence"],
+            album_credit_status="auto" if same_name else "unconfirmed")
         return not (row or {}).get("protected")
+
+    def _settle_collaboration(self, local_artist_id: int, evidence: dict[str, object]) -> None:
+        """Owner, 2026-12-14: a local collaboration whose albums credit its parts, each one, is that
+        credit; nothing waits for review. Its albums show their own credit; nothing is compared again."""
+        settled = collaboration_credit(evidence["local_name"], evidence["match"], evidence["albums"])
+        if "credit" in settled:
+            self._repository.record_automatic_outcome(
+                local_artist_id=local_artist_id, state="collaboration", artist=None, confidence=1,
+                evidence_summary=_COLLABORATION_CREDITS, observed_at=self._now(),
+                album_evidence=settled["album_evidence"], collaboration=settled["credit"])
+
+    def _settle_same_name(self, local_artist_id: int, local_name: object, artist_mbid: str) -> None:
+        """A match the album credits made before the same-name rule leaves review once its
+        artist carries the local name; the match itself is unchanged."""
+        lookup = self._client.lookup_artist(artist_mbid)
+        artist = lookup.get("artist") if lookup.get("classification") == "matched" else None
+        if artist and str(artist.get("mbid") or "").lower() == artist_mbid and name_relation(local_name, artist) == "same":
+            self._repository.settle_album_credit_match(
+                local_artist_id=local_artist_id, artist_mbid=artist_mbid, evidence_summary=_SAME_NAME_CREDITS,
+                observed_at=self._now())
 
     def process_next(self, *, worker_id: str) -> dict[str, object]:
         observed_at = self._now()

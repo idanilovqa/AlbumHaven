@@ -2674,6 +2674,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
   return buildAlbumDetailsHeaderHtml({
     layout: String(document.documentElement?.getAttribute('data-album-details-layout') || 'classic_bar').trim().toLowerCase(),
     artist: albumDisplayArtist(album),
+    artistCredit: albumDetailsArtistCredit(album),
     artistRomanized: albumDetailsRomanizedArtist(album),
     album: album.display_title || album.display_name || album.name || 'Album',
     alternativeTitles: album.musicbrainz_release?.alternative_titles,

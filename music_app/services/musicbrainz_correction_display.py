@@ -25,6 +25,7 @@ import json
 from collections.abc import Mapping, MutableMapping
 from typing import Any
 
+from music_app.services.artist_credit_parts import collapsed_credit, credit_artists_sql
 from music_app.services.musicbrainz_correction_kinds import credited_album_artist
 from music_app.services.musicbrainz_corrections_postgres import album_display_rows
 from music_app.services.musicbrainz_enrichment_postgres import _connect, _row_mapping
@@ -41,14 +42,32 @@ def _number(value: object, default: int = 0) -> int:
 
 
 def credited_artist_name(credit: object) -> str | None:
-    """The name to show for a release credited to one artist under another name than their main
-    one. None otherwise: a joint credit, or the main name itself, leaves the album as it is."""
+    """The name to show for a release: its own credit, joined as credited ("A & B’s Band"), or one
+    artist's credited name where it is not their main one. None for the main name itself, which
+    leaves the album as it is. Display only: the album artist tag keeps its general name."""
     if isinstance(credit, str):
         credit = json.loads(credit)
-    if not isinstance(credit, list) or len(credit) != 1:
+    if not isinstance(credit, list) or not (credit := collapsed_credit(credit)):
         return None
+    if len(credit) > 1:
+        return credited_album_artist(credit) or None
     name, main = (str(credit[0].get(key) or "").strip() for key in ("name", "artist_name"))
     return credited_album_artist(credit) if name and main and name != main else None
+
+
+def credit_links(credit: object, artists: object) -> list[dict[str, object]] | None:
+    """A credit of several artists (owner, 2026-12-15): each credited name with the join phrase after it, and
+    the library artist whose gallery it opens (None when the artist is not in the library)."""
+    if isinstance(credit, str):
+        credit = json.loads(credit)
+    if isinstance(artists, str):
+        artists = json.loads(artists)
+    parts = collapsed_credit(credit if isinstance(credit, list) else [])
+    if len(parts) < 2:
+        return None
+    linked = artists if isinstance(artists, Mapping) else {}
+    return [{"name": str(part.get("name") or part.get("artist_name") or ""), "join": str(part.get("join_phrase") or ""),
+             "artist": linked.get(str(part.get("artist_mbid") or "")) or None} for part in parts]
 
 
 def _apply_edition_year(album: MutableMapping[str, object], original: object, edition: object) -> None:
@@ -67,21 +86,21 @@ def _apply_credited_artist(album: MutableMapping[str, object]) -> None:
         album["display_artist"] = shown
 
 
-def apply_correction_display(connection: Any, album: MutableMapping[str, object], *, album_id: object) -> None:
+def apply_correction_display(connection: Any, album: MutableMapping[str, object], *, album_id: object,
+                             shown: list[Mapping[str, object]] | None = None) -> None:
     """Add the credited name and the shown corrections of the album (by its row id) to its
     details payload. The credited name is added even when it equals the tag: details would
-    otherwise show the main name of a tag that differs from it."""
+    otherwise show the main name of a tag that differs from it. ``shown`` are the rows when the
+    caller read them already (album details' one MusicBrainz statement)."""
     if not album_id:
         return
-    apply_correction_rows(album, album_display_rows(connection, album_id=album_id))
-
-
-def apply_correction_rows(album: MutableMapping[str, object], shown: list[Mapping[str, object]]) -> None:
-    """``apply_correction_display`` with the album's shown rows already read."""
     _apply_credited_artist(album)
     release = album.get("musicbrainz_release") or {}
-    _apply_shown_rows(album, shown)
+    _apply_shown_rows(album, album_display_rows(connection, album_id=album_id) if shown is None else shown)
     _apply_edition_year(album, release.get("original_year"), release.get("edition_year"))
+    # The credit's links, while the album shows that credit (an applied correction shows another name).
+    if release.get("credit_links") and album.get("display_artist") == release.get("credited_artist"):
+        album["artist_credit_links"] = release["credit_links"]
 
 
 def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[str, object]]) -> None:
@@ -109,14 +128,16 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
 
 _PAYLOAD_SQL = """
     select albums.album_key, albums.corrected_title, albums.corrected_album_artist, albums.corrected_release_year,
-           latin.latin as title_latin, releases.artist_credit, decision.original_year, decision.edition_year
+           latin.latin as title_latin, releases.artist_credit, decision.original_year, decision.edition_year,
+           """ + credit_artists_sql("releases.artist_credit", "albums.library_id") + """ as credit_artists
     from library.local_albums albums
     left join library.local_album_musicbrainz_releases decision
       on decision.library_id = albums.library_id and decision.album_key = albums.album_key
      and decision.state <> 'unresolved'
     left join integration.musicbrainz_releases releases
       on releases.mbid = decision.release_mbid and decision.state = 'release'
-     and releases.artist_credit -> 0 ->> 'name' is distinct from releases.artist_credit -> 0 ->> 'artist_name'
+     and (jsonb_array_length(releases.artist_credit) > 1
+          or releases.artist_credit -> 0 ->> 'name' is distinct from releases.artist_credit -> 0 ->> 'artist_name')
     left join library.local_album_latin_titles latin
       on latin.album_id = albums.id and latin.source_title = albums.title and latin.latin is not null
     where albums.album_key = any(%(album_keys)s::text[])
@@ -162,9 +183,12 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
             album["display_title"] = row["corrected_title"]
         elif row.get("title_latin"):
             album["title_latin"] = row["title_latin"]
-        shown = row.get("corrected_album_artist") or credited_artist_name(row.get("artist_credit"))
+        credited = credited_artist_name(row.get("artist_credit"))
+        shown = row.get("corrected_album_artist") or credited
         if shown and shown != album.get("album_artist"):
             album["display_artist"] = shown
+        if credited and shown == credited and (links := credit_links(row.get("artist_credit"), row.get("credit_artists"))):
+            album["artist_credit_links"] = links
         year = row.get("corrected_release_year")
         if year and str(year) != str(album.get("display_year") or album.get("year") or ""):
             album["display_year"] = str(year)

@@ -176,7 +176,7 @@ def test_a_fallback_albums_sub_sections_are_stored_and_shown_after_the_musicbrai
     from music_app.services.library_browse_postgres import _album_release_pages
 
     setup_url, repository, ids, albums = _seed(monkeypatch)
-    sections = [{"disc_number": 1, "track_number": 1, "section": "Where Dead Angels Lie"}]
+    sections = [{"disc_number": 1, "track_number": 1, "section": "Where Pale Lanterns Sleep"}]
 
     def outcome(context):
         found = _found(context, hints=[])

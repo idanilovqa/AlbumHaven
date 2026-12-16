@@ -52,6 +52,7 @@ from music_app.services.gallery_scope import (
     normalize_visible_categories,
 )
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members
+from music_app.services.artist_credit_parts import credit_artists_sql
 from music_app.services.library_inventory_postgres import (
     MAX_NON_ALBUM_CANDIDATE_LIMIT,
     PostgresLibraryInventoryRepository,
@@ -2969,26 +2970,29 @@ class PostgresLibraryBrowseRepository:
             connection=connection,
             include_disc_ratings=True,
         )
-        # The album's MusicBrainz parts, read in one keyed statement.
-        musicbrainz = _album_musicbrainz_details(connection, first_row_payload.get("album_id"))
-        musicbrainz_artist = _album_musicbrainz_artist_projection(musicbrainz["artist"])
+        # Every MusicBrainz and Discogs block below, read in one statement.
+        musicbrainz = _album_musicbrainz_detail(connection, first_row_payload.get("album_id"))
+        musicbrainz_artist = _album_musicbrainz_artist(connection, first_row_payload.get("album_id"),
+                                                       detail=musicbrainz)
         if musicbrainz_artist:
             detail_album["musicbrainz_artist"] = musicbrainz_artist
-        musicbrainz_release = _album_musicbrainz_release_projection(musicbrainz["release"],
-                                                                    detail_album.get("tracks") or [])
+        musicbrainz_release = _album_musicbrainz_release(connection, first_row_payload.get("album_id"),
+                                                         detail_album.get("tracks") or [], detail=musicbrainz)
         if musicbrainz_release:
             detail_album["musicbrainz_release"] = musicbrainz_release
-        track_sections, release_links, release_discs = _album_release_pages_projection(musicbrainz["pages"])
+        track_sections, release_links, release_discs = _album_release_pages(
+            connection, first_row_payload.get("album_id"), detail=musicbrainz)
         if release_links:
             detail_album["external_links"] = release_links
-        musicbrainz_series = _album_musicbrainz_series_projection(musicbrainz["series"])
+        musicbrainz_series = _album_musicbrainz_series(connection, first_row_payload.get("album_id"),
+                                                       detail=musicbrainz)
         if musicbrainz_series:
             detail_album["musicbrainz_series"] = musicbrainz_series
         # Applied MusicBrainz data corrections (S4) beside the tag values, never over them.
-        if first_row_payload.get("album_id"):
-            from music_app.services.musicbrainz_correction_display import apply_correction_rows
+        from music_app.services.musicbrainz_correction_display import apply_correction_display
 
-            apply_correction_rows(detail_album, musicbrainz["corrections"])
+        apply_correction_display(connection, detail_album, album_id=first_row_payload.get("album_id"),
+                                 shown=musicbrainz.get("shown") or [])
         _annotate_album_payload_problematic_tracks(
             [detail_album], rows, duplicate_results=stored[0] if stored is not None else None,
         )
@@ -11682,35 +11686,127 @@ def _root_album_browse_artist_groups(rows: list[object]) -> list[dict[str, objec
     return artist_groups
 
 
-@lru_cache(maxsize=1)
-def _album_details_artist_sql() -> str:
-    """The album's certain MusicBrainz artist, by its row id (``%(album_id)s``)."""
-    return "with " + _split_album_groups_cte_sql(
-        "select library_id from library.local_albums where id = %(album_id)s",
-        artist_filter_sql=" and split_match.local_artist_id ="
-                          " (select artist_id from library.local_albums where id = %(album_id)s)") + """
-        select identity.artist_mbid::text as mbid, artist.canonical_name, artist.discogs_artist_id,
-               identity.tag_differs, artist_group.group_label
-        from library.local_albums album
-        join library.local_album_artist_identities identity
-          on identity.library_id = album.library_id and identity.album_key = album.album_key
-        join integration.musicbrainz_artists artist on artist.mbid = identity.artist_mbid
-        -- The split name's group this album belongs to: "Twin Name (Poland)" (D2 S2), labelled
-        -- as the tree labels it; only the album's own artist is read.
-        left join split_album_groups artist_group on artist_group.album_id = album.id
-        where album.id = %(album_id)s
-        """
+# Album details' MusicBrainz and Discogs blocks, each a JSON column of one statement keyed by the album
+# (``_album_musicbrainz_detail``): the album's artist, its release decision, its release pages, its series
+# and its shown corrections. A column is null when the album has none, and an album with none of them
+# returns no row, so an album without MusicBrainz data costs one statement and no row.
+_ALBUM_ARTIST_COLUMN = """(
+      select jsonb_build_object('mbid', identity.artist_mbid::text, 'canonical_name', artist.canonical_name,
+                                'discogs_artist_id', artist.discogs_artist_id, 'tag_differs', identity.tag_differs,
+                                'group_label', artist_group.group_label)
+      from library.local_album_artist_identities identity
+      join integration.musicbrainz_artists artist on artist.mbid = identity.artist_mbid
+      -- The split name's group this album belongs to: "Twin Name (Poland)" (D2 S2), labelled
+      -- as the tree labels it; only the album's own artist is read.
+      left join split_album_groups artist_group on artist_group.album_id = album.id
+      where identity.library_id = album.library_id and identity.album_key = album.album_key
+      limit 1)"""
+_ALBUM_RELEASE_COLUMN = """(
+      select jsonb_build_object(
+               'state', decision.state, 'release_group_mbid', decision.release_group_mbid::text,
+               'release_mbid', decision.release_mbid::text, 'main_disc_count', decision.main_disc_count,
+               'main_disc_source', decision.main_disc_source, 'track_artists', decision.track_artists,
+               'original_year', decision.original_year, 'edition_year', decision.edition_year,
+               'primary_type', release_group.primary_type, 'secondary_types', release_group.secondary_types,
+               'artist_credit', release.artist_credit, 'local_title', album.title, 'release_title', release.title,
+               'group_title', release_group.title,
+               'credit_artists', """ + credit_artists_sql("release.artist_credit", "album.library_id") + """)
+      from library.local_album_musicbrainz_releases decision
+      join integration.musicbrainz_release_groups release_group
+        on release_group.mbid = decision.release_group_mbid
+      left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
+      where decision.library_id = album.library_id and decision.album_key = album.album_key
+        and decision.state <> 'unresolved')"""
+_ALBUM_PAGES_COLUMN = """(
+      select case when decision.state in ('release', 'release_group') or discogs.album_key is not null
+                       or leftovers.rows <> '[]'::jsonb then jsonb_build_object(
+               'track_sections', coalesce(case when decision.state = 'release'
+                                               then nullif(decision.track_sections, '[]'::jsonb) end,
+                                          discogs.track_sections),
+               'state', decision.state, 'release_mbid', decision.release_mbid::text,
+               'release_group_mbid', decision.release_group_mbid::text,
+               'discogs_release_id', discogs.discogs_release_id, 'leftover_rows', leftovers.rows,
+               'disc_names', case when decision.state = 'release' and decision.disc_position is null
+                                  then decision.disc_names end,
+               'track_pairing', case when decision.state = 'release' then decision.track_pairing end,
+               'media_counts', (select coalesce(jsonb_agg(coalesce((item ->> 'track_count')::int,
+                                                                  jsonb_array_length(coalesce(item -> 'tracks', '[]'::jsonb)))
+                                                         order by ordinality), '[]'::jsonb)
+                                from jsonb_array_elements(released.media) with ordinality as media(item, ordinality))) end
+      from (select) as one
+      left join library.local_album_musicbrainz_releases decision
+        on decision.library_id = album.library_id and decision.album_key = album.album_key
+      left join library.local_album_discogs_releases discogs
+        on discogs.library_id = album.library_id and discogs.album_key = album.album_key
+      left join integration.musicbrainz_releases released on released.mbid = decision.release_mbid
+      cross join lateral (
+        select coalesce(jsonb_agg(jsonb_build_object(
+                 'path', files.private_path, 'outcome', leftovers.outcome,
+                 'disc_position', leftovers.disc_position, 'disc_title', medium.title,
+                 'release_title', edition.title, 'release_type', release_group.primary_type)
+                 order by files.private_path), '[]'::jsonb) as rows
+        from library.local_album_musicbrainz_leftovers leftovers
+        cross join lateral unnest(leftovers.track_ids) as leftover(track_id)
+        join library.local_track_files files
+          on files.track_id = leftover.track_id and files.scan_cache_stale is false
+        left join integration.musicbrainz_releases edition on edition.mbid = leftovers.release_mbid
+        left join integration.musicbrainz_release_groups release_group
+          on leftovers.outcome = 'own_release' and release_group.mbid = edition.release_group_mbid
+        left join lateral (
+          select nullif(btrim(item ->> 'title'), '') as title
+          from jsonb_array_elements(edition.media) as media(item)
+          where leftovers.outcome = 'edition_disc' and item ->> 'position' = leftovers.disc_position::text
+          limit 1) medium on true
+        where leftovers.library_id = album.library_id and leftovers.album_key = album.album_key
+          and leftovers.outcome in ('none', 'edition_disc', 'own_release')) leftovers)"""
+_ALBUM_SERIES_COLUMN = """(
+      select jsonb_agg(jsonb_build_object(
+               'series_mbid', membership.series_mbid::text, 'series_name', membership.series_name,
+               'series_type', membership.series_type, 'series_kind', membership.series_kind,
+               'ordering_number', membership.ordering_number)
+             order by lower(membership.series_name), membership.series_mbid)
+      from library.local_album_musicbrainz_series membership
+      where membership.library_id = album.library_id and membership.album_key = album.album_key)"""
 
 
-def _album_musicbrainz_artist(connection: Any, album_id: object) -> dict[str, object] | None:
+def _album_musicbrainz_detail(connection: Any, album_id: object) -> dict[str, object]:
+    """Album details' MusicBrainz and Discogs blocks of one album, read in one statement:
+    {"artist", "release", "pages", "series", "shown"}, each None when the album has none."""
+    from music_app.services.musicbrainz_corrections_postgres import shown_rows_column_sql
+
+    if not album_id:
+        return {}
+    rows = connection.execute(
+        "with " + _split_album_groups_cte_sql(
+            "select library_id from library.local_albums where id = %(album_id)s",
+            artist_filter_sql=" and split_match.local_artist_id ="
+                              " (select artist_id from library.local_albums where id = %(album_id)s)") + f"""
+        select detail.* from (
+          select {_ALBUM_ARTIST_COLUMN} as artist, {_ALBUM_RELEASE_COLUMN} as release,
+                 {_ALBUM_PAGES_COLUMN} as pages, {_ALBUM_SERIES_COLUMN} as series,
+                 {shown_rows_column_sql()} as shown
+          from library.local_albums album
+          where album.id = %(album_id)s
+        ) detail
+        where coalesce(detail.artist, detail.release, detail.pages, detail.series, detail.shown) is not null
+        """,
+        {"album_id": album_id},
+    ).fetchall()
+    return {key: _json_value(value) for key, value in _row_mapping(rows[0]).items()} if rows else {}
+
+
+def _json_value(value: object) -> object:
+    return json.loads(value) if isinstance(value, str) else value
+
+
+def _album_musicbrainz_artist(connection: Any, album_id: object, *,
+                              detail: Mapping[str, object] | None = None) -> dict[str, object] | None:
     """The MusicBrainz artist the album certainly belongs to, for album details."""
     if not album_id:
         return None
-    rows = connection.execute(_album_details_artist_sql(), {"album_id": album_id}).fetchall()
-    return _album_musicbrainz_artist_projection(_row_mapping(rows[0]) if rows else {})
-
-
-def _album_musicbrainz_artist_projection(row: Mapping[str, object]) -> dict[str, object] | None:
+    if detail is None:
+        detail = _album_musicbrainz_detail(connection, album_id)
+    row = detail.get("artist") or {}
     if not row.get("mbid"):
         return None
     projection = {
@@ -11723,37 +11819,19 @@ def _album_musicbrainz_artist_projection(row: Mapping[str, object]) -> dict[str,
     return projection
 
 
-def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[object]) -> dict[str, object] | None:
+def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[object], *,
+                               detail: Mapping[str, object] | None = None) -> dict[str, object] | None:
     """The album's MusicBrainz release decision for album details: where the main album
     ends (as the last main disc number), the release type and the track artists shown for
     tags that lost them. Display only; tags never change here."""
-    if not album_id:
-        return None
-    rows = connection.execute(_ALBUM_MUSICBRAINZ_RELEASE_SQL, {"album_id": album_id}).fetchall()
-    return _album_musicbrainz_release_projection(_row_mapping(rows[0]) if rows else {}, tracks)
-
-
-_ALBUM_MUSICBRAINZ_RELEASE_SQL = """
-        select decision.state, decision.release_group_mbid::text, decision.release_mbid::text,
-               decision.main_disc_count, decision.main_disc_source, decision.track_artists,
-               decision.original_year, decision.edition_year,
-               release_group.primary_type, release_group.secondary_types, release.artist_credit,
-               album.title as local_title, release.title as release_title, release_group.title as group_title
-        from library.local_albums album
-        join library.local_album_musicbrainz_releases decision
-          on decision.library_id = album.library_id and decision.album_key = album.album_key
-        join integration.musicbrainz_release_groups release_group
-          on release_group.mbid = decision.release_group_mbid
-        left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
-        where album.id = %(album_id)s and decision.state <> 'unresolved'
-"""
-
-
-def _album_musicbrainz_release_projection(row: Mapping[str, object],
-                                          tracks: list[object]) -> dict[str, object] | None:
-    from music_app.services.musicbrainz_correction_display import credited_artist_name
+    from music_app.services.musicbrainz_correction_display import credit_links, credited_artist_name
     from music_app.services.musicbrainz_release_identity import release_type_label
 
+    if not album_id:
+        return None
+    if detail is None:
+        detail = _album_musicbrainz_detail(connection, album_id)
+    row = detail.get("release") or {}
     if not row.get("release_group_mbid"):
         return None
     discs = sorted({_positive_number(track.get("disc_number") if isinstance(track, Mapping)
@@ -11771,6 +11849,8 @@ def _album_musicbrainz_release_projection(row: Mapping[str, object],
         "type_label": release_type_label(row.get("primary_type"), row.get("secondary_types")),
         "track_artists": [item for item in track_artists or [] if isinstance(item, Mapping) and item.get("artist")],
         "credited_artist": credited_artist_name(row.get("artist_credit")) if row["state"] == "release" else None,
+        # Each credited artist with its library gallery, for a credit of several (owner, 2026-12-15).
+        "credit_links": credit_links(row.get("artist_credit"), row.get("credit_artists")) if row["state"] == "release" else None,
         "alternative_titles": _alternative_album_titles(
             row.get("local_title"), (row.get("release_title"), row.get("group_title"))),
         # A remaster or remix year, shown beside the original year (musicbrainz_correction_display).
@@ -11778,8 +11858,8 @@ def _album_musicbrainz_release_projection(row: Mapping[str, object],
     }
 
 
-def _album_release_pages(connection: Any, album_id: object) -> tuple[
-        list[dict[str, object]], list[dict[str, str]], dict[str, list]]:
+def _album_release_pages(connection: Any, album_id: object, *, detail: Mapping[str, object] | None = None,
+                         ) -> tuple[list[dict[str, object]], list[dict[str, str]], dict[str, list]]:
     """The album's tracklist sub-sections (S8), the MusicBrainz release's else the Discogs
     fallback release's; the release pages shown under the album art: the matched
     MusicBrainz release, or its release group when no single release is certain, then the
@@ -11788,54 +11868,9 @@ def _album_release_pages(connection: Any, album_id: object) -> tuple[
     no_discs = {"disc_names": [], "pairing": [], "media_counts": []}
     if not album_id:
         return [], [], no_discs
-    rows = connection.execute(_ALBUM_RELEASE_PAGES_SQL, {"album_id": album_id}).fetchall()
-    return _album_release_pages_projection(_row_mapping(rows[0]) if rows else {})
-
-
-_ALBUM_RELEASE_PAGES_SQL = """
-        select coalesce(case when decision.state = 'release' then nullif(decision.track_sections, '[]'::jsonb) end,
-                        discogs.track_sections) as track_sections,
-               decision.state, decision.release_mbid::text, decision.release_group_mbid::text,
-               discogs.discogs_release_id,
-               case when decision.state = 'release' and decision.disc_position is null
-                    then decision.disc_names end as disc_names,
-               case when decision.state = 'release' then decision.track_pairing end as track_pairing,
-               (select coalesce(jsonb_agg(coalesce((item ->> 'track_count')::int,
-                                                   jsonb_array_length(coalesce(item -> 'tracks', '[]'::jsonb)))
-                                          order by ordinality), '[]'::jsonb)
-                from jsonb_array_elements(released.media) with ordinality as media(item, ordinality)) as media_counts,
-               (select coalesce(jsonb_agg(jsonb_build_object(
-                         'path', files.private_path, 'outcome', leftovers.outcome,
-                         'disc_position', leftovers.disc_position, 'disc_title', medium.title,
-                         'release_title', edition.title, 'release_type', release_group.primary_type)
-                         order by files.private_path), '[]'::jsonb)
-                from library.local_album_musicbrainz_leftovers leftovers
-                cross join lateral unnest(leftovers.track_ids) as leftover(track_id)
-                join library.local_track_files files
-                  on files.track_id = leftover.track_id and files.scan_cache_stale is false
-                left join integration.musicbrainz_releases edition on edition.mbid = leftovers.release_mbid
-                left join integration.musicbrainz_release_groups release_group
-                  on leftovers.outcome = 'own_release' and release_group.mbid = edition.release_group_mbid
-                left join lateral (
-                  select nullif(btrim(item ->> 'title'), '') as title
-                  from jsonb_array_elements(edition.media) as media(item)
-                  where leftovers.outcome = 'edition_disc' and item ->> 'position' = leftovers.disc_position::text
-                  limit 1) medium on true
-                where leftovers.library_id = album.library_id and leftovers.album_key = album.album_key
-                  and leftovers.outcome in ('none', 'edition_disc', 'own_release')) as leftover_rows
-        from library.local_albums album
-        left join library.local_album_musicbrainz_releases decision
-          on decision.library_id = album.library_id and decision.album_key = album.album_key
-        left join library.local_album_discogs_releases discogs
-          on discogs.library_id = album.library_id and discogs.album_key = album.album_key
-        left join integration.musicbrainz_releases released on released.mbid = decision.release_mbid
-        where album.id = %(album_id)s
-"""
-
-
-def _album_release_pages_projection(row: Mapping[str, object]) -> tuple[
-        list[dict[str, object]], list[dict[str, str]], dict[str, list]]:
-    no_discs = {"disc_names": [], "pairing": [], "media_counts": []}
+    if detail is None:
+        detail = _album_musicbrainz_detail(connection, album_id)
+    row = detail.get("pages") or {}
     sections = row.get("track_sections")
     if isinstance(sections, str):
         sections = json.loads(sections)
@@ -11866,7 +11901,7 @@ def _album_release_pages_projection(row: Mapping[str, object]) -> tuple[
 
 def _apply_disc_names(album: dict[str, object] | None, disc_names: list[dict[str, object]],
                       pairing: list[dict[str, object]], media_counts: list[int]) -> dict[str, object] | None:
-    """Name each track row's CD from the matched release ("Verse", "Chorus"; owner: a CD
+    """Name each track row's CD from the matched release ("Verse", "Chorus": a CD
     name, never a sub-section): ``release_disc`` and ``disc_name``. A row's CD is the release
     disc it is paired with; without a stored pairing, its own disc tag on a multi-disc album, or
     on one local disc exactly as long as the release, the medium its place falls in. A song set
@@ -11947,71 +11982,20 @@ def _group_series_rows(rows: list[Mapping[str, object]]) -> dict[str, list[Mappi
     return grouped
 
 
-def _album_musicbrainz_series(connection: Any, album_id: object) -> list[dict[str, object]]:
+def _album_musicbrainz_series(connection: Any, album_id: object, *,
+                              detail: Mapping[str, object] | None = None) -> list[dict[str, object]]:
     """The MusicBrainz series the album is part of, for album details (none: no block)."""
     if not album_id:
         return []
-    rows = connection.execute(_ALBUM_MUSICBRAINZ_SERIES_SQL, {"album_id": album_id}).fetchall()
-    return _album_musicbrainz_series_projection(map(_row_mapping, rows))
-
-
-_ALBUM_MUSICBRAINZ_SERIES_SQL = """
-        select membership.series_mbid::text as series_mbid, membership.series_name, membership.series_type,
-               membership.series_kind, membership.ordering_number
-        from library.local_albums album
-        join library.local_album_musicbrainz_series membership
-          on membership.library_id = album.library_id and membership.album_key = album.album_key
-        where album.id = %(album_id)s
-        order by lower(membership.series_name), membership.series_mbid
-"""
-
-
-def _album_musicbrainz_series_projection(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
+    if detail is None:
+        detail = _album_musicbrainz_detail(connection, album_id)
     series = []
-    for row in rows:
+    for row in detail.get("series") or []:
         projection = _series_projection(row)
         series.append({**{key: projection[key] for key in ("mbid", "name", "type", "kind", "type_label")},
                        "number": row.get("ordering_number") or None,
                        "musicbrainz_url": projection["musicbrainz_url"]})
     return series
-
-
-@lru_cache(maxsize=1)
-def _album_musicbrainz_details_sql() -> str:
-    """Every MusicBrainz part album details shows, in one keyed statement: each reader's own query, as JSON.
-    No row when the album has none of them (no decision, Discogs release, leftover, identity, series or shown
-    correction), as each reader then returns nothing."""
-    from music_app.services.musicbrainz_corrections_postgres import DISPLAY_ROWS_SQL
-
-    return f"""
-        select parts.* from (
-          select (select to_jsonb(part) from ({_album_details_artist_sql()}) part limit 1) as artist,
-                 (select to_jsonb(part) from ({_ALBUM_MUSICBRAINZ_RELEASE_SQL}) part limit 1) as release,
-                 (select to_jsonb(part) from ({_ALBUM_RELEASE_PAGES_SQL}) part limit 1) as pages,
-                 (select coalesce(jsonb_agg(to_jsonb(part) order by lower(part.series_name), part.series_mbid),
-                                  '[]'::jsonb)
-                  from ({_ALBUM_MUSICBRAINZ_SERIES_SQL}) part) as series,
-                 (select coalesce(jsonb_agg(to_jsonb(part)), '[]'::jsonb) from ({DISPLAY_ROWS_SQL}) part)
-                   as corrections
-        ) parts
-        where parts.artist is not null or parts.release is not null or parts.series <> '[]'::jsonb
-           or parts.corrections <> '[]'::jsonb or parts.pages ->> 'state' is not null
-           or parts.pages ->> 'discogs_release_id' is not null or parts.pages -> 'leftover_rows' <> '[]'::jsonb
-    """
-
-
-def _album_musicbrainz_details(connection: Any, album_id: object) -> dict[str, object]:
-    """The album's MusicBrainz parts for album details (``_album_musicbrainz_details_sql``), each as its reader's
-    row: ``artist``, ``release``, ``pages`` (mappings, empty when absent), ``series`` and ``corrections`` (lists)."""
-    row = connection.execute(_album_musicbrainz_details_sql(), {"album_id": album_id}).fetchone() if album_id else None
-    row = _row_mapping(row) if row is not None else {}
-
-    def part(name: str, empty: object) -> object:
-        value = row.get(name)
-        return (json.loads(value) if isinstance(value, str) else value) or empty
-
-    return {"artist": part("artist", {}), "release": part("release", {}), "pages": part("pages", {}),
-            "series": part("series", []), "corrections": part("corrections", [])}
 
 
 def _series_album_memberships_sql(series_mbid_sql: str) -> str:
@@ -12225,6 +12209,15 @@ def _projected_identities(identities: object) -> list[dict[str, object]]:
     ] if isinstance(identities, list) else []
 
 
+def _projected_collaboration(credit: object) -> list[dict[str, object]]:
+    """A settled collaboration's members, in credit order, each with its join phrase and link."""
+    return [
+        {"name": str(part.get("name") or part.get("artist_name") or ""), "join_phrase": str(part.get("join_phrase") or ""),
+         "musicbrainz_url": f"https://musicbrainz.org/artist/{part.get('artist_mbid')}"}
+        for part in credit or [] if isinstance(part, Mapping) and part.get("artist_mbid")
+    ] if isinstance(credit, list) else []
+
+
 def _artist_musicbrainz_projection(
     row: Mapping[str, object],
 ) -> dict[str, object] | None:
@@ -12232,7 +12225,10 @@ def _artist_musicbrainz_projection(
     if not artist_mbid:
         identities = _projected_identities(row.get("artist_identities"))
         # A local name whose albums belong to several MusicBrainz artists.
-        return {"identities": identities} if identities else None
+        if identities:
+            return {"identities": identities}
+        members = _projected_collaboration(row.get("artist_collaboration"))
+        return {"collaboration": members} if members else None
     raw_genres = row.get("artist_genres")
     genres = (
         [
@@ -13105,6 +13101,7 @@ def _artist_musicbrainz_projection_columns_sql() -> str:
           musicbrainz_artist.discogs_artist_id as artist_discogs_artist_id,
           artist_match.credit_name as artist_credit_name,
           artist_identities.identities as artist_identities,
+          artist_collaboration.credit as artist_collaboration,
           coalesce(artist_country.country_name, artist_country.country_code)
             as artist_country,
           coalesce(artist_genres.names, array[]::text[]) as artist_genres,
@@ -13172,6 +13169,15 @@ def _artist_musicbrainz_projection_joins_sql(
             group by 1, 2, 3
           ) grouped
         ) artist_identities on true
+        -- A settled collaboration's credit (D2, 0399): each member links to MusicBrainz on its own.
+        left join library.local_artist_musicbrainz_matches collaboration_match
+          on collaboration_match.library_id = {library_id}
+         and collaboration_match.local_artist_id = {artist_id}
+         and collaboration_match.state = 'collaboration'
+        left join library.local_artist_musicbrainz_collaborations artist_collaboration
+          on artist_collaboration.library_id = collaboration_match.library_id
+         and artist_collaboration.local_artist_id = collaboration_match.local_artist_id
+         and artist_collaboration.status = 'auto'
     """.strip()
 
 
@@ -15461,6 +15467,7 @@ def _search_preview_sql(
               null::bigint as artist_discogs_artist_id,
               null::text as artist_credit_name,
               null::jsonb as artist_identities,
+              null::jsonb as artist_collaboration,
               null::text as artist_country,
               array[]::text[] as artist_genres,
               null::jsonb as album_featured_artists,

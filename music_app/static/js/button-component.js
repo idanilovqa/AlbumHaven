@@ -115,14 +115,15 @@
   }
 
   // External services shown as an icon and plain text, like MusicBrainz's own links list.
-  // Each accepts only its own public page URL shape (a MusicBrainz artist or series, a Discogs
-  // artist, any Wikipedia article).
+  // Each accepts only its own public page URL shape (a MusicBrainz artist, release or series, a
+  // Discogs artist or release, any Wikipedia article).
   const externalServices = Object.freeze({
-    musicbrainz: { label: 'MusicBrainz', href: /^https:\/\/musicbrainz\.org\/(?:artist|series)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ },
-    discogs: { label: 'Discogs', href: /^https:\/\/www\.discogs\.com\/artist\/[1-9][0-9]{0,11}$/ },
+    musicbrainz: { label: 'MusicBrainz', href: /^https:\/\/musicbrainz\.org\/(?:artist|release|series)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ },
+    discogs: { label: 'Discogs', href: /^https:\/\/www\.discogs\.com\/(?:artist|release)\/[1-9][0-9]{0,11}$/ },
     wikipedia: { label: 'Wikipedia', href: /^https:\/\/[a-z0-9-]+\.wikipedia\.org\/wiki\/[^\s"<>]+$/ },
   });
 
+  // variant 'icon' (owner, 2026-12-15): the service's icon alone, its name kept as the aria-label and tooltip.
   function renderExternalServiceLink(options = {}) {
     const service = externalServices[options.service];
     if (!service) throw new TypeError('Unknown external service.');
@@ -130,13 +131,15 @@
     if (!service.href.test(href)) return '';
     const subject = String(options.subject || '').trim();
     const ariaLabel = subject ? `Open ${subject} on ${service.label}` : `Open on ${service.label}`;
-    return `<a class="ui-external-link ui-external-link--${escape(options.service)}" href="${escape(href)}" target="_blank" rel="noopener noreferrer" aria-label="${escape(ariaLabel)}">`
+    const iconOnly = options.variant === 'icon';
+    return `<a class="ui-external-link ui-external-link--${escape(options.service)}${iconOnly ? ' ui-external-link--icon-only' : ''}" href="${escape(href)}" target="_blank" rel="noopener noreferrer" aria-label="${escape(ariaLabel)}"${iconOnly ? ` title="${escape(service.label)}"` : ''}>`
       + '<span class="ui-external-link__icon" aria-hidden="true"></span>'
-      + `<span class="ui-external-link__text">${escape(service.label)}</span></a>`;
+      + (iconOnly ? '' : `<span class="ui-external-link__text">${escape(service.label)}</span>`) + '</a>';
   }
 
   // Text Switch (owner 2026-11-18): one On/Off setting shown as text, On solid green.
-  // - full: both choices side by side; each button carries `attribute` with its value (`on`/`off` by default).
+  // - full: both choices side by side; each button carries `attribute` with its value (`on`/`off` by default);
+  //   `on` (true or false) renders the state, else neither choice is pressed until syncTextSwitch.
   // - compact: one button naming the current state; it carries `attribute` with `value` and toggles on click.
   // Pages set the state with syncTextSwitch and never restyle the switch.
   function renderTextSwitch(options = {}) {
@@ -154,7 +157,7 @@
       { state: 'off', value: options.offValue ?? 'off', text: offLabel },
     ];
     return `<div class="ui-text-switch ui-text-switch--full" role="group" aria-label="${escape(label)}">${choices.map(choice => (
-      `<button type="button" class="ui-text-switch__option ui-text-switch__option--${choice.state}" ${attribute}="${escape(choice.value)}" aria-pressed="false">${escape(choice.text)}</button>`
+      `<button type="button" class="ui-text-switch__option ui-text-switch__option--${choice.state}" ${attribute}="${escape(choice.value)}" aria-pressed="${String(options.on !== undefined && (choice.state === 'on') === Boolean(options.on))}">${escape(choice.text)}</button>`
     )).join('')}</div>`;
   }
 

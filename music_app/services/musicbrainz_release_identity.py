@@ -25,6 +25,7 @@ import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
+from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.family import VA_NAMES
 from music_app.services.filename_evidence import identify_by_disc_toc
 from music_app.services.musicbrainz_album_credit_match import credit_names_artist
@@ -429,7 +430,7 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     None. A certain fit (its tracklist and count) is required. Ranked by the better fit (every
     track paired, then the local track order, then the files' own disc and number, then an edition listing exactly
     the files: no track missing, no file extra), then (fitting equally well) an edition of the
-    group's ``original_year`` (owner: the original year always comes first, even one listing no
+    group's ``original_year`` (the original year comes first, even one listing no
     lengths), lengths that agree, the album's own title,
     a credit naming the album artist as tagged and then as MusicBrainz names it, the tag's year,
     a title in the album title's script, the earliest release (the original edition, while
@@ -506,7 +507,7 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
         best_release = found["release"]
         best = pair_tracks(tracks, best_release)
     if best_release.get("status") == "Pseudo-Release" and editions and not disc:
-        # Owner: a pseudo-release only spells another release's tracks; that release is the album's.
+        # A pseudo-release only spells another release's tracks; that release is the album's.
         # Its tracks keep the pairing made through the pseudo-release's titles: the same recordings.
         linked = _ask_once(asked, mirror, "lookup_release_transliteration", best_release["id"])
         original = translated_original(tracks, best_release["id"], editions, (linked or {}).get("translates") or (),
@@ -951,9 +952,15 @@ _LOST_TEXT = re.compile(r"^[\s?�]*$")
 
 
 def credit_text(credit: list[dict[str, object]]) -> str:
-    """An artist credit as MusicBrainz writes it: each name followed by its join phrase."""
-    return "".join(f"{part.get('name') or part.get('artist_name') or ''}{part.get('join_phrase') or ''}"
-                   for part in credit or []).strip()
+    """An artist credit as MusicBrainz writes it: each name followed by its join phrase. A name
+    the next one starts with, joined as there ("A и " before "A и Orchestra"), is said once; an artist
+    the credit repeats, once (collapsed_credit)."""
+    credit = collapsed_credit(credit)
+    spoken = [f"{part.get('name') or part.get('artist_name') or ''}{part.get('join_phrase') or ''}"
+              for part in credit]
+    return "".join(text for text, part, following in zip(spoken, credit, [*spoken[1:], ""])
+                   if not (str(part.get("join_phrase") or "").strip()
+                           and following.casefold().startswith(text.casefold()))).strip()
 
 
 def release_type_label(primary_type: object, secondary_types: object) -> str | None:

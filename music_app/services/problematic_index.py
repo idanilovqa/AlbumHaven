@@ -249,7 +249,10 @@ _SCOPE_TEMPLATE = """
           offset 0
         ) files
         where tracks.album_id = scoped.id
-      ), '{}'::text[]) as identities
+      ), '{}'::text[]) as identities,
+      -- The owner's MusicBrainz labels (0393), in this statement: the batch reads them with its scope.
+      """ + musicbrainz_problem_labels.album_labels_column(library_id="%(library_id)s", album_id="scoped.id") + """
+        as musicbrainz_labels
     from scoped
     left join lateral (
       select albums.album_key
@@ -372,7 +375,8 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
             _LINKED_ALBUMS_SQL, {"library_id": library_id, "album_ids": album_ids},
         ).fetchall()})
     scope = connection.execute(
-        _STORED_SCOPE_SQL, {"library_id": library_id, "album_ids": album_ids},
+        _STORED_SCOPE_SQL,
+        {"library_id": library_id, "album_ids": album_ids, **musicbrainz_problem_labels.LABEL_PARAMETERS},
     ).fetchall() if album_ids else []
     scoped_ids = sorted({int(_value(row, "album_id")) for row in scope})
     identities_by_album = {int(_value(row, "album_id")): list(_value(row, "identities") or []) for row in scope}
@@ -450,7 +454,7 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
             }}
         entries.append((album_id, item))
     # The owner's MusicBrainz labels, read for the evaluated albums in one statement (0393).
-    labels = musicbrainz_problem_labels.read_album_labels(connection, library_id, existing_ids)
+    labels = musicbrainz_problem_labels.labels_by_album(browse._row_mapping(row) for row in scope if _value(row, "album_key"))
     index_rows = []
     for album_id, item in musicbrainz_problem_labels.labelled_items(entries, labels):
         key = str(item.get("key") or "")

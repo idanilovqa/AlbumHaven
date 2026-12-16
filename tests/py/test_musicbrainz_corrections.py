@@ -349,9 +349,10 @@ def test_a_correctly_credited_album_is_never_offered_the_artists_main_name(credi
     assert _album_artist_rows(credited, (credited, main, "")) == []
 
 
-def test_an_album_tagged_with_the_main_name_is_offered_the_credited_one():
-    assert _album_artist_rows("Fixture Folk Band", ("Fixture Duo", "Fixture Folk Band", "")) == [
-        ("Fixture Folk Band", "Fixture Duo")]
+def test_an_album_tagged_with_the_main_name_shows_the_credited_one_without_a_tag_change():
+    # Owner, 2026-12-14: the credited form is shown on the album; the tag keeps the main name, so
+    # the artist's albums stay together in the gallery.
+    assert _album_artist_rows("Fixture Folk Band", ("Fixture Duo", "Fixture Folk Band", "")) == []
 
 
 @pytest.mark.parametrize("credited,main", [("EX-AM", "EX/AM"), ("Example Oster Choir", "Example Öster Choir"),
@@ -496,7 +497,7 @@ def test_0394_only_marks_albums_with_unbacked_shown_values_or_another_script_pro
     code = "\n".join(statements).lower()
     assert code.count("insert into library.musicbrainz_correction_refresh_marks (album_id)") == 2
     assert code.count(";") == 2 and not any(word in code for word in ("update ", "delete ", "alter ", "truncate"))
-    assert COMPARE_RULES_VERSION == 7
+    assert COMPARE_RULES_VERSION >= 7
 
 
 def test_0392_allows_the_write_group_and_marks_only_albums_with_stored_changes():
@@ -508,3 +509,17 @@ def test_0392_allows_the_write_group_and_marks_only_albums_with_stored_changes()
     assert "check (section in ('applied', 'review', 'needed', 'write'))" in " ".join(code.split())
     assert "insert into library.musicbrainz_correction_refresh_marks (album_id)" in code
     assert "where stored.correction_count > 0" in code
+
+
+def test_0407_only_marks_albums_with_rows_rules_version_8_may_change():
+    from music_app.services.musicbrainz_corrections_postgres import COMPARE_RULES_VERSION
+
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0407_mark_musicbrainz_corrections_for_rules_version_8.sql").read_text(encoding="utf-8")
+    code = " ".join(line for line in sql.lower().splitlines() if line.strip() and not line.lstrip().startswith("--"))
+    assert sql.startswith("-- depends on: 0404_compare_discogs_only_albums.sql")
+    # Data only: one insert of marks; no row is updated or deleted, no schema changes.
+    assert code.count(";") == 1 and not any(word in code for word in (
+        "update ", "delete ", "truncate", "alter ", "create ", "drop "))
+    assert code.count("insert into library.musicbrainz_correction_refresh_marks (album_id)") == 1
+    assert COMPARE_RULES_VERSION >= 8

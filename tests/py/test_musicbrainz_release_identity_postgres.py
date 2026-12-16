@@ -33,6 +33,16 @@ GROUP = "00000000-0000-4000-8000-0000000000b1"
 RELEASE = "00000000-0000-4000-8000-0000000000c1"
 
 
+def _album_labels(connection, library_id, album_id):
+    """An album's labels as the Problematic Files index reads them (``album_labels_column``)."""
+    from music_app.services import musicbrainz_problem_labels as labels
+
+    rows = connection.execute(
+        "select " + labels.album_labels_column(library_id="%(library_id)s", album_id="%(album_id)s")
+        + " as musicbrainz_labels", {"library_id": library_id, "album_id": album_id, **labels.LABEL_PARAMETERS})
+    return labels.labels_by_album(rows.fetchall())[album_id]
+
+
 def _seed(monkeypatch):
     setup_url, _runtime = _dedicated_database_urls_or_skip(monkeypatch)
     _drop_application_schemas(setup_url)
@@ -308,6 +318,35 @@ def test_a_reordered_release_proposes_its_track_order_per_album_until_the_files_
     assert match("reordered", swapped) == [], "a place another kind holds: the order is not proposed in part"
 
 
+
+
+def test_a_reordered_album_s_own_extra_track_is_proposed_after_the_whole_edition_as_an_extra(monkeypatch):
+    # Owner, 2026-12-16: local track 1 is not on the two-track edition; tracks 2 and 3 are its 1 and 2.
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, duration_seconds, metadata) select library_id, id, artist_id, 'rel-cedar-3', 'Song 3',"
+            " 1, 3, 200, '{}'::jsonb from library.local_albums where id = %s", (albums["cedar"],))
+
+    def outcome(context):
+        found = _outcome(context)
+        found["albums"][0]["edition"] = {"match_quality": "reordered", "track_order_differs": True, "track_pairing": [
+            {"disc_number": 1, "track_number": 2, "release_disc": 1, "release_position": 1},
+            {"disc_number": 1, "track_number": 3, "release_disc": 1, "release_position": 2}]}
+        found["releases"][RELEASE]["media"] = [{"position": 1, "track_count": 2, "tracks": []}]
+        return found
+
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
+    assert processor.process_next(worker_id="w")["state"] == "succeeded"
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert [tuple(row.values()) for row in connection.execute(
+            "select track_number, current_value, proposed_value, extra from library.local_album_musicbrainz_proposals"
+            " where kind = 'track_order' order by track_number")] == [
+            (1, "1", "3", True), (2, "2", "1", False), (3, "3", "2", False)]
 
 def test_an_album_whose_files_repeat_a_place_proposes_no_order_and_never_fails_its_batch(monkeypatch):
     setup_url, repository, ids, _albums = _seed(monkeypatch)
@@ -909,7 +948,7 @@ def test_a_release_without_track_lengths_flags_its_album_until_musicbrainz_has_t
         connection.execute(
             "insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)"
             " values (%s, 'album', 'rel-cedar', 'automatic', 'musicbrainz_no_matching_edition')", (library_id,))
-        album = labels.read_album_labels(connection, library_id, [album_id])[album_id]
+        album = _album_labels(connection, library_id, album_id)
     item = labels.label_item({"problem_reasons": []}, album)
     # The release's titles differ from the files', so the album also needs a data correction.
     assert item["problem_reasons"] == [labels.NO_MATCHING_EDITION_LABEL, labels.REMOTE_INFO_LABEL,
@@ -937,7 +976,7 @@ def test_the_edits_queues_credit_and_part_number_flags_list_their_album_as_a_rem
             connection.execute(
                 "insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)"
                 " values (%s, 'album', 'rel-else', 'automatic', %s)", (library_id, reason))
-        album = labels.read_album_labels(connection, library_id, [album_id])[album_id]
+        album = _album_labels(connection, library_id, album_id)
         listed = {row["album_id"] for row in connection.execute(
             labels.LABELLED_ALBUM_IDS_SQL, {"library_id": library_id}).fetchall()}
 
@@ -1427,7 +1466,7 @@ def _run_0410_twice(connection):
 
 def test_0410_requeues_albums_with_file_name_evidence_once_and_never_an_owners_choice(monkeypatch):
     # File names are read per file now: each album with file-name evidence whose decision is not
-    # the owner's has its artist's job queued once.
+    # manual has its artist's job queued once.
     setup_url, _repository, ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
@@ -1495,7 +1534,7 @@ def test_0410_requeues_copy_albums_once_and_a_change_of_copy_marks_its_artist_ag
             "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, signals,"
             " decision_source, matcher_version, observed_at, diagnostic)"
             " values (%s, 'rel-harbor', 'unresolved', '{}', 'automatic', 6, %s, 'duplicate')", (library_id, NOW))
-        # Today's copies: cedar (automatic), else (the owner's choice), loose (no artist); none is a plain album.
+        # Today's copies: cedar (automatic), else (a manual choice), loose (no artist); none is a plain album.
         for album_id in (albums["cedar"], albums["else"], loose):
             connection.execute("update library.local_albums set metadata = jsonb_set(metadata, '{stray_duplicate_of}', %s)"
                                " where id = %s", (copy, album_id))
@@ -1518,4 +1557,4 @@ def test_0410_requeues_copy_albums_once_and_a_change_of_copy_marks_its_artist_ag
                            " where id = %s", (copy, albums["none"]))
         connection.commit()
         assert jobs(connection) == [("album", loose, "copy_album"), ("artist", ids["amber"], "copy_album"),
-                                    ("artist", ids["unmatched"], "copy_album")], "never the owner's choice"
+                                    ("artist", ids["unmatched"], "copy_album")], "never a manual choice"

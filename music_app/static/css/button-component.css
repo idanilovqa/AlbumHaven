@@ -386,6 +386,10 @@ outline: none;
 /* Plain text with no box in any state: an underline marks hover, a thicker one keyboard focus. */
 .ui-external-link:hover { text-decoration: underline; }
 .ui-external-link:focus-visible { text-decoration: underline; text-decoration-thickness: 2px; }
+/* The icon-only variant has no text to underline: a line drawn under the icon is its underline, thicker on focus. */
+.ui-external-link--icon-only { padding-bottom: 3px; background: linear-gradient(currentColor, currentColor) bottom / 0 0 no-repeat; }
+.ui-external-link--icon-only:hover { background-size: 100% 1px; }
+.ui-external-link--icon-only:focus-visible { background-size: 100% 2px; }
 /* Each service's own full-colour favicon, as MusicBrainz shows them (see images/icons/SERVICE-FAVICONS-NOTICE.txt). */
 .ui-external-link__icon { flex: 0 0 auto; width: 16px; height: 16px; background: var(--ui-external-link-icon) center / 16px 16px no-repeat; }
 .ui-external-link--musicbrainz { --ui-external-link-icon: url("/static/images/icons/musicbrainz-favicon-32.png"); }
@@ -543,7 +547,8 @@ color: var(--appearance-ink, var(--text));
   transform: translateY(-70%) rotate(45deg);
   pointer-events: none;
 }
-/* Text link: a button that reads as inline text and is underlined only on hover/focus. */
+/* Text link (owner, 2026-12-15): a button that reads as the text around it, in its colour and weight, with no
+   underline or fill; hover adds only an underline and the pointer; keyboard focus shows a ring. */
 .ui-text-link,
 .ui-text-link:is(:hover, :active, :focus-visible):not(:disabled) {
   padding: 0;
@@ -556,14 +561,20 @@ color: var(--appearance-ink, var(--text));
 }
 .ui-text-link {
   font: inherit;
+  color: inherit;
+  background: transparent;
   text-align: inherit;
   text-decoration: none;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
-.ui-text-link:is(:hover, :focus-visible):not(:disabled) {
-  color: var(--text, currentColor);
+.ui-text-link:hover:not(:disabled) {
   text-decoration-line: underline;
+  cursor: pointer;
+}
+.ui-text-link:focus-visible:not(:disabled) {
+  outline: 2px solid var(--appearance-interaction-outline, var(--appearance-accent, #72baff));
+  outline-offset: 2px;
 }
 .ui-button.ui-text-link,
 .ui-button.ui-text-link:is(:hover, :active, :focus-visible):not(:disabled) {
@@ -572,7 +583,6 @@ color: var(--appearance-ink, var(--text));
   padding: 0;
   border: 0;
   border-radius: 0;
-  outline: none;
   background: transparent;
   box-shadow: none;
 }

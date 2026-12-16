@@ -61,6 +61,16 @@ function loadHelper(overrides = {}, prependSource = '') {
   return { context, fetchCalls, beaconCalls };
 }
 
+test('a Various Artists album track scrobbles under its own artist, album artist included', () => {
+  // Owner, 2026-12-14: never scrobbled under "Various Artists" when the track has its own artist.
+  const { context } = loadHelper();
+  const payload = context.buildNowPlayingPayload({ path: 'C:/Music/One.flac', title: 'One', artist: 'Fixture Band',
+    albumArtist: 'Various Artists', album: 'Fixture Sampler' });
+
+  assert.equal(payload.artist, 'Fixture Band');
+  assert.equal(payload.album_artist, 'Fixture Band');
+});
+
 test('CUE listen payload uses its authenticated reference and omits the source identity', () => {
   const { context } = loadHelper();
   const payload = context.buildNowPlayingPayload({

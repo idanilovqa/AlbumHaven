@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-217:] == [
+    assert migration_names[-223:] == [
         "0044_create_tag_edit_intents.sql",
         "0045_add_non_album_candidate_index.sql",
         "0046_add_local_auth_lifecycle.sql",
@@ -684,16 +684,22 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0394_mark_musicbrainz_corrected_values_without_rows.sql",
         "0395_allow_musicbrainz_track_order_kind.sql",
         "0396_create_musicbrainz_track_order_backfill.sql",
+        "0397_settle_same_name_musicbrainz_album_credit_matches.sql",
         "0398_create_series_tree_projection.sql",
+        "0399_store_musicbrainz_collaborations.sql",
         "0400_store_discogs_credits_and_lookup_reasons.sql",
         "0401_ask_discogs_about_unresolved_albums.sql",
         "0402_compare_cyrillic_number_titles_again.sql",
         "0403_queue_albums_without_an_artist.sql",
+        "0404_compare_discogs_only_albums.sql",
         "0405_store_whole_discogs_releases.sql",
         "0406_compare_album_releases_again.sql",
+        "0407_mark_musicbrainz_corrections_for_rules_version_8.sql",
         "0408_store_musicbrainz_release_group_editions.sql",
         "0410_decide_no_release_for_copy_albums.sql",
         "0411_store_musicbrainz_release_group_tags.sql",
+        "0413_flag_musicbrainz_credits_repeating_an_artist.sql",
+        "0414_allow_musicbrainz_part_number_kind.sql",
         "0415_create_copy_container_folders.sql",
     ]
 

@@ -25,7 +25,7 @@ ROW_ACTIONS = {
 }
 _FIELD_LABELS = {"album": "Album title", "album_artist": "Album artist", "title": "title", "artist": "artist",
                  "disc_number": "disc number", "disc_total": "disc total", "track_number": "track number",
-                 "year": "Year"}
+                 "year": "Year", "disc_subtitle": "disc name"}
 
 
 def label_rows(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:

@@ -74,6 +74,18 @@ for (const palette of ['parchment-pine', 'harbor-mint']) {
     await expect(link).toHaveCSS('background-color', transparent);
     await expect(link).toHaveCSS('text-decoration-line', 'underline');
     await expect(link).toHaveCSS('border-top-width', '0px');
+    // Owner, 2026-12-15: in the surrounding text's colour at rest and on hover; hover adds only the pointer and
+    // underline; keyboard focus shows a ring.
+    const surrounding = await subtitle.evaluate(node => getComputedStyle(node).color);
+    await expect(link).toHaveCSS('color', surrounding);
+    await expect(link).toHaveCSS('cursor', 'pointer');
+    await page.mouse.move(0, 0);
+    await expect(link).toHaveCSS('color', surrounding);
+    await link.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(link).toBeFocused();
+    await expect(link).toHaveCSS('outline-style', 'solid');
 
     // The Edit Tags folder action stays underlined; hover only brightens/glows it, with no movement.
     const folderAction = page.getByRole('button', { name: 'Load all tracks from the folder' });

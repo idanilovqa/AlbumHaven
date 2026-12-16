@@ -433,3 +433,25 @@ test('a surface acting on an album card frames that card by key until it closes'
   assert.match(css('gallery-main.css'), /\.album-card\[data-album-surface-open\] > \.gallery-card__hover-year/);
   for (const file of ['runtime/non-album-and-player.css', 'gallery-main.css']) assert.doesNotMatch(css(file), /data-context-menu-open/);
 });
+
+// Owner, 2026-12-15 (mock6): a card credited to several artists links each one in the library to its gallery
+// with the shared text link; joins and an artist not in the library are text. Phones show the credit as text:
+// a tap anywhere on the card opens the album, and the links are in Album Details.
+const CREDIT = [{ name: 'Ada North', join: ' & ', artist: 'Ada North' }, { name: 'Ben Sol', join: ' with ', artist: 'Ben Sol' },
+  { name: 'Nobody Listed', join: '', artist: null }];
+
+test('GalleryCardInfo links each credited artist on desktop and shows plain text on phones', () => {
+  const context = loadGalleryCard();
+  context.ButtonComponent = require(path.join(repoRoot, 'music_app/static/js/button-component.js'));
+  context.usesMobilePageLayout = () => false;
+  const desktop = context.buildGalleryCardInfoHtml({ title: 'Album', artist: 'Ada North & Ben Sol with Nobody Listed', artistCredit: CREDIT, year: '2001' });
+  const text = desktop.replace(/<span class="ui-button__content">([^<]*)<\/span>/g, '$1');
+  assert.match(text, /<button[^>]*class="[^"]*ui-text-link[^"]*"[^>]*data-open-artist="Ada North"[^>]*>Ada North<\/button> &amp; <button[^>]*data-open-artist="Ben Sol"[^>]*>Ben Sol<\/button> with Nobody Listed/);
+  assert.equal((desktop.match(/data-open-artist=/g) || []).length, 2, 'an artist not in the library is text');
+  assert.equal((desktop.match(/data-open-artist="[^"]*" tabindex="-1"/g) || []).length, 2, 'the artbox stays the card\'s only Tab stop');
+
+  context.usesMobilePageLayout = () => true;
+  const phone = context.buildGalleryCardInfoHtml({ title: 'Album', artist: 'Ada North & Ben Sol with Nobody Listed', artistCredit: CREDIT, year: '2001' });
+  assert.doesNotMatch(phone, /data-open-artist|ui-text-link/);
+  assert.match(phone, /Ada North &amp; Ben Sol with Nobody Listed/);
+});

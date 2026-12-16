@@ -91,6 +91,7 @@ function albumCardHtml(album, options = {}) {
     title: displayName,
     titleLatin: album?.title_latin,
     artist: album.display_artist || album.album_artist,
+    artistCredit: album.artist_credit_links,
     year: displayYear,
     genre: album?.musicbrainz_genre,
     artistRomanized: galleryRomanizedArtistName(album.album_artist),

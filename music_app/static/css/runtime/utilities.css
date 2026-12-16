@@ -2199,6 +2199,7 @@
 .edits-queue-row-actions { display: inline-flex; gap: 8px; }
 .edits-queue-row-field { margin: 2px 0 4px; color: var(--muted); }
 .edits-queue-row--undone { opacity: .6; }
+.edits-queue-order__moves { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; }
 @media (max-width: 720px) {
   .edits-queue-row-actions { flex-direction: column; align-items: stretch; }
 }

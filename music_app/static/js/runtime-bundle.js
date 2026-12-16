@@ -16794,6 +16794,13 @@ async function stopBrowserStreaming(reason = 'stopped', options = {}) {
   streamingEngineState().pendingTransportRecovery = null;
   return beginStreamingCleanup(reason, options);
 }
+// Opened: its song has a stream (or a lost socket's restart held for the next Play). A reloaded page's
+// paused restore is not opened until its role opens.
+function browserStreamingOpened() {
+  const engine = streamingEngineState();
+  return Boolean(engine.roles.current || engine.pendingTransportRecovery);
+}
+
 function getBrowserStreamingSnapshot() {
   const engine = streamingEngineState();
   return {
@@ -19333,6 +19340,11 @@ function getAndroidNativePlaybackClientId() {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(clientId) ? clientId : '';
 }
 
+// Opened: Android holds the song's queue, so a play resumes it.
+function androidNativePlaybackOpened() {
+  return androidNativePlayback.items.length > 0;
+}
+
 // The web's side-effect guard for native playback: Android owns, or is acquiring for, this start.
 function isAndroidNativePlaybackOwner() {
   const native = androidNativePlayback;
@@ -20198,6 +20210,7 @@ const BROWSER_PLAYBACK_ENGINE = Object.freeze({
   setLoop: (active, startSeconds, endSeconds) => setBrowserStreamingLoop(active, startSeconds, endSeconds),
   stop: (reason, options) => stopBrowserStreaming(reason, options),
   snapshot: () => getBrowserStreamingSnapshot(),
+  opened: () => browserStreamingOpened(),
   fail: (source, event, reason) => failBrowserStreaming(source, event, reason),
 });
 
@@ -20218,6 +20231,7 @@ const ANDROID_NATIVE_PLAYBACK_ENGINE = Object.freeze({
   setLoop: active => setAndroidNativeLoop(active),
   stop: (reason, options) => stopAndroidNativePlayback(reason, options),
   snapshot: () => getAndroidNativePlaybackSnapshot(),
+  opened: () => androidNativePlaybackOpened(),
   fail: (source, event, reason) => failAndroidNativeEngine(source, event, reason),
 });
 
@@ -20280,6 +20294,11 @@ function setStreamingLoop(active, startSeconds = 0, endSeconds = 0) {
 
 function stopStreamingPlayback(reason = 'stopped', options = {}) {
   return currentPlaybackEngine().stop(reason, options);
+}
+
+// False while the player's song has no stream to resume: a Play then starts it afresh.
+function streamingPlaybackOpened() {
+  return currentPlaybackEngine().opened();
 }
 
 function getStreamingPlaybackSnapshot() {
@@ -67733,6 +67752,10 @@ function togglePlayerPlayback(options = {}) {
     const track = state.player.current;
     // Focus at the press: a resume that sounds later never takes focus the user has since moved elsewhere.
     const focusedAtPress = typeof document !== 'undefined' ? document.activeElement : null;
+    // A song whose stream never opened (a reloaded page's paused restore still on its way, or given up)
+    // has nothing to resume: it starts afresh at its place as a stopped one does (hosted FTC-PLAYER-031).
+    const startsAfresh = playback.mode === 'stopped'
+      || (typeof streamingPlaybackOpened === 'function' && !streamingPlaybackOpened());
     const selectionToken = ++playerTrackSelectionToken;
     clearSelectedTrack();
     Promise.resolve().then(async () => {
@@ -67740,7 +67763,7 @@ function togglePlayerPlayback(options = {}) {
       const claim = typeof canStartPlaybackInThisTab === 'function' ? canStartPlaybackInThisTab(track) : true;
       // The audio starts inside the press and is held until the grant; a refusal pauses it again.
       const early = claim !== true && mayStartBeforeTheAnswer()
-        && playback.mode !== 'stopped' && !playback.ended
+        && !startsAfresh && !playback.ended
         ? resumeStreamingPlayback()
         : null;
       // The controls follow the sound as soon as it resumes, not after the claim's round trip.
@@ -67762,7 +67785,7 @@ function togglePlayerPlayback(options = {}) {
         // The stream died while it waited for the server: answered, it starts by itself at its place.
         return Boolean(await startStreamingTrack(track, { startSeconds: Number(held.currentTime) || 0 }));
       }
-      if (playback.mode === 'stopped') {
+      if (startsAfresh) {
         if (typeof cueTrackNeedsPlaybackRef === 'function' && cueTrackNeedsPlaybackRef(track)) {
           await attachCuePlaybackRef(track);
           if (track !== state.player.current || selectionToken !== playerTrackSelectionToken) return false;

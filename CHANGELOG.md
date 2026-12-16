@@ -4,6 +4,17 @@
 
 - Fewer database reads, no visible change. Saving or choosing a single album cover reads the album once instead of twice. A write that records a library change now adds its pending event row only on the transaction's first change; before, every later write in the transaction checked that row again (migration 0382). Saved-loop delete and reorder no longer read extra rows as they write.
 
+## 0.12.135 - 2026-12-16
+
+- Playback: pressing Play on a paused song just after the page reloads now plays it from where it was paused. If Play came before the reloaded page had finished reopening that song, the player showed Pause but nothing sounded (hosted FTC-PLAYER-031). The song now starts at its saved place. This also applies inside the Android app, through its web layer, with no change to the app itself. New check FTC-PLAYER-038 delays the reopening on purpose and presses Play during it.
+## 0.12.133 - 2026-12-16
+
+- A Settings tab now shows its own search text as soon as you select it. The tabs share one search box; before, it kept the previous tab's text until the new tab's content loaded, and a render that landed late could put the saved text back while you typed, doubling what you typed (for example "??" instead of "?").
+
+## 0.12.132 - 2026-12-16
+
+- Tests only, no change to the app: the cover viewer check (FTC-COVERS-030) now reads the recovered full-size cover only after the viewer has swapped it in. After Retry the viewer still shows the preview while it loads the full-size picture, and a read that started on the preview could be cut off by the swap, failing with an image-decode error. No assertion, budget or timeout changed.
+
 ## 0.12.131 - 2026-12-16
 
 - CI only, no change to the app: the functional E2E shard packer is now stable. Adding or removing a case moves no other case and no shard is renamed; moving cases takes an explicit rebalance or full repack. Its timing weights are re-measured from five recent green main runs, so each shard's estimate now matches its measured time within about a minute and a half (it was about 10 to 14 minutes too high). The shard assignment itself is unchanged.

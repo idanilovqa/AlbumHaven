@@ -70,6 +70,13 @@ _REMOTE_LENGTH_ROWS_SQL = """
                       and flags.reason = 'musicbrainz_track_length_missing')
 """
 
+# The automatic album flags a label lists: "has no info", "no matching edition", and "remote info update needed"
+# for every other reason (MusicBrainz's own data needs the update: missing track lengths, and the Edits Queue's
+# credit naming one artist twice or suite parts numbered in another style).
+_LABEL_REASONS = ", ".join(f"'{reason}'" for reason in (
+    "missing_from_musicbrainz", "musicbrainz_no_matching_edition", "musicbrainz_track_length_missing",
+    "credit_repeats_artist", "part_number_style"))
+
 # The given albums' labels, each read by key (0191's flag index, 0288's and 0196's primary keys).
 _ALBUM_LABELS_SQL = f"""
     select albums.id as album_id, albums.album_key, albums.title as album_title, albums.release_year as year,
@@ -86,8 +93,7 @@ _ALBUM_LABELS_SQL = f"""
                from library.musicbrainz_contribution_flags flags
                where flags.library_id = albums.library_id and flags.album_key = albums.album_key
                  and flags.target_kind = 'album' and flags.source = 'automatic'
-                 and flags.reason in ('missing_from_musicbrainz', 'musicbrainz_track_length_missing',
-                                     'musicbrainz_no_matching_edition')
+                 and flags.reason in ({_LABEL_REASONS})
                union
                select %(extra)s::text, 1
                from library.local_album_musicbrainz_leftovers leftovers
@@ -107,15 +113,14 @@ _ALBUM_LABELS_SQL = f"""
     where albums.library_id = %(library_id)s and albums.id = any(%(album_ids)s::bigint[])
 """
 # For the index backfill (once, with its progress): the albums listed by a label alone.
-LABELLED_ALBUM_IDS_SQL = """
+LABELLED_ALBUM_IDS_SQL = f"""
     select albums.id as album_id
     from library.local_albums albums
     where albums.library_id = %(library_id)s and (
       exists (select 1 from library.musicbrainz_contribution_flags flags
               where flags.library_id = albums.library_id and flags.album_key = albums.album_key
                 and flags.target_kind = 'album' and flags.source = 'automatic'
-                and flags.reason in ('missing_from_musicbrainz', 'musicbrainz_track_length_missing',
-                                     'musicbrainz_no_matching_edition'))
+                and flags.reason in ({_LABEL_REASONS}))
       or exists (select 1 from library.local_album_musicbrainz_leftovers leftovers
                  where leftovers.library_id = albums.library_id and leftovers.album_key = albums.album_key
                    and leftovers.outcome = 'none'))
@@ -169,10 +174,10 @@ def label_item(item: dict[str, object], album: Mapping[str, object]) -> dict[str
 
 
 def remote_lengths(album: Mapping[str, object]) -> dict[str, object] | None:
-    """What "MBID: Remote info update needed" names: the release's tracks without a length, of how many."""
-    if REMOTE_INFO_LABEL not in (album.get("labels") or ()):
-        return None
+    """The release's tracks without a length, of how many; none when the label has only other reasons."""
     rows = list(album.get("remote_length_rows") or [])
+    if REMOTE_INFO_LABEL not in (album.get("labels") or ()) or not rows:
+        return None
     return {"field": "track length", "missing": len(rows), "total": album.get("remote_length_total") or 0,
             "rows": rows}
 

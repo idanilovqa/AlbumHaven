@@ -888,3 +888,24 @@ def test_a_release_without_track_lengths_flags_its_album_until_musicbrainz_has_t
     _record_with_media(monkeypatch, repository, _medium(200000, 201000))
 
     assert ("rel-cedar", "automatic", "musicbrainz_track_length_missing") not in _album_flags(setup_url)
+
+
+def test_the_edits_queues_credit_and_part_number_flags_list_their_album_as_a_remote_info_update(monkeypatch):
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_problem_labels as labels
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id, album_id = (lambda row: (row["library_id"], row["id"]))(connection.execute(
+            "select library_id, id from library.local_albums where album_key = 'rel-else'").fetchone())
+        # The Edits Queue writes one automatic album flag per reason (its 0413).
+        for reason in ("credit_repeats_artist", "part_number_style"):
+            connection.execute(
+                "insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)"
+                " values (%s, 'album', 'rel-else', 'automatic', %s)", (library_id, reason))
+        album = labels.read_album_labels(connection, library_id, [album_id])[album_id]
+        listed = {row["album_id"] for row in connection.execute(
+            labels.LABELLED_ALBUM_IDS_SQL, {"library_id": library_id}).fetchall()}
+
+    item = labels.label_item({"problem_reasons": []}, album)
+    assert item["problem_reasons"] == [labels.REMOTE_INFO_LABEL], "one label for both reasons"
+    assert "musicbrainz_remote_lengths" not in item, "no track-length rows without that reason"
+    assert album_id in listed

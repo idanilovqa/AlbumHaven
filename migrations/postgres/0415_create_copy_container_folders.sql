@@ -55,8 +55,9 @@ end $$;
 
 -- MusicBrainz contribution flags (0191) for Problematic Files kinds of their own (owner, 2026-12-15): one
 -- matched album can carry several automatic reasons at once (a release with track lengths missing, lengths
--- that differ, an incomplete copy, a credit that differs), so an album target is unique per reason, and each
--- writer clears only its own reasons. Every existing row keeps its value; no row is written here.
+-- that differ, an incomplete copy, a credit that differs or names one artist twice, part numbers in another
+-- style), so an album target is unique per reason, and each writer clears only its own reasons. 0410 and 0413
+-- set the same check, so any order of the three ends with it. Every existing row keeps its value; no row is written here.
 drop index if exists library.musicbrainz_contribution_flags_album_idx;
 create unique index if not exists musicbrainz_contribution_flags_album_reason_idx
   on library.musicbrainz_contribution_flags (library_id, album_key, source, reason) where target_kind = 'album';
@@ -67,7 +68,8 @@ alter table library.musicbrainz_contribution_flags
   add constraint musicbrainz_contribution_flags_reason_check
   check (reason in ('missing_from_musicbrainz', 'owner_marked', 'musicbrainz_credit_differs',
                     'musicbrainz_tracklist_malformed', 'musicbrainz_track_length_missing',
-                    'musicbrainz_lengths_differ', 'musicbrainz_incomplete', 'musicbrainz_no_matching_edition'));
+                    'musicbrainz_lengths_differ', 'musicbrainz_incomplete', 'musicbrainz_no_matching_edition',
+                    'credit_repeats_artist', 'part_number_style'));
 
 -- "MBID: Remote info update needed" for track lengths, once, for the releases already decided: an automatic
 -- decision whose release lists a track of the compared disc (or of every disc) without a length. The release

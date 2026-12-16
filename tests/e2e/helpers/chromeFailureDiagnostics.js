@@ -80,7 +80,15 @@ export const chromeLoggingLaunchOptions = [async ({ launchOptions }, use) => {
     ...launchOptions,
     args: [...(launchOptions?.args || []), '--enable-logging', '--v=0', `--log-file=${chromeLogFile}`],
   });
-  if (fs.existsSync(chromeLogFile)) fs.unlinkSync(chromeLogFile);
+  // After a browser that went away mid-test, its child processes can still hold the log for a moment.
+  // Removing a temp file is best effort: it must never add an error on top of the test's own.
+  try {
+    if (fs.existsSync(chromeLogFile)) fs.rmSync(chromeLogFile, { maxRetries: 10, retryDelay: 200 });
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      process.stderr.write(`[chrome-log-cleanup] ${chromeLogFile} kept: ${error.code || error.message}\n`);
+    }
+  }
 }, { scope: 'worker' }];
 
 export const chromeFailureDiagnosticsFixtures = {

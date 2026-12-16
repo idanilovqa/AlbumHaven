@@ -4,7 +4,7 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
 import { GalleryActions } from '../actions/index.js';
-import { GalleryPage } from '../poms/index.js';
+import { GalleryPage, NavigationPanel } from '../poms/index.js';
 import { GallerySourceSwitch } from '../poms/gallerySourceSwitch.js';
 import {
   albumNeverRequested, failedStaticRequests, goOffline, primeCopy, keptPages, keptStaticPaths, requestedAlbumKeys,
@@ -320,7 +320,7 @@ test('FTC-IAR-W17 a library page kept with New Arrivals alone shows the three So
 }, async ({ page, context, galleryActions }) => {
   const { galleryPage } = galleryActions;
   const sources = new GallerySourceSwitch(page);
-  const saved = () => expect(page.locator('html')).toHaveAttribute('data-preferences-sync', 'saved');
+  const saved = () => expect(new NavigationPanel(page).layoutPreferenceSync).toHaveAttribute('data-preferences-sync', 'saved');
   const allOn = { 'Main Library': 'true', Hoard: 'true', 'New Arrivals': 'true' };
   const newArrivalsOnly = { 'Main Library': 'false', Hoard: 'false', 'New Arrivals': 'true' };
   const readSources = async () => { await sources.openSources(); return sources.readSourceStates(); };
@@ -333,7 +333,7 @@ test('FTC-IAR-W17 a library page kept with New Arrivals alone shows the three So
   await sources.toggle('Hoard');
   await saved();
   await galleryActions.goto(LIBRARY_PATH);
-  await galleryActions.waitForGalleryReady();
+  await galleryActions.waitForInitialRefreshCompleted(); // this fixture has no New Arrivals album
   expect(await readSources()).toEqual(newArrivalsOnly);
   await expect.poll(async () => (await keptPages(page)).find(kept => kept.key === LIBRARY_PATH)?.html ?? '')
     .toMatch(/"visible_library_categories":\s*\["new_arrivals"\]/);
@@ -347,9 +347,8 @@ test('FTC-IAR-W17 a library page kept with New Arrivals alone shows the three So
   // The server cannot be reached: the library opens from the copy, as it was kept.
   await goOffline(context);
   await page.goto(LIBRARY_PATH);
-  await galleryActions.waitForGalleryReady();
   await expect(galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');
-  expect(await readSources()).toEqual(newArrivalsOnly);
+  await expect.poll(readSources).toEqual(newArrivalsOnly);
 
   // Once it answers, the saved Sources replace the kept ones, with every source's albums, and no reload.
   const navigations = [];

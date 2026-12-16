@@ -4976,6 +4976,49 @@ test('playing a stopped restored CUE track gets its segment reference before the
   assert.deepEqual(calls, [['refs'], ['stream', 'segment-ref']]);
 });
 
+// A reloaded page restores its song paused, and that open waits on its reference, decoders and rate. A Play
+// before it opened has no stream to resume: a resume there showed Pause and stayed silent (hosted
+// FTC-PLAYER-031). The song starts afresh at its saved place, also while the claim is still being asked.
+for (const [title, claim] of [
+  ['Play before a restored song opened starts it at its saved place', true],
+  ['Play before a restored song opened starts it once the claim is granted, without an early resume', null],
+]) {
+  test(title, async () => {
+    const track = { src: '/track?cue=cue%3Afour', path: 'cue:four', cueSegmentRef: 'cue:four', title: 'Four' };
+    const calls = [];
+    const { context } = loadHelper({
+      state: {
+        player: {
+          current: track, listenSession: null, loopActive: false, loopStart: 0, loopEnd: 30, saveBusy: false,
+          waveform: { renderToken: 0 },
+        },
+        utility: {
+          loops: [], loopsLoaded: false, selectedLoopId: '', selectedLoopGroupKey: '',
+          selectedLoopDetailMode: '', activeTab: '',
+        },
+      },
+      getPlayerPlaybackSnapshot: () => ({ currentTime: 3.5, paused: true, ended: false, mode: 'prepared', src: track.src }),
+      canStartPlaybackInThisTab: () => (claim === true ? true : Promise.resolve(true)),
+      resumeStreamingPlayback: async () => { calls.push(['resume']); return true; },
+      startStreamingTrack: async (started, options) => {
+        calls.push(['stream', started.playbackRef, options.startSeconds]);
+        return { generation: 2 };
+      },
+    });
+    context.streamingPlaybackOpened = () => false;
+    context.loadsSilentlyWhileAsking = () => true;
+    context.cueTrackNeedsPlaybackRef = (current) => !current.playbackRef;
+    context.attachCuePlaybackRef = async (current) => { calls.push(['refs']); current.playbackRef = 'segment-ref'; };
+    context.beginStreamingPlayerListenSession = () => {};
+    context.updatePlayerUi = () => {};
+
+    assert.equal(context.togglePlayerPlayback({ focusTimelineOnResume: false }), true);
+    for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepEqual(calls, [['refs'], ['stream', 'segment-ref', 3.5]]);
+  });
+}
+
 // A Play on the claim its pause kept sounds at once; only then does it tell the server it plays again, so
 // other devices see it within one round trip and the request never delays the sound. "Sounds" is the
 // resumed song's first audible rendered frame, which the engine reports, not the resume call returning.

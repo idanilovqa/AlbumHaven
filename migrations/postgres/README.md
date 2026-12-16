@@ -900,3 +900,16 @@ keys are a hash of the root and source, never its path. The migration changes
 no rows: sheets stored before it are listed by the index backfill (builder
 version 10, with its progress). Rollback: drop the trigger, the three
 functions and the table; builder version 9 lists none of these entries.
+
+## 0416: Gallery publications are counted
+
+Migration `0416_count_gallery_publications.sql` adds
+`library.gallery_projection_state.publication_revision` and a statement-level
+trigger on `library.gallery_membership_headers` that raises it once per
+statement that inserts headers, that is, each time a scope's gallery is
+published. Keyed patches, catch-ups and edits only update headers or the
+generation and never move it. `/status` reports it as
+`gallery_publication_revision`, and a root artist tree that was answered
+"pending" asks again only when it moves (owner, 2026-12-16), instead of
+retrying on a timer. `patch_gallery_membership` is unchanged. The migration
+changes no rows. Rollback: drop the trigger, the function and the column.

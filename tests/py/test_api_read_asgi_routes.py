@@ -2646,7 +2646,7 @@ def test_asgi_root_artist_tree_answers_the_projected_tree_alone(monkeypatch, pen
         def build_projected_root_sidebar_payload(self, *, query_params=None):
             assert query_params.getlist("category") == ["main_library", "hoard"], "the page's own root view"
             if pending:
-                raise asgi_read_routes.GalleryProjectionPending("Gallery is being prepared.")
+                raise asgi_read_routes.GalleryProjectionPending("Gallery is being prepared.", publication_revision=7)
             return {"artists_sidebar": tree, "artist_count": 1, "album_count": 3,
                     "show_all_artists_sidebar_link": True}
 
@@ -2673,6 +2673,8 @@ def test_asgi_root_artist_tree_answers_the_projected_tree_alone(monkeypatch, pen
     if pending:
         assert response.status_code == 503
         assert payload["code"] == "gallery_projection_pending"
+        # The tree asks again when /status reports a later publication than the one it missed.
+        assert payload["publication_revision"] == "7"
     else:
         assert response.status_code == 200
         assert payload["artists_sidebar"] == tree
@@ -2741,21 +2743,22 @@ def test_asgi_selected_artist_page_ends_with_the_complete_root_sidebar_after_its
     assert root_sidebar["show_all_artists_sidebar_link"] is True
 
 
-def test_asgi_selected_artist_gallery_never_waits_and_its_sidebar_follow_up_retries_until_built(monkeypatch):
-    """Even when no root sidebar can be built yet, the gallery answers at once; the follow-up answers the
-    retryable pending response the page repeats, never an error."""
+def test_asgi_selected_artist_gallery_never_waits_and_its_sidebar_follow_up_waits_for_the_publication(monkeypatch):
+    """Even when no root sidebar can be built yet, the gallery answers at once; the follow-up answers pending
+    with the publication revision it missed, which the page waits past (never an error, never a timer)."""
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
-    def relations_pending():
-        raise asgi_read_routes.SearchProjectionPending("Artist relationships are being prepared.")
+    def scope_unpublished():
+        raise asgi_read_routes.GalleryProjectionPending("Gallery is being prepared.", publication_revision=12)
 
-    selected, sidebar = _selected_page_with_pending_root_header(monkeypatch, relations_pending)
+    selected, sidebar = _selected_page_with_pending_root_header(monkeypatch, scope_unpublished)
 
     assert selected.status_code == 200
     assert json.loads(selected.body)["artist_groups"][0]["albums"] == [{"key": "broadcast-tender-buttons"}]
     assert sidebar.status_code == 503
-    assert json.loads(sidebar.body)["code"] == "gallery_projection_pending"
-    assert sidebar.headers["Retry-After"] == "1"
+    body = json.loads(sidebar.body)
+    assert body["code"] == "gallery_projection_pending"
+    assert body["publication_revision"] == "12"
 
 
 def test_asgi_selected_artist_query_context_uses_postgres_browse(app, asgi_app, monkeypatch):

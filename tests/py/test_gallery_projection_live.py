@@ -205,3 +205,61 @@ def test_root_sidebar_answers_pending_until_its_scope_is_published(watcher_repai
     with pytest.raises(browse.GalleryProjectionPending):
         repository.build_root_sidebar_payload()
     assert not [sql for sql in statements if "root_sidebar_rows" in sql]
+
+
+def _publication_revision(fixture):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return connection.execute(
+            "select publication_revision from library.gallery_projection_state").fetchone()["publication_revision"]
+
+
+def test_publication_revision_moves_once_per_publishing_statement_and_never_for_edits_or_patches(
+        watcher_repair_inventory):
+    # Owner 2026-12-16 ("All recs"): a tree waiting on a scope not yet published asks again when a header is
+    # published, never on a timer. Only inserting headers publishes; an edit or a keyed patch never does.
+    fixture = watcher_repair_inventory
+    fixture.seed(fixture.entry("Owner/First/one.flac", album="First"),
+                 fixture.entry("Other/Second/two.flac", album="Second", artist="Other"),
+                 startup_baseline=False)
+    before = _publication_revision(fixture)
+
+    prepare(fixture)
+    published = _publication_revision(fixture)
+    assert published > before, "publishing the scopes left the publication revision as it was"
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.local_albums set title = title || ' changed'")
+    assert _publication_revision(fixture) == published, "an edit's invalidation moved the publication revision"
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        # The shape of every keyed patch and catch-up: headers updated in place.
+        connection.execute("update library.gallery_membership_headers set source_generation = source_generation")
+    assert _publication_revision(fixture) == published, "patching headers in place moved the publication revision"
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("""
+            insert into library.gallery_membership_headers
+            select library_id, encode(sha256(convert_to(scope_key || copy, 'UTF8')), 'hex'), source_generation,
+              builder_version, revision, view_state, album_count, occurrence_count
+            from (select * from library.gallery_membership_headers limit 1) header
+            cross join (values ('a'), ('b')) copies(copy)
+        """)
+    assert _publication_revision(fixture) == published + 1, "one statement publishing two headers is one move"
+
+
+def test_pending_root_tree_carries_the_publication_revision_read_before_the_miss(
+        watcher_repair_inventory, monkeypatch):
+    from music_app.services import library_browse_postgres as browse
+    fixture = watcher_repair_inventory
+    fixture.seed(fixture.entry("Owner/First/one.flac", album="First"), startup_baseline=False)
+    monkeypatch.setattr(browse, "_queue_display_cover_variants_for_groups", lambda *args: None)
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    waiting = repository.artist_tree_status()["gallery_publication_revision"]
+
+    for build in (repository.build_root_sidebar_payload, repository.build_projected_root_sidebar_payload):
+        with pytest.raises(browse.GalleryProjectionPending) as pending:
+            build()
+        assert str(pending.value.publication_revision) == waiting
+
+    prepare(fixture)
+    assert repository.artist_tree_status()["gallery_publication_revision"] != waiting
+    assert [item["artist"] for item in repository.build_root_sidebar_payload()["artists_sidebar"]] == ["Owner"]

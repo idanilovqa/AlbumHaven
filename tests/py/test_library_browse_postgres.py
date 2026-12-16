@@ -1742,8 +1742,10 @@ def test_root_sidebar_takes_the_tree_from_its_published_gallery_projection_even_
                  {"artist": "Gamma", "artist_display": "Gamma", "count": 1}]
     # FTC-GALLERY-STARTUP-005Q: like the page, a header an edit has moved the generation past still answers.
     stale_reads = []
+    monkeypatch.setattr(gallery_projection_postgres, "gallery_projection_context", lambda _connection: None)
     monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
-                        lambda _connection, _view_state, *, allow_stale: stale_reads.append(allow_stale) or (projected, 3))
+                        lambda _connection, _view_state, *, context, allow_stale:
+                        stale_reads.append(allow_stale) or (projected, 3))
     previewed = []
     monkeypatch.setattr(repository, "_load_root_startup_preview_rows",
                         lambda _state, *, candidate_artists, connection: previewed.append(candidate_artists) or [])
@@ -1768,12 +1770,16 @@ def test_root_sidebar_answers_pending_without_recounting_while_its_scope_is_unpu
         {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
         connect=lambda _database_url: _NoopSearchSnapshotConnection(inventory),
     )
+    monkeypatch.setattr(gallery_projection_postgres, "gallery_projection_context",
+                        lambda _connection: {"library_id": 1, "generation": 9, "publication_revision": 5})
     monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
                         lambda _connection, _view_state, **_kwargs: None)
 
-    with pytest.raises(GalleryProjectionPending):
+    with pytest.raises(GalleryProjectionPending) as pending:
         repository.build_root_sidebar_payload()
     assert inventory["queries"] == []
+    # The page waits for a later publication than the one it missed (owner, 2026-12-16).
+    assert pending.value.publication_revision == 5
 
 
 def test_unprojected_home_keeps_its_own_tree_and_never_reads_the_pending_root_sidebar(monkeypatch):
@@ -2992,6 +2998,10 @@ def test_postgres_root_sidebar_reads_one_repeatable_read_snapshot_and_rolls_it_b
         read_connections.append(connection)
         return {"ignored_version_keys": [], "manual_version_links": {}}
 
+    def projection_context(connection):
+        read_connections.append(connection)
+        return {"library_id": 1, "generation": 3, "publication_revision": 2}
+
     def projected_sidebar(connection, _view_state, **_kwargs):
         read_connections.append(connection)
         return [{"artist": "Canonical", "artist_display": "Canonical", "count": 3}], 3
@@ -3011,6 +3021,9 @@ def test_postgres_root_sidebar_reads_one_repeatable_read_snapshot_and_rolls_it_b
     monkeypatch.setattr(repository, "_load_relation_alias_maps", relation_alias_maps)
     monkeypatch.setattr(repository._inventory_repository, "load_support_state", support_state)
     monkeypatch.setattr(
+        "music_app.services.gallery_projection_postgres.gallery_projection_context", projection_context,
+    )
+    monkeypatch.setattr(
         "music_app.services.gallery_projection_postgres.load_gallery_projection_sidebar", projected_sidebar,
     )
     monkeypatch.setattr(repository, "_load_root_startup_preview_rows", preview_rows)
@@ -3019,7 +3032,7 @@ def test_postgres_root_sidebar_reads_one_repeatable_read_snapshot_and_rolls_it_b
 
     assert len(connections) == 1
     connection = connections[0]
-    assert read_connections == [connection, connection, connection, connection, connection]
+    assert read_connections == [connection] * 6
     assert connection.commands[:1] == [
         ("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", {}),
     ]

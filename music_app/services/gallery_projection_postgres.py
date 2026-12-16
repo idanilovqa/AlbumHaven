@@ -338,12 +338,13 @@ def _first(cursor):
 
 
 def gallery_projection_context(connection):
-    """The local library's gallery generation, one keyed statement; None without its projection state row.
+    """The local library's gallery generation and publication count (0416), one keyed statement; None without its
+    projection state row.
 
     The projection tables (0086; occurrence revision 0094) are part of every migrated database; only the
     incremental membership flag is still probed, inline."""
     return _first(connection.execute("""
-        select state.library_id, state.generation,
+        select state.library_id, state.generation, state.publication_revision,
           to_regclass('library.gallery_membership_headers') is not null as incremental_membership
         from app.bootstrap_owners owner
         join library.libraries library on library.owner_account_id = owner.account_id

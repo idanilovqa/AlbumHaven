@@ -721,20 +721,32 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await expect(this.utilityProblematicFilesTab.musicBrainzOpenEnteredArtistButton).toBeEnabled();
   }
 
-  async openEnteredMusicBrainzArtist(expectedUrl) {
-    const opened = this.utilityProblematicFilesTab.page.waitForEvent('popup');
-    await this.utilityProblematicFilesTab.musicBrainzOpenEnteredArtistButton.click();
-    const popup = await opened;
-    await popup.waitForURL(expectedUrl, { timeout: 60000 });
+  // The new tab must ask for exactly this MusicBrainz address and hold no handle back to the app.
+  // Whether musicbrainz.org answers is outside the app, so the page is not waited on to load.
+  async openMusicBrainzPopup(control, expectedUrl) {
+    const page = this.utilityProblematicFilesTab.page;
+    const opened = page.waitForEvent('popup');
+    const navigation = page.context().waitForEvent('request', {
+      predicate: (request) => request.isNavigationRequest() && request.url() === expectedUrl,
+      timeout: 60000,
+    });
+    await control.click();
+    const [popup, request] = await Promise.all([opened, navigation]);
+    expect(request.frame()).toBe(popup.mainFrame());
+    // A read can land while the tab commits its navigation; read again until one completes.
+    await expect(async () => {
+      // parity-check: allow-read-only-measurement-evaluate -- read whether the new tab holds a handle to the app
+      expect(await popup.evaluate(() => window.opener)).toBeNull();
+    }).toPass({ timeout: 15000 });
     await popup.close();
   }
 
+  async openEnteredMusicBrainzArtist(expectedUrl) {
+    await this.openMusicBrainzPopup(this.utilityProblematicFilesTab.musicBrainzOpenEnteredArtistButton, expectedUrl);
+  }
+
   async openMusicBrainzManualSearch(expectedUrl) {
-    const opened = this.utilityProblematicFilesTab.page.waitForEvent('popup');
-    await this.utilityProblematicFilesTab.musicBrainzFindManuallyButton.click();
-    const popup = await opened;
-    await popup.waitForURL(expectedUrl, { timeout: 60000 });
-    await popup.close();
+    await this.openMusicBrainzPopup(this.utilityProblematicFilesTab.musicBrainzFindManuallyButton, expectedUrl);
   }
 
   async selectMusicBrainzCandidate(name) {
@@ -770,11 +782,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   }
 
   async openMusicBrainzCandidate(name, expectedUrl) {
-    const opened = this.utilityProblematicFilesTab.page.waitForEvent('popup');
-    await this.utilityProblematicFilesTab.musicBrainzArtistLink(name).click();
-    const popup = await opened;
-    await popup.waitForURL(expectedUrl, { timeout: 60000 });
-    await popup.close();
+    await this.openMusicBrainzPopup(this.utilityProblematicFilesTab.musicBrainzArtistLink(name), expectedUrl);
   }
 
   async assignSelectedMusicBrainzIdentity(artistName) {

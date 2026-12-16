@@ -1145,7 +1145,10 @@ def _match_by_track_titles(candidate, albums, mirror, names) -> None:
     """Single-disc albums no release title decides (none matches, or the same or a partly
     titled release has other tracks), by searching a few of their track titles among the
     artist's recordings on a medium of their length: a release two titles find is compared
-    track by track, and decides only when every track fits."""
+    track by track, and decides only when every track fits. Where the artist's own recordings
+    find none, an artist whose name holds the local one whole ("Acoustic Ada North" for "Ada
+    North": the local credit is a mistake, corrected through the edits queue) may, on its titles,
+    count and lengths all agreeing; the decision is flagged ``artist_differs``."""
     searched = 0
     for index, evidence in enumerate(candidate["albums"]):
         album = albums[index]
@@ -1156,29 +1159,61 @@ def _match_by_track_titles(candidate, albums, mirror, names) -> None:
         if searched >= _MAX_TITLE_SEARCH_ALBUMS or mirror.remaining <= _RETRY_RESERVE:
             return
         searched += 1
-        hits: Counter[str] = Counter()
-        for title in _searched_titles(album, names):
-            found = mirror.call("search_recordings", title, [candidate["mbid"]], track_count=len(tracks))
-            if found is None:
+        for credit_name in (None, *names[:1]):
+            decided = _release_by_track_titles(album, evidence, candidate["mbid"], credit_name, names, mirror)
+            if decided is None:
                 return
-            hits.update({mbid for recording in found.get("recordings") or []
-                         for mbid in recording.get("release_mbids") or []})
-        for release_id, count in hits.most_common(_RELEASES_FETCHED_BY_TITLES):
-            if count < 2:
+            if decided:
+                candidate["albums"][index] = decided
                 break
-            found = mirror.call("lookup_release_tracklist", release_id)
-            if found is None:
-                return
-            release = found.get("release") or {}
-            media = release.get("media") or []
-            trial = _release_evidence(album, {**release, "discs": media}, "tracks")
-            remote = {**trial["remote"], "tracks": [{"title": track.get("title"), "length": track.get("length")}
-                                                    for medium in media for track in medium.get("tracks") or []]}
-            signals = album_signals(album, remote)
-            trial.update(remote=remote, signals=signals, level=album_level("tracks", signals))
-            if trial["level"] and _better_than(trial, evidence):
-                candidate["albums"][index] = trial
-                break
+
+
+# What a release of an artist only containing the local name needs: every kind of track evidence.
+_CONTAINED_NAME_SIGNALS = frozenset({"track_list", "track_count", "durations"})
+
+
+def _release_by_track_titles(album, evidence, artist_mbid, credit_name, names, mirror):
+    """The release a few of the album's track titles find (False when none fits, None when the
+    mirror stops): among the artist's recordings, or, with ``credit_name``, those of an artist
+    whose name contains it."""
+    tracks = album.get("tracks") or []
+    hits: Counter[str] = Counter()
+    for title in _searched_titles(album, names):
+        found = mirror.call("search_recordings", title, [] if credit_name else [artist_mbid],
+                            track_count=len(tracks), **({"credit_name": credit_name} if credit_name else {}))
+        if found is None:
+            return None
+        hits.update({mbid for recording in found.get("recordings") or []
+                     if not credit_name or any(_contains_name(name, credit_name)
+                                               for name in recording.get("artist_names") or [])
+                     for mbid in recording.get("release_mbids") or []})
+    for release_id, count in hits.most_common(_RELEASES_FETCHED_BY_TITLES):
+        if count < 2:
+            break
+        found = mirror.call("lookup_release_tracklist", release_id)
+        if found is None:
+            return None
+        release = found.get("release") or {}
+        media = release.get("media") or []
+        trial = _release_evidence(album, {**release, "discs": media}, "tracks")
+        remote = {**trial["remote"], "tracks": [{"title": track.get("title"), "length": track.get("length")}
+                                                for medium in media for track in medium.get("tracks") or []]}
+        signals = album_signals(album, remote)
+        if credit_name and not _CONTAINED_NAME_SIGNALS <= signals:
+            continue
+        trial.update(remote=remote, signals=signals | ({"artist_differs"} if credit_name else set()),
+                     level=album_level("tracks", signals))
+        if trial["level"] and _better_than(trial, evidence):
+            return trial
+    return False
+
+
+def _contains_name(name: object, local: object) -> bool:
+    """A longer name holding the local one whole, at word boundaries: "Acoustic Ada North" holds
+    "Ada North"; "Ada Northwind" does not."""
+    words, inner = fold(name).split(), fold(local).split()
+    return bool(inner) and len(words) > len(inner) and any(
+        words[start:start + len(inner)] == inner for start in range(len(words) - len(inner) + 1))
 
 
 # A mixed-mode or enhanced CD may list a data track that a local rip never has.

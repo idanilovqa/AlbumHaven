@@ -544,17 +544,20 @@ class MusicBrainzClient:
         return {"classification": "complete" if releases else "not_found", "releases": releases}
 
     def search_recordings(self, title: object, artist_mbids: list[object], *, limit: int = 25,
-                          track_count: int | None = None) -> JsonDict:
-        """Recordings titled like a local track and credited to one of ``artist_mbids``, with
-        each one's credited artists and the releases it is on (for a split name's
-        undecided album); with ``track_count``, only on a medium of that many tracks and
-        naming only its releases of that many tracks."""
+                          track_count: int | None = None, credit_name: object = None) -> JsonDict:
+        """Recordings titled like a local track and credited to one of ``artist_mbids`` (or,
+        without them, to an artist named like ``credit_name``), with each one's credited artists
+        and their names and the releases it is on (for a split name's undecided album); with
+        ``track_count``, only on a medium of that many tracks and naming only its releases of
+        that many tracks."""
         query_title = _text(title)
         artists = [mbid for mbid in (_valid_mbid(value) for value in artist_mbids) if mbid]
-        if not query_title or not artists:
+        name = _text(credit_name)
+        if not query_title or not (artists or name):
             return {"classification": "invalid_request", "recordings": []}
-        query_text = (f'recording:"{_escape_phrase(query_title)}" AND ('
-                      + " OR ".join(f"arid:{mbid}" for mbid in artists) + ")")
+        query_text = (f'recording:"{_escape_phrase(query_title)}" AND '
+                      + ("(" + " OR ".join(f"arid:{mbid}" for mbid in artists) + ")" if artists
+                         else f'artist:"{_escape_phrase(name)}"'))
         if track_count:
             query_text += f" AND tracks:{int(track_count)}"
         query = urllib.parse.urlencode({"query": query_text, "fmt": "json", "limit": max(1, min(int(limit), 100))})
@@ -570,6 +573,9 @@ class MusicBrainzClient:
                 "artist_mbids": [mbid for mbid in (
                     _valid_mbid((credit.get("artist") or {}).get("id"))
                     for credit in raw.get("artist-credit") or [] if isinstance(credit, dict)) if mbid],
+                "artist_names": [name for name in (
+                    _text((credit.get("artist") or {}).get("name"))
+                    for credit in raw.get("artist-credit") or [] if isinstance(credit, dict)) if name],
                 "release_mbids": [mbid for mbid in (
                     _valid_mbid(release.get("id")) for release in raw.get("releases") or []
                     if isinstance(release, dict)

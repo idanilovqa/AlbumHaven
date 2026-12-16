@@ -266,7 +266,9 @@ function editsQueueShownRows(rows) {
       shown.push({ ...row, members: [row] });
       continue;
     }
-    const key = JSON.stringify([row.album_key, row.kind, row.field, row.disc_number, row.current_value, row.proposed_value, row.state]);
+    // An album's track order is one change (owner T2/Q2): all its moves are one row.
+    const key = row.kind === 'track_order' ? JSON.stringify([row.album_key, row.kind])
+      : JSON.stringify([row.album_key, row.kind, row.field, row.disc_number, row.current_value, row.proposed_value, row.state]);
     if (!groups.has(key)) {
       const group = { ...row, members: [] };
       groups.set(key, group);
@@ -275,8 +277,8 @@ function editsQueueShownRows(rows) {
     groups.get(key).members.push(row);
   }
   return shown.map((row) => {
-    if (row.members.length === 1) return { ...row, id: row.members[0].id };
-    const numbers = row.members.map((member) => Number(member.track_number)).sort((a, b) => a - b);
+    if (row.members.length === 1 && row.kind !== 'track_order') return { ...row, id: row.members[0].id };
+    const numbers = [...new Set(row.members.map((member) => Number(member.track_number)))].sort((a, b) => a - b);
     const tracks = Number(row.track_count) === numbers.length ? `all ${numbers.length} tracks` : `tracks ${editsQueueTrackRange(numbers)}`;
     return { ...row, id: `tracks:${row.members.map((member) => member.id).join('|')}`, tracksLabel: tracks };
   });
@@ -339,8 +341,20 @@ function buildEditsQueueSourceHtml(row) {
   return links.length ? `<span class="ui-external-link-list">${links.join('')}</span>` : '';
 }
 
+// An album's proposed order: how many tracks move, opening to each move from old to new (collapsed at first).
+function buildEditsQueueOrderHtml(row) {
+  const moved = new Set(row.members.map((member) => `${member.disc_number}:${member.track_number}`)).size;
+  const moves = row.members.map((member) => `<li>${escapeHtml([member.track_number, member.track_title].filter(Boolean).join(' · '))} `
+    + `${escapeHtml(EDITS_QUEUE_FIELDS[member.field] || member.field)} `
+    + `${window.AlertComponent.buildAlertLabelChangeHtml({ from: member.current_value, to: member.proposed_value })}</li>`).join('');
+  return buildCompactDataTableDisclosure({ className: 'edits-queue-order',
+    summaryHtml: `${moved} track${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''}`,
+    contentHtml: `<ul class="edits-queue-order__moves">${moves}</ul>` });
+}
+
 function buildEditsQueueTableHtml(id, ariaLabel, rows) {
-  const change = (row) => window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
+  const change = (row) => (row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
+    : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value }));
   return buildCompactDataTable({
     id, ariaLabel,
     columns: 'minmax(96px,.65fr) minmax(120px,.95fr) minmax(104px,.7fr) minmax(84px,.45fr) minmax(300px,2.1fr) 64px 150px',
@@ -355,7 +369,7 @@ function buildEditsQueueTableHtml(id, ariaLabel, rows) {
     rows: rows.map((row) => {
       const selected = editsQueue.selected.has(row.id);
       const track = row.tracksLabel || (row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ') : '');
-      const field = EDITS_QUEUE_FIELDS[row.field] || row.field;
+      const field = row.kind === 'track_order' ? 'Track order' : EDITS_QUEUE_FIELDS[row.field] || row.field;
       const source = buildEditsQueueSourceHtml(row);
       return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
         className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),

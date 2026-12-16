@@ -250,6 +250,40 @@ test('a row of an album track order decides and updates the whole order, under i
   assert.doesNotMatch(detail.innerHTML, /data-edits-queue-approve-kind|Approve kind/);
 });
 
+test('an album track order is one row with one Approve, its summary and an expandable old-to-new list', async () => {
+  // Orchestrator relaying owner T2/Q2 (2026-12-15): the whole order is the one change, so one row per album;
+  // its moves open from the row. Title and credit fixes of those tracks stay their own rows.
+  const order = (track, field, from, to, id) => ({ id, field, disc_number: 1, track_number: track, current_value: from,
+    proposed_value: to, kind: 'track_order', mode: 'review', state: 'pending', track_title: `Song ${track}`, track_count: 4 });
+  const moves = [order(1, 'track_number', '1', '3', 'm1'), order(2, 'track_number', '2', '1', 'm2'),
+    order(3, 'track_number', '3', '2', 'm3'), order(3, 'disc_number', '1', '2', 'm4')];
+  const { context, detail, requests } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
+      kinds: [...REVIEW.kinds, { kind: 'track_order', albums: 1, rows: 4 }] } },
+    'GET /api/musicbrainz/corrections/edits/track_order?section=review&limit=50': { status: 200,
+      body: { albums: [{ ...ALBUM, rows: moves }], next_after: null } },
+    'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 4 } } });
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML.slice(detail.innerHTML.indexOf('id="edits-queue-review-track_order"'));
+
+  assert.equal(html.match(/data-edits-queue-row="/g).length, 1);
+  assert.equal(html.match(/data-edits-queue-row-action="approve"/g).length, 1);
+  assert.match(text(html), /tracks 1–3 Track order 3 tracks move/);
+  assert.match(html, /<details(?![^>]* open)[^>]*><summary[^>]*>[\s\S]*?3 tracks move[\s\S]*?<\/summary>/);
+  // The desktop Change cell and the phone summary each carry the list.
+  assert.equal(html.match(/<details/g).length, 2);
+  assert.deepEqual([...html.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].slice(0, 4).map(([, item]) => text(item)), [
+    '1 · Song 1 Track number 1 → 3', '2 · Song 2 Track number 2 → 1', '3 · Song 3 Track number 3 → 2',
+    '3 · Song 3 Disc number 1 → 2']);
+
+  const row = vm.runInContext("editsQueueShownListedRows().find((entry) => entry.kind === 'track_order')", context);
+  const before = requests.length;
+  await context.decideEditsQueueRows('approve', row.members);
+  assert.deepEqual(requests[before][2].rows.map((picked) => [picked.field, picked.track_number]),
+    [['track_number', 1], ['track_number', 2], ['track_number', 3], ['disc_number', 3]]);
+});
+
 test('a selection larger than one request takes is sent in turns of 500 rows', async () => {
   const { context, requests } = queueContext({
     'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 500 } } });

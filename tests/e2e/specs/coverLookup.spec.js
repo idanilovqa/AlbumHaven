@@ -1371,6 +1371,7 @@ test('FTC-COVERS-007 lookup-start alert does not reposition the cover modal', { 
 test('FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved work', { tag: '@area:cover-providers' }, async ({
   coverLookupActions,
   galleryActions,
+  page, // DIAG
   stepLogger,
   thirdPartyRequestEvidence,
   trackModalActions,
@@ -1523,8 +1524,40 @@ test('FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved w
   });
 
   await stepLogger.step('Complete a different lookup with no provider result', async () => {
-    expect(await galleryActions.selectAlbumDetailsByIdentity(SECOND_COVER_LOOKUP_TARGET, { direction: -1 }))
-      .toEqual(SECOND_COVER_LOOKUP_TARGET);
+    // DIAG (P9-CI-033, never merged): what the gallery holds when the target cannot be found.
+    const diagBodies = [];
+    const diagListener = async (response) => {
+      if (!/\/view-data/.test(response.url())) return;
+      const text = await response.text().catch(() => '');
+      diagBodies.push({ url: response.url().replace(/^https?:\/\/[^/]+/, ''), status: response.status(), bytes: text.length, pureShine: (text.match(/The Pure Shine/g) || []).length, flamingRow: (text.match(/Flaming Row/g) || []).length });
+    };
+    page.on('response', diagListener);
+    const diagState = async (label) => {
+      // parity-check: allow-read-only-measurement-evaluate -- DIAG: gallery groups around the target
+      const view = await page.evaluate(() => {
+        const v = typeof state !== 'undefined' ? state.view || {} : {};
+        const groups = v.primary_artist_groups || [];
+        const names = groups.map((g) => `${g?.artist || g?.artist_display}:${(g?.albums || []).length}`);
+        const flaming = groups.filter((g) => /Flaming Row/.test(String(g?.artist || g?.artist_display || '')))
+          .map((g) => ({ artist: g?.artist, display: g?.artist_display, albums: (g?.albums || []).map((a) => a?.album || a?.title || a?.name) }));
+        const pure = [];
+        for (const g of groups) for (const a of g?.albums || []) if (/Pure Shine/.test(JSON.stringify(a))) pure.push({ group: g?.artist, album: a?.album || a?.title, artist: a?.artist, album_artist: a?.album_artist });
+        const domHeadings = [...document.querySelectorAll('[data-artist-heading], .artist-heading, h2')].map((n) => n.textContent.trim()).slice(0, 80);
+        return { selected: v.selected_artist, query: v.query, groupCount: groups.length, totalAlbums: v.total_albums ?? v.album_count, paged: v.paged ?? v.pagination, names, flaming, pure, domHeadings, keys: Object.keys(v).slice(0, 60) };
+      });
+      console.log(`[p9-diag-covers007] ${label} ${JSON.stringify(view)}`);
+    };
+    await diagState('before');
+    try {
+      expect(await galleryActions.selectAlbumDetailsByIdentity(SECOND_COVER_LOOKUP_TARGET, { direction: -1 }))
+        .toEqual(SECOND_COVER_LOOKUP_TARGET);
+    } catch (error) {
+      await diagState('after-miss');
+      console.log(`[p9-diag-covers007] view-data ${JSON.stringify(diagBodies)}`);
+      throw error;
+    } finally {
+      page.off('response', diagListener);
+    }
     noResultAlbumHasArt = (await trackModalActions.waitForLoadedSummary()).coverLoaded;
     await trackModalActions.openCoverLookup();
     await coverLookupActions.waitForModalReady();

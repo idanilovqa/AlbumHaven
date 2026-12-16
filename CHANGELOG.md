@@ -4,6 +4,10 @@
 
 - CI only, no change to the app: the functional E2E shard packer is now stable. Adding or removing a case moves no other case and no shard is renamed; moving cases takes an explicit rebalance or full repack. Its timing weights are re-measured from five recent green main runs, so each shard's estimate now matches its measured time within about a minute and a half (it was about 10 to 14 minutes too high). The shard assignment itself is unchanged.
 
+## 0.12.130 - 2026-12-16
+
+- Background work out of the server process, slice 4 (part 1), off by default: with `ALBUM_HAVEN_BACKGROUND_MODE=worker`, a library scan, a root change's rescan and the scan cancel run in the worker process, which reports the scan's progress to web as it runs; web keeps its own copy of the library for now. The default (`inprocess`) mode is unchanged.
+
 ## 0.12.129 - 2026-12-16
 
 - CI only, no change to the app: Heavy Regression Gates can now repeat a diagnosis run inside one job. With `--repeat N` (1 to 10), the focused gate runs its cases and targets N times, each in its own process with its own results, and the new `android-update` gate repeats the Android update test on one emulator; `--installed <ref>` picks the build it updates from. Any failed repetition fails the job. Repeats now go through the dispatch helper and its run cap instead of push-triggered workflow files.

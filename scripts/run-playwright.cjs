@@ -2649,6 +2649,8 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       })().finally(() => {
         pendingCompletionSnapshots -= 1;
       });
+      // A failure reaches whatever awaits the snapshots; unawaited, it must not end the wrapper.
+      completionSnapshots.catch(() => {});
     };
     const snapshotManagedServiceOwners = () => {
       const managedRunOwnersByPid = new Map(managedRunProcessOwners.map((owner) => [owner.pid, owner]));

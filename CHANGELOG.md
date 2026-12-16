@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.12.113 - 2026-12-15
+## 0.12.117 - 2026-12-15
 
 - Gallery cards that overlap while you pinch to change their size now pass behind or over one another whole. Before, the problem alert, source icons and release year of a card behind could show through the card in front of it, and pieces of two cards looked cut into each other. A card whose alert is expanded still comes in front of its neighbours.
+
+## 0.12.115 - 2026-12-15
+
+- On a phone, the Hoard and New Arrival badges on Album Details sit on the cover's top-left corner, as they do on the web, instead of its bottom-left.
 
 ## 0.12.112 - 2026-12-15
 

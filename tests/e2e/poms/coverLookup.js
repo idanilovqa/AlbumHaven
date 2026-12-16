@@ -93,6 +93,9 @@ export class CoverLookup extends BasePage {
     this.notificationClearedToast = page
       .locator(this.toastSelector)
       .filter({ hasText: 'Notification cleared.' });
+    this.searchAlreadyFinishedToast = page
+      .locator(this.toastSelector)
+      .filter({ hasText: 'This search had already finished.' });
     this.toolbarRight = page.locator(this.toolbarRightSelector);
     this.coverLookupStartedToastMessage = this.coverLookupStartedToast.locator('.on-page-alert__message');
   }

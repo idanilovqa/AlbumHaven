@@ -29,7 +29,8 @@ _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz
 _CORRECTION_FIELDS = ("correction_count", "auto_count", "review_count", "review_whole")
 
 # A flagged album's release tracks without a length (its compared disc, or every disc), each with the local track
-# at its place: a stored pairing's, else the same disc and number. Read by key (the decision's and the release's
+# at its place: a stored pairing's, or the file at an unconfirmed place (an unpaired release position that names
+# one), else the same disc and number. Read by key (the decision's and the release's
 # primary keys, the album's tracks); only for an album with the flag.
 _REMOTE_LENGTH_ROWS_SQL = """
       select count(*)::integer as total,
@@ -52,7 +53,8 @@ _REMOTE_LENGTH_ROWS_SQL = """
         select tracks.title, tracks.duration_seconds from library.local_tracks tracks
         where tracks.library_id = albums.library_id and tracks.album_id = albums.id
           and (
-            exists (select 1 from jsonb_array_elements(decisions.track_pairing) pairs(pair)
+            exists (select 1 from jsonb_array_elements(decisions.track_pairing || decisions.unpaired_release_positions)
+                      pairs(pair)
                     where (pairs.pair ->> 'release_disc')::integer = remote.disc
                       and (pairs.pair ->> 'release_position')::integer = remote.position
                       and (pairs.pair ->> 'disc_number')::integer = coalesce(nullif(tracks.disc_number, 0), 1)

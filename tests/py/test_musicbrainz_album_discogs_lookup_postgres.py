@@ -144,7 +144,7 @@ def test_an_album_whose_files_are_all_gone_is_never_asked(seeded):
             " select id, %s, '/music-root/gone.flac', %s from library.local_tracks where track_key = 'dl-lacking-1'",
             (root_id, Jsonb({"scan_cache": {"stale": True}})))
     _job, due = _queue_and_load(repository, artists["matched"])
-    assert [album["id"] for album in due] == [albums["credited"]]
+    assert [album["id"] for album in due] == [albums["differing"], albums["credited"]]
 
 
 def test_an_album_decided_only_to_a_release_group_is_asked_unless_the_owner_chose_it_and_a_copy_never(seeded):

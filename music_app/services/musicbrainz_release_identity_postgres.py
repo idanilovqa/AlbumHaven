@@ -1464,9 +1464,11 @@ _REPLACE_ALBUMS = _active_library_cte() + """
       returning 1
     ), lengths_missing as (
       -- "MBID: Remote info update needed": the decided release lists a track of the compared
-      -- disc (or of every disc) without a length. Its media is the stored release's, read by primary key.
+      -- disc (or of every disc) without a length. Its media is the stored release's, read by primary key; a
+      -- release stored without its tracks names no missing length.
       select stored.library_id, stored.album_key,
-             coalesce(bool_or(coalesce((tracks.track ->> 'length')::numeric, 0) <= 0), false) as missing
+             coalesce(bool_or(tracks.track is not null
+                              and coalesce((tracks.track ->> 'length')::numeric, 0) <= 0), false) as missing
       from stored
       left join integration.musicbrainz_releases releases on releases.mbid = stored.release_mbid
       left join lateral jsonb_array_elements(coalesce(releases.media, '[]'::jsonb)) media(medium)

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.138 - 2026-12-16
+
+- Flaky checks on main fixed at their cause; no retry, skip, longer timeout or relaxed budget:
+  - After a pending tag edit finishes in the background, the gallery now refreshes in place instead of briefly hiding behind the library loader and losing its scroll position (FTC-TAGS-043).
+  - Gallery covers carry the browser's paint timing, and the gallery-artwork performance check now judges when the browser painted the first visible cover rather than when the test noticed it. The 1000 ms budget is unchanged (FTC-GALLERY-NAV-036).
+  - Tests only: the playback hand-over check waits for the tab's own heartbeat read (FTC-PLAYBACK-TAKEOVER-006), and the playback-start check no longer counts the heartbeat's claim renewal as a second claim (FTC-PLAYER-026).
+  - Test tooling only: the Playwright runner no longer blocks on its Windows process snapshot when tests finish; the E2E database lock's owner record can no longer be read half written; a locked Chrome log no longer hides a test's real error.
+
 ## 0.12.132 - 2026-12-16
 
 - Tests only, no change to the app: the cover viewer check (FTC-COVERS-030) now reads the recovered full-size cover only after the viewer has swapped it in. After Retry the viewer still shows the preview while it loads the full-size picture, and a read that started on the preview could be cut off by the swap, failing with an image-decode error. No assertion, budget or timeout changed.

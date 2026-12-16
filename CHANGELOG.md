@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.141 - 2026-12-16
+
+- Fewer database reads, no visible change. Saving or choosing a single album cover reads the album once instead of twice. A write that records a library change now adds its pending event row only on the transaction's first change; before, every later write in the transaction checked that row again (migration 0382). Saved-loop delete and reorder no longer read extra rows as they write.
+
 ## 0.12.131 - 2026-12-16
 
 - CI only, no change to the app: the functional E2E shard packer is now stable. Adding or removing a case moves no other case and no shard is renamed; moving cases takes an explicit rebalance or full repack. Its timing weights are re-measured from five recent green main runs, so each shard's estimate now matches its measured time within about a minute and a half (it was about 10 to 14 minutes too high). The shard assignment itself is unchanged.

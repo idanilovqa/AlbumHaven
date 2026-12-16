@@ -641,13 +641,13 @@ test('track modal hands each track row provider sub-section to the track table, 
   context.buildTrackListHtml(tracks, {
     track_rows: [
       { path: tracks[0].path, track_number: 8 },
-      { path: tracks[1].path, track_number: 9, section: 'Where Dead Angels Lie' },
+      { path: tracks[1].path, track_number: 9, section: 'Where Pale Lanterns Sleep' },
     ],
     // The album-level list no server sends is not read (owner 2026-12-13: one sub-section look).
     track_sections: [{ first_track_path: tracks[0].path, title: 'Not a heading' }],
   });
 
-  assert.deepEqual([...tableConfig.groups[0].tracks].map((track) => track.section), ['', 'Where Dead Angels Lie']);
+  assert.deepEqual([...tableConfig.groups[0].tracks].map((track) => track.section), ['', 'Where Pale Lanterns Sleep']);
   assert.ok([...tableConfig.groups[0].tracks].every((track) => !('sectionTitle' in track)));
 });
 

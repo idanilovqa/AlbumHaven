@@ -1466,7 +1466,7 @@ def _run_0410_twice(connection):
 
 def test_0410_requeues_albums_with_file_name_evidence_once_and_never_an_owners_choice(monkeypatch):
     # File names are read per file now: each album with file-name evidence whose decision is not
-    # the owner's has its artist's job queued once.
+    # manual has its artist's job queued once.
     setup_url, _repository, ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
@@ -1534,7 +1534,7 @@ def test_0410_requeues_copy_albums_once_and_a_change_of_copy_marks_its_artist_ag
             "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, signals,"
             " decision_source, matcher_version, observed_at, diagnostic)"
             " values (%s, 'rel-harbor', 'unresolved', '{}', 'automatic', 6, %s, 'duplicate')", (library_id, NOW))
-        # Today's copies: cedar (automatic), else (the owner's choice), loose (no artist); none is a plain album.
+        # Today's copies: cedar (automatic), else (a manual choice), loose (no artist); none is a plain album.
         for album_id in (albums["cedar"], albums["else"], loose):
             connection.execute("update library.local_albums set metadata = jsonb_set(metadata, '{stray_duplicate_of}', %s)"
                                " where id = %s", (copy, album_id))
@@ -1557,4 +1557,4 @@ def test_0410_requeues_copy_albums_once_and_a_change_of_copy_marks_its_artist_ag
                            " where id = %s", (copy, albums["none"]))
         connection.commit()
         assert jobs(connection) == [("album", loose, "copy_album"), ("artist", ids["amber"], "copy_album"),
-                                    ("artist", ids["unmatched"], "copy_album")], "never the owner's choice"
+                                    ("artist", ids["unmatched"], "copy_album")], "never a manual choice"

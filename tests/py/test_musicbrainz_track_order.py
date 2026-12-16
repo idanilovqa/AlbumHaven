@@ -17,9 +17,9 @@ GROUP = "7c5e1b8a-0d2f-4a7e-9b1c-000000000001"
 CHOSEN = "7c5e1b8a-0d2f-4a7e-9b1c-0000000000a1"
 EXACT = "7c5e1b8a-0d2f-4a7e-9b1c-0000000000a2"
 OTHER = "7c5e1b8a-0d2f-4a7e-9b1c-0000000000a3"
-TITLES = ["The Book of Heavy Metal", "Into the Fire", "Let Me Out", "Crusaders' Anthem", "No Way",
-          "The Sledge", "M.O.D.", "Unbreakable Chain", "Tired", "Chasing the Dragon", "The Mirror",
-          "Only for the Night"]
+TITLES = ["The Book of Tin Lanterns", "Into the Lantern", "Let Me Drift", "Wanderers' Anthem", "No Harbour",
+          "The Anvil Song", "T.I.D.E.", "Unbroken Rope", "Weary", "Chasing the Comet", "The Glass Pond",
+          "Only for the Tide"]
 SECONDS = [262, 228, 251, 305, 219, 244, 237, 268, 276, 233, 290, 315]
 
 
@@ -34,7 +34,7 @@ def _local(order=range(12), titles=TITLES):
             for number, index in enumerate(order, start=1)]
 
 
-def _release(release_id, order=range(12), titles=TITLES, title="The Book of Heavy Metal", status="Official"):
+def _release(release_id, order=range(12), titles=TITLES, title="The Book of Tin Lanterns", status="Official"):
     return {"id": release_id, "title": title, "status": status, "release_group_id": GROUP, "artist_credit": [], "media": [{
         "position": 1, "title": None, "track_count": 12,
         "tracks": [{"position": number, "title": titles[index], "length": SECONDS[index] * 1000, "artist_credit": []}
@@ -50,7 +50,7 @@ def _two_discs(release_id):
     return release
 
 
-# MusicBrainz lists "Only for the Night" before "The Mirror"; the local files the reverse.
+# MusicBrainz lists "Only for the Tide" before "The Glass Pond"; the local files the reverse.
 SWAPPED = [*range(10), 11, 10]
 
 
@@ -83,7 +83,7 @@ def test_dream_evil_the_mirror_pairs_by_content_not_by_position():
 
 
 def test_duration_pairs_a_track_whose_title_differs_when_it_is_unambiguous():
-    titles = TITLES[:10] + ["Track 11", "Only for the Night"]
+    titles = TITLES[:10] + ["Track 11", "Only for the Tide"]
     paired = pair_tracks(_local(titles=titles), _release(CHOSEN, SWAPPED))
     assert paired["quality"] == "reordered"
     assert {"disc_number": 1, "track_number": 11, "release_disc": 1, "release_position": 12} in [
@@ -109,7 +109,7 @@ def test_leftovers_that_each_fit_within_3_seconds_pair_in_order():
 
 
 def test_a_title_mismatch_with_no_duration_within_tolerance_stays_unpaired_and_keeps_its_certain_pairs():
-    local = _local(titles=TITLES[:10] + ["Unknown", "Only for the Night"])
+    local = _local(titles=TITLES[:10] + ["Unknown", "Only for the Tide"])
     local[10]["duration_seconds"] = 100
     paired = pair_tracks(local, _release(CHOSEN))
     assert (paired["quality"], paired["unpaired"]) == ("order_exact", [10])
@@ -118,9 +118,9 @@ def test_a_title_mismatch_with_no_duration_within_tolerance_stays_unpaired_and_k
 
 
 def test_a_near_title_pairs_its_mutual_best_leftover_where_a_title_pairs_length_agrees():
-    # "Sledge" names "The Sledge"; "Chasing Dragons" is "Chasing the Dragon" reworded. Both files run
+    # "Anvil Song" names "The Anvil Song"; "Chasing Comets" is "Chasing the Comet" reworded. Both files run
     # 5 s long: past a length-only fit, within a title pair's 3 %.
-    titles = TITLES[:5] + ["Sledge"] + TITLES[6:9] + ["Chasing Dragons"] + TITLES[10:]
+    titles = TITLES[:5] + ["Anvil Song"] + TITLES[6:9] + ["Chasing Comets"] + TITLES[10:]
     local = [{**track, "duration_seconds": track["duration_seconds"] + (5 if index in (5, 9) else 0)}
              for index, track in enumerate(_local(titles=titles))]
     assert pair_tracks(local, _release(CHOSEN))["quality"] == "order_exact"
@@ -130,14 +130,14 @@ def test_a_near_title_pairs_its_mutual_best_leftover_where_a_title_pairs_length_
 
 
 def test_a_near_title_never_pairs_another_part_number():
-    titles = [*TITLES[:11], "Only for the Night Part III"]
-    remote = [*TITLES[:11], "Only for the Night Part I"]
+    titles = [*TITLES[:11], "Only for the Tide Part III"]
+    remote = [*TITLES[:11], "Only for the Tide Part I"]
     local = [{**track, "duration_seconds": track["duration_seconds"] + (5 if index == 11 else 0)}
              for index, track in enumerate(_local(titles=titles))]
     paired = pair_tracks(local, _release(CHOSEN, titles=remote))
     assert (paired["quality"], paired["unpaired"]) == ("order_exact", [11])
     # The same part number in another spelling is the same song.
-    local[11]["title"] = "Only for the Night, Pt. 1"
+    local[11]["title"] = "Only for the Tide, Pt. 1"
     assert pair_tracks(local, _release(CHOSEN, titles=remote))["quality"] == "order_exact"
 
 
@@ -158,7 +158,7 @@ class _Mirror:
         self.calls.append((method, *args))
         if method == "lookup_release_group":
             return {"classification": "complete", "release_group": {
-                "id": GROUP, "title": "The Book of Heavy Metal", "first_release_date": self._group_date}}
+                "id": GROUP, "title": "The Book of Tin Lanterns", "first_release_date": self._group_date}}
         if method == "release_group_editions":
             return {"classification": "complete", "releases": self._editions}
         if method == "lookup_release_transliteration":
@@ -169,7 +169,7 @@ class _Mirror:
         raise AssertionError(method)
 
 
-def _decide(local, chosen, editions, tracklists, *, remaining=100, title="The Book of Heavy Metal", year=None,
+def _decide(local, chosen, editions, tracklists, *, remaining=100, title="The Book of Tin Lanterns", year=None,
             names=(), disc_position=None, group_date=None, translates=()):
     result = {"local_album_id": 1, "local_title": title, "state": "release",
               "release_group_mbid": GROUP, "release_mbid": CHOSEN, "disc_position": disc_position, "signals": [],
@@ -180,7 +180,7 @@ def _decide(local, chosen, editions, tracklists, *, remaining=100, title="The Bo
     return outcome["albums"][0], mirror.calls, outcome["releases"]
 
 
-def _edition(release_id, count=12, date="2004", title="The Book of Heavy Metal", order=range(12), titles=TITLES,
+def _edition(release_id, count=12, date="2004", title="The Book of Tin Lanterns", order=range(12), titles=TITLES,
              credit=()):
     """A release as the group browse lists it: its audio tracks with lengths and recordings."""
     tracks = [{"position": number, "title": titles[index], "length": SECONDS[index] * 1000,
@@ -193,7 +193,7 @@ def _edition(release_id, count=12, date="2004", title="The Book of Heavy Metal",
 
 
 # A Japanese edition's title: its own script, then the original after "=".
-JAPANESE_TITLE = "ブック・オブ・ヘヴィ・メタル = The Book of Heavy Metal"
+JAPANESE_TITLE = "ブック・オブ・ティン・ランタン = The Book of Tin Lanterns"
 SECOND = "7c5e1b8a-0d2f-4a7e-9b1c-0000000000a4"
 
 
@@ -232,13 +232,13 @@ def test_among_reordered_editions_the_latin_title_wins_for_a_latin_album():
 
 def test_an_album_titled_in_another_script_keeps_its_own_scripts_edition_at_no_extra_request():
     result, calls, _releases = _decide(_local(), _release(CHOSEN, title=JAPANESE_TITLE), [_edition(SECOND)],
-                                       {SECOND: _release(SECOND)}, title="ブック・オブ・ヘヴィ・メタル")
+                                       {SECOND: _release(SECOND)}, title="ブック・オブ・ティン・ランタン")
     assert result["release_mbid"] == CHOSEN
     assert [call[0] for call in calls] == ["lookup_release_group", "release_group_editions"]
 
 
 def test_the_album_title_decides_the_script_not_a_track_title_in_another_one():
-    titles = ["The Book of Heavy Metal (鋼の書)", *TITLES[1:]]
+    titles = ["The Book of Tin Lanterns (錫の書)", *TITLES[1:]]
     result, _calls, _releases = _decide(
         _local(titles=titles), _release(CHOSEN, titles=titles, title=JAPANESE_TITLE),
         [_edition(CHOSEN, title=JAPANESE_TITLE, titles=titles), _edition(EXACT, titles=titles)],
@@ -291,7 +291,7 @@ def test_a_spent_budget_keeps_the_first_choice():
 def test_an_ambiguous_album_stores_its_certain_pairs_and_the_note():
     # The first two files are swapped, and the last file's title and length are another song's:
     # beside a moved pair, the leftover can't be placed.
-    local = _local([1, 0, *range(2, 10), 11, 10], titles=TITLES[:10] + ["Unknown", "Only for the Night"])
+    local = _local([1, 0, *range(2, 10), 11, 10], titles=TITLES[:10] + ["Unknown", "Only for the Tide"])
     local[11]["duration_seconds"] = 100
     result, _calls, _releases = _decide(local, _release(CHOSEN), [_edition(CHOSEN)], {})
     edition = result["edition"]
@@ -320,12 +320,12 @@ def test_the_edition_browse_counts_audio_tracks_only():
 
     def get_json(url, _agent):
         assert "release-group=" in url and "inc=media" in url
-        return {"releases": [{"id": EXACT, "title": "The Book of Heavy Metal", "date": "2004-05-03", "media": [
+        return {"releases": [{"id": EXACT, "title": "The Book of Tin Lanterns", "date": "2004-05-03", "media": [
             {"format": "CD", "track-count": 12}, {"format": "DVD-Video", "track-count": 5}]}]}, {"status": "network"}
 
     client = MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)
     assert client.release_group_editions(GROUP)["releases"] == [
-        {"id": EXACT, "date": "2004-05-03", "track_count": 12, "title": "The Book of Heavy Metal", "artist_credit": [],
+        {"id": EXACT, "date": "2004-05-03", "track_count": 12, "title": "The Book of Tin Lanterns", "artist_credit": [],
          "media": [{"position": 0, "tracks": []}]}]
 
 
@@ -381,17 +381,17 @@ def test_a_reordered_album_takes_track_artists_through_its_stored_pairing():
     pairing = pair_tracks(_local(), release)["pairing"]
     shown = {item["track_number"]: item["artist"]
              for item in display_track_artists(_lost(_local()), release, pairing=pairing)}
-    assert (shown[11], shown[12]) == ("Singer of The Mirror", "Singer of Only for the Night")
+    assert (shown[11], shown[12]) == ("Singer of The Glass Pond", "Singer of Only for the Tide")
 
 
 def test_a_paired_track_whose_title_differs_still_takes_its_partners_artist():
     from music_app.services.musicbrainz_release_identity import display_track_artists
 
-    local = _lost(_local(titles=TITLES[:10] + ["Track 11", "Only for the Night"]))
+    local = _lost(_local(titles=TITLES[:10] + ["Track 11", "Only for the Tide"]))
     release = _credited(_release(CHOSEN, SWAPPED))
     pairing = pair_tracks(local, release)["pairing"]
     shown = {item["track_number"]: item["artist"] for item in display_track_artists(local, release, pairing=pairing)}
-    assert shown[11] == "Singer of The Mirror"
+    assert shown[11] == "Singer of The Glass Pond"
 
 
 def test_without_a_pairing_only_a_same_position_track_with_an_agreeing_title_is_used():
@@ -401,14 +401,14 @@ def test_without_a_pairing_only_a_same_position_track_with_an_agreeing_title_is_
     shown = {item["track_number"]: item["artist"] for item in display_track_artists(_lost(_local()), release)}
     # Positions 11 and 12 hold the other title: no credit rather than the wrong one.
     assert 11 not in shown and 12 not in shown
-    assert shown[1] == "Singer of The Book of Heavy Metal"
+    assert shown[1] == "Singer of The Book of Tin Lanterns"
 
 
 def test_the_edition_choice_hands_its_pairing_to_the_track_artists():
     release = _credited(_release(CHOSEN, SWAPPED))
     result, _calls, _releases = _decide(_lost(_local()), release, [_edition(CHOSEN)], {})
     shown = {item["track_number"]: item["artist"] for item in result["track_artists"]}
-    assert shown[11] == "Singer of The Mirror"
+    assert shown[11] == "Singer of The Glass Pond"
 
 
 def test_a_group_browse_reaches_the_edition_past_the_25th():
@@ -558,7 +558,7 @@ def test_a_title_pair_whose_length_fits_no_track_stays_unpaired():
 
 
 def test_a_misnamed_track_fitting_two_lengths_is_ambiguous():
-    local, release = _local(titles=TITLES[:4] + ["Let Me Out"] + TITLES[5:]), _release(CHOSEN)
+    local, release = _local(titles=TITLES[:4] + ["Let Me Drift"] + TITLES[5:]), _release(CHOSEN)
     for index in (4, 2):
         release["media"][0]["tracks"][index]["length"] = 219_000
     local[2]["duration_seconds"] = 251
@@ -582,7 +582,7 @@ def test_part_markers_agree_in_any_form_and_numeral():
     assert not same_track_title("Barque Of Millions (Amduat), Pt.2", "Barque of Millions (Amduat pt. III)")
     # A part spelled out, its subtitle in brackets or after a colon.
     assert same_track_title("Harborline, Part One (Lift)", "Harborline, Part 1: Lift")
-    assert same_track_title("Harborline, Part Four (North Star)", "Harborline, Pt. IV: North Star")
+    assert same_track_title("Harborline, Part Four (Northern Lamp)", "Harborline, Pt. IV: Northern Lamp")
     assert not same_track_title("Harborline, Part One (Lift)", "Harborline, Part 2: Lift")
     # A digit may follow the marker directly ("pt1"); a letter never does ("Parti", "Party").
     assert same_track_title("Harborline, pt1", "Harborline, Part 1")
@@ -592,11 +592,11 @@ def test_part_markers_agree_in_any_form_and_numeral():
 
 
 def test_a_track_whose_title_loosely_names_another_track_never_pairs_by_length_alone():
-    # Local "Crusaders' Anthem, Pt.2" has the length of release track 5 ("Farewell"), but its
+    # Local "Wanderers' Anthem, Pt.2" has the length of release track 5 ("Farewell"), but its
     # title is a part of release track 4's song: it is another song, never paired by length.
-    titles = TITLES[:3] + ["Crusaders' Anthem (pt. I)", "Farewell"] + TITLES[5:]
+    titles = TITLES[:3] + ["Wanderers' Anthem (pt. I)", "Farewell"] + TITLES[5:]
     local = _local(titles=titles)
-    local[4]["title"] = "Crusaders' Anthem, Pt.2"
+    local[4]["title"] = "Wanderers' Anthem, Pt.2"
     assert pair_tracks(local, _release(CHOSEN, titles=titles))["unpaired"] == [4]
     local[4]["title"] = "Track 5"
     assert pair_tracks(local, _release(CHOSEN, titles=titles))["quality"] == "order_exact", "no loose counterpart"
@@ -616,7 +616,7 @@ def test_lengths_consistently_offset_with_every_title_agreeing_pair_in_order_and
 
 # Among editions that fit equally well: local order, then the local title, credit and year -------
 
-def _credited_release(release_id, credit, title="The Book of Heavy Metal", order=range(12)):
+def _credited_release(release_id, credit, title="The Book of Tin Lanterns", order=range(12)):
     release = _release(release_id, order, title=title)
     release["artist_credit"] = [{"name": name, "artist_mbid": None, "join_phrase": ""} for name in credit]
     return release
@@ -673,8 +673,8 @@ def test_the_exactly_written_title_wins_over_one_equal_once_folded():
 
 def test_a_plain_titled_edition_replaces_a_special_edition_in_the_same_order():
     result, _calls, _releases = _decide(
-        _local(), _release(CHOSEN, SWAPPED, title="The Book of Heavy Metal (special edition)"),
-        [_edition(CHOSEN, order=SWAPPED, title="The Book of Heavy Metal (special edition)"),
+        _local(), _release(CHOSEN, SWAPPED, title="The Book of Tin Lanterns (special edition)"),
+        [_edition(CHOSEN, order=SWAPPED, title="The Book of Tin Lanterns (special edition)"),
          _edition(EXACT, order=SWAPPED)], {EXACT: _release(EXACT, SWAPPED)})
     assert (result["release_mbid"], result["edition"]["match_quality"]) == (EXACT, "reordered")
 
@@ -689,22 +689,22 @@ def test_one_disc_of_a_larger_release_keeps_its_release():
 # The release group's editions, stored once per group -----------------------------------
 
 def test_the_group_browse_is_kept_once_per_group_with_titles_credits_and_track_titles_by_recording():
-    renamed = _edition(OTHER, title="Heavy Metal Book", credit=["Vela", "Guest"])
+    renamed = _edition(OTHER, title="Tin Lantern Book", credit=["Vela", "Guest"])
     renamed["artist_credit"][0]["join_phrase"] = " & "
-    result = {"local_album_id": 1, "local_title": "The Book of Heavy Metal", "state": "release",
+    result = {"local_album_id": 1, "local_title": "The Book of Tin Lanterns", "state": "release",
               "release_group_mbid": GROUP, "release_mbid": CHOSEN, "disc_position": None, "signals": [],
               "diagnostic": None}
     twin = {**result, "local_album_id": 2}
     mirror = _Mirror([_edition(CHOSEN, credit=["Vela"]), renamed], {})
-    album = {"id": 1, "title": "The Book of Heavy Metal", "tracks": _local()}
+    album = {"id": 1, "title": "The Book of Tin Lanterns", "tracks": _local()}
     outcome = _complete([album, {**album, "id": 2}], [result, twin], mirror, {CHOSEN: _release(CHOSEN)})
     assert [call[0] for call in mirror.calls].count("release_group_editions") == 1, "one browse for both albums"
     [first, second] = outcome["group_editions"][GROUP]
-    assert (first["release_mbid"], first["title"], second["title"]) == (CHOSEN, "The Book of Heavy Metal",
-                                                                      "Heavy Metal Book")
+    assert (first["release_mbid"], first["title"], second["title"]) == (CHOSEN, "The Book of Tin Lanterns",
+                                                                      "Tin Lantern Book")
     assert second["artist_credit"] == [{"name": "Vela", "artist_mbid": None, "join_phrase": " & "},
                                        {"name": "Guest", "artist_mbid": None, "join_phrase": ""}]
-    assert len(first["tracks"]) == 12 and first["tracks"]["1:2"] == ["rec-1", "Into the Fire"]
+    assert len(first["tracks"]) == 12 and first["tracks"]["1:2"] == ["rec-1", "Into the Lantern"]
     assert all(len(pair) == 2 for pair in second["tracks"].values()), "the recording and title only, no lengths"
 
 
@@ -738,7 +738,7 @@ class _BrowseClient:
 
 
 def _backfill_album(artist_id, release, name="Vela Fraternity"):
-    return {"id": artist_id, "artist_id": artist_id, "title": "The Book of Heavy Metal", "year": None,
+    return {"id": artist_id, "artist_id": artist_id, "title": "The Book of Tin Lanterns", "year": None,
             "tracks": _local(), "release_mbid": release, "local_name": name, "canonical_name": name}
 
 
@@ -804,7 +804,7 @@ def test_a_title_pair_holds_within_three_percent_of_its_length_while_length_alon
 def test_a_track_named_like_the_first_part_of_a_joined_release_track_pairs_with_it_when_shorter():
     # The release joins a hidden song to the last track ("… / Hidden Song"); the file holds the
     # first song only, so it is shorter.
-    titles = TITLES[:11] + ["Only for the Night / Hidden Song"]
+    titles = TITLES[:11] + ["Only for the Tide / Hidden Song"]
     release = _release(CHOSEN, titles=titles)
     release["media"][0]["tracks"][11]["length"] = (SECONDS[11] + 300) * 1000
     assert pair_tracks(_local(), release)["quality"] == "order_exact"
@@ -813,7 +813,7 @@ def test_a_track_named_like_the_first_part_of_a_joined_release_track_pairs_with_
     local[11]["duration_seconds"] = SECONDS[11] + 400
     assert pair_tracks(local, release)["unpaired"] == [11]
     # A file that has its own same-titled release track keeps it.
-    titles = TITLES[:10] + ["Only for the Night", "Only for the Night / Hidden Song"]
+    titles = TITLES[:10] + ["Only for the Tide", "Only for the Tide / Hidden Song"]
     release = _release(CHOSEN, titles=titles)
     release["media"][0]["tracks"][11]["length"] = (SECONDS[11] + 300) * 1000
     local = _local(titles=titles[:11] + ["Hidden Song"])
@@ -884,8 +884,8 @@ def test_among_equally_fitting_editions_the_earliest_is_chosen():
 def test_an_edition_of_the_groups_original_year_comes_before_the_albums_title_and_tag_year():
     result, _calls, _releases = _decide(
         _local(), _release(CHOSEN), [_edition(CHOSEN, date="2007"), _edition(SECOND, date="2004"),
-                                     _edition(EXACT, date="1998-03", title="Heavy Metal Book")],
-        {EXACT: _release(EXACT, title="Heavy Metal Book")}, year=2004, group_date="1998-03-01")
+                                     _edition(EXACT, date="1998-03", title="Tin Lantern Book")],
+        {EXACT: _release(EXACT, title="Tin Lantern Book")}, year=2004, group_date="1998-03-01")
     assert result["release_mbid"] == EXACT
 
 
@@ -895,8 +895,8 @@ def test_an_original_year_edition_never_outranks_a_better_fit_and_without_one_th
         {EXACT: _release(EXACT, SWAPPED)}, group_date="1998")[0]
     assert reordered["release_mbid"] == CHOSEN
     no_original = _decide(
-        _local(), _release(CHOSEN, title="Heavy Metal Book"),
-        [_edition(CHOSEN, date="2004", title="Heavy Metal Book"), _edition(EXACT, date="2007")],
+        _local(), _release(CHOSEN, title="Tin Lantern Book"),
+        [_edition(CHOSEN, date="2004", title="Tin Lantern Book"), _edition(EXACT, date="2007")],
         {EXACT: _release(EXACT)}, group_date="1998")[0]
     assert no_original["release_mbid"] == EXACT
 
@@ -1007,8 +1007,8 @@ def test_a_release_title_with_its_part_spelled_out_or_a_subtitle_is_the_same_son
 
 
 def test_an_exactly_titled_release_track_pairs_before_a_version_in_brackets():
-    titles = [*TITLES[:10], "The Mirror (12 Inch Version)", "The Mirror"]
-    local = _local(titles=[*TITLES[:10], "The Mirror", "The Mirror (12 Inch Version)"])
+    titles = [*TITLES[:10], "The Glass Pond (12 Inch Version)", "The Glass Pond"]
+    local = _local(titles=[*TITLES[:10], "The Glass Pond", "The Glass Pond (12 Inch Version)"])
     for track in local[10:]:
         track["duration_seconds"] = 290
     release = _release(CHOSEN, titles=titles)
@@ -1019,9 +1019,9 @@ def test_an_exactly_titled_release_track_pairs_before_a_version_in_brackets():
 
 
 def test_two_local_files_of_one_joined_release_track_pair_with_it_together():
-    # The release joins two songs as one track ("The Mirror / Only for the Night", 605 s); the
+    # The release joins two songs as one track ("The Glass Pond / Only for the Tide", 605 s); the
     # local files hold each (290 s, 315 s).
-    titles = [*TITLES[:10], "The Mirror / Only for the Night"]
+    titles = [*TITLES[:10], "The Glass Pond / Only for the Tide"]
     release = _release(CHOSEN, titles=titles + ["unused"])
     release["media"][0]["tracks"] = release["media"][0]["tracks"][:11]
     release["media"][0]["tracks"][10]["length"] = (290 + 315) * 1000
@@ -1032,7 +1032,7 @@ def test_two_local_files_of_one_joined_release_track_pair_with_it_together():
 
 def test_one_local_file_of_two_release_tracks_pairs_with_the_first_and_covers_the_second():
     local = _local()[:11]
-    local[10].update(title="The Mirror / Only for the Night", duration_seconds=290 + 315)
+    local[10].update(title="The Glass Pond / Only for the Tide", duration_seconds=290 + 315)
     paired = pair_tracks(local, _release(CHOSEN))
     assert paired["quality"] != "ambiguous" and paired["unpaired"] == []
 
@@ -1050,7 +1050,7 @@ def test_every_pair_is_recorded_with_its_length_difference_and_the_release_track
 
 
 def test_files_of_one_joined_release_track_are_merged_and_a_joined_file_is_split():
-    titles = [*TITLES[:10], "The Mirror / Only for the Night"]
+    titles = [*TITLES[:10], "The Glass Pond / Only for the Tide"]
     release = _release(CHOSEN, titles=titles + ["unused"])
     release["media"][0]["tracks"] = release["media"][0]["tracks"][:11]
     release["media"][0]["tracks"][10]["length"] = (290 + 315 + 4) * 1000
@@ -1059,7 +1059,7 @@ def test_files_of_one_joined_release_track_are_merged_and_a_joined_file_is_split
     assert paired["missing"] == []
 
     local = _local()[:11]
-    local[10].update(title="The Mirror / Only for the Night", duration_seconds=290 + 315)
+    local[10].update(title="The Glass Pond / Only for the Tide", duration_seconds=290 + 315)
     paired = pair_tracks(local, _release(CHOSEN))
     assert [(item["release_position"], item["joined"], item["length_delta_s"]) for item in paired["pairing"][10:]] \
         == [(11, "split", 0.0)]
@@ -1150,11 +1150,11 @@ def test_files_numbered_alphabetically_by_title_say_so():
 
 
 def test_title_tags_crossed_between_files_whose_audio_is_in_place_say_so():
-    # The Mirror and Only for the Night run 290 s and 296 s: each file's audio fits its own slot,
+    # The Glass Pond and Only for the Tide run 290 s and 296 s: each file's audio fits its own slot,
     # while its title names the other track (within a title pair's 3 %).
     release = _release(CHOSEN)
     release["media"][0]["tracks"][11]["length"] = 296_000
-    local = _local(titles=TITLES[:10] + ["Only for the Night", "The Mirror"])
+    local = _local(titles=TITLES[:10] + ["Only for the Tide", "The Glass Pond"])
     local[11]["duration_seconds"] = 296
     paired = pair_tracks(local, release)
     assert (paired["quality"], paired["cause"]) == ("reordered", "titles_on_wrong_files")
@@ -1173,9 +1173,9 @@ def test_the_decision_stores_why_a_reordered_album_differs():
 
 
 def test_a_song_on_two_discs_pairs_with_the_copy_at_its_own_place_before_a_closer_length():
-    # Disc 2 repeats "The Sledge" a second closer to the file's length; disc 1 holds it at track 6.
+    # Disc 2 repeats "The Anvil Song" a second closer to the file's length; disc 1 holds it at track 6.
     release = _two_discs(CHOSEN)
-    release["media"][1]["tracks"].append({"position": 7, "title": "The Sledge", "length": (SECONDS[5] + 1) * 1000,
+    release["media"][1]["tracks"].append({"position": 7, "title": "The Anvil Song", "length": (SECONDS[5] + 1) * 1000,
                                           "artist_credit": []})
     local = [{**track, "duration_seconds": track["duration_seconds"] + (1 if index == 5 else 0)}
              for index, track in enumerate(_local())]

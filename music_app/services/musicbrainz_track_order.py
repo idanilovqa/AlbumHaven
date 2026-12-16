@@ -175,8 +175,8 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
             continue
         agreeing = [other for other in others if other not in taken and length_agrees(index, other)]
         if agreeing:
-            # The same title, brackets and all, before a version in brackets ("Wild Frontier" before
-            # "Wild Frontier (12" Version)"); then the copy at the file's own disc and number (a song
+            # The same title, brackets and all, before a version in brackets ("Glass Harbour" before
+            # "Glass Harbour (12" Version)"); then the copy at the file's own disc and number (a song
             # a release repeats on another disc); then the closest length and place.
             exact = fold(local_tracks[index].get("title"))
             place = (local_disc_number(local_tracks[index].get("disc_number"), untagged),

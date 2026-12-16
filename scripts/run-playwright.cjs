@@ -465,6 +465,39 @@ function runCommand(command, args, options = {}) {
   });
 }
 
+// runCommand's result shape, without blocking the event loop while the command runs.
+function runCommandAsync(command, args, options = {}) {
+  const { timeout: timeoutMs, ...spawnOptions } = options;
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(command, args, { windowsHide: true, ...spawnOptions, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (error) {
+      resolve({ status: null, signal: null, stdout: '', stderr: '', error });
+      return;
+    }
+    let stdout = '';
+    let stderr = '';
+    let error = null;
+    let timer = null;
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('error', (spawnError) => { error = error || spawnError; });
+    if (timeoutMs) {
+      timer = setTimeout(() => {
+        error = error || Object.assign(new Error(`${path.basename(command)} timed out after ${timeoutMs} ms`), { code: 'ETIMEDOUT' });
+        child.kill();
+      }, timeoutMs);
+    }
+    child.on('close', (status, signal) => {
+      if (timer) clearTimeout(timer);
+      resolve({ status, signal, stdout, stderr, error });
+    });
+  });
+}
+
 function resolvePlaywrightSummaryExitCode(outputText) {
   const normalized = String(outputText || '');
   const lines = normalized.split(/\r?\n/);
@@ -2113,6 +2146,8 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       || (options.spawnFn ? (() => null) : readProcessCreationIdentity);
     const readProcessTreeIdentitiesFn = options.readProcessTreeIdentitiesFn
       || (options.spawnFn ? (() => []) : readProcessTreeIdentities);
+    const readCompletionProcessTreeIdentitiesFn = options.readProcessTreeIdentitiesFn
+      || (options.spawnFn ? (() => []) : readProcessTreeIdentitiesAsync);
     const setTimeoutFn = options.setTimeoutFn || setTimeout;
     const clearTimeoutFn = options.clearTimeoutFn || clearTimeout;
     const nowFn = options.nowFn || Date.now;
@@ -2391,6 +2426,8 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       }
       reporterFinalizing = true;
       settlementState = 'reporter-finalizing';
+      // A pending port-owner capture can still record a reclaim error checked below.
+      if (managedPorts.length > 0 && pendingCompletionSnapshots > 0) await completionSnapshots;
       if (
         !servesRealApp
         && isDefaultIsolatedLibraryConfig(passthroughArgv)
@@ -2484,6 +2521,10 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
           if (reporterFinalizing || settlementState === 'settled') {
             return;
           }
+          if (pendingCompletionSnapshots > 0) await completionSnapshots;
+          if (reporterFinalizing || settlementState === 'settled') {
+            return;
+          }
           childProcessError = childProcessError
             || new Error(
               authoritativeFinalObserved
@@ -2513,6 +2554,7 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       settlementState = 'reporter-cleanup';
       cleanupOutcome = 'in-progress';
       try {
+        if (pendingCompletionSnapshots > 0) await completionSnapshots;
         for (const launchRoot of managedLaunchRootsByPid.values()) {
           if (launchRoot.pid === child.pid) {
             continue;
@@ -2567,17 +2609,47 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       }
     };
 
-    const snapshotManagedRunProcessOwners = () => {
-      try {
-        const processOwners = readProcessTreeIdentitiesFn(child.pid);
-        if (Array.isArray(processOwners) && processOwners.length > 0) {
-          managedRunProcessOwners = processOwners;
-        }
-      } catch (_error) {
-        // Preserve an earlier authenticated lifecycle snapshot if the child is already exiting.
+    // Completion snapshots start at once but never block the output relay: the real
+    // snapshot is asynchronous. Owners are applied in the order the snapshots started, and
+    // whatever reads them (cleanup, the finalization diagnostic, the final decision) waits
+    // for pending ones first.
+    let completionSnapshots = Promise.resolve();
+    let pendingCompletionSnapshots = 0;
+    const applyCompletionSnapshot = (processOwners, captureServiceOwners) => {
+      // An empty or failed snapshot keeps the earlier one: the child may already be exiting.
+      if (Array.isArray(processOwners) && processOwners.length > 0) {
+        managedRunProcessOwners = processOwners;
+      }
+      if (captureServiceOwners) {
+        snapshotManagedServiceOwners();
       }
     };
-
+    const queueCompletionSnapshot = ({ captureServiceOwners = false } = {}) => {
+      let processOwners = null;
+      try {
+        processOwners = readCompletionProcessTreeIdentitiesFn(child.pid);
+      } catch (_error) {
+        processOwners = null;
+      }
+      if (pendingCompletionSnapshots === 0 && typeof processOwners?.then !== 'function') {
+        applyCompletionSnapshot(processOwners, captureServiceOwners);
+        return;
+      }
+      pendingCompletionSnapshots += 1;
+      const previousSnapshots = completionSnapshots;
+      completionSnapshots = (async () => {
+        await previousSnapshots;
+        let settledOwners = null;
+        try {
+          settledOwners = await processOwners;
+        } catch (_error) {
+          settledOwners = null;
+        }
+        applyCompletionSnapshot(settledOwners, captureServiceOwners);
+      })().finally(() => {
+        pendingCompletionSnapshots -= 1;
+      });
+    };
     const snapshotManagedServiceOwners = () => {
       const managedRunOwnersByPid = new Map(managedRunProcessOwners.map((owner) => [owner.pid, owner]));
       const resolveLaunchRoot = (portOwner) => {
@@ -2664,7 +2736,7 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       }
       reporterFailureLatched = true;
       terminalCollectionFailureObserved = true;
-      snapshotManagedRunProcessOwners();
+      queueCompletionSnapshot();
       if (hardTimeoutTimer) {
         clearTimeoutFn(hardTimeoutTimer);
         hardTimeoutTimer = null;
@@ -2753,10 +2825,10 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
         : testsCompleteObserved || authoritativeFinalObserved;
       if (completionAlreadyObserved) return;
       completionPhaseStartedAt = nowFn();
-      snapshotManagedRunProcessOwners();
-      if (completionSignal.phase === 'tests-complete' && !testsCompleteObserved) {
+      const firstTestsComplete = completionSignal.phase === 'tests-complete' && !testsCompleteObserved;
+      queueCompletionSnapshot({ captureServiceOwners: firstTestsComplete });
+      if (firstTestsComplete) {
         testsCompleteObserved = true;
-        snapshotManagedServiceOwners();
         scheduleCrashpadOrphanRelease();
       }
       if (!completionGraceTimer) {
@@ -3139,8 +3211,7 @@ function readProcessCreationIdentity(pid, options = {}) {
   return String(result.stdout || '').trim() || null;
 }
 
-function readProcessTreeIdentities(rootPid, options = {}) {
-  const runCommandFn = options.runCommandFn || runCommand;
+function processTreeSnapshotCommand(rootPid, options = {}) {
   const maxDepth = Number(options.maxDepth || WINDOWS_PROCESS_TREE_MAX_DEPTH);
   const maxProcesses = Number(options.maxProcesses || WINDOWS_PROCESS_TREE_MAX_PROCESSES);
   const powershellCommand = [
@@ -3245,11 +3316,14 @@ function readProcessTreeIdentities(rootPid, options = {}) {
     '}',
     'ConvertTo-Json -InputObject $records -Compress',
   ].join('\n');
-  const result = runCommandFn(
+  return [
     'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
     ['-Command', powershellCommand],
     { stdio: 'pipe', windowsHide: true, ...(options.timeoutMs ? { timeout: options.timeoutMs } : {}) },
-  );
+  ];
+}
+
+function parseProcessTreeSnapshotResult(rootPid, result) {
   if (result.error) {
     throw result.error;
   }
@@ -3257,6 +3331,23 @@ function readProcessTreeIdentities(rootPid, options = {}) {
     throw new Error(`Failed to snapshot process tree ${rootPid}: ${String(result.stderr || '').trim()}`);
   }
   return parseProcessTreeIdentityRecords(result.stdout);
+}
+
+function readProcessTreeIdentities(rootPid, options = {}) {
+  const runCommandFn = options.runCommandFn || runCommand;
+  return parseProcessTreeSnapshotResult(rootPid, runCommandFn(...processTreeSnapshotCommand(rootPid, options)));
+}
+
+// For the run's completion snapshots: PowerShell can take seconds to start on a busy
+// Windows host, and a synchronous snapshot there stops the wrapper relaying Playwright's
+// output and firing its own deadlines.
+async function readProcessTreeIdentitiesAsync(rootPid, options = {}) {
+  const runCommandFn = options.runCommandFn || runCommandAsync;
+  const command = processTreeSnapshotCommand(rootPid, {
+    timeoutMs: PROCESS_TREE_STOP_TIMEOUT_MS,
+    ...options,
+  });
+  return parseProcessTreeSnapshotResult(rootPid, await runCommandFn(...command));
 }
 
 // Every Chrome crashpad handler with its command line, creation identity, and whether
@@ -4108,6 +4199,8 @@ module.exports = {
     readPortOwningProcessIdentities,
     readProcessCreationIdentity,
     readProcessTreeIdentities,
+    readProcessTreeIdentitiesAsync,
+    runCommandAsync,
     readCrashpadHandlers,
     releaseOrphanedCrashpadHandlers,
     reclaimPort,

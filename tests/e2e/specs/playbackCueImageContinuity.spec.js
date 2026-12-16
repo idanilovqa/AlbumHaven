@@ -2,6 +2,7 @@ import { expect, test } from '../support/baseFixtures.js';
 import { createWatchedCueAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
 import { startCpuLoad } from '../helpers/cpuLoad.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
+import { slowPlaybackReferences } from '../helpers/playbackResumeHelpers.js';
 import {
   defineStrictContinuityBudget,
   defineTimingBudget,
@@ -199,6 +200,74 @@ test('FTC-PLAYER-031 each track of a CUE album in one WAV image is heard within 
         await saveSeekbarMode('default');
       });
     } finally {
+      await globalPlayerActions.pauseIfPlaying();
+    }
+  });
+});
+
+// Hosted FTC-PLAYER-031 (2026-12-14 on): after a reload, Play on the restored, paused CUE track claimed
+// playback and showed Pause, but nothing was heard and its time stood still. The reloaded page opens the
+// song paused only once its segment reference comes back; a Play before then resumed a song with no stream.
+// Here that reference takes four seconds, so the Play always lands before the restored song opened.
+const RESTORED_REFERENCE_LATENCY_MS = 4000;
+
+test('FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place', { tag: '@area:playback' }, async ({
+  appBarActions,
+  context,
+  galleryActions,
+  globalPlayerActions,
+  managedAppLifecycle,
+  navigationPanelActions,
+  page,
+  playbackEvidence,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.setTimeout(5 * 60 * 1000);
+  await withCueAlbum({ appBarActions, context, galleryActions, managedAppLifecycle }, async () => {
+    await openCueAlbum({ galleryActions, navigationPanelActions, page, trackModalActions });
+    const title = TRACKS[1];
+    let played = null;
+    let savedSeconds = 0;
+    let slowReferences = null;
+    try {
+      await stepLogger.step(`Play ${title} for a few seconds, then pause it`, async () => {
+        const mark = await playbackEvidence.playbackMark();
+        const track = await trackModalActions.playTrackAt(1);
+        const evidence = await playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: track.path });
+        expect(evidence.nonZeroSamples).toBeGreaterThan(0);
+        await globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 3 });
+        await globalPlayerActions.pauseIfPlaying();
+        savedSeconds = (await globalPlayerActions.globalPlayer.readPlaybackTiming()).currentTime;
+        expect(savedSeconds).toBeGreaterThanOrEqual(3);
+        played = { path: track.path, trackTitle: title };
+      });
+
+      await stepLogger.step('Reload: the paused song is back, and Play before it opened is heard from its saved place', async () => {
+        await trackModalActions.closeIfOpen();
+        slowReferences = await slowPlaybackReferences(page, RESTORED_REFERENCE_LATENCY_MS);
+        await globalPlayerActions.reloadAndWaitForRestoredTrack(played, { paused: true });
+        await expect(globalPlayerActions.globalPlayer.title).toContainText(title);
+        await expect(globalPlayerActions.globalPlayer.playButton).toHaveAttribute('aria-label', 'Play');
+        // The press lands while the restored song is still waiting for its reference: nothing opened yet.
+        expect((await readGaplessPlaybackDiagnostics(page)).currentStreamId, 'the restored song has not opened').toBe(0);
+        const mark = await playbackEvidence.playbackMark();
+        await globalPlayerActions.resumeIfPaused();
+        const evidence = await playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: played.path });
+        expect(evidence.nonZeroSamples, 'the restored CUE track is heard').toBeGreaterThan(0);
+        expect(evidence.renderedFrameDelta).toBeGreaterThan(0);
+        // It goes on from where it was paused, not from the start (paused at 3 s or later)...
+        const heardAt = (await globalPlayerActions.globalPlayer.readPlaybackTiming()).currentTime;
+        expect(heardAt, 'heard from its saved place').toBeGreaterThanOrEqual(savedSeconds - 0.25);
+        await globalPlayerActions.waitForCurrentTrack(played);
+        await expect(globalPlayerActions.globalPlayer.title).toContainText(title);
+        await expect(globalPlayerActions.globalPlayer.playButton).toHaveAttribute('aria-label', 'Pause');
+        // ...and its time moves.
+        await globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: heardAt + 1 });
+        await expect(globalPlayerActions.globalPlayer.time).not.toHaveText(/^0:00\s*\//u);
+      });
+    } finally {
+      if (slowReferences) await slowReferences.dispose();
       await globalPlayerActions.pauseIfPlaying();
     }
   });

@@ -102,7 +102,7 @@ function createHarness({ shell = true, refs = null, respond = null, listen = fal
     getAndroidNativePlaybackClientId, start: startStreamingTrack, pause: pauseStreamingPlayback,
     resume: resumeStreamingPlayback, seek: seekStreamingPlayback, continuity: scheduleStreamingContinuity,
     setLoop: setStreamingLoop, stop: stopStreamingPlayback, snapshot: getStreamingPlaybackSnapshot,
-    native: androidNativePlayback };`, context);
+    opened: streamingPlaybackOpened, native: androidNativePlayback };`, context);
   if (listen) {
     vm.runInContext(`Object.assign(globalThis.api, { postPlaybackSession, canEmitPlaybackSessionSideEffects,
       releasePlaybackOwnership, getPlaybackClaimContext });`, context);
@@ -149,6 +149,15 @@ test('a negotiated native shell routes a start through one reference batch and a
   assert.equal(role.track, tracks[0]);
   assert.equal(api.snapshot().diagnostics.native, true);
   assert.equal(api.getAndroidNativePlaybackClientId(), handshakePayload.playback.clientId);
+});
+
+// A Play before Android holds the song's queue has nothing to resume: the player starts it afresh.
+test('Android is opened only once it holds the song\'s queue', async () => {
+  const { api } = createHarness();
+  await api.connectAndroidBridge();
+  assert.equal(api.opened(), false);
+  await api.start(tracks[0], { startSeconds: 0, autoplay: false });
+  assert.equal(api.opened(), true);
 });
 
 test('Android requests bounded references for pathless CUE queue items', async () => {

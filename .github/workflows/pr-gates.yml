@@ -23,7 +23,7 @@ permissions:
   contents: read
 
 env:
-  ALBUM_HAVEN_EXPECTED_FFMPEG_VERSION: 7.1-essentials_build-www.gyan.dev
+  ALBUM_HAVEN_EXPECTED_FFMPEG_VERSION: 9.0.2-essentials_build-www.gyan.dev
   # The job's own Postgres service: the one port-5432 target pytest may reach (tests/py/postgres_target_guard.py).
   ALBUM_HAVEN_CI_POSTGRES_SERVICE: 127.0.0.1:5432
 
@@ -207,6 +207,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           working-directory: apps/android-shell
           script: |
+            bash ../../scripts/ci/android-emulator-heap.sh 512m
             ./gradlew --no-daemon --console=plain connectedStableDebugAndroidTest connectedSandboxDebugAndroidTest -PalbumHavenDevOrigin=http://127.0.0.1:18765 -Pandroid.testInstrumentationRunnerArguments.class=org.albumhaven.shell.PlaybackNotificationTest,org.albumhaven.shell.NetworkChangePlaybackTest,org.albumhaven.shell.MediaStoreDownloadsTest,org.albumhaven.shell.ShellSmokeTest#outdatedWebViewFailsClosedWithoutLoadingTheSite,org.albumhaven.shell.BatteryPromptTest#androidsOwnQuestionSetsUnrestrictedOnAllowAndNothingOnDeny
             ./gradlew --no-daemon --console=plain :playback-engine:connectedDebugAndroidTest -PalbumHavenDevOrigin=http://127.0.0.1:18765
 
@@ -311,6 +312,8 @@ jobs:
         env:
           PLAYWRIGHT_BROWSER: chrome
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.handover_chrome.outputs.chrome-path }}
+          # A failed update case keeps its full logs and job state here.
+          UPDATE_E2E_REPORTS: ${{ runner.temp }}/reports/api-36-update
 
       # An emulator that ends mid-run leaves its own crash reports; its output is in the step's log, and
       # how its process ended (a signal, a crash, a kill) is in the runner's kernel log and journal.
@@ -334,6 +337,7 @@ jobs:
           path: |
             ${{ runner.temp }}/reports/api-29/
             ${{ runner.temp }}/reports/api-36-real-server/
+            ${{ runner.temp }}/reports/api-36-update/
             ${{ runner.temp }}/reports/emulator/
             ${{ runner.temp }}/real-server.log
             apps/android-shell/app/build/reports/androidTests/
@@ -607,9 +611,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Five shards: four ran 27 minutes each, with about 4 minutes of setup (PR Gates 46973386404), near the
-        # 30-minute step; five leave each about 19 minutes of tests.
-        shard: [1, 2, 3, 4, 5]
+        # Eight shards of three pytest workers each (owner-approved, 2026-12-15): run 49520644147 took at most
+        # 10.0 minutes a job and 7.1 a test step; a shard's three workers take its heavy units first.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      PYTEST_WORKERS: 3
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -672,7 +678,8 @@ jobs:
             -DatabaseSuffix "py_contract_${{ github.run_id }}_${{ github.run_attempt }}" `
             -StatePath "${{ runner.temp }}\album-haven-python-contract-postgres.state.json" `
             -AppPrivilegeMode Inherited `
-            -SkipFixtureLoad
+            -SkipFixtureLoad `
+            -TemplateDatabaseSuffix "py_${{ github.run_id }}_${{ github.run_attempt }}"
 
       - name: Write Python foundation version manifest
         env:
@@ -698,7 +705,123 @@ jobs:
           "ALBUM_HAVEN_APPEARANCE_VERIFY_SETUP_DATABASE_URL=$env:DATABASE_MIGRATOR_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "ALBUM_HAVEN_APPEARANCE_VERIFY_DATABASE_URL=$env:DATABASE_APP_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # These modules own cluster-wide fixture roles (including album_haven_app),
+      # so they get a disposable loopback cluster instead of the shared one.
+      - name: Provision disposable PostgreSQL cluster for dedicated empty-database tests
+        run: |
+          $root = "${{ runner.temp }}\album-haven-dedicated-postgres"
+          $port = 55433
+          $owner = 'pytest_dedicated_owner'
+          function New-Hex([int]$bytes) { -join ([Security.Cryptography.RandomNumberGenerator]::GetBytes($bytes) | ForEach-Object { $_.ToString('x2') }) }
+          $password = New-Hex 24
+          "::add-mask::$password"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $pwfile = Join-Path $root 'pwfile'
+          [IO.File]::WriteAllText($pwfile, $password, [Text.UTF8Encoding]::new($false))
+          try {
+            & "$env:PGBIN\initdb.exe" -D "$root\data" -U $owner --pwfile=$pwfile --auth=scram-sha-256 -E UTF8 --locale=C | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "initdb failed with exit code $LASTEXITCODE." }
+          } finally {
+            Remove-Item -LiteralPath $pwfile -Force
+          }
+          & "$env:PGBIN\pg_ctl.exe" -D "$root\data" -l "$root\server.log" -o "-p $port -c listen_addresses=127.0.0.1" -w start
+          if ($LASTEXITCODE -ne 0) { throw "pg_ctl start failed with exit code $LASTEXITCODE." }
+          $env:PGPASSWORD = $password
+          $targets = [ordered]@{
+            ALBUM_HAVEN_DUPLICATE_RETIREMENT_TEST_DATABASE = "pytest_duplicate_retirement_$(New-Hex 8)"
+            ALBUM_HAVEN_ORDERED_COVER_TEST_DATABASE = "pytest_ordered_cover_$(New-Hex 8)"
+            ALBUM_HAVEN_SELECTED_COVER_TEST_DATABASE = "pytest_ordered_cover_$(New-Hex 8)"
+            ALBUM_HAVEN_RULE_STATE_TEST_DATABASE = "pytest_rule_state_$(New-Hex 8)"
+          }
+          foreach ($entry in $targets.GetEnumerator()) {
+            & "$env:PGBIN\psql.exe" -X -w -q -h 127.0.0.1 -p $port -U $owner -d postgres -v ON_ERROR_STOP=1 -c "create database $($entry.Value) owner $owner"
+            if ($LASTEXITCODE -ne 0) { throw "Creating the database for $($entry.Key) failed." }
+            $target = [ordered]@{ host = '127.0.0.1'; port = $port; dbname = $entry.Value; user = $owner; password = $password }
+            "$($entry.Key)=$($target | ConvertTo-Json -Compress)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+
+      # Each pytest worker after the first gets a Postgres server of its own, as production has one Album
+      # Haven database per server: the lock table, the snapshot horizon, pg_locks and autovacuum are
+      # server-wide, so workers sharing one server would see each other. A base backup copies the service,
+      # with the migrated isolated and contract databases, once per worker; each copy starts on its own
+      # port. The worker's dedicated-test cluster (cluster-wide roles) is its own too. gw0 keeps the job's.
+      - name: Provision per-worker PostgreSQL servers for parallel Python tests
+        run: |
+          $workers = [int]$env:PYTEST_WORKERS
+          $directory = "${{ runner.temp }}\pytest-workers"
+          New-Item -ItemType Directory -Path $directory | Out-Null
+          "ALBUM_HAVEN_PYTEST_WORKER_ENV_DIR=$directory" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $servicePort = 5432
+          $serviceUrls = @(
+            'ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL', 'ALBUM_HAVEN_FAKE_E2E_DATABASE_URL',
+            'ALBUM_HAVEN_SCAN_PERFORMANCE_SETUP_DATABASE_URL', 'ALBUM_HAVEN_SCAN_PERFORMANCE_DATABASE_URL',
+            'ALBUM_HAVEN_POSTGRES_CONTRACT_DATABASE_URL', 'ALBUM_HAVEN_APPEARANCE_VERIFY_SETUP_DATABASE_URL',
+            'ALBUM_HAVEN_APPEARANCE_VERIFY_DATABASE_URL', 'DATABASE_MIGRATOR_URL', 'DATABASE_APP_URL',
+            'DATABASE_READONLY_URL', 'DATABASE_IMAGE_CLONER_URL'
+          )
+          $servicePgpass = @(Get-Content -LiteralPath $env:PGPASSFILE | Where-Object { $_ -like "127.0.0.1:${servicePort}:*" })
+          $dedicatedOwner = 'pytest_dedicated_owner'
+          function New-Hex([int]$bytes) { -join ([Security.Cryptography.RandomNumberGenerator]::GetBytes($bytes) | ForEach-Object { $_.ToString('x2') }) }
+          $adminSecret = [string]$env:POSTGRESQL_ADMIN_PASSWORD
+          if ([string]::IsNullOrWhiteSpace($adminSecret)) { $adminSecret = 'root' }
+          for ($worker = 1; $worker -lt $workers; $worker++) {
+            $port = 55440 + $worker
+            $root = "${{ runner.temp }}\album-haven-worker-postgres-w$worker"
+            New-Item -ItemType Directory -Path $root | Out-Null
+            $env:PGPASSWORD = $adminSecret
+            & "$env:PGBIN\pg_basebackup.exe" -h 127.0.0.1 -p $servicePort -U postgres -w -D "$root\data" -X stream -c fast
+            if ($LASTEXITCODE -ne 0) { throw "pg_basebackup for worker $worker failed with exit code $LASTEXITCODE." }
+            $env:PGPASSWORD = $null
+            # pg_ctl drops the Administrators group to start postgres; files this elevated shell wrote are the
+            # group's, so the runner's own account needs its own grant on the copy.
+            & icacls "$root" /grant "${env:USERNAME}:(OI)(CI)F" /T /Q | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Granting the worker $worker data directory failed." }
+            & "$env:PGBIN\pg_ctl.exe" -D "$root\data" -l "$root\server.log" -o "-p $port -c listen_addresses=127.0.0.1" -w start
+            if ($LASTEXITCODE -ne 0) {
+              Get-ChildItem -Path "$root\server.log", "$root\data\log" -File -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 40 }
+              throw "pg_ctl start for worker $worker failed with exit code $LASTEXITCODE."
+            }
+            [IO.File]::AppendAllLines($env:PGPASSFILE, [string[]]($servicePgpass | ForEach-Object { $_ -replace "^127\.0\.0\.1:${servicePort}:", "127.0.0.1:${port}:" }), [Text.UTF8Encoding]::new($false))
+            $values = [ordered]@{}
+            foreach ($name in $serviceUrls) {
+              $value = [Environment]::GetEnvironmentVariable($name)
+              if ($value) { $values[$name] = $value -replace "@127\.0\.0\.1:${servicePort}/", "@127.0.0.1:${port}/" }
+            }
+
+            $dedicatedRoot = "${{ runner.temp }}\album-haven-dedicated-postgres-w$worker"
+            $dedicatedPort = 55433 + $worker
+            $password = New-Hex 24
+            "::add-mask::$password"
+            New-Item -ItemType Directory -Path $dedicatedRoot | Out-Null
+            $pwfile = Join-Path $dedicatedRoot 'pwfile'
+            [IO.File]::WriteAllText($pwfile, $password, [Text.UTF8Encoding]::new($false))
+            try {
+              & "$env:PGBIN\initdb.exe" -D "$dedicatedRoot\data" -U $dedicatedOwner --pwfile=$pwfile --auth=scram-sha-256 -E UTF8 --locale=C | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "initdb failed with exit code $LASTEXITCODE." }
+            } finally {
+              Remove-Item -LiteralPath $pwfile -Force
+            }
+            & "$env:PGBIN\pg_ctl.exe" -D "$dedicatedRoot\data" -l "$dedicatedRoot\server.log" -o "-p $dedicatedPort -c listen_addresses=127.0.0.1" -w start
+            if ($LASTEXITCODE -ne 0) { throw "pg_ctl start failed with exit code $LASTEXITCODE." }
+            $env:PGPASSWORD = $password
+            foreach ($entry in ([ordered]@{
+              ALBUM_HAVEN_DUPLICATE_RETIREMENT_TEST_DATABASE = "pytest_duplicate_retirement_$(New-Hex 8)"
+              ALBUM_HAVEN_ORDERED_COVER_TEST_DATABASE = "pytest_ordered_cover_$(New-Hex 8)"
+              ALBUM_HAVEN_SELECTED_COVER_TEST_DATABASE = "pytest_ordered_cover_$(New-Hex 8)"
+              ALBUM_HAVEN_RULE_STATE_TEST_DATABASE = "pytest_rule_state_$(New-Hex 8)"
+            }).GetEnumerator()) {
+              & "$env:PGBIN\psql.exe" -X -w -q -h 127.0.0.1 -p $dedicatedPort -U $dedicatedOwner -d postgres -v ON_ERROR_STOP=1 -c "create database $($entry.Value) owner $dedicatedOwner"
+              if ($LASTEXITCODE -ne 0) { throw "Creating the database for $($entry.Key) failed." }
+              $values[$entry.Key] = ([ordered]@{ host = '127.0.0.1'; port = $dedicatedPort; dbname = $entry.Value; user = $dedicatedOwner; password = $password } | ConvertTo-Json -Compress)
+            }
+            $env:PGPASSWORD = $null
+            [IO.File]::WriteAllText("$directory\gw$worker.json", ($values | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+          }
+
+      # The inventory is the same on every shard of one commit; shard 1 checks it, and its
+      # failure fails test_python and with it the Cloud Verification Gate.
       - name: Collect Python test inventory
+        if: ${{ matrix.shard == 1 }}
         run: |
           python -m pytest --collect-only -q 2>&1 | Tee-Object -FilePath "${{ runner.temp }}\pytest-collection.txt"
           $collectionExitCode = $LASTEXITCODE
@@ -707,6 +830,7 @@ jobs:
           }
 
       - name: Validate Python test inventory
+        if: ${{ matrix.shard == 1 }}
         run: node scripts/ci/validate-foundation-gates.cjs --pytest-collection=${{ runner.temp }}\pytest-collection.txt
 
       # Each bounded-interaction contract records which test measured which id;
@@ -717,7 +841,7 @@ jobs:
           BOUNDED_INTERACTION_EVIDENCE: ${{ runner.temp }}\bounded-interactions-evidence.jsonl
         run: |
           $env:PGPASSWORD = $null
-          python -m pytest -q --junitxml="${{ runner.temp }}\pytest-results.xml" -vv --durations=20 -o faulthandler_timeout=60
+          python -m pytest -q --junitxml="${{ runner.temp }}\pytest-results.xml" -n $env:PYTEST_WORKERS --dist worksteal -vv --durations=20
 
       - name: Validate Python skip policy
         if: ${{ !cancelled() }}
@@ -750,6 +874,29 @@ jobs:
               -DatabaseSuffix "py_${{ github.run_id }}_${{ github.run_attempt }}" `
               -StatePath $statePath
           }
+
+      - name: Teardown disposable PostgreSQL cluster for dedicated empty-database tests
+        if: ${{ always() }}
+        run: |
+          $root = "${{ runner.temp }}\album-haven-dedicated-postgres"
+          if (Test-Path -LiteralPath "$root\data\postmaster.pid" -PathType Leaf) {
+            & "$env:PGBIN\pg_ctl.exe" -D "$root\data" -m fast -w stop
+          }
+          if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+
+      - name: Teardown per-worker PostgreSQL servers for parallel Python tests
+        if: ${{ always() }}
+        run: |
+          foreach ($filter in @('album-haven-worker-postgres-w*', 'album-haven-dedicated-postgres-w*')) {
+            Get-ChildItem -Path "${{ runner.temp }}" -Directory -Filter $filter -ErrorAction SilentlyContinue | ForEach-Object {
+              if (Test-Path -LiteralPath "$($_.FullName)\data\postmaster.pid" -PathType Leaf) {
+                & "$env:PGBIN\pg_ctl.exe" -D "$($_.FullName)\data" -m fast -w stop
+              }
+              Remove-Item -LiteralPath $_.FullName -Recurse -Force
+            }
+          }
+          $directory = "${{ runner.temp }}\pytest-workers"
+          if (Test-Path -LiteralPath $directory) { Remove-Item -LiteralPath $directory -Recurse -Force }
 
       - name: Remove combined Python test credentials
         if: ${{ always() }}
@@ -799,16 +946,22 @@ jobs:
       - name: Reject E2E production-path drift
         run: npm run check:e2e-production-parity
 
-  e2e_phase7_auth:
-    name: "E2E: Phase 7 Auth Lifecycle"
+  # P9-CI-051: the short auth suite runs in the admin suite's job instead of paying a job's setup of
+  # its own. Each suite keeps its own database, step, diagnostics artifact and gate result: the
+  # outputs report each suite's own outcome, under its own name, to the verification gates.
+  e2e_phase7:
+    name: "E2E: Phase 7 Auth and Admin"
     needs:
       - review_scope
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_phase7_auth == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && (needs.review_scope.outputs.run_phase7_auth == 'true' || needs.review_scope.outputs.run_phase7_admin == 'true') && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 40
+    outputs:
+      auth_result: ${{ steps.phase7_results.outputs.auth_result }}
+      admin_result: ${{ steps.phase7_results.outputs.admin_result }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -836,12 +989,14 @@ jobs:
           uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
 
       - name: Set up pinned Chrome
-        id: setup_phase7_auth_chrome
+        id: setup_phase7_chrome
         uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: "151.0.7922.138"
 
-      - name: Provision isolated PostgreSQL
+      - name: Provision isolated PostgreSQL for the auth suite
+        id: provision_phase7_auth
+        if: ${{ needs.review_scope.outputs.run_phase7_auth == 'true' }}
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
@@ -854,9 +1009,11 @@ jobs:
             -SkipFixtureLoad
 
       - name: Run Phase 7 auth lifecycle suite
+        id: phase7_auth
+        if: ${{ steps.provision_phase7_auth.outcome == 'success' }}
         env:
           PLAYWRIGHT_BROWSER: chrome
-          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_phase7_auth_chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_phase7_chrome.outputs.chrome-path }}
           FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
           FOCUSED_EXACT_CASES_JSON: ${{ needs.review_scope.outputs.focused_exact_cases_json }}
         run: |
@@ -872,7 +1029,7 @@ jobs:
           }
           npm run test:e2e:phase7:auth
 
-      - name: Teardown isolated PostgreSQL
+      - name: Teardown isolated PostgreSQL for the auth suite
         if: ${{ always() }}
         run: |
           $statePath = "${{ runner.temp }}\album-haven-phase7-auth.state.json"
@@ -887,7 +1044,7 @@ jobs:
           }
 
       - name: Upload Phase 7 auth diagnostics
-        if: ${{ failure() && !cancelled() }}
+        if: ${{ !cancelled() && (steps.provision_phase7_auth.outcome == 'failure' || steps.phase7_auth.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
         with:
           name: phase7-auth-debug-${{ github.run_attempt }}
@@ -895,49 +1052,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  e2e_phase7_admin:
-    name: "E2E: Phase 7 Admin Management"
-    needs:
-      - review_scope
-      - review_prerequisites
-      - pr_agent_review
-      - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_phase7_admin == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: windows-2025
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
-        with:
-          version: "0.13.13"
-          enable-cache: false
-
-      - name: Install dependencies
-        run: |
-          npm ci
-          uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
-
-      - name: Set up pinned Chrome
-        id: setup_phase7_admin_chrome
-        uses: browser-actions/setup-chrome@v2
-        with:
-          chrome-version: "151.0.7922.138"
-
-      - name: Provision isolated PostgreSQL
+      # The admin suite runs whatever the auth suite concluded, once the shared setup succeeded.
+      - name: Provision isolated PostgreSQL for the admin suite
+        id: provision_phase7_admin
+        if: ${{ !cancelled() && steps.setup_phase7_chrome.outcome == 'success' && needs.review_scope.outputs.run_phase7_admin == 'true' }}
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
@@ -950,9 +1068,11 @@ jobs:
             -SkipFixtureLoad
 
       - name: Run Phase 7 admin-management suite
+        id: phase7_admin
+        if: ${{ !cancelled() && steps.provision_phase7_admin.outcome == 'success' }}
         env:
           PLAYWRIGHT_BROWSER: chrome
-          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_phase7_admin_chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_phase7_chrome.outputs.chrome-path }}
           FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
           FOCUSED_EXACT_CASES_JSON: ${{ needs.review_scope.outputs.focused_exact_cases_json }}
         run: |
@@ -968,7 +1088,7 @@ jobs:
           }
           npm run test:e2e:phase7:admin
 
-      - name: Teardown isolated PostgreSQL
+      - name: Teardown isolated PostgreSQL for the admin suite
         if: ${{ always() }}
         run: |
           $statePath = "${{ runner.temp }}\album-haven-phase7-admin.state.json"
@@ -983,13 +1103,31 @@ jobs:
           }
 
       - name: Upload Phase 7 admin diagnostics
-        if: ${{ failure() && !cancelled() }}
+        if: ${{ !cancelled() && (steps.provision_phase7_admin.outcome == 'failure' || steps.phase7_admin.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
         with:
           name: phase7-admin-debug-${{ github.run_attempt }}
           path: test-results/playwright-artifacts/phase7-admin
           if-no-files-found: warn
           retention-days: 7
+
+      # Each suite's gate result is its own step's outcome, except that a passing suite fails with the
+      # job when the other suite's failure does not explain the job's failure (a failed teardown, say).
+      - name: Report Phase 7 suite results
+        id: phase7_results
+        if: ${{ always() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+          AUTH_OUTCOME: ${{ steps.phase7_auth.outcome }}
+          ADMIN_OUTCOME: ${{ steps.phase7_admin.outcome }}
+        run: |
+          function Get-SuiteResult([string]$Own, [string]$Other) {
+            if ($Own -eq 'success' -and $env:JOB_STATUS -ne 'success' -and $Other -ne 'failure') { return $env:JOB_STATUS }
+            if ($Own) { return $Own }
+            return 'skipped'
+          }
+          "auth_result=$(Get-SuiteResult $env:AUTH_OUTCOME $env:ADMIN_OUTCOME)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "admin_result=$(Get-SuiteResult $env:ADMIN_OUTCOME $env:AUTH_OUTCOME)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
   # Owner-approved (2026-11-29): the phone suites run on every pull request and gate the merge.
   e2e_mobile:
@@ -1312,9 +1450,9 @@ jobs:
     defaults:
       run:
         working-directory: ${{ github.workspace }}\album-haven-app
+    # Unthrottled: every performance job the plan has takes a runner at once.
     strategy:
       fail-fast: false
-      max-parallel: 4
       matrix:
         shard: ${{ fromJSON(needs.review_scope.outputs.performance_shards_json) }}
     steps:
@@ -1410,12 +1548,12 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
-      - name: Install Python dependencies
-        run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
-
       - name: Install artwork-diversity generator dependencies
         if: matrix.shard == 'gallery-artwork-diversity'
         run: python -m pip install -r "${{ github.workspace }}\album-haven-test-data\requirements.txt"
+
+      - name: Install Python dependencies
+        run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
 
       - name: Set up pinned performance Chrome for Testing
         id: setup_performance_chrome
@@ -2706,8 +2844,7 @@ jobs:
       - test_node_windows
       - test_python
       - e2e_production_parity
-      - e2e_phase7_auth
-      - e2e_phase7_admin
+      - e2e_phase7
       - e2e_mobile
       - e2e_functional
       - e2e_performance_ci
@@ -2735,8 +2872,9 @@ jobs:
           WINDOWS_RESULT: ${{ needs.test_node_windows.result }}
           PYTHON_RESULT: ${{ needs.test_python.result }}
           PRODUCTION_PARITY_RESULT: ${{ needs.e2e_production_parity.result }}
-          PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7_auth.result }}
-          PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7_admin.result }}
+          # One job runs both Phase 7 suites and reports each suite's own result.
+          PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7.outputs.auth_result || 'skipped' }}
+          PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7.outputs.admin_result || 'skipped' }}
           MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
@@ -2774,8 +2912,7 @@ jobs:
       - test_node_windows
       - test_python
       - e2e_production_parity
-      - e2e_phase7_auth
-      - e2e_phase7_admin
+      - e2e_phase7
       - e2e_mobile
       - e2e_functional
       - e2e_performance_ci
@@ -2816,7 +2953,12 @@ jobs:
             const input = {
               mode: "fork", pipelineMode: process.env.PIPELINE_MODE, reviewMode: process.env.REVIEW_MODE,
               changeClass: process.env.CHANGE_CLASS, selectedJobs: JSON.parse(process.env.SELECTED_JOBS_JSON || "null"),
-              jobResults: Object.fromEntries(Object.entries(needs).map(([job, { result }]) => [job, result])),
+              jobResults: {
+                ...Object.fromEntries(Object.entries(needs).map(([job, { result }]) => [job, result])),
+                // One job runs both Phase 7 suites and reports a result for each.
+                e2e_phase7_auth: needs.e2e_phase7.outputs.auth_result || "skipped",
+                e2e_phase7_admin: needs.e2e_phase7.outputs.admin_result || "skipped",
+              },
             };
             require("node:fs").writeFileSync(process.argv[1], JSON.stringify(input));
           ' "$RUNNER_TEMP/fork-gate-input.json"
@@ -2874,8 +3016,9 @@ jobs:
           WINDOWS_RESULT: ${{ needs.test_node_windows.result }}
           PYTHON_RESULT: ${{ needs.test_python.result }}
           PRODUCTION_PARITY_RESULT: ${{ needs.e2e_production_parity.result }}
-          PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7_auth.result }}
-          PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7_admin.result }}
+          # One job runs both Phase 7 suites and reports each suite's own result.
+          PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7.outputs.auth_result || 'skipped' }}
+          PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7.outputs.admin_result || 'skipped' }}
           MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}

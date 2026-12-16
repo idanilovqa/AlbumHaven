@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 
+from music_app.services import foreground_requests
 from music_app.services.cover_provider_deadline import (
     AutomaticCoverDeadlineExceeded,
     AutomaticCoverSearchFailed,
@@ -128,7 +129,14 @@ def _wait_for_service_slot(service: str, context: str) -> None:
     given back to the album's time limit; an album whose time is already up
     raises before it takes a turn that would push every later album back.
     A lookup the owner starts is not paced.
+
+    An automatic lookup first steps aside, briefly, for requests and playback starts in flight: its
+    parsing held the interpreter while a song started (Sandbox1, 2026-12-08). That wait is given back too.
     """
+    if automatic_cover_budget_active():
+        stepped_aside = foreground_requests.step_aside()
+        if stepped_aside > 0:
+            extend_automatic_cover_deadline(stepped_aside)
     interval = _SERVICE_REQUEST_INTERVAL_SECONDS.get(service)
     if not interval or not context.startswith(_PACED_REQUEST_CONTEXTS) or not automatic_cover_budget_active():
         return

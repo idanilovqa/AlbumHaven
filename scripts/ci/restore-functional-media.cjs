@@ -34,7 +34,7 @@ function sha256(filePath) {
   return hash.digest('hex');
 }
 
-function inventoryTree(root) {
+function inventoryTree(root, { hash = true } = {}) {
   const files = new Map();
   const directories = [];
   const canonicalPaths = new Set();
@@ -51,7 +51,7 @@ function inventoryTree(root) {
       }
       canonicalPaths.add(canonical);
       const absolutePath = path.join(directory, entry.name);
-      const stats = fs.lstatSync(absolutePath);
+      const stats = fs.lstatSync(absolutePath, { bigint: true });
       if (stats.isSymbolicLink()) {
         throw new Error(`functional media links are forbidden: ${relativePath}`);
       }
@@ -61,8 +61,11 @@ function inventoryTree(root) {
       } else if (stats.isFile()) {
         files.set(relativePath, {
           absolutePath,
-          size: stats.size,
-          sha256: sha256(absolutePath),
+          size: Number(stats.size),
+          // Kept exactly: the app's playback caches key a file by its size and modified time, so a restored
+          // file must keep both or the prepared cache rows go stale (P9-CI-033).
+          mtimeNs: stats.mtimeNs,
+          sha256: hash ? sha256(absolutePath) : null,
         });
       } else {
         throw new Error(`functional media entry type is forbidden: ${relativePath}`);
@@ -91,6 +94,30 @@ function pruneEmptyDirectories(root, directories) {
   }
 }
 
+function sameFile(left, right) {
+  return Boolean(left && right)
+    && left.size === right.size && left.mtimeNs === right.mtimeNs && left.sha256 === right.sha256;
+}
+
+// Gives a copied file its source's modified time. Windows copies keep it to the 100 ns; elsewhere it is
+// set again from the time in seconds, which a file system holds exactly only when the source's time came
+// the same way (or is whole). A time that still differs fails the restore rather than leave a file the
+// prepared cache rows no longer match.
+function keepModifiedTime(mtimeNs, destination) {
+  const modified = () => fs.statSync(destination, { bigint: true }).mtimeNs;
+  if (modified() === mtimeNs) return;
+  const seconds = Number(mtimeNs) / 1e9;
+  fs.utimesSync(destination, seconds, seconds);
+  if (modified() !== mtimeNs) {
+    throw new Error(`functional media copy did not keep the modified time: ${destination}`);
+  }
+}
+
+function copyWithModifiedTime(sourceFile, destination) {
+  fs.copyFileSync(sourceFile.absolutePath, destination);
+  keepModifiedTime(sourceFile.mtimeNs, destination);
+}
+
 function verifyMediaTree(sourceMediaRoot, writableMediaRoot) {
   const { sourceRoot, writableRoot } = assertMediaRoots(sourceMediaRoot, writableMediaRoot);
   const source = inventoryTree(sourceRoot);
@@ -99,10 +126,7 @@ function verifyMediaTree(sourceMediaRoot, writableMediaRoot) {
     throw new Error('functional writable media differs from the source file count');
   }
   for (const [relativePath, sourceFile] of source.files) {
-    const writableFile = writable.files.get(relativePath);
-    if (!writableFile
-      || writableFile.size !== sourceFile.size
-      || writableFile.sha256 !== sourceFile.sha256) {
+    if (!sameFile(writable.files.get(relativePath), sourceFile)) {
       throw new Error(`functional writable media differs: ${relativePath}`);
     }
   }
@@ -127,17 +151,14 @@ function restoreMediaTree({ sourceMediaRoot, writableMediaRoot }) {
     }
   }
   for (const [relativePath, sourceFile] of source.files) {
-    const writableFile = writable.files.get(relativePath);
-    if (writableFile
-      && writableFile.size === sourceFile.size
-      && writableFile.sha256 === sourceFile.sha256) {
+    if (sameFile(writable.files.get(relativePath), sourceFile)) {
       unchanged += 1;
       continue;
     }
     const destination = containedPath(writableRoot, relativePath);
     fs.mkdirSync(path.dirname(destination), { recursive: true });
     if (fs.existsSync(destination)) fs.chmodSync(destination, 0o666);
-    fs.copyFileSync(sourceFile.absolutePath, destination);
+    copyWithModifiedTime(sourceFile, destination);
     restored += 1;
     changed.push(relativePath);
   }
@@ -145,6 +166,28 @@ function restoreMediaTree({ sourceMediaRoot, writableMediaRoot }) {
   verifyMediaTree(sourceRoot, writableRoot);
   // Every restored or removed path, so the runner can check it against the invocation's ownership.
   return { restored, removed, unchanged, changed: changed.sort() };
+}
+
+// Copies the writable media, as one settled start left it, to a new source tree that restores of the
+// started golden image use (P9-CI-033). The target must not exist yet.
+function captureMediaTree({ writableMediaRoot, targetMediaRoot }) {
+  const writableRoot = path.resolve(String(writableMediaRoot || '').trim());
+  const targetRoot = path.resolve(String(targetMediaRoot || '').trim());
+  if (path.basename(targetRoot).toLowerCase() !== 'media'
+    || path.basename(path.dirname(writableRoot)).toLowerCase() !== 'shared') {
+    throw new Error('functional media capture needs the shared writable media and a new media target');
+  }
+  if (fs.existsSync(targetRoot)) throw new Error('functional media capture target already exists');
+  const relative = path.relative(writableRoot, targetRoot);
+  if (!relative.startsWith('..') && !path.isAbsolute(relative)) {
+    throw new Error('functional media capture target must not be inside the writable media');
+  }
+  fs.mkdirSync(path.dirname(targetRoot), { recursive: true });
+  fs.cpSync(writableRoot, targetRoot, { recursive: true, errorOnExist: true, verbatimSymlinks: true });
+  for (const [relativePath, file] of inventoryTree(writableRoot, { hash: false }).files) {
+    keepModifiedTime(file.mtimeNs, containedPath(targetRoot, relativePath));
+  }
+  return verifyMediaTree(targetRoot, writableRoot);
 }
 
 function argumentValue(argv, name) {
@@ -164,10 +207,16 @@ function main(argv = process.argv.slice(2)) {
     process.stdout.write(`${JSON.stringify(verifyMediaTree(sourceMediaRoot, writableMediaRoot))}\n`);
     return 0;
   }
-  throw new Error('functional media restore mode must be restore or verify');
+  if (mode === 'capture') {
+    const targetMediaRoot = argumentValue(argv, '--target-media-root');
+    process.stdout.write(`${JSON.stringify(captureMediaTree({ writableMediaRoot, targetMediaRoot }))}\n`);
+    return 0;
+  }
+  throw new Error('functional media restore mode must be restore, verify or capture');
 }
 
 module.exports = {
+  captureMediaTree,
   inventoryTree,
   restoreMediaTree,
   verifyMediaTree,

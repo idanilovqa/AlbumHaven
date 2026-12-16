@@ -212,12 +212,15 @@ def test_live_drain_applies_only_the_kept_intents(seeded_app, monkeypatch):
 def test_live_rules_route_lays_pending_intents_over_its_page_without_growing(seeded_app, monkeypatch):
     """6.5's overlay proof through the Rules route: with an Ignore stored, another pending and a pending Unignore of
     the stored one, the real route shows the pending ones as made. Its statements do not grow with the library."""
-    from music_app.services import ignored_repair_intents
+    from music_app.services import ignored_repair_intents, postgres_connections
     from tests.py.asgi_testing import decode_json, run_asgi_request
 
     seed, setup_url = seeded_app
     # The intents stay pending while the route reads them.
     monkeypatch.setattr(ignored_repair_intents, "queue_drain", lambda _config: None)
+    # Every connection is lent as one idle for 30 s or more, as after a slow seed on a loaded machine: a lease must
+    # still add no statement to the route's count.
+    monkeypatch.setattr(postgres_connections, "_IDLE_CHECK_SECONDS", 0.0)
 
     def run(unrelated):
         app, _config = seed(unrelated)

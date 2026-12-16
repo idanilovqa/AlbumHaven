@@ -21,8 +21,13 @@ where owners.owner_key = 'local-bootstrap-owner' and libraries.name = 'Local Lib
 and libraries.library_kind = 'local' limit 1"""
 
 
+# A listing published before images carried a picture signature (an unreadable image's is null, which counts).
+_UNSIGNED = """exists(select 1 from jsonb_array_elements(candidates) as listed
+    where not listed ? 'picture_signature')"""
+
 _STORAGE_UNAVAILABLE = "Local artwork storage is unavailable. Checking again shortly."
 _RETRY_SECONDS = 30
+_SIGNATURE_BACKFILL_BATCH = 100  # folders per signature backfill batch, well below the 512 finish marks kept
 _UNRESOLVED_FOLDER_RETRY_SECONDS = 3600
 _FULL_RESCAN = "full rescan"  # an invalidation retry's kind; any other retry's key starts with its paths
 # File times are coarse (2 s on FAT), so a scan's check reaches this far behind the last one's start.
@@ -50,11 +55,13 @@ def local_inventory_root_for_tracks(config, track_paths):
     """Read-only discovery folder for an album the strict cover-write resolver declines.
 
     Albums spread over several folders (disc folders with free-form names, or copies in two
-    places) still have local art. Disc folders of one album share their album folder; otherwise
-    the folder holding most of the tracks is used. Never a library root or anything above one.
+    places) still have local art. Disc folders of one album share their album folder when it holds
+    only that album; otherwise the folder holding most of the tracks is used. Never a library root
+    or anything above one.
     Returns None when no track file exists (storage really is unavailable) or no folder fits."""
     from collections import Counter
 
+    from music_app.services.cover_workflow import holds_only_album_tracks
     from music_app.services.library_roots import configured_library_root_paths_snapshot
 
     # The live config, as the repository reads it: a copy would reload the roots on every call.
@@ -67,8 +74,12 @@ def local_inventory_root_for_tracks(config, track_paths):
         return _strictly_below_a_root(str(folder), roots)
 
     parents = {folder.parent for folder in folders}
-    if len(folders) > 1 and len(parents) == 1 and below_a_root(next(iter(parents))):
-        return next(iter(parents))
+    shared = next(iter(parents))
+    # Owner (12-07): a shared folder that also holds other albums is theirs too, never this album's folder.
+    if len(folders) > 1 and len(parents) == 1 and below_a_root(shared) and holds_only_album_tracks(
+        shared, [root_key(path) for path in track_paths], config,
+    ):
+        return shared
     folder = min(folders, key=lambda candidate: (-folders[candidate], str(candidate)))
     return folder if below_a_root(folder) else None
 
@@ -310,11 +321,91 @@ class LocalCoverInventoryRepository:
         with self._connection() as connection:
             row = connection.execute(
                 f"""select candidates, error, indexed_revision > 0 as available,
-                    indexed_revision = revision as complete from library.local_cover_inventories
+                    indexed_revision = revision as complete, {_UNSIGNED} as unsigned
+                    from library.local_cover_inventories
                     where library_id = ({_LIBRARY}) and root_path = %(root)s""",
                 {"root": root_key(root)},
             ).fetchone()
         return dict(row) if row else None
+
+    def request_picture_signatures(self, root):
+        """Queue a listing stored before picture signatures existed to be read again, once (owner 2026-12-08).
+
+        Only this folder is marked, and only while its listing is current and unsigned; the stored listing keeps
+        answering until the worker publishes the signed one."""
+        with self._connection() as connection:
+            row = connection.execute(
+                f"""update library.local_cover_inventories set revision = revision + 1, retry_after = null
+                    where library_id = ({_LIBRARY}) and root_path = %(root)s
+                      and indexed_revision = revision and {_UNSIGNED}
+                    returning root_path""",
+                {"root": root_key(root)},
+            ).fetchone()
+            connection.commit()
+        return row is not None
+
+    def next_signature_backfill_batch(self, limit):
+        """The one-time signature backfill's next primary-key batch (owner 2026-12-08, migration 0363).
+
+        Marks the batch's current unsigned listings to be read again and returns every unsigned one, so a
+        batch an interrupted pass marked is queued again. None once the completion marker is written (or
+        there is no local library): from then on a start reads this one row and nothing else."""
+        with self._connection() as connection:
+            connection.execute(
+                f"""insert into library.local_cover_signature_backfill (library_id, total_folders)
+                    select library_id, (select count(*) from library.local_cover_inventories as listed
+                      where listed.library_id = local.library_id)
+                    from ({_LIBRARY}) as local(library_id)
+                    where not exists(select 1 from library.local_cover_signature_backfill as started
+                      where started.library_id = local.library_id)
+                    on conflict (library_id) do nothing"""
+            )
+            state = connection.execute(
+                f"""select after_root_path, walked_folders, total_folders, completed_at is not null as completed
+                    from library.local_cover_signature_backfill where library_id = ({_LIBRARY}) for update"""
+            ).fetchone()
+            if state is None or state["completed"]:
+                connection.commit()
+                return None
+            rows = connection.execute(
+                f"""with batch as (
+                      select root_path, indexed_revision = revision as current, {_UNSIGNED} as unsigned
+                      from library.local_cover_inventories
+                      where library_id = ({_LIBRARY}) and root_path > coalesce(%(after)s, '')
+                      order by root_path limit %(limit)s
+                    ), marked as (
+                      update library.local_cover_inventories as listed
+                      set revision = listed.revision + 1, retry_after = null from batch
+                      where listed.library_id = ({_LIBRARY}) and listed.root_path = batch.root_path
+                        and batch.current and batch.unsigned
+                      returning listed.root_path)
+                    select root_path, unsigned from batch order by root_path""",
+                {"after": state["after_root_path"], "limit": limit},
+            ).fetchall()
+            if not rows:
+                connection.execute(
+                    f"""update library.local_cover_signature_backfill set completed_at = now()
+                        where library_id = ({_LIBRARY})"""
+                )
+            connection.commit()
+        if not rows:
+            return None
+        return {
+            "roots": [row["root_path"] for row in rows if row["unsigned"]],
+            "through": rows[-1]["root_path"], "walked": len(rows),
+            "done": state["walked_folders"], "total": state["total_folders"],
+        }
+
+    def advance_signature_backfill(self, through, walked):
+        """Past a batch whose folders were all listed: a restart resumes after it."""
+        with self._connection() as connection:
+            connection.execute(
+                f"""update library.local_cover_signature_backfill
+                    set after_root_path = %(through)s, walked_folders = walked_folders + %(walked)s
+                    where library_id = ({_LIBRARY}) and completed_at is null""",
+                {"through": through, "walked": walked},
+            )
+            connection.commit()
 
     def root_for_tracks(self, paths):
         if not paths:
@@ -685,6 +776,7 @@ def discover_local_cover_inventory(root, config, *, cancel_requested=None):
     from music_app.services.cover_workflow import is_disc_like_folder, shared_disc_parent_folder
     from music_app.services.covers import image_dimensions
     from music_app.services.library_roots import get_library_roots
+    from music_app.services.picture_signature import picture_signature
 
     # Roots are stored by case-folded key; scan from the folder's real spelling so listed paths match the
     # album's own paths. realpath also follows junctions, so it is used only when it names the same folder.
@@ -709,6 +801,8 @@ def discover_local_cover_inventory(root, config, *, cancel_requested=None):
         candidates = sorted([*candidates, *list_folder(shared, top_level_only=True)], key=local_cover_candidate_order)
     for candidate in candidates:
         candidate["sha256"] = _file_sha256(Path(candidate["path"]), cancel_requested=cancel_requested)
+        # Owner 2026-12-08: Cover Look Up compares pictures by this stored value, never by re-reading files.
+        candidate["picture_signature"] = picture_signature(Path(candidate["path"]))
     return candidates
 
 
@@ -740,6 +834,9 @@ class LocalCoverInventoryWorker:
         self._finished_ticket = 0
         self._finished_marks = {}  # key -> (ticket of its last finish, monotonic time of it)
         self._working = None  # what the worker is reading now, for a request's diagnostics
+        self._signature_backfill = None
+        # For /status while the one-time signature backfill runs: folders walked of the total; None otherwise.
+        self.signature_backfill_progress = None
 
     def _mark_finished(self, key):
         with self._finished:
@@ -797,19 +894,69 @@ class LocalCoverInventoryWorker:
             return
         self._thread = threading.Thread(target=self._run, name="albumhaven-local-cover-inventory", daemon=True)
         self._thread.start()
+        self._signature_backfill = threading.Thread(
+            target=self._run_signature_backfill, name="albumhaven-cover-signature-backfill", daemon=True,
+        )
+        self._signature_backfill.start()
 
     async def stop(self):
         self._stop.set()
         self._wake.set()
-        if self._thread:
-            await asyncio.to_thread(self._thread.join, 30)
-            if self._thread.is_alive():
-                raise TimeoutError("Local cover inventory worker did not stop in time.")
+        for thread in (self._thread, self._signature_backfill):
+            if thread:
+                await asyncio.to_thread(thread.join, 30)
+                if thread.is_alive():
+                    raise TimeoutError("Local cover inventory worker did not stop in time.")
 
     def request(self, root):
         self.repository.request(root)
         self._listings.add([root_key(root)], foreground=True)
         self._wake.set()
+
+    def request_picture_signatures(self, root):
+        """An opened folder listed before picture signatures existed is read again ahead of the backfill."""
+        if self.repository.request_picture_signatures(root):
+            self._listings.add([root_key(root)], foreground=True)
+            self._wake.set()
+
+    def _run_signature_backfill(self):
+        """One-time (owner 2026-12-08): listings stored before picture signatures are read again, a primary-key
+        batch at a time, behind every open; the worker thread lists them. The completion marker row ends it for
+        good, and a restart resumes after the last batch whose folders were all listed."""
+        try:
+            while not self._stop.is_set():
+                try:
+                    batch = self.repository.next_signature_backfill_batch(_SIGNATURE_BACKFILL_BATCH)
+                except Exception:
+                    self._logger.exception("Cover signature backfill failed; retrying.")
+                    self._stop.wait(_RETRY_SECONDS)
+                    continue
+                if batch is None:
+                    return
+                self.signature_backfill_progress = {"done": batch["done"], "total": batch["total"]}
+                since = self.finished_ticket()
+                self._listings.add(batch["roots"])
+                self._wake.set()
+                if not self._wait_for_listings(batch["roots"], since):
+                    return
+                try:
+                    self.repository.advance_signature_backfill(batch["through"], batch["walked"])
+                except Exception:
+                    # The batch is read again; its listed folders are signed now and are not queued again.
+                    self._logger.exception("Cover signature backfill failed; retrying.")
+                    self._stop.wait(_RETRY_SECONDS)
+        finally:
+            self.signature_backfill_progress = None
+
+    def _wait_for_listings(self, roots, since):
+        """Until the worker has finished every one of these folders after ticket `since`; False at shutdown."""
+        waiting = {("root", root) for root in roots}
+        with self._finished:
+            while waiting and not self._stop.is_set():
+                waiting = {key for key in waiting if self._finished_marks.get(key, (0, None))[0] <= since}
+                if waiting:
+                    self._finished.wait(1.0)
+        return not waiting
 
     def request_context(self, paths):
         result = self.repository.request_context(paths)
@@ -1024,6 +1171,8 @@ class LocalCoverInventoryWorker:
                         return
                     root = self._listings.take(background=background)
                     pending = self.repository.next_pending(root) if root else None
+                    if root and pending is None:
+                        self._mark_finished(("root", root))  # already listed: nothing waits on it any longer
                     if pending and pending.get("retry_in") is not None:
                         self._listings.put_back(root, delay=pending["retry_in"])
                         pending = None

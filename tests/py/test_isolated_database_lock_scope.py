@@ -100,10 +100,14 @@ def test_lock_only_cleanup_reaps_terminated_owned_child_without_database_reset(t
         monkeypatch.setattr(isolatedLibraryApp, "resolve_isolated_database_urls", lambda: (database_url, database_url))
         monkeypatch.setattr(isolatedLibraryApp, "IsolatedDatabaseOwnershipLock", isolatedPostgres.IsolatedDatabaseOwnershipLock)
         def unexpected_reset(*_args):
-            pytest.fail("lock-only cleanup must not connect to or reset the database")
+            pytest.fail("lock-only cleanup must not reset the database")
         monkeypatch.setattr(isolatedLibraryApp, "reset_application_tables", unexpected_reset)
-        monkeypatch.setattr(isolatedPostgres, "_connect", unexpected_reset)
+        ended_for = []
+        monkeypatch.setattr(
+            isolatedLibraryApp, "end_sessions_of_exited_isolated_apps", lambda urls: ended_for.append(urls) or [],
+        )
         isolatedLibraryApp.cleanup_isolated_database(lock_only=True)
+        assert ended_for == [(database_url, database_url)]
         assert not lock.lock_path.exists()
     finally:
         if child.poll() is None:

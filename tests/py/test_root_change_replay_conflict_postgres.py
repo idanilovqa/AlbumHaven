@@ -2,10 +2,12 @@
 (FTC-LIBROOTS-024; owner, 2026-12-07: "hand the conflict to the journal drain and let the per-folder passes
 continue").
 
-While the root-change worker replays the save's journal, a gallery request republishes its scope's membership
-on its own connection, which takes no inventory lock. The header moves between the replay's read of the
-baseline and its membership patch, so the patch is refused, as it was in the hosted E2E. The replay leaves the
-journal to the drain, the folder passes publish the added root, and the drain publishes the rest.
+The hosted E2E's race was a gallery request that republished its scope's membership while the root-change
+worker replayed the save's journal. A gallery request no longer rebuilds a scope that has a header (backlog
+2026-12-09): it catches the header up by key, and the database refuses to move an empty catch-up while albums
+are journaled, so the replay publishes the added root itself. A writer that still moves a header between the
+replay's read of the baseline and its membership patch gets the patch refused: the replay leaves the journal
+to the drain, the folder passes publish the added root, and the drain publishes the rest.
 """
 from __future__ import annotations
 
@@ -50,27 +52,21 @@ def _rows(fixture, sql, params=()):
         return connection.execute(sql, params).fetchall()
 
 
-def test_live_a_replay_conflict_leaves_the_journal_to_the_drain_and_the_added_root_is_indexed(
-        watcher_repair_inventory):
-    from music_app.services.gallery_projection_postgres import drain_journaled_relations, ensure_gallery_projection_ready
+def _headers(fixture):
+    return {row["scope_key"]: row["source_generation"] for row in _rows(
+        fixture, "select scope_key, source_generation from library.gallery_membership_headers")}
+
+
+def _add_a_root_while_racing(fixture, race):
+    """Add a root whose replay meets ``race`` right before its first membership patch; the replay's warnings
+    and the passes the root change ran."""
+    from music_app.services.gallery_projection_postgres import drain_journaled_relations
     from music_app.services.root_change_reconciliation import reconcile_root_changes, replay_root_change_journal
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
     from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
 
-    fixture = watcher_repair_inventory
     _loose_library(fixture, 3, loose=0)  # a started library with published relations and gallery headers
     entry, root = _add_root_album(fixture, "Raced")
-
-    def a_gallery_request_reseeds_its_header():
-        # A gallery request republishes its scope's membership on its own connection (no inventory lock),
-        # at the generation the root save left: the replay's baseline header moves under it.
-        def connect(url):
-            connection = isolatedPostgres._connect(url)
-            connection.execute("set lock_timeout = '5s'")  # a lock wait fails the test instead of hanging it
-            return connection
-
-        ensure_gallery_projection_ready(fixture.config, connect=connect)
-
     warnings, passes = [], []
     logger = SimpleNamespace(warning=lambda message, *args: warnings.append(message % args))
     adapter = PostgresScanCacheAdapter(fixture.config, connect=isolatedPostgres._connect)
@@ -93,23 +89,78 @@ def test_live_a_replay_conflict_leaves_the_journal_to_the_drain_and_the_added_ro
         reconcile_target=reconcile_target, reconcile_unreachable_root=lambda _root_id: None,
         folder_is_readable=lambda path: path.is_dir(), stop_requested=lambda: False,
         replay_journal=lambda: replay_root_change_journal(
-            fixture.config, logger=logger,
-            connect=lambda url: _RaceBeforePatch(isolatedPostgres._connect(url), a_gallery_request_reseeds_its_header)),
+            fixture.config, logger=logger, connect=lambda url: _RaceBeforePatch(isolatedPostgres._connect(url), race)),
         drain_journal=lambda: drain_journaled_relations(fixture.config, connect=isolatedPostgres._connect),
     )
+    return warnings, passes
 
-    # The race happened: the replay's patch was refused and its journal left to the drain.
-    assert any("Gallery membership baseline changed" in warning or "Library sources changed" in warning
-               for warning in warnings), warnings
+
+def _assert_the_added_root_is_published(fixture, passes):
     # The passes went on: the added root's folder, then the root itself.
     assert passes == [False, True]
-    # The added root's album is indexed and published into the gallery, and the drain emptied the journal.
+    # The added root's album is indexed and published into the gallery, and the journal is empty.
     assert _rows(fixture, "select count(*) as n from library.local_albums where title=%s",
                  ("Album Raced",))[0]["n"] == 1
     assert _rows(fixture, "select count(*) as n from library.gallery_membership_entries where payload->>'album_title'=%s",
                  ("Album Raced",))[0]["n"] >= 1, "the added root's album never reached the gallery"
     assert _rows(fixture, "select count(*) as n from library.local_relation_dirty_albums")[0]["n"] == 0
     generation = _rows(fixture, "select generation from library.gallery_projection_state")[0]["generation"]
-    behind = _rows(fixture, "select scope_key from library.gallery_membership_headers where source_generation<>%s",
-                   (generation,))
+    behind = [scope for scope, source in _headers(fixture).items() if source != generation]
     assert behind == [], f"gallery headers left behind the current generation: {behind}"
+
+
+def test_live_a_gallery_request_during_the_replay_leaves_the_headers_to_it(watcher_repair_inventory):
+    """The hosted E2E's racer: a gallery request during the replay. Its headers lag the root save, which the
+    change log does not hold (the albums are journaled), so it catches nothing up and moves no header; the
+    replay patches them itself."""
+    from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+
+    fixture = watcher_repair_inventory
+    seen = {}
+
+    def a_gallery_request():
+        def connect(url):
+            connection = isolatedPostgres._connect(url)
+            connection.execute("set lock_timeout = '5s'")  # a lock wait fails the test instead of hanging it
+            return connection
+
+        seen["before"] = _headers(fixture)
+        seen["result"] = ensure_gallery_projection_ready(fixture.config, connect=connect)
+        seen["after"] = _headers(fixture)
+
+    warnings, passes = _add_a_root_while_racing(fixture, a_gallery_request)
+
+    assert seen["result"] == {"built": 0}, seen["result"]
+    assert seen["after"] == seen["before"], "a gallery request moved a header past albums still journaled"
+    assert warnings == [], f"the replay was refused: {warnings}"
+    _assert_the_added_root_is_published(fixture, passes)
+
+
+def test_live_a_replay_conflict_leaves_the_journal_to_the_drain_and_the_added_root_is_indexed(
+        watcher_repair_inventory):
+    """A writer outside the inventory lock moves one header to the current generation between the replay's
+    baseline read and its patch, as a reseeding gallery request did: the patch is refused, the journal is left
+    to the drain, and the drain publishes the added root's album into that header too."""
+    fixture = watcher_repair_inventory
+    moved = []
+
+    def a_writer_moves_a_header():
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            connection.execute("set lock_timeout = '5s'")  # a lock wait fails the test instead of hanging it
+            moved.extend(row["scope_key"] for row in connection.execute("""update library.gallery_membership_headers h
+                set source_generation = s.generation from library.gallery_projection_state s
+                where h.library_id = s.library_id and h.scope_key = (
+                    select scope_key from library.gallery_membership_headers
+                    order by album_count desc, scope_key limit 1)  -- a scope that shows every album
+                returning h.scope_key""").fetchall())
+            connection.commit()
+
+    warnings, passes = _add_a_root_while_racing(fixture, a_writer_moves_a_header)
+
+    # The race happened: the replay's patch was refused and its journal left to the drain.
+    assert any("Gallery membership baseline changed" in warning or "Library sources changed" in warning
+               for warning in warnings), warnings
+    _assert_the_added_root_is_published(fixture, passes)
+    assert _rows(fixture, """select count(*) as n from library.gallery_membership_entries
+                             where scope_key=%s and payload->>'album_title'=%s""",
+                 (moved[0], "Album Raced"))[0]["n"] >= 1, "the moved header never received the added root's album"

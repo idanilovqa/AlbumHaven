@@ -1,7 +1,8 @@
 // The Android app's copy of the last view in a real browser: the shipped service worker and page
 // client on a real origin, with a small server standing in for Album Haven and a fake shell port.
 // IAR-001 (a start from the copy), IAR-005 (offline read-only and recovery without a reload),
-// IAR-006 (signed out deletes the copy) and IAR-007 (the seven-day limit); in an ordinary browser,
+// IAR-006 (signed out deletes the copy), IAR-007 (the seven-day limit) and IAR-008 (a deploy
+// replaces a copy of the build before); in an ordinary browser,
 // IAR-W01 (the server first), IAR-W11 (a slow server is waited for; a stale worker is replaced) and
 // IAR-W12 (the first visit is kept before the page has finished loading).
 const { test, expect } = require('@playwright/test');
@@ -25,15 +26,22 @@ self.addEventListener('fetch', (event) => {
 function startServer() {
   // [androidShell]: the page runs inside the Android app (capability-ui.js reports its bridge).
   // [holdLoad]: the page has an image that never arrives, so its `load` never fires (a busy device).
-  // [hang]: every request is taken and never answered, as a tunnel does for its stopped server.
+  // [hang]: every request is taken and never answered, as a tunnel does for its stopped server; the
+  // worker's reachability check finds no connection (a held check alone is a busy server, never
+  // Offline: owner, 2026-12-05).
   // [clientKept]: app-copy.js is served immutable, so the copy keeps it.
+  // [build]: the server's asset version, on its page and its data. [loadsData]: the page asks for
+  // library data once loaded, as the gallery does.
   const server = {
     renders: 0, signedIn: true, account: 'acct-a', delayMs: 0, androidShell: true, workerBody: worker, workerServed: [],
-    holdLoad: false, hang: false, clientKept: true,
+    holdLoad: false, hang: false, clientKept: true, build: 't1', loadsData: false,
   };
   server.http = http.createServer(async (request, response) => {
-    if (server.hang) return;
     const url = new URL(request.url, 'http://localhost');
+    if (server.hang) {
+      if (url.pathname === '/app-copy/account') request.socket.destroy();
+      return;
+    }
     if (url.pathname === '/') {
       if (server.delayMs) await new Promise(resolve => setTimeout(resolve, server.delayMs));
       if (!server.signedIn) {
@@ -47,13 +55,15 @@ function startServer() {
       response.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         ...(copy
-          ? { 'Cache-Control': 'private, no-store', 'X-Album-Haven-App-Copy': server.account, 'X-Album-Haven-Asset-Version': 't1' }
+          ? { 'Cache-Control': 'private, no-store', 'X-Album-Haven-App-Copy': server.account, 'X-Album-Haven-Asset-Version': server.build }
           : { 'Cache-Control': 'no-store, max-age=0' }),
       });
       const shell = server.androidShell
         ? '<script>window.AlbumHavenCapabilities = { isAndroidShell: () => true, setReadOnly() {} };</script>' : '';
       response.end(`<!doctype html><html><head>${marker}${shell}<script src="/static/js/app-copy.js?v=t1" defer></script></head>
-        <body><h1 data-render>Render ${server.renders}</h1>${server.holdLoad ? '<img src="/held.png" alt="">' : ''}
+        <body><h1 data-render>Render ${server.renders}</h1><p data-build>Build ${server.build}</p>
+        ${server.holdLoad ? '<img src="/held.png" alt="">' : ''}
+        ${server.loadsData ? '<script>addEventListener("load", () => fetch("/view-data?surface=artists"));</script>' : ''}
         <section id="app-copy-offline-notice" class="on-page-alert" role="status" hidden>Offline</section>
         <script>${offlineLine}</script></body></html>`);
       return;
@@ -64,6 +74,16 @@ function startServer() {
         'Cache-Control': server.clientKept ? 'public, max-age=31536000, immutable' : 'no-store',
       });
       response.end(client);
+      return;
+    }
+    if (url.pathname === '/view-data') {
+      response.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'private, no-store',
+        'X-Album-Haven-App-Copy': server.account,
+        'X-Album-Haven-Asset-Version': server.build,
+      });
+      response.end('{"artists":[]}');
       return;
     }
     if (url.pathname === '/health') {
@@ -233,6 +253,37 @@ test.describe('app copy service worker', () => {
     await page.reload();
     await expect(renderHeading(page)).toHaveText('Render 3');
     await expect(page.locator('meta[name="album-haven-app-copy"]')).toHaveAttribute('content', 'network');
+  });
+
+  // Owner, 2026-12-14: after a deploy the app kept opening the page of the build before.
+  test('IAR-008: after a deploy, a copy of the build before is shown once, then the new build replaces it', async ({ page }) => {
+    server.loadsData = true;
+    await page.goto(`${server.origin}/`);
+    await adoptShell(page);
+    await page.reload();
+    await expect.poll(() => copyCount(page)).toBe(1);
+    await page.reload();
+    await expect(page.locator('meta[name="album-haven-app-copy"]')).toHaveAttribute('content', 'cache');
+    await expect(page.locator('[data-build]')).toHaveText('Build t1');
+
+    server.build = 't2';
+    const navigations = [];
+    page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations.push(frame.url()); });
+    await page.reload();
+    // The tab loads once more by itself, now from the server, which has the new build.
+    await expect(page.locator('[data-build]')).toHaveText('Build t2');
+    await expect(page.locator('meta[name="album-haven-app-copy"]')).toHaveAttribute('content', 'network');
+    await expect(renderHeading(page)).toHaveText('Render 3');
+    expect(navigations).toHaveLength(2);
+
+    // The new build is kept: the next start opens it at once, and nothing reloads again.
+    await page.reload();
+    await expect(page.locator('meta[name="album-haven-app-copy"]')).toHaveAttribute('content', 'cache');
+    await expect(page.locator('[data-build]')).toHaveText('Build t2');
+    await expect(renderHeading(page)).toHaveText('Render 3');
+    await page.waitForLoadState('load');
+    await expect.poll(() => server.renders, { timeout: 2000 }).toBe(3);
+    expect(navigations).toHaveLength(3);
   });
 
   test("IAR-W01: a browser takes the server's page and keeps the first visit once the worker runs", async ({ page }) => {

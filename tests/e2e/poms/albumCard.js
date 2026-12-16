@@ -165,6 +165,10 @@ export class AlbumCard extends BasePage {
     });
   }
 
+  detailsButtonByAlbumName(albumName) {
+    return this.cardByAlbumName(albumName).first().locator(this.detailsButtonWithinCardSelector);
+  }
+
   cardByArtistAndAlbum(artistName, albumName, options = {}) {
     return this.cardsByArtistAndAlbum(artistName, albumName, options).first();
   }
@@ -258,6 +262,11 @@ export class AlbumCard extends BasePage {
         hasText: new RegExp(`(?:^|·\\s*)${String(year).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'u'),
       }),
     });
+  }
+
+  duplicateFilesBadgeByIdentity(artistName, albumName, year) {
+    return this.cardByIdentity(artistName, albumName, year)
+      .getByRole('button', { name: 'Duplicate files', exact: true });
   }
 
   coverImageByAlbumName(albumName) {

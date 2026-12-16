@@ -433,6 +433,12 @@ class UpdateInstallReceiver : BroadcastReceiver() {
         if (result != PackageInstaller.STATUS_PENDING_USER_ACTION && result != PackageInstaller.STATUS_SUCCESS) {
             UpdateFollowUpJob.stopWatching(context, sessionId)
         }
+        // The installer's report reaches the updated app as it starts, so it follows up too: Android can
+        // lose its replacement broadcast, and the install's force stop can end the follow-up jobs for good.
+        if (result == PackageInstaller.STATUS_SUCCESS) {
+            val pending = goAsync()
+            UpdatedFollowUp.run(context, pending::finish)
+        }
         val updater = Updates.current() ?: return
         val status = when (result) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {

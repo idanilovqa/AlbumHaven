@@ -61,7 +61,10 @@ _DESTINATION_SQL = """
           and library.duplicate_identity_text(albums.title)
             = library.duplicate_identity_text(%(destination_album_title)s)
           and """ + saves._same_release_sql(
-    "albums", "%(source_artist_id)s", "%(source_year)s",
+    "albums",
+    "(select artists.id from library.local_artists artists"
+    " where artists.library_id = %(library_id)s and artists.artist_key = %(destination_artist_key)s)",
+    "%(source_year)s",
 ) + """
         offset 0)
     ) candidates
@@ -181,7 +184,9 @@ def decide_stray_folds(
     paths = sorted(edited)
     groups, *_rest = saves._structural_tag_edit_groups(connection, paths, previous, updated, set(changed_fields))
     moves_albums = not set(changed_fields) <= saves._TARGETED_INVENTORY_EDIT_FIELDS
-    separate_keys = saves._load_separate_release_keys(connection) if moves_albums else set()
+    separate_keys, owner_separate_keys = (
+        saves._load_separate_release_key_sets(connection) if moves_albums else (set(), set())
+    )
 
     albums: dict[int, dict[str, object]] = {}
     album_of_path = {path: edited[path]["album_id"] for path in paths}
@@ -200,7 +205,7 @@ def decide_stray_folds(
         )
         album = _destination_album(
             connection, library_id, source, group, destination, changed_fields, separate_keys,
-            new_album_of_key,
+            owner_separate_keys, new_album_of_key,
         )
         for path in group:
             album_of_path[path] = album["id"]
@@ -244,7 +249,21 @@ def decide_stray_folds(
 def decide_stray_folds_for_save(
     config: Mapping[str, object], updates: Mapping[str, Mapping[str, object]],
 ) -> dict[str, object]:
-    """The decision for exactly these updates, or a readable reason there is none."""
+    """The decision for exactly these updates, or a readable reason there is none.
+
+    Owner (2026-12-11): a save that commits while this decides, often the page's own previous save, makes
+    the answer outdated though the edit is unchanged. It is asked once more at the revision that save
+    left; a second move is the refusal.
+    """
+    decision = _decide_for_save(config, updates)
+    if decision.get("revision_moved"):
+        decision = {**_decide_for_save(config, updates), "reasked": True}
+    return decision
+
+
+def _decide_for_save(
+    config: Mapping[str, object], updates: Mapping[str, Mapping[str, object]],
+) -> dict[str, object]:
     from psycopg import errors
 
     with leased_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
@@ -278,7 +297,7 @@ def decide_stray_folds_for_save(
             return {"ok": False, "code": "undecidable"}
         # Another writer committed while this decided: its answer may no longer be the save's.
         if saves._load_inventory_mutation_revision(connection) != made_from:
-            return {"ok": False, "code": "outdated"}
+            return {"ok": False, "code": "outdated", "revision_moved": True}
     return {"ok": True, **decision}
 
 
@@ -304,7 +323,8 @@ def _card(row: Mapping[str, object]) -> dict[str, object]:
 
 
 def _destination_album(
-    connection, library_id, source, group, destination, changed_fields, separate_keys, new_album_of_key,
+    connection, library_id, source, group, destination, changed_fields, separate_keys, owner_separate_keys,
+    new_album_of_key,
 ) -> dict[str, object]:
     """The album a group's tracks are in after the save: only an id when it stays as stored."""
     key = str(getattr(destination, "key", "") or "").strip()
@@ -313,29 +333,31 @@ def _destination_album(
     title = str(getattr(destination, "name", "") or "Unknown Album")
     edition = str(getattr(destination, "edition", None) or "").strip()
     updates_year = "year" in changed_fields
-    explicit = updates_year and saves.album_separate_release_key(
+    release_key = saves.album_separate_release_key(
         str(destination.album_artist or ""), title, getattr(destination, "edition", None),
-    ) in separate_keys
+    )
+    explicit = updates_year and release_key in separate_keys
+    # As the writer: a whole album's year edit in a release the owner keeps separate joins no album.
+    owner_separate = updates_year and release_key in owner_separate_keys
     year = safe_int(getattr(destination, "year", None))
     partial = len(group) < connection.execute(
         _SOURCE_FILES_SQL, {"library_id": library_id, "album_id": source["album_id"]},
     ).fetchone()["files"]
-    if not explicit or partial:
-        existing = connection.execute(_DESTINATION_SQL, {
-            "library_id": library_id,
-            "source_album_id": source["album_id"],
-            "source_artist_id": source["artist_id"],
-            "source_year": source["release_year"],
-            "destination_album_key": key,
-            "destination_album_title": title,
-            "destination_edition": edition,
-            "destination_release_year": year,
-            "updates_release_year": updates_year,
-        }).fetchone()
-        if existing:
-            return {"id": existing["id"]}
-        if partial and not updates_year and key == source["album_key"]:
-            return {"id": source["album_id"]}
+    existing = None if owner_separate and not partial else connection.execute(_DESTINATION_SQL, {
+        "library_id": library_id,
+        "source_album_id": source["album_id"],
+        "destination_artist_key": saves._key(destination.album_artist),
+        "source_year": source["release_year"],
+        "destination_album_key": key,
+        "destination_album_title": title,
+        "destination_edition": edition,
+        "destination_release_year": year,
+        "updates_release_year": updates_year,
+    }).fetchone()
+    if existing:
+        return {"id": existing["id"]}
+    if partial and not updates_year and key == source["album_key"]:
+        return {"id": source["album_id"]}
     return {
         # A new album publishes after every stored one, so it loses an equal-size tie: keep it above them.
         "id": _NEW_ALBUM_IDS + len(new_album_of_key) if partial else source["album_id"],

@@ -355,15 +355,30 @@
       }
       assignBootstrapPayload(await response.json());
       pushStartupMark('bootstrap_payload_ready', { source: 'network' });
+      return true;
     } catch (error) {
       console.error('[AlbumHaven] Failed to load bootstrap payload.', error);
-      assignBootstrapPayload(null);
       pushStartupMark('bootstrap_payload_failed');
-      window.AlbumHavenStartupProgress?.fail();
+      // The startup screen asks again while the server answers, and says Offline or Server unavailable
+      // only under the app's reachability rule (owner 2026-12-06).
+      if (window.AlbumHavenStartupProgress) {
+        void window.AlbumHavenStartupProgress.fail({ retry: () => { void loadBootstrapAndRuntime(); } });
+        return false;
+      }
+      assignBootstrapPayload(null);
+      return true;
     }
   };
 
+  // The bundle runs once per document. The page may already load it with its own script tag
+  // (index.html, when it carries the bootstrap), and a second run throws "Identifier ... has already
+  // been declared" over the running app: it reported the load broken while the app ran (2026-12-09).
+  let runtimeBundleRun = false;
+  const pageLoadsRuntimeBundle = () => Array.from(document.scripts || [])
+    .some((script) => /\/js\/runtime-bundle\.js(?:[?#]|$)/.test(script.getAttribute?.('src') || ''));
+
   const loadRuntimeScripts = async () => {
+    if (runtimeBundleRun || pageLoadsRuntimeBundle()) return;
     try {
       pushStartupMark('runtime_bundle_fetch_started');
       const scriptUrl = new URL(runtimeBundlePath, baseUrl).toString();
@@ -377,15 +392,39 @@
         throw new Error(`HTTP ${response.status} for ${runtimeBundlePath}`);
       }
       const source = await response.text();
+      if (runtimeBundleRun || pageLoadsRuntimeBundle()) return;
+      runtimeBundleRun = true;
       const script = document.createElement('script');
       script.text = `\n//# sourceURL=${scriptUrl}\n${source}\n`;
-      document.head.appendChild(script);
-      pushStartupMark('runtime_bundle_ready', { scriptCount: 1, bundledScriptCount: 96 });
+      // The inline script runs during appendChild; an error it throws is reported to window at once.
+      let evaluationError = null;
+      const noteEvaluationError = (event) => { evaluationError = event.error || new Error(event.message); };
+      window.addEventListener('error', noteEvaluationError);
+      try {
+        document.head.appendChild(script);
+      } finally {
+        window.removeEventListener('error', noteEvaluationError);
+      }
+      if (evaluationError) {
+        // An error reported while the bundle runs need not stop the app (a listener it triggers can
+        // throw): the startup screen keeps the bar and says the load broke only if it then stalls.
+        console.error('[AlbumHaven] The runtime bundle reported an error while it ran.', evaluationError);
+        pushStartupMark('runtime_bundle_failed');
+        void window.AlbumHavenStartupProgress?.fail({ broken: true });
+        return;
+      }
+      pushStartupMark('runtime_bundle_ready', { scriptCount: 1, bundledScriptCount: 99 });
     } catch (error) {
       console.error('[AlbumHaven] Failed to load runtime bundle.', error);
       pushStartupMark('runtime_bundle_failed');
-      window.AlbumHavenStartupProgress?.fail();
+      void window.AlbumHavenStartupProgress?.fail({ retry: () => { void loadRuntimeScripts(); } });
     }
+  };
+
+  const loadBootstrapAndRuntime = async () => {
+    if (!(await fetchBootstrapPayload())) return;
+    renderStartupGalleryPreview();
+    void loadRuntimeScripts();
   };
 
   if (hasBootstrapPayload()) {
@@ -393,9 +432,6 @@
     renderStartupGalleryPreview();
     pushStartupMark('bootstrap_payload_ready', { source: 'inline' });
   } else {
-    void fetchBootstrapPayload().finally(() => {
-      renderStartupGalleryPreview();
-      void loadRuntimeScripts();
-    });
+    void loadBootstrapAndRuntime();
   }
 })();

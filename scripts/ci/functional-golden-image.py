@@ -7,13 +7,18 @@ then freezes it as two template databases next to it:
   that assert the app's own start-up rebuild (``startupRebuilt``, ``missing_projection``) run on it.
 * ``<database>_img_ready``: the same fixture after the deploy-time preparation a production server
   starts with (relationships, gallery scopes, Loose Tracks, the duplicate results deploy step;
-  load-fixture-profile.prepare_relation_projection). Every other case starts on it, so an app start
-  reads its projections instead of rebuilding them.
+  load-fixture-profile.prepare_relation_projection). Cases that assert a first start (its sign-in,
+  start-up repairs or rebuilds) and invocations that start the app differently start on it.
+* ``<database>_img_started``: ``ready`` after one settled default start of the test app (``freeze``,
+  after the runner's settle-only start: harness seeding, sign-in, prewarm, background idle). Every other
+  case starts on it, so its own start rewrites nothing a previous start already wrote.
 
 ``restore`` replaces the job database with a fresh clone of one image (CREATE DATABASE ... TEMPLATE)
 instead of replaying every table. It refuses while any session still uses the job database: state
 is never restored behind a live app. ``verify`` proves the final clone matches its image's recorded
-inventory. Only the harness-only cloner role the bootstrap creates (CREATEDB plus the job migrator's
+inventory. With a guard root, ``build`` also writes each variant's row fingerprints there, outside every
+database, and ``writes`` reports the rows an invocation changed and whose they are (functional_write_guard,
+P9-CI-033). Only the harness-only cloner role the bootstrap creates (CREATEDB plus the job migrator's
 ownership) creates or drops databases; the app and tests never receive it.
 """
 from __future__ import annotations
@@ -39,10 +44,12 @@ sys.path.insert(0, str(REPOSITORY_ROOT))
 from tests.e2e.support import localPostgresGuard  # noqa: E402
 
 localPostgresGuard.install()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import functional_write_guard as write_guard  # noqa: E402
 
 IMAGE_VERSION = 1
 IMAGE_SCHEMA = "ci_golden_image"
-VARIANTS = ("missing", "deploy", "ready")
+VARIANTS = ("missing", "deploy", "ready", "started")
 APPLICATION_SCHEMAS = ("app", "integration", "library", "ops")
 FUNCTIONAL_PROFILE = "functional-core"
 LOADER_PATH = REPOSITORY_ROOT / "scripts" / "ci" / "load-fixture-profile.py"
@@ -211,6 +218,42 @@ def _sessions_on(cloner: Any, database_name: str) -> int:
         time.sleep(0.05)
 
 
+# The isolated app names its connections "album-haven-e2e:isolated-app:<client pid>" (PGAPPNAME).
+_E2E_APPLICATION_NAME = re.compile(r"^album-haven-e2e:isolated-app:(\d+)$")
+
+
+def _client_alive(pid: int) -> bool | None:
+    # Imported only when a session names its client: most restores find none.
+    from tests.e2e.support.isolatedPostgres import client_process_state
+
+    return {"present": True, "absent": False}.get(client_process_state(pid))
+
+
+def _describe_sessions(cloner: Any, database_name: str) -> list[dict[str, Any]]:
+    """The sessions that keep the database busy, as far as the cloner may see them: another role's
+    session shows its role and application name, but not its state or times."""
+    rows = cloner.execute(
+        "select pid, usename, application_name, backend_type, backend_start, state, "
+        "wait_event_type, wait_event, query_start, state_change "
+        "from pg_catalog.pg_stat_activity "
+        "where datname = %s and pid <> pg_backend_pid() and usesysid is not null order by pid",
+        (database_name,),
+    ).fetchall()
+    sessions = []
+    for row in rows:
+        session = dict(zip(
+            ("pid", "role", "application_name", "backend_type", "backend_start", "state",
+             "wait_event_type", "wait_event", "query_start", "state_change"),
+            (value.isoformat() if hasattr(value, "isoformat") else value for value in row),
+        ))
+        client = _E2E_APPLICATION_NAME.match(str(session["application_name"] or ""))
+        if client:
+            session["client_pid"] = int(client.group(1))
+            session["client_alive"] = _client_alive(session["client_pid"])
+        sessions.append(session)
+    return sessions
+
+
 def _database_grants_and_settings(cloner: Any, database_name: str) -> tuple[list[sql.Composed], list[sql.Composed]]:
     """The job database's database-level grants and settings, which a template clone does not carry."""
     grant_rows = cloner.execute(
@@ -265,6 +308,106 @@ def clone_database(cloner: Any, *, source: str, target: str, owner: str) -> None
 
 PREPARATIONS = {"deploy": "prepare_deploy_state", "ready": "prepare_relation_projection"}
 
+# The shared base albums functional cases play on the started image (P9-CI-033 fix f). Their tracks' playback
+# caches (MP3 frame maps, waveform peaks at both sizes the player asks for) are built into the started image
+# by the app's own playback writers, so a case that plays one reads them and writes nothing. A case that asserts
+# a cache built from nothing starts on the ready image, which holds none (functional-first-start-cases.json).
+PLAYBACK_CACHE_FOLDERS = (
+    "Album Haven Last.fm Fixture/Signed Scrobble Journey",
+    "Playback Start Signals/Length And Repetition",
+    "Progressive Projects/Morse Family/Neal Morse/Joseph_ Part One - The Dreamer",
+    "Various Artists/Featured Signal Collection",
+    "Various Artists/Ordinary Numeric Disc Control",
+    "Various Artists/Rarity Outtakes Archive",
+)
+PLAYBACK_CACHE_BINS = (280, 720)
+
+
+def prepare_playback_caches(database_url: str, folders: tuple[str, ...] = PLAYBACK_CACHE_FOLDERS) -> dict[str, int]:
+    """Builds the playback caches of the folders' tracks the way playback does: the files resolved as playback
+    resolves them, the frame maps through prepare_mp3_stream_maps, the peaks through the waveform registry with
+    the app's cache repository. Runs in a process of its own (prepare_in_child)."""
+    import asyncio
+
+    if str(REPOSITORY_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPOSITORY_ROOT))
+    from music_app.services.library_roots import resolve_configured_media_path
+    from music_app.services.mp3_stream_map import configure_stream_map_store, prepare_mp3_stream_maps
+    from music_app.services.waveform_peak_cache_postgres import PostgresWaveformPeakCacheRepository
+    from music_app.services.waveform_peaks import WaveformPeaksRegistry
+
+    started = time.perf_counter()
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        loader.validate_connected_identity(connection, database_url)
+        rows = connection.execute(
+            """select f.private_path, r.root_path, replace(f.relative_path, chr(92), '/') as relative_path
+               from library.local_track_files f
+               join library.library_roots r on r.id = f.library_root_id
+               where r.is_active is true and f.scan_cache_stale is false
+               order by f.private_path""",
+        ).fetchall()
+    paths: list[Path] = []
+    found: set[str] = set()
+    for private_path, root_path, relative_path in rows:
+        folder = next((folder for folder in folders if str(relative_path).startswith(f"{folder}/")), None)
+        if folder is None:
+            continue
+        resolved = resolve_configured_media_path({}, private_path, configured_root_paths=[Path(root_path)])
+        if resolved is None:
+            raise RuntimeError(f"a playback cache track does not resolve: {relative_path}")
+        paths.append(Path(resolved))
+        found.add(folder)
+    if missing := sorted(set(folders) - found):
+        raise RuntimeError(f"playback cache folders hold no playable track: {missing}")
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": database_url}
+    configure_stream_map_store(config)
+    prepare_mp3_stream_maps([path for path in paths if path.suffix.lower() == ".mp3"])
+    registry = WaveformPeaksRegistry(cache_repository=PostgresWaveformPeakCacheRepository(config))
+
+    async def build_peaks() -> None:
+        try:
+            for path in paths:
+                for bins in PLAYBACK_CACHE_BINS:
+                    await registry.run(path, bins=bins)
+        finally:
+            await registry.shutdown()
+
+    asyncio.run(build_peaks())
+    return {"tracks": len(paths), "folders": len(found), "ms": round((time.perf_counter() - started) * 1000)}
+
+
+def stale_playback_caches(connection: Any) -> dict[str, Any]:
+    """The image's playback cache rows whose file no longer has the size and modified time they were built
+    for. Media restores keep both (restore-functional-media.cjs); a row that went stale would make the next
+    play rebuild it, charged to whichever case played it."""
+    if str(REPOSITORY_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPOSITORY_ROOT))
+    from music_app.services.library_roots import resolve_configured_media_path
+
+    rows = connection.execute(
+        """select 'mp3_stream_maps', m.media_path, null, m.size_bytes, m.mtime_ns from library.mp3_stream_maps m
+           union all
+           select 'local_track_waveform_peaks', f.private_path, r.root_path, w.file_size_bytes, w.modified_at_ns
+           from library.local_track_waveform_peaks w
+           join library.local_track_files f on f.id = w.track_file_id
+           join library.library_roots r on r.id = f.library_root_id""",
+    ).fetchall()
+    stale = []
+    for table, stored_path, root_path, size, mtime_ns in rows:
+        # A frame map keys its file by the path playback opened; a waveform row names the track file, which
+        # playback resolves against its library root.
+        media_path = stored_path if root_path is None else resolve_configured_media_path(
+            {}, stored_path, configured_root_paths=[Path(root_path)]) or stored_path
+        try:
+            stat = Path(media_path).stat()
+            current = (stat.st_size, stat.st_mtime_ns)
+        except OSError:
+            current = None
+        if current != (int(size), int(mtime_ns)):
+            stale.append({"table": table, "file": Path(media_path).name, "row": [int(size), int(mtime_ns)],
+                          "file_now": list(current) if current else None})
+    return {"golden_image": "playback-caches", "rows": len(rows), "stale_count": len(stale), "stale": stale[:20]}
+
 
 def prepare_in_child(preparation: str, database_url: str) -> None:
     """Runs a loader preparation in a process of its own. The app code it runs can leave pools, timers or
@@ -279,20 +422,109 @@ def prepare_in_child(preparation: str, database_url: str) -> None:
         raise RuntimeError(f"golden image preparation {preparation} failed with exit code {result.returncode}")
 
 
+# Journal rows an image should not hold: work a start or a case would drain later, charged to whichever
+# case happens to trigger the drain (P9-CI-033).
+PENDING_JOURNAL_TABLES = ("library.local_relation_dirty_albums", "library.problematic_index_dirty_albums")
+# The images that may freeze with pending journal rows, and why. Any other image holding one fails.
+PENDING_JOURNAL_REASONS = {
+    "missing": "The fixture as shipped: its database carries the marks its writer left, which the app's "
+               "first start drains (the cold-start cases).",
+    "deploy": "The shipped fixture after the deploy step only; the app's first start drains its marks.",
+}
+
+
+def report_pending_journal(connection: Any, variant: str) -> None:
+    """Prints, as one diagnostic line, the pending journal rows (album ids only) the image freezes with, and
+    refuses the freeze when the image may hold none (PENDING_JOURNAL_REASONS)."""
+    pending = {}
+    for table in PENDING_JOURNAL_TABLES:
+        schema, name = table.split(".")
+        rows = connection.execute(
+            sql.SQL("select album_id::text from {}.{} order by album_id limit 20").format(
+                sql.Identifier(schema), sql.Identifier(name)),
+        ).fetchall()
+        if rows:
+            pending[table] = [row[0] for row in rows]
+    print("[golden-image-pending-journal] " + json.dumps({
+        "variant": variant, "pending": pending, "reason": PENDING_JOURNAL_REASONS.get(variant) if pending else None,
+    }), flush=True)
+    if pending and variant not in PENDING_JOURNAL_REASONS:
+        raise RuntimeError(f"the {variant} image would freeze with pending journal rows: {sorted(pending)}")
+
+
+PLAYBACK_CACHE_TABLES = ("library.mp3_stream_maps", "library.local_track_waveform_peaks")
+
+
+def refuse_cold_image_caches(connection: Any, variant: str) -> None:
+    """Only the started image holds prepared playback caches: the images before it keep the cold path the
+    first-start list's cold-cache cases assert (FTC-PLAYER-024, FTC-PLAYER-025)."""
+    if variant == "started":
+        return
+    held = [table for table in PLAYBACK_CACHE_TABLES if connection.execute(
+        sql.SQL("select exists (select 1 from {}.{})").format(*map(sql.Identifier, table.split("."))),
+    ).fetchone()[0]]
+    if held:
+        raise RuntimeError(f"the {variant} image would freeze with playback cache rows: {held}")
+
+
+def freeze_variant(
+    *, database_url: str, cloner_url: str, key: str, variant: str, guard_root: Path | None,
+    connect: Callable[..., Any] = psycopg.connect,
+) -> dict[str, Any] | None:
+    """Records the job database's identity as ``variant``, fingerprints it, and clones it as that image."""
+    suffix = database_suffix(database_url)
+    database_name = f"album_haven_ci_{suffix}"
+    fingerprint = None
+    with connect(database_url, autocommit=True) as connection:
+        record_identity(connection, key=key, variant=variant)
+        report_pending_journal(connection, variant)
+        refuse_cold_image_caches(connection, variant)
+        if guard_root is not None:
+            # The settled start's probe explains, column by column, what a start changes in these two.
+            fingerprint = write_guard.fingerprint(
+                connection, guard_root, variant, keep_rows=variant in ("ready", "started"),
+            )
+    with connect(cloner_url, autocommit=True) as cloner:
+        target = image_database(database_name, variant)
+        clone_database(cloner, source=database_name, target=target, owner=f"album_haven_migrator_{suffix}")
+        cloner.execute(sql.SQL("alter database {} with allow_connections false").format(sql.Identifier(target)))
+    return fingerprint
+
+
+def freeze_started(
+    *, database_url: str, cloner_url: str, expected_key: str, guard_root: Path | None,
+    connect: Callable[..., Any] = psycopg.connect,
+) -> dict[str, Any]:
+    """Freezes the job database, a ``ready`` clone after one settled app start, as the ``started`` image."""
+    started = time.perf_counter()
+    validate_cloner_url(cloner_url, database_suffix(database_url))
+    with connect(database_url, autocommit=True) as connection:
+        loader.validate_connected_identity(connection, database_url)
+        key, variant, _inventory = read_identity(connection)
+    if key != expected_key or variant != "ready":
+        raise RuntimeError("only a ready clone of the expected golden image may be frozen as started")
+    fingerprint = freeze_variant(
+        database_url=database_url, cloner_url=cloner_url, key=key, variant="started", guard_root=guard_root,
+        connect=connect,
+    )
+    return {
+        "golden_image": "frozen", "variant": "started", "freeze_ms": round((time.perf_counter() - started) * 1000),
+        **({"fingerprints": {"started": fingerprint}} if fingerprint is not None else {}),
+    }
+
+
 def build(
     *, database_url: str, cloner_url: str, fixture_root: Path,
     profile: str = FUNCTIONAL_PROFILE,
     with_deploy: bool = False,
+    guard_root: Path | None = None,
     connect: Callable[..., Any] = psycopg.connect,
     prepare_relation_projection: Callable[[str], None] | None = None,
     prepare_deploy_state: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     phases: dict[str, int] = {}
-    suffix = database_suffix(database_url)
-    validate_cloner_url(cloner_url, suffix)
-    database_name = f"album_haven_ci_{suffix}"
-    owner = f"album_haven_migrator_{suffix}"
+    validate_cloner_url(cloner_url, database_suffix(database_url))
     prepare = prepare_relation_projection or partial(prepare_in_child, "ready")
     deploy = prepare_deploy_state or partial(prepare_in_child, "deploy")
 
@@ -308,13 +540,15 @@ def build(
             migrations_sha256=migration_ledger_sha256(connection),
             profile=profile,
         )
+    fingerprints: dict[str, Any] = {}
+
     def freeze(variant: str, since: float) -> float:
-        with connect(database_url, autocommit=True) as connection:
-            record_identity(connection, key=key, variant=variant)
-        with connect(cloner_url, autocommit=True) as cloner:
-            target = image_database(database_name, variant)
-            clone_database(cloner, source=database_name, target=target, owner=owner)
-            cloner.execute(sql.SQL("alter database {} with allow_connections false").format(sql.Identifier(target)))
+        fingerprint = freeze_variant(
+            database_url=database_url, cloner_url=cloner_url, key=key, variant=variant, guard_root=guard_root,
+            connect=connect,
+        )
+        if fingerprint is not None:
+            fingerprints[variant] = fingerprint
         return phase(f"freeze-{variant}", since)
 
     mark = freeze("missing", started)
@@ -330,6 +564,7 @@ def build(
         "working_variant": "ready",
         "build_ms": round((time.perf_counter() - started) * 1000),
         "phase_ms": phases,
+        **({"fingerprints": fingerprints} if guard_root is not None else {}),
     }
 
 
@@ -344,8 +579,27 @@ def restore(
     owner = f"album_haven_migrator_{suffix}"
     source = image_database(database_name, variant)
     with connect(cloner_url, autocommit=True) as cloner:
-        sessions = _sessions_on(cloner, database_name)
+        found = _describe_sessions(cloner, database_name)
+        drain_started = time.perf_counter()
+        sessions = _sessions_on(cloner, database_name) if found else 0
+        if found:
+            # Sessions a finished target left behind, and how long they took to leave.
+            print(
+                "[golden-image-drained-sessions] "
+                + json.dumps({
+                    "database": database_name, "sessions": found, "remaining": sessions,
+                    "drain_ms": round((time.perf_counter() - drain_started) * 1000),
+                }),
+                file=sys.stderr,
+                flush=True,
+            )
         if sessions:
+            print(
+                "[golden-image-live-sessions] "
+                + json.dumps({"database": database_name, "sessions": _describe_sessions(cloner, database_name)}),
+                file=sys.stderr,
+                flush=True,
+            )
             raise RuntimeError(
                 f"{sessions} session(s) still use the job database; refusing to restore behind a live app"
             )
@@ -408,7 +662,8 @@ def touched(*, database_url: str, connect: Callable[..., Any] = psycopg.connect)
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", required=True, choices=("build", "restore", "verify", "touched", "prepare"))
+    parser.add_argument("--mode", required=True, choices=("build", "freeze", "restore", "verify", "touched", "writes", "prepare",
+                                                             "playback-caches"))
     parser.add_argument("--database-url", required=True)
     parser.add_argument("--cloner-url")
     parser.add_argument("--fixture-root")
@@ -416,7 +671,9 @@ def main() -> int:
     parser.add_argument("--profile", default=FUNCTIONAL_PROFILE)
     parser.add_argument("--with-deploy-variant", action="store_true")
     parser.add_argument("--expected-key")
-    parser.add_argument("--preparation", choices=sorted(PREPARATIONS))
+    parser.add_argument("--preparation", choices=sorted([*PREPARATIONS, "playback"]))
+    parser.add_argument("--guard-root")
+    parser.add_argument("--detail", action="store_true")
     args = parser.parse_args()
     if args.mode == "build":
         if not args.cloner_url or not args.fixture_root:
@@ -424,6 +681,14 @@ def main() -> int:
         result = build(
             database_url=args.database_url, cloner_url=args.cloner_url, fixture_root=Path(args.fixture_root),
             profile=args.profile, with_deploy=args.with_deploy_variant,
+            guard_root=Path(args.guard_root) if args.guard_root else None,
+        )
+    elif args.mode == "freeze":
+        if not args.cloner_url or not args.expected_key:
+            parser.error("freeze requires --cloner-url and --expected-key")
+        result = freeze_started(
+            database_url=args.database_url, cloner_url=args.cloner_url, expected_key=args.expected_key,
+            guard_root=Path(args.guard_root) if args.guard_root else None,
         )
     elif args.mode == "restore":
         if not args.cloner_url or not args.variant or not args.expected_key:
@@ -435,10 +700,28 @@ def main() -> int:
     elif args.mode == "prepare":
         if not args.preparation:
             parser.error("prepare requires --preparation")
-        getattr(loader, PREPARATIONS[args.preparation])(args.database_url)
-        result = {"golden_image": "prepared", "preparation": args.preparation}
+        prepared = (prepare_playback_caches(args.database_url) if args.preparation == "playback"
+                    else getattr(loader, PREPARATIONS[args.preparation])(args.database_url))
+        result = {"golden_image": "prepared", "preparation": args.preparation,
+                  **(prepared if isinstance(prepared, dict) else {})}
+    elif args.mode == "playback-caches":
+        with psycopg.connect(args.database_url, autocommit=True) as connection:
+            loader.validate_connected_identity(connection, args.database_url)
+            result = stale_playback_caches(connection)
+        if result["stale_count"] or not result["rows"]:
+            print(json.dumps(result), flush=True)
+            raise SystemExit("the started image's playback caches are missing or stale for their files")
     elif args.mode == "touched":
         result = touched(database_url=args.database_url)
+    elif args.mode == "writes":
+        if not args.guard_root or not args.variant:
+            parser.error("writes requires --guard-root and --variant")
+        with psycopg.connect(args.database_url, autocommit=True) as connection:
+            loader.validate_connected_identity(connection, args.database_url)
+            result = write_guard.writes(
+                connection, Path(args.guard_root), args.variant, write_guard.media_root_from_env(),
+                detail=args.detail,
+            )
     else:
         if not args.expected_key:
             parser.error("verify requires --expected-key")

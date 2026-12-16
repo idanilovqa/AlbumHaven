@@ -139,6 +139,9 @@ def test_custom_gallery_scope_is_prepared_without_common_scope_work(monkeypatch)
         def _load_relation_alias_maps(self, **_kwargs):
             return {"alias_to_canonical": {}, "canonical_to_aliases": {}}
 
+        def _load_keyed_alias_maps(self, query="", *, connection):
+            return {"alias_to_canonical": {}, "canonical_to_aliases": {}}
+
         def _load_missing_album_rows(self, **_kwargs):
             return []
 

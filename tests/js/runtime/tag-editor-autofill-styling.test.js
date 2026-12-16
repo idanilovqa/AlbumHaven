@@ -31,3 +31,10 @@ test('tag editor autofill keeps the same field colors as ordinary inputs', () =>
     /background-color\s+9999s\s+ease-out\s+0s/,
   );
 });
+
+test('tag editor text fields have no vertical padding, so a click above or below the text keeps the caret where it points (Chrome on macOS)', () => {
+  const rule = utilitiesCss.match(/\n\.tag-editor-form input\s*\{([^}]*)\}/);
+  assert.ok(rule, 'Expected the tag editor input line rule.');
+  assert.match(rule[1], /padding-block:\s*0;/);
+  assert.match(rule[1], /line-height:\s*calc\(1\.2em \+ 18px\);/);
+});

@@ -312,6 +312,9 @@ test(TABLE_CASE,{tag:'@area:album-details'},async({page,context,galleryActions,s
     await stepLogger.step('Mark As A Version shows the linked album selected and unlinks it in the background',async()=>{
       await page.setViewportSize({width:1440,height:960});
       await page.keyboard.press('Escape'); await expect(ui.dialog).toBeHidden();
+      // The wider gallery is laid out a frame or two later, and that layout moves the scroll position, which closes
+      // an open context menu. The menu opens only once the gallery has settled at its new width.
+      await galleryActions.galleryPage.waitForVirtualGalleryMeasurementSettled({atCurrentWidth:true});
       await galleryActions.openAlbumContextMenu('Featured Signal Collection');
       const menu=galleryActions.galleryPage.albumCard.contextMenu;
       await expect(menu.getByRole('button',{name:'Unmark as a version',exact:true})).toHaveCount(0);

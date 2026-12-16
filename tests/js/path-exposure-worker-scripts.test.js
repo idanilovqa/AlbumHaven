@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
 
-import { observeWorkerBlobScripts } from '../e2e/helpers/pathExposureEvidence.js';
+import { observePathExposure, observeWorkerBlobScripts } from '../e2e/helpers/pathExposureEvidence.js';
 
 const RELAY = 'blob:http://127.0.0.1:1/relay';
 
@@ -91,6 +91,45 @@ test('a blob: script whose worker cannot be attached again, or is lost twice, st
   const lost = await observeWorkerBlobScripts(twice, { waitMs: 1000 });
   await assert.rejects(lost.read(RELAY), /No session with given id/);
   assert.equal(twice.sent.filter((method) => method === 'Target.attachToTarget').length, 1, 'attached again only once');
+});
+
+// A page whose responses are given as { url, contentType, resourceType }; `bodyCalls` lists each body read.
+function fakePage(origin) {
+  const page = new EventEmitter();
+  const session = new EventEmitter();
+  session.send = async () => ({});
+  session.detach = async () => {};
+  page.bodyCalls = [];
+  page.context = () => ({ newCDPSession: async () => session });
+  page.session = session;
+  page.respond = ({ url, contentType, resourceType = 'fetch', body = '{}' }) => page.emit('response', {
+    url: () => `${origin}${url}`,
+    headers: () => ({ 'content-type': contentType }),
+    status: () => 200,
+    request: () => ({ method: () => 'GET', resourceType: () => resourceType }),
+    body: () => {
+      page.bodyCalls.push(url);
+      return Promise.resolve(Buffer.from(body, 'utf8'));
+    },
+  });
+  return page;
+}
+
+test('a live event stream is never read as a body: its messages are scanned as they arrive (FTC-PATH-VIS-002)', async () => {
+  const origin = 'http://127.0.0.1:1';
+  const page = fakePage(origin);
+  const exposure = await observePathExposure(page, { origin, markers: [] });
+  page.respond({ url: '/view-data', contentType: 'application/json' });
+  // An EventSource is known by its request type whatever its response says it is.
+  page.respond({ url: '/api/live/library-events?since=6', contentType: 'text/plain', resourceType: 'eventsource' });
+  page.respond({ url: '/api/live/library-events?since=7', contentType: 'text/event-stream; charset=utf-8' });
+  page.session.emit('Network.requestWillBeSent', { requestId: '1', request: { url: `${origin}/api/live/library-events?since=6` } });
+  page.session.emit('Network.eventSourceMessageReceived', { requestId: '1', data: '{"revision":7}' });
+
+  const received = await exposure.stop();
+  assert.deepEqual(page.bodyCalls, ['/view-data']);
+  assert.deepEqual(received.filter((entry) => entry.readError), []);
+  assert.deepEqual(exposure.carrying('revision'), ['/api/live/library-events']);
 });
 
 test('a blob: script run by several workers is read from any of them when the first is freed before its read', async () => {

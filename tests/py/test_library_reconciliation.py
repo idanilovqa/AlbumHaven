@@ -1084,3 +1084,94 @@ def test_watch_service_restarts_a_dead_source_in_place_unless_stopped_on_purpose
     service.stop()
     assert service.wants_running is False
     assert service.restart() is False
+
+
+def test_one_unreadable_library_root_never_stops_the_other_roots_being_watched(monkeypatch, tmp_path: Path):
+    """Sandbox1, 2026-12-07: a disk answering WinError 1117 ("I/O device error") for one library root made
+    the watcher's start resolve that root on disk, abort the whole source and stop the app. The unreadable
+    root alone is reported unavailable (the supervisor's catch-up brings it back); every other root is watched,
+    and attributing a watch to its root never asks the filesystem."""
+    from music_app.services.library_watch import LibraryEventKind, WatchdogLibraryEventSource
+
+    healthy, failing = tmp_path / "healthy", tmp_path / "failing"
+    healthy.mkdir()
+    failing.mkdir()
+    device_error = OSError(22, "The request could not be performed because of an I/O device error")
+    device_error.winerror = 1117
+    original_is_dir = Path.is_dir
+
+    def is_dir(self):
+        if self == failing:
+            raise device_error
+        return original_is_dir(self)
+
+    def resolve(self, strict=False):
+        raise AssertionError(f"the watcher asked the filesystem to resolve {self}")
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    monkeypatch.setattr(Path, "resolve", resolve)
+
+    class Emitter:
+        def __init__(self, path, observer):
+            self.watch, self._observer = SimpleNamespace(path=path), observer
+
+        def run(self):
+            return None
+
+        def is_alive(self):
+            return self._observer.alive
+
+    class Observer:
+        def __init__(self):
+            self.emitters, self.alive = [], False
+
+        def schedule(self, _handler, root, *, recursive):
+            self.emitters.append(Emitter(root, self))
+
+        def start(self):
+            self.alive = True
+
+        def is_alive(self):
+            return self.alive
+
+        def stop(self):
+            self.alive = False
+
+        def join(self, timeout):
+            return None
+
+    observer = Observer()
+    events = []
+    source = WatchdogLibraryEventSource(
+        [{"id": "healthy", "path": str(healthy)}, {"id": "failing", "path": str(failing)}],
+        observer_factory=lambda: observer, clock=lambda: 5.0,
+    )
+
+    source.start(events.append)
+
+    assert [emitter.watch.path for emitter in observer.emitters] == [str(healthy)]
+    assert source.is_alive
+    assert [(event.kind, event.root_id) for event in events] == [(LibraryEventKind.ROOT_UNAVAILABLE, "failing")]
+    source.stop(timeout=1.0)
+
+
+def test_a_watcher_that_fails_to_start_leaves_the_app_serving_for_the_supervisor_to_restart():
+    """The supervisor restarts a dead watcher with back-off; a first start that fails is logged and left to it,
+    never ends the app's startup."""
+    from music_app.services.library_watch import LibraryWatchService
+
+    class FailingSource:
+        supports_live_events = True
+        is_alive = False
+
+        def start(self, _publish):
+            raise OSError("The request could not be performed because of an I/O device error")
+
+        def stop(self, *, timeout):
+            return None
+
+    service = LibraryWatchService(FailingSource(), lambda _event: None)
+
+    assert service.start() is False
+    assert service.wants_running is True
+    assert service.is_alive is False

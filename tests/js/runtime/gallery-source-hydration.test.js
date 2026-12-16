@@ -68,6 +68,20 @@ test('the address bar carries the Sources selection for Back, Forward and reload
   assert.equal(runtime.gallerySourcesLocationHref(next, hoardOff), null);
 });
 
+test('a chosen gallery view replaces the view the address names, so a reload keeps it', () => {
+  // galleryPinchPreview.spec.js: Cards chosen on an artist opened in Rows survive a reload.
+  const runtime = loadRuntime();
+  runtime.URL = URL;
+  const rows = 'http://album-haven.test/albums?artist=Northlight&gallery_display=list&category=main_library';
+  const cards = runtime.galleryDisplayLocationHref(rows, 'cards');
+  assert.equal(new URL(cards).searchParams.has('gallery_display'), false);
+  assert.equal(new URL(cards).searchParams.get('artist'), 'Northlight');
+  assert.equal(new URL(runtime.galleryDisplayLocationHref(rows, 'covers')).searchParams.get('gallery_display'), 'covers');
+  assert.equal(runtime.galleryDisplayLocationHref(rows, 'list'), null);
+  // An address naming no view reloads the saved choice; it is left alone.
+  assert.equal(runtime.galleryDisplayLocationHref('http://album-haven.test/albums?artist=Northlight', 'list'), null);
+});
+
 test('New Arrivals alone with no loaded album says No new arrivals., and nothing else does', () => {
   const runtime = loadRuntime();
   const state = (sources) => runtime.createGalleryMainState({ sources });

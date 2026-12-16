@@ -84,6 +84,9 @@ const ISOLATED_LIBRARY_APP_PATH = path.join(repoRoot, 'tests', 'e2e', 'support',
 const SCAN_PERFORMANCE_APP_PATH = path.join(repoRoot, 'tests', 'e2e', 'support', 'scanPerformanceApp.py');
 const MANAGED_SCAN_APP_ENV = 'PLAYWRIGHT_MANAGED_SCAN_APP';
 const MANAGED_ISOLATED_APP_ENV = 'PLAYWRIGHT_MANAGED_APP';
+// Set by the functional shard runner only: start the managed app exactly as a test run would (sign-in,
+// prewarm, background idle), run no tests, then stop it. The golden image freezes the settled result.
+const SETTLE_ONLY_ENV = 'ALBUM_HAVEN_E2E_SETTLE_ONLY';
 const MANAGED_ISOLATED_RESTART_CONTROL_DIR_ENV = 'ALBUM_HAVEN_E2E_RESTART_CONTROL_DIR';
 const MANAGED_ISOLATED_PRESERVE_ON_SHUTDOWN_ENV = 'ALBUM_HAVEN_E2E_PRESERVE_ON_SHUTDOWN';
 const MANAGED_ISOLATED_REUSE_STATE_ENV = 'ALBUM_HAVEN_E2E_REUSE_STATE';
@@ -153,6 +156,7 @@ const SAFE_LIFECYCLE_STAGE_STATUSES = new Set([
 ]);
 const SAFE_LIFECYCLE_EXIT_REASONS = new Set([
   'authoritative-pass',
+  'settled-start',
   'wrapper-child-lifecycle-mismatch',
   'child-close-result-mismatch',
   'fake-database-cleanup-error',
@@ -271,10 +275,22 @@ function hasCompletedAuthoritativePassLifecycle(result) {
   );
 }
 
+// A settle-only start: the managed app started, settled and stopped with every cleanup proven.
+function hasCompletedSettledStart(result) {
+  const lifecycle = result?.lifecycle || {};
+  return result?.exitCode === 0
+    && lifecycle.exitReason === 'settled-start'
+    && lifecycle.managedAttempt?.isolatedAppCleanup?.status === 'completed'
+    && ['not-required', 'completed'].includes(String(lifecycle.fakeDatabaseCleanup?.status || 'unknown'))
+    && ['not-required', 'completed', undefined].includes(lifecycle.managedAttempt?.tempCleanup?.status);
+}
+
 function finalizeMainResult(result, options = {}) {
   const processObject = options.processObject || process;
   const stderr = options.stderr || process.stderr;
-  const requestedExitCode = hasCompletedAuthoritativePassLifecycle(result) ? 0 : 1;
+  const requestedExitCode = hasCompletedAuthoritativePassLifecycle(result) || hasCompletedSettledStart(result)
+    ? 0
+    : 1;
   const priorExitCode = Number(processObject.exitCode || 0);
   const lifecycle = result?.lifecycle || {};
   const managedAttempt = lifecycle.managedAttempt || {};
@@ -1105,10 +1121,83 @@ function hiddenFormValue(body, name) {
   return match ? match[1] : '';
 }
 
+// Set by the functional shard runner only: a file in its temp work root holding the synthetic worker
+// account's session on the started golden image. A start reuses it while the app accepts it (an
+// authenticated /status), so a start on a settled image does not sign in again (P9-CI-033); the
+// Playwright workers read the same file (playwright-worker-authentication.mjs). It never goes to an
+// artifact, upload or log.
+const WORKER_SESSION_FILE_ENV = 'ALBUM_HAVEN_E2E_WORKER_SESSION_FILE';
+const WORKER_SESSION_COOKIE_NAMES = ['__Host-album_haven_session', '__Host-album_haven_csrf'];
+
+// Playwright storage-state cookies for the session cookies a login response set.
+function workerSessionCookies(setCookieHeaders, host, nowSeconds = Date.now() / 1000) {
+  return WORKER_SESSION_COOKIE_NAMES.map((name) => {
+    const header = (setCookieHeaders || []).map(String).find((candidate) => candidate.startsWith(`${name}=`));
+    if (!header) return null;
+    const [pair, ...attributes] = header.split(';').map((part) => part.trim());
+    const flag = (attribute) => attributes.some((part) => part.toLowerCase() === attribute);
+    const maxAge = Number((attributes.find((part) => /^max-age=/i.test(part)) || '').split('=')[1]);
+    const sameSite = (attributes.find((part) => /^samesite=/i.test(part)) || 'samesite=Lax').split('=')[1];
+    return {
+      name,
+      value: pair.slice(name.length + 1),
+      domain: host,
+      path: '/',
+      expires: Number.isFinite(maxAge) ? Math.floor(nowSeconds + maxAge) : -1,
+      httpOnly: flag('httponly'),
+      secure: flag('secure'),
+      sameSite: `${sameSite[0].toUpperCase()}${sameSite.slice(1).toLowerCase()}`,
+    };
+  });
+}
+
+function readWorkerSession(sessionFile) {
+  try {
+    const cookies = JSON.parse(fs.readFileSync(sessionFile, 'utf8'))?.cookies;
+    return WORKER_SESSION_COOKIE_NAMES.every((name) => cookies?.some((cookie) => cookie.name === name && cookie.value))
+      ? cookies
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeWorkerSession(sessionFile, cookies) {
+  fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+  const staged = `${sessionFile}.${process.pid}.tmp`;
+  fs.writeFileSync(staged, JSON.stringify({ cookies, origins: [] }), { mode: 0o600 });
+  fs.renameSync(staged, sessionFile);
+}
+
 async function authenticateFunctionalFixture(port, options = {}) {
   const baseUrl = `http://127.0.0.1:${port}`;
   const fetchHttpResponseCompleteFn = options.fetchHttpResponseCompleteFn
     || fetchHttpResponseComplete;
+  const sessionFile = String(options.sessionFile || '').trim();
+  // Only whether the session was reused, and why not: never a cookie value.
+  const reportSession = (outcome) => sessionFile && (options.diagnosticWriteFn || ((line) => process.stderr.write(line)))(
+    `[functional-worker-session] ${JSON.stringify(outcome)}\n`,
+  );
+  let reason = '';
+  if (sessionFile) {
+    const stored = readWorkerSession(sessionFile);
+    reason = 'missing';
+    if (stored) {
+      const sessionCookie = stored.find((cookie) => cookie.name === WORKER_SESSION_COOKIE_NAMES[0]);
+      const headers = { Cookie: `${sessionCookie.name}=${sessionCookie.value}` };
+      const probe = await fetchHttpResponseCompleteFn(`${baseUrl}/status`, {
+        method: 'GET',
+        requestTimeoutMs: MANAGED_FUNCTIONAL_FIXTURE_WARMUP_TIMEOUT_MS,
+        headers,
+      });
+      if (probe?.ok) {
+        reportSession({ reused: true });
+        return headers;
+      }
+      // Expired, revoked, or from another image: sign in again, and say so.
+      reason = `rejected-${Number(probe?.statusCode || 0)}`;
+    }
+  }
   const loginPage = await fetchHttpResponseCompleteFn(
     `${baseUrl}/login?return_to=%2Fhealth`,
     {
@@ -1148,6 +1237,12 @@ async function authenticateFunctionalFixture(port, options = {}) {
   if (Number(loginResponse?.statusCode || 0) !== 303 || !sessionCookie) {
     throw new Error('Managed functional fixture login was not accepted.');
   }
+  if (sessionFile) {
+    const cookies = workerSessionCookies(loginResponse.setCookieHeaders, '127.0.0.1');
+    if (cookies.some((cookie) => !cookie)) throw new Error('Managed functional fixture login set no session cookies.');
+    writeWorkerSession(sessionFile, cookies);
+  }
+  reportSession({ reused: false, reason });
   return { Cookie: sessionCookie };
 }
 
@@ -1490,6 +1585,7 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
         || authenticateFunctionalFixture;
       const requestHeaders = await authenticateFunctionalFixtureFn(port, {
         fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
+        sessionFile: childEnv[WORKER_SESSION_FILE_ENV],
       });
       const prewarmFunctionalFixtureFn = options.prewarmFunctionalFixtureFn
         || prewarmFunctionalFixture;
@@ -1627,7 +1723,7 @@ function describeControlStepFailure(error, phase) {
 async function cleanupManagedWatcherFixture(childEnv, options = {}) {
   const { resolveWritableFixtureMediaRoot } = await import('../tests/e2e/helpers/fixtureMediaRoot.js');
   const ownedDirectoryName = String(options.ownedDirectoryName || 'watcher-reconciliation').trim();
-  if (!['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects'].includes(ownedDirectoryName)) {
+  if (!['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'disc-part-folder-duplicates', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects', 'cue-structure-boundary', 'missing-track-playback', 'watcher-cover-shuffle', 'watcher-full-size-art', 'watcher-saved-covers', 'watcher-release-save', 'cue-sheet-without-album', 'lossless-formats-playback', 'lossy-formats-playback', 'watcher-viewer-arrows', 'watcher-viewer-steps'].includes(ownedDirectoryName)) {
     throw new Error('Watcher cleanup requires a runner-owned directory identity.');
   }
   const mediaRoot = resolveWritableFixtureMediaRoot(childEnv, {
@@ -1814,7 +1910,7 @@ function createManagedIsolatedAppRestartController(options = {}) {
       ? String(request.ownedDirectoryName || 'watcher-reconciliation').trim()
       : null;
     if (operation === 'watcher-cleanup'
-        && !['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects'].includes(ownedDirectoryName)) {
+        && !['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'disc-part-folder-duplicates', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects', 'cue-structure-boundary', 'missing-track-playback', 'watcher-cover-shuffle', 'watcher-full-size-art', 'watcher-saved-covers', 'watcher-release-save', 'cue-sheet-without-album', 'lossless-formats-playback', 'lossy-formats-playback', 'watcher-viewer-arrows', 'watcher-viewer-steps'].includes(ownedDirectoryName)) {
       throw new Error('Watcher cleanup requires a runner-owned directory identity.');
     }
     // A restart may start the app with its device copy switched off (ALBUM_HAVEN_APP_COPY=off).
@@ -2912,13 +3008,6 @@ function stopProcessTree(pid, options = {}) {
   }
 }
 
-function parseProcessIds(stdout) {
-  return String(stdout || '')
-    .split(/\r?\n/)
-    .map((line) => Number(line.trim()))
-    .filter((value) => Number.isInteger(value) && value > 0);
-}
-
 function parseProcessIdentityRecords(stdout) {
   const normalized = String(stdout || '').trim();
   if (!normalized) {
@@ -2960,29 +3049,45 @@ function parseProcessTreeIdentityRecords(stdout) {
     ));
 }
 
+// A listening socket is the only netstat TCP row whose foreign address has port 0; matching that
+// instead of the state column keeps the parse independent of the Windows display language.
+function parseListeningPortOwners(stdout, port) {
+  const owners = new Set();
+  for (const line of String(stdout || '').split(/\r?\n/)) {
+    const fields = line.trim().split(/\s+/);
+    if (fields.length !== 5 || fields[0] !== 'TCP' || !/:0$/.test(fields[2])) continue;
+    const localPort = Number(fields[1].slice(fields[1].lastIndexOf(':') + 1));
+    const pid = Number(fields[4]);
+    if (localPort === port && Number.isInteger(pid) && pid > 0) owners.add(pid);
+  }
+  return [...owners];
+}
+
+// The port polls run several times around every managed app start; native netstat answers in a
+// fraction of the time a PowerShell Get-NetTCPConnection spawn takes.
 function readPortOwningProcesses(port, options = {}) {
   const runCommandFn = options.runCommandFn || runCommand;
-  const powershellCommand = [
-    `$connections = Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue;`,
-    'if (-not $connections) { return }',
-    '$connections | Select-Object -ExpandProperty OwningProcess -Unique | Where-Object { [int]$_ -gt 0 }',
-  ].join(' ');
-  const result = runCommandFn('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-Command', powershellCommand], {
+  const result = runCommandFn('C:\\Windows\\System32\\NETSTAT.EXE', ['-ano'], {
     stdio: 'pipe',
     windowsHide: true,
   });
   if (result.error) {
     throw result.error;
   }
-
-  return [...new Set(parseProcessIds(result.stdout))];
+  if (result.status !== 0) {
+    throw new Error(`Failed to list owners of port ${port}: netstat exited ${String(result.status)}`);
+  }
+  return parseListeningPortOwners(result.stdout, port);
 }
 
+// The owners come from netstat; PowerShell runs only to capture their creation identities, so an
+// idle port (most polls) costs no PowerShell spawn.
 function readPortOwningProcessIdentities(port, options = {}) {
   const runCommandFn = options.runCommandFn || runCommand;
+  const ownerPids = readPortOwningProcesses(port, { runCommandFn });
+  if (!ownerPids.length) return [];
   const powershellCommand = [
-    `$connections = Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue;`,
-    '$ownerPids = @($connections | Select-Object -ExpandProperty OwningProcess -Unique | Where-Object { [int]$_ -gt 0 });',
+    `$ownerPids = @(${ownerPids.join(',')});`,
     '$records = @();',
     'foreach ($ownerPid in $ownerPids) {',
     'try {',
@@ -3474,7 +3579,10 @@ async function runManagedPlaywrightAttempt(options = {}) {
   );
   const cleanupIsolatedLibraryDatabaseFn = options.cleanupIsolatedLibraryDatabaseFn
     || cleanupIsolatedLibraryDatabase;
-  const runPlaywrightProcessFn = options.runPlaywrightProcessFn || runPlaywrightProcess;
+  const settleOnly = managesIsolatedApp && String(childEnv[SETTLE_ONLY_ENV] || '').trim() === '1';
+  const runPlaywrightProcessFn = settleOnly
+    ? async () => ({ exitCode: 0, lifecycle: { exitReason: 'settled-start' } })
+    : options.runPlaywrightProcessFn || runPlaywrightProcess;
   const cleanupIsolatedE2ETempRootsFn = (
     options.cleanupIsolatedE2ETempRootsFn || cleanupIsolatedE2ETempRoots
   );
@@ -4012,6 +4120,8 @@ module.exports = {
     probeHttpResponseComplete,
     fetchHttpResponseComplete,
     authenticateFunctionalFixture,
+    workerSessionCookies,
+    WORKER_SESSION_FILE_ENV,
     collectLocalCoverPreviewUrls,
     prewarmFunctionalFixture,
     waitForFunctionalFixtureBackgroundIdle,
@@ -4026,6 +4136,7 @@ module.exports = {
     runManagedPlaywrightAttempt,
     buildAuthoritativePassFinalDecisionDiagnostic,
     hasCompletedAuthoritativePassLifecycle,
+    hasCompletedSettledStart,
     finalizeMainResult,
     runPlaywrightProcess,
     stopProcessTree,

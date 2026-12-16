@@ -16,8 +16,15 @@ function buildAlbumArtboxHtml(config = {}) {
   const state = ['ready', 'loading', 'empty', 'missing', 'add', 'offline'].includes(requestedState)
     ? requestedState
     : 'empty';
+  // compact: a small decorative missing artbox repeated down a long list (notification cards). Its crossed disc
+  // is drawn by the stylesheet, so each one is one short element; className places it in its host's slot.
+  if (config.compact && (state === 'missing' || state === 'empty')) {
+    const className = String(config.className || '').trim();
+    return `<span class="album-artbox-compact${className ? ` ${escapeHtml(className)}` : ''}"></span>`;
+  }
   const label = String(config.label || 'Album artwork').trim();
   const coverHtml = String(config.coverHtml || '');
+  const emptyHtml = String(config.emptyHtml || '');
   const overlayHtml = String(config.overlayHtml || '');
   const actionHtml = String(config.actionHtml || '');
   // "add" invites the user to fill an empty artbox; it is the artbox's own action, not a page control.
@@ -31,7 +38,7 @@ function buildAlbumArtboxHtml(config = {}) {
     : state === 'add'
     ? `<button type="button" class="album-artbox__add"${addAttributes}><span class="album-artbox__add-plus" aria-hidden="true">+</span><span>${escapeHtml(config.addLabel || 'Add art')}</span></button>`
     : state === 'missing' || state === 'empty'
-    ? buildMissingAlbumMarkHtml()
+    ? (state === 'empty' && emptyHtml ? emptyHtml : buildMissingAlbumMarkHtml())
     : (coverHtml || (state === 'loading'
       ? '<span class="album-artbox__placeholder" role="status">Loading cover art...</span>'
       : '<span class="album-artbox__placeholder">No cover art</span>'));
@@ -41,8 +48,8 @@ function buildAlbumArtboxHtml(config = {}) {
 function buildUtilityAlbumArtbox(album, {
   label = 'Album artwork', interactive = false, source = '', deferPreview = false,
 } = {}) {
-  const preview = source || album?.cover_url || buildAlbumDisplayCoverUrl(album);
-  const fullSource = album?.cover_url || buildAlbumLightboxCoverUrl(album) || preview;
+  const preview = source || buildAlbumDisplayCoverUrl(album);
+  const fullSource = buildAlbumLightboxCoverUrl(album) || preview;
   const previewSourceAttributes = deferPreview
     ? `data-gallery-cover-src="${escapeHtml(preview)}" data-production-cover-src="${escapeHtml(preview)}"`
     : `src="${escapeHtml(preview)}"`;

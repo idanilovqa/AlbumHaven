@@ -4,6 +4,8 @@ drain or at a quick scan's end; otherwise by the batched, resumable background c
 never a whole-scope snapshot in the drain, at a scan's end or in the catch-up (BI-18)."""
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from tests.e2e.support import isolatedPostgres
@@ -20,19 +22,39 @@ from tests.py.test_edits_always_save_postgres import (  # noqa: F401 (live fixtu
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
 
-def _forbid_whole_work(monkeypatch):
-    """Counted contract: none of these may run from here on."""
+_FORBIDDEN_CALLS: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+def _no_forbidden_call():
+    """Fails the test after it ran when forbidden work ran anywhere, even on a worker whose owner logs and swallows
+    the error. The stubs raise an ordinary exception: pytest.fail's BaseException escapes a future's done-callback
+    and kills the shared write executor's only worker, so every later live test in the process would time out."""
+    _FORBIDDEN_CALLS.clear()
+    yield
+    assert not _FORBIDDEN_CALLS, f"whole-scope or whole-map work ran: {_FORBIDDEN_CALLS}"
+
+
+def _forbid_whole_work(monkeypatch, *, preparation=False):
+    """Counted contract: none of these may run from here on. ``preparation``: the gallery preparation itself may
+    run (the refresh a snapshot save queues), but never build a scope or load the whole alias map."""
     from music_app.services import gallery_projection_postgres as gallery
     from music_app.services import library_browse_postgres as browse
 
+    def forbidden(name):
+        def refuse(*_args, **_kwargs):
+            _FORBIDDEN_CALLS.append(name)
+            raise AssertionError(f"whole-scope or whole-map work: {name}")
+        return refuse
+
     for owner, name in (
-        (gallery, "_ensure_gallery_projection_ready"),
+        *(() if preparation else ((gallery, "_ensure_gallery_projection_ready"),)),
         (gallery, "_republish_headers_from_snapshot"),
         (gallery, "publish_gallery_projection"),
         (browse.PostgresLibraryBrowseRepository, "_load_relation_alias_maps"),
         (browse.PostgresLibraryBrowseRepository, "_read_relation_alias_maps"),
     ):
-        monkeypatch.setattr(owner, name, lambda *_a, _name=name, **_k: pytest.fail(f"whole-scope or whole-map work: {_name}"))
+        monkeypatch.setattr(owner, name, forbidden(name))
 
 
 def _membership(fixture, scope_key):
@@ -286,6 +308,301 @@ def test_live_a_steady_quick_scan_leaves_no_header_behind(library):
     print("quick scan end, headers caught up:", len(result["caught_up"]), "queued:", len(result["queued"]))
     assert result == {"caught_up": [], "queued": [], "refused": []}
 
+
+def _inventory_revision(fixture):
+    return int(_rows(fixture, """select coalesce(nullif(metadata ->> 'inventory_mutation_revision', '')::bigint, 0) as n
+                                 from library.libraries where library_kind = 'local' limit 1""")[0]["n"])
+
+
+# A scope key hashes its builder version (gallery_projection_scope_key), so an older builder's header keeps a key of
+# its own that no current publication replaces.
+OLDER_BUILDER_SCOPE = hashlib.sha256(b"root-gallery-v0").hexdigest()
+
+
+def test_live_a_header_of_an_older_builder_never_restarts_the_catch_up(library):
+    """Owner, 12-08 (Sandbox1: the inventory revision moved four times a second, every open page reloaded). A
+    header an older gallery builder left behind is never served and never patched (the catch-up patches only the
+    current builder's headers), so it stayed "uncovered" for ever: every status poll's coverage check restarted a
+    whole-library catch-up, whose every 250-album batch moved the inventory revision. The coverage check counts
+    only the headers the catch-up can bring up to date: with none behind, it starts nothing and moves nothing."""
+    from music_app.services import gallery_membership_catch_up as catch_up
+
+    _publish_custom_scopes(library)
+    _settle(library)
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        connection.execute("""insert into library.gallery_membership_headers
+            select library_id, %s, 0, 'root-gallery-v0', revision, view_state, 0, 0
+            from library.gallery_membership_headers limit 1""", (OLDER_BUILDER_SCOPE,))
+        connection.commit()
+    current = _generation(library)
+    assert all(generation == current for scope, generation in _headers(library).items()
+               if scope != OLDER_BUILDER_SCOPE), _headers(library)
+    before = _inventory_revision(library)
+    connect = lambda: isolatedPostgres._connect(library.setup_url)  # noqa: E731
+
+    for check in range(3):
+        started = catch_up.check_coverage(library.config, connect)
+        catch_up.wait_for_background_work()
+        assert not started, f"coverage check {check + 1} restarted the catch-up for a header it cannot patch"
+    assert _catch_up_rows(library) == []
+    assert _inventory_revision(library) == before, "nothing changed, yet the inventory revision moved"
+
+
+def test_live_a_catch_up_batch_waits_for_a_save_instead_of_deadlocking_it(library):
+    """PR Gates on a6a06f016 (edit-tags-split-merge, Cycle 5 merge): a save deadlocked with a background catch-up
+    batch and stayed "finishing". The save holds the inventory lock and has moved the inventory revision (the
+    libraries row) when its album write invalidates the gallery (the gallery_projection_state row). The batch took
+    the state row first (patch_gallery_membership locks it) and then waited for the libraries row to move the
+    revision. A batch now waits for the inventory lock, as every other inventory writer does, before it reads or
+    locks anything: it runs after the save commits and both succeed."""
+    import threading
+    import time
+
+    from music_app.services import gallery_membership_catch_up as catch_up
+    from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
+    from music_app.services.scan_cache_persistence import _increment_inventory_mutation_revision_sql
+
+    _seed_albums(library, 4, tag="deadlock")
+    _publish_custom_scopes(library)
+    _settle(library)
+    behind = _common_scope(library)
+    _lower(library, behind, 0)
+    library_id = int(_rows(library, "select library_id from library.gallery_projection_state limit 1")[0]["library_id"])
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        catch_up._queue_catch_up(connection, library_id, [behind])
+        connection.commit()
+    album_id = int(_rows(library, "select min(id) as id from library.local_albums where title like %s", ("deadlock album %",))[0]["id"])
+    connect = lambda: isolatedPostgres._connect(library.setup_url)  # noqa: E731
+    outcome = {}
+
+    def batch():
+        try:
+            outcome["more"] = catch_up.run_catch_up_batch(library.config, connect)
+        except Exception as error:  # noqa: BLE001 (reported by the assertion below)
+            outcome["error"] = error
+
+    with isolatedPostgres._connect(library.setup_url) as save, isolatedPostgres._connect(library.setup_url) as watcher:
+        save.execute("set lock_timeout = '10s'")
+        save_pid = save.execute("select pg_backend_pid() as pid").fetchone()["pid"]
+        save.execute(inventory_publication_advisory_lock_sql())
+        save.execute(_increment_inventory_mutation_revision_sql())
+        worker = threading.Thread(target=batch, daemon=True)
+        worker.start()
+        waits, began = [], time.perf_counter()
+        while not waits and worker.is_alive() and time.perf_counter() - began < 15:
+            waits = [row["locktype"] for row in watcher.execute(
+                """select locktype from pg_locks where not granted and pid <> %s
+                   and pid in (select pid from pg_stat_activity where datname = current_database())""",
+                (save_pid,)).fetchall()]
+            if not waits:
+                time.sleep(0.05)
+        assert waits == ["advisory"], f"the catch-up batch waited on {waits or 'nothing'} instead of the inventory lock"
+        save.execute("update library.local_albums set title = 'deadlock renamed' where id = %s", (album_id,))
+        save.commit()
+        worker.join(30)
+
+    assert not worker.is_alive(), "the catch-up batch never finished"
+    assert "error" not in outcome, f"the catch-up batch failed: {outcome.get('error')!r}"
+    assert _rows(library, "select title from library.local_albums where id = %s", (album_id,))[0]["title"] == "deadlock renamed"
+
+
+def _refresh_after_a_snapshot_save(fixture, connect=None):
+    """The refresh a snapshot save queues (a full scan's publication, a hydration repair): run to its end."""
+    from music_app.services.gallery_projection_postgres import schedule_full_gallery_projection_refresh
+    from music_app.services import gallery_membership_catch_up
+
+    result = schedule_full_gallery_projection_refresh(fixture.config, connect=connect or isolatedPostgres._connect).result(
+        timeout=120)
+    gallery_membership_catch_up.wait_for_background_work()
+    return result
+
+
+def _lag_one_common_header_the_log_covers(fixture, title, behind=None):
+    """A common header (``behind``, by default the first) a generation behind a save the change log holds: the
+    shape a scan's snapshot save finds when start-up's preparation or another writer published before it."""
+    behind = behind or _common_scope(fixture)
+    old = _headers(fixture)[behind]
+    _covered_from(fixture, old)
+    _rename(fixture, title)
+    _settle(fixture)
+    _lower(fixture, behind, old)
+    return behind
+
+
+def test_live_the_refresh_a_snapshot_save_queues_catches_a_lagging_header_up_by_key(library, monkeypatch):
+    """Backlog 2026-12-09 (owner: "Own the fix, build the guard"): the refresh a full scan's snapshot save queues
+    catches a lagging header up from the change log. It never rebuilds the scope from a whole snapshot and never
+    loads the whole alias map; only a scope without a header is built whole."""
+    _publish_custom_scopes(library)
+    behind = _lag_one_common_header_the_log_covers(library, "Saved Before The Scan Published")
+    _forbid_whole_work(monkeypatch, preparation=True)
+
+    result = _refresh_after_a_snapshot_save(library)
+
+    assert result == {"built": 1}, result
+    assert _headers(library)[behind] == _generation(library), "the refresh left the header behind"
+    assert _catch_up_rows(library) == [], "a covered gap must not start the background catch-up"
+    monkeypatch.undo()
+    assert _membership(library, behind) == _rebuilt_membership(library, behind)
+
+
+def test_live_the_refresh_a_snapshot_save_queues_hands_an_uncovered_gap_to_the_background_catch_up(library, monkeypatch):
+    """A header older than the change log covers (a restored database): the refresh queues the batched background
+    catch-up, with its progress on /status, instead of rebuilding the scope."""
+    _seed_albums(library, 5, tag="snapshot-save")
+    _publish_custom_scopes(library)
+    behind = _common_scope(library)
+    _lower(library, behind, 0)
+    _forbid_whole_work(monkeypatch, preparation=True)
+
+    _refresh_after_a_snapshot_save(library)
+
+    assert _headers(library)[behind] == _generation(library), "the background catch-up left the header behind"
+    assert _catch_up_rows(library) == []
+    monkeypatch.undo()
+    assert _membership(library, behind) == _rebuilt_membership(library, behind)
+
+
+def test_live_in_worker_mode_the_catch_up_runs_as_a_worker_job_and_web_hears_each_batch(library, monkeypatch):
+    """Design slice 2: in worker mode the drain queues the catch-up as a job instead of running it in web. The
+    worker's projections lane runs the same batches from the cursor row, each batch announces its revision to
+    web inside its transaction (NOTIFY album_haven_web), and web's runner applies it to the live library."""
+    import threading
+    import time
+
+    from music_app.services import gallery_membership_catch_up as catch_up
+    from music_app.worker import Registry, build_runner, job_store, load_registry
+
+    monkeypatch.setenv("ALBUM_HAVEN_BACKGROUND_MODE", "worker")
+    _seed_albums(library, 6, tag="worker")
+    _publish_custom_scopes(library)
+    behind = _common_scope(library)
+    _lower(library, behind, 0)
+    monkeypatch.setattr(catch_up, "CATCH_UP_BATCH_ALBUMS", 2)
+    store = job_store(library.config)
+    in_process = []
+    library.config[catch_up.ANNOUNCE_CONFIG_KEY] = lambda revision, keys: in_process.append(revision)
+
+    _rename(library, "Caught Up By The Worker")
+    _settle(library)
+    [queued] = [job for job in store.live_jobs() if job["kind"] == catch_up.CATCH_UP_JOB_KIND]
+    assert queued["state"] == "queued" and _catch_up_rows(library), "web queued the job and ran no batch itself"
+
+    heard, all_heard = [], threading.Event()
+    albums = _rows(library, """select count(*) as n from (select album_key from library.local_albums
+        union select album_key from library.gallery_membership_entries where scope_key = %s) every_key""", (behind,))[0]["n"]
+    batches = -(-albums // 2)
+
+    def hear(message):
+        heard.append(int(message["revision"]))
+        if len(heard) >= batches:
+            all_heard.set()
+
+    web = build_runner(library.config, mode="web", roles=(), announcements={catch_up.INVENTORY_REVISION_ANNOUNCEMENT: hear})
+    only_catch_up = Registry()  # this lane's other owners (the Loose Tracks store) are not under test
+    only_catch_up.add_kind(load_registry().kinds[catch_up.CATCH_UP_JOB_KIND])
+    worker = build_runner(library.config, mode="worker", roles=("projections",), registry=only_catch_up)
+    _forbid_whole_work(monkeypatch)
+    web.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not web._listener.listening.is_set() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 60
+            while store.job_state(queued["id"])["state"] != "succeeded" and time.monotonic() < deadline:
+                time.sleep(0.1)
+            assert all_heard.wait(10), f"web heard {len(heard)} of {batches} batches"
+        finally:
+            worker.stop(timeout_seconds=30)
+    finally:
+        web.stop(timeout_seconds=30)
+
+    assert store.job_state(queued["id"])["state"] == "succeeded"
+    assert in_process == [], "the worker announced through Postgres, not through this process's callback"
+    assert heard == sorted(set(heard)), "each batch advances the revision web refreshes to"
+    assert _catch_up_rows(library) == [] and _headers(library)[behind] == _generation(library)
+    monkeypatch.undo()
+    assert _membership(library, behind) == _rebuilt_membership(library, behind)
+
+
+REFRESH = "py:services/gallery_projection_postgres.py#schedule_full_gallery_projection_refresh"
+
+
+def test_live_the_refresh_a_snapshot_save_queues_reads_no_more_at_production_size(library):
+    """R1 (6.5): the default scope's header (every album) lagging one save behind, caught up after a snapshot
+    save, makes Postgres read the same inventory rows with 20 albums as with the production-calibration library's
+    14,000. A whole-scope rebuild reads every album inside the server: the unmeasured setup build proves the
+    counter sees that."""
+    from music_app.services import library_browse_postgres as browse
+    from music_app.services.gallery_projection_postgres import gallery_projection_scope_key
+    from tests.py.bounded_interactions import CountingConnection, OperationCounts, _checked_in_entries, measure_scale_pair
+    from tests.py.test_edits_always_save_postgres import INVENTORY_TABLES
+
+    inventory_reads = f"""select coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0)::bigint as n
+        from pg_stat_xact_user_tables where schemaname || '.' || relname in ({", ".join(f"'{t}'" for t in INVENTORY_TABLES)})"""
+
+    class InventoryCounting(CountingConnection):
+        """Also counts the inventory rows Postgres read for this connection's own transactions: read from the
+        transaction's statistics just before it ends, so no other backend's late-reported reads land in it."""
+
+        def _add_inventory_reads(self):
+            if not self._connection.closed and self._connection.info.transaction_status != 0:  # inside a transaction
+                self._counts.inventory_rows_read += int(self._connection.execute(inventory_reads).fetchone()["n"])
+
+        def commit(self):
+            self._add_inventory_reads()
+            return self._connection.commit()
+
+        def rollback(self):
+            self._add_inventory_reads()
+            return self._connection.rollback()
+
+        def __exit__(self, *exc):
+            self._add_inventory_reads()
+            return super().__exit__(*exc)
+
+    default_scope = gallery_projection_scope_key(browse._root_sidebar_view_state({}))
+    seeded = [0]
+
+    def refresh_counted(counts):
+        return _refresh_after_a_snapshot_save(
+            library, connect=lambda *args, **kwargs: InventoryCounting(isolatedPostgres._connect(*args, **kwargs), counts))
+
+    def run(albums):
+        _seed_albums(library, albums - seeded[0], tag=f"scale-{albums}")
+        seeded[0] = albums
+        # The seed's reconciliation queues gallery work: it finishes before the measured refreshes start.
+        _settle(library)
+        with isolatedPostgres._connect(library.setup_url) as connection:
+            connection.execute("delete from library.gallery_membership_entries")
+            connection.execute("delete from library.gallery_membership_headers")
+            connection.commit()
+        whole = OperationCounts()
+        refresh_counted(whole)  # setup: the scopes' one-time builds
+        assert whole.inventory_rows_read >= albums, f"the whole build read {whole.inventory_rows_read} rows for {albums} albums"
+        behind = _lag_one_common_header_the_log_covers(library, f"Scale {albums}", default_scope)
+        assert _headers(library)[behind] < _generation(library), "nothing left to catch up: the contract measures nothing"
+        counts = OperationCounts()
+        result = refresh_counted(counts)
+        print(f"{albums} albums: {counts.sql_statements} statements, {counts.returned_rows} rows returned, "
+              f"{counts.inventory_rows_read} inventory rows read")
+        assert result == {"built": 1}, result
+        assert _headers(library)[behind] == _generation(library) and _catch_up_rows(library) == []
+        return counts
+
+    entry = _checked_in_entries()[REFRESH]
+    measure_scale_pair(
+        interaction_id=REFRESH,
+        small=entry["cardinalities"]["small"],
+        large=entry["cardinalities"]["production"],
+        run=run,
+        budgets=entry["budgets"],
+        growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]),
+    )
+
+
 def test_live_a_scope_a_save_superseded_while_it_was_built_is_built_again_at_the_new_generation(library, monkeypatch):
     """FTC-OPS-016 (PR Gates 48374804098): start-up builds a scope that has no header while a scan publishes. The
     scan's commit moves the generation between the scope's read and its publication, so the publication is refused.
@@ -315,6 +632,7 @@ def test_live_a_scope_a_save_superseded_while_it_was_built_is_built_again_at_the
     monkeypatch.undo()
 
     assert published[0] == (missing, False), f"the save did not supersede the build: {published}"
+    assert {scope for scope, _ in published} == {missing}, f"a scope that has a header was rebuilt whole: {published}"
     assert _headers(library).get(missing) == _generation(library), "the superseded scope was left without a header"
     assert [built for scope, built in published if scope == missing] == [False, True], \
         f"the refused scope was not built again exactly once: {published}"

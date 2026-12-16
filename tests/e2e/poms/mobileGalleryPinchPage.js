@@ -21,7 +21,8 @@ export class MobileGalleryPinchPage extends MobileTouchFeedbackPage {
           box: rect(card),
           artbox: rect(trigger),
           image: image ? { src: image.currentSrc, loaded: image.complete && image.naturalWidth > 0 } : null,
-          transform: card.style.transform,
+          // A pinch preview places each card by left/top; a settled card has neither.
+          placement: [card.style.left, card.style.top].join(' ').trim(),
         };
       });
       const grid = scroll.querySelector('#artist-groups');
@@ -136,7 +137,7 @@ export class MobileGalleryPinchPage extends MobileTouchFeedbackPage {
   }
 
   async expectNoPreview() {
-    await expect.poll(async () => (await this.geometry()).cards.every(card => !card.transform)).toBe(true);
+    await expect.poll(async () => (await this.geometry()).cards.every(card => !card.placement)).toBe(true);
     await expect(this.albumPage).not.toBeVisible();
   }
 

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import gc
 import threading
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures.thread import _worker
+from queue import SimpleQueue
 from threading import Lock
 
 
@@ -51,6 +53,19 @@ class DaemonThreadPoolExecutor(ThreadPoolExecutor):
         worker_thread.start()
         self._threads.add(worker_thread)
 
+    def reopen(self) -> None:
+        """Takes tasks again after a shutdown whose workers have all ended (`reopen_runtime`)."""
+        with self._shutdown_lock:
+            if not self._shutdown:
+                return
+            if any(thread.is_alive() for thread in self._threads):
+                raise RuntimeError(f"{self._thread_name_prefix} still has running workers.")
+            self._work_queue = SimpleQueue()
+            self._idle_semaphore = threading.Semaphore(0)
+            self._threads = set()
+            self._broken = False
+            self._shutdown = False
+
 
 def create_daemon_executor(*, max_workers: int, thread_name_prefix: str) -> DaemonThreadPoolExecutor:
     executor = DaemonThreadPoolExecutor(
@@ -60,6 +75,35 @@ def create_daemon_executor(*, max_workers: int, thread_name_prefix: str) -> Daem
     with _EXECUTOR_REGISTRY_LOCK:
         _REGISTERED_EXECUTORS.append(executor)
     return executor
+
+
+def drain_executor(executor: ThreadPoolExecutor, timeout: float) -> None:
+    """Returns once every task queued on `executor` before the call has finished: one barrier
+    task per worker can only all start after the earlier tasks end. A shut-down executor takes no
+    new task, so its worker threads, which end once its queue is empty, are waited for instead."""
+    if getattr(executor, "_shutdown", False):
+        for thread in tuple(getattr(executor, "_threads", ())):
+            thread.join(timeout)
+            if thread.is_alive():
+                raise TimeoutError(f"{thread.name} was still running after {timeout:g} s.")
+        return
+    workers = int(getattr(executor, "_max_workers", 1) or 1)
+    barrier = threading.Barrier(workers + 1)
+    futures = [executor.submit(barrier.wait, timeout) for _ in range(workers)]
+    barrier.wait(timeout)
+    for future in futures:
+        future.result(timeout)
+
+
+def drain_registered_executors(*, timeout: float, rounds: int = 2) -> int:
+    """Drains every registered executor, `rounds` times, since a task may queue work on another
+    executor. Returns how many executors were drained."""
+    with _EXECUTOR_REGISTRY_LOCK:
+        executors = list(_REGISTERED_EXECUTORS)
+    for _round in range(rounds):
+        for executor in executors:
+            drain_executor(executor, timeout)
+    return len(executors)
 
 
 def shutdown_registered_executors(*, wait: bool = False, cancel_futures: bool = True) -> None:
@@ -115,3 +159,25 @@ def request_runtime_shutdown(app=None) -> bool:
 
     shutdown_registered_executors(wait=False, cancel_futures=True)
     return True
+
+
+def reopen_runtime() -> int:
+    """Undoes `request_runtime_shutdown` once the stopped app's workers have ended, so the process
+    can serve a new app. A production process never calls it: it stops once, at exit.
+
+    Reopens the shut-down executors something still holds (a module's own executor) and forgets
+    those only the stopped app held, so the next app's start registers its own. Returns how many
+    it reopened."""
+    global _RUNTIME_SHUTDOWN_REQUESTED
+    with _EXECUTOR_REGISTRY_LOCK:
+        closed = [weakref.ref(executor) for executor in _REGISTERED_EXECUTORS if executor._shutdown]
+        _REGISTERED_EXECUTORS[:] = [executor for executor in _REGISTERED_EXECUTORS if not executor._shutdown]
+    gc.collect()
+    held = [executor for executor in (reference() for reference in closed) if executor is not None]
+    for executor in held:
+        executor.reopen()
+    with _EXECUTOR_REGISTRY_LOCK:
+        _REGISTERED_EXECUTORS.extend(held)
+    with _RUNTIME_SHUTDOWN_LOCK:
+        _RUNTIME_SHUTDOWN_REQUESTED = False
+    return len(held)

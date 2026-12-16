@@ -13,7 +13,7 @@ const targetsOf = (names) => names.map((name) => PERFORMANCE_TARGETS[name]);
 
 // The measured shard plan (pack-performance-shards.cjs) may put a batch's members in different jobs;
 // the members one job holds stay consecutive and in batch order, so they still share one app start.
-test('every shared-app batch member is a stateless synthetic target and each shard keeps its members consecutive', () => {
+test('every shared-app batch member is a stateless target and each shard keeps its members consecutive', () => {
   const shardTargets = Object.values(PERFORMANCE_SHARDS).map((shard) => shard.targets);
   for (const [name, members] of Object.entries(batch.SHARED_APP_BATCHES)) {
     assert.equal(batch.assertSharedAppBatch(targetsOf(members)), name);
@@ -25,10 +25,16 @@ test('every shared-app batch member is a stateless synthetic target and each sha
       assert.deepEqual(batch.planSharedAppUnits(shard).filter((unit) => unit.includes(held[0])), [held]);
     }
   }
-  // Today's plan runs each batch whole in one job.
+  // Today's plan runs large-library-browse whole in one job. Under the 15-minute job cap
+  // artist-tree-scroll-navigation takes a job of its own, so the rest of production-library-browse
+  // shares one app start in another; playback-media runs whole.
   assert.deepEqual(
     shardTargets.flatMap((shard) => batch.planSharedAppUnits(shard).filter((unit) => unit.length > 1)).sort(),
-    Object.values(batch.SHARED_APP_BATCHES).map((members) => [...members]).sort(),
+    [
+      [...batch.SHARED_APP_BATCHES['large-library-browse']],
+      [...batch.SHARED_APP_BATCHES['playback-media']],
+      ['search-all-artists', 'artist-family'],
+    ].sort(),
   );
 });
 
@@ -121,5 +127,9 @@ test('the matrix list check fails a batch whose selection differs from its membe
   const errors = validateSharedAppBatchSelections(runnerModule, { spawnSyncFn: fakeSpawn });
   assert.deepEqual(errors.map((error) => error.split(' selects')[0]), Object.keys(batch.SHARED_APP_BATCHES)
     .map((name) => `shared-app batch ${name}`));
-  assert.ok(calls.every((args) => args.includes('--config=playwright.synthetic-large-library.config.cjs')));
+  // Each batch lists under its own members' config: the synthetic browse batches and the isolated playback pair.
+  assert.deepEqual([...new Set(calls.map((args) => args.find((arg) => arg.startsWith('--config='))))].sort(), [
+    '--config=playwright.performance.config.cjs',
+    '--config=playwright.synthetic-large-library.config.cjs',
+  ]);
 });

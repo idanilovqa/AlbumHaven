@@ -1,9 +1,9 @@
 """Owner (2026-11-24): deleting the selected local image removes that picture everywhere.
 
-A local selection is served from the app's copy in the album folder's cover.jpg. Deleting the selected file
-replaces that copy with the next selected card (the one the lookup names), keeping no backup of the deleted
-picture, and records the next card as the selected source. When no image remains, the copy is removed and the
-selection cleared. Generated images and a throwaway database only.
+Owner 2026-12-06: "when I select already existing local cover NOTHING should get rewritten - that cover is just
+selected." A local selection is the chosen file itself; no cover.jpg copy is made. Deleting the selected file
+selects the next card (the one the lookup names) in place, keeping no backup of the deleted picture. When no image
+remains, the selection is cleared. Generated images and a throwaway database only.
 """
 import asyncio
 import hashlib
@@ -110,37 +110,38 @@ def _stored(album):
         ).fetchone()
 
 
-def test_live_deleting_the_selected_image_replaces_the_app_copy_with_the_next_card(watcher_repair_inventory, monkeypatch):
+def test_live_deleting_the_selected_image_selects_the_next_card_in_place(watcher_repair_inventory, monkeypatch):
     album = _album(watcher_repair_inventory, ("front.jpg", "navy"), ("back.jpg", "orange"), ("large.jpg", "green"))
     front, back = album.files["front.jpg"], album.files["back.jpg"]
     copy = album.folder / "cover.jpg"
     _select(album, front)
-    assert copy.read_bytes() == front.read_bytes(), "the selection is served from the app's copy"
+    assert not copy.exists(), "the selection is the chosen file itself; no copy is made"
+    assert Path(_stored(album)["cover_path"]) == front
     deleted_bytes = front.read_bytes()
 
     status, payload = _delete(album, monkeypatch, front, next_card=back)
 
     assert status == 200, payload
     assert not front.exists()
-    assert copy.read_bytes() == back.read_bytes(), "the copy now holds the next card"
+    assert not copy.exists(), "the next card is selected in place, not copied"
     assert not list(album.folder.glob("cover-existing-*.jpg")), "no backup keeps the deleted picture"
     assert all(path.read_bytes() != deleted_bytes for path in album.folder.glob("*.jpg")), "the picture is gone"
     stored = _stored(album)
     assert Path(stored["source"]) == back
-    assert Path(stored["cover_path"]) == copy
+    assert Path(stored["cover_path"]) == back
     assert stored["revision"] == hashlib.sha256(back.read_bytes()).hexdigest()
-    assert Path(payload["updated_album"]["cover_path"]) == copy
+    assert Path(payload["updated_album"]["cover_path"]) == back
     assert payload["gallery"]["selected_source_cover_path"] == str(back)
 
 
-def test_live_deleting_the_only_selected_image_removes_the_copy_and_clears_the_selection(
+def test_live_deleting_the_only_selected_image_clears_the_selection(
     watcher_repair_inventory, monkeypatch,
 ):
     album = _album(watcher_repair_inventory, ("front.jpg", "navy"))
     front = album.files["front.jpg"]
     copy = album.folder / "cover.jpg"
     _select(album, front)
-    assert copy.is_file()
+    assert not copy.exists(), "the selection is the chosen file itself; no copy is made"
 
     status, payload = _delete(album, monkeypatch, front)
 

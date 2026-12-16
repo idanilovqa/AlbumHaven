@@ -557,3 +557,40 @@ def test_asgi_lifespan_cleans_started_resources_when_watcher_startup_fails(monke
         "lastfm-stop",
         "runtime-shutdown",
     ]
+
+
+def test_drain_executor_returns_after_the_work_queued_before_it():
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from music_app.services.runtime_shutdown import drain_executor
+
+    release, finished = threading.Event(), []
+    executor = ThreadPoolExecutor(max_workers=2)
+    try:
+        for index in range(3):
+            executor.submit(lambda index=index: (release.wait(5), finished.append(index)))
+        threading.Timer(0.2, release.set).start()
+
+        drain_executor(executor, 5)
+
+        assert sorted(finished) == [0, 1, 2]
+    finally:
+        executor.shutdown(wait=True)
+
+
+def test_drain_executor_waits_for_a_shut_down_executors_running_work():
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from music_app.services.runtime_shutdown import drain_executor
+
+    release, finished = threading.Event(), []
+    executor = ThreadPoolExecutor(max_workers=1)
+    executor.submit(lambda: (release.wait(5), finished.append("ran")))
+    executor.shutdown(wait=False)
+    threading.Timer(0.2, release.set).start()
+
+    drain_executor(executor, 5)
+
+    assert finished == ["ran"]

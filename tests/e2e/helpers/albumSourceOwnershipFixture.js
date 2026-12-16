@@ -127,8 +127,12 @@ export async function createSameAlbumArtwork(coverPath, token) {
   const folder = path.dirname(source);
   const relative = path.relative(root, folder);
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Artwork must belong to generated fixture media');
-  const artworkPath = path.join(folder, `e2e-confirmed-${token}${path.extname(source)}`);
-  await fs.copyFile(source, artworkPath);
+  // The same picture under another name and format (a "front.png" a user picks), so its bytes are no copy of cover.jpg.
+  const artworkPath = path.join(folder, `e2e-front-${token}.png`);
+  await execFileAsync(resolvePlaywrightPython(process.env), ['-c',
+    'from PIL import Image; import sys; Image.open(sys.argv[1]).convert("RGB").save(sys.argv[2], "PNG")',
+    source, artworkPath],
+  { windowsHide: true });
   return { artworkPath, cleanup: () => fs.unlink(artworkPath) };
 }
 

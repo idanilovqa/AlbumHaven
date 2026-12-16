@@ -1,0 +1,3601 @@
+{
+  "schemaVersion": 1,
+  "enforced": false,
+  "note": "P9-CI-033. Cases whose writes the functional write guard (scripts/ci/functional-write-guard.cjs) charges to no owner, each with the fix item (a-f) that removes it and its violations as 'table:reason'. The list grants nothing: a listed case always runs in an invocation of its own, and an entry is removed by the change that fixes it; the list only shrinks. Filled from run 49011307858 (2085a4dc0), started-image invocations only (ready-image cases already run alone and join with their started variants). Fix item by violation: worker-account -> d; global or changed-image-row -> e; an invocation touching 10 or more unowned folders -> b; unowned folders all among the shared base albums -> c; any other unowned folder or unresolved owner -> f. A case that shared a dirty invocation is listed until its own solo run shows which case wrote.",
+  "entries": [
+    {
+      "case": "FTC-ALBUM-DETAILS-006 preserves mixed credits through an optimistic album-only split",
+      "fix": "f",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-DETAILS-020 preserves search, hover, playback, and reduced-motion states",
+      "fix": "d",
+      "violations": [
+        "app.playback_claims:worker-account"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 preserve featured credits and exclude guest and Interview albums from family galleries",
+      "fix": "f",
+      "violations": [
+        "library.exception_overrides:unowned-folder",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-DETAILS-022 touch artwork controls open full cover and Cover Lookup without hover",
+      "fix": "f",
+      "violations": [
+        "library.local_albums:unowned-folder",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-DETAILS-026 rebuild drops track subtitle and part frames from album editions",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-DETAILS-026 rebuild drops track subtitle and part frames from album editions",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-DETAILS-027 numeric disc folders remain one release without duplicate versions",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_relation_dirty_albums:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-DETAILS-027 numeric disc folders remain one release without duplicate versions",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-DETAILS-028 year-distinct folders remain separate releases",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_relation_dirty_albums:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-DETAILS-028 year-distinct folders remain separate releases",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser",
+      "fix": "c",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser",
+      "fix": "f",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_relation_album_facts:unresolved",
+        "library.problematic_index_items:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-DETAILS-035 a cover dragged far while zoomed drifts back as the wheel zooms out and is centred at fit",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-DETAILS-035 a cover dragged far while zoomed drifts back as the wheel zooms out and is centred at fit",
+      "fix": "f",
+      "violations": [
+        "library.album_cover_save_orders:unresolved",
+        "library.cover_file_save_claims:unowned-folder",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-DETAILS-041 Album Details gives a named second disc its own length in disc-tag order, keeps a long title on one line without moving Close, and pans only overflowing track credits",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-DETAILS-041 Album Details gives a named second disc its own length in disc-tag order, keeps a long title on one line without moving Close, and pans only overflowing track credits",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_relation_dirty_albums:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_dirty_albums:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-ALBUM-TRACK-CREDITS-003 groups repeated featured artists under one marker",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved work",
+      "fix": "c",
+      "violations": [
+        "library.album_cover_save_orders:unowned-folder",
+        "library.cover_lookup_pasted_images:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_track_files:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved work",
+      "fix": "f",
+      "violations": [
+        "library.cover_file_save_claims:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_dirty_albums:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-012 fake-album fast cover search appears in the drawer and can be canceled and cleared",
+      "fix": "c",
+      "violations": [
+        "library.local_albums:unowned-folder",
+        "library.local_relation_dirty_albums:unowned-folder",
+        "library.problematic_index_dirty_albums:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-012 fake-album fast cover search appears in the drawer and can be canceled and cleared",
+      "fix": "f",
+      "violations": [
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-016 lookup matching rejects larger false Metallica releases before provider autoselection",
+      "fix": "f",
+      "violations": [
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_dirty_albums:unowned-folder",
+        "library.problematic_index_dirty_albums:unowned-folder",
+        "ops.cover_lookup_tasks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-018 a new album the watcher finds gets an automatic lookup that applies the first acceptable cover and stops later providers, and an existing album with a user cover is never searched",
+      "fix": "e",
+      "violations": [
+        "library.cover_provider_cache_entries:changed-image-row"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-018 a new album the watcher finds gets an automatic lookup that applies the first acceptable cover and stops later providers, and an existing album with a user cover is never searched",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventory_contexts:unresolved",
+        "library.local_relation_dirty_albums:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-019 Spotify stays linked while a downloadable provider reopens locally",
+      "fix": "c",
+      "violations": [
+        "library.album_cover_save_orders:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_relation_dirty_albums:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.problematic_index_dirty_albums:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-019 Spotify stays linked while a downloadable provider reopens locally",
+      "fix": "f",
+      "violations": [
+        "library.cover_file_save_claims:unowned-folder",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-019 later automatic improvement restores the unseen indicator",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_cover_save_orders:unowned-folder",
+        "library.cover_file_save_claims:unowned-folder",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-019 later automatic improvement restores the unseen indicator",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-021 artist conjunction differences still publish a visible remote candidate",
+      "fix": "f",
+      "violations": [
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_dirty_albums:unowned-folder",
+        "library.problematic_index_dirty_albums:unowned-folder",
+        "ops.cover_lookup_tasks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-025 a persisted inherited cover from a rejected mixed folder is repaired by a production rescan",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-025 a persisted inherited cover from a rejected mixed folder is repaired by a production rescan",
+      "fix": "e",
+      "violations": [
+        "library.cover_provider_cache_entries:changed-image-row",
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-026 an explicit adequate local cover remains user-owned and makes no automatic provider queries after reload and rescan",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_cover_inventory_contexts:unresolved",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-026 an explicit adequate local cover remains user-owned and makes no automatic provider queries after reload and rescan",
+      "fix": "e",
+      "violations": [
+        "library.cover_provider_cache_entries:changed-image-row",
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-036 notification cards keep independent album identity after cover save",
+      "fix": "c",
+      "violations": [
+        "library.album_cover_save_orders:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_relation_dirty_albums:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "ops.cover_lookup_tasks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-036 notification cards keep independent album identity after cover save",
+      "fix": "f",
+      "violations": [
+        "library.cover_file_save_claims:unowned-folder",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-038 persisted lookup survives an album identity rename and app restart",
+      "fix": "c",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "library.album_cover_save_orders:unowned-folder",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-038 persisted lookup survives an album identity rename and app restart",
+      "fix": "e",
+      "violations": [
+        "library.cover_provider_cache_entries:changed-image-row"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-038 persisted lookup survives an album identity rename and app restart",
+      "fix": "f",
+      "violations": [
+        "library.cover_file_save_claims:unowned-folder",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-039 stale split identity stays open and chooses an exact current release",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-039 stale split identity stays open and chooses an exact current release",
+      "fix": "f",
+      "violations": [
+        "library.album_cover_save_orders:unresolved",
+        "library.cover_file_save_claims:unowned-folder",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-041 unhydrated notification opens the optimistic split chooser immediately",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-041 unhydrated notification opens the optimistic split chooser immediately",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-047 split re-merge redirects chosen split release notification to the survivor",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-047 split re-merge redirects chosen split release notification to the survivor",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-047 split re-merge redirects unanswered split chooser notification to the survivor",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-047 split re-merge redirects unanswered split chooser notification to the survivor",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-049 an in-app split from search results opens the split chooser from the notification",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-049 an in-app split from search results opens the split chooser from the notification",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-060 a split notification opened on a fresh page goes to the release chooser without showing Cover Look Up",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-060 a split notification opened on a fresh page goes to the release chooser without showing Cover Look Up",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-061 on a phone Cover Look Up opened from a notification slides up as a bottom sheet and slides down on X, a backdrop tap and a drag",
+      "fix": "c",
+      "violations": [
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "ops.cover_lookup_tasks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-062 a new search card opens fast and its suggestion stays green until picked",
+      "fix": "c",
+      "violations": [
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "ops.cover_lookup_tasks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-COVERS-062 a new search card opens fast and its suggestion stays green until picked",
+      "fix": "f",
+      "violations": [
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-DUPES-004 an album folder holding FLAC and MP3 copies of its tracks shows one card with the Duplicate files marker, Files 1 · FLAC and Files 2 · MP3 tabs of one row per track each totalled once, and a Problematic Files entry",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-DUPES-004 an album folder holding FLAC and MP3 copies of its tracks shows one card with the Duplicate files marker, Files 1 · FLAC and Files 2 · MP3 tabs of one row per track each totalled once, and a Problematic Files entry",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-032 hydrates version tracks and preserves table playback, selection and fixed modal identity",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-033 acknowledges warning alerts without hiding Scan health and resurfaces new warnings",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-034 an album whose Album Artist repeats one artist is that artist's own album, never Featured On",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-034 an album whose Album Artist repeats one artist is that artist's own album, never Featured On",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-HOME-002 Home from the admin panel opens library Home, not the earlier search",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-HOME-002 Home from the admin panel opens library Home, not the earlier search",
+      "fix": "f",
+      "violations": [
+        "library.album_cover_save_orders:unresolved",
+        "library.cover_file_save_claims:unowned-folder",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-NAV-050 Home after a search with no match resets the tree gallery family panel and search and stays put",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-NAV-050 Home after a search with no match resets the tree gallery family panel and search and stays put",
+      "fix": "f",
+      "violations": [
+        "library.album_cover_save_orders:unresolved",
+        "library.cover_file_save_claims:unowned-folder",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-RESTORE-001 a database restored under the running app catches the open gallery up live, with progress",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_entries:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-SOURCES-001 switching to only New Arrivals shows loading, never an empty Library",
+      "fix": "d",
+      "violations": [
+        "integration.lastfm_settings:worker-account"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-SOURCES-001 switching to only New Arrivals shows loading, never an empty Library",
+      "fix": "e",
+      "violations": [
+        "library.library_root_provenance:global",
+        "library.library_root_settings:global",
+        "library.library_roots:global"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-SOURCES-001 switching to only New Arrivals shows loading, never an empty Library",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_track_files:unresolved",
+        "library.local_tracks:unresolved",
+        "library.problematic_index_dirty_albums:unresolved",
+        "library.problematic_index_items:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-SOURCES-002 the Sources selection follows Back and Forward and reload and is remembered for the account",
+      "fix": "d",
+      "violations": [
+        "integration.lastfm_settings:worker-account"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-SOURCES-002 the Sources selection follows Back and Forward and reload and is remembered for the account",
+      "fix": "e",
+      "violations": [
+        "library.library_root_provenance:global",
+        "library.library_root_settings:global",
+        "library.library_roots:global"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-SOURCES-002 the Sources selection follows Back and Forward and reload and is remembered for the account",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_track_files:unresolved",
+        "library.local_tracks:unresolved",
+        "library.problematic_index_dirty_albums:unresolved",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-SOURCES-003 New Arrivals alone and empty says No new arrivals until an album arrives",
+      "fix": "d",
+      "violations": [
+        "integration.lastfm_settings:worker-account"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-SOURCES-003 New Arrivals alone and empty says No new arrivals until an album arrives",
+      "fix": "e",
+      "violations": [
+        "library.library_root_provenance:global",
+        "library.library_root_settings:global",
+        "library.library_roots:global"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-SOURCES-003 New Arrivals alone and empty says No new arrivals until an album arrives",
+      "fix": "f",
+      "violations": [
+        "library.local_artists:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-SOURCES-010 every source switch shows its exact count on the first frame and the subheader never moves",
+      "fix": "d",
+      "violations": [
+        "integration.lastfm_settings:worker-account"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-SOURCES-010 every source switch shows its exact count on the first frame and the subheader never moves",
+      "fix": "e",
+      "violations": [
+        "library.library_root_provenance:global",
+        "library.library_root_settings:global",
+        "library.library_roots:global"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-SOURCES-010 every source switch shows its exact count on the first frame and the subheader never moves",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_track_files:unresolved",
+        "library.local_tracks:unresolved",
+        "library.problematic_index_dirty_albums:unresolved",
+        "library.problematic_index_items:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-STARTUP-006 preserves authoritative root metadata and mounted cards across a native page continuation",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-STARTUP-006 preserves authoritative root metadata and mounted cards across a native page continuation",
+      "fix": "e",
+      "violations": [
+        "library.cover_provider_cache_entries:changed-image-row",
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-GALLERY-STARTUP-006 preserves authoritative root metadata and mounted cards across a native page continuation",
+      "fix": "f",
+      "violations": [
+        "library.album_cover_save_orders:unresolved",
+        "library.cover_file_save_claims:unowned-folder",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-IAR-W09 after the first visit, a new tab opened offline shows the saved library, never a connection error",
+      "fix": "f",
+      "violations": [
+        "library.local_albums:unowned-folder",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-IAR-W11 a slow connection that is still online never shows the Offline notice while the library loads",
+      "fix": "f",
+      "violations": [
+        "library.local_albums:unowned-folder",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-LIBRARY-CORRECTIONS-001 an unreadable track artist shows the album artist, is a problem, and Write in tags fixes the tags",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-LIBRARY-CORRECTIONS-001 an unreadable track artist shows the album artist, is a problem, and Write in tags fixes the tags",
+      "fix": "d",
+      "violations": [
+        "integration.lastfm_settings:worker-account"
+      ]
+    },
+    {
+      "case": "FTC-LIBRARY-CORRECTIONS-001 an unreadable track artist shows the album artist, is a problem, and Write in tags fixes the tags",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global",
+        "library.library_root_provenance:global",
+        "library.library_root_settings:global",
+        "library.library_roots:global"
+      ]
+    },
+    {
+      "case": "FTC-LIBRARY-CORRECTIONS-002 members are never offered Library Data Corrections and cannot read the library settings",
+      "fix": "d",
+      "violations": [
+        "integration.lastfm_settings:worker-account"
+      ]
+    },
+    {
+      "case": "FTC-LIBRARY-CORRECTIONS-002 members are never offered Library Data Corrections and cannot read the library settings",
+      "fix": "e",
+      "violations": [
+        "app.account_invitation_transactions:global"
+      ]
+    },
+    {
+      "case": "FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms missing-album removal",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventory_contexts:unresolved",
+        "library.local_relation_dirty_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-LIBROOTS-020 watcher collapses track subtitle and part frames without Full Scan",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-LIBROOTS-020 watcher collapses track subtitle and part frames without Full Scan",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-LIBROOTS-021 Re-scan answers in the Album Details alert for each outcome",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal",
+      "fix": "d",
+      "violations": [
+        "integration.lastfm_settings:worker-account"
+      ]
+    },
+    {
+      "case": "FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal",
+      "fix": "e",
+      "violations": [
+        "library.library_root_provenance:global",
+        "library.library_root_settings:global",
+        "library.library_roots:global"
+      ]
+    },
+    {
+      "case": "FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal",
+      "fix": "f",
+      "violations": [
+        "library.local_artists:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watcher warning stays dismissed until Full Rescan recovers it",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_track_files:unresolved",
+        "library.local_tracks:unowned-folder",
+        "library.local_tracks:unresolved",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watcher warning stays dismissed until Full Rescan recovers it",
+      "fix": "d",
+      "violations": [
+        "integration.lastfm_settings:worker-account"
+      ]
+    },
+    {
+      "case": "FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watcher warning stays dismissed until Full Rescan recovers it",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global",
+        "library.library_root_provenance:global",
+        "library.library_root_settings:global",
+        "library.library_roots:global"
+      ]
+    },
+    {
+      "case": "FTC-LIBROOTS-025 a retag that drops one file year keeps one album card with its year",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-LIBROOTS-027 a tag edited while the app is stopped shows after the restart without a scan",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_relation_dirty_albums:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-LOOSE-SCAN-NOTE-001 Loose Tracks notes that a running scan may add tracks and drops the note when it ends",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.exception_overrides:unowned-folder",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.non_album_track_rows:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-LOOSE-SCAN-NOTE-001 Loose Tracks notes that a running scan may add tracks and drops the note when it ends",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-LOOSE-SEARCH-001 a loose-only artist's track opens from search and its page lists its loose tracks, before and after a 0300 store rebuild",
+      "fix": "c",
+      "violations": [
+        "library.exception_overrides:unowned-folder",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.non_album_track_rows:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-LOOSE-SEARCH-001 a loose-only artist's track opens from search and its page lists its loose tracks, before and after a 0300 store rebuild",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_relation_album_facts:unresolved",
+        "library.problematic_index_items:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-MOBILE-HOME-004 phone Home shows Top albums and Top Artists disabled from its first frame and only Top tracks can be selected",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-MOBILE-HOME-004 phone Home shows Top albums and Top Artists disabled from its first frame and only Top tracks can be selected",
+      "fix": "f",
+      "violations": [
+        "library.album_cover_save_orders:unresolved",
+        "library.cover_file_save_claims:unowned-folder",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-MOBILE-HOME-006 phone empty search submit restores the full Artists tree and keeps the selected band instead of going Home",
+      "fix": "f",
+      "violations": [
+        "library.local_albums:unowned-folder",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-MOBILE-SHEET-001 phone Artist information slides up on open and slides down on X and on a backdrop tap",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-MOBILE-SHEET-001 phone Artist information slides up on open and slides down on X and on a backdrop tap",
+      "fix": "f",
+      "violations": [
+        "library.album_cover_save_orders:unresolved",
+        "library.cover_file_save_claims:unowned-folder",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-NON-ALBUM-010 / FTC-NON-ALBUM-009 / FTC-NON-ALBUM-008 / FTC-NON-ALBUM-007 / FTC-NON-ALBUM-006 / FTC-TAGS-007 / FTC-NON-ALBUM-005 keeps rarity modal transitions and sibling album state canonical",
+      "fix": "c",
+      "violations": [
+        "library.exception_overrides:unowned-folder",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problematic Files",
+      "fix": "c",
+      "violations": [
+        "library.exception_overrides:unowned-folder",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problematic Files",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-NON-ALBUM-012 renders exception groups as the approved compact track table",
+      "fix": "c",
+      "violations": [
+        "library.exception_overrides:unowned-folder",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-NON-ALBUM-014 clears Album durably and refreshes Problematic Files",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-NON-ALBUM-016 keeps named Custom Collections out of Gallery and in library-wide Loose Tracks",
+      "fix": "c",
+      "violations": [
+        "library.exception_overrides:unowned-folder",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-PATH-VIS-001 the owner sees library paths as one indented Paths list in Problematic Files and in Loose Tracks and Album Details",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-PATH-VIS-001 the owner sees library paths as one indented Paths list in Problematic Files and in Loose Tracks and Album Details",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-PATH-VIS-002 a Listener reads and receives no library path on Loose Tracks or Album Details or Settings and still plays music",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-PATH-VIS-002 a Listener reads and receives no library path on Loose Tracks or Album Details or Settings and still plays music",
+      "fix": "e",
+      "violations": [
+        "app.account_invitation_transactions:global",
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-PLAYBACK-LASTFM-010 two browsers hand off playback without duplicate paused listens",
+      "fix": "d",
+      "violations": [
+        "integration.lastfm_sessions:worker-account",
+        "integration.lastfm_settings:worker-account"
+      ]
+    },
+    {
+      "case": "FTC-PLAYBACK-LASTFM-013 production UI connects and scrobbles through the signed Last.fm provider path",
+      "fix": "d",
+      "violations": [
+        "integration.lastfm_sessions:worker-account",
+        "integration.lastfm_settings:worker-account"
+      ]
+    },
+    {
+      "case": "FTC-PLAYBACK-LASTFM-013 production UI connects and scrobbles through the signed Last.fm provider path",
+      "fix": "f",
+      "violations": [
+        "integration.listen_history:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-PLAYBACK-LASTFM-017 pending scrobbles report failure in Logs and submit after recovery",
+      "fix": "d",
+      "violations": [
+        "integration.lastfm_sessions:worker-account",
+        "integration.lastfm_settings:worker-account"
+      ]
+    },
+    {
+      "case": "FTC-PLAYBACK-LASTFM-017 pending scrobbles report failure in Logs and submit after recovery",
+      "fix": "f",
+      "violations": [
+        "integration.listen_history:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-PLAYBACK-LASTFM-018 a listen paused and reloaded offline is saved and scrobbled once with its start time when the network returns, and the plays and listening time refresh with Scrobbled",
+      "fix": "d",
+      "violations": [
+        "integration.lastfm_sessions:worker-account",
+        "integration.lastfm_settings:worker-account"
+      ]
+    },
+    {
+      "case": "FTC-PLAYBACK-LASTFM-018 a listen paused and reloaded offline is saved and scrobbled once with its start time when the network returns, and the plays and listening time refresh with Scrobbled",
+      "fix": "f",
+      "violations": [
+        "integration.listen_history:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and the listen is saved once the network returns",
+      "fix": "d",
+      "violations": [
+        "integration.lastfm_settings:worker-account"
+      ]
+    },
+    {
+      "case": "FTC-PLAYBACK-TAKEOVER-011 Play here on a song the other browser played to its end starts it from 0:00, and on a song whose closed browser would be past its end continues where it was last heard",
+      "fix": "d",
+      "violations": [
+        "app.playback_claims:worker-account"
+      ]
+    },
+    {
+      "case": "FTC-PLAYER-024 the playing song draws its waveform while a prefetch build runs and keeps it through a seek",
+      "fix": "f",
+      "violations": [
+        "library.local_artists:unresolved",
+        "library.local_track_waveform_peaks:unowned-folder",
+        "library.mp3_stream_maps:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-PLAYER-025 the first song played right after sign-in draws its own waveform about a second after it starts",
+      "fix": "f",
+      "violations": [
+        "library.local_track_waveform_peaks:unowned-folder",
+        "library.mp3_stream_maps:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up retry, which fills the open page live",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up retry, which fills the open page live",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-family search narrow, alphabetical, and selected through full-tree restoration",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-family search narrow, alphabetical, and selected through full-tree restoration",
+      "fix": "f",
+      "violations": [
+        "library.album_cover_save_orders:unresolved",
+        "library.cover_file_save_claims:unowned-folder",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-003 a reloaded exact-artist search shows the same tree as the typed search when only another artist's file name matches",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-003 a reloaded exact-artist search shows the same tree as the typed search when only another artist's file name matches",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-003 direct query links hydrate the same one-family tree as visible search",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-003 direct query links hydrate the same one-family tree as visible search",
+      "fix": "f",
+      "violations": [
+        "library.album_cover_save_orders:unresolved",
+        "library.cover_file_save_claims:unowned-folder",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-004A and FTC-SEARCH-NAV-007A (BUG-06) hide stale Artist Family content while an unrelated artist selection loads",
+      "fix": "f",
+      "violations": [
+        "library.local_albums:unowned-folder",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-004A keeps a clicked related-family artist selected as the primary artist",
+      "fix": "f",
+      "violations": [
+        "library.local_albums:unowned-folder",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover",
+      "fix": "f",
+      "violations": [
+        "library.local_albums:unowned-folder",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-025 persists only an explicitly submitted completed query after debounced prefixes",
+      "fix": "f",
+      "violations": [
+        "library.local_albums:unowned-folder",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-027 keeps canonical positive card counts on direct load and reload",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-027 keeps canonical positive card counts on direct load and reload",
+      "fix": "f",
+      "violations": [
+        "library.album_cover_save_orders:unresolved",
+        "library.cover_file_save_claims:unowned-folder",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-029 watcher preserves punctuation-only band identity",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-030 watcher keeps possessive project identity separate from base artist",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-031 watcher keeps soundtrack track artists under Featured On",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-032 watcher sorts I'm with Her before IZZ without changing display names",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-032 watcher sorts I’m with Her before IZZ without changing display names",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-033 watcher projects one joint-credit release under both constituent artists",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-034 keeps empty artist-scoped Non-album tracks disabled after hydration",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-035 a pasted search URL without an artist loads its results while a full rescan runs",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-035 a pasted search URL without an artist loads its results while a full rescan runs",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-036 a title-only search selects the artist owning every matching compilation",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-036 a title-only search selects the artist owning every matching compilation",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-037 a CD name search finds its album and highlights that disc",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-038 a CD name search opens Album Details scrolled to that CD",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits soundtrack guests accents and folder names apart",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-053 Featured On is right on the first painted frame and in release order and an old search clears after a restart",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-055 a Japanese artist whose tags lost characters or hold NUL-separated values keeps its name in the artist tree and is never question marks after a watcher reconcile and a full scan",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_relation_dirty_albums:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-SEARCH-NAV-055 a Japanese artist whose tags lost characters or hold NUL-separated values keeps its name in the artist tree and is never question marks after a watcher reconcile and a full scan",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-SOURCE-MARKERS-001 Hoard and New Arrivals markers in Album Details are the Gallery badges on desktop and phone",
+      "fix": "d",
+      "violations": [
+        "integration.lastfm_settings:worker-account"
+      ]
+    },
+    {
+      "case": "FTC-SOURCE-MARKERS-001 Hoard and New Arrivals markers in Album Details are the Gallery badges on desktop and phone",
+      "fix": "e",
+      "violations": [
+        "library.library_root_provenance:global",
+        "library.library_root_settings:global",
+        "library.library_roots:global"
+      ]
+    },
+    {
+      "case": "FTC-SOURCE-MARKERS-001 Hoard and New Arrivals markers in Album Details are the Gallery badges on desktop and phone",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_track_files:unresolved",
+        "library.local_tracks:unresolved",
+        "library.problematic_index_dirty_albums:unresolved",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-SPLIT-ALBUMS-001 a split release sits in both main discographies and the Split albums switch cycles Show Separate Hide",
+      "fix": "d",
+      "violations": [
+        "integration.lastfm_settings:worker-account"
+      ]
+    },
+    {
+      "case": "FTC-SPLIT-ALBUMS-001 a split release sits in both main discographies and the Split albums switch cycles Show Separate Hide",
+      "fix": "e",
+      "violations": [
+        "library.library_root_provenance:global",
+        "library.library_root_settings:global",
+        "library.library_roots:global"
+      ]
+    },
+    {
+      "case": "FTC-SPLIT-ALBUMS-001 a split release sits in both main discographies and the Split albums switch cycles Show Separate Hide",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_track_files:unresolved",
+        "library.local_tracks:unresolved",
+        "library.problematic_index_dirty_albums:unresolved",
+        "library.problematic_index_items:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-004 and FTC-NON-ALBUM-014 preserve rapid Album and Exception edits across gallery transitions",
+      "fix": "c",
+      "violations": [
+        "library.exception_overrides:unowned-folder",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-005 keeps a failed physical tag write visible and records it in Log History",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_relation_dirty_albums:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_dirty_albums:unowned-folder",
+        "library.problematic_index_dirty_albums:unresolved",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-005 keeps a failed physical tag write visible and records it in Log History",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-008 completes an album rename before reporting the save task complete",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-008 completes an album rename before reporting the save task complete",
+      "fix": "f",
+      "violations": [
+        "app.album_ratings:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.separate_releases:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-008 keeps a failed file write readable without false success and leaves both files unchanged",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-008 returns one terminal saved response after optimistic rename persistence",
+      "fix": "c",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-008 returns one terminal saved response after optimistic rename persistence",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_change_log:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards",
+      "fix": "f",
+      "violations": [
+        "app.album_ratings:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-015 / FTC-UTIL-PROBLEMS-012 keeps one stable destination through five selected-track moves and restores",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-015 / FTC-UTIL-PROBLEMS-012 keeps one stable destination through five selected-track moves and restores",
+      "fix": "f",
+      "violations": [
+        "app.album_ratings:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-015 preserves the surrounding DDT gallery through five Ремиксы rerenders",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-015 preserves the surrounding DDT gallery through five Ремиксы rerenders",
+      "fix": "f",
+      "violations": [
+        "app.album_ratings:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-020 keeps the 60-album DDT gallery stable through Studio Records splits and restores",
+      "fix": "c",
+      "violations": [
+        "library.album_duplicate_results:unowned-folder",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_dirty_albums:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-020 keeps the 60-album DDT gallery stable through Studio Records splits and restores",
+      "fix": "e",
+      "violations": [
+        "library.library_root_settings:global",
+        "library.library_roots:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-020 keeps the 60-album DDT gallery stable through Studio Records splits and restores",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_relation_dirty_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-021 and FTC-ALBUM-DETAILS-018 consolidate one logical release",
+      "fix": "c",
+      "violations": [
+        "library.album_duplicate_results:unowned-folder",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_dirty_albums:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-021 and FTC-ALBUM-DETAILS-018 consolidate one logical release",
+      "fix": "e",
+      "violations": [
+        "library.library_root_settings:global",
+        "library.library_roots:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-021 and FTC-ALBUM-DETAILS-018 consolidate one logical release",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_relation_dirty_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-022 derives Start at from filename then deterministic editor position",
+      "fix": "f",
+      "violations": [
+        "library.local_albums:unowned-folder",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-022 restarts one consecutive selection for each disc",
+      "fix": "c",
+      "violations": [
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-023 failed tag saves preserve the source modal for a successful retry",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-023 failed tag saves preserve the source modal for a successful retry",
+      "fix": "f",
+      "violations": [
+        "app.album_ratings:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-024 completes a verified Album and Exception intent during app restart",
+      "fix": "c",
+      "violations": [
+        "library.exception_overrides:unowned-folder",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-024 completes a verified Album and Exception intent during app restart",
+      "fix": "f",
+      "violations": [
+        "app.album_ratings:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-025 preserves selection and reorder semantics through cancel and apply",
+      "fix": "c",
+      "violations": [
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-033 Editing an album's tags so its album artist, album and year match another album's shows the two copies as one album card with the Duplicate files marker at once; editing it back shows the two separate album cards again without the marker at once",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-033 Editing an album's tags so its album artist, album and year match another album's shows the two copies as one album card with the Duplicate files marker at once; editing it back shows the two separate album cards again without the marker at once",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-034 Save removes an album's card within 350 ms of the click, while the files are still being written, when no second album remains",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-034 Save removes an album's card within 350 ms of the click, while the files are still being written, when no second album remains",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-035 Save shows a new or renamed album's card within 350 ms of the click, while the files are still being written",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-035 Save shows a new or renamed album's card within 350 ms of the click, while the files are still being written",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-036 A copy that a save folds into another album leaves the gallery at Save, and no frame shows both cards afterwards",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-036 A copy that a save folds into another album leaves the gallery at Save, and no frame shows both cards afterwards",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-037 A copy that a save unfolds gets its own card at Save",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-037 A copy that a save unfolds gets its own card at Save",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-038 Clicking Save before the fold is decided still updates every other card at once; only the fold follows, when its decision arrives",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-038 Clicking Save before the fold is decided still updates every other card at once; only the fold follows, when its decision arrives",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-039 A failed fold decision is shown readably, an outdated one is asked again, and neither waits for the save to finish to change cards",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-039 A failed fold decision is shown readably, an outdated one is asked again, and neither waits for the save to finish to change cards",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-040 A failed save puts cards, counts, markers and the artist tree back, and says why",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-040 A failed save puts cards, counts, markers and the artist tree back, and says why",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-041 A page opened during a save shows the edited albums as the save will leave them",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-041 A page opened during a save shows the edited albums as the save will leave them",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-042 Save keeps the selected artist and gallery position while cards appear and disappear",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-042 Save keeps the selected artist and gallery position while cards appear and disappear",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-043 a save that finishes while a scan holds the library shows its new album name immediately, still shows it after a reload, in a second tab and in Album Details, and keeps it once the library holds it",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-043 a save that finishes while a scan holds the library shows its new album name immediately, still shows it after a reload, in a second tab and in Album Details, and keeps it once the library holds it",
+      "fix": "f",
+      "violations": [
+        "app.album_ratings:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-044 a save whose file write fails shows the old values again, keeps no pending edit, and a reload shows the old values",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-045 an Album Artist edit of some tracks shows the new artist with its album, and restoring it leaves no empty artist behind",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-045 an Album Artist edit of some tracks shows the new artist with its album, and restoring it leaves no empty artist behind",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-047 opens Edit Tags from the context menu of an album a save just created, with no frame left on its card",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-047 opens Edit Tags from the context menu of an album a save just created, with no frame left on its card",
+      "fix": "f",
+      "violations": [
+        "app.album_ratings:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-048 keeps every other search match on screen through a merge and an album rename saved from the results",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-048 keeps every other search match on screen through a merge and an album rename saved from the results",
+      "fix": "f",
+      "violations": [
+        "app.album_ratings:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-050 saves edits while relations await reconciliation and rebuilds a parked index in the background",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-050 saves edits while relations await reconciliation and rebuilds a parked index in the background",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-050 saves edits while relations await reconciliation and rebuilds a parked index in the background",
+      "fix": "f",
+      "violations": [
+        "app.album_ratings:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-051 track and Album Artist edits that make and then undo a new artist render each step once, and the undone artist leaves the tree and its page",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-051 track and Album Artist edits that make and then undo a new artist render each step once, and the undone artist leaves the tree and its page",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-052 an Album Artist edit from Album Details that makes a new artist shows it in the tree, the page and Album Details at Save, and draws the page once",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-052 an Album Artist edit from Album Details that makes a new artist shows it in the tree, the page and Album Details at Save, and draws the page once",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-053 a split and merge round trip opens the release chooser after each split and Cover Look Up after each merge on the first notification click before the files are written and Album Details lists each album with its own track numbers from the first frame",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-053 a split and merge round trip opens the release chooser after each split and Cover Look Up after each merge on the first notification click before the files are written and Album Details lists each album with its own track numbers from the first frame",
+      "fix": "f",
+      "violations": [
+        "app.album_ratings:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-054 Dark Moor2 edits from Album Details show the new track artist on its rows at Save and an album moved away and back lands at its alphabetical place without a gallery jump and a track merged back leaves Album Details complete from its first frame",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-054 Dark Moor2 edits from Album Details show the new track artist on its rows at Save and an album moved away and back lands at its alphabetical place without a gallery jump and a track merged back leaves Album Details complete from its first frame",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-055 two scanned copies whose album tags differ only in case and accents show as one card with the Duplicate files marker and keep their own tags",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-055 two scanned copies whose album tags differ only in case and accents show as one card with the Duplicate files marker and keep their own tags",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-056 an Album Type of Live set in Edit Tags reads Live when reopened and after a reload and leaves Edition unchanged",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-056 an Album Type of Live set in Edit Tags reads Live when reopened and after a reload and leaves Edition unchanged",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-057 Edit Tags opened from Problematic Files after the year was erased shows an empty Year",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-057 Edit Tags opened from Problematic Files after the year was erased shows an empty Year",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-058 version tabs print release title case with lower case ordinal suffixes",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-058 version tabs print release title case with lower case ordinal suffixes",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-059 disc folders that sort backwards stay one album in disc order with a named disc length and loading the rest of the folder adds the second disc after the first",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-059 disc folders that sort backwards stay one album in disc order with a named disc length and loading the rest of the folder adds the second disc after the first",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-060 Separate release updates the gallery without a Loading page frame and the Mark as a version dialog has no Choose which sentence and closes on its X and outside it",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-060 Separate release updates the gallery without a Loading page frame and the Mark as a version dialog has no Choose which sentence and closes on its X and outside it",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-061 an Edit Tags save made while a full rescan runs saves with the normal notice and the finished rescan keeps the new album name",
+      "fix": "b",
+      "violations": [
+        "app.album_ratings:unowned-folder",
+        "app.album_ratings:unresolved",
+        "library.album_duplicate_results:unowned-folder",
+        "library.album_duplicate_results:unresolved",
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_entries:unowned-folder",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unowned-folder",
+        "library.local_albums:unresolved",
+        "library.local_artist_family_links:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_artists:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_album_facts:unresolved",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder",
+        "library.problematic_index_items:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-TAGS-061 an Edit Tags save made while a full rescan runs saves with the normal notice and the finished rescan keeps the new album name",
+      "fix": "e",
+      "violations": [
+        "library.libraries:global"
+      ]
+    },
+    {
+      "case": "FTC-UTIL-PROBLEMS-007 preserves the selected list during mutation and removes stale identity",
+      "fix": "c",
+      "violations": [
+        "library.album_duplicate_results:unowned-folder",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_dirty_albums:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-UTIL-PROBLEMS-007 preserves the selected list during mutation and removes stale identity",
+      "fix": "e",
+      "violations": [
+        "library.library_root_settings:global",
+        "library.library_roots:global"
+      ]
+    },
+    {
+      "case": "FTC-UTIL-PROBLEMS-007 preserves the selected list during mutation and removes stale identity",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_relation_dirty_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-UTIL-PROBLEMS-011 hides dead problem actions for a generated excluded album",
+      "fix": "c",
+      "violations": [
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_cover_candidate_snapshots:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-UTIL-PROBLEMS-011 hides dead problem actions for a generated excluded album",
+      "fix": "f",
+      "violations": [
+        "library.album_cover_save_orders:unresolved",
+        "library.cover_file_save_claims:unowned-folder",
+        "library.gallery_membership_change_log:unresolved",
+        "library.local_album_featured_artists:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_albums:unresolved",
+        "library.local_cover_inventories:unowned-folder",
+        "library.local_cover_inventory_contexts:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-UTIL-PROBLEMS-013 shows one logical album with exact scoped reasons and tracks",
+      "fix": "c",
+      "violations": [
+        "library.album_duplicate_results:unowned-folder",
+        "library.gallery_membership_change_log:unowned-folder",
+        "library.local_album_featured_artists:unowned-folder",
+        "library.local_album_identity_transitions:unowned-folder",
+        "library.local_albums:unowned-folder",
+        "library.local_artists:unowned-folder",
+        "library.local_relation_album_facts:unowned-folder",
+        "library.local_relation_dirty_albums:unowned-folder",
+        "library.local_track_files:unowned-folder",
+        "library.local_tracks:unowned-folder",
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-UTIL-PROBLEMS-013 shows one logical album with exact scoped reasons and tracks",
+      "fix": "e",
+      "violations": [
+        "library.library_root_settings:global",
+        "library.library_roots:global"
+      ]
+    },
+    {
+      "case": "FTC-UTIL-PROBLEMS-013 shows one logical album with exact scoped reasons and tracks",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_relation_dirty_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-UTIL-PROBLEMS-014 a watcher-found problem album appears in the open Problematic Files list without a reload",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-UTIL-PROBLEMS-015 an exclusion the library cannot save after a held scan comes back and is reported in Rules, while the other applies",
+      "fix": "e",
+      "violations": [
+        "library.ignored_repairs:global"
+      ]
+    },
+    {
+      "case": "FTC-UTIL-PROBLEMS-015 an exclusion the library cannot save after a held scan comes back and is reported in Rules, while the other applies",
+      "fix": "f",
+      "violations": [
+        "library.problematic_index_items:unowned-folder"
+      ]
+    },
+    {
+      "case": "FTC-UTIL-PROBLEMS-017 a fixed album leaves a filtered list that stays filtered and unselected and in place",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_album_identity_transitions:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved",
+        "library.separate_releases:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-UTIL-PROBLEMS-018 a mixed folder lists both albums in one table with its own tracks first and a two-CD folder is not mixed",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with its file rating against the app rating",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and opens that exact entry from Album Details and Loose Tracks",
+      "fix": "f",
+      "violations": [
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved"
+      ]
+    },
+    {
+      "case": "FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)",
+      "fix": "f",
+      "violations": [
+        "library.gallery_membership_artists:unresolved",
+        "library.gallery_membership_change_log:unresolved",
+        "library.gallery_membership_entries:unresolved",
+        "library.local_artists:unresolved",
+        "library.local_relation_dirty_albums:unresolved",
+        "ops.cover_lookup_tasks:unresolved"
+      ]
+    }
+  ]
+}

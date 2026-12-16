@@ -9,10 +9,16 @@ from collections.abc import Callable
 from html import unescape
 from html.parser import HTMLParser
 
+from config import Config
 # Provider calls log per query, candidate and probe: application log only,
 # never a log-history write (one database connection each).
 from music_app.services.app_logging import log_app_message_event as log_provider_event
-from music_app.services.cover_provider_candidates import CoverCandidate, dedupe_cover_candidates, normalize_remote_image_url
+from music_app.services.cover_provider_candidates import (
+    CoverCandidate,
+    dedupe_cover_candidates,
+    normalize_remote_image_url,
+    web_search_url,
+)
 from music_app.services.music_identity_matching import (
     automatic_artist_identity_match_allowed,
     artist_identity_similarity,
@@ -302,10 +308,9 @@ def discover_genius_album_urls_via_web_search(
     discovered_urls: list[str] = []
     seen_urls: set[str] = set()
     for query_text in build_genius_album_discovery_queries(artist, album, edition, year):
-        encoded = urllib.parse.quote_plus(query_text)
         for search_url, search_engine in (
-            (f"https://duckduckgo.com/html/?q={encoded}", "duckduckgo-html"),
-            (f"https://www.bing.com/search?q={encoded}", "bing"),
+            (web_search_url(Config.DUCKDUCKGO_SEARCH_BASE_URL, query_text), "duckduckgo-html"),
+            (web_search_url(Config.BING_SEARCH_BASE_URL, query_text), "bing"),
         ):
             html = http_get_text(
                 search_url,
@@ -903,7 +908,11 @@ def discover_artist_website_urls_via_musicbrainz(
     artist_text = " ".join(str(artist or "").split()).strip()
     if not artist_text or deadline_expired(deadline):
         return []
-    search_url = "https://musicbrainz.org/ws/2/artist/?query=" + urllib.parse.quote(f'artist:"{artist_text}"') + "&fmt=json&limit=5"
+    search_url = (
+        f"{Config.MUSICBRAINZ_BASE_URL}/artist/?query="
+        + urllib.parse.quote(f'artist:"{artist_text}"')
+        + "&fmt=json&limit=5"
+    )
     payload = http_get_json(
         search_url,
         user_agent,
@@ -949,7 +958,7 @@ def discover_artist_website_urls_via_musicbrainz(
                 url_count=0,
             )
         return []
-    detail_url = f"https://musicbrainz.org/ws/2/artist/{urllib.parse.quote(best_artist_id)}?fmt=json&inc=url-rels"
+    detail_url = f"{Config.MUSICBRAINZ_BASE_URL}/artist/{urllib.parse.quote(best_artist_id)}?fmt=json&inc=url-rels"
     detail_payload = http_get_json(
         detail_url,
         user_agent,
@@ -1009,8 +1018,7 @@ def discover_artist_website_urls_via_web_search(
     for query_text in queries:
         if deadline_expired(deadline):
             break
-        encoded = urllib.parse.quote_plus(query_text)
-        search_url = f"https://www.bing.com/search?q={encoded}"
+        search_url = web_search_url(Config.BING_SEARCH_BASE_URL, query_text)
         html = http_get_text(search_url, user_agent, service="artist_website", context=f"artist-website:{query_text}")
         if not html:
             continue
@@ -1053,8 +1061,7 @@ def discover_artist_album_page_urls_via_web_search(
     for query_text in queries:
         if deadline_expired(deadline):
             break
-        encoded = urllib.parse.quote_plus(query_text)
-        search_url = f"https://www.bing.com/search?q={encoded}"
+        search_url = web_search_url(Config.BING_SEARCH_BASE_URL, query_text)
         html = http_get_text(search_url, user_agent, service="artist_website", context=f"artist-album-page:{query_text}")
         if not html:
             continue

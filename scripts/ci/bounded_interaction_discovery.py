@@ -23,6 +23,11 @@ about reachability: a structured file store (a JSON, YAML, TOML, CSV, pickle,
 shelve, dbm, marshal or SQLite file the app keeps its data in) is rejected in
 every runtime module, module level included (`STRUCTURED_FILE_STORE_RULE`).
 
+Background work out of the server process (design slice 1, owner 2026-12-09): the background runner's own
+threads in `music_app/worker` are `worker:lane` entrypoints, and every handler registered with `JobKind(...)`
+is a `worker:job` entrypoint. A route or middleware only enqueues a job; one that reaches a job handler is
+rejected (`JOB_HANDLER_RULE`).
+
 Calls are followed through local function aliases, sibling closures, lambdas
 and functions a callee runs through its parameter, and a local guard
 lambda (`run_guard or (lambda action: action())`). Library-state evidence
@@ -47,6 +52,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 SCAN_ROOT = "music_app"
+# The background runner's package: its threads are lanes, and `JobKind(kind, lane, handler)` registers a job.
+WORKER_PACKAGE = "music_app/worker/"
+JOB_KIND_CONSTRUCTOR = "JobKind"
+JOB_HANDLER_RULE = "BI-19"
 ENTRYPOINT_ROOTS = ("music_app/routes", "music_app/services")
 # The app factory installs middleware and routes as closures.
 DECORATED_ENTRYPOINT_ROOTS = (*ENTRYPOINT_ROOTS, "music_app/__init__.py")
@@ -2157,18 +2166,60 @@ def _entrypoints(module: Module) -> list[tuple[dict[str, object], Definition]]:
     return found
 
 
+def _string_constant(node: ast.AST | None, module: Module, index: Index) -> str | None:
+    """A string literal, or a module-level name bound once to one, here or in the module it is imported from
+    (`JobKind(CATCH_UP_JOB_KIND, ...)`)."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if not isinstance(node, ast.Name):
+        return None
+    source, name = module, node.id
+    imported = module.imports.get(node.id)
+    if imported and imported[1] is not None:
+        source, name = index.modules.get(imported[0]), imported[1]
+    values = source.assignments.get(name, []) if source is not None else []
+    if len(values) == 1 and isinstance(values[0], ast.Constant) and isinstance(values[0].value, str):
+        return values[0].value
+    return None
+
+
+def _job_handlers(modules: list[Module], index: Index) -> list[tuple[str, Definition]]:
+    """Every handler registered as `JobKind(kind, lane, handler)` (or with `handler=`), with its kind."""
+    found = []
+    for definition in _all_definitions(modules):
+        resolve = _resolver(definition, index)
+        module = index.modules[definition.module]
+        for node, _ in _facts(definition).calls:
+            # By its imported name, so `from music_app.worker.runner import JobKind as _Kind` counts too.
+            name = _qualified_name(node.func, module) or _call_name(node)[1]
+            if name.rsplit(".", 1)[-1] != JOB_KIND_CONSTRUCTOR:
+                continue
+            arguments = {keyword.arg: keyword.value for keyword in node.keywords if keyword.arg}
+            kind = arguments.get("kind", node.args[0] if node.args else None)
+            handler = arguments.get("handler", node.args[2] if len(node.args) > 2 else None)
+            label = _string_constant(kind, module, index) or "dynamic"
+            found.extend((label, callee) for callee in resolve(_callable_target(handler)))
+    return found
+
+
 def _all_entrypoints(modules: list[Module], index: Index) -> list[tuple[dict[str, object], Definition]]:
-    """Routes and name-matched background owners, plus any thread or executor
-    target not already discovered under its own name."""
+    """Routes and name-matched background owners, every registered job handler, plus any thread or executor
+    target not already discovered under its own name (a lane of the background runner in `music_app/worker`)."""
     found = [item for module in modules if module.path.startswith(DECORATED_ENTRYPOINT_ROOTS) for item in _entrypoints(module)]
     known = {id(definition.node) for _, definition in found}
+    for label, definition in _job_handlers(modules, index):
+        if id(definition.node) in known:
+            continue
+        known.add(id(definition.node))
+        found.append((_entry(definition, "worker:job", f"job {label}", definition.node.lineno), definition))
     launchers = _launcher_parameters(modules, index)
     for module in modules:
         for trigger, definition in _launched_entrypoints(module, index, launchers):
             if id(definition.node) in known:
                 continue
             known.add(id(definition.node))
-            found.append((_entry(definition, "background", trigger, definition.node.lineno), definition))
+            kind = "worker:lane" if definition.path.startswith(WORKER_PACKAGE) else "background"
+            found.append((_entry(definition, kind, trigger, definition.node.lineno), definition))
     return found
 
 
@@ -2525,6 +2576,7 @@ def analyze_python_repository(
     event_loop = EventLoopAnalysis(index, library_scale)
     event_loop.find_locks_held_across_io(modules)
     library_state = LibraryStateEvidence(modules, index, collections)
+    job_handlers = {definition.key for _, definition in _job_handlers(modules, index)}
     for entry, definition in _all_entrypoints(modules, index):
         entrypoints.append(entry)
         interactive = entry["kind"] in {"route", "middleware"}
@@ -2561,6 +2613,20 @@ def analyze_python_repository(
                 continue
             seen.add(visit)
             depth = "direct" if not via else "indirect"
+            # A request only enqueues background work; running a job's handler puts the work back on it.
+            if interactive and current.key in job_handlers:
+                hazards.append({
+                    "rule": JOB_HANDLER_RULE,
+                    "operation": f"job-handler:{current.key}",
+                    "path": current.path,
+                    "function": current.qualname,
+                    "line": current.node.lineno,
+                    "entrypoint": entry["key"],
+                    "depth": depth,
+                    "via": via,
+                    "reject": True,
+                })
+                continue
             # A route never reaches library-scale work; a background entrypoint
             # may, but only under a contract proving its batching, coalescing,
             # and convergence.

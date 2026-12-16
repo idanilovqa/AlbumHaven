@@ -80,6 +80,8 @@ def build_playback_complete_entry(payload: dict[str, object]) -> dict[str, objec
     segments = payload.get("segments")
     normalized_segments = segments if isinstance(segments, list) else []
     track_ref = str(payload.get("path") or "").strip()
+    # A logical (CUE) track comes named by the track `resolve_listen_track` resolved its playback reference to.
+    resolved = payload.get("canonical_match") if isinstance(payload.get("canonical_match"), dict) else {}
     return {
         "path": track_ref,
         "track_ref": track_ref,
@@ -103,7 +105,7 @@ def build_playback_complete_entry(payload: dict[str, object]) -> dict[str, objec
         "request_origin": normalize_playback_request_origin(payload),
         "segments": [segment for segment in normalized_segments if isinstance(segment, dict)],
         "canonical_match": {
-            "library_track_id": str(payload.get("library_track_id") or "").strip(),
+            "library_track_id": str(payload.get("library_track_id") or resolved.get("library_track_id") or "").strip(),
             "canonical_track_id": str(payload.get("canonical_track_id") or "").strip(),
             "canonical_release_id": str(payload.get("canonical_release_id") or "").strip(),
         },

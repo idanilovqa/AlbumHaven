@@ -1,15 +1,33 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 
+def _rename_when_released(source: Path, destination: Path) -> None:
+    """Rename a folder the test has just written, waiting for Windows to release its files."""
+    # Windows denies renaming a folder (WinError 5) while another process, such as an antivirus or
+    # indexer scanning a file just written into it, still holds that file open. The rename is the
+    # test's own setup, not reconciler work, so it waits for the handle to close instead of failing.
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            source.rename(destination)
+            return
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 class RecordingRepository:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
+        self.cue_calls: list[dict[str, object]] = []
 
     def persist_targeted_inventory_mutation(self, **kwargs):
         self.calls.append(kwargs)
@@ -18,6 +36,9 @@ class RecordingRepository:
             "affected_album_keys": ["broadcast::tender buttons"],
             "new_track_paths": list(kwargs["active_file_entries"]),
         }
+
+    def reconcile_cue_sources(self, **kwargs):
+        self.cue_calls.append(kwargs)
 
 
 def _request(
@@ -28,6 +49,7 @@ def _request(
     deleted_subtrees: tuple[Path, ...] = (),
     preserved_subtrees: tuple[Path, ...] = (),
     moves: tuple[tuple[Path, Path], ...] = (),
+    file_count_changes: tuple[tuple[Path, int], ...] = (),
 ):
     return SimpleNamespace(
         root_id=root_id,
@@ -36,6 +58,7 @@ def _request(
         deleted_subtrees=deleted_subtrees,
         preserved_subtrees=preserved_subtrees,
         moves=moves,
+        file_count_changes=file_count_changes,
     )
 
 
@@ -146,6 +169,156 @@ def test_targeted_reconciler_parses_only_requested_files_and_never_full_scans(
     assert list(entries) == [str(requested)]
     assert entries[str(requested)]["library_root_id"] == "main"
     assert entries[str(requested)]["library_root_category"] == "main_library"
+
+
+@pytest.mark.parametrize("changed_name", ["album.cue", "image.flac"])
+def test_targeted_reconciler_rebuilds_cue_for_changed_program_or_media(tmp_path, changed_name):
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    root = tmp_path / "Music"
+    album = root / "Artist" / "Album"
+    album.mkdir(parents=True)
+    audio = album / "image.flac"
+    cue = album / "album.cue"
+    audio.write_bytes(b"synthetic audio")
+    cue.write_text(
+        'FILE "image.flac" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n',
+        encoding="utf-8",
+    )
+    repository = RecordingRepository()
+    reconciler = TargetedLibraryReconciler(
+        {"SUPPORTED_EXTENSIONS": {".flac"}, "CUE_EXTENSIONS": {".cue"}, "IMAGE_EXTENSIONS": set()},
+        repository=repository,
+        root_definitions=[{"id": "main", "path": root, "category": "main_library_roots"}],
+        metadata_reader=lambda path: {
+            "path": str(path), "title": "Image", "album": "Album", "artist": "Artist",
+            "album_artist": "Artist", "embedded_cue": None,
+        },
+        wait=lambda _seconds: None,
+    )
+
+    result = reconciler.reconcile(_request(paths=(album / changed_name,)))
+
+    assert result.revision == 12
+    assert set(repository.calls[0]["active_file_entries"]) == {str(audio)}
+    assert len(repository.cue_calls) == 1
+    [candidate] = repository.cue_calls[0]["candidates"]
+    assert candidate.source_identity == "Artist/Album/album.cue"
+    assert candidate.media_paths == (audio.resolve(),)
+
+
+def test_a_catch_up_rereads_an_untagged_image_its_cue_sheet_names_and_reuses_a_tagged_one(tmp_path):
+    """CUE-ARTIST-01: a catch-up reuses unchanged files, but an untagged image stored before its CUE sheet was read
+    (the CUE test album's WAV, "album haven") is read beside the sheet so its album takes the sheet's artist."""
+    from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    root = tmp_path / "Music"
+    untagged, tagged = root / "Haven" / "image.wav", root / "Tagged" / "image.wav"
+    for audio in (untagged, tagged):
+        audio.parent.mkdir(parents=True)
+        audio.write_bytes(b"synthetic audio")
+        (audio.parent / "album.cue").write_text(
+            'PERFORMER "Album Haven Synthetic Test"\nTITLE "Four Tone CUE Boundary Fixture"\n'
+            'FILE "image.wav" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n',
+            encoding="utf-8",
+        )
+
+    def stored(path, album, album_artist):
+        stat = path.stat()
+        return {"path": str(path), "mtime": stat.st_mtime, "size": stat.st_size, "title": "image",
+                "album": album, "album_artist": album_artist, "artist": album_artist, "artists": [album_artist],
+                "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION, "release_date": None,
+                "compilation_tag": None}
+
+    class StoredRepository(RecordingRepository):
+        def load_file_entries(self, paths):
+            entries = {str(untagged): stored(untagged, "", "Unknown Artist"), str(tagged): stored(tagged, "A", "B")}
+            return {str(path): entries[str(path)] for path in paths if str(path) in entries}
+
+    read_paths = []
+    repository = StoredRepository()
+    reconciler = TargetedLibraryReconciler(
+        {"SUPPORTED_EXTENSIONS": {".wav"}, "CUE_EXTENSIONS": {".cue"}, "IMAGE_EXTENSIONS": set()},
+        repository=repository,
+        root_definitions=[{"id": "main", "path": root, "category": "main_library_roots"}],
+        metadata_reader=lambda path: read_paths.append(path) or stored(
+            path, "Four Tone CUE Boundary Fixture", "Album Haven Synthetic Test"),
+        wait=lambda _seconds: None,
+    )
+
+    reconciler.reconcile(
+        _request(paths=(untagged.parent, tagged.parent)), reuse_unchanged_entries=True, require_stable_writes=False,
+    )
+
+    assert [path.resolve() for path in read_paths] == [untagged.resolve()]
+    entries = repository.calls[0]["active_file_entries"]
+    assert {entry["album_artist"] for entry in entries.values()} == {"Album Haven Synthetic Test", "B"}
+
+
+@pytest.mark.parametrize("deleted_name", ["album.cue", "image.flac"])
+def test_targeted_reconciler_reports_deleted_cue_dependency_to_persistence(tmp_path, deleted_name):
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    root = tmp_path / "main"
+    deleted_path = root / "Artist" / "Album" / deleted_name
+    repository = RecordingRepository()
+    reconciler = TargetedLibraryReconciler(
+        {"SUPPORTED_EXTENSIONS": {".flac"}, "CUE_EXTENSIONS": {".cue"}, "IMAGE_EXTENSIONS": set()},
+        repository=repository,
+        root_definitions=[{"id": "main", "path": root, "category": "main_library_roots"}],
+    )
+
+    reconciler.reconcile(_request(deleted_paths=(deleted_path,)))
+
+    assert repository.cue_calls == [{
+        "root_id": "main",
+        "candidates": (),
+        "changed_paths": (str(deleted_path),),
+    }]
+
+
+def test_targeted_reconciler_persists_cue_candidates_under_their_own_roots(tmp_path):
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    source_root = tmp_path / "main"
+    destination_root = tmp_path / "archive"
+    source = source_root / "Artist" / "Old Album"
+    destination = destination_root / "Artist" / "Album"
+    destination.mkdir(parents=True)
+    (destination / "image.flac").write_bytes(b"synthetic audio")
+    (destination / "album.cue").write_text(
+        'FILE "image.flac" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n',
+        encoding="utf-8",
+    )
+
+    repository = RecordingRepository()
+    reconciler = TargetedLibraryReconciler(
+        {"SUPPORTED_EXTENSIONS": {".flac"}, "CUE_EXTENSIONS": {".cue"}, "IMAGE_EXTENSIONS": set()},
+        repository=repository,
+        root_definitions=[
+            {"id": "main", "path": source_root, "category": "main_library_roots"},
+            {"id": "archive", "path": destination_root, "category": "hoarding_library_roots"},
+        ],
+        metadata_reader=lambda path: {
+            "path": str(path), "title": "Image", "album": "Album", "artist": "Artist",
+            "album_artist": "Artist", "embedded_cue": None,
+        },
+        wait=lambda _seconds: None,
+    )
+
+    reconciler.reconcile(_request(moves=(SimpleNamespace(
+        source=source, destination=destination, source_root_id="main",
+        destination_root_id="archive", is_directory=True,
+    ),)))
+
+    assert [call["root_id"] for call in repository.cue_calls] == ["archive", "main"]
+    assert len(repository.cue_calls[0]["candidates"]) == 1
+    assert repository.cue_calls[1] == {
+        "root_id": "main",
+        "candidates": (),
+        "changed_paths": (str(source),),
+    }
 
 
 def test_targeted_reconciler_rebuilds_complete_album_folder_from_sibling_files(
@@ -343,9 +516,9 @@ def test_targeted_reconciler_enumerates_each_affected_directory_once(tmp_path):
     original = reconciler._supported_album_media
     enumerated_directories: list[Path] = []
 
-    def record_enumeration(directory: Path):
+    def record_enumeration(directory: Path, **kwargs):
         enumerated_directories.append(directory)
-        return original(directory)
+        return original(directory, **kwargs)
 
     reconciler._supported_album_media = record_enumeration
 
@@ -777,6 +950,11 @@ def test_targeted_reconciler_passes_root_scoped_deleted_subtrees_without_scannin
     assert repository.calls[0]["root_id"] == "main"
     assert repository.calls[0]["deleted_subtrees"] == (str(deleted_album),)
     assert repository.calls[0]["active_file_entries"] == {}
+    assert repository.cue_calls == [{
+        "root_id": "main",
+        "candidates": (),
+        "changed_paths": (str(deleted_album),),
+    }]
 
 
 def test_targeted_reconciler_rejects_paths_outside_the_claimed_root(tmp_path):
@@ -842,7 +1020,7 @@ def test_targeted_projection_invalidation_clears_browse_and_utility_caches(monke
     from music_app.services import state
 
     invalidated: list[str] = []
-    postgres_invalidations = []
+    postgres_invalidations: list[dict[str, object]] = []
     monkeypatch.setattr(
         state,
         "queue_journaled_relation_drain",
@@ -1322,7 +1500,7 @@ def test_coalesced_replacement_removes_missing_descendants_and_preserves_live_fi
             populate(target, new_directory)
             event = LibraryEvent(LibraryEventKind.CREATED, "main", target, is_directory=new_directory)
         else:
-            source.rename(target)
+            _rename_when_released(source, target)
             event = LibraryEvent(
                 LibraryEventKind.MOVED, source_id, source, destination=target,
                 destination_root_id="main", is_directory=new_directory,
@@ -1379,7 +1557,7 @@ def test_coalesced_moves_preserve_final_persisted_files(
         source = locations[source_index] if directory else locations[source_index] / filenames[0]
         destination = locations[destination_index] if directory else locations[destination_index] / filenames[0]
         destination.parent.mkdir(parents=True, exist_ok=True)
-        source.rename(destination)
+        _rename_when_released(source, destination)
         assert coordinator.accept(LibraryEvent(
             LibraryEventKind.MOVED, roots[names[source_index]]["id"], source,
             destination=destination, destination_root_id=roots[names[destination_index]]["id"],
@@ -1660,15 +1838,38 @@ def test_targeted_projection_invalidation_patches_problematic_files_by_complete_
                       ("patch", {"track_paths": ("C:/Music/Artist/Album/01.flac",)})]
 
 
+class _FolderCountWrites:
+    """The folder file count write (one statement per pass), counted."""
+
+    def __init__(self, counts):
+        self._counts, self.paths, self.changes = counts, [], []
+
+    def __call__(self, _url):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return None
+
+    def execute(self, _query, params):
+        self._counts.count("sql_statements")
+        self.paths.append(list(params["paths"]))
+        self.changes.append(dict(zip(params["change_paths"], zip(params["change_audio"], params["change_other"]))))
+
+
 def test_targeted_reconcile_contract_reads_only_the_event_album_at_production_library_size(tmp_path, monkeypatch):
     """A watcher event never does library-scale work. Owner (2026-11-21): the pass patches the
     event album in place (its relation facts included), so it may read that album's files more
     than once, but every file it opens belongs to the event album and the counts are the same
-    at 20 and 1,000 albums."""
+    at 20 and 1,000 albums. The event's own file count change reaches its folder's stored audio and
+    other file counts (migration 0362, owner 2026-12-08) in one statement, with no folder listed for it."""
     import builtins
     import os
 
     from music_app.services import metadata
+    from music_app.services.folder_file_counts import FolderFileCountStore
     from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
     from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
     from tests.py.filesystem_operation_counting import count_filesystem_and_media
@@ -1702,15 +1903,21 @@ def test_targeted_reconcile_contract_reads_only_the_event_album_at_production_li
         repository = RecordingRepository()
         opened.clear()  # only the reconcile's own reads, not the fixture's writes
         counts = OperationCounts()
+        folder_writes = _FolderCountWrites(counts)
+        config = {"SUPPORTED_EXTENSIONS": {".flac"}, "IMAGE_EXTENSIONS": {".jpg"},
+                  "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}
         with count_filesystem_and_media(monkeypatch, counts, media_modules=(metadata,)):
             reconciler = TargetedLibraryReconciler(
-                {"SUPPORTED_EXTENSIONS": {".flac"}, "IMAGE_EXTENSIONS": {".jpg"}},
+                config,
                 repository=repository,
                 root_definitions=[{"id": "main", "path": root, "category": "main_library_roots"}],
                 stable_sample_interval=0,
+                folder_file_counts=FolderFileCountStore(config, connect=folder_writes),
             )
-            reconciler.reconcile(_request(paths=(requested,)))
+            reconciler.reconcile(_request(paths=(requested,), file_count_changes=((requested, 1),)))
         assert set(repository.calls[0]["active_file_entries"]) == {str(requested), str(album / "02.flac")}
+        assert folder_writes.paths == [[]]
+        assert folder_writes.changes == [{str(requested): (1, 0)}]
         # Every file read is the event album's own; no sibling album is opened.
         assert opened and all(path.resolve().is_relative_to(album.resolve()) for path in opened), opened
         assert len(set(opened)) <= 3, opened
@@ -1721,7 +1928,8 @@ def test_targeted_reconcile_contract_reads_only_the_event_album_at_production_li
         small=20,
         large=1_000,
         run=run,
-        budgets={"filesystem_enumerations": 1, "stat_calls": 36, "open_calls": 5, "media_parses": 2},
+        budgets={"filesystem_enumerations": 1, "stat_calls": 36, "open_calls": 5, "media_parses": 2,
+                 "sql_statements": 1},
         growth=("stat_calls", 0),
     )
     assert small == production

@@ -1,8 +1,9 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
-import { LIBRARY_WIDE_LOOSE_TRACKS } from '../helpers/looseTracksScenario.js';
+import { LIBRARY_WIDE_LOOSE_TRACKS, RARITY_ARTIST } from '../helpers/looseTracksScenario.js';
 
-const SEARCH_ARTIST = 'Metallica';
+// A band whose search also matches a loose track: All Loose Tracks cannot be opened for a search's 0 (owner 2026-11-21).
+const SEARCH_ARTIST = RARITY_ARTIST;
 
 test.describe('Loose Tracks navigation on the web', () => {
   test.use({ viewport: { width: 1440, height: 960 } });
@@ -47,7 +48,9 @@ test.describe('Loose Tracks navigation on the web', () => {
       await expect(page.getByRole('heading', { name: 'Loose Tracks', exact: true })).toBeVisible();
     });
     await stepLogger.step('Reopen the Artist Tree: Loose Tracks stays the page and no tree row is selected', async () => {
-      await navigationPanelActions.setArtistTreeFolded(false);
+      // Loose Tracks opened on the Custom Collections tree (the kept view rail, owner 2026-12-06); the Artists view
+      // button brings the Artist Tree back.
+      await navigationPanelActions.showArtistsTree();
       await expect(navigationPanelActions.navigationPanel.sidebarList).toBeVisible();
       await expect(navigationPanelActions.navigationPanel.sidebarArtistNamed(SEARCH_ARTIST).first()).toBeVisible();
       await expect(page.getByRole('heading', { name: 'Loose Tracks', exact: true })).toBeVisible();

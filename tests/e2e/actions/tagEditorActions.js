@@ -48,6 +48,9 @@ export class TagEditorActions {
   async waitForOpen(options = {}) {
     const timeout = options.timeout || 30000;
     await expect(this.tagEditor.dialog).toBeVisible({ timeout });
+    // The editor paints its shell first, busy and still titled for the album it showed last, then renders
+    // this album's tracks and form two frames later (scheduleTagEditorRenderAfterPaint).
+    await expect(this.tagEditor.overlay).not.toHaveAttribute('aria-busy', /.*/u, { timeout });
     if (options.expectedTrackCount !== undefined) {
       await expect(this.tagEditor.trackButtons).toHaveCount(
         Number(options.expectedTrackCount),
@@ -210,6 +213,26 @@ export class TagEditorActions {
     await expect(this.tagEditor.selectionToggleByFilename(filename)).toHaveAttribute('aria-pressed', 'true');
   }
 
+  async openCueStructure() {
+    await this.tagEditor.cueStructureTab.click();
+    await expect(this.tagEditor.cueStructureTab).toHaveAttribute('aria-selected', 'true');
+    await expect(this.tagEditor.cueEndInput).toBeVisible();
+  }
+
+  // A CUE track's row is named by its number and title ("02. Title"), never by a file.
+  async selectTrackByTitle(title) {
+    const track = this.tagEditor.trackButtons.filter({ hasText: title });
+    await expect(track).toHaveCount(1);
+    await track.click();
+    await expect(this.tagEditor.selectionToggleWithin(track)).toHaveAttribute('aria-pressed', 'true');
+  }
+
+  // Types a CUE time and commits it with Enter, as the owner does.
+  async commitCueTime(input, value) {
+    await input.fill(value);
+    await input.press('Enter');
+  }
+
   async selectTracksByFilenames(filenames) {
     const expectedFilenames = [...new Set(
       filenames.map((filename) => String(filename || '').trim()).filter(Boolean),
@@ -237,6 +260,10 @@ export class TagEditorActions {
     await expect(firstTrack).toHaveCount(1);
     await firstTrack.scrollIntoViewIfNeeded();
     await expect(firstTrack).toBeVisible();
+    // A drag that starts on a track of a multi-selection deselects (owner 2026-11-16), so a new
+    // range starts from a plain click that leaves only its first track selected.
+    await firstTrack.click();
+    await expect(this.tagEditor.activeTrackButtons).toHaveCount(1);
     const firstBox = await firstTrack.boundingBox();
     if (!firstBox) {
       throw new Error('The first drag-selected track must be visible.');
@@ -580,7 +607,6 @@ export class TagEditorActions {
       'Album Type',
       'Album Rating',
       'Exception',
-      'Custom Collection name',
     ]);
     await expect(this.tagEditor.footer).toContainText(
       /^\s*Start at\s*Auto-number\s*Cancel\s*Apply\s*$/u,
@@ -1220,12 +1246,15 @@ export class TagEditorActions {
       await this.tagEditor.applyButton.click();
       await expect(this.tagEditor.confirmDialog).toBeVisible({ timeout });
       await this.tagEditor.confirmButton.click();
-      await expect(this.tagEditor.repairAlertMessage).toHaveText(
-        TAG_EDIT_RUNNING_MESSAGE,
-        { timeout },
-      );
-      await expect(this.tagEditor.repairAlert).toBeVisible({ timeout });
+      // A save can answer while the confirm click's own handler still draws the optimistic Gallery, so the
+      // running notice may already be replaced when the click returns (FTC-TAGS-026P, heavy run 48737705019).
+      // The lifecycle samples below prove it was shown; only a save held in flight is read on screen here.
       if (typeof options.whilePostInFlight === 'function') {
+        await expect(this.tagEditor.repairAlertMessage).toHaveText(
+          TAG_EDIT_RUNNING_MESSAGE,
+          { timeout },
+        );
+        await expect(this.tagEditor.repairAlert).toBeVisible({ timeout });
         expect(postSettled).toBe(false);
         await options.whilePostInFlight({ isPostSettled: () => postSettled });
       }

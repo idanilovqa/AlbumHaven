@@ -53,11 +53,30 @@ def library_state():
     return {}
 
 
+class _KeyedAlbumsRepository:
+    """A committed selection's albums, read back by key (design slice 3)."""
+
+    reads: list[set[str]] = []
+
+    def __init__(self, _config):
+        pass
+
+    def build_album_payloads_by_track_paths(self, paths):
+        self.reads.append(set(paths))
+        return [{"key": "album-1", "source": "postgres"}]
+
+    def build_problematic_album_payload_by_track_paths(self, _paths):
+        return {"key": "problem-1", "source": "postgres"}
+
+
 @pytest.fixture(autouse=True)
 def postgres_runtime_fakes(config, monkeypatch):
+    from music_app.services import library_browse_postgres
     from music_app.services.library_roots import normalize_library_root_settings
 
     config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
+    _KeyedAlbumsRepository.reads = []
+    monkeypatch.setattr(library_browse_postgres, "PostgresLibraryBrowseRepository", _KeyedAlbumsRepository)
 
     def reject_unisolated_candidate_snapshot_connection(_database_url):
         pytest.fail(
@@ -804,13 +823,14 @@ def test_queue_cover_lookup_save_remote_task_submits_runtime_job(monkeypatch, tm
     logger = object()
     library_state: dict[str, object] = {"albums": []}
     requested_track_paths = {str(tmp_path / "song.mp3")}
+    queued_save = Future()
 
     class FakeSaveExecutor:
         def submit(self, fn, *args, **kwargs):
             calls["fn"] = fn
             calls["args"] = args
             calls["kwargs"] = kwargs
-            return "fake-future"
+            return queued_save
 
     class SearchExecutor:
         def submit(self, *_args, **_kwargs):
@@ -884,7 +904,11 @@ def test_queue_cover_lookup_save_remote_task_submits_runtime_job(monkeypatch, tm
     assert calls["args"][8].display_only is True
     assert calls["args"][8].art_kind == "cover"
     assert calls["kwargs"]["apply_cover_selection_for_tracks"] is fake_apply_cover_selection_for_tracks
-    assert calls["registered"] == ("task-123", "fake-future")
+    assert calls["registered"] == ("task-123", queued_save)
+    # FTC-COVERS-019: the album's next lookup read waits for this save until it finishes.
+    assert cover_lookup_runtime.pending_album_cover_saves(tmp_path) == [queued_save]
+    queued_save.set_result(None)
+    assert cover_lookup_runtime.pending_album_cover_saves(tmp_path) == []
     assert calls["task_update"][0] == "task-123"
     assert calls["task_update"][1]["status"] == "running"
     assert calls["task_update"][1]["result_kind"] == ""
@@ -2841,8 +2865,9 @@ def test_run_cover_lookup_save_remote_task_preserves_spotify_linked_cover_withou
             "notification_action_taken": False,
             "message": "Selected remote cover art saved as a linked artwork source.",
             "result_kind": "cover-updated",
-            "updated_albums": [{"key": "album-1"}],
-            "updated_problematic_album": {"key": "problem-1"},
+            # Committed: read back by key (design slice 3), not from the runtime mirror.
+            "updated_albums": [{"key": "album-1", "source": "postgres"}],
+            "updated_problematic_album": {"key": "problem-1", "source": "postgres"},
         }
     ]
 
@@ -3180,8 +3205,9 @@ def test_run_cover_lookup_save_remote_task_applies_written_local_cover_path(
             "notification_action_taken": True,
             "message": "Selected cover art saved.",
             "result_kind": "cover-updated",
-            "updated_albums": [{"key": "album-1", "cover_path": str(written_cover)}],
-            "updated_problematic_album": None,
+            # Committed: read back by key (design slice 3), not from the runtime mirror.
+            "updated_albums": [{"key": "album-1", "source": "postgres"}],
+            "updated_problematic_album": {"key": "problem-1", "source": "postgres"},
         }
     ]
 
@@ -4685,6 +4711,62 @@ def test_a_finished_lookup_prepares_each_remote_card_preview_once_in_the_backgro
 
     # The card's own image (its thumbnail, else its original), once each; nothing without a writable database.
     assert submitted == ["https://images.example/a-250.jpg", "https://images.example/b.jpg"]
+
+
+def test_an_automatic_candidate_keeps_the_card_preview_of_the_image_it_already_downloaded(monkeypatch):
+    """FTC-COVERS-018: the first Cover Look Up open after a watcher lookup downloaded its card from the provider again."""
+    from collections import OrderedDict
+    import logging
+
+    from PIL import Image
+
+    from music_app.services import cover_lookup_runtime as runtime
+    from music_app.services import cover_refresh_execution
+    from music_app.services.cover_provider_candidates import CoverCandidate
+
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE", OrderedDict())
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE_BYTES", 0)
+    statements = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, sql, params):
+            statements.append(sql)
+            return SimpleNamespace(fetchone=lambda: None)
+
+    monkeypatch.setattr(runtime, "leased_connection", lambda _url: Connection())
+    original = io.BytesIO()
+    Image.new("RGB", (1200, 1200), (1, 2, 3)).save(original, "JPEG")
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://app@127.0.0.1:1/db", "MUSICBRAINZ_USER_AGENT": "t"}
+    url = "https://images.example/apple/1200x1200.jpg"
+
+    def remember(candidate):
+        cover_refresh_execution._remember_automatic_candidate_card_preview(
+            candidate, cover_refresh_execution._automatic_candidate_payload(candidate), config,
+            logging.getLogger(__name__),
+        )
+
+    remember(CoverCandidate(source="apple", url=url, raw_bytes=original.getvalue()))
+    # A candidate whose card shows a separate provider thumbnail keeps nothing: its bytes are another image.
+    remember(CoverCandidate(
+        source="apple", url="https://images.example/full.jpg", raw_bytes=original.getvalue(),
+        debug_payload={"thumbnail_url": "https://images.example/250.jpg"},
+    ))
+
+    def provider_fetch(*_args, **_kwargs):
+        raise AssertionError("the card preview must not be downloaded again")
+
+    preview, mime_type = runtime.remote_cover_card_preview(url, config=config, fetch=provider_fetch)
+    with Image.open(io.BytesIO(preview)) as image:
+        assert max(image.size) == runtime.REMOTE_COVER_PREVIEW_EDGE
+    assert mime_type == "image/jpeg"
+    assert statements == [runtime._DELETE_EXPIRED_REMOTE_PREVIEWS_SQL, runtime._UPSERT_REMOTE_PREVIEW_SQL]
+    assert runtime.cached_remote_cover_image("https://images.example/250.jpg", preview=True) is None
 
 
 def test_a_remote_preview_that_cannot_be_shrunk_is_served_but_never_stored(monkeypatch):

@@ -13,6 +13,7 @@ from tests.py.bounded_interactions import CountingConnection, OperationCounts, _
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
 INTERACTION = "py:services/problematic_index.py#_maintain"
+JOB_INTERACTION = "py:services/problematic_index.py#run_maintenance_job"
 BATCH = 5  # so the small library takes 2 batches and the production-size one 12
 
 
@@ -91,9 +92,36 @@ def _start_pass(counted):
 
 def test_maintenance_holds_one_connection_of_its_own_and_its_batches_stay_flat(watcher_repair_inventory, monkeypatch):
     from music_app.services import problematic_index
-    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    _measure_passes(watcher_repair_inventory, monkeypatch, INTERACTION, problematic_index._maintain)
+
+
+def test_the_worker_job_pass_holds_one_connection_of_its_own_and_its_batches_stay_flat(
+    watcher_repair_inventory, monkeypatch,
+):
+    """Worker mode (design slice 2): the same pass as the worker's job. Its backfill progress goes to the job row
+    and each pass tells web once that the index is ready."""
+    from music_app.services import problematic_index
 
     fixture = watcher_repair_inventory
+    announced, progress = [], []
+    monkeypatch.setattr(problematic_index, "_announce", lambda _repository, kind, **fields: announced.append(kind))
+    context = SimpleNamespace(config=fixture.config, progress=lambda **fields: progress.append(fields))
+
+    def run_pass(_repository):
+        announced.clear()
+        problematic_index.run_maintenance_job(context)
+        assert announced == [problematic_index.READY_ANNOUNCEMENT], announced
+
+    _measure_passes(fixture, monkeypatch, JOB_INTERACTION, run_pass)
+    # Each size's first pass is a backfill (the drain passes after it report nothing).
+    assert progress and progress[-1]["done"] == progress[-1]["total"] > 0, "the backfill reports on the job row"
+
+
+def _measure_passes(fixture, monkeypatch, interaction, run_pass):
+    from music_app.services import problematic_index
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
     counted = _counted_maintenance(fixture, monkeypatch)
     # The first open's detail is warmed once per process after a pass, on a short pooled read; not the pass's
     # (its own bound is the next test).
@@ -112,9 +140,10 @@ def test_maintenance_holds_one_connection_of_its_own_and_its_batches_stay_flat(w
                 with counted.fresh(fixture.runtime_url) as connection:
                     connection.execute(setup)
             _start_pass(counted)
-            problematic_index._maintain(repository)
+            run_pass(repository)
             assert problematic_index._RETRY_NOT_BEFORE.get(repository._database_url) is None, "the pass failed"
-            assert counted.own == [repository], f"one connection of its own per pass, opened {len(counted.own)}"
+            assert [getattr(own, "_database_url", None) for own in counted.own] == [repository._database_url], (
+                f"one connection of its own per pass, opened {len(counted.own)}")
             assert len(counted.batches) >= albums // BATCH, counted.batches
             measured.pool_leases += counted.counts.pool_leases
             # Per batch, not per pass: the most statements any one batch ran.
@@ -128,9 +157,9 @@ def test_maintenance_holds_one_connection_of_its_own_and_its_batches_stay_flat(w
               f"{measured.pool_leases} pool leases")
         return measured
 
-    entry = _checked_in_entries()[INTERACTION]
+    entry = _checked_in_entries()[interaction]
     small, large = measure_scale_pair(
-        interaction_id=INTERACTION,
+        interaction_id=interaction,
         small=entry["cardinalities"]["small"],
         large=entry["cardinalities"]["production"],
         run=run,

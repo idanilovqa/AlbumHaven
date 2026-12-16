@@ -12,7 +12,7 @@ async function mountAlbum(page) {
     await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
   }
   await page.evaluate(() => { window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'); });
-  for (const file of ['button-component.js', 'runtime/compact-data-table.js', 'runtime/album-track-table.js']) {
+  for (const file of ['button-component.js', 'runtime/compact-data-table.js', 'runtime/player-track-source.js', 'runtime/album-track-table.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, 'js', file) });
   }
   await page.evaluate(() => {

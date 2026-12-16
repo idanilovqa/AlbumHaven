@@ -313,7 +313,7 @@ for (const method of ['waitForReady', 'waitForSelectedDetailSelection']) {
       : { expectedKey: 'album-key', expectedTitle: 'Album' };
     await UtilityProblematicFilesActions.prototype[method].call(owner, args);
     const state = { utility: { loading: true, selectedProblematicKey: 'album-key' } };
-    const node = { offsetWidth: 1, textContent: 'Album', getAttribute: () => 'album-key' };
+    const node = { offsetWidth: 1, textContent: 'Album', getAttribute: () => 'album-key', hasAttribute: () => false };
     const context = {
       state, selectors,
       document: { querySelector: selector => selector === '#empty' ? null : node },

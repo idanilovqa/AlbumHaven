@@ -22,12 +22,13 @@ const FIXTURE_RELEASE = 'fixtures-v1.0.30';
 const FIXTURE_MANIFEST_SHA256 = '0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752';
 const ARTWORK_GENERATOR_COMMIT = '38aa02ef034c6235362950946fdf15a4a9a65dc4';
 const EXPECTED_SHARDS = [
-  { shard: 'synthetic-production-library-2', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'edit-tags-post-edit,cover-lookup,search-browse,loose-tracks-open' },
-  { shard: 'synthetic-production-library-3', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'search-all-artists,artist-family,artist-tree-scroll-navigation,notification-history,edit-tags-api-consecutive,cold-start' },
-  { shard: 'synthetic-production-library-1', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'selected-artist,edit-tags-split-merge,search-during-scan' },
+  { shard: 'synthetic-production-library-3', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-tree-scroll-navigation' },
+  { shard: 'synthetic-production-library-2', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'edit-tags-post-edit,search-all-artists,artist-family,notification-history,search-during-scan' },
+  { shard: 'synthetic-production-library-1', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'selected-artist,cover-lookup,search-browse,edit-tags-split-merge,loose-tracks-open' },
+  { shard: 'synthetic-production-library-4', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'edit-tags-api-consecutive,cold-start' },
+  { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
   { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
   { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,app-open-all-artists,root-album-browse,paired-search-calibration,utility-rules,album-title-search,track-title-search,gallery-source-switch' },
-  { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
   { shard: 'utility-problematic-files', fixtureProfile: 'utility-problematic-files', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4253', targets: 'utility-problematic-files,problematic-files-focused' },
   { shard: 'playback-media', fixtureProfile: 'playback-media', fixtureMode: 'generated-isolated', harness: 'managed-app', basePort: '4213', targets: 'playback-start,gapless-playback' },
 ];
@@ -122,9 +123,9 @@ function stepContaining(job, marker) {
   return step;
 }
 
-test('approved registry keeps 34 independently schedulable targets and 68 cases', () => {
+test('approved registry keeps 34 independently schedulable targets and 72 cases', () => {
   assert.equal(contract.targets.length, 34);
-  assert.equal(contract.targets.flatMap((target) => target.cases).length, 68);
+  assert.equal(contract.targets.flatMap((target) => target.cases).length, 72);
   assert.deepEqual(
     contract.targets.filter((target) => target.defaultMember).map((target) => target.name),
     contract.targets.map((target) => target.name),
@@ -136,7 +137,7 @@ test('approved registry keeps 34 independently schedulable targets and 68 cases'
   const scrollNavigation = contract.targets.find((target) => (
     target.name === 'artist-tree-scroll-navigation'
   ));
-  assert.equal(scrollNavigation.cases.length, 23);
+  assert.equal(scrollNavigation.cases.length, 26);
   assert.deepEqual(
     scrollNavigation.cases
       .filter((entry) => entry.test.endsWith('galleryNativeScrollStability.spec.js'))
@@ -160,7 +161,7 @@ test('performance validator and shard runner exist', () => {
   assert.equal(fs.existsSync(shardRunnerPath), true, 'Missing scripts/ci/run-performance-shard.ps1');
 });
 
-test('workflow has eight selectable fixture-profile runners owning all 34 targets once', () => {
+test('workflow has nine selectable fixture-profile runners owning all 34 targets once', () => {
   const job = performanceJobSource();
   const rows = validator.parseStaticPerformanceMatrix(workflow);
   assert.deepEqual(rows, EXPECTED_SHARDS);
@@ -174,10 +175,10 @@ test('workflow has eight selectable fixture-profile runners owning all 34 target
   // An intermediate run filters each shard to its impact-selected targets.
   assert.match(job, /FOCUSED_STAGE:\s*\$\{\{\s*needs\.review_scope\.outputs\.pipeline_mode == 'intermediate' && 'exact' \|\| needs\.review_scope\.outputs\.focused_stage\s*\}\}/);
   assert.match(job, /fail-fast:\s*false/);
-  assert.match(job, /max-parallel:\s*4/);
+  assert.doesNotMatch(job, /max-parallel:/, 'every performance job takes a runner at once');
   assert.deepEqual(
     rows.map((row) => row.fixtureProfile),
-    ['synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'scan-library', 'synthetic-large-library', 'synthetic-large-library', 'utility-problematic-files', 'playback-media'],
+    ['synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'scan-library', 'synthetic-large-library', 'utility-problematic-files', 'playback-media'],
   );
   assert.equal(
     rows.filter((row) => row.shard.startsWith('synthetic-production-library-'))
@@ -203,9 +204,16 @@ test('validator accepts selectable shards and rejects routing and case drift', (
   );
   assert.match(validator.validateWorkflowContract(unclassifiedMatrix, contract, runnerModule, testDataMatrix).join('\n'), /classified checked-in shard names/i);
 
+  const throttled = workflow.replace(
+    '        shard: ${{ fromJSON(needs.review_scope.outputs.performance_shards_json) }}',
+    '        shard: ${{ fromJSON(needs.review_scope.outputs.performance_shards_json) }}\n      max-parallel: 4',
+  );
+  assert.notEqual(throttled, workflow);
+  assert.match(validator.validateWorkflowContract(throttled, contract, runnerModule, testDataMatrix).join('\n'), /throttled by max-parallel/);
+
   const missingCaseContract = structuredClone(contract);
   missingCaseContract.targets[0].cases.pop();
-  assert.match(validator.validateWorkflowContract(workflow, missingCaseContract, runnerModule, testDataMatrix).join('\n'), /68 cases/);
+  assert.match(validator.validateWorkflowContract(workflow, missingCaseContract, runnerModule, testDataMatrix).join('\n'), /72 cases/);
 
   const paidCampaign = structuredClone(contract);
   paidCampaign.calibrationPolicy.separateCampaignRequired = true;
@@ -224,7 +232,7 @@ test('validator compares real Playwright discovery with all approved identities'
   assert.match(validator.validateDiscoveredCases(contract, discovered.slice(1)).join('\n'), /undiscovered owned performance case/);
 });
 
-test('profile runners remain same-repository PR-context Windows Chrome jobs capped at four', () => {
+test('profile runners remain same-repository PR-context Windows Chrome jobs', () => {
   const job = performanceJobSource();
   assert.deepEqual(require('../../scripts/ci/pipeline-change-class.cjs').pipelineTriggerErrors(workflow), []);
   assert.match(job, /name:\s*["']?E2E Performance: \$\{\{\s*matrix\.shard\s*\}\}["']?/);
@@ -327,6 +335,12 @@ test('artwork-diversity CI pins a sibling generator checkout and passes it only 
   assert.match(generatorDependencies, /python\s+-m\s+pip\s+install\s+-r\s+[^\r\n]*album-haven-test-data\\requirements\.txt/i);
   assert.match(job, /cache-dependency-path:\s*album-haven-app\/package-lock\.json/);
   assert.match(job, /uv pip install --system --compile-bytecode --python "\$\{\{ env\.pythonLocation \}\}" -r requirements-runtime\.txt/);
+  // The generator's own pins (imageio-ffmpeg 0.6.0) install first, so the application's pins win and the
+  // foundation manifest finds the application's imageio-ffmpeg.
+  assert.ok(
+    job.indexOf('album-haven-test-data\\requirements.txt') < job.indexOf('-r requirements-runtime.txt'),
+    'generator dependencies install before the application dependencies',
+  );
   assert.match(job, /album-haven-trusted-ci\\scripts\\ci\\fetch-test-fixtures\.ps1/);
 
   assert.match(runner, /fixture_mode\s*\}\}"\s+-eq\s+['"]preloaded-derived['"]/);
@@ -354,6 +368,10 @@ test('a focused heavy-gates run derives the artwork-diversity fixture with the s
   assert.match(heavyGates, /repository:\s*idanilovqa\/album-haven-test-data/);
   assert.match(heavyGates, new RegExp(`ref:\\s*${ARTWORK_GENERATOR_COMMIT}`));
   assert.match(heavyGates, /ALBUM_HAVEN_ARTWORK_GENERATOR_CHECKOUT=/);
+  assert.ok(
+    heavyGates.indexOf('.artwork-generator\\requirements.txt') < heavyGates.indexOf('pip install -r requirements.txt'),
+    'generator dependencies install before the application dependencies, so the application pins win',
+  );
   assert.match(gateRunner, new RegExp(`\\$generatorCommit\\s*=\\s*'${ARTWORK_GENERATOR_COMMIT}'`));
   for (const [parameter, value] of [
     ['GeneratorCheckout', '\\$generatorCheckout'],

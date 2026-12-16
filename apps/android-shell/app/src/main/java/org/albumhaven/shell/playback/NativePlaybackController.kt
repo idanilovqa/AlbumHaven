@@ -13,6 +13,7 @@ import org.albumhaven.playback.engine.PcmEngineConfig
 import org.albumhaven.playback.engine.PcmEngineEvent
 import org.albumhaven.playback.engine.PcmSink
 import org.albumhaven.playback.engine.PcmTrack
+import org.albumhaven.playback.engine.KeptBytesStore
 import org.albumhaven.playback.engine.TrackCache
 
 import org.albumhaven.playback.decode.AudioCodec
@@ -218,6 +219,8 @@ class NativePlaybackController(
     private val codecs: () -> Set<AudioCodec> = { emptySet() },
     /** Recently played tracks on the device; a cached track starts with no server round trip. */
     private val cache: TrackCache? = null,
+    /** Where streams keep their bytes for seeks inside them; the [cache] unless a test says otherwise. */
+    private val keptBytes: KeptBytesStore? = cache,
     /** Keeps every completion on the device until the server has it; null keeps none. */
     private val outbox: ListenOutbox? = null,
     /** Sends the kept listens again, without the claim. */
@@ -236,7 +239,10 @@ class NativePlaybackController(
 ) {
     private val decoders: EncodedDecoders? = decoders?.invoke { task -> post(task) }
 
-    /** Codecs whose decoder failed in this session; their streams fall back to server PCM. */
+    /**
+     * Codecs whose decoder failed in this session. Raw audio is never sent (owner decision, 2026-12-08):
+     * their songs stream as another passing codec, else as FLAC unless FLAC itself failed.
+     */
     private val failedCodecs = mutableSetOf<AudioCodec>()
 
     /** When the output last ran dry while playing, on [clock]; a recent stall asks for 320 kbps FLAC. */
@@ -867,9 +873,10 @@ class NativePlaybackController(
             NativePcmEngine(
                 PcmEngineConfig(rate), newSink, sender, lastGeneration, clock,
                 decoders = decoders,
-                codecs = { codecs() - failedCodecs },
+                codecs = { (codecs() - failedCodecs).ifEmpty { setOf(AudioCodec.FLAC) - failedCodecs } },
                 quality = { lowBitrateWanted(rate) },
                 cache = cache,
+                keptBytes = keptBytes,
                 events = ::onEngineEvent,
             )
         } catch (refused: RuntimeException) {

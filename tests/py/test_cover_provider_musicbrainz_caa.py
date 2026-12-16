@@ -992,3 +992,34 @@ def test_musicbrainz_bandcamp_context_uses_public_service_when_mirror_is_down(mo
     public = [url for url in requests if url.startswith("https://musicbrainz.org/ws/2/")]
     assert any("/artist/?query=" in url for url in public)
     assert any("/artist/flaming-row" in url and "inc=url-rels" in url for url in public)
+
+
+def test_cover_art_archive_candidates_link_to_their_musicbrainz_release_page():
+    # The source badge links to the release page, never the image (owner 2026-12-05).
+    release_id = "00000000-0000-4000-8000-000000000001"
+    candidates = cover_provider_musicbrainz_caa.search_cover_art_archive_candidates(
+        "Test Artist",
+        "Test Album",
+        None,
+        2001,
+        "AlbumHavenTests/1.0",
+        limit=1,
+        normalize=_normalize,
+        parse_year=_parse_year,
+        match_score=_match_score,
+        normalize_remote_image_url=lambda value: value,
+        probe_candidate_metrics=lambda *_args, **_kwargs: None,
+        http_get_json=lambda *_args, **_kwargs: {"images": [
+            {"front": True, "image": "https://images.example/front.jpg", "width": 1000, "height": 1000},
+        ]},
+        http_get_json_via_curl=lambda *_args, **_kwargs: None,
+        http_get_json_via_subprocess=lambda *_args, **_kwargs: None,
+        get_caa_disk_cache=lambda _key: None,
+        set_caa_disk_cache=lambda _key, _candidates: None,
+        search_musicbrainz_release_candidates=lambda **_kwargs: [
+            {"id": release_id, "title": "Test Album", "artist-credit": [{"name": "Test Artist"}], "date": "2001"}
+        ],
+        log_event=lambda *_args, **_kwargs: None,
+    )
+
+    assert [candidate["album_url"] for candidate in candidates] == [f"https://musicbrainz.org/release/{release_id}"]

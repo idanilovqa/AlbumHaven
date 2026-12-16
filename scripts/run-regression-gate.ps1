@@ -49,7 +49,10 @@ $gates = @{
     'html-reload' = @{
         FixtureProfiles = @('synthetic-production-library')
         Pytest = @(, @('tests/py/test_web_bootstrap.py', 'tests/py/test_runtime_asset_versions.py',
-                'tests/py/test_runtime_shutdown.py'))
+                'tests/py/test_runtime_shutdown.py',
+                # A lifecycle-owned worker: counted on real Postgres to do no library-wide work at start or idle.
+                'tests/py/test_local_cover_inventory.py', 'tests/py/test_local_cover_inventory_postgres.py',
+                'tests/py/test_local_cover_inventory_bounded_contracts.py'))
         Performance = @{ Profile = 'synthetic-production-library'; Targets = 'artist-tree-scroll-navigation' }
     }
     'edit-tags' = @{
@@ -98,7 +101,11 @@ if ($Gate -eq 'focused') {
     $shardScript = Join-Path $dataRoot 'scripts\ci\resolve-ci-shard.cjs'
     $seedJson = & node -e "const s=require(process.argv[1]).PERFORMANCE_SHARDS;const o={};for(const c of Object.values(s))for(const t of c.targets)o[t]=c.fixtureDownloadProfile||c.fixtureProfile;process.stdout.write(JSON.stringify(o))" $shardScript
     if ($LASTEXITCODE -ne 0) { throw 'Could not read the performance shard seed profiles.' }
-    ($seedJson | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $seedByTarget[$_.Name] = [string]$_.Value }
+    $shardTargets = @(($seedJson | ConvertFrom-Json).PSObject.Properties)
+    $shardTargets | ForEach-Object { $seedByTarget[$_.Name] = [string]$_.Value }
+    # Targets run in PR Gates' shard order (the dispatch helper sorts them), so shared-app batches form as they do there.
+    $shardOrder = @($shardTargets | ForEach-Object { $_.Name })
+    $focusedTargets = @($focusedTargets | Sort-Object { $shardOrder.IndexOf($_) })
     $targetSeedProfiles = [ordered]@{}
     foreach ($targetName in $focusedTargets) {
         $target = @($registry.targets | Where-Object { $_.name -ceq $targetName })

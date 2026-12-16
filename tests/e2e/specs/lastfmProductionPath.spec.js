@@ -1,4 +1,5 @@
 import { expect, test } from '../support/baseFixtures.js';
+import { observeLastfmJourneyRequests } from '../actions/trackModalActions.js';
 import {
   LASTFM_CONSECUTIVE_PLAYBACK_TRACKS,
   LASTFM_PLAYBACK_TARGET,
@@ -675,5 +676,138 @@ test('FTC-PLAYBACK-LASTFM-018 a listen paused and reloaded offline is saved and 
     });
   } finally {
     await page.context().setOffline(false);
+  }
+});
+
+// The owner heard half of a song, reloaded the page and heard the rest: the plays and Last.fm counted two
+// listens. A reload hands the listen over, so the song heard in two parts is one listen, in the plays and on
+// Last.fm, scrobbled once with the time it started (owner decision 2026-12-11).
+test('FTC-PLAYBACK-LASTFM-019 a song heard partly, reloaded and heard to its end is one listen in the plays and one scrobble with its start time', { tag: '@area:playback' }, async ({
+  page,
+  galleryActions,
+  globalPlayerActions,
+  navigationPanelActions,
+  playbackEvidence,
+  settingsModalAppBarActions,
+  stepLogger,
+  trackModalActions,
+  utilityIntegrationsActions,
+  utilityTabBarActions,
+}, testInfo) => {
+  test.setTimeout(4 * 60 * 1000);
+  // The album's last song, so nothing plays after it.
+  const SONG = {
+    index: LASTFM_SCROBBLE_TRACK.index + LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length - 1,
+    title: LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.at(-1),
+  };
+  const { fullPlays, lastfmScrobbled, partialPlays, scrobbling } = utilityIntegrationsActions.utilityIntegrationsTab;
+  const shownCount = async (locator) => Number(String(await locator.textContent() || '').replace(/^\D+/u, ''));
+  const providerScrobbles = async (baseline) => (await readLastfmProviderRequests(testInfo)).slice(baseline)
+    .filter((request) => request.method === 'track.scrobble');
+  const openIntegrations = async () => {
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('integrations');
+    await utilityIntegrationsActions.waitForReady();
+  };
+  const journey = observeLastfmJourneyRequests(page);
+  let providerRequestBaseline = 0;
+  let statisticsBaseline;
+  let summaryBaseline;
+  let songPath = '';
+  let reloadedAt = 0;
+  let startedNoEarlierThan = 0;
+  let startedNoLaterThan = 0;
+
+  try {
+    await stepLogger.step('Connect the fixture account and read Scrobbled, the plays and the provider before', async () => {
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await openIntegrations();
+      await utilityIntegrationsActions.ensureLastfmConnected({ username: LASTFM_USER, password: LASTFM_PASSWORD });
+      statisticsBaseline = await utilityIntegrationsActions.readPersistedPlaybackStatistics();
+      summaryBaseline = await utilityIntegrationsActions.readLastfmSummary();
+      await settingsModalAppBarActions.closeSettings();
+      providerRequestBaseline = (await readLastfmProviderRequests(testInfo)).length;
+    });
+
+    await stepLogger.step('Play the 32 s song past 10 s but short of its half, then reload the page', async () => {
+      await navigationPanelActions.selectSidebarArtistByName(LASTFM_PLAYBACK_TARGET.artist);
+      await navigationPanelActions.waitForSidebarSelection(LASTFM_PLAYBACK_TARGET.artist);
+      await galleryActions.waitForAlbumVisibleUnderHeading(LASTFM_PLAYBACK_TARGET.artist, LASTFM_PLAYBACK_TARGET.album);
+      await galleryActions.clickAlbumDetailsByArtistAndAlbum(LASTFM_PLAYBACK_TARGET.artist, LASTFM_PLAYBACK_TARGET.album);
+      await trackModalActions.waitForInteractiveSummary();
+      const track = await trackModalActions.readTrackAt(SONG.index);
+      expect(track.title).toBe(SONG.title);
+      songPath = track.path;
+      const mark = await playbackEvidence.playbackMark();
+      startedNoEarlierThan = Math.floor(Date.now() / 1000);
+      await trackModalActions.playTrackByTitle(SONG.title);
+      await playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: songPath }, { timeout: 30_000 });
+      startedNoLaterThan = Math.ceil(Date.now() / 1000);
+      await trackModalActions.close();
+      await globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 12 });
+      reloadedAt = await globalPlayerActions.readDisplayedCurrentTimeSeconds();
+      expect(reloadedAt, 'reloaded before half the song').toBeLessThan(16);
+      expect(journey.scrobbles, 'the first part alone never reaches the scrobble point').toHaveLength(0);
+      await globalPlayerActions.reloadAndWaitForRestoredTrack({ path: songPath, trackTitle: SONG.title });
+      expect(await globalPlayerActions.readDisplayedCurrentTimeSeconds(), 'the reload continues the song, not from its start')
+        .toBeGreaterThanOrEqual(reloadedAt - 1);
+    });
+
+    await stepLogger.step('The reloaded page plays the song to its end: one scrobble and one completion, both of the one listen', async () => {
+      await expect.poll(() => journey.completions.filter((event) => event.response?.entry?.finished_fully).length,
+        { timeout: 60_000 }).toBe(1);
+      await journey.waitForStableExactJourneys({ scrobbleTitles: [SONG.title], completionTitles: [SONG.title] });
+      const [scrobble] = journey.scrobbles;
+      const [completion] = journey.completions;
+      expect(scrobble.status).toBe(200);
+      expect(completion.status).toBe(200);
+      expect(scrobble.request.continues?.session_id, 'the reloaded page continues the listen it took over').toBeTruthy();
+      expect(scrobble.request.continues.session_id).not.toBe(scrobble.request.session_id);
+      expect(completion.request.continues).toEqual(scrobble.request.continues);
+      expect(scrobble.response.entry).toMatchObject({ scrobbled: true, scrobble_submission_state: 'accepted' });
+      expect(completion.response.entry.id, 'one listen in the history').toBe(scrobble.response.entry.id);
+      expect(completion.response.entry).toMatchObject({ finalized: true, finished_fully: true, scrobble_eligible: true });
+      expect(completion.response.entry.measured_listened_seconds, 'both parts of the song').toBeGreaterThanOrEqual(26);
+    });
+
+    await stepLogger.step('Settings shows one more full play, no partial play and one more scrobble', async () => {
+      await openIntegrations();
+      await expect.poll(async () => {
+        await scrobbling.click();
+        return [await shownCount(lastfmScrobbled), await shownCount(fullPlays), await shownCount(partialPlays)];
+      }, { timeout: 30_000 }).toEqual([
+        summaryBaseline.scrobbled + 1,
+        statisticsBaseline.full_plays + 1,
+        statisticsBaseline.partial_plays,
+      ]);
+      const statistics = await utilityIntegrationsActions.readPersistedPlaybackStatistics();
+      const listened = statistics.total_listening_seconds - statisticsBaseline.total_listening_seconds;
+      expect(listened).toBeGreaterThanOrEqual(26);
+      expect(listened).toBeLessThanOrEqual(34);
+      await utilityIntegrationsActions.expectPlaybackStatistics({
+        fullPlays: statisticsBaseline.full_plays + 1,
+        partialPlays: statisticsBaseline.partial_plays,
+        totalListeningSeconds: statistics.total_listening_seconds,
+      });
+      await utilityIntegrationsActions.waitForLastfmSummary({
+        scrobbled: summaryBaseline.scrobbled + 1,
+        pending: summaryBaseline.pending,
+        lastfmTotal: summaryBaseline.lastfmTotal + 1,
+      });
+      await settingsModalAppBarActions.closeSettings();
+    });
+
+    await stepLogger.step('The provider got exactly one signed scrobble, with the time the song started before the reload', async () => {
+      const [submitted, ...others] = await providerScrobbles(providerRequestBaseline);
+      expect(others).toHaveLength(0);
+      expect(submitted).toMatchObject({
+        track: SONG.title, signature_valid: true, api_key_valid: true, session_key_valid: true,
+      });
+      expect(Number(submitted.timestamp)).toBeGreaterThanOrEqual(startedNoEarlierThan);
+      expect(Number(submitted.timestamp)).toBeLessThanOrEqual(startedNoLaterThan);
+    });
+  } finally {
+    await journey.stop();
   }
 });

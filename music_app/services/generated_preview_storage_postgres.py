@@ -6,6 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from music_app.services.postgres_connections import leased_connection as _leased_connection
+from music_app.services.postgres_connections import tcp_keepalives
 
 try:  # pragma: no cover - optional outside the Postgres runtime.
     import psycopg
@@ -324,7 +325,7 @@ def _connect(database_url: str):
 def _lock_session_connect(database_url: str):
     if psycopg is None:
         raise RuntimeError("psycopg is required for generated preview storage.")
-    return psycopg.connect(database_url, row_factory=dict_row, connect_timeout=2)
+    return psycopg.connect(database_url, row_factory=dict_row, connect_timeout=2, **tcp_keepalives(database_url))
 
 
 def _transaction(connection: Any):
@@ -486,7 +487,15 @@ def _record_inventory_sql() -> str:
               album_preview_path = excluded.album_preview_path,
               byte_count = excluded.byte_count,
               sha256 = excluded.sha256,
-              updated_at = now()
+              -- Unchanged when the recorded preview is identical; the row still returns for what follows.
+              updated_at = case
+                when (generated_preview_inventory.current_path, generated_preview_inventory.album_preview_path,
+                      generated_preview_inventory.byte_count, generated_preview_inventory.sha256)
+                     is distinct from
+                     (excluded.current_path, excluded.album_preview_path, excluded.byte_count, excluded.sha256)
+                then now()
+                else generated_preview_inventory.updated_at
+              end
           returning *
         ), desired as (
           select storage.*,

@@ -75,3 +75,20 @@ def test_a_mixed_row_uses_the_fields_its_folder_read_found():
     album = _album(entries={"A/01.flac": {"_mixed_album_folder": True}},
                    _mixed_folder_fields={"A/01.flac": ["album_artist", "album"]})
     assert _current(album, "A/01.flac") == [("Album artist", "Juha"), ("Album", "Tales")]
+
+
+def _credited(album_artist, *track_artists, **overrides):
+    """Every track by ``track_artists`` (one each, in turn) on an album credited to ``album_artist``."""
+    album = _album(**overrides)
+    for index, entry in enumerate(album["_file_entries"]):
+        entry.update(album_artist=album_artist, artist=track_artists[index % len(track_artists)])
+    return {**album, "album_artist": album_artist}
+
+
+def test_an_album_credited_to_another_artist_than_its_tracks_lists_every_track():
+    """Owner (2026-12-06): ДДТ's album with Юрий Шевчук on every track."""
+    from music_app.services.library_browse_postgres import ALBUM_ARTIST_TRACK_ARTIST_REASON
+
+    album = _credited("ДДТ", "Юрий Шевчук")
+    assert _rows_with(album, ALBUM_ARTIST_TRACK_ARTIST_REASON) == {"A/01.flac", "A/02.flac", "B/03.flac"}
+    assert _current(album, "A/01.flac") == [("Album artist", "ДДТ"), ("Artist", "Юрий Шевчук")]

@@ -1,11 +1,10 @@
 'use strict';
 
 // Compatible performance targets that share one Playwright invocation, and so one managed app start
-// (P9-PERFTEST-006, P9-PERFTEST-007). Every member is warm or has no fresh-app requirement and writes no
-// product state the next member reads (P9-CI-011 preparation audit). Playwright runs test files in name
-// order, so each list is that execution order; the shard keeps the members consecutive in it.
-// The playback pair (P9-PERFTEST-010) is not here: name order would run gapless-playback before
-// playback-start, whose first plays must stay cold.
+// (P9-PERFTEST-006, P9-PERFTEST-007, P9-PERFTEST-010). Every member after the first is warm or has no
+// fresh-app requirement and writes no product state the next member reads (P9-CI-011 preparation audit).
+// Playwright runs test files in name order, so each list is that execution order (assertSharedAppBatch
+// checks it); the shard keeps the members consecutive in it.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -24,7 +23,14 @@ const SHARED_APP_BATCHES = Object.freeze({
     'artist-family',
     'artist-tree-scroll-navigation',
   ]),
+  // playback-start stays first, so its cold plays are the app's first; its spec name sorts first for that.
+  'playback-media': Object.freeze([
+    'playback-start',
+    'gapless-playback',
+  ]),
 });
+
+const SHARED_APP_KINDS = Object.freeze(['synthetic', 'isolated']);
 
 function targetName(target) {
   return target.aliasNames[0];
@@ -56,10 +62,19 @@ function assertSharedAppBatch(targets) {
     Object.entries(target.env || {}).sort(([left], [right]) => left.localeCompare(right)),
   ]);
   for (const target of targets) {
-    if (target.kind !== 'synthetic' || target.fixtureState || identity(target) !== identity(first)) {
+    if (!SHARED_APP_KINDS.includes(target.kind) || target.fixtureState || identity(target) !== identity(first)) {
       throw new Error(`${targetName(target)} cannot share an app with ${targetName(first)}.`);
     }
   }
+  // Playwright runs the spec files in name order: a member's spec file may not sort before an earlier
+  // member's. (A member that selects a directory by grep is ordered by its grep's files, not checked here.)
+  const isSpecFile = (target) => /\.spec\.[cm]?js$/u.test(target.specPath);
+  targets.slice(1).forEach((target, index) => {
+    const previous = targets[index];
+    if (isSpecFile(target) && isSpecFile(previous) && target.specPath < previous.specPath) {
+      throw new Error(`${targetName(target)}'s spec runs before ${targetName(previous)}'s; rename it to keep the batch order.`);
+    }
+  });
   return batch;
 }
 

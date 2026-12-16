@@ -974,6 +974,19 @@ test('revealing the gallery resolves the gallery bar context it skipped while hi
   assert.deepEqual(resolved, [false], 'an already visible gallery does not resolve again');
 });
 
+// FTC-ALBUM-DETAILS-021 (owner): the grid applies a pending reset to the top when it resizes, so the
+// bar resolves its context from the new gallery's place, never the previous artist's.
+test('revealing the gallery resizes the grid before it resolves the gallery bar context', () => {
+  const {context, scroll} = createLoaderRenderFixture();
+  const calls = [];
+  context.virtualGrid = {onResize(){ calls.push('resize'); }};
+  context.updateGalleryMainScrollContext = () => calls.push('context');
+  scroll.hidden = true;
+  scroll.clientWidth = 1600;
+  context.renderLibraryLoader({});
+  assert.deepEqual(calls, ['resize', 'context']);
+});
+
 // FTC-OPS-014 (owner): a background view request in flight never greys out the scan page's Browse;
 // only Browse's own load does.
 test('scan page Browse stays enabled while a background view request is in flight', () => {
@@ -1028,6 +1041,8 @@ for (const query of ['', 'Scan Artist 00']) {
 
 test('searching loader hides previous gallery until the search settles', () => {
   const { context, elements, loader, spinner, title, scroll } = createLoaderRenderFixture();
+  const treeClasses = new Set();
+  elements['artist-tree-expanded'] = { classList: { toggle: (name, on) => (on ? treeClasses.add(name) : treeClasses.delete(name)) } };
   const railAttributes = new Map();
   elements['shell-navigation-rail'] = {
     hasAttribute(name) { return railAttributes.has(name); },
@@ -1047,6 +1062,8 @@ test('searching loader hides previous gallery until the search settles', () => {
   assert.equal(title.textContent, 'Searching');
   assert.equal(scroll.hidden, true, 'previous results must not remain visible during submitted search');
   assert.equal(loader.classList.contains('is-searching'), true);
+  // Owner 2026-11-22: the side tree shows "Searching" while the search runs.
+  assert.equal(treeClasses.has('is-search-loading'), true);
   // NEW-005 (owner): the side panel's previous tree is hidden while the search runs.
   assert.equal(railAttributes.has('data-search-pending'), true);
   assert.equal(railAttributes.get('aria-busy'), 'true');
@@ -1058,6 +1075,7 @@ test('searching loader hides previous gallery until the search settles', () => {
   assert.equal(loader.hidden, true);
   assert.equal(scroll.hidden, false);
   assert.equal(loader.classList.contains('is-searching'), false);
+  assert.equal(treeClasses.has('is-search-loading'), false);
   // The loader ends a frame before the tree re-renders; the tree stays hidden until it renders the new results.
   assert.equal(railAttributes.has('data-search-pending'), true, 'the old tree is not revealed with the loader');
   vm.runInContext('releaseSearchPendingRail();', context);

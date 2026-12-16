@@ -742,14 +742,28 @@ test('reclaimPort skips absent and reused owners immediately before tree termina
   assert.deepEqual(stopCalls, [9753]);
 });
 
-test('readPortOwningProcesses reports only unique positive listening owner PIDs', () => {
+test('readPortOwningProcesses reports only unique positive listening owner PIDs of the exact port', () => {
   const commands = [];
   const owners = _private.readPortOwningProcesses(4173, {
     runCommandFn(command, args) {
       commands.push({ command, args });
       return {
         status: 0,
-        stdout: '111\n222\n111\n0\n',
+        stdout: [
+          '',
+          'Active Connections',
+          '',
+          '  Proto  Local Address          Foreign Address        State           PID',
+          '  TCP    127.0.0.1:4173         0.0.0.0:0              LISTENING       111',
+          '  TCP    [::]:4173              [::]:0                 LISTENING       222',
+          '  TCP    0.0.0.0:4173           0.0.0.0:0              LISTENING       111',
+          '  TCP    127.0.0.1:41730        0.0.0.0:0              LISTENING       333',
+          '  TCP    127.0.0.1:4173         127.0.0.1:50000        ESTABLISHED     444',
+          '  TCP    127.0.0.1:4173         127.0.0.1:50001        TIME_WAIT       0',
+          '  TCP    127.0.0.1:50002        127.0.0.1:4173         ESTABLISHED     555',
+          '  UDP    0.0.0.0:4173           *:*                                    666',
+          '',
+        ].join('\r\n'),
         stderr: '',
       };
     },
@@ -757,69 +771,77 @@ test('readPortOwningProcesses reports only unique positive listening owner PIDs'
 
   assert.deepEqual(owners, [111, 222]);
   assert.equal(commands.length, 1);
-  assert.match(commands[0].args[1], /Get-NetTCPConnection -LocalPort 4173 -State Listen/);
-  assert.match(commands[0].args[1], /Select-Object -ExpandProperty OwningProcess -Unique/);
-  assert.match(commands[0].args[1], /Where-Object \{ \[int\]\$_ -gt 0 \}/);
+  assert.match(commands[0].command, /NETSTAT\.EXE$/);
+  assert.deepEqual(commands[0].args, ['-ano']);
 });
 
-test('readPortOwningProcessIdentities parses Windows owner creation identities', () => {
+test('readPortOwningProcesses ignores the localized state column', () => {
+  const owners = _private.readPortOwningProcesses(4173, {
+    runCommandFn: () => ({
+      status: 0,
+      stdout: '  TCP    127.0.0.1:4173         0.0.0.0:0              ABHÖREN         777\r\n',
+      stderr: '',
+    }),
+  });
+
+  assert.deepEqual(owners, [777]);
+});
+
+test('readPortOwningProcesses fails closed when netstat fails', () => {
+  assert.throws(
+    () => _private.readPortOwningProcesses(4173, {
+      runCommandFn: () => ({ status: 1, stdout: '', stderr: 'denied' }),
+    }),
+    /Failed to list owners of port 4173: netstat exited 1/,
+  );
+});
+
+const NETSTAT_LISTENER_2468 = '  TCP    127.0.0.1:4173         0.0.0.0:0              LISTENING       2468\r\n'
+  + '  TCP    127.0.0.1:4173         127.0.0.1:50001        TIME_WAIT       0\r\n';
+
+// The first command is netstat; PowerShell runs only for the listening owners it found.
+function portIdentityCommands(netstatStdout, powershellResult) {
   const commands = [];
-  const owners = _private.readPortOwningProcessIdentities(4173, {
+  return {
+    commands,
     runCommandFn(command, args) {
       commands.push({ command, args });
-      return {
-        status: 0,
-        stdout: '[{"pid":2468,"creationIdentity":"638880000000000000"}]',
-        stderr: '',
-      };
+      return /NETSTAT\.EXE$/.test(command)
+        ? { status: 0, stdout: netstatStdout, stderr: '' }
+        : powershellResult;
     },
+  };
+}
+
+test('readPortOwningProcessIdentities captures creation identities of the netstat listeners only', () => {
+  const probe = portIdentityCommands(NETSTAT_LISTENER_2468, {
+    status: 0, stdout: '[{"pid":2468,"creationIdentity":"638880000000000000"}]', stderr: '',
   });
+  const owners = _private.readPortOwningProcessIdentities(4173, { runCommandFn: probe.runCommandFn });
 
   assert.deepEqual(owners, [{ pid: 2468, creationIdentity: '638880000000000000' }]);
-  assert.match(commands[0].args[1], /Get-NetTCPConnection -LocalPort 4173 -State Listen/);
-  assert.match(commands[0].args[1], /Where-Object \{ \[int\]\$_ -gt 0 \}/);
-  assert.match(commands[0].args[1], /\$ownerStartTime\.ToUniversalTime\(\)\.Ticks/);
+  assert.equal(probe.commands.length, 2);
+  assert.match(probe.commands[1].args[1], /^\$ownerPids = @\(2468\);/);
+  assert.match(probe.commands[1].args[1], /\$ownerStartTime\.ToUniversalTime\(\)\.Ticks/);
 });
 
-test('readPortOwningProcessIdentities excludes PID zero TIME_WAIT rows before process lookup', () => {
-  let powershellCommand = '';
-  const owners = _private.readPortOwningProcessIdentities(4173, {
-    runCommandFn(_command, args) {
-      powershellCommand = args[1];
-      return { status: 0, stdout: '[]', stderr: '' };
-    },
-  });
-
-  assert.deepEqual(owners, []);
-  assert.ok(
-    powershellCommand.indexOf('Where-Object { [int]$_ -gt 0 }')
-      < powershellCommand.indexOf('Get-Process -Id $ownerPid'),
-    'PID zero must be filtered before any process identity lookup',
-  );
-  assert.match(powershellCommand, /-State Listen/);
+test('readPortOwningProcessIdentities spawns no PowerShell for an idle port or PID zero TIME_WAIT rows', () => {
+  const idle = portIdentityCommands('  TCP    127.0.0.1:4173         127.0.0.1:50001        TIME_WAIT       0\r\n', null);
+  assert.deepEqual(_private.readPortOwningProcessIdentities(4173, { runCommandFn: idle.runCommandFn }), []);
+  assert.equal(idle.commands.length, 1, 'only netstat runs');
 });
 
 test('readPortOwningProcessIdentities skips an owner that exits during identity capture', () => {
-  const owners = _private.readPortOwningProcessIdentities(4173, {
-    runCommandFn() {
-      return { status: 0, stdout: '[]', stderr: '' };
-    },
-  });
-
-  assert.deepEqual(owners, []);
+  const probe = portIdentityCommands(NETSTAT_LISTENER_2468, { status: 0, stdout: '[]', stderr: '' });
+  assert.deepEqual(_private.readPortOwningProcessIdentities(4173, { runCommandFn: probe.runCommandFn }), []);
 });
 
 test('readPortOwningProcessIdentities fails when a live owner has no creation identity', () => {
+  const probe = portIdentityCommands(NETSTAT_LISTENER_2468, {
+    status: 1, stdout: '', stderr: 'Process 2468 has no creation identity.',
+  });
   assert.throws(
-    () => _private.readPortOwningProcessIdentities(4173, {
-      runCommandFn() {
-        return {
-          status: 1,
-          stdout: '',
-          stderr: 'Process 2468 has no creation identity.',
-        };
-      },
-    }),
+    () => _private.readPortOwningProcessIdentities(4173, { runCommandFn: probe.runCommandFn }),
     /Failed to snapshot owners of port 4173.*no creation identity/,
   );
 });
@@ -1111,6 +1133,75 @@ test('managed performance attempt preserves and finally removes its runner-owned
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
+});
+
+test('a settle-only attempt starts and stops the managed app without running Playwright', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'run-playwright-settle-only-'));
+  const ownedRoot = _private.createOwnedIsolatedE2ETempRoot({
+    tempRoot,
+    readProcessCreationIdentityFn: () => TEST_PROCESS_CREATION_IDENTITY,
+  });
+  const child = createFakeChildProcess(4251);
+  const events = [];
+  try {
+    const result = await _private.runManagedPlaywrightAttempt({
+      passthroughArgv: ['test', '--config=playwright.config.js', '--project=functional'],
+      childEnv: { ALBUM_HAVEN_E2E_TEMP_ROOT: ownedRoot, ALBUM_HAVEN_E2E_SETTLE_ONLY: '1' },
+      runTimeoutMs: 1000,
+      managesScanApp: false,
+      managesIsolatedApp: true,
+      preservesPreloadedDatabase: true,
+      servesRealApp: false,
+      supportAppPort: 4173,
+      realAppPort: 5001,
+      isolatedAppPort: 5001,
+      isolatedProviderPort: 5003,
+      managedPorts: [5001, 5003],
+      ownedIsolatedTempRoot: ownedRoot,
+      isHeadless: true,
+      browserName: 'chrome',
+      async startManagedIsolatedAppFn() { events.push('start'); return child; },
+      async stopManagedIsolatedAppFn() { events.push('stop'); },
+      async runPlaywrightProcessFn() { throw new Error('a settle-only start runs no Playwright'); },
+      cleanupIsolatedLibraryDatabaseFn() { events.push('database-cleanup'); },
+      cleanupIsolatedE2ETempRootsFn(_ignoredTempRoot, ownedRoots) {
+        return _private.cleanupIsolatedE2ETempRoots(tempRoot, ownedRoots);
+      },
+      reportManagedPortOwnersFn() { return []; },
+    });
+    assert.deepEqual(events.filter((event) => event !== 'database-cleanup'), ['start', 'stop']);
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.lifecycle.exitReason, 'settled-start');
+    assert.equal(_private.hasCompletedSettledStart(result), true);
+    assert.equal(_private.hasCompletedAuthoritativePassLifecycle(result), false);
+    const stderr = { write() {} };
+    assert.equal(_private.finalizeMainResult(result, { processObject: { exitCode: 0 }, stderr }), 0);
+    const unproven = structuredClone(result);
+    unproven.lifecycle.managedAttempt.isolatedAppCleanup.status = 'failed';
+    assert.equal(_private.hasCompletedSettledStart(unproven), false);
+    assert.notEqual(_private.finalizeMainResult(unproven, { processObject: { exitCode: 0 }, stderr }), 0);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('the settle-only flag never skips Playwright for a run the wrapper does not manage', async () => {
+  let ran = false;
+  await _private.runManagedPlaywrightAttempt({
+    passthroughArgv: ['test'],
+    childEnv: { ALBUM_HAVEN_E2E_SETTLE_ONLY: '1' },
+    runTimeoutMs: 1000,
+    managesScanApp: false,
+    managesIsolatedApp: false,
+    servesRealApp: false,
+    supportAppPort: 4173,
+    realAppPort: 5001,
+    managedPorts: [],
+    isHeadless: true,
+    browserName: 'chromium',
+    async runPlaywrightProcessFn() { ran = true; return { exitCode: 0, lifecycle: {} }; },
+  });
+  assert.equal(ran, true);
 });
 
 test('managed scan readiness failure still tears down its runner-owned leased root', async () => {
@@ -3441,6 +3532,59 @@ test('functional fixture HTTP authentication uses the real CSRF-protected login 
   assert.match(requests[1].options.body, /username=rendref/);
   assert.match(requests[1].options.body, /csrf_token=preauth-token/);
   assert.match(requests[1].options.body, /return_to=%2Fhealth/);
+});
+
+test('a functional start reuses the stored worker session while the app accepts it and says when it signs in', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-session-'));
+  const sessionFile = path.join(root, 'worker-session', 'started.json');
+  const loginPage = {
+    ok: true, statusCode: 200, body: '<input type="hidden" name="csrf_token" value="preauth-token">',
+    setCookieHeaders: ['__Host-album_haven_login_csrf=preauth-token; Path=/; HttpOnly'],
+  };
+  const loggedIn = (token) => ({
+    ok: false, statusCode: 303, body: '',
+    setCookieHeaders: [
+      `__Host-album_haven_session=${token}; Max-Age=2592000; Path=/; HttpOnly; SameSite=lax`,
+      `__Host-album_haven_csrf=csrf-${token}; Max-Age=2592000; Path=/; SameSite=lax`,
+    ],
+  });
+  const lines = [];
+  const start = async (responses) => {
+    const urls = [];
+    const headers = await _private.authenticateFunctionalFixture(4324, {
+      sessionFile,
+      diagnosticWriteFn: (line) => lines.push(line),
+      fetchHttpResponseCompleteFn: async (url, options) => {
+        urls.push(`${options.method || 'GET'} ${new URL(url).pathname}`);
+        return responses.shift();
+      },
+    });
+    return { headers, urls };
+  };
+  try {
+    const first = await start([loginPage, loggedIn('one')]);
+    assert.deepEqual(first.headers, { Cookie: '__Host-album_haven_session=one' });
+    const stored = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+    assert.deepEqual(stored.cookies.map(({ name, value, domain, path: cookiePath, httpOnly, sameSite }) => (
+      [name, value, domain, cookiePath, httpOnly, sameSite])), [
+      ['__Host-album_haven_session', 'one', '127.0.0.1', '/', true, 'Lax'],
+      ['__Host-album_haven_csrf', 'csrf-one', '127.0.0.1', '/', false, 'Lax'],
+    ]);
+    assert.ok(stored.cookies.every((cookie) => cookie.expires > Date.now() / 1000));
+
+    const reused = await start([{ ok: true, statusCode: 200, body: '{}' }]);
+    assert.deepEqual(reused, { headers: { Cookie: '__Host-album_haven_session=one' }, urls: ['GET /status'] });
+
+    const renewed = await start([{ ok: false, statusCode: 401, body: '' }, loginPage, loggedIn('two')]);
+    assert.deepEqual(renewed.urls, ['GET /status', 'GET /login', 'POST /login']);
+    assert.equal(JSON.parse(fs.readFileSync(sessionFile, 'utf8')).cookies[0].value, 'two');
+    assert.deepEqual(lines.map((line) => JSON.parse(line.slice(line.indexOf('{')))), [
+      { reused: false, reason: 'missing' }, { reused: true }, { reused: false, reason: 'rejected-401' },
+    ]);
+    assert.ok(lines.every((line) => !/one|two/.test(line)), 'no session value reaches the log');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('functional fixture startup waits for a stable idle production status before Playwright', async () => {

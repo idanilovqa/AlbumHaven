@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from tests.e2e.support import isolatedPostgres
+from tests.py.golden_covers import write_golden_cover
 from tests.py.test_isolated_postgres_live import _finish_live_startup, watcher_repair_inventory
 
 
@@ -88,14 +89,20 @@ def test_targeted_automatic_cover_uses_complete_retained_membership(
                    cover_selection_origin="automatic", local_cover_width=600, local_cover_height=600)
     fixture.seed(changed, covered)
     user_cover = automatic_cover.with_name("selected.png")
-    user_cover.write_bytes(b"scoped selected artwork")
-    if origin == "user":
+    # The user's choice records the revision of its real bytes: outside the album's remaining folders it is kept
+    # only while its file holds them (owner, 2026-12-07).
+    user_revision = None
+    if origin != "user":
+        user_cover.write_bytes(b"scoped selected artwork")
+    else:
+        user_revision = write_golden_cover(user_cover)
         with isolatedPostgres._connect(fixture.setup_url) as connection:
             connection.execute("""
                 update library.local_albums set cover_path = %s,
-                  metadata = metadata || '{"cover_selection_origin":"user","cover_revision":"user-revision","local_cover_width":900,"local_cover_height":800}'::jsonb
+                  metadata = metadata || jsonb_build_object('cover_revision', %s::text)
+                    || '{"cover_selection_origin":"user","local_cover_width":900,"local_cover_height":800}'::jsonb
                 where album_key = 'owner::repair album'
-            """, (str(user_cover),))
+            """, (str(user_cover), user_revision))
     if operation == "delete_cover_member":
         Path(covered["path"]).unlink()
         fixture.adapter.persist_targeted_inventory_mutation(
@@ -113,7 +120,7 @@ def test_targeted_automatic_cover_uses_complete_retained_membership(
     assert album["cover_path"] == expected
     if expected is not None:
         assert album["metadata"]["cover_selection_origin"] == origin
-        assert album["metadata"]["cover_revision"] == f"{origin}-revision"
+        assert album["metadata"]["cover_revision"] == (user_revision if origin == "user" else "automatic-revision")
         assert album["metadata"]["local_cover_width"] == (900 if origin == "user" else 600)
         assert album["metadata"]["local_cover_height"] == (800 if origin == "user" else 600)
     else:
@@ -262,6 +269,7 @@ def test_targeted_additions_publish_tagged_or_inferred_album_artist_identity(
     "gallery-native-response-overlap",
     "watcher-grouped-feature-credit",
     "generated-preview-storage",
+    "disc-part-folder-duplicates",
 ])
 @pytest.mark.parametrize("mixed_album", [False, True])
 def test_watcher_cleanup_removes_all_owned_albums_or_refuses_mixed_ownership(
@@ -333,7 +341,7 @@ def test_watcher_cleanup_removes_owned_loose_tracks_with_their_albums(watcher_re
 
 @pytest.mark.parametrize("owned_directory_name", [
     "watcher-reconciliation", "gallery-native-response-overlap",
-    "watcher-grouped-feature-credit", "generated-preview-storage",
+    "watcher-grouped-feature-credit", "generated-preview-storage", "disc-part-folder-duplicates",
     "watcher-artist-collation-curly",
 ])
 def test_watcher_cleanup_accepts_exact_response_overlap_owner_before_database_access(monkeypatch, tmp_path, owned_directory_name):

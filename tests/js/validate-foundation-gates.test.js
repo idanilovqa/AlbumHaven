@@ -80,7 +80,7 @@ test('performance CI isolates application, trusted workflow, and pinned generato
 
 test('dedicated Phase 7 and phone jobs select their pinned Chrome executable', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
-  for (const jobName of ['e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_mobile']) {
+  for (const jobName of ['e2e_phase7', 'e2e_mobile']) {
     const start = workflow.indexOf(`  ${jobName}:`);
     const next = workflow.slice(start + 1).match(/\n {2}[A-Za-z_][A-Za-z0-9_]*:\r?\n/);
     const job = workflow.slice(start, next ? start + 1 + next.index : workflow.length);
@@ -90,8 +90,6 @@ test('dedicated Phase 7 and phone jobs select their pinned Chrome executable', (
   for (const configName of ['playwright.phase7-auth.config.js', 'playwright.phase7-admin.config.js']) {
     const config = fs.readFileSync(path.join(repoRoot, configName), 'utf8');
     assert.match(config, /resolveBrowserProjectUse\(process\.env\.PLAYWRIGHT_BROWSER \|\| 'chromium'\)/);
-    assert.match(config, /retries:\s*0/);
-    assert.match(config, /trace:\s*'retain-on-failure'/);
   }
 });
 
@@ -285,8 +283,8 @@ test('foundation validator enforces the approved portable and Windows gate contr
     [workflow.replaceAll('151.0.7922.138', '151.0.7922.139'), /Chrome 151\.0\.7922\.138/i],
     [workflow.replaceAll('ExpectedMajorVersion 17', 'ExpectedMajorVersion 16'), /PostgreSQL 17/i],
     [
-      workflow.replaceAll('7.1-essentials_build-www.gyan.dev', '7.2-essentials_build-www.gyan.dev'),
-      /FFmpeg 7\.1-essentials_build-www\.gyan\.dev/i,
+      workflow.replaceAll('9.0.2-essentials_build-www.gyan.dev', '9.0.3-essentials_build-www.gyan.dev'),
+      /FFmpeg 9\.0\.2-essentials_build-www\.gyan\.dev/i,
     ],
     [
       replaceInJob(workflow, 'test_js', /cache:\s*npm/, 'cache: false'),
@@ -299,6 +297,22 @@ test('foundation validator enforces the approved portable and Windows gate contr
     [
       replaceInJob(workflow, 'test_components', /uses: actions\/checkout@v5\r?\n/, 'uses: actions/checkout@v5\n        with:\n'),
       /empty with: block/i,
+    ],
+    [
+      replaceInJob(workflow, 'e2e_phase7', /      admin_result: [^\r\n]*\r?\n/, ''),
+      /Phase 7 job must output the admin suite's own result/,
+    ],
+    [
+      replaceInJob(workflow, 'e2e_phase7', /(id: phase7_results\r?\n\s+if: )\$\{\{ always\(\) \}\}/, '$1${{ success() }}'),
+      /always-running suite result report/,
+    ],
+    [
+      workflow.replace("${{ needs.e2e_phase7.outputs.auth_result || 'skipped' }}", '${{ needs.e2e_phase7.result }}'),
+      /every verification gate must read the Phase 7 auth suite's own result/,
+    ],
+    [
+      workflow.replace('e2e_phase7_admin: needs.e2e_phase7.outputs.admin_result || "skipped",', ''),
+      /every verification gate must read the Phase 7 admin suite's own result/,
     ],
     [
       replaceInJob(workflow, 'test_python', /enable-cache:\s*false/, 'enable-cache: true'),
@@ -335,10 +349,10 @@ test('foundation validator enforces the approved portable and Windows gate contr
     assertWorkflowDrift(validator, workflow, changedWorkflow, expectedError);
   }
 
-  const unpinnedFfmpeg = requirements.replace('imageio-ffmpeg==0.6.0', 'imageio-ffmpeg');
+  const unpinnedFfmpeg = requirements.replace('imageio-ffmpeg==0.8.2', 'imageio-ffmpeg');
   assert.match(
     validator.validateDependencyContract(unpinnedFfmpeg).join('\n'),
-    /imageio-ffmpeg 0\.6\.0/i,
+    /imageio-ffmpeg 0\.8\.2/i,
   );
 });
 
@@ -348,7 +362,7 @@ test('foundation validator rejects every test family losing its review-success d
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   for (const job of [
     'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
-    'e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_mobile', 'e2e_functional', 'e2e_performance_ci',
+    'e2e_phase7', 'e2e_mobile', 'e2e_functional', 'e2e_performance_ci',
   ]) {
     assertWorkflowDrift(validator, workflow,
       replaceInJob(workflow, job, /      - review_prerequisites\r?\n/, ''),

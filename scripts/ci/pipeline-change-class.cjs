@@ -11,6 +11,10 @@ const TEST_JOBS = Object.freeze([
   'e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_mobile', 'e2e_functional', 'e2e_performance_ci',
   ...ANDROID_JOBS,
 ]);
+// Test suites that share a workflow job (P9-CI-051) report under their own names here; this maps
+// each to the job that runs it. Every other suite is its own job.
+const SUITE_JOBS = Object.freeze({ e2e_phase7_auth: 'e2e_phase7', e2e_phase7_admin: 'e2e_phase7' });
+const workflowJobOf = (suite) => SUITE_JOBS[suite] || suite;
 const FULL_JOBS = Object.freeze(TEST_JOBS.filter((job) => !ANDROID_JOBS.includes(job)));
 const SHARED_FIXTURE_JOBS = Object.freeze(['test_js', 'test_python', 'test_node_windows', ...ANDROID_JOBS]);
 
@@ -284,6 +288,7 @@ module.exports = {
   CHANGE_CLASSES,
   PIPELINE_WORKFLOW,
   TEST_JOBS,
+  workflowJobOf,
   changedWorkflowJobs,
   changesAndroidJobs,
   classifyChangePaths,

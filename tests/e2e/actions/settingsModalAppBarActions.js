@@ -67,7 +67,9 @@ export class SettingsModalAppBarActions {
       return isVisible(document.querySelector(selectors.modal))
         && isVisible(document.querySelector(selectors.dialog))
         && isVisible(document.querySelector(selectors.tabs))
-        && isVisible(document.querySelector(selectors.body));
+        && isVisible(document.querySelector(selectors.body))
+        // The body paints hidden (visibility only) until the tab's render clears this.
+        && !document.querySelector(selectors.modal).hasAttribute('data-utility-tab-pending');
     }, { timeout: options.timeout || 60000 }, {
       modal: this.settingsModalAppBar.modalSelector,
       dialog: '#utility-modal [role="dialog"][aria-label="Settings"]',

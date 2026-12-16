@@ -482,7 +482,14 @@ test('FTC-TAGS-020 keeps the 60-album DDT gallery stable through Studio Records 
               .map((record) => record.detailTitle)
               .filter(Boolean);
             expect(shownTitles.length).toBeGreaterThan(0);
-            expect(shownTitles.every((title) => title === suffixAlbum), JSON.stringify(shownTitles)).toBe(true);
+            // On failure, each shown frame's keys say which render showed another album (12-07, 12-11 recurrences).
+            const shownFrames = navigationRecords.filter((record) => record.visible).map((record) => ({
+              at: record.at, title: record.detailTitle, selectedKey: record.selectedKey, runtimeKey: record.runtimeKey,
+              activeKey: record.activeKey, selectedRowMounted: record.selectedRowMounted,
+              detailRender: record.detailRender, mutationOverlay: record.mutationOverlayVisible,
+              listKeys: record.listKeys.length,
+            }));
+            expect(shownTitles.every((title) => title === suffixAlbum), JSON.stringify(shownFrames)).toBe(true);
             await settingsModalAppBarActions.closeSettings();
             expect((await trackModalActions.waitForInteractiveSummary()).title).toBe(
               albumDetailsTitle(suffixAlbum),

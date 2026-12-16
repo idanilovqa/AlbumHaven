@@ -36,6 +36,9 @@ export class MobileLayoutPage {
     this.sourceFilterEmpty = page.locator('[data-gallery-source-filter-empty]');
     this.selectedTreeArtist = page.locator('#sidebar-list [data-sidebar-artist].active');
     this.artistRail = page.locator('#shell-navigation-rail');
+    this.artistBackdrop = page.getByRole('button', { name: 'Close artists drawer', exact: true });
+    this.artistList = page.locator('#sidebar-list');
+    this.artistTreeEntries = this.artistList.locator('[data-sidebar-artist]');
     this.closeArtistRail = this.artistRail.locator('[data-close-artists-drawer]');
     this.artistPlaceholderTabs = page.locator('[data-mobile-library-mode]');
     this.galleryCards = page.locator('#artist-groups .album-card');
@@ -77,18 +80,19 @@ export class MobileLayoutPage {
     this.pageTitle = page.locator('#mobile-page-title');
     this.pageSummary = page.locator('#mobile-page-summary');
     this.pageHeader = page.locator('#mobile-page-header');
-    this.artistsTree = page.locator('#sidebar-list');
-    this.collectionsTree = page.locator('#sidebar-collections');
+    // The #159 merge kept the follow-on's side panel (43c09cd6c, 6de0470d4): one tree element whose
+    // data-navigation-tree says which tree it shows, switched by the Artists / Custom Collections view rail.
+    this.artistsTree = page.locator('#sidebar-list[data-navigation-tree="artists"]');
+    this.collectionsTree = page.locator('#sidebar-list[data-navigation-tree="custom-collections"]');
     this.galleryTracklistOpeners = page.locator('#artist-groups [data-open-tracklist]');
     this.looseTracksTab = page.locator(this.looseTracksTabSelector);
     this.currentTreeEntries = this.artistTreeEntries.and(page.locator('[aria-current="true"]'));
     this.galleryContextMetadata = page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-metadata]');
     this.nonAlbumPage = page.locator('#non-album-modal');
     this.outletNonAlbumPage = page.locator('#mobile-page-outlet > #non-album-modal');
-    this.collectionsModeButton = this.artistRail.locator('[data-navigation-mode="collections"]');
-    this.collectionsLibraryWideLooseTracksButton = page.locator(
-      '#sidebar-collections [data-open-non-album-tracks][data-library-wide="1"]',
-    );
+    this.collectionsModeButton = this.navigationModeButton('collections');
+    // All Loose Tracks is the Custom Collections tree's leading row; its name carries its track count.
+    this.collectionsLibraryWideLooseTracksButton = page.locator('#sidebar-list [data-open-loose-tracks]');
     this.profileButton = page.locator('#app-shell .account-profile-button');
     this.adminLink = page.locator('#app-shell [data-account-menu-admin]');
     this.accountNavToggle = page.locator('[data-settings-outlet] [data-settings-nav-toggle]');
@@ -103,7 +107,8 @@ export class MobileLayoutPage {
     this.albumOverview = page.locator('#track-modal .mobile-album-overview');
     this.albumCoverSearch = page.locator('#track-modal [data-open-track-modal-cover-lookup]');
     this.albumQuickSearch = page.locator('#track-modal [data-track-modal-fast-cover-fetch]');
-    this.playerEmptyMessage = page.locator('[data-player-empty-message]');
+    // Owner 2026-12-05 (3d41ceb98): Nothing is playing shows in the full-player idle overlay, not the boxed message.
+    this.playerEmptyMessage = page.locator('.global-player [data-player-elsewhere] .player-elsewhere-label');
     this.albumRows = page.locator('#track-modal .album-track-table__row');
     this.pageOutlet = page.locator('#mobile-page-outlet');
     this.playerTime = page.locator('#player-time');
@@ -180,7 +185,8 @@ export class MobileLayoutPage {
 
   /** The phone Artists panel's Loose Tracks tab, which carries the search dot for loose-track matches. */
   get looseTracksTabSelector() {
-    return '.mobile-artists-mode-button[data-navigation-mode="collections"]';
+    // The Loose Tracks search dot rides the Custom Collections view button, whose tree holds Loose Tracks.
+    return '.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]';
   }
 
   /** Frame-recorder probes for the Artists drawer sliding in: both possible scroll boxes and the selected row. */
@@ -491,7 +497,7 @@ export class MobileLayoutPage {
     await expect(this.playerPlay).toBeDisabled();
     // parity-check: allow-read-only-measurement-evaluate -- sample both centerlines in one frame while the shared player height animates.
     const { message, play } = await this.player.evaluate(player => ({
-      message: player.querySelector('[data-player-empty-message]').getBoundingClientRect().toJSON(),
+      message: player.querySelector('[data-player-elsewhere] .player-elsewhere-label').getBoundingClientRect().toJSON(),
       play: player.querySelector('#player-play').getBoundingClientRect().toJSON(),
     }));
     expect(message.y + message.height / 2).toBeCloseTo(play.y + play.height / 2, 0);
@@ -685,6 +691,50 @@ export class MobileLayoutPage {
     return this.artistHeading.evaluate(heading => heading.scrollWidth <= heading.clientWidth);
   }
 
+  async artistDrawerGeometry() {
+    // parity-check: allow-read-only-measurement-evaluate -- measure the rendered drawer and its real scroll owner.
+    return this.artistRail.evaluate((rail) => {
+      const bounds = rail.getBoundingClientRect();
+      const list = rail.querySelector('#sidebar-list');
+      return {
+        x: bounds.x,
+        right: bounds.right,
+        width: bounds.width,
+        viewportWidth: window.innerWidth,
+        documentScrollWidth: document.documentElement.scrollWidth,
+        listClientWidth: list?.clientWidth || 0,
+        listScrollWidth: list?.scrollWidth || 0,
+        listScrollTop: list?.scrollTop || 0,
+        listScrollHeight: list?.scrollHeight || 0,
+        listClientHeight: list?.clientHeight || 0,
+      };
+    });
+  }
+
+  async dismissArtistDrawerThroughBackdrop() {
+    const [rail, backdrop] = await Promise.all([
+      this.artistRail.boundingBox(),
+      this.artistBackdrop.boundingBox(),
+    ]);
+    if (!rail || !backdrop) throw new Error('Artist drawer backdrop is not visible.');
+    const x = Math.min(backdrop.x + backdrop.width - 8, rail.x + rail.width + 24);
+    const y = Math.min(backdrop.y + backdrop.height - 8, rail.y + 48);
+    await this.page.mouse.click(x, y);
+  }
+
+  // A phone search opens the Artists drawer over its results by design; close it to reach the gallery.
+  async closeArtistDrawerIfOpen() {
+    if ((await this.artistRail.getAttribute('aria-hidden')) !== 'false') return;
+    await this.dismissArtistDrawerThroughBackdrop();
+    await expect(this.artistRail).toHaveAttribute('aria-hidden', 'true');
+  }
+
+  async scrollArtistTreeToEnd() {
+    await this.artistList.hover();
+    await this.page.mouse.wheel(0, 100_000);
+    await expect.poll(async () => (await this.artistDrawerGeometry()).listScrollTop).toBeGreaterThan(0);
+  }
+
   // A real one-finger horizontal swipe across the full artwork: 'left' asks for the next cover, 'right' the previous.
   async swipeFullArtwork(direction) {
     const box = await this.fullArtwork.boundingBox();
@@ -789,8 +839,8 @@ export class MobileLayoutPage {
   async openLooseTracksFromDrawer() {
     if ((await this.artistRail.getAttribute('aria-hidden')) !== 'false') await this.libraryButton.click();
     await expect(this.artistRail).toHaveAttribute('aria-hidden', 'false');
-    await this.artistRail.locator('[data-navigation-mode="collections"]').click();
-    await this.artistRail.locator('#sidebar-collections [data-open-non-album-tracks][data-library-wide="1"]').click();
+    await this.collectionsModeButton.click();
+    await this.collectionsLibraryWideLooseTracksButton.click();
   }
 
   async search(query) {
@@ -823,11 +873,40 @@ export class MobileLayoutPage {
   async scrollRegion(region, delta) {
     const target = region === 'album' ? this.pageOutlet : region === 'cover' ? this.coverBody : this.galleryScroll;
     await target.hover();
+    const before = await this.readScroll(target);
     await this.page.mouse.wheel(0, delta);
+    // wheel() dispatches input but does not wait for the browser to apply the scroll: wait until the region holds
+    // still having moved in the wheel's direction, or having no room left to move that way.
+    await expect.poll(async () => {
+      const settled = await this.readSettledScroll(target, Math.sign(delta));
+      return settled !== null && (settled.room === 0 || Math.sign(settled.total - before) === Math.sign(delta));
+    }).toBe(true);
   }
 
+  async readScroll(region) {
+    // parity-check: allow-read-only-measurement-evaluate -- read actual native scroll owners.
+    return region.evaluate(node => [node, ...node.querySelectorAll('*')].reduce((total, item) => total + item.scrollTop, 0));
+  }
+
+  async readSettledScroll(region, direction) {
+    // parity-check: allow-read-only-measurement-evaluate -- read native scroll positions once they hold across two frames.
+    return region.evaluate(async (node, way) => {
+      const owners = [node, ...node.querySelectorAll('*')];
+      const total = () => owners.reduce((sum, item) => sum + item.scrollTop, 0);
+      const first = total();
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      if (total() !== first) return null;
+      const scrollable = owners.filter(item => /auto|scroll|overlay/.test(getComputedStyle(item).overflowY));
+      const room = scrollable.reduce((sum, item) => sum + Math.max(0, way > 0 ? item.scrollHeight - item.clientHeight - item.scrollTop : item.scrollTop), 0);
+      return { total: first, room: Math.floor(room) };
+    }, direction);
+  }
+
+  // 'collections' names the Custom Collections view, the tree that lists Loose Tracks.
   navigationModeButton(mode) {
-    return this.artistRail.locator(`[data-navigation-mode="${mode}"]`);
+    const value = mode === 'collections' ? 'custom-collections' : mode;
+    return this.artistRail.locator(`.library-navigation-mode-rail [data-library-navigation-mode="${value}"]`);
   }
 
   railArtistNamed(name) {

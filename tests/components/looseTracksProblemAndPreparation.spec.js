@@ -51,7 +51,7 @@ async function mountLooseTracksPage(page, { tracks, preparation, hydrated }) {
   }, { tracks, preparation });
   await page.addScriptTag({ path: path.join(staticRoot, 'js/button-component.js') });
   for (const file of ['browser-scheduling-helpers.js', 'markup-format-helpers.js', 'running-line.js', 'compact-data-table.js',
-    'album-track-table.js', 'gallery-main-components.js', 'album-details-components.js', 'modal-and-overlay-helpers.js',
+    'player-track-source.js', 'album-track-table.js', 'gallery-main-components.js', 'album-details-components.js', 'modal-and-overlay-helpers.js',
     'mobile-navigation.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
   }

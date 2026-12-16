@@ -16,7 +16,6 @@ export class LibrarySettingsActions {
     // parity-check: allow-read-only-measurement-evaluate -- read the section's text, options and order without changing it
     return this.librarySettings.page.evaluate((selectors) => {
       const section = document.querySelector(selectors.section);
-      const order = (text) => document.querySelector(selectors.ruleDetail)?.textContent.indexOf(text) ?? -1;
       return {
         heading: document.querySelector(selectors.heading)?.textContent.trim() || '',
         description: section?.querySelector(selectors.description)?.textContent.trim() || '',
@@ -26,9 +25,9 @@ export class LibrarySettingsActions {
           disabled: input.disabled,
         })),
         // Album ratings was removed (owner, 2026-12-04): data corrections is the last section.
-        lastSection: order('Library data corrections') >= 0 && order('Library data corrections') < order('Save library settings'),
+        lastSection: Boolean(section) && Array.from(document.querySelectorAll(selectors.sections)).at(-1) === section,
       };
-    }, { heading: selectors.heading, section: selectors.section, description: selectors.description, radios: selectors.radios, ruleDetail: selectors.ruleDetail });
+    }, { heading: selectors.heading, section: selectors.section, description: selectors.description, radios: selectors.radios, sections: selectors.sections });
   }
 
   async chooseDataCorrectionsMode(label) {
@@ -43,7 +42,7 @@ export class LibrarySettingsActions {
     await this.librarySettings.saveButton.click();
     await this.librarySettings.waitForPageCondition((selector) => {
       const button = document.querySelector(selector);
-      return button instanceof HTMLButtonElement && !button.disabled && button.textContent.trim() === 'Save library settings';
+      return button instanceof HTMLButtonElement && !button.disabled && button.textContent.trim() === 'Save';
     }, { timeout: 60000 }, this.librarySettings.selectors.saveButton);
   }
 }

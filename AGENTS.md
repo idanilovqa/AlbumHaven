@@ -43,7 +43,11 @@ operate, or contribute to the application.
   copies or overrides of these rules. Never add buttons to the web
   navigation-tree header; a new side-bar entry goes vertically under the
   existing side-bar buttons in their style. Never place the same control in
-  two places, and never render an empty or icon-less button.
+  two places, and never render an empty or icon-less button. An alert that
+  expands (a SmallAlert on hover or focus) never moves other content: it
+  keeps its collapsed box in the layout and overlays its neighbours, and it
+  expands straight to its final size and line count in one motion.
+  `tests/components/smallAlertOverlay.spec.js` guards this on real hosts.
 - Artist Gallery headers stay exactly two lines on web and mobile: artist name,
   info icon, and country on line one; album count, a fat dot, and only the
   highest-ranked genre on line two. Neither line may wrap. If the first line
@@ -99,6 +103,30 @@ operate, or contribute to the application.
   the absence of clipped leading content after layout settles.
 - Report security problems through the process in `SECURITY.md`.
 
+## Mandatory pre-implementation data-volume gate
+
+- Before writing production code, trace each affected user interaction from its
+  event handler through rendering, API/service calls, queries, projections, and
+  storage. Record the expected production cardinality, number of calls or
+  passes, and synchronous work on the interaction path.
+- Reject a design before implementation if one click, navigation, render, or
+  refresh can trigger per-item rescans of a shared collection, N+1 queries,
+  full-library or full-snapshot loads, synchronous projection/index rebuilds,
+  filesystem-root traversal, or repeated parsing, sorting, or filtering of
+  unchanged data. Small fixtures or a fast development machine do not make
+  unbounded interaction work acceptable.
+- Reuse an existing indexed, cached, snapshot-backed, paginated, virtualized,
+  incremental, or otherwise bounded repository pattern when one exists. If the
+  proven implementation lives on another active branch, compare and preserve
+  its performance ownership before changing the UI around it.
+- Add a failing focused regression test before production code. Use
+  production-calibration cardinality where practical and assert bounded query,
+  traversal, rebuild, and helper-call counts in addition to correct output and
+  visible responsiveness.
+- Stop and redesign when bounded behavior cannot be demonstrated before
+  implementation. During review, treat an unbounded interaction path as a
+  correctness defect even when functional tests pass.
+
 ## Mandatory component reuse
 
 This rule outranks convenience and applies to every agent, chat, and change.
@@ -110,7 +138,8 @@ This rule outranks convenience and applies to every agent, chat, and change.
   page with "a header", "five buttons", "an input" or any other element, each
   named element is a lookup, not something to build.
 - Current owners: `partials/button.html` and `static/js/button-component.js`
-  (Button, ActionButton, icons); `partials/form-controls.html` and
+  (Button, ActionButton, icons, and the indicator dot or badge in
+  `css/button-component.css`); `partials/form-controls.html` and
   `static/js/path-input.js` (RadioOption, PathInput with folder browse);
   `partials/gallery-bar.html` / `page-gallery-bar.html` (every page header);
   `components/on-page-alert.html` and `runtime/alert-components.js`
@@ -125,6 +154,10 @@ This rule outranks convenience and applies to every agent, chat, and change.
   page stylesheet, and never add a parallel "page" version. A component owns
   its own shape and states; it must render correctly on every page that loads
   its stylesheet.
+- Check: `npm run check:component-css-ownership` reports CSS that styles a
+  component outside its owning file (`tests/ci/component-css-owners.json`).
+- Hook: `.claude/settings.json` blocks such an edit before it is written
+  (`scripts/hooks/component-css-ownership-hook.cjs`).
 - Wire components the same way on every host: a Settings page must work when
   loaded directly and when opened inside the library document.
 - Prefer deleting a page-local copy over keeping it. Keep files small and
@@ -305,6 +338,22 @@ This rule outranks convenience and applies to every agent, chat, and change.
   added diagnostics if needed) or to verify a fix is expected; never rerun
   unchanged code hoping for a lucky pass, and never accept an unexplained
   pass. Diagnose a hosted performance failure exactly like a local one.
+- Re-run only what failed (owner rule, 2026-12-05). Once a failure is
+  diagnosed as a flake, with its cause named, re-run the failed jobs of that
+  same run with `gh run rerun <run-id> --failed`. Never push an empty or
+  unchanged commit to restart CI, and never re-run a whole run (`gh run
+  rerun <run-id>` without `--failed`, or the web UI's "Re-run all jobs"):
+  both repeat every green job and take slots from every other chat. The
+  re-run is still a diagnosis or verification step under the rule above: an
+  undiagnosed failure is not re-run, and a pass on re-run never explains
+  the failure by itself.
+- Merging past failed checks (owner rule, 2026-12-11): a pull request may be
+  admin-merged past a failed check only when each failure is shown, with
+  evidence on the pull request (the run and job links and the failing log
+  lines), to be unrelated to the change or to come from main (the same
+  failure on main's own run). The flake is then fixed separately, in its
+  own pull request; the merged change never carries a retry, skip, or
+  relaxed budget for it.
 
 ## Mandatory search regression gate
 

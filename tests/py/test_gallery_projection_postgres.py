@@ -605,6 +605,7 @@ def test_gallery_preparation_cancellation_contract(monkeypatch, cancel_at):
     repository = SimpleNamespace(
         _connect_to_database=Connection,
         _load_relation_alias_maps=lambda **kwargs: {"alias_to_canonical": {}},
+        _load_keyed_alias_maps=lambda query="", *, connection: {"alias_to_canonical": {}},
         _load_missing_album_rows=lambda **kwargs: [],
     )
     monkeypatch.setattr(browse, "PostgresLibraryBrowseRepository", lambda *args, **kwargs: repository)
@@ -891,6 +892,9 @@ def test_pending_relation_rebuild_publishes_last_families_then_rebuilt_families(
             pass
 
         def _load_relation_alias_maps(self, connection=None):
+            return dict(store.aliases)
+
+        def _load_keyed_alias_maps(self, query="", *, connection):
             return dict(store.aliases)
 
         def _load_missing_album_rows(self, connection=None):

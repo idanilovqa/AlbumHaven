@@ -1,0 +1,153 @@
+"""The runner hosts services only in the worker process: thread owners, and asyncio owners on its own loop."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+
+import pytest
+
+from music_app.worker import kinds
+from music_app.worker.runner import BackgroundRunner, HostedService, Registry
+
+
+class _Instances:
+    def register(self, *args, **kwargs): pass
+    def mark_ready(self, *args, **kwargs): pass
+    def heartbeat(self, *args, **kwargs): pass
+    def mark_stopping(self, *args, **kwargs): pass
+    def deregister(self, *args, **kwargs): pass
+    def prune_stale(self): return 0
+    def live_web_versions(self): return []
+
+
+class _Store:
+    def recover_expired_leases(self): return 0
+    def prune_finished(self): return 0
+
+
+class _ThreadOwner:
+    def __init__(self, events):
+        self.events = events
+
+    def start(self):
+        self.events.append(("thread-start", threading.current_thread().name))
+
+    def stop(self):
+        self.events.append(("thread-stop", None))
+
+
+class _LoopOwner:
+    """Like the welcome mail worker: start() needs a running loop, stop() is a coroutine."""
+
+    def __init__(self, events):
+        self.events = events
+        self.stopping = asyncio.Event()
+        self.task = None
+
+    def start(self):
+        self.task = asyncio.get_running_loop().create_task(self.stopping.wait())
+        self.events.append(("loop-start", threading.current_thread().name))
+
+    async def stop(self):
+        self.stopping.set()
+        await self.task
+        self.events.append(("loop-stop", self.task.done()))
+
+
+def _runner(mode, events, roles=("maintenance", "integrations")):
+    registry = Registry()
+    registry.add_service(HostedService("thread-owner", "maintenance", lambda runner: _ThreadOwner(events)))
+    registry.add_service(HostedService("loop-owner", "integrations", lambda runner: _LoopOwner(events), on_loop=True))
+    registry.add_service(HostedService("turned-off", "maintenance", lambda runner: None))
+    registry.add_service(HostedService("other-lane", "scan", lambda runner: _ThreadOwner(events)))
+    return BackgroundRunner({}, registry=registry, roles=roles, mode=mode, store=_Store(), instances=_Instances(),
+                            heartbeat_seconds=0.05, maintenance_seconds=60)
+
+
+def test_the_worker_hosts_thread_and_asyncio_services_of_its_lanes_and_stops_them():
+    events: list = []
+    runner = _runner("worker", events)
+    runner.start()
+    try:
+        assert [name for name, _ in events] == ["thread-start", "loop-start"]
+        assert events[1][1] == "albumhaven-worker-asyncio"
+        assert [service.name for service, _ in runner.services] == ["thread-owner", "loop-owner"]
+    finally:
+        runner.stop(timeout_seconds=5)
+    assert events[2:] == [("loop-stop", True), ("thread-stop", None)]
+    assert not runner._loop_thread.is_alive() and runner._loop.is_closed()
+
+
+@pytest.mark.parametrize("mode", ["inprocess", "web"])
+def test_web_process_runners_host_no_services_because_the_lifespan_owns_them(mode):
+    events: list = []
+    runner = _runner(mode, events)
+    runner.start()
+    runner.stop(timeout_seconds=5)
+    assert events == [] and runner.services == [] and runner._loop is None
+
+
+def test_a_service_that_fails_to_start_is_logged_and_the_rest_start():
+    events: list = []
+    registry = Registry()
+
+    def broken(runner):
+        raise RuntimeError("no")
+
+    registry.add_service(HostedService("broken", "maintenance", broken))
+    registry.add_service(HostedService("fine", "maintenance", lambda runner: _ThreadOwner(events)))
+    runner = BackgroundRunner({}, registry=registry, roles=("maintenance",), mode="worker", store=_Store(),
+                              instances=_Instances(), heartbeat_seconds=0.05)
+    runner.start()
+    runner.stop(timeout_seconds=5)
+    assert [service.name for service, _ in runner.services] == ["fine"]
+
+
+def test_slice_two_registers_the_postgres_only_owners_and_keeps_musicbrainz_in_web():
+    registry = Registry()
+    kinds.register(registry)
+    assert {name: (service.lane, service.on_loop) for name, service in registry.services.items()} == {
+        "cover-provider-cache-prune": ("maintenance", False),
+        "loose-track-store": ("projections", False),
+        "welcome-mail": ("integrations", True),
+    }
+
+
+@pytest.mark.parametrize(("mode", "starts_here"), [("inprocess", True), ("worker", False)])
+def test_the_web_lifespan_starts_the_moved_owners_only_while_it_hosts_background_work(monkeypatch, mode, starts_here):
+    from tests.py.runtime_testing import stub_targeted_reconciliation_repository
+
+    stub_targeted_reconciliation_repository(monkeypatch)
+    from music_app import create_asgi_app
+    from music_app.services import (
+        auth_welcome_worker, cover_provider_cache, exception_overrides, lastfm_retry, library_roots, loose_track_store,
+        runtime_shutdown, scan_cache_persistence, state,
+    )
+
+    class TargetedRepositoryStub:
+        backend = "postgres"
+
+    started: list[str] = []
+    monkeypatch.setenv("ALBUM_HAVEN_BACKGROUND_MODE", mode)
+    monkeypatch.setattr(state, "hydrate_runtime_library_state_on_startup", lambda _runtime: True)
+    monkeypatch.setattr(state, "ensure_runtime_relation_projection_ready", lambda _runtime: {}, raising=False)
+    monkeypatch.setattr(lastfm_retry, "start_lastfm_retry_worker", lambda runtime: None)
+    monkeypatch.setattr(lastfm_retry, "stop_lastfm_retry_worker", lambda _runtime: None)
+    monkeypatch.setattr(runtime_shutdown, "request_runtime_shutdown", lambda _runtime: None)
+    monkeypatch.setattr(scan_cache_persistence, "select_scan_cache_adapter", lambda _config: TargetedRepositoryStub())
+    monkeypatch.setattr(library_roots, "get_library_roots", lambda config: [{
+        "id": "worker-mode-root", "path": str(config["MUSIC_DIR"]), "layout_mode": "artist", "category": "main_library",
+    }])
+    monkeypatch.setattr(exception_overrides, "load_exception_overrides", lambda _config: {})
+    monkeypatch.setattr(cover_provider_cache.CoverProviderCachePruner, "start", lambda self: started.append("prune"))
+    monkeypatch.setattr(loose_track_store.LooseTrackStoreOwner, "start", lambda self: started.append("loose"))
+    monkeypatch.setattr(auth_welcome_worker, "start_welcome_retry_worker", lambda app: started.append("welcome"))
+    app = create_asgi_app()
+
+    async def exercise_lifespan() -> None:
+        async with app.router.lifespan_context(app):
+            pass
+
+    asyncio.run(exercise_lifespan())
+    assert sorted(started) == (["loose", "prune", "welcome"] if starts_here else [])

@@ -215,10 +215,12 @@ const PERFORMANCE_TARGETS = {
     fixtureMode: GENERATED_ISOLATED_FIXTURE_MODE,
     coverageClass: 'real-app-isolated-postgres-playback',
     coverageDescription: 'Production album-detail playback-start and repeated-use coverage backed by isolated Postgres and generated MP3 media.',
-    specPath: 'tests/e2e/performance/playbackStart.spec.js',
+    specPath: 'tests/e2e/performance/albumPlaybackStart.spec.js',
     aliasNames: ['playback-start', 'player-start', 'album-playback-start'],
     reportId: 'playbackStart',
     casePattern: 'FTC-PLAYER-013',
+    // Not gapless-playback's 'FTC-PLAYER-013 immediate Album Details replacement', with which it shares an app.
+    casePatterns: ['FTC-PLAYER-013 album-detail playback starts'],
   },
   'gapless-playback': {
     kind: 'isolated',
@@ -446,13 +448,14 @@ const PERFORMANCE_TARGETS = {
     coverageClass: 'real-app-library-browse-load',
     coverageDescription: 'Real local large-library Artist Tree jump alignment, restoration, search/Home anchoring, and root continuation coverage.',
     specPath: 'tests/e2e/syntheticLargeLibrary',
-    grep: 'FTC-GALLERY-NAV-03(?:2|3|4|5|7)',
+    grep: '(?:FTC-GALLERY-NAV-03(?:2|3|4|5|7)|mobile continuous gallery pinch)',
     aliasNames: ['artist-tree-scroll-navigation', 'artist-tree-scroll', 'gallery-scroll-navigation'],
-    casePattern: 'FTC-GALLERY-NAV-03(?:2|3|4|5|7)',
+    casePattern: '(?:FTC-GALLERY-NAV-03(?:2|3|4|5|7)|mobile continuous gallery pinch)',
     casePatterns: [
       'search and Home destinations do not rebound after settling',
       'far, consecutive, nearby, and reverse jumps retain exact artist ownership and complete groups',
       'root continuation starts eight viewports early and never reaches a hard stop during its real request',
+      'clearing a search keeps a deep selected artist revealed in the restored virtual tree',
       'mobile Cards › long-press Scroll, album, Back restores an artist beyond the first root page',
       'mobile Cards › long-press Scroll, ordinary scroll to another artist, album, Back retains the new position',
       'mobile Covers › long-press Scroll, album, Back restores an artist beyond the first root page',
@@ -473,6 +476,8 @@ const PERFORMANCE_TARGETS = {
       'real continuation response during held touch keeps gallery coordinates stable',
       'full preserve-scroll response during wheel sequence keeps gallery coordinates stable',
       'real continuation response during wheel sequence keeps gallery coordinates stable',
+      'cards: deep midpoint stays visible during pinch, paged continuation stays usable and returning to the top is complete',
+      'covers: deep midpoint stays visible during pinch, paged continuation stays usable and returning to the top is complete',
     ],
     measurementExpected: false,
     env: {
@@ -2711,7 +2716,7 @@ function runSharedAppBatch(targets, options) {
     applyTargetEnvOverrides({
       ...process.env,
       PLAYWRIGHT_HEADLESS: options.headless ? 'true' : 'false',
-      PLAYWRIGHT_PROVIDER_PORT: String(targetPorts.realAppPort + 2),
+      ...(firstTarget.kind === 'synthetic' ? { PLAYWRIGHT_PROVIDER_PORT: String(targetPorts.realAppPort + 2) } : {}),
     }, firstTarget.env || {}),
     buildSyntheticFixtureIsolationEnv(firstTarget),
   ));

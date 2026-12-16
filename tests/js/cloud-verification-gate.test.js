@@ -6,7 +6,7 @@ const test = require('node:test');
 const root = path.resolve(__dirname, '..', '..');
 const workflowPath = path.join(root, '.github', 'workflows', 'pr-gates.yml');
 const validatorPath = path.join(root, 'scripts', 'ci', 'validate-cloud-verification-gate.cjs');
-const { pipelineTriggerErrors } = require(path.join(root, 'scripts', 'ci', 'pipeline-change-class.cjs'));
+const { pipelineTriggerErrors, workflowJobOf } = require(path.join(root, 'scripts', 'ci', 'pipeline-change-class.cjs'));
 
 const REQUIRED_JOBS = [
   'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
@@ -46,7 +46,14 @@ test('workflow defines the cancellable Cloud Verification Gate for pull-request,
   const gate = workflow.slice(workflow.indexOf('  cloud_verification_gate:'));
   // Skipped only with the classifier, which only an ignored label event skips.
   assert.match(gate, /if: \$\{\{ !cancelled\(\) && needs\.review_scope\.result != 'skipped' \}\}/);
-  for (const job of REQUIRED_JOBS) assert.match(gate, new RegExp(`\\s+- ${job}\\r?$`, 'm'));
+  // One job runs both Phase 7 suites; the gate reads each suite's own result from its outputs.
+  for (const job of new Set(REQUIRED_JOBS.map(workflowJobOf))) {
+    assert.match(gate, new RegExp(`\\s+- ${job}\\r?$`, 'm'));
+  }
+  for (const suite of ['auth', 'admin']) {
+    assert.match(gate, new RegExp(`e2e_phase7_${suite} = \\$env:PHASE7_${suite.toUpperCase()}_RESULT`));
+    assert.ok(gate.includes(`e2e_phase7_${suite}: needs.e2e_phase7.outputs.${suite}_result || "skipped",`));
+  }
   assert.doesNotMatch(gate, /merge_cloud_reports|deploy_cloud_reports|cloud-test-report-/);
   assert.match(gate, /Non-authoritative fork conclusion/);
   assert.match(gate, /Non-authoritative fork conclusion:[\s\S]*maintainer must move or retrigger the pull request head in the trusted same-repository context[\s\S]*exit 1/);
@@ -86,7 +93,7 @@ test('workflow holds every test family behind successful review prerequisites', 
 
   for (const jobName of [
     'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
-    'e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_mobile', 'e2e_functional', 'e2e_performance_ci',
+    'e2e_phase7', 'e2e_mobile', 'e2e_functional', 'e2e_performance_ci',
   ]) {
     const start = workflow.indexOf(`  ${jobName}:`);
     const nextJob = workflow.slice(start + 3).match(/^  [a-z0-9_]+:\s*$/m);
@@ -106,16 +113,18 @@ test('workflow holds every test family behind successful review prerequisites', 
 
 test('Phase 7 focused exact runs grep requested FTC cases and related runs expand to the suite', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
-  for (const jobName of ['e2e_phase7_auth', 'e2e_phase7_admin']) {
-    const start = workflow.indexOf(`  ${jobName}:`);
-    const nextJob = workflow.slice(start + 3).match(/^  [a-z0-9_]+:\s*$/m);
-    const next = nextJob ? start + 3 + nextJob.index : workflow.length;
-    const block = workflow.slice(start, next);
-    assert.match(block, /FOCUSED_STAGE: \$\{\{ needs\.review_scope\.outputs\.focused_stage \}\}/);
-    assert.match(block, /FOCUSED_EXACT_CASES_JSON: \$\{\{ needs\.review_scope\.outputs\.focused_exact_cases_json \}\}/);
-    assert.match(block, /if \(\$env:FOCUSED_STAGE -eq "exact"\)/);
-    assert.match(block, /\[regex\]::Escape/);
-    assert.match(block, /--grep/);
+  const start = workflow.indexOf('  e2e_phase7:');
+  const nextJob = workflow.slice(start + 3).match(/^  [a-z0-9_]+:\s*$/m);
+  const block = workflow.slice(start, nextJob ? start + 3 + nextJob.index : workflow.length);
+  // Both suites share the job, so each step carries its own focused selection.
+  for (const suite of ['auth', 'admin']) {
+    const from = block.indexOf(`        id: phase7_${suite}`);
+    const step = block.slice(from, from + block.slice(from).search(new RegExp(`npm run test:e2e:phase7:${suite}\\r?\\n`)));
+    assert.match(step, /FOCUSED_STAGE: \$\{\{ needs\.review_scope\.outputs\.focused_stage \}\}/);
+    assert.match(step, /FOCUSED_EXACT_CASES_JSON: \$\{\{ needs\.review_scope\.outputs\.focused_exact_cases_json \}\}/);
+    assert.match(step, /if \(\$env:FOCUSED_STAGE -eq "exact"\)/);
+    assert.match(step, /\[regex\]::Escape/);
+    assert.match(step, new RegExp(`npm run test:e2e:phase7:${suite} -- --grep`));
   }
 });
 

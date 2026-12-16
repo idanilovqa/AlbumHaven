@@ -241,13 +241,14 @@ const saveFoldDecisions = (() => {
         keep() {
           if (save.decision && stillOwns()) showFolds(save.decision);
         },
-        // After the click's render and its saving alert, so neither hides this.
+        // After the click's render. An unchecked fold is its own notice: the save's alert keeps its
+        // progress and its result (owner, 2026-12-11).
         follow() {
           if (!question) return;
           void question.answer.then((decision) => {
             if (failed || !stillOwns()) return;
             if (!decision) {
-              showRepairAlert(SAVE_FOLD_UNCHECKED, 'warning', 8000, { title: 'Fold not checked' });
+              showToast(SAVE_FOLD_UNCHECKED, 'warning', 8000);
               return;
             }
             if (save.decision === decision) return;

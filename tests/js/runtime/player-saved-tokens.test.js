@@ -23,6 +23,8 @@ function load(respond) {
   });
   context.persistPlayerState = () => { context.persisted += 1; };
   context.isPathLikeAlbumKey = value => /\.flac(\||$)/.test(String(value));
+  const trackSourcePath = path.join(path.dirname(sourcePath), 'player-track-source.js');
+  vm.runInContext(fs.readFileSync(trackSourcePath, 'utf8'), context, { filename: trackSourcePath });
   vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context, { filename: sourcePath });
   return { context, requests, removed };
 }
@@ -97,4 +99,28 @@ test('a saved player that names paths, or whose song is gone, is not restored', 
   assert.equal(await context.playerStateFromDevice({ track: { ...song('old'), resumeToken: 'token-old' } }), null);
   assert.equal(requests.length, 0, 'a record naming a path is never sent anywhere');
   assert.equal(await context.playerStateFromDevice({ track: { title: 'x', resumeToken: 'token-x' } }), null);
+});
+
+test('a CUE track is saved by its segment reference, needs no token, and restores without asking the server', async () => {
+  const { context, requests } = load(issueTokens);
+  const ref = 'a'.repeat(64);
+  const cue = { src: `/track?cue=${ref}`, path: ref, cueSegmentRef: ref, playbackRef: 'short-lived', title: 'cue', artist: 'Artist', album: 'Album', coverRef: 'cover-ref' };
+  const one = song('one');
+  const payload = { track: cue, currentTime: 9, paused: true, playbackQueue: { tracks: [one, cue], currentIndex: 1 } };
+
+  context.playerStateForDevice(payload);
+  await flush();
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0].body.tracks)), [{ clientKey: '0', path: 'C:/Music/one.flac' }],
+    'only the file song asks for a token');
+  const record = JSON.parse(JSON.stringify(context.playerStateForDevice(payload)));
+  assert.deepEqual(record.track, { title: 'cue', artist: 'Artist', album: 'Album', coverRef: 'cover-ref', cueSegmentRef: ref });
+  assert.equal(record.playbackQueue.tracks.length, 2);
+
+  const onlyCue = { ...record, playbackQueue: { tracks: [record.track], currentIndex: 0 } };
+  const before = requests.length;
+  const restored = await context.playerStateFromDevice(onlyCue);
+  assert.equal(requests.length, before, 'a CUE-only player restores without a request');
+  assert.equal(restored.track.path, ref);
+  assert.equal(restored.track.src, `/track?cue=${ref}`);
+  assert.equal(restored.playbackQueue.currentIndex, 0);
 });

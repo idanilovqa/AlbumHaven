@@ -1377,6 +1377,17 @@ test('FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved w
   trackModalActions,
 }, testInfo) => {
   testInfo.setTimeout(240000);
+  // DIAG (P9-CI-033, never merged): every gallery page this test receives, with the artists it holds.
+  const diagPages = [];
+  page.on('response', async (response) => {
+    if (!/\/view-data/.test(response.url())) return;
+    const text = await response.text().catch(() => '');
+    const cursor = new URL(response.url()).searchParams.get('gallery_cursor') || '';
+    let decoded = '';
+    try { decoded = Buffer.from(cursor, 'base64url').toString('utf8').slice(66); } catch { decoded = cursor; }
+    const artists = [...new Set([...text.matchAll(/"artist":"([^"]{1,60})"/g)].map((m) => m[1]))];
+    diagPages.push({ t: Date.now(), dir: new URL(response.url()).searchParams.get('gallery_page_direction') || 'next', cursor: decoded, status: response.status(), bytes: text.length, pureShine: (text.match(/The Pure Shine/g) || []).length, artists });
+  });
   let actionedTaskTitle = '';
   let activeTaskTitle = '';
   let failedTaskTitle = '';
@@ -1554,6 +1565,7 @@ test('FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved w
     } catch (error) {
       await diagState('after-miss');
       console.log(`[p9-diag-covers007] view-data ${JSON.stringify(diagBodies)}`);
+      console.log(`[p9-diag-covers007] pages ${JSON.stringify(diagPages)}`);
       throw error;
     } finally {
       page.off('response', diagListener);

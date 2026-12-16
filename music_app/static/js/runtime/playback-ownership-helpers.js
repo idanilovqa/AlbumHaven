@@ -238,6 +238,11 @@ function losePlaybackOwnership(reason = 'ownership-lost', updateUi = true) {
   ownership.withoutServer = null;
   updatePlaybackSoundPermission();
   if (ownership.expiryTimer) clearTimeout(ownership.expiryTimer);
+  // Taken over, a press still waiting for its stream never starts it afterwards: its claim went with the
+  // press elsewhere (hosted FTC-PLAYBACK-TAKEOVER-006). A hand-over cancels it before it falls silent.
+  if (reason === 'ownership-takeover' && typeof cancelPendingPlayerSelection === 'function') {
+    cancelPendingPlayerSelection();
+  }
   ownership.lockStatus = 'locked';
   ownership.blockedReason = 'playback_unavailable';
   const offset = typeof getPlayerPlaybackSnapshot === 'function'

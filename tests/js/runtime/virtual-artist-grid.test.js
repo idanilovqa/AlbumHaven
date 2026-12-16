@@ -721,6 +721,43 @@ for (const scrollTop of [0, 840]) {
   });
 }
 
+test('an anchor restored while a phone page hides the gallery books no visual phase', () => {
+  const { context, scrollEl, containerEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  const visibleRect = scrollEl.getBoundingClientRect;
+  scrollEl.scrollTop = 700;
+  context.__albumTitleButtons = [context.createAlbumTitleButton(
+    'anchor-album', { top: -53, bottom: 37 }, 'artist:all:Anchor Artist:0', 'Anchor Album', '2001',
+  )];
+  const anchor = virtualGrid.captureScrollAnchor();
+  assert.equal(anchor.offsetTop, -53);
+
+  // display:none behind the album page: no box, scrollTop reads 0 and ignores writes.
+  let hidden = true;
+  Object.defineProperty(scrollEl, 'scrollTop', {
+    configurable: true,
+    get: () => (hidden ? 0 : 700),
+    set: () => {},
+  });
+  scrollEl.getBoundingClientRect = () => ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 });
+  context.__albumTitleButtons = [context.createAlbumTitleButton(
+    'anchor-album', { top: 0, bottom: 0 }, 'artist:all:Anchor Artist:0', 'Anchor Album', '2001',
+  )];
+  virtualGrid.restoreScrollAnchor(anchor);
+
+  assert.ok(!containerEl.style.translate, 'zero hidden offsets must not shift the gallery content');
+  assert.equal(virtualGrid._scrollAnchorVisualPhase, 0);
+
+  hidden = false;
+  scrollEl.getBoundingClientRect = visibleRect;
+  context.__albumTitleButtons = [context.createAlbumTitleButton(
+    'anchor-album', { top: -53, bottom: 37 }, 'artist:all:Anchor Artist:0', 'Anchor Album', '2001',
+  )];
+  virtualGrid.restoreScrollAnchor(anchor);
+  assert.ok(!containerEl.style.translate);
+  assert.equal(scrollEl.scrollTop, 700);
+});
+
 test('visible cover priming promotes scheduler work discovered after transient layout', () => {
   const { context, scrollEl } = createRuntimeContext();
   Object.setPrototypeOf(scrollEl, context.HTMLElement.prototype);
@@ -1551,6 +1588,93 @@ test('non-preserving gallery reset clears accumulated visual anchor phase', () =
   assert.equal(scrollEl.scrollTop, 0);
   assert.equal(virtualGrid._scrollAnchorVisualPhase, 0);
   assert.equal(containerEl.style.translate, '');
+});
+
+function boxlessScrollerAt(scrollEl, scrollTop) {
+  // A scroller without a layout box keeps its offset and ignores a write, as Chrome does.
+  let offset = scrollTop;
+  let laidOut = false;
+  Object.defineProperty(scrollEl, 'scrollTop', {
+    configurable: true,
+    get: () => offset,
+    set: (value) => { if (laidOut) offset = Number(value); },
+  });
+  const layoutRect = scrollEl.getBoundingClientRect;
+  scrollEl.getBoundingClientRect = () => (laidOut
+    ? layoutRect.call(scrollEl)
+    : { top: 0, right: 0, bottom: 0, left: 0, width: 0, height: 0 });
+  return { layOut: () => { laidOut = true; } };
+}
+
+function fakeResizeObservers(context) {
+  const observers = [];
+  context.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; this.targets = new Set(); observers.push(this); }
+    observe(target) { this.targets.add(target); }
+    unobserve(target) { this.targets.delete(target); }
+    disconnect() { this.targets.clear(); }
+  };
+  // After layout and before paint, as the browser delivers them.
+  return { deliver: () => observers.forEach((observer) => observer.targets.size && observer.callback([], observer)) };
+}
+
+test('a new artist selected while the gallery scroller has no layout paints its first laid-out frame at the top', () => {
+  // FTC-ALBUM-DETAILS-021: the reset to the top fell on a scroller without a box, so the new artist's first
+  // frame painted at the previous artist's place (2816 of 3570) and jumped to the top 170 ms later.
+  const { context, scrollEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  virtualGrid.render = () => {};
+  virtualGrid.primeVisibleCoverImages = () => {};
+  virtualGrid.scheduleMeasureRows = () => {};
+  const layout = fakeResizeObservers(context);
+  const scroller = boxlessScrollerAt(scrollEl, 2816);
+
+  virtualGrid.setGroups([], [], [], { preserveScroll: false });
+  assert.equal(scrollEl.scrollTop, 2816, 'the box-less scroller ignored the reset');
+
+  scroller.layOut();
+  layout.deliver();
+
+  assert.equal(scrollEl.scrollTop, 0, 'the first laid-out frame is at the top');
+  scrollEl.scrollTop = 900;
+  layout.deliver();
+  assert.equal(scrollEl.scrollTop, 900, 'once applied, the reset never moves a later scroll');
+});
+
+test('a gallery revealed after a new artist was selected is at the top before its bar reads the place', () => {
+  // FTC-ALBUM-DETAILS-021 (owner): revealing the gallery resizes the grid and then resolves the bar from
+  // scrollTop. Read at the previous artist's place, the bar named the family's last member ("Control
+  // Signal Lead") in the first frame instead of the selected artist's family.
+  const { context, scrollEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  virtualGrid.render = () => {};
+  virtualGrid.primeVisibleCoverImages = () => {};
+  virtualGrid.scheduleMeasureRows = () => {};
+  fakeResizeObservers(context);
+  const scroller = boxlessScrollerAt(scrollEl, 2816);
+
+  virtualGrid.setGroups([], [], [], { preserveScroll: false });
+  scroller.layOut();
+  virtualGrid.onResize();
+
+  assert.equal(scrollEl.scrollTop, 0, 'the reveal reads the top, before any resize observation');
+});
+
+test('a preserved regroup before the scroller has layout cancels the pending reset to the top', () => {
+  const { context, scrollEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  virtualGrid.render = () => {};
+  virtualGrid.primeVisibleCoverImages = () => {};
+  virtualGrid.scheduleMeasureRows = () => {};
+  const layout = fakeResizeObservers(context);
+  const scroller = boxlessScrollerAt(scrollEl, 2816);
+
+  virtualGrid.setGroups([], [], [], { preserveScroll: false });
+  virtualGrid.setGroups([], [], [], { preserveScroll: true });
+  scroller.layOut();
+  layout.deliver();
+
+  assert.equal(scrollEl.scrollTop, 2816);
 });
 
 test('scroll anchoring keeps exact stable identity when the release metadata changes', () => {
@@ -9041,4 +9165,38 @@ test('desktop artist-tree toggled again mid-motion restores the DOM before captu
   assert.ok(restoredWhenCaptured.length > 0);
   assert.ok(restoredWhenCaptured.every(Boolean));
   assert.notEqual(grid._pinchPreview, first);
+});
+
+test('a resize at the top of the gallery renders its new layout once, and further down keeps its card', () => {
+  // SEARCH-SCAN-001P: revealing a search result resized the grid at the top and rendered the new layout a second
+  // time to restore an anchor that had nothing above it to shift.
+  const { context, scrollEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  const calls = [];
+  virtualGrid.captureScrollAnchor = () => {
+    calls.push('capture');
+    return { albumKey: 'visible-release', scrollTop: scrollEl.scrollTop };
+  };
+  virtualGrid.recalculate = () => { calls.push('recalculate'); };
+  virtualGrid.render = () => { calls.push('render'); };
+  virtualGrid.scheduleMeasureRows = () => { calls.push('measure'); };
+  virtualGrid.measureRenderedRows = () => {};
+  virtualGrid.stabilizeScrollAfterMeasurement = anchor => { calls.push(`stabilize:${anchor.albumKey}`); };
+
+  scrollEl.scrollTop = 0;
+  virtualGrid.onResize();
+  assert.deepEqual(calls, ['recalculate', 'render', 'measure']);
+
+  calls.length = 0;
+  scrollEl.scrollTop = 3600;
+  virtualGrid.onResize();
+  assert.deepEqual(calls, [
+    'capture',
+    'recalculate',
+    'render',
+    'measure',
+    'stabilize:visible-release',
+    'render',
+    'stabilize:visible-release',
+  ]);
 });

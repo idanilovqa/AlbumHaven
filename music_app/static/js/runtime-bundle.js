@@ -20518,6 +20518,11 @@ function losePlaybackOwnership(reason = 'ownership-lost', updateUi = true) {
   ownership.withoutServer = null;
   updatePlaybackSoundPermission();
   if (ownership.expiryTimer) clearTimeout(ownership.expiryTimer);
+  // Taken over, a press still waiting for its stream never starts it afterwards: its claim went with the
+  // press elsewhere (hosted FTC-PLAYBACK-TAKEOVER-006). A hand-over cancels it before it falls silent.
+  if (reason === 'ownership-takeover' && typeof cancelPendingPlayerSelection === 'function') {
+    cancelPendingPlayerSelection();
+  }
   ownership.lockStatus = 'locked';
   ownership.blockedReason = 'playback_unavailable';
   const offset = typeof getPlayerPlaybackSnapshot === 'function'
@@ -51998,7 +52003,11 @@ function reconcileCoverLookupLocalInventory(album, gallery, confirmLocalInventor
       localCovers = localCovers.filter((cover) => !coverLookupLocalPathMatches(cover?.candidate_cover_ref, path));
       otherArt = otherArt.filter((cover) => !coverLookupLocalPathMatches(cover?.candidate_cover_ref, path));
     }
-    else if (confirmLocalInventory) mutation.deletedPaths.delete(path);
+    // A listing can answer before the folder index catches up and still name the file once more: forget the
+    // deletion only once no delete of that path awaits its answer.
+    else if (confirmLocalInventory && !getCoverLookupAlbumMutations(album).some(
+      (pending) => pending.deletedRef && coverLookupLocalPathMatches(pending.deletedRef, path),
+    )) mutation.deletedPaths.delete(path);
   });
   const selectedPath = String(gallery.selected_source_cover_ref || gallery.active_cover_ref || '');
   // A save in flight, or a reply that still describes the replaced file, never confirms the new card.
@@ -52362,10 +52371,23 @@ function forgetCoverLookupRemoteSave(taskId) {
   if (mutation) releaseCoverLookupMutation(mutation);
 }
 
-function buildCoverLookupMutationKey(album) {
+function coverLookupMutationAliases(album) {
   const albumId = Number(album?.album_id);
-  return Number.isSafeInteger(albumId) && albumId > 0
-    ? `album-id:${albumId}` : buildCoverLookupGalleryCacheKey(album);
+  return [
+    Number.isSafeInteger(albumId) && albumId > 0 ? `album-id:${albumId}` : '',
+    buildCoverLookupGalleryCacheKey(album),
+  ].filter(Boolean);
+}
+
+// One album reaches the lookup as different objects: a reopened lookup's album can lack the album_id the saving
+// lookup's album carried, while both name the same gallery. A pending queue answers to every name its mutations'
+// albums gave it, so a delete still waits for the save it follows (FTC-COVERS-028).
+function buildCoverLookupMutationKey(album) {
+  const aliases = coverLookupMutationAliases(album);
+  for (const [key, mutations] of coverLookupAlbumMutations) {
+    if (mutations.some((pending) => pending.aliases.some((alias) => aliases.includes(alias)))) return key;
+  }
+  return aliases[0] || '';
 }
 
 function getCoverLookupAlbumMutations(album) {
@@ -52479,7 +52501,9 @@ function beginCoverLookupMutation(mutation) {
     if (mutations.at(-1)?.choice === mutation.choice) return null;
   }
   const previous = mutations.at(-1) || null;
-  const begun = { ...mutation, key, baseAlbum, previous, sent: !previous, superseded: false };
+  const begun = {
+    ...mutation, key, aliases: coverLookupMutationAliases(mutation.album), baseAlbum, previous, sent: !previous, superseded: false,
+  };
   begun.done = new Promise((resolve) => { begun.release = resolve; });
   mutations.push(begun);
   coverLookupAlbumMutations.set(key, mutations);
@@ -52507,10 +52531,11 @@ function releaseCoverLookupMutation(mutation) {
 }
 
 async function finishCoverLookupMutation(mutation) {
+  // Asked while the queue still answers to every name of the album.
+  const showsAlbum = buildCoverLookupMutationKey(state.coverLookup.modal.album) === mutation.key;
   releaseCoverLookupMutation(mutation);
-  if (mutation.superseded) return;
-  const { key: mutationKey, session } = mutation;
-  if (buildCoverLookupMutationKey(state.coverLookup.modal.album) !== mutationKey) return;
+  if (mutation.superseded || !showsAlbum) return;
+  const { session } = mutation;
   state.coverLookup.modal.saving = false;
   syncCoverLookupSaveButton();
   const overlay = getCoverLookupModalElements().overlay;
@@ -53751,7 +53776,7 @@ async function deleteLocalCoverFromLookup(sourceRef) {
       return;
     }
     if (!response.ok || !data.ok) {
-      throw new Error(data.error || 'Failed to delete local cover art');
+      throw Object.assign(new Error(data.error || 'Failed to delete local cover art'), { status: response.status });
     }
     const updatedAlbums = Array.isArray(data.updated_albums) ? data.updated_albums : [data.updated_album].filter(Boolean);
     // The selection is the card the new cover came from; the album's cover is cover.jpg's copy of it. A listing
@@ -53791,10 +53816,29 @@ async function deleteLocalCoverFromLookup(sourceRef) {
   } catch (error) {
     const showLater = rewindLaterCoverLookupMutations(mutation);
     if (buildCoverLookupMutationKey(state.coverLookup.modal.album) === mutationKey) coverLookupGalleryRequest += 1;
-    if (mutation.before?.inventory) coverLookupLocalInventoryMutations.set(inventoryKey, mutation.before.inventory);
+    // Everything below starts from what the album showed when the delete was sent (`mutation.before`), which a
+    // failed save it waited for may have changed since the click.
+    const before = mutation.before || {};
+    const matchesDeleted = (item) => coverLookupLocalPathMatches(item?.candidate_cover_ref, sourceRef);
+    // 404: no such file (a failed paste save never wrote its cover.jpg). The delete stands: the cards and the
+    // fallback selection stay, and the deletion is kept so a lagging listing cannot bring the card back.
+    const fileIsGone = error?.status === 404;
+    const inventory = before.inventory || { addedCovers: new Map(), deletedPaths: new Set(), selectedPath: '' };
+    if (fileIsGone) {
+      inventory.addedCovers.delete(String(sourceRef));
+      inventory.deletedPaths.add(String(sourceRef));
+    }
+    if (fileIsGone || before.inventory) coverLookupLocalInventoryMutations.set(inventoryKey, inventory);
     else coverLookupLocalInventoryMutations.delete(inventoryKey);
-    if (ownsModal()) {
-      state.coverLookup.modal.localCovers = previousLocalCovers;
+    // Otherwise the file's own card comes back where it stood, never a pending save's card at its path.
+    const clickedCard = previousLocalCovers.find(matchesDeleted);
+    const knownCards = clickedCard && !clickedCard.pending_save ? previousLocalCovers : before.gallery?.local_covers || [];
+    const restoredIndex = fileIsGone ? -1 : knownCards.findIndex(matchesDeleted);
+    const restoredCard = knownCards[restoredIndex] || null;
+    if (ownsModal() && restoredCard) {
+      const localCovers = (state.coverLookup.modal.localCovers || []).filter((item) => !matchesDeleted(item));
+      localCovers.splice(restoredIndex, 0, restoredCard);
+      state.coverLookup.modal.localCovers = localCovers;
       if (keepsSelection()) {
         state.coverLookup.modal.pendingLocalRef = previousPendingLocalPath;
         state.coverLookup.modal.activeLocalSelectionRef = previousActiveLocalSelectionPath;
@@ -53808,8 +53852,12 @@ async function deleteLocalCoverFromLookup(sourceRef) {
     }
     showLater(previousAlbum);
     if (ownsModal()) renderCoverLookupModal();
-    console.error('[AlbumHaven][CoverLookup] Failed to delete local cover.', error);
-    showToast(error.message || 'Failed to delete local cover art.', 'error', 2800);
+    if (!fileIsGone) {
+      console.error('[AlbumHaven][CoverLookup] Failed to delete local cover.', error);
+      showToast(error.message || 'Failed to delete local cover art.', 'error', 2800);
+      // No card is known for the file: the server says what the folder holds.
+      if (ownsModal() && !restoredCard) await refreshCoverLookupGallery(false);
+    }
   } finally {
     await finishCoverLookupMutation(mutation);
   }
@@ -63071,6 +63119,7 @@ class VirtualArtistGrid {
     this._scrollSurfaceResizeObserver?.disconnect();
     if (this._scrollSurfaceResizeFrame) cancelBrowserAnimationFrame(this._scrollSurfaceResizeFrame);
     this._scrollSurfaceResizeFrame = 0;
+    this.cancelScrollResetAtFirstLayout();
     window.removeEventListener('album-haven:artist-tree-toggle-starting', this.onArtistTreeToggleStarting);
     window.removeEventListener('album-haven:artist-tree-settled', this.onArtistTreeSettled);
     if (this._scrollRestoreRaf) {
@@ -63919,6 +63968,10 @@ class VirtualArtistGrid {
 
   restoreScrollAnchorPosition(anchor) {
     if (!this.scrollEl || !anchor) return;
+    // A gallery hidden behind a phone page has no box: it reports zero offsets and ignores scrollTop writes, so
+    // aligning there would book the anchor's whole offset as a lasting visual phase (restored 647 instead of 700).
+    const layoutRect = this.scrollEl.getBoundingClientRect?.();
+    if (layoutRect && layoutRect.width === 0 && layoutRect.height === 0) return;
     this.scrollEl.scrollLeft = Number(anchor.scrollLeft || 0);
     // At the root, hydration must preserve the top rather than follow a preview card.
     if (Number(anchor.scrollTop || 0) <= 0) {
@@ -64236,6 +64289,7 @@ class VirtualArtistGrid {
       cancelBrowserAnimationFrame(this._scrollRestoreRaf);
       this._scrollRestoreRaf = null;
     }
+    this.cancelScrollResetAtFirstLayout();
     this.invalidateScrollStabilization();
     if (this._measureTimeout) {
       clearBrowserTimeout(this._measureTimeout);
@@ -64360,6 +64414,9 @@ class VirtualArtistGrid {
     if (!preserveScroll && this.scrollEl) {
       this.applyScrollAnchorVisualPhase(0);
       this.scrollEl.scrollTop = 0;
+      // A scroller without a layout box ignores that, and its first laid-out frame would paint the previous
+      // artist's place (FTC-ALBUM-DETAILS-021): the reset waits for that frame's layout, before it paints.
+      if (!this.hasMeasurableScrollSurface()) this.resetScrollAtFirstLayout();
     }
     if (preservedAbsoluteScroll && this.scrollEl) {
       this.scrollEl.scrollLeft = preservedAbsoluteScroll.scrollLeft;
@@ -64628,6 +64685,29 @@ class VirtualArtistGrid {
       ? block.albums.map((album) => getAlbumIdentity(album)).join('|')
       : '';
     return `row:${this.columns}:${albumKey}`;
+  }
+
+  // Resize observations arrive after layout and before paint: the first one with a box is the frame to reset in.
+  resetScrollAtFirstLayout() {
+    this.cancelScrollResetAtFirstLayout();
+    if (typeof ResizeObserver !== 'function') return;
+    const observer = new ResizeObserver(() => this.applyScrollResetAtFirstLayout());
+    this._scrollResetAtFirstLayout = observer;
+    observer.observe(this.scrollEl);
+  }
+
+  // Revealing the gallery resizes the grid before the gallery bar reads scrollTop, so the reset lands
+  // there too: the bar names the selected artist from the first frame (FTC-ALBUM-DETAILS-021).
+  applyScrollResetAtFirstLayout() {
+    if (!this._scrollResetAtFirstLayout || !this.hasMeasurableScrollSurface()) return;
+    this.cancelScrollResetAtFirstLayout();
+    this.applyScrollAnchorVisualPhase(0);
+    this.scrollEl.scrollTop = 0;
+  }
+
+  cancelScrollResetAtFirstLayout() {
+    this._scrollResetAtFirstLayout?.disconnect();
+    this._scrollResetAtFirstLayout = null;
   }
 
   hasMeasurableScrollSurface() {
@@ -65302,6 +65382,7 @@ class VirtualArtistGrid {
   }
 
   onResize(options = {}) {
+    this.applyScrollResetAtFirstLayout();
     if (this._pinchPreview) {
       if (typeof cancelMobileGalleryPinch === 'function') cancelMobileGalleryPinch();
       this.finishPinchPreview(this.columns, { cancelled: true });
@@ -65328,8 +65409,9 @@ class VirtualArtistGrid {
     this._deferredResizeOptions = null;
     if (isArtistTreeTransitioning() && !options.artistTreeSettlement) return;
     // The card at the top of the gallery keeps its place through the new layout, unless the caller passes the
-    // anchor it restores itself afterwards (`reflowAnchor`).
-    const anchor = 'reflowAnchor' in options ? null : this.captureScrollAnchor();
+    // anchor it restores itself afterwards (`reflowAnchor`). At the top there is nothing above the viewport to
+    // shift, so no anchor is taken and the new layout is not rendered a second time to restore it.
+    const anchor = 'reflowAnchor' in options || !(this.scrollEl?.scrollTop > 0) ? null : this.captureScrollAnchor();
     this.lastKey = '';
     const before = { layoutWidthBefore: this._layoutWidth, columnsBefore: this.columns, cardTrackWidthBefore: this.cardTrackWidth };
     if (this.recalculate(options) === false) return;
@@ -72691,9 +72773,9 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
     }
   }
   if (!String(state.view.query || '').trim() && String(normalizedQuery || '').trim()) {
-    const preSearchSidebar = Array.isArray(state.view?.artists_sidebar)
-      ? deepCloneJson(state.view.artists_sidebar)
-      : null;
+    // Saved by reference: nothing changes a tree in place (a change builds a new list), and copying the whole
+    // tree on every search made the garbage collection that ran inside the artist search (SEARCH-SCAN-001P).
+    const preSearchSidebar = Array.isArray(state.view?.artists_sidebar) ? state.view.artists_sidebar : null;
     state.ui.preSearchView = {
       ...(Array.isArray(state.view.sidebar_library_categories)
         ? { sidebar_library_categories: [...state.view.sidebar_library_categories] }
@@ -72976,10 +73058,9 @@ function buildClearedSearchView() {
   };
 }
 
+// Returns the saved tree itself, or a new list with the selected artist on top; never changes the saved tree.
 function buildRestoredSearchSidebar(cachedSidebar, selectedArtist) {
-  const restoredSidebar = Array.isArray(cachedSidebar)
-    ? deepCloneJson(cachedSidebar)
-    : [];
+  const restoredSidebar = Array.isArray(cachedSidebar) ? cachedSidebar : [];
   const normalizedSelectedArtist = String(selectedArtist || '').trim();
   if (!normalizedSelectedArtist) {
     return restoredSidebar;
@@ -72993,12 +73074,11 @@ function buildRestoredSearchSidebar(cachedSidebar, selectedArtist) {
   const currentSidebarMatch = currentSidebarArtists.find(
     (item) => String(item?.artist || '').trim() === normalizedSelectedArtist,
   );
-  restoredSidebar.unshift(currentSidebarMatch || {
+  return [currentSidebarMatch || {
     artist: normalizedSelectedArtist,
     artist_display: normalizedSelectedArtist,
     count: 0,
-  });
-  return restoredSidebar;
+  }, ...restoredSidebar];
 }
 
 function mountedGalleryShowsOnlyArtist(artist) {

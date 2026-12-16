@@ -19,6 +19,7 @@ from urllib.parse import quote, urlencode, urlparse
 import pytest
 
 import music_app
+from config import Config
 from tests.e2e.support import isolatedLibraryApp, isolatedPostgres
 from music_app.services import (
     cover_provider_apple,
@@ -345,7 +346,8 @@ def test_preloaded_fixture_rebases_persisted_track_and_cover_paths(tmp_path):
 
 def _seed_functional_cover_cache(coverless_rows, existing=None, **options):
     """Runs the seed against a recording connection: the inventory read, the cache entries already
-    there (`existing`), then the cover cache rows it upserts."""
+    there (`existing`, each a payload the seed wrote, or `(payload, False)` for one the app wrote), then
+    the cover cache rows it upserts."""
     statements: list[str] = []
     written: dict[str, dict] = {}
 
@@ -367,7 +369,9 @@ def _seed_functional_cover_cache(coverless_rows, existing=None, **options):
         def execute(statement, params=None):
             statements.append(statement)
             if statement.lstrip().startswith("select cache_key"):
-                return Result([(key, (existing or {})[key]) for key in params[0] if key in (existing or {})])
+                entries = {key: value if isinstance(value, tuple) else (value, True)
+                           for key, value in (existing or {}).items()}
+                return Result([(key, *entries[key]) for key in params[0] if key in entries])
             if params:
                 # The upsert's keys, payloads and expiries.
                 keys, payloads, _expiries = params
@@ -380,25 +384,48 @@ def _seed_functional_cover_cache(coverless_rows, existing=None, **options):
     return seeded, statements, written
 
 
-def test_a_start_leaves_fresh_seeded_misses_and_rewrites_stale_or_real_answers():
+def test_a_start_keeps_fresh_entries_and_rewrites_stale_misses_or_misses_for_another_edge(monkeypatch):
+    from music_app.services import cover_refresh_policy
+
+    monkeypatch.setattr(cover_refresh_policy, "AUTOMATIC_COVER_REPAIR_MIN_EDGE", 2000)
+    miss = isolatedLibraryApp.functional_cover_miss
     keys = [f"fixture artist::naturally coverless {index:02d}::::2026" for index in range(1, 13)]
     now = 100_000.0
-    fresh = {key: {"updated_at": now - 60, "missing": True} for key in keys}
+    fresh = {key: miss(now - 60) for key in keys}
     seeded, statements, written = _seed_functional_cover_cache(_BASELINE_COVERLESS_ROWS, existing=fresh, updated_at=now)
     assert len(seeded) == 12 and written == {}
     # A fresh miss keeps its own seed time, which a reset writes back.
     assert set(seeded.values()) == {now - 60}
     assert not any("insert into" in statement for statement in statements)
 
+    # A case's recorded miss (rememberRecentCoverMissesExcept) and any other fresh answer survive a restart,
+    # and are not the seed's for a reset to write back.
+    recorded = {"updated_at": now - 60, "missing": True, "minimum_cover_edge": 1200, "e2e_rescan_scope": True}
     mixed = {
         **fresh,
-        keys[0]: {"updated_at": now - isolatedLibraryApp.FUNCTIONAL_COVER_MISS_FRESH_SECONDS, "missing": True},
-        keys[1]: {"updated_at": now - 60, "missing": True, "candidates": []},
+        keys[0]: miss(now - isolatedLibraryApp.FUNCTIONAL_COVER_MISS_FRESH_SECONDS),
+        keys[1]: {"updated_at": now - 60, "missing": True},
+        keys[3]: {**miss(now - 60), "minimum_cover_edge": 1200},
+        keys[4]: recorded,
+        keys[5]: {"updated_at": now - 60, "missing": True, "candidates": []},
+        # The app's own miss for an album a case added before a restart: the seed's payload, the app's row.
+        keys[6]: (miss(now - 60), False),
     }
     del mixed[keys[2]]
-    _seeded, _statements, written = _seed_functional_cover_cache(_BASELINE_COVERLESS_ROWS, existing=mixed, updated_at=now)
-    assert set(written) == set(keys[:3])
-    assert all(entry == {"updated_at": now, "missing": True} for entry in written.values())
+    seeded, _statements, written = _seed_functional_cover_cache(_BASELINE_COVERLESS_ROWS, existing=mixed, updated_at=now)
+    assert set(written) == {keys[0], keys[1], keys[2], keys[3], keys[6]}
+    assert all(entry == miss(now) for entry in written.values())
+    assert keys[4] not in seeded and keys[5] not in seeded and len(seeded) == 10
+
+
+def test_seeded_misses_stop_the_automatic_cover_pass_at_its_own_edge(monkeypatch):
+    from music_app.services import cover_refresh_policy
+    from music_app.services.cover_refresh_jobs import _recent_miss
+
+    for edge in (1200, 2000):
+        monkeypatch.setattr(cover_refresh_policy, "AUTOMATIC_COVER_REPAIR_MIN_EDGE", edge)
+        _seeded, _statements, written = _seed_functional_cover_cache(_BASELINE_COVERLESS_ROWS, updated_at=1234.5)
+        assert all(_recent_miss(entry, {"cover_selection_origin": None}, 1300.0) for entry in written.values())
 
 
 _BASELINE_COVERLESS_ROWS = [
@@ -423,7 +450,7 @@ def test_functional_core_seeds_only_the_normal_negative_cover_cache():
     assert statements[1].lstrip().startswith("select cache_key")
     assert "insert into library.cover_provider_cache_entries" in statements[2]
     assert len(written) == 12
-    assert all(entry == {"updated_at": 1234.5, "missing": True} for entry in written.values())
+    assert all(entry == isolatedLibraryApp.functional_cover_miss(1234.5) for entry in written.values())
     assert "mastodon::crack the skye fixture 07::::2009" not in written
     assert "mastodon::crack the skye fixture 08::::2009" not in written
 
@@ -1047,6 +1074,58 @@ def test_isolated_environment_uses_inert_filesystem_paths_and_postgres_selectors
     assert isolatedLibraryApp.os.environ["LASTFM_USERNAME"] == ""
     for seam_id in isolatedLibraryApp._REQUIRED_POSTGRES_SEAMS:
         assert isolatedLibraryApp.os.environ[f"ALBUM_HAVEN_PERSISTENCE_{seam_id.upper()}"] == "postgres"
+
+
+def test_isolated_environment_keeps_artist_website_and_genius_discovery_on_the_fixture_host(tmp_path, monkeypatch):
+    # FTC-TAGS-026P: the artist-website step called musicbrainz.org and bing.com directly, so an E2E save
+    # waited up to its 8 s limit on the public internet instead of the provider fixture.
+    _preserve_isolated_environment(monkeypatch)
+    monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)
+    isolatedLibraryApp.configure_isolated_environment(
+        tmp_path, "postgresql://album_haven_app@localhost/album_haven_fake_e2e", 4175,
+    )
+    monkeypatch.setattr(Config, "MUSICBRAINZ_BASE_URL", os.environ["MUSICBRAINZ_BASE_URL"].strip().rstrip("/"))
+    monkeypatch.setattr(Config, "BING_SEARCH_BASE_URL", os.environ["BING_SEARCH_BASE_URL"].strip())
+    monkeypatch.setattr(Config, "DUCKDUCKGO_SEARCH_BASE_URL", os.environ["DUCKDUCKGO_SEARCH_BASE_URL"].strip())
+    requested: list[str] = []
+    matched_artist = {"artists": [{"id": "fixture-artist-id", "name": "Fixture Artist"}]}
+
+    def http_get_json(url, *_args, **_kwargs):
+        requested.append(url)
+        if "/artist/fixture-artist-id" in url:
+            return {"relations": [{"type": "official homepage", "url": {"resource": "https://fixture-artist.example/"}}]}
+        return matched_artist
+
+    def http_get_text(url, *_args, **_kwargs):
+        requested.append(url)
+        return None
+
+    def search(artist):
+        return cover_provider_fallback_web.search_artist_website_candidates(
+            artist, "Fixture Album", None, 2001, "album-haven-test",
+            http_get_text=http_get_text,
+            http_get_json=http_get_json,
+            extract_meta_content=lambda *_args, **_kwargs: "",
+            match_score=lambda *_args, **_kwargs: 0.0,
+            parse_year=lambda _value: None,
+            probe_match_candidates=lambda *_args, **_kwargs: [],
+            log_event=None,
+        )
+
+    search("Fixture Artist")
+    matched_artist = {"artists": []}
+    search("Fixture Artist")
+    cover_provider_fallback_web.discover_genius_album_urls_via_web_search(
+        "Fixture Artist", "Fixture Album", None, 2001, "album-haven-test", http_get_text=http_get_text,
+    )
+
+    assert {urlparse(url).netloc for url in requested} == {"127.0.0.1:4175"}
+    assert {urlparse(url).path for url in requested} == {
+        "/musicbrainz/artist/",
+        "/musicbrainz/artist/fixture-artist-id",
+        "/bing-search",
+        "/duckduckgo-search",
+    }
 
 
 def test_isolated_environment_keeps_seeded_cover_misses_active_for_unrelated_scan_scenarios(
@@ -4927,7 +5006,7 @@ def test_provider_fixture_mode_change_invalidates_the_scenario_cover_cache(tmp_p
         assert statements[2].startswith("select cache_key from library.cover_provider_cache_entries")
         assert statements[3] == isolatedLibraryApp._WRITE_FUNCTIONAL_COVER_MISSES_SQL
         assert statements[4].startswith("select cache_key, payload::text")
-        assert written == [{"seeded::miss::::2026": {"updated_at": 1.5, "missing": True}}]
+        assert written == [{"seeded::miss::::2026": isolatedLibraryApp.functional_cover_miss(1.5)}]
         # A seeded key a case's rescan scope still holds (its row survives the delete) is left alone.
         statements.clear()
         scope_holds_seeded_key["on"] = True

@@ -7,6 +7,16 @@ export function isRetryableStatusProbeError(error) {
   return /(?:\b(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|EPIPE)\b|socket hang up)/iu.test(message);
 }
 
+// expect.poll prints `message` as given: a function's source took the place of the last status it was
+// meant to show (FTC-ALBUM-DETAILS-023). The status is read when the poll fails and added to its error.
+async function pollUntilFalseWithLastStatus(poll, options, describeLastState) {
+  try {
+    await expect.poll(poll, options).toBe(false);
+  } catch (error) {
+    throw new Error(`${error.message}\n${describeLastState()}`, { cause: error });
+  }
+}
+
 export class AppBarActions {
   constructor(appBar) {
     this.appBar = appBar;
@@ -150,7 +160,7 @@ export class AppBarActions {
   async waitForIncrementalScanComplete(options = {}) {
     const timeout = options.timeout || 120000;
     let lastStatus = null;
-    await expect.poll(async () => {
+    await pollUntilFalseWithLastStatus(async () => {
       let response;
       try {
         response = await authenticatedPageGet(this.appBar.page, '/status');
@@ -178,13 +188,10 @@ export class AppBarActions {
       }
       return scanBusy;
     }, {
-      message: () => (
-        'Expected the production incremental scan and relation projection to complete. '
-        + `Last status: ${JSON.stringify(lastStatus)}`
-      ),
+      message: 'Expected the production incremental scan and relation projection to complete.',
       timeout,
       intervals: [250, 500, 1000],
-    }).toBe(false);
+    }, () => `Last status: ${JSON.stringify(lastStatus)}`);
     return lastStatus;
   }
 
@@ -233,7 +240,7 @@ export class AppBarActions {
     const { page } = this.appBar;
     let lastStatus = null;
     let activeLookups = null;
-    await expect.poll(async () => {
+    await pollUntilFalseWithLastStatus(async () => {
       let response;
       try {
         response = await authenticatedPageGet(page, '/status');
@@ -270,13 +277,10 @@ export class AppBarActions {
       activeLookups = Number((await lookups.json()).active_count);
       return activeLookups !== 0;
     }, {
-      message: () => (
-        'Expected the production scan and automatic cover refresh to become idle. '
-        + `Last status: ${JSON.stringify(lastStatus)}; active Cover Lookup tasks: ${activeLookups}`
-      ),
+      message: 'Expected the production scan and automatic cover refresh to become idle.',
       timeout: options.timeout || 120000,
       intervals: [500, 1000, 2000],
-    }).toBe(false);
+    }, () => `Last status: ${JSON.stringify(lastStatus)}; active Cover Lookup tasks: ${activeLookups}`);
     return lastStatus;
   }
 

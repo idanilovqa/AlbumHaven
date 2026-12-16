@@ -3,7 +3,7 @@ const { test, expect } = require('@playwright/test');
 
 const staticRoot = path.resolve(__dirname, '../../music_app/static');
 
-// INT-040 (owner, 11-08 evening): Compact and Large cover pin the source badges inside the art's bottom-left corner
+// INT-040 (owner, 12-14): Compact and Large cover pin the source badges inside the art's top-left corner
 // (Compact smaller and never expanding); Centered cover keeps them beside the art and a tap expands one over the
 // art to its right. Every badge looks like the Gallery's: the source color outlines it and draws its glyph.
 for (const width of [320, 390]) for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
@@ -75,8 +75,8 @@ for (const width of [320, 390]) for (const layout of ['classic_bar', 'stacked_ba
     const size = layout === 'stacked_bar' ? 22 : 28;
     for (const box of [hoardBox, arrivalsBox]) {
       expect(Math.round(box.width)).toBe(size);
-      expect(artBox.y + artBox.height - (box.y + box.height)).toBeGreaterThanOrEqual(4);
-      expect(artBox.y + artBox.height - (box.y + box.height)).toBeLessThanOrEqual(10);
+      expect(box.y - artBox.y).toBeGreaterThanOrEqual(4);
+      expect(box.y - artBox.y).toBeLessThanOrEqual(10);
     }
     expect(hoardBox.x - artBox.x).toBeGreaterThanOrEqual(4);
     expect(hoardBox.x - artBox.x).toBeLessThanOrEqual(10);

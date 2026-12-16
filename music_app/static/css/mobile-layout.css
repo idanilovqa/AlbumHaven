@@ -322,14 +322,14 @@
   .mobile-page-header[data-inline-album-layout="true"][data-album-identity-in-body="true"] { visibility: hidden; pointer-events: none; }
   .mobile-album-overview { flex: 0 0 auto; display: grid; align-items: start; gap: 12px; min-width: 0; width: 100%; }
   .mobile-album-overview__rail { grid-column: 1; grid-row: 1; align-self: start; display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 32px; }
-  /* INT-040 (owner, 11-08 evening): Compact and Large cover pin the badges inside the art's bottom-left corner
-     (Compact smaller, and they never expand); Centered cover keeps them beside the art under Back, and a tapped
-     badge expands over the art to its right. */
+  /* INT-040 (owner, 12-14, replacing 11-08's bottom-left): Compact and Large cover pin the badges inside the art's
+     top-left corner, as the web does (Compact smaller, and they never expand); Centered cover keeps them beside the
+     art under Back, and a tapped badge expands over the art to its right. */
   #track-modal.is-mobile-page .track-modal-cover-shell > .album-details-cover-source-markers {
-    position: absolute; left: 8px; bottom: 8px; z-index: 2; display: flex; gap: 6px; min-height: 0; margin: 0;
+    position: absolute; left: 8px; top: 8px; z-index: 2; display: flex; gap: 6px; min-height: 0; margin: 0;
   }
   #track-modal.is-mobile-page[data-mobile-album-layout="stacked_bar"] .track-modal-cover-shell > .album-details-cover-source-markers {
-    left: 5px; bottom: 5px; gap: 4px;
+    left: 5px; top: 5px; gap: 4px;
   }
   .album-details-cover-source-markers[hidden] { display: none; }
   #track-modal.is-mobile-page[data-mobile-album-layout="stacked_bar"] .album-details-cover-source-markers .small-alert--badge { width: 22px; height: 22px; }

@@ -7,7 +7,7 @@ import { writeOwnedSourceAlbum } from '../helpers/librarySourceAlbums.js';
 // Owner (INT-020, INT-040, UI-1, SOURCE-01, SOURCE-02, COVER-SOURCE-BADGE-CENTERED, SOURCE-MARKER-HOVER-SMOOTH):
 // an album from the Hoard or New Arrivals shows its source marker on the Album Details artwork as the Gallery
 // card's badge (same size, roundness, border, glyph and colour), and the marker widens smoothly to its name on
-// hover or keyboard focus without a grey background; on a phone it sits at the artwork's bottom-left and a tap
+// hover or keyboard focus without a grey background; on a phone it sits at the artwork's top-left and a tap
 // expands it without moving the title or the track table.
 // Enough tracks for Album Details to scroll under its sticky header.
 // Enough tracks that the Album Details track list scrolls at 1440 x 960 (16 rows fill it exactly), for SOURCE-01.
@@ -86,7 +86,7 @@ test('FTC-SOURCE-MARKERS-001 Hoard and New Arrivals markers in Album Details are
       });
     }
 
-    await stepLogger.step('Phone: markers sit at the artwork bottom-left as the card badges and a tap moves nothing', async () => {
+    await stepLogger.step('Phone: markers sit at the artwork top-left as the card badges and a tap moves nothing', async () => {
       const phone = await freshBrowserSession.create({ phone: true });
       const phoneMarkers = new AlbumSourceMarkers(phone.page);
       for (const source of SOURCES) {
@@ -103,8 +103,8 @@ test('FTC-SOURCE-MARKERS-001 Hoard and New Arrivals markers in Album Details are
         const box = await phoneMarkers.readBox(marker);
         expect(box.left - art.left, `${source.name}: the marker sits at the artwork's left edge`).toBeGreaterThanOrEqual(0);
         expect(box.left - art.left, `${source.name}: the marker sits at the artwork's left edge`).toBeLessThanOrEqual(12);
-        expect(art.bottom - box.bottom, `${source.name}: the marker sits at the artwork's bottom edge`).toBeGreaterThanOrEqual(0);
-        expect(art.bottom - box.bottom, `${source.name}: the marker sits at the artwork's bottom edge`).toBeLessThanOrEqual(12);
+        expect(box.top - art.top, `${source.name}: the marker sits at the artwork's top edge`).toBeGreaterThanOrEqual(0);
+        expect(box.top - art.top, `${source.name}: the marker sits at the artwork's top edge`).toBeLessThanOrEqual(12);
         const table = await phoneMarkers.readBox(phoneMarkers.detailsTrackTable);
         const heading = await phoneMarkers.readBox(phoneMarkers.detailsHeading);
         await marker.tap();

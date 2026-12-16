@@ -69950,7 +69950,17 @@ async function handleUtilityBootstrapClick(event) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
-    }).finally(() => loadCoverLookupTasks({ toast: false, mergeFirstPage: true }));
+    }).then(async (response) => {
+      if (response.status !== 409) return;
+      const answer = await response.json().catch(() => null);
+      if (answer?.code !== 'cover_lookup_task_finished' || !answer.task) return;
+      // The search ended before the cancel reached it: the row shows how it ended, not "Canceling...".
+      state.coverLookup.tasks = (state.coverLookup.tasks || []).map((task) => (
+        String(task?.id || '') === String(taskId) ? { ...task, ...answer.task } : task
+      ));
+      renderCoverLookupDrawer();
+      showToast('This search had already finished.', 'info', 2800);
+    }).catch(() => {}).finally(() => loadCoverLookupTasks({ toast: false, mergeFirstPage: true }));
     return;
   }
 

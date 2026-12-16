@@ -75,6 +75,7 @@ from music_app.services.cover_lookup_tasks import (
     bind_cover_lookup_task_to_album,
     is_terminal_cover_lookup_task,
     STALE_COVER_LOOKUP_TIMEOUT,
+    COVER_LOOKUP_ALREADY_FINISHED,
     cancel_cover_lookup_task_payload,
     count_cover_lookup_task_notifications,
     cover_lookup_result,
@@ -1648,9 +1649,16 @@ async def utilities_cover_lookup_start(request: Request) -> JSONResponse:
 
 @router.post("/utilities/cover-lookup/task/{task_id}/cancel")
 def utilities_cover_lookup_cancel(request: Request, task_id: str) -> JSONResponse:
-    task_payload = cancel_cover_lookup_task_payload(task_id, config=_app_config(request))
+    outcome, task_payload = cancel_cover_lookup_task_payload(task_id, config=_app_config(request))
     if task_payload is None:
         return _json_response(_task_not_found_response("Lookup task"))
+    if outcome == COVER_LOOKUP_ALREADY_FINISHED:
+        # Nothing was canceled: the search ended first, and the task is shown as it ended.
+        return JSONResponse(
+            {"ok": False, "code": "cover_lookup_task_finished", "error": "This search had already finished.",
+             "task": task_payload},
+            status_code=409,
+        )
     return JSONResponse({"ok": True, "task": task_payload})
 
 

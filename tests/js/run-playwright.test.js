@@ -4017,7 +4017,7 @@ test('stopManagedIsolatedApp stops a started app cleanly, with one process snaps
   const portsStarted = [];
   let releasePorts;
   const bothStarted = new Promise((resolve) => { releasePorts = resolve; });
-  await _private.stopManagedIsolatedApp(child, [4322, 4324], {
+  const stop = await _private.stopManagedIsolatedApp(child, [4322, 4324], {
     async fetchHttpResponseCompleteFn(url, options) {
       requests.push({ url, method: options.method, body: JSON.parse(options.body) });
       child.exitCode = 0;
@@ -4042,8 +4042,12 @@ test('stopManagedIsolatedApp stops a started app cleanly, with one process snaps
     url: 'http://127.0.0.1:4324/app-fixture/control', method: 'POST', body: { action: 'shutdown' },
   }]);
   assert.deepEqual(portsStarted, [4322, 4324]);
+  assert.equal(stop, 'clean');
   assert.equal(timings.length, 1);
-  assert.equal(JSON.parse(timings[0].replace('[managed-app-stop-timing] ', '')).stop, 'clean');
+  const timing = JSON.parse(timings[0].replace('[managed-app-stop-timing] ', ''));
+  assert.equal(timing.stop, 'clean');
+  assert.deepEqual(Object.keys(timing), ['stop', 'processesMs', 'exitMs', 'snapshotMs', 'portsMs']);
+  assert.equal(timing.exitMs + timing.snapshotMs, timing.processesMs);
 });
 
 test('stopManagedIsolatedApp stops a clean exit\'s surviving descendants, never a later process on its PID', async () => {
@@ -5439,6 +5443,35 @@ test('preloaded managed attempts release only database ownership after proven sh
     async stopManagedIsolatedAppFn() { throw new Error('shutdown unproven'); },
   }), /shutdown unproven/);
   assert.deepEqual(events, []);
+});
+
+test('a preloaded attempt skips the lock-only cleanup only after a clean stop that exited 0', async () => {
+  const attemptWith = async (stop, exitCode) => {
+    const events = [];
+    const child = createFakeChildProcess(5960);
+    const result = await _private.runManagedPlaywrightAttempt({
+      passthroughArgv: ['test'], childEnv: {}, runTimeoutMs: 1000,
+      managesScanApp: false, managesIsolatedApp: true, preservesPreloadedDatabase: true,
+      servesRealApp: false, supportAppPort: 4325, realAppPort: 5001, managedPorts: [],
+      ownedIsolatedTempRoot: '', isHeadless: true, browserName: 'chromium',
+      async startManagedIsolatedAppFn() { return child; },
+      async runPlaywrightProcessFn() { return { exitCode: 0, lifecycle: {} }; },
+      async stopManagedIsolatedAppFn() { child.exitCode = exitCode; events.push('stopped'); return stop; },
+      cleanupIsolatedLibraryDatabaseFn(_env, options) { assert.equal(options.lockOnly, true); events.push('lock-only'); },
+      cleanupIsolatedE2ETempRootsFn() { events.push('temp'); return []; },
+      reportManagedPortOwnersFn() { return []; },
+    });
+    return { events, cleanup: result.lifecycle.fakeDatabaseCleanup };
+  };
+  assert.deepEqual(await attemptWith('clean', 0), {
+    events: ['stopped', 'temp'],
+    cleanup: { status: 'not-required', error: null, mode: 'lock-only' },
+  });
+  for (const [stop, exitCode] of [['clean', 1], ['clean-with-survivors', 0], ['forced', 0], ['forced', null]]) {
+    const { events, cleanup } = await attemptWith(stop, exitCode);
+    assert.deepEqual(events, ['stopped', 'lock-only', 'temp'], `${stop} exiting ${exitCode}`);
+    assert.equal(cleanup.status, 'completed');
+  }
 });
 
 test('lock-only cleanup command retains the validated scoped database environment', () => {

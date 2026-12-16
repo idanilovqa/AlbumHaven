@@ -1691,13 +1691,15 @@ async function stopManagedIsolatedApp(child, ports, options = {}) {
   const timingWriteFn = options.timingWriteFn || ((line) => process.stdout.write(line));
   const uniquePorts = [...new Set(Array.isArray(ports) ? ports : [])];
   let stop = 'aborted-startup';
+  let exitedAt = null;
   if (!expectedCreationIdentity) {
     await (options.abortManagedIsolatedAppStartupFn || abortManagedIsolatedAppStartup)(child, options);
   } else if (await (options.requestManagedIsolatedAppShutdownFn || requestManagedIsolatedAppShutdown)(
     child, Number(uniquePorts[1]), options,
   )) {
     stop = 'clean';
-    const survivors = survivingManagedIsolatedAppProcesses(child, Date.now(), options);
+    exitedAt = Date.now();
+    const survivors = survivingManagedIsolatedAppProcesses(child, exitedAt, options);
     if (survivors.length) {
       stop = 'clean-with-survivors';
       for (const survivor of survivors) {
@@ -1738,11 +1740,15 @@ async function stopManagedIsolatedApp(child, ports, options = {}) {
   })));
   const unreleased = uniquePorts.find((_port, index) => !released[index]);
   timingWriteFn(`[managed-app-stop-timing] ${JSON.stringify({
-    stop, processesMs: processesStoppedAt - startedAt, portsMs: Date.now() - processesStoppedAt,
+    stop,
+    processesMs: processesStoppedAt - startedAt,
+    ...(exitedAt === null ? {} : { exitMs: exitedAt - startedAt, snapshotMs: processesStoppedAt - exitedAt }),
+    portsMs: Date.now() - processesStoppedAt,
   })}\n`);
   if (unreleased !== undefined) {
     throw new Error(`Managed isolated app port ${unreleased} was not reusable after teardown.`);
   }
+  return stop;
 }
 
 function retryTransientControlFileOperation(operation, options = {}) {
@@ -3823,6 +3829,7 @@ async function runManagedPlaywrightAttempt(options = {}) {
   } finally {
     let scanCleanupError = null;
     let isolatedCleanupError = null;
+    let cleanAppExit = false;
     let restartControllerCleanupError = null;
     let databaseCleanupError = null;
     if (managedIsolatedRestartController) {
@@ -3847,7 +3854,9 @@ async function runManagedPlaywrightAttempt(options = {}) {
     }
     if (managedIsolatedChild) {
       try {
-        await stopManagedIsolatedAppFn(managedIsolatedChild, managedPorts);
+        // An app that stopped cleanly and exited 0 has released its database lock and closed its sessions itself.
+        cleanAppExit = await stopManagedIsolatedAppFn(managedIsolatedChild, managedPorts) === 'clean'
+          && managedIsolatedChild.exitCode === 0;
         managedAttempt.isolatedAppCleanup.status = 'completed';
       } catch (error) {
         managedAttempt.isolatedAppCleanup.status = 'failed';
@@ -3869,7 +3878,12 @@ async function runManagedPlaywrightAttempt(options = {}) {
       || attemptError?.exitCode === PROCESS_CLEANUP_FAILURE_EXIT_CODE
       || (result?.lifecycle || attemptError?.lifecycle)?.exitReason === 'owned-process-cleanup-error',
     );
-    if (managedIsolatedAppStarted && !processCleanupUnproven) {
+    if (managedIsolatedAppStarted && !processCleanupUnproven && preservesPreloadedDatabase && cleanAppExit) {
+      // The lock-only cleanup only releases the lock and ends the sessions of an app that did not stop itself.
+      const lifecycle = result?.lifecycle || attemptError?.lifecycle || {};
+      console.log(`[managed-app-cleanup-timing] ${JSON.stringify({ mode: 'lock-only', skipped: 'clean-exit' })}`);
+      lifecycle.fakeDatabaseCleanup = { status: 'not-required', error: null, mode: 'lock-only' };
+    } else if (managedIsolatedAppStarted && !processCleanupUnproven) {
       const lifecycle = result?.lifecycle || attemptError?.lifecycle || {};
       const cleanupMode = preservesPreloadedDatabase ? { mode: 'lock-only' } : {};
       const cleanupStartedAt = Date.now();

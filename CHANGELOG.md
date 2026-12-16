@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.116 - 2026-12-15
+
+- The Android app no longer keeps showing the previous build's pages after a deploy. It still opens its saved copy at once, but when the server's first data names a newer build, the app drops pages saved under older builds and reloads the screen once from the server, which saves the new page. Before, the Home page the app opens on a start was replaced only once it was a week old, so a deploy could stay invisible in the app for up to seven days, even after force-stopping it.
+
 ## 0.12.115 - 2026-12-15
 
 - On a phone, the Hoard and New Arrival badges on Album Details sit on the cover's top-left corner, as they do on the web, instead of its bottom-left.

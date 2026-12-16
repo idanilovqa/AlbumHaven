@@ -247,7 +247,9 @@ def test_an_untagged_track_beside_a_tagged_disc_is_disc_0_compared_with_the_next
     assert repository.refresh(observed_at=NOW) == 1
 
     assert [(row["field"], row["disc_number"], row["track_number"], row["proposed_value"], row["state"])
-            for row in repository.album_rows(album_key="rel-cedar")] == [("title", 0, 1, "Score One", "applied")]
+            for row in repository.album_rows(album_key="rel-cedar")] == [
+                # The untagged track is on the release's second disc (owner, 2026-12-15: disc numbers applied).
+                ("disc_number", 0, 1, "2", "applied"), ("title", 0, 1, "Score One", "applied")]
     with isolatedPostgres._connect(setup_url) as connection:
         shown = {row["track_key"]: row["corrected_title"] for row in connection.execute(
             "select track_key, corrected_title from library.local_tracks where track_key like 'rel-cedar-%'")}
@@ -1108,7 +1110,7 @@ def test_a_flat_album_of_a_two_disc_release_stores_disc_numbers_track_numbers_an
         connection.execute("update integration.musicbrainz_releases set media = %s,"
                            " refreshed_at = refreshed_at + interval '1 minute' where mbid = %s", (json.dumps(media), RELEASE))
         connection.execute("update library.local_album_musicbrainz_releases set match_quality = 'reordered',"
-                           " track_pairing = %s where album_key = 'rel-cedar'",
+                           " track_order_differs = true, track_pairing = %s where album_key = 'rel-cedar'",
                            (json.dumps([{"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 1},
                                        {"disc_number": 1, "track_number": 2, "release_disc": 2, "release_position": 1}]),))
     repository.refresh(observed_at=NOW)
@@ -1141,8 +1143,9 @@ def test_a_title_and_its_credit_row_are_decided_each_on_its_own(monkeypatch):
               "current_value": "Amberline", "proposed_value": "Amberline & Guest Singer"}
 
     assert service.decide_rows(action="approve", section="review", rows=[title], actor_account_id=None) == 1
-    assert track_two() == {"title": "approved", "artist": "pending"}
+    # An approved row reads as applied in the album's rows (its write waits for Bulk Correction).
+    assert track_two() == {"title": "applied", "artist": "pending"}
     assert service.decide_rows(action="undo", section="review", rows=[artist], actor_account_id=None) == 1
-    assert track_two() == {"title": "approved", "artist": "undone"}
+    assert track_two() == {"title": "applied", "artist": "undone"}
     assert service.decide_rows(action="undo", section="review", rows=[title], actor_account_id=None) == 1
     assert track_two() == {"title": "undone", "artist": "undone"}

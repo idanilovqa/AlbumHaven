@@ -671,7 +671,7 @@ function renderSidebar() {
     applySidebarSelectionMarkup(el, sidebarRenderOptions);
   } else {
     const focusIdentity = captureSidebarFocus(el);
-    el.innerHTML = buildSidebarHtml(v, sidebarArtists, sidebarRenderOptions);
+    renderSidebarListMarkup(el, v, sidebarArtists, sidebarRenderOptions);
     el.dataset.sidebarStructureSignature = structureSignature;
     restoreSidebarFocus(el, focusIdentity);
   }

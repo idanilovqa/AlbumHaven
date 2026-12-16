@@ -301,6 +301,22 @@ test('background refresh replays an automatic search without narrowing it to the
   assert.equal(requestedViews[1].selected_artist, 'ДДТ');
 });
 
+// FTC-TAGS-043: a refresh that does not preserve scroll swaps the gallery for the library loader until its
+// payload arrives; a pending tag edit settling in the background refreshes in place, so the gallery stays shown.
+test('an in-place background refresh keeps the gallery shown while it loads; a plain one shows the loader', async () => {
+  for (const [options, expectedTransition] of [[{ preserveScroll: true }, false], [undefined, true]]) {
+    const { context, calls, pendingRequests } = createContext();
+    context.state.view = { ...context.state.view, selected_artist: 'E2E Rarity Artist' };
+    const refresh = context.refreshCurrentViewAfterBackgroundCompletion(options);
+    for (let attempt = 0; attempt < 5 && !pendingRequests.length; attempt += 1) await flushMicrotasks();
+    assert.equal(pendingRequests.length, 1);
+    assert.equal(Boolean(context.state.ui.pendingViewTransition), expectedTransition, JSON.stringify(options));
+    assert.equal(calls.renderLibraryLoader.some((payload) => payload?.transition_in_progress === true), expectedTransition);
+    pendingRequests[0].resolveWith({ artist_groups: [{ artist: 'E2E Rarity Artist', albums: [{ key: 'album' }] }] });
+    await refresh;
+  }
+});
+
 test('post-scan search refresh rejects a transient active-scan snapshot', async () => {
   const { context, calls, pendingRequests } = createSearchOwnerContext();
   const scheduledRetries = [];

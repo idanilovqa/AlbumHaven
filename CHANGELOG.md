@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.12.114 - 2026-12-15
+## 0.12.123 - 2026-12-16
 
-- The Artist Tree no longer recounts the whole library when it loads while the library is being updated. After an edit or scan, and while the artist relations rebuild after start-up, the tree used to count every file's albums again for each request (about 2 seconds on a library of about 15,000 albums, longer on larger ones), which slowed the gallery opened at the same time. It now shows the same tree as the gallery's own published copy, which is brought up to date as soon as the update is published. A library whose gallery has never been published asks again until it is ready.
+- The Artist Tree no longer recounts the whole library when it loads while the library is being updated. After an edit or scan, and while the artist relations rebuild after start-up, the tree used to count every file's albums again for each request (about 2 seconds on a library of about 15,000 albums, longer on larger ones), which slowed the gallery opened at the same time. It now shows the same tree as the gallery's own published copy, which is brought up to date as soon as the update is published. A library whose gallery has never been published asks again until it is ready. The All artists row at the top of the tree now stays in place while the artists below it change, so a click on it is never lost while the tree fills in or scrolls.
 
 ## 0.12.106 - 2026-12-15
 

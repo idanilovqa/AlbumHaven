@@ -688,6 +688,10 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
     local_tracks = [track for track in local_album.get("tracks") or [] if isinstance(track, dict)]
     remote_tracks = [track for track in remote.get("tracks") or [] if isinstance(track, dict)]
     remote_count = len(remote_tracks) or int(remote.get("track_count") or 0)
+    if len(local_tracks) == 1 and local_tracks[0].get("image") and remote_count != 1:
+        # The whole disc in one image file: its songs have no files to compare, so the
+        # tracklist neither agrees nor differs; the title and the year decide.
+        return signals
     if local_tracks and remote_count and abs(len(local_tracks) - remote_count) <= 1:
         signals.add("track_count")
     if local_tracks and remote_tracks:
@@ -703,7 +707,9 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
         shared = [forms for forms, track in zip(local_forms, local_tracks) if forms and (
             forms & remote_by_title.keys() or _starts_remote_title(track.get("title"), remote_compacts)
             or any(greeklish_same(track.get("title"), title) for title in greek)
-            or any(_misspelt_with_its_length(track, remote) for remote in remote_tracks))]
+            or any(_misspelt_with_its_length(track, remote) for remote in remote_tracks)
+            or any(medley_agrees(track.get("title"), remote.get("title"), _track_title_forms)
+                   for remote in remote_tracks if _MEDLEY_PARTS.search(str(remote.get("title") or ""))))]
         shorter = min(len(local_titles), len(remote_tracks))
         # Most local titles, or (MusicBrainz listing fewer tracks, Karma's cassette)
         # nearly all of the shorter list from four tracks.
@@ -730,8 +736,11 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
                 pairs = [(float(track.get("duration_seconds") or 0),
                           float(remote_by_title[next(iter(forms & remote_by_title.keys()))].get("length") or 0) / 1000)
                          for track, forms in zip(local_tracks, local_forms) if forms & remote_by_title.keys()]
+                # A matching total speaks only where the names do not differ: most agree, or
+                # they cannot be compared (placeholders, another script).
                 if len(pairs) >= 3 and all(abs(a - b) <= 3 for a, b in pairs) \
-                        or abs(sum(local_lengths) - sum(remote_lengths)) <= 0.02 * sum(remote_lengths):
+                        or abs(sum(local_lengths) - sum(remote_lengths)) <= 0.02 * sum(remote_lengths) \
+                        and (len(shared) >= 0.5 * len(local_tracks) or _titles_unusable(local_tracks, remote_tracks)):
                     signals.add("durations")
         if "track_count" not in signals and _incomplete(local_tracks, remote_tracks):
             signals |= {"incomplete", "track_list", "durations"}
@@ -746,9 +755,10 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
             signals |= {"incomplete", "track_list", "durations"}
         if "track_list" not in signals and _every_position_fits(local_tracks, remote_tracks):
             if sum(bool(near_title(GUEST.sub("", str(local.get("title") or "")), remote.get("title")))
+                   or _same_movement(local.get("title"), remote.get("title"), works)
                    for local, remote in zip(local_tracks, remote_tracks)) >= 0.9 * len(local_tracks):
-                # Wider title forms (a suite or work prefix, a guest, a dropped "The") where every
-                # length agrees in place.
+                # Wider title forms (a suite or work prefix, a guest, a dropped "The", a movement's
+                # act and number written another way) where every length agrees in place.
                 signals.add("track_list")
             elif len(local_tracks) >= _LENGTHS_ONLY_TRACKS and _titles_unusable(local_tracks, remote_tracks):
                 # Names that cannot be compared (placeholders, another script) leave the
@@ -757,6 +767,21 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
         if not signals & {"track_list", "durations"}:
             signals.add("tracks_differ")
     return signals
+
+
+# A movement's numbering, written either way: "ACT 2: 10.", "Act II, no. 10.", "4b.", "a.".
+_NUMBERING_WORD = re.compile(r"^(?:\d+[a-z]?|(?=[ivxlc])c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})|act|no|nr|op|[a-z])$")
+
+
+def _same_movement(local: object, remote: object, works: frozenset[str]) -> bool:
+    """A ballet's or opera's numbered movement under either numbering, its work title aside: the
+    shorter name's words are all in the longer one, a word a typo off at most."""
+    def words(title: object) -> set[str]:
+        return {word for word in fold(without_work(title, works) or title).split() if not _NUMBERING_WORD.match(word)}
+
+    shorter, longer = sorted((words(local), words(remote)), key=len)
+    return bool(shorter) and all(word in longer or any(_within_typo_distance(word, other) for other in longer)
+                                 for word in shorter)
 
 
 # Most of an edition, in order, is an incomplete copy of it.
@@ -841,6 +866,37 @@ def _misspelt_with_its_length(local: dict[str, object], remote: dict[str, object
     seconds, length = float(local.get("duration_seconds") or 0), float(remote.get("length") or 0) / 1000
     return bool(seconds and length) and abs(seconds - length) <= 3 and _within_typo_distance(
         _compact(fold(local.get("title"))), _compact(fold(remote.get("title"))))
+
+
+# A medley's parts: "Main Title / Harbour Lights". One named by one of its songs has at most
+# this many parts; its parts run together agree from this many letters at this similarity (a few
+# typos in a long run of cue names).
+_MEDLEY_PARTS = re.compile(r"\s+/\s+")
+_MEDLEY_PART_LIMIT = 3
+_MEDLEY_RUN_LETTERS = 20
+_MEDLEY_RUN_SIMILARITY = 0.9
+
+
+def medley_agrees(local: object, remote: object, forms) -> bool:
+    """A medley ("Main Title / Harbour Lights") agrees with a file naming one song of a short
+    medley, or a run of two or more of its parts, slashes kept or dropped, with a few typos."""
+    parts = [part for part in _MEDLEY_PARTS.split(str(remote or "")) if part.strip()]
+    if len(parts) < 2:
+        return False
+    local_parts = [part for part in _MEDLEY_PARTS.split(str(local or "")) if part.strip()]
+    if len(local_parts) == 1 and len(parts) <= _MEDLEY_PART_LIMIT \
+            and any(forms(local) & forms(part) for part in parts):
+        return True
+    if len(local_parts) >= 2 and any(
+            all(forms(mine) & forms(theirs) for mine, theirs in zip(local_parts, parts[start:]))
+            for start in range(len(parts) - len(local_parts) + 1)):
+        return True
+    compact = _compact(fold(" ".join(local_parts)))
+    if len(compact) < _MEDLEY_RUN_LETTERS:
+        return False
+    return any(SequenceMatcher(None, compact, _compact(fold(" ".join(parts[start:end])))).ratio()
+               >= _MEDLEY_RUN_SIMILARITY
+               for start in range(len(parts)) for end in range(start + 2, len(parts) + 1))
 
 
 def album_level(title: str | None, signals: set[str]) -> str | None:

@@ -207,16 +207,21 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
               select json_agg(json_build_object(
                        'id', tracks.id, 'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
                        'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,
-                       'artist', track_artists.name, 'folder', track_files.folder)
+                       'artist', track_artists.name, 'folder', track_files.folder,
+                       'image', coalesce(track_files.image, false))
                        order by nullif(tracks.disc_number, 0) nulls last, tracks.track_number, tracks.title) as tracks
               from library.local_tracks tracks
               left join library.local_artists track_artists
                 on track_artists.library_id = tracks.library_id and track_artists.id = tracks.artist_id
               -- The song's folder under its library root (LOCAL EXTRAS groups by it); never a full path.
+              -- A whole-disc image: a CUE sheet's source or a ".iso" rip.
               left join lateral (
                 select coalesce(nullif(regexp_replace(substr(replace(files.private_path, chr(92), '/'),
                                                     char_length(rtrim(replace(roots.root_path, chr(92), '/'), '/')) + 2),
-                                             '/?[^/]*$', ''), ''), '.') as folder
+                                             '/?[^/]*$', ''), ''), '.') as folder,
+                       files.private_path ~* '[.]iso([.][[:alnum:]]+)?$' or exists (
+                         select 1 from library.cue_media_sources sources
+                         where sources.library_id = tracks.library_id and sources.private_path = files.private_path) as image
                 from library.local_track_files files
                 join library.library_roots roots on roots.id = files.library_root_id
                 where files.track_id = tracks.id and files.scan_cache_stale is false

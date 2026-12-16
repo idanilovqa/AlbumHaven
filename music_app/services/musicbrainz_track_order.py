@@ -39,6 +39,7 @@ from music_app.services.musicbrainz_evidence import (
     greeklish_same,
     _remote_title_forms,
     loosely_same_song,
+    medley_agrees,
     near_title,
     part_numbers,
     title_share,
@@ -59,8 +60,8 @@ _LOOSE_TITLE_SHARE = 0.6
 
 
 def same_track_title(local: object, remote: object, works: frozenset[str] = frozenset()) -> bool:
-    """The matcher's own track-title agreement: brackets, spacing, ID3v1 truncation and a work
-    title several tracks share (``works``) aside."""
+    """The matcher's own track-title agreement: brackets, spacing, ID3v1 truncation, a work
+    title several tracks share (``works``) and a medley's slashes aside."""
     def forms(title: object) -> set[str]:
         return _track_title_forms(title) | _track_title_forms(without_work(title, works))
 
@@ -70,12 +71,15 @@ def same_track_title(local: object, remote: object, works: frozenset[str] = froz
         return False
     folded, remote_folded = fold(local), fold(remote)
     compact, remote_compact = _compact(folded), _compact(remote_folded)
-    return bool(forms(local) & (forms(remote) | _remote_title_forms(remote, works))) \
+    remote_forms = forms(remote) | _remote_title_forms(remote, works)
+    return bool(forms(local) & remote_forms) \
         or _starts_remote_title(local, {remote_compact} - {""}) \
         or greeklish_same(local, remote) \
         or folded in works and remote_folded.startswith(folded + " ") \
-        or min(len(compact), len(remote_compact)) >= _TYPO_TITLE_LENGTH \
-        and _within_typo_distance(compact, remote_compact) and not loosely_same_song(local, remote)
+        or len(compact) >= _TYPO_TITLE_LENGTH and not loosely_same_song(local, remote) and any(
+            len(other) >= _TYPO_TITLE_LENGTH and _within_typo_distance(compact, other)
+            for other in {remote_compact} | {_compact(form) for form in remote_forms}) \
+        or medley_agrees(local, remote, forms)
 
 
 def _flat_remote(release: dict[str, object]) -> list[dict[str, object]]:

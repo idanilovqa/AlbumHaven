@@ -1157,13 +1157,21 @@ _RELEASES_FETCHED_BY_TITLES = 2
 _CLOSING_CREDIT = re.compile(r"\s*[\(\[]([^\)\]]*)[\)\]]\s*$")
 
 
+# A file's own track number leading its title: "07. ", "07 - ", "7) ".
+_OWN_TRACK_NUMBER = re.compile(r"^\s*(\d{1,3})\s*(?:[.)]|\s-)\s+")
+
+
 def _searched_titles(album, names) -> list[str]:
-    """The track titles to search, longest first, without their bracketed additions; a title
-    whose closing bracket credits another name ("Badge (Cream)") last."""
+    """The track titles to search, longest first, without their bracketed additions or their own
+    leading track number; a title whose closing bracket credits another name ("Badge (Cream)") last."""
     own = {fold(name) for name in names if name}
     titles: dict[str, tuple[bool, int, str]] = {}
     for track in album.get("tracks") or []:
         raw = str(track.get("title") or "")
+        number = _OWN_TRACK_NUMBER.match(raw)
+        if number and str(track.get("track_number") or "").isdigit() \
+                and int(number.group(1)) == int(track["track_number"]):
+            raw = raw[number.end():]
         credit = _CLOSING_CREDIT.search(raw)
         title = search_title(raw)
         if title:

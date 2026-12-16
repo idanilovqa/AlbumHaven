@@ -5057,6 +5057,9 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
         if parsed.path.rstrip("/") == "/musicbrainz-fixture/control":
             self._serve_musicbrainz_control()
             return
+        if parsed.path.rstrip("/") == "/app-fixture/control":
+            self._serve_app_control()
+            return
         if parsed.path.rstrip("/") != "/lastfm":
             self.send_error(404)
             return
@@ -5262,6 +5265,22 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
             return
         self.server.release_musicbrainz_hydration()
         self._send_json(self.server.snapshot_musicbrainz_hydration(), include_body=True)
+
+    def _serve_app_control(self) -> None:
+        """The runner's clean stop (run-playwright.cjs stopManagedIsolatedApp): SIGTERM to this process, which
+        uvicorn answers with a graceful shutdown (and install_shutdown_handlers before it serves), so main's
+        cleanup runs instead of being cut off by a forced kill."""
+        try:
+            content_length = int(self.headers.get("Content-Length") or 0)
+            payload = json.loads(self.rfile.read(content_length).decode("utf-8"))
+        except (ValueError, json.JSONDecodeError):
+            self.send_error(400)
+            return
+        if not isinstance(payload, dict) or payload.get("action") != "shutdown":
+            self.send_error(400)
+            return
+        self._send_json({"shutdown": "requested"}, include_body=True)
+        signal.raise_signal(signal.SIGTERM)
 
     def _serve_lastfm_request(self) -> None:
         try:

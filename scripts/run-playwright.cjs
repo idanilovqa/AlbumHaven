@@ -1641,17 +1641,76 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
   }
 }
 
+// The app's .NET creation ticks (readProcessCreationIdentity) at a Date.now() time, to compare a process's
+// creation with the app's exit.
+function creationTicksAt(epochMs) {
+  return BigInt(Math.floor(epochMs)) * 10000n + 621355968000000000n;
+}
+
+// Asks a started app to stop cleanly (isolatedLibraryApp.py /app-fixture/control shutdown: uvicorn's graceful
+// shutdown, then the app's own cleanup) and waits for its direct child process to exit. True once it has exited;
+// false when the request is refused or it does not exit within RECLAIMED_PROCESS_EXIT_TIMEOUT_MS.
+async function requestManagedIsolatedAppShutdown(child, providerPort, options = {}) {
+  if (child.exitCode !== null && child.exitCode !== undefined) return true;
+  if (!Number.isInteger(providerPort) || providerPort <= 0) return false;
+  const fetchHttpResponseCompleteFn = options.fetchHttpResponseCompleteFn || fetchHttpResponseComplete;
+  const waitForDirectChildExitFn = options.waitForDirectChildExitFn || waitForDirectChildExit;
+  const answer = await fetchHttpResponseCompleteFn(`http://127.0.0.1:${providerPort}/app-fixture/control`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'shutdown' }),
+    requestTimeoutMs: RECLAIMED_PROCESS_EXIT_TIMEOUT_MS,
+  });
+  // An app that exits as it answers may close the connection first: its exit is the answer.
+  const exitedAlready = child.exitCode !== null && child.exitCode !== undefined;
+  if (!answer.ok && !exitedAlready) return false;
+  return waitForDirectChildExitFn(child, { timeoutMs: RECLAIMED_PROCESS_EXIT_TIMEOUT_MS })
+    .then(() => true, () => false);
+}
+
+// One snapshot after a clean exit: the app's descendants created before it exited that are still running. A
+// process that took the app's PID afterwards, and its children, were created after the exit and are not counted.
+function survivingManagedIsolatedAppProcesses(child, exitedAtMs, options = {}) {
+  const readProcessTreeIdentitiesFn = options.readProcessTreeIdentitiesFn || readProcessTreeIdentities;
+  const exitTicks = creationTicksAt(exitedAtMs);
+  return readProcessTreeIdentitiesFn(child.pid).filter((identity) => (
+    identity.depth > 0 && /^\d+$/.test(String(identity.creationIdentity || ''))
+    && BigInt(identity.creationIdentity) <= exitTicks
+  ));
+}
+
 async function stopManagedIsolatedApp(child, ports, options = {}) {
   if (!child) return;
+  const startedAt = Date.now();
   const expectedCreationIdentity = String(child.albumHavenCreationIdentity || '');
   const readProcessCreationIdentityFn = options.readProcessCreationIdentityFn || readProcessCreationIdentity;
   const stopProcessTreeFn = options.stopProcessTreeFn || stopProcessTree;
   const waitForReclaimedProcessesExitedFn = options.waitForReclaimedProcessesExitedFn
     || waitForReclaimedProcessesExited;
   const waitForPortReleasedFn = options.waitForPortReleasedFn || waitForPortReleased;
+  const timingWriteFn = options.timingWriteFn || ((line) => process.stdout.write(line));
+  const uniquePorts = [...new Set(Array.isArray(ports) ? ports : [])];
+  let stop = 'aborted-startup';
   if (!expectedCreationIdentity) {
     await (options.abortManagedIsolatedAppStartupFn || abortManagedIsolatedAppStartup)(child, options);
+  } else if (await (options.requestManagedIsolatedAppShutdownFn || requestManagedIsolatedAppShutdown)(
+    child, Number(uniquePorts[1]), options,
+  )) {
+    stop = 'clean';
+    const survivors = survivingManagedIsolatedAppProcesses(child, Date.now(), options);
+    if (survivors.length) {
+      stop = 'clean-with-survivors';
+      for (const survivor of survivors) {
+        stopProcessTreeFn(survivor.pid, { expectedCreationIdentity: survivor.creationIdentity });
+      }
+      await waitForReclaimedProcessesExitedFn(survivors, {
+        timeoutMs: RECLAIMED_PROCESS_EXIT_TIMEOUT_MS,
+        pollIntervalMs: 250,
+      });
+    }
   } else {
+    // Not stopped cleanly: the identity-checked forced stop of the whole tree.
+    stop = 'forced';
     const currentIdentity = readProcessCreationIdentityFn(child.pid);
     if (currentIdentity && currentIdentity !== expectedCreationIdentity) {
       throw new Error(`Managed isolated app PID ${child.pid} changed creation identity before teardown.`);
@@ -1666,19 +1725,23 @@ async function stopManagedIsolatedApp(child, ports, options = {}) {
       });
     }
   }
-  for (const port of [...new Set(Array.isArray(ports) ? ports : [])]) {
-    const released = await waitForPortReleasedFn(port, {
-      timeoutMs: MANAGED_SUPPORT_APP_PORT_REUSE_TIMEOUT_MS,
-      pollIntervalMs: 250,
-      // The owned process tree has already exited with its creation identity
-      // verified. A stable exclusive bind proves that each loopback port is
-      // reusable, including when an unrelated process races to claim it,
-      // without repeatedly launching the expensive Windows TCP-owner probe.
-      readPortOwningProcessesFn: () => [],
-    });
-    if (!released) {
-      throw new Error(`Managed isolated app port ${port} was not reusable after teardown.`);
-    }
+  const processesStoppedAt = Date.now();
+  // Both ports at once, each under the same stability rule.
+  const released = await Promise.all(uniquePorts.map((port) => waitForPortReleasedFn(port, {
+    timeoutMs: MANAGED_SUPPORT_APP_PORT_REUSE_TIMEOUT_MS,
+    pollIntervalMs: 250,
+    // The owned process tree has already exited with its creation identity
+    // verified. A stable exclusive bind proves that each loopback port is
+    // reusable, including when an unrelated process races to claim it,
+    // without repeatedly launching the expensive Windows TCP-owner probe.
+    readPortOwningProcessesFn: () => [],
+  })));
+  const unreleased = uniquePorts.find((_port, index) => !released[index]);
+  timingWriteFn(`[managed-app-stop-timing] ${JSON.stringify({
+    stop, processesMs: processesStoppedAt - startedAt, portsMs: Date.now() - processesStoppedAt,
+  })}\n`);
+  if (unreleased !== undefined) {
+    throw new Error(`Managed isolated app port ${unreleased} was not reusable after teardown.`);
   }
 }
 
@@ -3809,9 +3872,13 @@ async function runManagedPlaywrightAttempt(options = {}) {
     if (managedIsolatedAppStarted && !processCleanupUnproven) {
       const lifecycle = result?.lifecycle || attemptError?.lifecycle || {};
       const cleanupMode = preservesPreloadedDatabase ? { mode: 'lock-only' } : {};
+      const cleanupStartedAt = Date.now();
       try {
         if (preservesPreloadedDatabase) cleanupIsolatedLibraryDatabaseFn(childEnv, { lockOnly: true });
         else cleanupIsolatedLibraryDatabaseFn(childEnv);
+        console.log(`[managed-app-cleanup-timing] ${JSON.stringify({
+          mode: cleanupMode.mode || 'full', ms: Date.now() - cleanupStartedAt,
+        })}`);
         lifecycle.fakeDatabaseCleanup = { status: 'completed', error: null, ...cleanupMode };
       } catch (error) {
         lifecycle.fakeDatabaseCleanup = { status: 'failed', error: safeErrorSummary(error), ...cleanupMode };
@@ -4132,6 +4199,9 @@ module.exports = {
     startManagedIsolatedApp,
     waitForProblematicIndexReady,
     stopManagedIsolatedApp,
+    requestManagedIsolatedAppShutdown,
+    survivingManagedIsolatedAppProcesses,
+    creationTicksAt,
     createManagedIsolatedAppRestartController,
     runManagedPlaywrightAttempt,
     buildAuthoritativePassFinalDecisionDiagnostic,

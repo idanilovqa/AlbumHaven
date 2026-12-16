@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.12.109 - 2026-12-15
+## 0.12.115 - 2026-12-15
 
 - On a phone, the Hoard and New Arrival badges on Album Details sit on the cover's top-left corner, as they do on the web, instead of its bottom-left.
+
+## 0.12.112 - 2026-12-15
+
+- Tests only, no change to the app: each pytest process now freezes what test collection leaves alive (about 525,000 objects) before the first test, so full garbage collections no longer rescan them. On a three-worker CI shard those collections paused a worker for up to 1.5 s, and up to 2.9 s within three seconds, inside tests with tight time budgets; the cover lookup test that checks a request uses its remaining 3-second budget failed once that way. With the freeze the longest pause fell to 0.7 s, and the time tests spent paused by about two thirds. No budget, timeout or assertion changed.
+
+## 0.12.111 - 2026-12-15
+
+- A library scan now splits a track artist tag into separate artists by the same rule a tag edit and the track display already use. "Transatlantic; Neal Morse" on a Transatlantic album credits Transatlantic and Neal Morse, not one artist named "Transatlantic; Neal Morse"; "Owner feat. Guest" and "Owner / Guest" split only when Owner is the album artist; repeated names are credited once. A tag with several separate values keeps them in order. Albums already in the library change only when their files are read again (a changed file, an artist tag edit, or a Full Rescan); nothing is rewritten on update.
 
 ## 0.12.106 - 2026-12-15
 

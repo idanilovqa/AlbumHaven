@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.147 - 2026-12-16
+
+- The sign-in page's stylesheets, scripts and logo now carry the current asset version (`?v=`), so browsers keep them until the next deploy instead of downloading them on every visit. The logo in the app bar carries it too. The logo is now part of the asset version, so replacing it changes the version; an interim or missing version is never cached.
+
 ## 0.12.137 - 2026-12-16
 
 - The root page's HTML response budget is now 150 ms with 50 ms grace (200 ms ceiling), down from 1000 ms with 400 ms grace, on both the local and the CI contract: since no request hashes the static asset tree any more, the page answers in about 55 to 140 ms on hosted runners, depending on the runner. No change to the app.

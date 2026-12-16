@@ -1,6 +1,7 @@
 """The runtime asset version: hashed once per process, then kept current per changed file.
 
-The version is a digest over ``app.js``, ``js/**/*.js`` and ``css/**/*.css``. The first
+The version is a digest over ``app.js``, ``js/**/*.js``, ``css/**/*.css`` and the named
+images in ``NAMED_IMAGES``. The first
 ``get`` for a static root (app start-up) hashes every tracked file. After that a request
 only drains the change notifications the operating system queued for the root and
 re-hashes the files they name, so an unchanged tree costs no file reads and an edit costs
@@ -31,8 +32,18 @@ _VERSION_LENGTH = 20
 INTERIM_VERSION_PREFIX = "rebuild-"
 
 
+# Images served with ``?v=``, so cached as immutable. Each sits directly in a top-level
+# folder; the scan lists that folder's own files and never walks below it.
+NAMED_IMAGES = frozenset({"images/album-haven-cloud-vinyl.png"})
+_IMAGE_FOLDERS = frozenset(image.rsplit("/", 1)[0] for image in NAMED_IMAGES)
+
+
+def _in_script_tree(key: str) -> bool:
+    return key in {"js", "css"} or key.startswith(("js/", "css/"))
+
+
 def _tracked(relative: str) -> bool:
-    return relative == "app.js" or (
+    return relative == "app.js" or relative in NAMED_IMAGES or (
         relative.startswith("js/") and relative.endswith(".js")
     ) or (relative.startswith("css/") and relative.endswith(".css"))
 
@@ -54,20 +65,22 @@ def _file_digest(root: Path, relative: str) -> int | None:
 
 
 def _may_hold_tracked(key: str) -> bool:
-    return key in {"app.js", "js", "css"} or key.startswith(("js/", "css/"))
+    return key == "app.js" or _in_script_tree(key) or key in NAMED_IMAGES or key in _IMAGE_FOLDERS
 
 
 def _scan(root: Path, relative: str = "") -> list[str]:
     """Tracked files at or under ``relative`` (the whole tree when empty)."""
     if relative and not _may_hold_tracked(_key(relative)):
-        return []  # An added image folder is never walked.
+        return []  # An added image folder below a named image's folder is never walked.
     base = root / relative if relative else root
     if relative and base.is_file():
         return [_key(relative)] if _tracked(_key(relative)) else []
     found = []
     for directory, subdirectories, files in os.walk(base):
         if not relative and directory == str(base):
-            subdirectories[:] = [name for name in subdirectories if _key(name) in {"js", "css"}]
+            subdirectories[:] = [name for name in subdirectories if _key(name) in {"js", "css", *_IMAGE_FOLDERS}]
+        elif _key(os.path.relpath(directory, root)) in _IMAGE_FOLDERS:
+            subdirectories[:] = []
         for name in files:
             key = _key(os.path.relpath(os.path.join(directory, name), root))
             if _tracked(key):

@@ -871,9 +871,13 @@ def test_a_release_without_track_lengths_flags_its_album_until_musicbrainz_has_t
     with isolatedPostgres._connect(setup_url) as connection:
         library_id, album_id = (lambda row: (row["library_id"], row["id"]))(connection.execute(
             "select library_id, id from library.local_albums where album_key = 'rel-cedar'").fetchone())
+        # The release matcher's own reason on the same album shows beside it.
+        connection.execute(
+            "insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)"
+            " values (%s, 'album', 'rel-cedar', 'automatic', 'musicbrainz_no_matching_edition')", (library_id,))
         album = labels.read_album_labels(connection, library_id, [album_id])[album_id]
     item = labels.label_item({"problem_reasons": []}, album)
-    assert item["problem_reasons"] == [labels.REMOTE_INFO_LABEL]
+    assert item["problem_reasons"] == [labels.NO_MATCHING_EDITION_LABEL, labels.REMOTE_INFO_LABEL]
     remote = item["musicbrainz_remote_lengths"]
     assert (remote["field"], remote["missing"], remote["total"]) == ("track length", 1, 2)
     assert remote["rows"] == [{"disc_number": 1, "track_number": 2, "title_here": "Song 2", "length_here": 200,

@@ -19,7 +19,10 @@ from music_app.services.musicbrainz_enrichment_postgres import MUSICBRAINZ_HAS_N
 
 # MusicBrainz's own gap, not the local copy's (owner, 2026-12-15): its decided release lacks track lengths.
 REMOTE_INFO_LABEL = "MBID: Remote info update needed"
-LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL})
+# The release matcher keeps the best-fit release, but the files both lack some of its tracks and hold others.
+NO_MATCHING_EDITION_LABEL = "MBID: No matching edition"
+LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
+                    NO_MATCHING_EDITION_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths")
@@ -76,12 +79,15 @@ _ALBUM_LABELS_SQL = f"""
            array(
              select found.label from (
                select case flags.reason when 'missing_from_musicbrainz' then %(no_info)s::text
+                        when 'musicbrainz_no_matching_edition' then %(edition)s::text
                         else %(remote)s::text end as label,
-                      case flags.reason when 'missing_from_musicbrainz' then 0 else 2 end as position
+                      case flags.reason when 'missing_from_musicbrainz' then 0
+                        when 'musicbrainz_no_matching_edition' then 1 else 2 end as position
                from library.musicbrainz_contribution_flags flags
                where flags.library_id = albums.library_id and flags.album_key = albums.album_key
                  and flags.target_kind = 'album' and flags.source = 'automatic'
-                 and flags.reason in ('missing_from_musicbrainz', 'musicbrainz_track_length_missing')
+                 and flags.reason in ('missing_from_musicbrainz', 'musicbrainz_track_length_missing',
+                                     'musicbrainz_no_matching_edition')
                union
                select %(extra)s::text, 1
                from library.local_album_musicbrainz_leftovers leftovers
@@ -108,7 +114,8 @@ LABELLED_ALBUM_IDS_SQL = """
       exists (select 1 from library.musicbrainz_contribution_flags flags
               where flags.library_id = albums.library_id and flags.album_key = albums.album_key
                 and flags.target_kind = 'album' and flags.source = 'automatic'
-                and flags.reason in ('missing_from_musicbrainz', 'musicbrainz_track_length_missing'))
+                and flags.reason in ('missing_from_musicbrainz', 'musicbrainz_track_length_missing',
+                                     'musicbrainz_no_matching_edition'))
       or exists (select 1 from library.local_album_musicbrainz_leftovers leftovers
                  where leftovers.library_id = albums.library_id and leftovers.album_key = albums.album_key
                    and leftovers.outcome = 'none'))
@@ -131,6 +138,7 @@ def read_album_labels(connection: Any, library_id: int, album_ids: Iterable[int]
     rows = connection.execute(_ALBUM_LABELS_SQL, {
         "library_id": library_id, "album_ids": ids,
         "no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL, "remote": REMOTE_INFO_LABEL,
+        "edition": NO_MATCHING_EDITION_LABEL,
     }).fetchall()
     found = {}
     for row in rows:

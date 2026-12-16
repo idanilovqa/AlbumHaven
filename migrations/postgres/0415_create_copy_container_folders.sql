@@ -67,7 +67,7 @@ alter table library.musicbrainz_contribution_flags
   add constraint musicbrainz_contribution_flags_reason_check
   check (reason in ('missing_from_musicbrainz', 'owner_marked', 'musicbrainz_credit_differs',
                     'musicbrainz_tracklist_malformed', 'musicbrainz_track_length_missing',
-                    'musicbrainz_lengths_differ', 'musicbrainz_incomplete'));
+                    'musicbrainz_lengths_differ', 'musicbrainz_incomplete', 'musicbrainz_no_matching_edition'));
 
 -- "MBID: Remote info update needed" for track lengths, once, for the releases already decided: an automatic
 -- decision whose release lists a track of the compared disc (or of every disc) without a length. The release

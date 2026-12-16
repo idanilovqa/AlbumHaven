@@ -57,3 +57,11 @@ def test_missing_track_lengths_list_the_album_with_its_rows_for_the_owner_only()
     assert "musicbrainz_remote_lengths" not in labels.owner_view(item, False)
     detail = labels.carry_labels(item, {"key": item["key"], "problem_reasons": []})
     assert detail["musicbrainz_remote_lengths"]["rows"] == rows
+
+
+def test_an_album_without_a_matching_edition_is_listed_with_its_label_for_the_owner_only():
+    edition = labels.NO_MATCHING_EDITION_LABEL
+    [(_id, item)] = labels.labelled_items([], {6: _album(6, edition)})
+
+    assert item["problem_reasons"] == [edition]
+    assert labels.owner_view(item, False)["problem_reasons"] == []

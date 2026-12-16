@@ -669,3 +669,15 @@ test('an opened album shows its MusicBrainz label with its other problems, never
   assert.match(labels, />MBID: Remote info update needed</);
   assert.match(html.slice(heading), /No length/);
 });
+
+test('an album without a matching MusicBrainz edition shows its label in the standard row', () => {
+  const item = { key: 'musicbrainz-album:e', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'e',
+    name: 'Example', album_artist: 'Example Artist', problem_reasons: ['MBID: No matching edition'] };
+  const { context } = loadContext({ item });
+  context.buildUtilityAlbumArtbox = () => '<span class="artbox"></span>';
+
+  const html = context.buildMusicBrainzAlbumProblemDetail(item);
+
+  const label = html.indexOf('>MBID: No matching edition<');
+  assert.ok(label > 0 && label < html.indexOf('Detected problems</h4>'));
+});

@@ -77,9 +77,26 @@ test('a library page on screen overrides the default All Artists fallback', () =
     coreSource,
     /const selectionSuppressed = Boolean\([^;]*\|\| \(typeof libraryLooseTracksPageOpen === 'function' && libraryLooseTracksPageOpen\(\)\),\s*\);/s,
   );
-  assert.match(coreSource, /effectiveAllArtistsActive = Boolean\(\s*!selectionSuppressed/s);
+  assert.match(coreSource, /effectiveAllArtistsActive = !selectionSuppressed && isAllArtistsViewShown\(effectiveView\);/);
   assert.match(coreSource, /selectedArtistOverride:\s*selectionSuppressed\s*\?\s*''/s);
   assert.doesNotMatch(coreSource, /suppressSidebarSelection/);
+});
+
+test('All artists is marked only while its gallery is shown, never as the default under another view', () => {
+  const context = loadHelpers();
+  const source = artists(3);
+  const allArtistsRow = (view) => context.buildSidebarHtml(view, source, {})
+    .match(/<a [^>]*data-sidebar-all-artists="1"[^>]*>/)[0];
+  for (const view of [
+    { surface: { active: 'albums' }, selected_series: 'series-mbid-1' },
+    { surface: { active: 'albums' }, selected_artist: 'Artist 1' },
+    { surface: { active: 'albums' }, query: 'night' },
+  ]) {
+    const row = allArtistsRow(view);
+    assert.doesNotMatch(row, /aria-current|is-selected/, JSON.stringify(view));
+  }
+  assert.match(allArtistsRow({ surface: { active: 'albums' } }), /aria-current="true"/);
+  assert.match(allArtistsRow({ surface: { active: 'albums' }, all_artists_active: true }), /is-selected/);
 });
 
 test('scroll position advances the artist window while preserving canonical order', () => {
@@ -211,6 +228,7 @@ test('sidebar scrolling advances the mounted window without changing scroll posi
   vm.runInContext(`${coreSource}\n;globalThis.__state = state; globalThis.__renderSidebar = renderSidebar;`, context);
   context.resolveSidebarArtists = () => source;
   context.resolveViewSurface = () => 'albums';
+  context.isAllArtistsViewShown = (view) => !view.query && !view.selected_artist && !view.selected_series;
   context.buildSidebarHtml = (_view, _artists, options) => {
     ranges.push({ ...options.virtualWindow });
     return '<span></span>';

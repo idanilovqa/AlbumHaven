@@ -712,6 +712,24 @@ test('drawer hamburger selects the mode of the tree already displayed', () => {
   assert.deepEqual(modes, ['artists', 'custom-collections']);
 });
 
+test('on a phone, a tree entry that opens a view closes the drawer; a folding group heading keeps it open', () => {
+  const linkSelector = '#sidebar-list a[data-navigation-tree-item]:not([aria-disabled="true"])';
+  for (const [entry, closes] of [['an artist, All artists, a series or a collection link', true], ['a group heading', false]]) {
+    const { context, drawerRail } = loadHelper({ isMobile: true });
+    context.state.ui.artistsDrawerOpen = true;
+    drawerRail.contains = () => true;
+    let prevented = false;
+    const handled = context.handleArtistsDrawerClick({
+      target: { closest: selector => (closes && selector === linkSelector ? {} : null) },
+      preventDefault() { prevented = true; },
+    });
+    // The entry's own handler still opens its view.
+    assert.equal(handled, false, entry);
+    assert.equal(prevented, false, entry);
+    assert.equal(context.state.ui.artistsDrawerOpen, !closes, entry);
+  }
+});
+
 // Owner 2026-11-18: the side bar follows the main panel, from one owner (syncLibraryNavigationToMainPanel).
 function openLibraryPage(context, { libraryWide = true, collectionName = '' } = {}) {
   let open = true;

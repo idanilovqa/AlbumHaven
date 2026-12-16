@@ -540,7 +540,15 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
-              "case": "FTC-SERIES-NAV-002 on a phone All artists in the drawer leaves a series gallery for the All artists gallery, every time",
+              "case": "FTC-SERIES-NAV-002 on a phone each tree tap opens its view, closes the tree and marks only that entry",
+              "area": "series",
+              "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+              "case": "FTC-SERIES-NAV-003 on a desktop a tree marks only the entry for the view on screen",
               "area": "series",
               "suite": "metadata-mutations"
             },

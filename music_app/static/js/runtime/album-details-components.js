@@ -607,9 +607,8 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     return `<span class="album-details-header__tag${missingClass}">${escapeHtml(label)}</span>`;
   });
   const sourceMarkersHtml = String(config.sourceMarkersHtml || '');
-  // The album's genre (the gallery card's value) beside its type, in the gold tone every genre pill has.
-  const genre = String(config.genre || '').trim();
-  const genreHtml = genre ? `<span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">${escapeHtml(genre)}</span>` : '';
+  // The album's genres (the gallery card's values) beside its type on one line: at most four, then "…".
+  const genreHtml = buildMetadataPillListHtml(config.genres, { side: 'below', className: 'album-details-header__genres' });
   const tagHtml = sourceMarkersHtml + tagParts.join('');
   const compactIdentity = [artist, album, year].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
   const stackedPrimary = [artist, album].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
@@ -799,13 +798,13 @@ function buildMissingAlbumDetailsHtml(config = {}) {
 // The MusicBrainz series the album is part of: a Series line for real series and a Featured
 // In line for the lists, awards and collections that name the album.
 // Each shows only when it has an entry; every name is a link to that series' gallery.
-// Web: "Series: <name>", each series its own line right of the label, never comma-separated (X5).
-// Phone (approved 4A): the label above its names.
+// Web and phone: the label on its own line, each series under it, indented, never comma-separated (X5, 4A).
+// Each name is the shared text link: plain text, underlined only on hover.
 function buildAlbumDetailsSeriesHtml(album, { inline = false } = {}) {
   const series = Array.isArray(album?.musicbrainz_series) ? album.musicbrainz_series.filter((item) => item?.mbid) : [];
   return [['series', 'Series'], ['featured_in', 'Featured In']].map(([kind, label]) => {
     const links = series.filter((item) => (item.kind === 'featured_in' ? 'featured_in' : 'series') === kind)
-      .map((item) => `<button type="button" class="album-open-trigger album-title-button album-details-series__link" title="Show all albums in this series" data-open-series="${escapeHtml(item.mbid)}">${escapeHtml(item.name || '')}</button>`);
+      .map((item) => `<button type="button" class="ui-text-link album-details-series__link" title="Show all albums in this series" data-open-series="${escapeHtml(item.mbid)}">${escapeHtml(item.name || '')}</button>`);
     if (!links.length) return '';
     return inline
       ? `<div class="album-details-series album-details-series--inline" data-album-details-series="${kind}"><span class="album-details-series__label">${label}:</span> <span class="album-details-series__names">${links.join('')}</span></div>`
@@ -820,6 +819,18 @@ function syncAlbumDetailsSeries(album, { cover, list, mobile } = {}) {
   if (!html) return;
   if (mobile) list?.insertAdjacentHTML('afterend', html);
   else cover?.insertAdjacentHTML('beforeend', html);
+}
+
+// Phone: the album's genres under the cover (at most four, then "…"); the page header carries none.
+function buildAlbumDetailsGenresHtml(album) {
+  const list = buildMetadataPillListHtml(album?.musicbrainz_genres, { side: 'below' });
+  return list ? `<div class="album-details-genres" data-album-details-genres>${list}</div>` : '';
+}
+
+function syncAlbumDetailsGenres(album, { cover, mobile } = {}) {
+  document.querySelectorAll('#track-modal [data-album-details-genres]').forEach((block) => block.remove());
+  const html = mobile ? buildAlbumDetailsGenresHtml(album) : '';
+  if (html) cover?.insertAdjacentHTML('beforeend', html);
 }
 
 // A Re-scan that found the album says so where the missing alert stood.
@@ -932,6 +943,8 @@ function syncMobileAlbumComposition(album) {
   // Here rather than at render time: album details render before the phone page is presented,
   // and this also runs after presentation and on every breakpoint change (approved 1B / 4A).
   syncAlbumDetailsSeries(album, { cover, list: document.getElementById('track-modal-list'), mobile });
+  syncAlbumDetailsGenres(album, { cover, mobile });
+  if (typeof fitMetadataPillLists === 'function') fitMetadataPillLists(overlay);
   if (mobile) {
     const descriptor = mobilePageState.pages.find(page => page.kind === 'album');
     if (descriptor) Object.assign(descriptor, mobilePageDescriptor('album', album));

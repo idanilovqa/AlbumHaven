@@ -150,6 +150,27 @@ def test_matched_artists_albums_get_a_release_or_a_stated_reason_and_nothing_els
                                   " and state = 'queued'", (JOB_KIND,)).fetchone()["n"] == 1
 
 
+def test_gallery_cards_carry_every_release_group_genre_in_stored_order(monkeypatch):
+    from music_app.services.library_browse_postgres import _album_genre_sql
+
+    setup_url, repository, _ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: _outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    repository.enqueue(reason="test", observed_at=NOW)
+    while processor.process_next(worker_id="w").get("processed", True):
+        pass
+    genres = [{"name": f"genre {number:02d}", "count": 30 - number} for number in range(25)]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "update integration.musicbrainz_release_groups set genres = %s::jsonb",
+            (__import__("json").dumps([genres[0], {"name": " ", "count": 9}, *genres[1:]]),))
+        shown = {key: connection.execute(f"select {_album_genre_sql('%s::bigint')}", (albums[key],)).fetchone()["album_genres"]
+                 for key in ("cedar", "harbor")}
+    # Most-voted first as stored, blank names dropped, at most 20; an album without a group has none.
+    assert shown == {"cedar": [genre["name"] for genre in genres[:20]], "harbor": None}
+
+
 def test_an_owners_manual_release_choice_is_never_replaced(monkeypatch):
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     from music_app.services import musicbrainz_release_identity as module

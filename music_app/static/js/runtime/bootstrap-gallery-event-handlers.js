@@ -1,6 +1,14 @@
 function handleGalleryBootstrapClick(event) {
   if (typeof handleGalleryMainClick === 'function' && handleGalleryMainClick(event)) return;
   if (typeof handleLibraryNavigationClick === 'function' && handleLibraryNavigationClick(event)) return;
+  // A genre list's "…" opens the rest over the card or header; neither it nor the open list opens the album.
+  const morePills = event.target.closest('[data-metadata-pill-more]');
+  if (morePills) {
+    event.preventDefault();
+    toggleMetadataPillPopover(morePills);
+    return;
+  }
+  if (event.target.closest('.ui-metadata-pill-popover')) return;
   const artistTreeAction = event.target.closest('[data-artist-tree-action="scroll-to-artist"]');
   if (artistTreeAction) {
     event.preventDefault();

@@ -181,23 +181,32 @@ test('hover year omits unknown values and safely renders supplied release years'
   assert.match(cards, /<span class="gallery-card__year">2005<\/span><\/div>/);
 });
 
-test('GalleryCardInfo shows the MusicBrainz genre pill on the card\'s bottom line, not beside artist and year (A2)', () => {
+test('GalleryCardInfo shows the album\'s genres on the card\'s bottom line: compact pills, at most four, then "…" (A2)', () => {
   const context = loadGalleryCard();
-  const withGenre = context.buildGalleryCardInfoHtml({ title: 'Amber Cry', artist: 'Avlen', year: '1993', trackCount: 10, genre: 'power metal' });
-  assert.match(withGenre,
-    /<div class="album-meta-row"><div class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist"><span data-gallery-metadata-text>Avlen<\/span><\/span><span class="gallery-card__year">· 1993<\/span><\/div><\/div>/);
-  assert.match(withGenre,
-    /<div class="chip-row">.*?<\/div><div class="gallery-card__genre"><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">power metal<\/span><\/div><\/div>$/);
-  const escaped = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genre: '<b>' });
-  assert.match(escaped, /ui-metadata-pill--genre">&lt;b&gt;</);
-  const without = context.buildGalleryCardInfoHtml({ title: 'Amber Cry', artist: 'Avlen', year: '1993', trackCount: 10 });
-  assert.doesNotMatch(without, /ui-metadata-pill/);
+  const genres = ['electronic', 'art pop', 'trip hop', 'downtempo', 'idm', 'leftfield'];
+  const html = context.buildGalleryCardInfoHtml({ title: 'Post', artist: 'Avlen', year: '1995', trackCount: 11, genres });
+  assert.match(html,
+    /<div class="album-meta-row"><div class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist"><span data-gallery-metadata-text>Avlen<\/span><\/span><span class="gallery-card__year">· 1995<\/span><\/div><\/div>/,
+    'artist and year keep their line');
+  const line = html.slice(html.indexOf('<div class="gallery-card__genre">'));
+  assert.ok(html.indexOf('<div class="chip-row">') < html.indexOf('<div class="gallery-card__genre">'), 'under tracks and length');
+  assert.match(line, /^<div class="gallery-card__genre"><div class="ui-metadata-pill-list" data-metadata-pill-list data-metadata-pill-side="above" data-metadata-pill-tone="gold" data-metadata-pill-values="\[&quot;electronic&quot;,/);
+  assert.deepEqual([...line.matchAll(/<span class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--gold ui-metadata-pill--genre">([^<]*)<\/span>/g)].map((m) => m[1]),
+    genres.slice(0, 4), 'the first four, most-voted first');
+  assert.match(line, /<button type="button" class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--gold ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all 6 genres">…<\/button><\/div><\/div><\/div>$/);
+  const two = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['art pop', 'electronic'] });
+  assert.match(two, /data-metadata-pill-more aria-expanded="false" aria-label="Show all 2 genres" hidden>…<\/button>/, 'kept for the fit, hidden while all fit');
+  const one = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['art pop'] });
+  assert.doesNotMatch(one, /data-metadata-pill-more/);
+  assert.match(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['<b>'] }), /ui-metadata-pill--genre">&lt;b&gt;</);
 });
 
-test('album cards pass the payload genre and re-render when it changes', () => {
+test('album cards pass the payload genres and re-render when they change', () => {
   const source = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'virtual-artist-grid.js'), 'utf8');
-  assert.match(source, /genre: album\?\.musicbrainz_genre/);
-  assert.match(source, /String\(album\?\.musicbrainz_genre \|\| ''\)/);
+  assert.match(source, /genres: album\?\.musicbrainz_genres,/);
+  assert.match(source, /Array\.isArray\(album\?\.musicbrainz_genres\) \? album\.musicbrainz_genres : \[\],/);
+  assert.doesNotMatch(source, /musicbrainz_genre\b/);
+  assert.match(source, /fitMetadataPillLists\(rootEl\)/, 'a rendered window fits its new pill lists');
 });
 
 test('1D-3: a card of an original-script artist reads "星門 (Seimon) · 2002" on phones, hover text only on desktop', () => {
@@ -255,12 +264,10 @@ test('album cards pass the romanized artist name and re-render when it arrives (
 
 test('a card without a genre shows no genre pill and no placeholder text', () => {
   const context = loadGalleryCard();
-  for (const genre of [undefined, null, '', '  ']) {
-    const html = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', year: '2000', trackCount: 1, genre });
-    assert.doesNotMatch(html, /ui-metadata-pill|unavailable/i);
+  for (const genres of [undefined, null, [], ['', '  '], '']) {
+    const html = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', year: '2000', trackCount: 1, genres });
+    assert.doesNotMatch(html, /ui-metadata-pill|gallery-card__genre|unavailable/i);
   }
-  assert.match(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genre: 'power metal' }),
-    /<span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">power metal<\/span>/);
 });
 
 test('GalleryCard never highlights album or artist names (owner 2026-11-21: track names only)', () => {

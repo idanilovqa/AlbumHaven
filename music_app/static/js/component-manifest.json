@@ -819,6 +819,7 @@
         "js/runtime/pending-projection-fetch.js",
         "js/runtime/render-markup-helpers.js",
         "js/runtime/session-csrf-fetch.js",
+        "js/runtime/trigger-anchor.js",
         "js/runtime/virtual-artist-grid.js"
       ],
       "hostReads": []

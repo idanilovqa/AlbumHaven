@@ -240,8 +240,8 @@ def test_a_matched_artist_projects_no_other_musicbrainz_artist():
     "_root_album_browse_sql", "_selected_artist_sql", "_root_gallery_page_rows_sql",
     "_artist_preview_rows_sql", "_search_preview_sql", "_selected_artist_preview_sql", "_album_detail_sql",
 ])
-def test_gallery_queries_select_the_card_genre_once_per_album_row(query_factory):
-    """A2: the release group's genre, else the album artist's, by key lookups."""
+def test_gallery_queries_select_the_card_genres_once_per_album_row(query_factory):
+    """A2: the release group's genres, else the album artist's top genre, by key lookups."""
     import inspect
 
     from music_app.services import library_browse_postgres as browse
@@ -251,8 +251,10 @@ def test_gallery_queries_select_the_card_genre_once_per_album_row(query_factory)
                 if parameter.default is inspect.Parameter.empty and parameter.kind is not parameter.VAR_KEYWORD]
     sql = _normalized(factory(*([10] * len(required))) if required else factory())
 
-    assert sql.count("as album_genre") == (2 if query_factory == "_search_preview_sql" else 1)
-    assert "release_group.genres -> 0 ->> 'name'" in sql
+    assert sql.count("as album_genres") == (2 if query_factory == "_search_preview_sql" else 1)
+    # Every stored release-group genre in its stored (most-voted first) order, at most 20.
+    assert "jsonb_array_elements(release_group.genres) with ordinality" in sql
+    assert "order by genre.position limit 20" in sql
     assert "genre_decision.album_key = genre_album.album_key" in sql
     assert "display_genres.display_rank = 1" in sql
     assert "genre_match.local_artist_id = genre_album.artist_id" in sql
@@ -261,24 +263,27 @@ def test_gallery_queries_select_the_card_genre_once_per_album_row(query_factory)
 def test_root_startup_rows_carry_the_card_genre():
     from music_app.services import library_browse_postgres as browse
 
-    assert _normalized(browse._root_startup_payload_sql(10)).count("as album_genre") == 1
+    assert _normalized(browse._root_startup_payload_sql(10)).count("as album_genres") == 1
 
 
-def test_album_payloads_carry_the_card_genre_only_when_there_is_one():
+def test_album_payloads_carry_the_card_genres_only_when_there_are_some():
     from music_app.services import library_browse_postgres as browse
 
-    genre_row = {**_stored_artist_row(), "album_genre": "heavy metal"}
+    genre_row = {**_stored_artist_row(), "album_genres": ["heavy metal", " power metal ", ""]}
     for build in (
         lambda rows: browse._root_album_browse_album_payloads(rows, "Кипелов"),
         lambda rows: browse._selected_artist_album_payloads(rows, "Кипелов"),
     ):
-        assert build([genre_row])[0]["musicbrainz_genre"] == "heavy metal"
-        assert "musicbrainz_genre" not in build([_stored_artist_row()])[0]
-        assert "musicbrainz_genre" not in build([{**genre_row, "album_genre": None}])[0]
+        assert build([genre_row])[0]["musicbrainz_genres"] == ["heavy metal", "power metal"]
+        assert "musicbrainz_genres" not in build([_stored_artist_row()])[0]
+        assert "musicbrainz_genres" not in build([{**genre_row, "album_genres": None}])[0]
+        assert "musicbrainz_genres" not in build([{**genre_row, "album_genres": []}])[0]
+        assert "musicbrainz_genre" not in build([genre_row])[0]
 
 
-def test_the_startup_album_preview_keeps_the_card_genre():
+def test_the_startup_album_preview_keeps_the_card_genres():
     from music_app.services.startup_bootstrap import _build_initial_album_preview
 
-    assert _build_initial_album_preview({"key": "a", "musicbrainz_genre": "power metal"})["musicbrainz_genre"] == "power metal"
-    assert "musicbrainz_genre" not in _build_initial_album_preview({"key": "a"})
+    preview = _build_initial_album_preview({"key": "a", "musicbrainz_genres": ["power metal", "heavy metal"]})
+    assert preview["musicbrainz_genres"] == ["power metal", "heavy metal"]
+    assert "musicbrainz_genres" not in _build_initial_album_preview({"key": "a"})

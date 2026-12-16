@@ -11583,10 +11583,11 @@ def _root_album_browse_album_payloads(
     )
 
 
-def _album_genre_payload(row_payload: Mapping[str, object]) -> dict[str, str]:
-    """The card's genre pill, sent only when the album has one (see ``_album_genre_sql``)."""
-    genre = str(row_payload.get("album_genre") or "").strip()
-    return {"musicbrainz_genre": genre} if genre else {}
+def _album_genre_payload(row_payload: Mapping[str, object]) -> dict[str, list[str]]:
+    """The card's genre pills, sent only when the album has some (see ``_album_genre_sql``)."""
+    raw = row_payload.get("album_genres")
+    genres = [str(genre).strip() for genre in raw if str(genre or "").strip()] if isinstance(raw, (list, tuple)) else []
+    return {"musicbrainz_genres": genres} if genres else {}
 
 
 def _album_artist_relationship(rows: Iterable[object]) -> str:
@@ -13045,22 +13046,27 @@ def _artist_musicbrainz_projection_joins_sql(
 
 
 def _album_genre_sql(album_id: str) -> str:
-    """The gallery card's genre pill (A2): the matched MusicBrainz release
-    group's most-voted genre, else the album artist's first MusicBrainz genre. Keyed lookups
-    per album; the artist lookup runs only when the release group has no genre."""
+    """The gallery card's genre pills (A2): the matched MusicBrainz release group's genres,
+    most-voted first (as stored), at most 20; else the album artist's first MusicBrainz genre.
+    Keyed lookups per album; the artist lookup runs only when the release group has no genre."""
     return f"""(
           select coalesce(
             (
-              select release_group.genres -> 0 ->> 'name'
+              select nullif(array(
+                select genre.value ->> 'name'
+                from jsonb_array_elements(release_group.genres) with ordinality as genre(value, position)
+                where nullif(btrim(genre.value ->> 'name'), '') is not null
+                order by genre.position limit 20
+              ), '{{}}'::text[])
               from library.local_album_musicbrainz_releases genre_decision
               join integration.musicbrainz_release_groups release_group
                 on release_group.mbid = genre_decision.release_group_mbid
               where genre_decision.library_id = genre_album.library_id
                 and genre_decision.album_key = genre_album.album_key
-                and coalesce((release_group.genres -> 0 ->> 'count')::integer, 0) >= 0
+                and jsonb_typeof(release_group.genres) = 'array'
             ),
             (
-              select display_genres.tag_name
+              select array[display_genres.tag_name]
               from library.local_artist_musicbrainz_matches genre_match
               join integration.musicbrainz_artist_display_genres display_genres
                 on display_genres.artist_mbid = genre_match.artist_mbid
@@ -13072,7 +13078,7 @@ def _album_genre_sql(album_id: str) -> str:
           )
           from library.local_albums genre_album
           where genre_album.id = {album_id}
-        ) as album_genre"""
+        ) as album_genres"""
 
 
 def _root_gallery_page_rows_sql() -> str:
@@ -13196,7 +13202,7 @@ def _selected_artist_sql() -> str:
           selected_artist_albums.album_cover_path,
           selected_artist_albums.album_library_id,
           selected_artist_albums.album_metadata,
-          selected_artist_albums.album_genre,
+          selected_artist_albums.album_genres,
           {_artist_musicbrainz_projection_columns_sql()}
           library.local_tracks.id as track_id,
           library.local_tracks.track_key,
@@ -15323,7 +15329,7 @@ def _search_preview_sql(
               library.local_albums.cover_path as album_cover_path,
               library.local_albums.library_id as album_library_id,
               library.local_albums.metadata as album_metadata,
-              null::text as album_genre,
+              null::text[] as album_genres,
               null::text as artist_mbid,
               null::text as artist_canonical_name,
               null::text as artist_native_name,

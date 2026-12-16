@@ -5384,6 +5384,8 @@ test('row measurement waits to restore its anchor until the pointer-deferred ren
   const enqueueCountBeforeActivation = context.galleryCoverSchedulerEnqueues.length;
   const retainedRoot = {
     querySelectorAll(selector) {
+      // The rendered window also fits its new genre lists; this root has none.
+      if (selector === '[data-metadata-pill-list]:not([data-metadata-pill-shown])') return [];
       assert.equal(selector, 'img[data-gallery-cover-src]');
       return inFlightImage.getAttribute('data-gallery-cover-src') ? [inFlightImage] : [];
     },
@@ -6599,6 +6601,7 @@ test('gallery cover activation schedules visible images before overscan images',
 
   virtualGrid.activateGalleryCoverImages({
     querySelectorAll(selector) {
+      if (selector === '[data-metadata-pill-list]:not([data-metadata-pill-shown])') return [];
       assert.equal(selector, 'img[data-gallery-cover-src]');
       return images;
     },

@@ -1,8 +1,14 @@
 # Changelog
 
-## 0.12.124 - 2026-12-16
+## 0.12.128 - 2026-12-16
 
 - Tests only, no change to the app: the expired-session check (FTC-PERMISSIONS-007) now leaves the signed-in gallery before it expires the session. The open gallery's status poll could get the 401 first and send the page to the login screen, cancelling the test's own request for the account page. No assertion, budget or timeout changed.
+
+## 0.12.127 - 2026-12-16
+
+- Tests only, no change to the app: the slow-test report test now asks a quarter second past the 60-second threshold. A start time plus 60 s minus that start time can round to just under 60 s, so the report sometimes came back empty and the test failed for nothing.
+
+- Tests only, no change to the app: the bounded-interaction filesystem counter no longer charges the slow-test watchdog's work to the interaction it measures. Once a test ran for 60 s, the watchdog printed its stack, which stats every source file in it, and two production-size contracts counted those stats: 16 and 13 of them on the watchdog thread, on a machine where the tests take 99 s and 120 s. The counter already ignored the event-loop watchdog this way. No budget changed.
 
 ## 0.12.120 - 2026-12-15
 

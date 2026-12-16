@@ -14,6 +14,7 @@ import os
 import threading
 from pathlib import Path
 
+from tests.py import slow_test_report
 from tests.py.asgi_testing import WATCHDOG_SAMPLER_THREAD_NAME
 from tests.e2e.support.backgroundWork import quiesce_background_executors
 from tests.py.bounded_interactions import OperationCounts
@@ -32,9 +33,9 @@ class _Depth(threading.local):
 
 
 def _observer_thread() -> bool:
-    """The event-loop watchdog's sampler: it stats source files to format a
-    stall's stack, observer work that is never charged to the request."""
-    return threading.current_thread().name == WATCHDOG_SAMPLER_THREAD_NAME
+    """The event-loop watchdog's sampler and the slow-test watchdog: each stats source files to
+    format a stack, observer work that is never charged to the request."""
+    return slow_test_report.is_watchdog_thread() or threading.current_thread().name == WATCHDOG_SAMPLER_THREAD_NAME
 
 
 def _record_thread(counts: OperationCounts, metric: str) -> None:

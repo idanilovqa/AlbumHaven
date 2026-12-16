@@ -137,7 +137,7 @@ where nullif(albums.metadata -> 'stray_duplicate_of', 'null'::jsonb) is not null
 order by albums.library_id, albums.id;
 
 -- One-time requeue of albums with stored sub-sections: the heading a disc opens with was dropped
--- before every heading became a section. Owner choices are left alone.
+-- before every heading became a section. Manual choices are left alone.
 insert into ops.metadata_enrichment_jobs (
   library_id, local_artist_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at,
   created_at, updated_at)

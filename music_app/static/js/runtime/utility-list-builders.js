@@ -580,7 +580,7 @@ function buildDetectedProblemsHtml(album, musicBrainzHtml = '') {
     </div>` : ''}`;
 }
 
-// A Duplicate files row names its song's other copies (owner, 2026-12-15): the same disc, track number and title
+// A Duplicate files row names its song's other copies: the same disc, track number and title
 // in another copy of the Duplicate copies table, each a text link that opens that copy.
 function buildDuplicateOtherCopiesHtml(album, row, idPrefix = 'problematic-duplicate-review') {
   const copies = Array.isArray(album?.duplicate_copy_review) ? album.duplicate_copy_review : [];
@@ -4461,8 +4461,7 @@ function isMusicBrainzAlbumProblem(item) {
 
 // An album MusicBrainz has no info on (S5): its label and lookups. A listed album shows
 // them beneath its detected problems; an album listed only for this has this detail.
-// The owner's MusicBrainz album labels sit in the entry's problem-label row with its other problems (owner,
-// 2026-12-15); only their explanations and tables go under Detected problems.
+// MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
 const MUSICBRAINZ_ALBUM_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Extra local tracks', 'MBID: No matching edition',
   'MBID: Remote info update needed'];
 function buildMusicBrainzLabelRowHtml(album, shown = []) {

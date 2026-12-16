@@ -53,7 +53,7 @@ do $$ begin
   end if;
 end $$;
 
--- MusicBrainz contribution flags (0191) for Problematic Files kinds of their own (owner, 2026-12-15): one
+-- MusicBrainz contribution flags (0191) for Problematic Files kinds of their own: one
 -- matched album can carry several automatic reasons at once (a release with track lengths missing, lengths
 -- that differ, an incomplete copy, a credit that differs or names one artist twice, part numbers in another
 -- style), so an album target is unique per reason, and each writer clears only its own reasons. 0410 and 0413
@@ -73,7 +73,7 @@ alter table library.musicbrainz_contribution_flags
 
 -- "MBID: Remote info update needed" for track lengths, once, for the releases already decided: an automatic
 -- decision whose release lists a track of the compared disc (or of every disc) without a length. The release
--- store keeps it current from now on; 0393's triggers mark each flagged album for Problematic Files. An owner's
+-- store keeps it current from now on; 0393's triggers mark each flagged album for Problematic Files. A
 -- manual decision raises no automatic flag, as in the release store.
 insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)
 select decisions.library_id, 'album', decisions.album_key, 'automatic', 'musicbrainz_track_length_missing'

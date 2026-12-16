@@ -525,7 +525,7 @@ STRAY_RULE_CTES = """        ), paired_albums as materialized (
                     source_sizes.track_count > small_sizes.track_count
                     and stray_track.title_identity <> ''
                     and source_track.title_identity=stray_track.title_identity
-                    -- A separate file still carries its track number (owner, 2026-12-15): the song is a copy
+                    -- A separate file still carries its track number: the song is a copy
                     -- at its own place on the album only; a missing number never matches.
                     and source_track.track_number=stray_track.track_number
                     and source_track.disc=stray_track.disc

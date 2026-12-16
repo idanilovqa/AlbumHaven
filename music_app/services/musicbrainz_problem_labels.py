@@ -17,7 +17,7 @@ from music_app.services.musicbrainz_corrections import DATA_CORRECTION_LABEL
 from music_app.services.musicbrainz_corrections_postgres import NEEDED_SECTION
 from music_app.services.musicbrainz_enrichment_postgres import MUSICBRAINZ_HAS_NO_INFO_LABEL
 
-# MusicBrainz's own gap, not the local copy's (owner, 2026-12-15): its decided release lacks track lengths.
+# MusicBrainz's own gap, not the local copy's: its decided release lacks track lengths.
 REMOTE_INFO_LABEL = "MBID: Remote info update needed"
 # The release matcher keeps the best-fit release, but the files both lack some of its tracks and hold others.
 NO_MATCHING_EDITION_LABEL = "MBID: No matching edition"

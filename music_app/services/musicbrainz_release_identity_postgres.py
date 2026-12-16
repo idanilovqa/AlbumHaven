@@ -1434,7 +1434,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
                 no_matching_edition
     ), wanted as (
       -- "MusicBrainz has no info" (S5): no release of the artist has this album's title; or its
-      -- release lists a heading as a track; or no edition of its release matches the files. An owner's manual decision is never stored here, so
+      -- release lists a heading as a track; or no edition of its release matches the files. A manual decision is never stored here, so
       -- it never raises a flag.
       select library_id, album_key, release_group_mbid,
              case when release_group_mbid is null and diagnostic = 'no_title_match' then 'missing_from_musicbrainz'
@@ -1451,8 +1451,8 @@ _REPLACE_ALBUMS = _active_library_cte() + """
     ), cleared as (
       -- One flag per reason: the matcher clears only its own reasons the album no longer has, once
       -- the album resolves or another of its reasons replaces it; an album still unresolved keeps
-      -- its flag, except "no matching edition", which describes a kept release. The owner's flags
-      -- (source manual) and other writers' automatic reasons stay.
+      -- its flag, except "no matching edition", which describes a kept release. Manual flags
+      -- and other writers' automatic reasons stay.
       delete from library.musicbrainz_contribution_flags flags using wanted
       where flags.library_id = wanted.library_id and flags.album_key = wanted.album_key
         and flags.target_kind = 'album' and flags.source = 'automatic'
@@ -1463,7 +1463,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
              or flags.reason = 'musicbrainz_no_matching_edition')
       returning 1
     ), lengths_missing as (
-      -- "MBID: Remote info update needed" (owner, 2026-12-15): the decided release lists a track of the compared
+      -- "MBID: Remote info update needed": the decided release lists a track of the compared
       -- disc (or of every disc) without a length. Its media is the stored release's, read by primary key.
       select stored.library_id, stored.album_key,
              coalesce(bool_or(coalesce((tracks.track ->> 'length')::numeric, 0) <= 0), false) as missing

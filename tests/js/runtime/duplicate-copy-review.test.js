@@ -621,7 +621,7 @@ test('each copy names its album, and a Duplicate files row names its song in the
   const links = c.buildDuplicateOtherCopiesHtml(input, { path: '/m/Part/02.flac', filename: '02.flac' });
   assert.match(links, /^<span class="duplicate-copy-links" data-duplicate-other-copies>Same song in /);
   assert.match(links, /<button class="ui-text-link" type="button" data-open-duplicate-copy="problematic-duplicate-review-1">Copy 1<\/button><span class="utility-detail-meta">Full &lt;Album&gt; · 2\. Harbor Lights<\/span>/);
-  // The same song at another track number is not the same song (owner, 2026-12-15).
+  // The same song at another track number is not the same song.
   assert.doesNotMatch(links, /Copy 3|Copy 2/);
   assert.equal(c.buildDuplicateOtherCopiesHtml(input, { path: '/m/Elsewhere/05.flac', filename: '05.flac' }), '');
   assert.equal(c.buildDuplicateOtherCopiesHtml(input, { path: '/m/Unknown.flac', filename: 'Unknown.flac' }), '');

@@ -132,7 +132,7 @@ def project_duplicate_copy_review(
             continue
         durations = [track["duration_seconds"] for track in tracks]
         folder_path = _text(source.get("folder_path"))
-        # The album its files name (the most common tag): a copy says which album it is (owner, 2026-12-15).
+        # The album its files name (the most common tag): a copy says which album it is.
         album_titles = Counter(title for track in source["tracks"]
                                if isinstance(track, Mapping) and (title := _text(track.get("album"))))
         copy = {

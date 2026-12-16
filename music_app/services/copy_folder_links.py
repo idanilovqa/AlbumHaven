@@ -1,4 +1,4 @@
-"""Copies of an album's songs that the stray rule does not fold (owner, 2026-12-15), kept per changed album.
+"""Copies of an album's songs that the stray rule does not fold, kept per changed album.
 
 A song's copy is a live track of the same folded title, disc and track number within 2 s (a missing track
 number never matches), found through 0415's index. Two things follow from it:

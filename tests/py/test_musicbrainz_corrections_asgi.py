@@ -28,6 +28,9 @@ ROUTES = [
     ("/api/musicbrainz/corrections/edits/{kind}", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/rows/{action}", "POST", "library.metadata_matches.review"),
     ("/api/musicbrainz/corrections/settings", "PUT", "library.metadata_matches.review"),
+    ("/api/musicbrainz/corrections/write", "POST", "library.files.edit_tags"),
+    ("/api/musicbrainz/corrections/write", "GET", "library.problems.read"),
+    ("/api/musicbrainz/corrections/write/{run_id}/dismiss", "POST", "library.files.edit_tags"),
     ("/api/musicbrainz/lookups/{request_id}", "DELETE", "catalogue.enrichment.request"),
 ]
 CORRECTION = {"field": "album_artist", "label": "Album artist", "disc_number": 0, "track_number": 0,
@@ -114,6 +117,9 @@ def test_routes_are_registered_with_the_musicbrainz_owner_capabilities():
     ("POST", "/api/musicbrainz/corrections/rows/undo", {"section": "applied", "all": True}),
     ("PUT", "/api/musicbrainz/corrections/settings", {"auto_submit_bulks": True}),
     ("DELETE", "/api/musicbrainz/lookups/9", None),
+    ("POST", "/api/musicbrainz/corrections/write", {"all": True}),
+    ("GET", "/api/musicbrainz/corrections/write", None),
+    ("POST", "/api/musicbrainz/corrections/write/r1/dismiss", None),
 ])
 def test_a_member_who_is_not_the_library_owner_is_refused_and_nothing_runs(method, path, body):
     corrections, lookups = Corrections(), Lookups()

@@ -212,7 +212,8 @@ def test_without_the_enrichment_service_the_look_up_tab_reads_the_stored_queue_a
     app = app_for(owner(), None)
 
     assert request(app, "GET", "/api/musicbrainz/lookups") == (
-        200, {"queued": [], "queue_starts_at": None, "batches": [], "queue_available": False})
+        200, {"queued": [], "queue_starts_at": None, "batches": [], "queue_available": False,
+              "write_run": None})
     assert request(app, "GET", "/api/musicbrainz/lookups/batches/5")[0] == 404
     assert request(app, "GET", "/api/musicbrainz/lookups/target?album_key=k1")[0] == 200
     assert request(app, "DELETE", "/api/musicbrainz/lookups/3")[0] == 200

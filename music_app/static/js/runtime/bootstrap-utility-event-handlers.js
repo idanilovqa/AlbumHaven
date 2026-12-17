@@ -112,6 +112,7 @@ async function handleUtilityBootstrapClick(event) {
   }
   if (typeof handleMusicBrainzArtistProblemEvent === 'function' && handleMusicBrainzArtistProblemEvent(event)) return;
   if (typeof handleMusicBrainzLookupEvent === 'function' && handleMusicBrainzLookupEvent(event)) return;
+  if (typeof handleMusicBrainzWriteCardEvent === 'function' && handleMusicBrainzWriteCardEvent(event)) return;
   if (typeof handleMusicBrainzCorrectionEvent === 'function' && handleMusicBrainzCorrectionEvent(event)) return;
   const folderLoadButton = event.target.closest('[data-load-tag-editor-folder="1"]');
   if (folderLoadButton) {
@@ -1550,6 +1551,7 @@ function handleUtilityBootstrapKeyDown(event) {
   }
   // The MusicBrainz results popup closes on Escape before the drawer it opened from.
   if (typeof handleMusicBrainzLookupEvent === 'function' && handleMusicBrainzLookupEvent(event)) return true;
+  if (typeof handleMusicBrainzWriteCardEvent === 'function' && handleMusicBrainzWriteCardEvent(event)) return true;
   if (typeof handleCoverLookupDrawerKeyDown === 'function' && handleCoverLookupDrawerKeyDown(event)) return true;
   const exceptionInput = event.target?.closest?.('#tag-editor-form [data-tag-field="exception_type"]');
   const exceptionOption = event.target?.closest?.('[data-tag-editor-exception-option]');

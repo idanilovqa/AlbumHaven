@@ -432,8 +432,7 @@ function buildEditsQueueCorrectionsHtml() {
       <span class="edits-queue-top-actions" data-edits-queue-top>${buildEditsQueueTopActionsHtml()}</span>
       <span title="${escapeHtml(autoSubmit)}">${buildGallerySwitchHtml({ id: 'edits-queue-auto-submit',
     label: 'Auto submit bulks', inline: true, checked: settings.auto_submit_bulks === true, disabled: editsQueue.busy || !reviewer })}</span>
-      <span title="Writing to files arrives with Bulk Correction.">${ButtonComponent.renderButton({
-    label: `Write to files (${editsQueue.writeCount})`, variant: 'primary', disabled: true })}</span>
+      ${buildEditsQueueWriteButtonHtml(reviewer)}
     </div>
     ${groups.length ? `<div class="edits-queue-tables">${editsQueue.view === 'flat' ? buildEditsQueueFlatHtml(section, groups) : buildAlbumTrackSectionsHtml(groups.map((group) => ({
     title: MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind,
@@ -573,6 +572,146 @@ function applyEditsQueueCounts(payload) {
   editsQueue.writeCount = Number(payload.write_count || 0);
   editsQueue.settings = payload.settings || {};
   editsQueue.pages = {};
+  applyEditsQueueWriteState(payload);
+}
+
+// Write to files (owner, 2026-12-16): the applied and approved rows, or the selected ones, are written one album at
+// a time in the background. While a run goes the button counts it ("Writing… n of N") and its notification card
+// shows it; a toast says when it ends. With writing turned off on the server the button stays, disabled, saying so.
+const EDITS_QUEUE_WRITE_POLL_MS = 2000;
+const editsQueueWrite = { enabled: false, run: null, timer: null };
+
+function applyEditsQueueWriteState(payload) {
+  if (typeof payload?.writes_enabled === 'boolean') editsQueueWrite.enabled = payload.writes_enabled;
+  if (payload && 'write_run' in payload) setEditsQueueWriteRun(payload.write_run);
+}
+
+function getMusicBrainzWriteRuns() {
+  return editsQueueWrite.run ? [editsQueueWrite.run] : [];
+}
+
+function setEditsQueueWriteRun(run) {
+  if (run?.running) scheduleEditsQueueWritePoll();
+  if (JSON.stringify(run || null) === JSON.stringify(editsQueueWrite.run)) return;
+  const wasRunning = editsQueueWrite.run?.running === true;
+  editsQueueWrite.run = run || null;
+  if (wasRunning && editsQueueWrite.run && !editsQueueWrite.run.running) {
+    const { written, rows, failed } = editsQueueWrite.run;
+    showToast(failed ? `Wrote ${written} of ${rows} changes to files. ${failed} album${failed === 1 ? '' : 's'} could not be written.`
+      : `Wrote ${written} change${written === 1 ? '' : 's'} to files.`, failed ? 'warning' : 'success', 4000);
+    if (state.utility.activeTab === 'edits-queue') void loadUtilityEditsQueue(true);
+  }
+  if (typeof renderCoverLookupDrawer === 'function') renderCoverLookupDrawer();
+}
+
+function scheduleEditsQueueWritePoll() {
+  if (editsQueueWrite.timer) return;
+  editsQueueWrite.timer = setTimeout(pollEditsQueueWriteRun, EDITS_QUEUE_WRITE_POLL_MS);
+}
+
+async function pollEditsQueueWriteRun() {
+  editsQueueWrite.timer = null;
+  try {
+    const response = await fetch('/api/musicbrainz/corrections/write', { headers: { Accept: 'application/json' } });
+    if (response.ok) applyEditsQueueWriteState(await response.json());
+    else scheduleEditsQueueWritePoll();
+  } catch {
+    scheduleEditsQueueWritePoll();
+  }
+  // Only the button repaints while it writes; the listed rows stay as they are.
+  const slot = getUtilityModalElements().detail?.querySelector?.('[data-edits-queue-write-slot]');
+  if (slot && state.utility.activeTab === 'edits-queue') slot.outerHTML = buildEditsQueueWriteButtonHtml(canReviewMusicBrainzCorrections());
+}
+
+function buildEditsQueueWriteButtonHtml(reviewer) {
+  const run = editsQueueWrite.run;
+  const writing = run?.running === true;
+  const label = writing ? `Writing… ${run.written} of ${run.rows}` : `Write to files (${editsQueue.writeCount})`;
+  const reason = !editsQueueWrite.enabled ? 'Writing to files is turned off on this server.'
+    : writing ? 'Files are being written.' : !editsQueue.writeCount ? 'Nothing is waiting to be written.' : '';
+  const button = ButtonComponent.renderButton({ label, variant: 'primary',
+    disabled: Boolean(reason) || editsQueue.busy || !reviewer, attributes: { 'data-edits-queue-write': '1' } });
+  return `<span data-edits-queue-write-slot${reason ? ` title="${escapeHtml(reason)}"` : ''}>${button}</span>`;
+}
+
+// The selected rows that Write to files writes (applied or approved), else every one.
+async function startEditsQueueWrite() {
+  const picked = editsQueueSelectedRows().filter((row) => row.state === 'applied' || row.state === 'approved');
+  if (picked.length > EDITS_QUEUE_PICK_LIMIT) {
+    showToast(`Select at most ${EDITS_QUEUE_PICK_LIMIT} changes to write, or clear the selection to write them all.`, 'warning', 3200);
+    return;
+  }
+  const body = editsQueue.selected.size
+    ? { rows: picked.map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]]))) }
+    : { all: true };
+  if (body.rows && !body.rows.length) {
+    showToast('The selected changes wait for approval: approve them first.', 'warning', 3200);
+    return;
+  }
+  const payload = await sendEditsQueueChange('/api/musicbrainz/corrections/write', { method: 'POST', body: JSON.stringify(body) },
+    'Writing to files could not start.');
+  if (payload?.run) setEditsQueueWriteRun(payload.run);
+  renderUtilityEditsQueue();
+}
+
+// The run's notification card: the shared card, dismissed once the run ends.
+function buildMusicBrainzWriteCardHtml(run) {
+  const running = run.running === true;
+  const stateClass = running ? 'is-running' : run.failed ? 'is-failed' : 'is-completed';
+  const byline = running ? `${run.written} of ${run.rows} changes`
+    : `${run.written} of ${run.rows} changes written${run.failed ? `, ${run.failed} album${run.failed === 1 ? '' : 's'} not written` : ''}`;
+  const elapsed = formatCoverLookupTaskElapsedLabel({
+    status: running ? 'running' : 'completed', created_at: run.started_at, finished_at: run.finished_at,
+  });
+  return buildNotificationTaskCardHtml({
+    kind: 'musicbrainz_write', stateClass,
+    openAttributes: 'data-open-musicbrainz-write-run="1"', openLabel: `Open the Edits Queue: ${byline}`,
+    coverHtml: '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>',
+    byline, statusLabel: running ? 'Writing' : 'Written',
+    elapsedHtml: elapsed ? `<span class="cover-lookup-task-elapsed ${running ? 'is-active' : stateClass}">${escapeHtml(elapsed)}</span>` : '',
+    actionsHtml: running ? '' : ButtonComponent.renderActionButton({
+      icon: 'delete', semantic: 'destructive', ariaLabel: 'Delete notification', title: 'Delete notification',
+      className: 'cover-lookup-task-clear', attributes: { 'data-dismiss-musicbrainz-write-run': String(run.id) },
+    }),
+    progress: running ? Math.round((run.written / Math.max(1, run.rows)) * 100) : 100,
+  });
+}
+
+// The write run's card in the notification drawer: its delete button, and opening it shows the Edits Queue.
+function handleMusicBrainzWriteCardEvent(event) {
+  const target = event.target;
+  const dismiss = target?.closest?.('[data-dismiss-musicbrainz-write-run]');
+  if (dismiss && event.type === 'click') {
+    event.preventDefault();
+    event.stopPropagation();
+    void dismissMusicBrainzWriteRun(dismiss.getAttribute('data-dismiss-musicbrainz-write-run'));
+    return true;
+  }
+  const open = target?.closest?.('[data-open-musicbrainz-write-run]');
+  if (!open || (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ')) return false;
+  if (event.type !== 'click' && event.type !== 'keydown') return false;
+  event.preventDefault();
+  state.coverLookup.drawerOpen = false;
+  renderCoverLookupDrawer();
+  setUtilityActiveTab('edits-queue');
+  openUtilityModal({ resetSearch: true, resetSelection: false, forceLoad: true });
+  return true;
+}
+
+async function dismissMusicBrainzWriteRun(runId) {
+  const previous = editsQueueWrite.run;
+  editsQueueWrite.run = null;
+  renderCoverLookupDrawer({ preserveInteraction: false });
+  try {
+    const response = await fetch(`/api/musicbrainz/corrections/write/${encodeURIComponent(runId)}/dismiss`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: '{}',
+    });
+    if (!response.ok) throw new Error('Failed to delete notification.');
+  } catch (error) {
+    editsQueueWrite.run = previous;
+    renderCoverLookupDrawer({ preserveInteraction: false });
+    showToast(error.message, 'error', 2800);
+  }
 }
 
 const EDITS_QUEUE_PAGE_SIZE = 50;
@@ -721,6 +860,7 @@ function handleMusicBrainzCorrectionEvent(event) {
     }],
     ['#edits-queue-auto-submit', (node) => { if (!node.disabled) void setEditsQueueAutoSubmit(node.getAttribute('aria-checked') !== 'true'); }],
     ['[data-edits-queue-view]', (node) => { editsQueue.view = node.getAttribute('data-edits-queue-view') === 'flat' ? 'flat' : 'grouped'; renderUtilityEditsQueue(); }],
+    ['[data-edits-queue-write]', (node) => { if (!node.disabled) void startEditsQueueWrite(); }],
     ['[data-edits-queue-top-action]', (node) => { if (!node.disabled) void decideEditsQueueTop(node.getAttribute('data-edits-queue-top-action')); }],
     ['[data-edits-queue-clear-selection]', () => editsQueue.selection?.clear()],
     ['[data-edits-queue-row-action]', (node) => {

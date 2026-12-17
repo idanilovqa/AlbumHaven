@@ -1,0 +1,323 @@
+"""Edits Queue "Write to files" and the hourly "Auto submit bulks": the MusicBrainz corrections writer.
+
+Nothing is written while ALBUM_HAVEN_MB_FILE_WRITES_ENABLED is off: the route refuses, the hourly run does nothing,
+and a run stops before its next album. With it on, each album is one Edit Tags save as the run's actor, and its
+written rows leave the queue once the save completes. Fixture files only.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from music_app.routes import musicbrainz_corrections_writer_asgi as writer_module
+from music_app.routes.musicbrainz_corrections_writer_asgi import WRITES_OFF, MusicBrainzCorrectionsWriter
+from music_app.services import musicbrainz_corrections_write
+from music_app.services.musicbrainz_corrections_write import AlbumNotWritable, album_updates
+from tests.py.test_musicbrainz_corrections_asgi import Corrections, app
+from tests.py.test_musicbrainz_enrichment_asgi import actor_with
+from tests.py.test_musicbrainz_lookup_asgi import request
+
+NOW = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+
+
+def writer_owner():
+    # On the web, writing tags takes the administrator capability besides Edit (capability presets).
+    return actor_with("library.problems.read", "library.metadata_matches.review", "library.files.edit_tags",
+                      "capability.admin")
+
+
+
+
+def _row(field, proposed, disc=0, track=0, current="old"):
+    return {"library_id": 1, "album_id": 5, "field": field, "disc_number": disc, "track_number": track,
+            "current_value": current, "proposed_value": proposed}
+
+
+def _track(path, disc, number):
+    return {"track_id": number, "path": path, "disc_number": disc, "track_number": number}
+
+
+ALBUM = {"library_id": 1, "album_id": 5,
+         "rows": [_row("album_artist", "Fixture Band"), _row("title", "Lantern Song", 1, 2, "Lantern Sng"),
+                  _row("disc_total", "1")],
+         "tracks": [_track("/fixture/a/01.flac", 1, 1), _track("/fixture/a/02.flac", 1, 2)]}
+
+
+def test_an_albums_rows_become_one_edit_tags_update_per_file():
+    updates, count = album_updates(ALBUM)
+
+    assert count == 3
+    assert updates == {
+        "/fixture/a/01.flac": {"album_artist": "Fixture Band", "total_discs": "1"},
+        "/fixture/a/02.flac": {"album_artist": "Fixture Band", "total_discs": "1", "title": "Lantern Song"},
+    }
+
+
+def test_picked_rows_alone_are_written():
+    updates, count = album_updates(ALBUM, [{**ALBUM["rows"][1], "album_key": "lumor"}])
+
+    assert (updates, count) == ({"/fixture/a/02.flac": {"title": "Lantern Song"}}, 1)
+
+
+@pytest.mark.parametrize("album,reason", [
+    ({**ALBUM, "rows": [_row("title", "X", 1, 9)]}, "no disc 1 track 9"),
+    ({**ALBUM, "tracks": [{**_track(None, 1, 1)}, _track("/fixture/a/02.flac", 1, 2)]}, "CUE"),
+    ({**ALBUM, "rows": [_row("title", "X", 1, 2), _row("title", "Y", 1, 2, "other")]}, "different values"),
+    ({**ALBUM, "rows": [_row("genre", "Rock")]}, "cannot be written"),
+])
+def test_an_album_that_cannot_be_written_as_it_is_is_refused_whole(album, reason):
+    with pytest.raises(AlbumNotWritable, match=reason):
+        album_updates(album)
+
+
+class Repository:
+    def __init__(self, albums=None, *, settings=None, total=4):
+        self.albums = albums if albums is not None else {"lumor": ALBUM}
+        self.settings = settings or {}
+        self.total = total
+        self.refreshed = []
+
+    def write_albums(self, *, after, limit):
+        keys = sorted(self.albums)
+        start = 0 if after is None else keys.index(after[1]) + 1
+        return [{"album_key": key, "sort_title": key, "row_count": 3} for key in keys[start:start + limit]]
+
+    def album_write(self, *, album_key):
+        return self.albums[album_key]
+
+    def refresh(self, *, album_ids):
+        self.refreshed.append(list(album_ids))
+
+    def auto_submit(self):
+        return self.settings
+
+    def kinds(self, *, section):
+        return [], self.total
+
+
+def _app(*, enabled, scanning=False):
+    return SimpleNamespace(state=SimpleNamespace(
+        config={"ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": enabled}, library_state={"scan_in_progress": scanning}))
+
+
+@pytest.fixture
+def saves(monkeypatch):
+    """Every Edit Tags save the writer asks for; it completes at once without touching a file."""
+    from music_app.routes import api_wave_a_asgi_routes
+
+    calls = []
+
+    async def run_edit_tags_payload(request, payload, *, history_scope, **_kwargs):
+        calls.append((payload, history_scope))
+        return {"ok": True}
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", run_edit_tags_payload)
+    return calls
+
+
+def _writer(monkeypatch, repository, *, enabled=True, now=NOW):
+    monkeypatch.setattr(writer_module, "_repository", lambda _config: repository)
+    return MusicBrainzCorrectionsWriter(_app(enabled=enabled), now=lambda: now)
+
+
+async def _finish(writer):
+    await writer.write_requested()
+
+
+def _run(writer, **kwargs):
+    async def go():
+        writer.start_run(**kwargs)
+        await _finish(writer)
+
+    asyncio.run(go())
+
+
+def test_a_run_writes_each_album_as_one_save_by_its_actor_and_compares_it_again(monkeypatch, saves):
+    repository = Repository({"lumor": ALBUM, "nadir": {**ALBUM, "album_id": 6}})
+    writer = _writer(monkeypatch, repository)
+
+    async def scenario():
+        started = writer.start_run(actor_account_id=7, total_rows=6)
+        assert started["running"] is True and started["rows"] == 6
+        await _finish(writer)
+
+    asyncio.run(scenario())
+
+    assert [payload["updates"] for payload, _scope in saves] == [album_updates(ALBUM)[0]] * 2
+    assert {(scope.library_id, scope.account_id, scope.origin_kind) for _payload, scope in saves} == {
+        (1, 7, "background")}
+    assert repository.refreshed == [[5], [6]]
+    assert {key: writer.progress()[key] for key in ("written", "albums", "failed", "running")} == {
+        "written": 6, "albums": 2, "failed": 0, "running": False}
+
+
+def test_a_failed_album_waits_until_its_rows_change(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes
+
+    attempts = []
+
+    async def failing(request, payload, *, history_scope, **_kwargs):
+        attempts.append(payload)
+        return {"ok": False, "error": "locked"}, 409
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", failing)
+    repository = Repository()
+    writer = _writer(monkeypatch, repository)
+
+    async def twice():
+        for _ in range(2):
+            writer.start_run(actor_account_id=7, total_rows=3)
+            await _finish(writer)
+
+    asyncio.run(twice())
+    assert len(attempts) == 1 and writer.progress()["failed"] == 1 and repository.refreshed == []
+
+    repository.albums["lumor"] = {**ALBUM, "rows": ALBUM["rows"][:1]}
+    _run(writer, actor_account_id=7, total_rows=1)
+    assert len(attempts) == 2
+
+
+def test_with_writing_off_the_route_refuses_and_nothing_starts(monkeypatch, saves):
+    corrections = Corrections()
+    corrections.write_count = lambda: 9
+    built = app(writer_owner(), corrections)
+    built.state.config["ALBUM_HAVEN_MB_FILE_WRITES_ENABLED"] = False
+    started = []
+    built.state.musicbrainz_corrections_writer = SimpleNamespace(
+        start_run=lambda **kwargs: started.append(kwargs), progress=lambda: None)
+
+    status, payload = request(built, "POST", "/api/musicbrainz/corrections/write", json_body={"all": True})
+    _status, queue = request(built, "GET", "/api/musicbrainz/corrections/edits?section=review")
+
+    assert (status, payload["detail"]) == (409, WRITES_OFF)
+    assert started == [] and saves == []
+    assert queue["writes_enabled"] is False and queue["write_run"] is None
+
+
+def test_with_writing_on_the_route_starts_one_run_as_the_session_owner(monkeypatch):
+    corrections = Corrections()
+    corrections.write_count = lambda: 9
+    built = app(writer_owner(), corrections)
+    built.state.config["ALBUM_HAVEN_MB_FILE_WRITES_ENABLED"] = True
+    started = []
+
+    def start_run(**kwargs):
+        started.append(kwargs)
+        return {"id": "r1", "rows": kwargs["total_rows"], "running": True} if len(started) == 1 else None
+
+    built.state.musicbrainz_corrections_writer = SimpleNamespace(start_run=start_run, progress=lambda: None)
+    picked = {"album_key": "lumor", "field": "album_artist", "disc_number": 0, "track_number": 0,
+              "current_value": "Fixture Singer", "proposed_value": "Fixture Band"}
+
+    first = request(built, "POST", "/api/musicbrainz/corrections/write", json_body={"rows": [picked]})
+    again = request(built, "POST", "/api/musicbrainz/corrections/write", json_body={"all": True})
+    bad = request(built, "POST", "/api/musicbrainz/corrections/write", json_body={"all": False})
+
+    assert first == (202, {"run": {"id": "r1", "rows": 1, "running": True}})
+    assert started[0]["actor_account_id"] == 7 and started[0]["rows"] == [picked]
+    assert again[0] == 409 and bad[0] == 400
+
+
+def test_with_writing_off_a_run_stops_before_any_album_and_opens_no_file(monkeypatch, saves, tmp_path):
+    fixture = tmp_path / "01.flac"
+    fixture.write_bytes(b"fLaC fixture")
+    before = (fixture.read_bytes(), fixture.stat().st_mtime_ns)
+    opened = []
+    real_open = open
+
+    def watching_open(file, mode="r", *args, **kwargs):
+        if any(flag in mode for flag in "wax+"):
+            opened.append(str(file))
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", watching_open)
+    album = {**ALBUM, "tracks": [_track(str(fixture), 1, 1), _track(str(fixture), 1, 2)]}
+    writer = _writer(monkeypatch, Repository({"lumor": album}), enabled=False)
+
+    _run(writer, actor_account_id=7, total_rows=3)
+
+    assert saves == [] and opened == []
+    assert (fixture.read_bytes(), fixture.stat().st_mtime_ns) == before
+    assert writer.progress()["albums"] == 0
+
+
+def test_a_run_waits_while_a_scan_runs(monkeypatch, saves):
+    writer = _writer(monkeypatch, Repository())
+    writer._app.state.library_state["scan_in_progress"] = True
+    monkeypatch.setattr(writer_module, "_SCAN_WAIT_SECONDS", 0.01)
+
+    async def scenario():
+        writer.start_run(actor_account_id=7, total_rows=3)
+        writing = asyncio.create_task(_finish(writer))
+        await asyncio.sleep(0.05)
+        assert saves == []
+        writer._app.state.library_state["scan_in_progress"] = False
+        await writing
+
+    asyncio.run(scenario())
+    assert len(saves) == 1
+
+
+SWITCHED_ON = {"library_id": 1, "auto_submit_bulks": True, "changed_at": NOW - timedelta(minutes=30),
+               "changed_by_account_id": 7, "changed_by_owner": True}
+
+
+def _hourly(monkeypatch, settings, *, enabled=True):
+    clock = {"now": NOW}
+    repository = Repository(settings=settings)
+    monkeypatch.setattr(writer_module, "_repository", lambda _config: repository)
+    writer = MusicBrainzCorrectionsWriter(_app(enabled=enabled), now=lambda: clock["now"])
+    return writer, clock
+
+
+def test_auto_submit_runs_every_hour_as_whoever_switched_it_on(monkeypatch, saves):
+    writer, clock = _hourly(monkeypatch, SWITCHED_ON)
+
+    async def scenario():
+        assert await writer.auto_submit_if_due() is None  # Learns the next hour.
+        clock["now"] = NOW + timedelta(minutes=29)
+        assert await writer.auto_submit_if_due() is None
+        clock["now"] = NOW + timedelta(minutes=31)
+        run = await writer.auto_submit_if_due()
+        await _finish(writer)
+        return run
+
+    run = asyncio.run(scenario())
+    assert run["origin"] == "auto_submit" and run["rows"] == 4
+    assert [scope.account_id for _payload, scope in saves] == [7]
+
+
+@pytest.mark.parametrize("settings,enabled,logged", [
+    ({**SWITCHED_ON, "changed_by_owner": False}, True, "no longer owns the library"),
+    (SWITCHED_ON, False, WRITES_OFF),
+])
+def test_auto_submit_does_nothing_and_says_why(monkeypatch, saves, caplog, settings, enabled, logged):
+    writer, clock = _hourly(monkeypatch, settings, enabled=enabled)
+
+    async def scenario():
+        await writer.auto_submit_if_due()
+        clock["now"] = NOW + timedelta(hours=2)
+        with caplog.at_level(logging.INFO, logger=writer_module.__name__):
+            return await writer.auto_submit_if_due()
+
+    assert asyncio.run(scenario()) is None
+    assert saves == [] and writer.progress() is None
+    assert logged in caplog.text
+
+
+def test_a_finished_run_is_dismissed_once_and_a_running_one_never(monkeypatch, saves):
+    writer = _writer(monkeypatch, Repository())
+
+    async def scenario():
+        run = writer.start_run(actor_account_id=7, total_rows=3)
+        assert writer.dismiss(run["id"]) is False
+        await _finish(writer)
+        return run
+
+    run = asyncio.run(scenario())
+    assert writer.dismiss(run["id"]) is True and writer.progress() is None
+    assert musicbrainz_corrections_write.TAG_FIELDS["disc_total"] == "total_discs"

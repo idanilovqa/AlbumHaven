@@ -80,6 +80,10 @@ class MusicBrainzCorrectionService:
         return {"section": section, "kinds": kinds, "write_count": write_count,
                 "settings": self._settings_payload(self._repository.settings())}
 
+    def write_count(self) -> int:
+        """How many rows Write to files writes: applied automatically, or approved."""
+        return self._repository.kinds(section="applied")[1]
+
     def edits_queue_page(self, *, section: str, kind: str, after: tuple[str, str] | None,
                          limit: int) -> list[dict[str, object]]:
         _section(section)

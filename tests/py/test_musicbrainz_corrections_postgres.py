@@ -1237,3 +1237,45 @@ def test_an_album_moved_from_a_disc_to_its_own_release_withdraws_the_disc_propos
             "select field, current_value, proposed_value, decision, decided_at"
             " from library.local_album_musicbrainz_correction_decisions where album_key = 'rel-harbor'").fetchall()
     assert kept == approvals, "the user's approval is never touched"
+
+
+def test_write_to_files_reads_each_albums_applied_and_approved_rows_with_their_files(monkeypatch):
+    # The writer pages the albums holding rows to write, then reads one album's rows (applied automatically, or
+    # approved) and its compared tracks' files; Auto submit names whoever switched it on and whether that
+    # account still owns the library.
+    from datetime import timedelta
+
+    from music_app.services.musicbrainz_corrections_write import album_updates
+
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+
+    listed = repository.write_albums(after=None, limit=1)
+    rest = repository.write_albums(after=(listed[0]["sort_title"], listed[0]["album_key"]), limit=5)
+    assert sorted(album["album_key"] for album in listed + rest) == ["rel-cedar", "rel-harbor"]
+    assert sum(album["row_count"] for album in listed + rest) == service.write_count() == 3
+
+    cedar = repository.album_write(album_key="rel-cedar")
+    assert [(row["field"], row["track_number"]) for row in cedar["rows"]] == [("title", 1)], \
+        "the automatic case change; the artist change still waits"
+    assert all(track["path"] for track in cedar["tracks"]) and cedar["album_id"] and cedar["library_id"]
+    updates, count = album_updates(cedar)
+    assert count == 1 and list(updates.values()) == [{"title": "Don’t Wander"}]
+
+    artist = {"album_key": "rel-cedar", "field": "artist", "disc_number": 1, "track_number": 2,
+              "current_value": "Amberline", "proposed_value": "Amberline & Guest Singer"}
+    service.decide_rows(action="approve", section="review", rows=[artist], actor_account_id=None)
+    assert [(row["field"], row["track_number"]) for row in repository.album_write(album_key="rel-cedar")["rows"]] == [
+        ("title", 1), ("artist", 2)]
+    assert repository.album_write(album_key="rel-else") == {"library_id": None, "album_id": None, "rows": [],
+                                                             "tracks": []}
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        owner_id = connection.execute("select owner_account_id from library.libraries limit 1").fetchone()[
+            "owner_account_id"]
+    service.save_settings(auto_submit_bulks=True, actor_account_id=owner_id)
+    settings = repository.auto_submit()
+    assert (settings["auto_submit_bulks"], settings["changed_by_account_id"], settings["changed_by_owner"]) == (
+        True, owner_id, True)
+    assert settings["changed_at"] <= NOW + timedelta(seconds=1)

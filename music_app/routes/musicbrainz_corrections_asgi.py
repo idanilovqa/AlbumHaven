@@ -3,7 +3,8 @@
 Owner-only, like every MusicBrainz action.
 Problematic Files labels an album "Data Correction Needed" and shows its changes; Settings →
 Edits Queue lists the automatic ones ("Applied automatically", Undo) and those waiting for
-approval, decided row by row, as a selection or all at once. Nothing here writes tags.
+approval, decided row by row, as a selection or all at once. Write to files hands the applied and approved rows
+to the corrections writer (musicbrainz_corrections_writer_asgi), which writes only with its switch on.
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from music_app.routes.musicbrainz_enrichment_asgi import (
     _request_object,
     _require_current_library_owner,
 )
+from music_app.routes.musicbrainz_corrections_writer_asgi import WRITES_OFF, corrections_writer, file_writes_enabled
 from music_app.services.musicbrainz_corrections import (
     DATA_CORRECTION_LABEL,
     ROW_ACTIONS,
@@ -82,7 +84,54 @@ async def get_edits_queue(request: Request, section: str = "applied"):
             "kinds": [{field: row.get(field) for field in ("kind", "albums", "rows")} for row in result.get("kinds") or ()],
             "write_count": int(result.get("write_count") or 0),
             "settings": {"auto_submit_bulks": settings.get("auto_submit_bulks") is True,
-                         "next_run_at": settings.get("next_run_at")}}
+                         "next_run_at": settings.get("next_run_at")},
+            **_write_state(request)}
+
+
+def _write_state(request: Request) -> dict[str, object]:
+    """Whether Write to files can write here, and its latest run (the button's progress and its card)."""
+    writer = corrections_writer(request.app)
+    return {"writes_enabled": writer is not None and file_writes_enabled(request.app.state.config),
+            "write_run": writer.progress() if writer is not None else None}
+
+
+@router.post("/write")
+async def write_to_files(request: Request):
+    """Write to files: every applied and approved row ({"all": true}) or the picked ones ({"rows"}), one album
+    at a time in the background, as this owner. 202 with the run; refused while writing is off or a run goes."""
+    actor = await _require_current_library_owner(request)
+    body = await _request_object(request)
+    rows = _picked_rows(body.get("rows")) if isinstance(body, Mapping) and set(body) == {"rows"} else None
+    if rows is None and not (isinstance(body, Mapping) and body == {"all": True}):
+        raise HTTPException(400, "Invalid Write to files request.")
+    writer = corrections_writer(request.app)
+    if writer is None or not file_writes_enabled(request.app.state.config):
+        raise HTTPException(409, WRITES_OFF)
+    if rows is None:
+        total = await _call(request, "write_count")
+    else:
+        total = len(rows)
+    if not total:
+        raise HTTPException(409, "Nothing is waiting to be written.")
+    run = writer.start_run(actor_account_id=actor.account_id, rows=rows, total_rows=total)
+    if run is None:
+        raise HTTPException(409, "Files are already being written.")
+    return JSONResponse({"run": run}, status_code=202)
+
+
+@router.get("/write")
+async def get_write_run(request: Request):
+    await _require_current_library_owner(request)
+    return _write_state(request)
+
+
+@router.post("/write/{run_id}/dismiss")
+async def dismiss_write_run(run_id: str, request: Request):
+    await _require_current_library_owner(request)
+    writer = corrections_writer(request.app)
+    if writer is None or not writer.dismiss(run_id):
+        raise HTTPException(404, "This run was not found or is still writing.")
+    return {"dismissed": True}
 
 
 @router.get("/edits/{kind}")

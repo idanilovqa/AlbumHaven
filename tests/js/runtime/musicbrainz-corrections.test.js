@@ -45,6 +45,11 @@ function loadContext({ items = [], responses = {}, owner = true, activeTab = 'pr
     buildGallerySwitchHtml: ({ id, label, checked, disabled }) => `<button id="${id}" role="switch" aria-checked="${checked}"${disabled ? ' disabled' : ''}>${label}</button>`,
     openTrackModal: (album) => opened.push(['album', album]),
     refreshMusicBrainzLookupNotifications: () => renders.push('notifications'),
+    renderCoverLookupDrawer: () => renders.push('drawer'),
+    timers: [],
+    setTimeout: (run) => { context.timers.push(run); return context.timers.length; },
+    buildNotificationTaskCardHtml: (card) => JSON.stringify(card),
+    formatCoverLookupTaskElapsedLabel: () => '',
     fetch: async (url, options = {}) => {
       const method = options.method || 'GET';
       requests.push([method, url, options.body ? JSON.parse(options.body) : undefined]);
@@ -173,7 +178,8 @@ test('Applied automatically shows a table per kind, each row with its album, tra
   assert.match(text(detail.innerHTML), /Case only 1 album, 1 change/);
   assert.match(detail.innerHTML, /id="edits-queue-auto-submit" role="switch" aria-checked="false">Auto submit bulks/);
   assert.match(text(detail.innerHTML), /Write to files \(7\)/);
-  assert.match(detail.innerHTML, /title="Writing to files arrives with Bulk Correction\."/);
+  assert.match(detail.innerHTML, /data-edits-queue-write-slot title="Writing to files is turned off on this server\."><button[^>]*data-edits-queue-write="1" disabled/,
+    'writing is off unless the server turns it on');
   assert.match(text(detail.innerHTML), /Fixture Singer Lumor Ïvel 1 Title sail out → Sail Out .*Undo/);
   assert.match(detail.innerHTML, /data-edits-queue-row-action="undo"/);
 
@@ -183,6 +189,97 @@ test('Applied automatically shows a table per kind, each row with its album, tra
   await context.loadEditsQueueKindPage('case', { more: true });
   assert.match(text(detail.innerHTML), /The Sample 1 Title sail out → Sail Out/);
   assert.deepEqual(requests.filter(([, url]) => url.includes('/edits/case')).map(([, url]) => new URL(url, 'http://x').searchParams.get('after')), [null, '["lumor","lumor"]']);
+});
+
+test('Write to files writes all as a background run: the button counts it, its card shows it, a toast ends it', async () => {
+  const running = { id: 'r1', rows: 7, written: 0, albums: 0, failed: 0, running: true, started_at: '2026-12-16T12:00:00Z',
+    finished_at: null, origin: 'request' };
+  const { context, detail, requests, toasts } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: { ...APPLIED, writes_enabled: true, write_run: null } },
+    'POST /api/musicbrainz/corrections/write': { status: 202, body: { run: running } },
+    'GET /api/musicbrainz/corrections/write': { status: 200, body: { writes_enabled: true,
+      write_run: { ...running, written: 7, albums: 2, running: false, finished_at: '2026-12-16T12:01:00Z' } } },
+  });
+  await context.loadUtilityEditsQueue(true);
+  assert.match(detail.innerHTML, /<button[^>]*data-edits-queue-write="1"><span class="ui-button__content">Write to files \(7\)/);
+
+  await context.startEditsQueueWrite();
+  assert.deepEqual(requests.at(-1), ['POST', '/api/musicbrainz/corrections/write', { all: true }]);
+  assert.match(detail.innerHTML, /data-edits-queue-write-slot title="Files are being written\."><button[^>]*disabled[^>]*>.*Writing… 0 of 7/);
+  const card = JSON.parse(context.getMusicBrainzWriteRuns().map(context.buildMusicBrainzWriteCardHtml)[0]);
+  assert.deepEqual([card.kind, card.statusLabel, card.byline, card.actionsHtml], ['musicbrainz_write', 'Writing', '0 of 7 changes', ''],
+    'no delete while it writes');
+
+  assert.equal(context.timers.length, 1, 'one poll while it writes');
+  await context.timers.shift()();
+  assert.deepEqual(toasts.at(-1), ['success', 'Wrote 7 changes to files.']);
+  assert.equal(context.timers.length, 0, 'no poll once it ended');
+  const done = JSON.parse(context.buildMusicBrainzWriteCardHtml(context.getMusicBrainzWriteRuns()[0]));
+  assert.equal(done.statusLabel, 'Written');
+  assert.match(done.actionsHtml, /data-dismiss-musicbrainz-write-run="r1"/);
+});
+
+test('bounded interaction: a poll while files are written reads the run once, keeps one timer and repaints only the button, however many rows are listed', async () => {
+  const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const poll = async (listedRows) => {
+    const counter = createInteractionCounter();
+    const rows = Array.from({ length: listedRows }, (_unused, index) => ({ ...CASE_ROW, track_number: index + 1,
+      current_value: `song ${index}`, proposed_value: `Song ${index}` }));
+    const run = (written) => ({ id: 'r1', rows: listedRows, written, albums: 0, failed: 0, running: true,
+      started_at: '2026-12-16T12:00:00Z', finished_at: null, origin: 'request' });
+    const { context, requests } = queueContext({
+      'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: { ...APPLIED,
+        kinds: [{ kind: 'case', albums: 1, rows: listedRows }], write_count: listedRows, writes_enabled: true, write_run: run(0) } },
+      'GET /api/musicbrainz/corrections/edits/case?section=applied&limit=50': { status: 200,
+        body: { albums: [{ ...ALBUM, rows }], next_after: null } },
+      'GET /api/musicbrainz/corrections/write': { status: 200, body: { writes_enabled: true, write_run: run(1) } },
+    });
+    await context.loadUtilityEditsQueue(true);
+    const detail = { querySelector: (selector) => {
+      counter.count('domQueries');
+      return selector === '[data-edits-queue-write-slot]'
+        ? { set outerHTML(markup) { counter.count('domMutations'); counter.count('markupBytes', markup.length); } } : null;
+    } };
+    context.getUtilityModalElements = () => ({ overlay: {}, detail, list: {}, sidebarLabel: {} });
+    context.renderCoverLookupDrawer = () => counter.count('renderCommits');
+    assert.equal(context.timers.length, 1, 'one poll is armed while it writes');
+    const sent = requests.length;
+    const measured = await counter.measure(async () => {
+      await context.timers.shift()();
+      counter.count('requests', requests.length - sent);
+      counter.count('timers', context.timers.length);
+    });
+    assert.match(requests.at(-1)[1], /^\/api\/musicbrainz\/corrections\/write$/);
+    return measured;
+  };
+  await measureScalePair({
+    id: 'js:runtime/musicbrainz-corrections.js#scheduleEditsQueueWritePoll',
+    small: 1,
+    large: 500,
+    run: poll,
+    budgets: { requests: 1, timers: 1, renderCommits: 1, domMutations: 1, domQueries: 1, markupBytes: 600 },
+    growth: { metric: 'markupBytes', largeMinusSmallMax: 8 },
+  });
+});
+
+test('Write to files writes only the selected rows it can write; selected rows still waiting are not sent', async () => {
+  const { context, requests, toasts } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: { ...APPLIED, writes_enabled: true } },
+    'POST /api/musicbrainz/corrections/write': { status: 202, body: { run: { id: 'r2', rows: 1, written: 0, running: true } } },
+  });
+  await context.loadUtilityEditsQueue(true);
+  const select = () => vm.runInContext('editsQueue.selected = new Set([editsQueueShownListedRows()[0].id])', context);
+  select();
+
+  await context.startEditsQueueWrite();
+  assert.deepEqual(requests.at(-1), ['POST', '/api/musicbrainz/corrections/write', { rows: [picked(CASE_ROW)] }]);
+
+  select();
+  vm.runInContext("editsQueueShownListedRows()[0].members.forEach((member) => { member.state = 'pending'; })", context);
+  const sent = requests.length;
+  await context.startEditsQueueWrite();
+  assert.equal(requests.length, sent);
+  assert.match(toasts.at(-1)[1], /approve them first/);
 });
 
 test('Waiting for approval: one top Approve all and Undo all, rows with hollow Approve and Undo, no buttons per kind', async () => {

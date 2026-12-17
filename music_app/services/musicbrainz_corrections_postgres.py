@@ -447,6 +447,49 @@ _KIND_COUNTS_SQL = _active_library_cte() + f"""
     having sum(counts.album_count) > 0
     order by counts.section, counts.grouping;
 """
+# Write to files: the next albums holding rows to write, from the page index of the 'write' group.
+_WRITE_ALBUMS_SQL = _active_library_cte() + f"""
+    select groups.album_key, groups.sort_title, groups.row_count
+    from library.local_album_musicbrainz_correction_groups groups
+    where groups.library_id = (select library_id from active_library)
+      and groups.section = '{WRITE_SECTION}' and groups.grouping = '{WRITE_GROUP}'
+      and (groups.sort_title, groups.album_key) > (%(after_title)s, %(after_key)s)
+    order by groups.sort_title, groups.album_key
+    limit %(limit)s;
+"""
+# One album's rows to write (applied automatically, or approved) with its library and album ids.
+_ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + """
+    select listed.library_id, local.id as album_id, listed.field, listed.disc_number, listed.track_number,
+           listed.current_value, listed.proposed_value
+    from listed
+    join library.local_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
+    where listed.state in ('applied', 'approved')
+    order by listed.disc_number, listed.track_number, listed.field;
+"""
+# The album's compared tracks at the places its rows name them (an untagged disc as _ALBUM_ROWS_SQL places it),
+# each with its live file; a CUE track has none.
+_ALBUM_WRITE_FILES_SQL = _active_library_cte() + f"""
+    select tracks.id as track_id, tracks.track_number,
+           case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
+                when bool_or(coalesce(tracks.disc_number, 0) > 0) over () then 0
+                else 1 end as disc_number,
+           (select files.private_path from library.local_track_files files
+            where files.track_id = tracks.id and files.scan_cache_stale is false order by files.id limit 1) as path
+    from library.local_albums local
+    join active_library on active_library.library_id = local.library_id
+    join library.local_tracks tracks on tracks.album_id = local.id
+    where local.album_key = %(album_key)s and {COMPARED_TRACK_SQL};
+"""
+# Auto submit: whether it is on, since when, and whether whoever switched it on still owns the library.
+_AUTO_SUBMIT_SQL = _active_library_cte() + """
+    select active_library.library_id, coalesce(settings.auto_submit_bulks, false) as auto_submit_bulks,
+           settings.changed_at, settings.changed_by_account_id,
+           settings.changed_by_account_id is not null
+             and settings.changed_by_account_id = libraries.owner_account_id as changed_by_owner
+    from active_library
+    join library.libraries on libraries.id = active_library.library_id
+    left join ops.musicbrainz_correction_settings settings on settings.library_id = active_library.library_id;
+"""
 # A page is two reads: its albums from the page index, after the previous page's last, then only
 # those albums' rows (by the album index).
 _KIND_PAGE_ALBUMS_SQL = _active_library_cte() + """
@@ -787,6 +830,27 @@ class MusicBrainzCorrectionsPostgresRepository:
             }).fetchall())} if page else {}
         return [{**albums[key], "rows": _json(albums[key]["rows"]), "sort_title": entry["sort_title"]}
                 for entry in page if (key := entry["album_key"]) in albums]
+
+    def write_albums(self, *, after: tuple[str, str] | None, limit: int) -> list[dict[str, object]]:
+        """The next albums with rows Write to files writes, in title order, after ``after`` (sort_title, key)."""
+        after_title, after_key = after or ("", "")
+        with self._connect(self._database_url) as connection:
+            return [_row_mapping(row) for row in connection.execute(_WRITE_ALBUMS_SQL, {
+                "after_title": after_title, "after_key": after_key, "limit": max(1, int(limit))}).fetchall()]
+
+    def album_write(self, *, album_key: str) -> dict[str, object]:
+        """One album's rows to write and its compared tracks with their files, read together."""
+        with self._connect(self._database_url) as connection:
+            rows = [_row_mapping(row) for row in connection.execute(
+                _ALBUM_WRITE_ROWS_SQL, {"album_keys": [str(album_key)]}).fetchall()]
+            files = [_row_mapping(row) for row in connection.execute(
+                _ALBUM_WRITE_FILES_SQL, {"album_key": str(album_key)}).fetchall()] if rows else []
+        return {"library_id": rows[0]["library_id"] if rows else None,
+                "album_id": rows[0]["album_id"] if rows else None, "rows": rows, "tracks": files}
+
+    def auto_submit(self) -> dict[str, object]:
+        with self._connect(self._database_url) as connection:
+            return _row_mapping(connection.execute(_AUTO_SUBMIT_SQL).fetchone()) or {}
 
     def decide(self, *, decision: str | None, from_states: tuple[str, ...], actor_account_id: int | None,
                observed_at: datetime, rows: list[Mapping[str, object]] | None = None,

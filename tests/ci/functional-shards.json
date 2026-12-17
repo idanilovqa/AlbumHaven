@@ -792,15 +792,15 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/instantReturnBrowser.spec.js",
-              "case": "FTC-IAR-W17 a library page kept with New Arrivals alone shows the three Sources saved since, once the server answers",
-              "area": "gallery-search",
-              "suite": "gallery-search-visual"
+              "test": "tests/e2e/specs/coverLookup.spec.js",
+              "case": "FTC-COVERS-074 Cancel on a cover search that has already finished shows how it ended",
+              "area": "cover-providers",
+              "suite": "cover-providers"
             }
           ]
         }
       ],
-      "predictedSeconds": 2069.3
+      "predictedSeconds": 2091.8
     },
     {
       "name": "functional-3",
@@ -1278,6 +1278,14 @@
               "case": "FTC-ARTIST-FAMILY-016 reuses complete virtualized family data for no-query member navigation",
               "area": "gallery-search",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
+              "case": "FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place",
+              "area": "playback",
+              "suite": "playback-utilities"
             }
           ]
         },
@@ -1300,7 +1308,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2065.7
+      "predictedSeconds": 2102.9
     },
     {
       "name": "functional-4",
@@ -2059,11 +2067,19 @@
               "case": "FTC-GALLERY-030 counts each Mulan soundtrack track once across artist credits",
               "area": "gallery-search",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/instantReturnBrowser.spec.js",
+              "case": "FTC-IAR-W17 a library page kept with New Arrivals alone shows the three Sources saved since, once the server answers",
+              "area": "gallery-search",
+              "suite": "gallery-search-visual"
             }
           ]
         }
       ],
-      "predictedSeconds": 2090.2
+      "predictedSeconds": 2104.9
     },
     {
       "name": "functional-6",

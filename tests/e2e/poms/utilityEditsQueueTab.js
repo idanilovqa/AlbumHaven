@@ -1,13 +1,18 @@
 import { BasePage } from './basePage.js';
 
-// Settings → Edits Queue (MusicBrainz Delivery 2, S4): Data Correction kinds and their album pages.
+// Settings → Edits Queue (MusicBrainz Delivery 2): a table per Data Correction kind, and the controls line above them.
 export class UtilityEditsQueueTab extends BasePage {
   constructor(page, testInfo = null) {
     super(page, testInfo);
-    this.albumRows = page.locator('[data-edits-queue-album-row]');
+    this.rows = page.locator('[data-edits-queue-row]');
+    this.controls = page.locator('.edits-queue-controls');
   }
 
-  kindButton(kind) {
-    return this.page.locator(`[data-edits-queue-open-kind="${kind}"]`);
+  kindGroup(kind) {
+    return this.page.locator(`[data-edits-queue-kind-group="${kind}"]`);
+  }
+
+  viewButton(name) {
+    return this.controls.getByRole('button', { name, exact: true });
   }
 }

@@ -426,7 +426,7 @@ function buildEditsQueueCorrectionsHtml() {
   const autoSubmit = settings.auto_submit_bulks ? `Runs every hour${nextRun ? `. Next run: ${nextRun}` : ''}.`
     : 'Off: files are written only when you click Write to files.';
   return `${sections}
-    <div class="utility-detected-actions edits-queue-controls">
+    <div class="utility-detected-actions utility-detected-actions--sticky edits-queue-controls">
       ${groups.length ? ButtonComponent.renderTextSwitch({ label: 'View', attribute: 'data-edits-queue-view', onLabel: 'Grouped',
     offLabel: 'Flat', onValue: 'grouped', offValue: 'flat', on: editsQueue.view !== 'flat' }) : ''}
       <span class="edits-queue-top-actions" data-edits-queue-top>${buildEditsQueueTopActionsHtml()}</span>

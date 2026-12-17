@@ -863,7 +863,7 @@ def _kind_page(repository, *, section, kind, after, limit):
 
 
 def test_an_extra_track_s_move_reads_as_extra_in_the_album_s_order_row(monkeypatch):
-    # Owner, 2026-12-16: the album's own tracks the edition lacks show as extras in the proposed order.
+    # The album's own tracks the edition lacks show as extras in the proposed order.
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         _propose(connection, "rel-cedar", "track_number", "1", "2", "track_order", track=1)

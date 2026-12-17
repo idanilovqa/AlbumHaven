@@ -57187,7 +57187,7 @@ function editsQueuePageRows(page) {
   }));
 }
 
-// Write to files (owner, 2026-12-16): the applied and approved rows, or the selected ones, are written one album at
+// Write to files: the applied and approved rows, or the selected ones, are written one album at
 // a time in the background. While a run goes the button counts it ("Writing… n of N") and its notification card
 // shows it; a toast says when it ends. With writing turned off on the server the button stays, disabled, saying so.
 const EDITS_QUEUE_WRITE_POLL_MS = 2000;

@@ -157,11 +157,12 @@ class MusicBrainzEnrichmentChain:
 
     def __init__(self, artist_processor, album_processor, fallback_processor=None, lookups=None,
                  now: Callable[[], datetime] | None = None, series_processor=None, decision_passes=None,
-                 album_discogs_processor=None) -> None:
+                 album_discogs_processor=None, discogs_identity_processor=None) -> None:
         self._artists = artist_processor
         self._albums = album_processor
         self._fallback = fallback_processor
         self._album_discogs = album_discogs_processor
+        self._discogs_identity = discogs_identity_processor
         self._series = series_processor
         self._decision_passes = decision_passes
         self._lookups = lookups
@@ -177,16 +178,30 @@ class MusicBrainzEnrichmentChain:
         if result.get("processed"):
             if result.get("state") == "succeeded" and result.get("local_artist_id"):
                 self._albums.queue_artist(int(result["local_artist_id"]))
+                self._queue_identity(result["local_artist_id"])
             return result
         result = self._albums.process_next(worker_id=worker_id)
         if result.get("processed"):
             return self._after_albums(result)
-        for idle_step in (self._decision_passes, self._fallback, self._album_discogs, self._series):
+        for idle_step in (self._decision_passes, self._fallback, self._album_discogs, self._discogs_identity,
+                          self._series):
             if idle_step is not None:
                 result = idle_step.process_next(worker_id=worker_id)
                 if result.get("processed"):
+                    if idle_step is self._fallback and self._album_discogs is not None \
+                            and result.get("classification") == "found" and result.get("local_artist_id"):
+                        # Discogs knows the artist MusicBrainz lacks: each album is asked of Discogs too.
+                        self._album_discogs.queue_artist(int(result["local_artist_id"]))
+                    if idle_step is self._album_discogs and result.get("found"):
+                        # The albums' Discogs releases may name the artist's Discogs identity.
+                        self._queue_identity(result.get("local_artist_id"))
                     return result
         return result
+
+    def _queue_identity(self, local_artist_id) -> None:
+        """The artist's Discogs identity, once its MusicBrainz match or its albums' Discogs releases change."""
+        if self._discogs_identity is not None and local_artist_id:
+            self._discogs_identity.queue_artist(int(local_artist_id))
 
     def _after_albums(self, result: dict[str, object]) -> dict[str, object]:
         """Albums that all credit one MusicBrainz artist match their artist, whose albums are
@@ -224,6 +239,7 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
         _discogs_fallback_processor(config, client, discogs),
         MusicBrainzLookupQueuePostgresRepository(config),
         album_discogs_processor=_album_discogs_processor(config, discogs),
+        discogs_identity_processor=_discogs_identity_processor(config, discogs),
         series_processor=SeriesWikipediaProcessor(repository=SeriesWikipediaPostgresRepository(config),
                                                   musicbrainz=client),
         decision_passes=OneTimeDecisionPasses(MusicBrainzReleaseIdentityPostgresRepository(config), client=client),
@@ -271,6 +287,15 @@ def _album_discogs_processor(config: Mapping[str, object], discogs):
     from music_app.services.musicbrainz_album_discogs_lookup_postgres import AlbumDiscogsLookupPostgresRepository
 
     return AlbumDiscogsLookupProcessor(repository=AlbumDiscogsLookupPostgresRepository(config), discogs=discogs)
+
+
+def _discogs_identity_processor(config: Mapping[str, object], discogs):
+    if discogs is None:
+        return None
+    from music_app.services.discogs_artist_identity import DiscogsArtistIdentityProcessor
+    from music_app.services.discogs_artist_identity_postgres import DiscogsArtistIdentityPostgresRepository
+
+    return DiscogsArtistIdentityProcessor(repository=DiscogsArtistIdentityPostgresRepository(config), discogs=discogs)
 
 
 def start_musicbrainz_enrichment_worker(app):

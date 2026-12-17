@@ -17122,22 +17122,6 @@
       "proof": "static"
     },
     {
-      "id": "py:services/copy_folder_links.py#refresh_copy_folders_and_links",
-      "action": "Relation pass step for the published albums: reclassify their folders and their songs' copies' folders, then relink them, keyed through 0415 and 0088 indexes",
-      "entrypoints": [
-        "py:music_app/services/copy_folder_links.py#refresh_copy_folders_and_links:refresh:name"
-      ],
-      "owners": [
-        "music_app/services/copy_folder_links.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "affected-set",
-      "proof": "static"
-    },
-    {
       "id": "py:services/cover_lookup_diagnostics.py#_run_provider_call",
       "action": "Run one cover provider call for one album in a diagnostics scenario",
       "entrypoints": [

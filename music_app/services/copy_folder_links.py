@@ -231,21 +231,24 @@ def _links_ctes(album_ids_sql: str, container_sql: str) -> str:
         and albums.metadata -> 'incomplete_copy_of' is distinct from desired.link
       returning albums.id, (desired.link ->> 'album_id')::bigint as owner_id,
         (previous.metadata #>> '{{incomplete_copy_of,album_id}}')::bigint as previous_owner_id
-    )
+    )"""
+
+
+_LINKED = """
     select id from changed
     union select owner_id from changed where owner_id is not null
-    union select previous_owner_id from changed where previous_owner_id is not null
-"""
+    union select previous_owner_id from changed where previous_owner_id is not null"""
 
+_LINKS_SQL = "with " + _links_ctes("%(album_ids)s::bigint[]", _STORED_CONTAINER) + _LINKED
 
-_LINKS_SQL = "with " + _links_ctes("%(album_ids)s::bigint[]", _STORED_CONTAINER)
-
-# The relation pass's step in one statement: the given albums' folders and their songs' copies' folders are
-# counted and stored, then the given albums, the albums of folders whose class flipped, the albums holding
-# copies of their songs and the copies linked to them are relinked. The relink reads the classes counted here
-# for those folders (this statement's own write is not visible to it) and the stored ones elsewhere.
-_REFRESH_SQL = f"""
-    with mine as materialized ({_GIVEN_TRACKS}
+# The relation pass's step, as common table expressions the pass puts in a statement of its own (it adds no
+# statement): the folders of the albums ``%(copy_album_ids)s`` names and of their songs' copies are counted and
+# stored, then those albums, the albums of folders whose class flipped, the albums holding copies of their songs
+# and the copies linked to them are relinked. The relink reads the classes counted here for those folders (the
+# statement's own write is not visible to it) and the stored ones elsewhere. ``copy_linked`` names the albums
+# whose links changed and the albums linked. It writes only folder classes and albums' links.
+COPY_LINK_CTES = (f"""
+    mine as materialized ({_GIVEN_TRACKS}
     ), affected as materialized ({_AFFECTED_FOLDERS}
     ), {_classify_ctes("select library_root_id, folder_key from affected")},
     relinked as materialized (
@@ -276,22 +279,13 @@ _REFRESH_SQL = f"""
     ), {_links_ctes("array(select album_id from link_candidates)", f'''coalesce((
           select counted.is_copy_container from counted
           where counted.library_root_id = files.library_root_id and counted.folder_key = {_FOLDER}),
-          {_STORED_CONTAINER})''')}
-"""
+          {_STORED_CONTAINER})''')},
+    copy_linked as ({_LINKED}
+    )""").replace("%(album_ids)s", "%(copy_album_ids)s")
 
 
 def _ids(values: Iterable[object]) -> list[int]:
     return sorted({int(value) for value in values if value and int(value) > 0})
-
-
-def refresh_copy_folders_and_links(connection, library_id: int, album_ids: Iterable[object]) -> set[int]:
-    """The relation pass's step for the albums it publishes (after the stray rule), in one statement
-    (``_REFRESH_SQL``). Returns the albums whose links changed and the albums linked."""
-    album_ids = _ids(album_ids)
-    if not album_ids:
-        return set()
-    return {int(row["id"]) for row in connection.execute(
-        _REFRESH_SQL, {"library_id": library_id, "album_ids": album_ids}).fetchall()}
 
 
 def refresh_all_copy_folders_and_links(

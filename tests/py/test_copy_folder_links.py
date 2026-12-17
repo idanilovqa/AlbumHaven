@@ -1,37 +1,23 @@
-"""The relation pass's copy-link step costs one statement per pass (the root-change worker's budget)."""
+"""The relation pass's copy-link step adds no statement of its own (the root-change worker's budget)."""
 from __future__ import annotations
 
-
-class _Connection:
-    def __init__(self, rows):
-        self.statements, self._rows = [], rows
-
-    def execute(self, sql, params=None):
-        self.statements.append((sql, params))
-        rows = self._rows
-
-        class Cursor:
-            def fetchall(self):
-                return rows
-        return Cursor()
+import inspect
+import re
 
 
-def test_a_relation_pass_classifies_and_relinks_its_albums_in_one_statement():
+def test_the_copy_link_step_rides_in_the_relation_pass_facts_read():
+    from music_app.services import copy_folder_links, scoped_relation_projection
+
+    source = inspect.getsource(scoped_relation_projection.publish_affected_relation_projection)
+    assert "COPY_LINK_CTES" in source and not hasattr(copy_folder_links, "refresh_copy_folders_and_links")
+    # It reads only its own keys, so the facts read's other parameters never reach it.
+    assert set(re.findall(r"%\((\w+)\)s", copy_folder_links.COPY_LINK_CTES)) == {"library_id", "copy_album_ids"}
+
+
+def test_the_relink_reads_the_classes_counted_in_the_same_statement():
     from music_app.services import copy_folder_links
 
-    connection = _Connection([{"id": 7}, {"id": 9}])
-    changed = copy_folder_links.refresh_copy_folders_and_links(connection, 1, [9, 7, 0, None, 7])
-    assert len(connection.statements) == 1
-    sql, params = connection.statements[0]
-    assert params["album_ids"] == [7, 9] and params["library_id"] == 1
-    # The relink reads the classes this statement counts, not only the stored ones its own write cannot show.
-    assert "local_folder_copy_classes" in sql and "counted" in sql.split("in_containers", 1)[1]
-    assert changed == {7, 9}
-
-
-def test_a_pass_without_albums_reads_nothing():
-    from music_app.services import copy_folder_links
-
-    connection = _Connection([])
-    assert copy_folder_links.refresh_copy_folders_and_links(connection, 1, [0, None]) == set()
-    assert connection.statements == []
+    relink = copy_folder_links.COPY_LINK_CTES.split("in_containers as materialized", 1)[1]
+    # The statement's own class write is not visible to it: the counted classes come first, the stored ones after.
+    assert relink.index("from counted") < relink.index("library.local_folder_copy_classes")
+    assert "copy_linked as (" in copy_folder_links.COPY_LINK_CTES

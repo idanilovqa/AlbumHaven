@@ -318,6 +318,99 @@ test('Write to files writes only the selected rows it can write; selected rows s
   assert.match(toasts.at(-1)[1], /approve them first/);
 });
 
+// An Edit Tags save the server never took, as the device keeps it (pending-tag-edits.js): its album with each
+// track's place and tags, and the new values by file.
+const UNSAVED = { id: 'save-1', state: 'waiting', album: { key: 'lumor', name: 'Lumor Ïvel', album_artist: 'Fixture Singer',
+  tracks: [{ path: 'C:/Fixture/Lumor/01.flac', disc_number: 1, track_number: 1, title: 'sail out', year: '1974' },
+    { path: 'C:/Fixture/Lumor/02.flac', disc_number: 1, track_number: 2, title: 'Harbour', year: '1974' }] },
+  updates: { 'C:/Fixture/Lumor/01.flac': { title: 'Sail Away', year: '1975' }, 'C:/Fixture/Lumor/02.flac': { year: '1975' } } };
+
+function withUnsavedSaves(context, saves) {
+  const sent = [];
+  context.unsavedListeners = [];
+  context.window.AlbumHavenPendingTagEdits = { unsaved: () => saves, resend: (ids) => sent.push([...ids]),
+    subscribe: (listener) => { context.unsavedListeners.push(listener); return () => {}; } };
+  return sent;
+}
+
+test('an Edit Tags save with no answer is listed under Waiting for approval as approved rows of its own kind, never with its file paths', async () => {
+  const { context, detail } = queueContext();
+  withUnsavedSaves(context, [UNSAVED]);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+
+  assert.match(text(detail.innerHTML), /Edit Tags: not saved yet 1 album, 3 changes/);
+  assert.match(text(detail.innerHTML), /Fixture Singer Lumor Ïvel 1 · sail out Title sail out → Sail Away/);
+  assert.match(text(detail.innerHTML), /Fixture Singer Lumor Ïvel all 2 tracks Year 1974 → 1975/);
+  const unsaved = vm.runInContext("editsQueueShownListedRows().filter((row) => row.kind === 'unsaved_edit')", context);
+  assert.deepEqual([...new Set(unsaved.flatMap((row) => row.members.map((member) => member.state)))], ['approved'],
+    'not saved yet: approved, waiting to be written');
+  assert.doesNotMatch(detail.innerHTML, /C:\/Fixture/, 'no file path reaches the page');
+  const kindTable = detail.innerHTML.slice(detail.innerHTML.indexOf('data-edits-queue-kind-group="unsaved_edit"'));
+  assert.doesNotMatch(kindTable.slice(0, kindTable.indexOf('</details>')), /data-edits-queue-row-action/,
+    'no Approve or Undo of its own: the next write sends it again');
+  assert.match(text(detail.innerHTML), /Write to files \(10\)/, 'Write to files counts them with the stored rows');
+});
+
+test('a save that settles while Waiting for approval is open leaves its rows at once, with no read', async () => {
+  const { context, detail, requests } = queueContext();
+  const saves = [UNSAVED];
+  withUnsavedSaves(context, saves);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  await context.loadUtilityEditsQueue(true);
+  assert.equal(context.unsavedListeners.length, 1, 'the queue listens once');
+  assert.match(text(detail.innerHTML), /not saved yet/);
+  const before = requests.length;
+  saves.length = 0;
+  context.unsavedListeners[0]();
+  assert.doesNotMatch(text(detail.innerHTML), /not saved yet/);
+  assert.match(text(detail.innerHTML), /Write to files \(7\)/);
+  assert.equal(requests.length, before);
+});
+
+test('a section with no unsaved Edit Tags saves lists no such kind, and Applied automatically never lists them', async () => {
+  const { context, detail } = queueContext();
+  withUnsavedSaves(context, [UNSAVED]);
+  await context.loadUtilityEditsQueue(true);
+  assert.doesNotMatch(text(detail.innerHTML), /not saved yet/);
+  withUnsavedSaves(context, []);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  assert.doesNotMatch(text(detail.innerHTML), /not saved yet/);
+});
+
+test('Write to files sends the unsaved Edit Tags saves again with the stored rows; picked ones alone when picked', async () => {
+  const { context, requests } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW, writes_enabled: true } },
+    'POST /api/musicbrainz/corrections/write': { status: 202, body: { run: { id: 'r3', rows: 7, written: 0, running: true } } },
+  });
+  const sent = withUnsavedSaves(context, [UNSAVED, { ...UNSAVED, id: 'save-2' }]);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+
+  await context.startEditsQueueWrite();
+  assert.deepEqual(sent, [['save-1', 'save-2']]);
+  assert.deepEqual(requests.at(-1), ['POST', '/api/musicbrainz/corrections/write', { all: true }]);
+
+  vm.runInContext("editsQueue.selected = new Set(editsQueueShownListedRows().filter((row) => row.save_id === 'save-2').map((row) => row.id))", context);
+  const before = requests.length;
+  await context.startEditsQueueWrite();
+  assert.deepEqual(sent.at(-1), ['save-2']);
+  assert.equal(requests.length, before, 'no stored row was picked: nothing else is written');
+});
+
+test('a decision on a selection of unsaved Edit Tags saves alone sends nothing', async () => {
+  const { context, requests } = queueContext();
+  withUnsavedSaves(context, [UNSAVED]);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  vm.runInContext("editsQueue.selected = new Set(editsQueueShownListedRows().filter((row) => row.kind === 'unsaved_edit').map((row) => row.id))", context);
+  const before = requests.length;
+  await context.decideEditsQueueTop('undo');
+  assert.equal(requests.length, before, 'never Undo all of the section in their place');
+});
+
 test('Waiting for approval: one top Approve all and Undo all, rows with hollow Approve and Undo, no buttons per kind', async () => {
   const { context, detail } = queueContext();
   vm.runInContext("editsQueue.section = 'review'", context);

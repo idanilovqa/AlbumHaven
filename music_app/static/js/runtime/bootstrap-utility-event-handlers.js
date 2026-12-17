@@ -747,7 +747,7 @@ async function handleUtilityBootstrapClick(event) {
   const tagEditConfirmButton = event.target.closest('[data-confirm-tag-edit="1"]');
   if (tagEditConfirmButton) {
     event.preventDefault();
-    confirmManualTagEdit();
+    confirmManualTagEdit(tagEditConfirmButton.getAttribute('data-musicbrainz-choice') || '');
     return;
   }
 

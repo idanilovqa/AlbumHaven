@@ -788,7 +788,7 @@ def test_an_album_whose_files_are_all_gone_is_not_matched_and_keeps_its_stored_d
     assert (harbor["state"], harbor["diagnostic"]) == ("unresolved", "tracks_differ")
 
 
-def test_an_album_image_split_by_its_cue_sheet_is_never_compared_as_one_track(monkeypatch):
+def test_an_album_image_split_by_its_cue_sheet_is_compared_as_the_tracks_its_sheet_plays(monkeypatch):
     setup_url, repository, ids, albums = _seed(monkeypatch)
     sha = "a" * 64
     with isolatedPostgres._connect(setup_url) as connection:
@@ -816,10 +816,27 @@ def test_an_album_image_split_by_its_cue_sheet_is_never_compared_as_one_track(mo
             " start_frame, end_frame, source_revision_sha256)"
             " select id, %s, %s, 0, 0, 15000, %s from library.local_tracks where track_key = 'rel-cedar-3'",
             (program_id, media_id, sha))
+        # Tracks 4 and 5 are CUE tracks the image's sheets no longer play: a replaced revision's (no segment) and a
+        # retired sheet's (its program inactive). Their rows stay for a sheet that brings them back.
+        connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, duration_seconds, metadata)"
+            " select %s, %s, %s, 'rel-cedar-' || n, 'Song ' || n, 1, n, 200, '{}'::jsonb from generate_series(4, 5) n",
+            (library_id, albums["cedar"], ids["amber"]))
+        retired_program = connection.execute(
+            "insert into library.cue_programs (library_id, library_root_id, source_kind, source_identity,"
+            " source_bytes, revision_sha256, is_valid, is_active)"
+            " values (%s, %s, 'embedded', 'Cedar/image.flac', 'x'::bytea, %s, true, false) returning id",
+            (library_id, root_id, "b" * 64)).fetchone()["id"]
+        connection.execute(
+            "insert into library.cue_track_segments (track_id, program_id, media_source_id, program_ordinal,"
+            " start_frame, end_frame, source_revision_sha256)"
+            " select id, %s, %s, 0, 0, 15000, %s from library.local_tracks where track_key = 'rel-cedar-5'",
+            (retired_program, media_id, "b" * 64))
     seen = {}
     _process_amber(monkeypatch, repository, ids, seen)
 
-    assert sorted(seen["Amber Cedar"]) == [1, 3]
+    assert sorted(seen["Amber Cedar"]) == [1, 3], "neither the image nor a CUE track no sheet plays is compared"
 
 
 def test_an_edition_disc_sets_edition_is_stored_with_its_media_so_the_disc_shows_its_title(monkeypatch):

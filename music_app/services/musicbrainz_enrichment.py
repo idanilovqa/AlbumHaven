@@ -29,6 +29,7 @@ from music_app.services.musicbrainz_evidence import (
     group_title_keys,
     ranked_title_matches,
     candidate_name_keys,
+    collaboration_participants,
     contested_albums,
     decide,
     fold,
@@ -1223,8 +1224,10 @@ def _release_by_track_titles(album, evidence, artist_mbid, credit, names, mirror
     ``_holds_name`` or ``_held_in_name``), those of an artist whose name holds it or it holds."""
     tracks = album.get("tracks") or []
     credit_name, related = credit or (None, None)
-    by_name = {"credit_name": credit_name, **({"credit_within": True} if related is _held_in_name else {})} \
-        if credit else {}
+    within = held_names(credit_name) if credit and related is _held_in_name else ()
+    if credit and related is _held_in_name and not within:
+        return False
+    by_name = {"credit_name": credit_name, **({"credit_within": within} if within else {})} if credit else {}
     hits: Counter[str] = Counter()
     for title in _searched_titles(album, names):
         found = mirror.call("search_recordings", title, [] if credit else [artist_mbid],
@@ -1261,6 +1264,18 @@ def _holds_name(name: object, local: object) -> bool:
     words, inner = fold(name).split(), fold(local).split()
     return bool(inner) and len(words) > len(inner) and any(
         words[start:start + len(inner)] == inner for start in range(len(words) - len(inner) + 1))
+
+
+def held_names(local: object) -> tuple[str, ...]:
+    """The names a local name can hold whole, searched as phrases (a search by its loose words is too
+    broad for MusicBrainz to answer): a collaboration's participants, else each run of two words or
+    more shorter than the name ("Ada North" and "North Quartet" in "Ada North Quartet")."""
+    participants = collaboration_participants(local)
+    if participants:
+        return tuple(participants)
+    words = re.findall(r"\w+(?:['’.-]\w+)*", str(local or ""))
+    return tuple(" ".join(words[start:start + size]) for size in range(2, len(words))
+                 for start in range(len(words) - size + 1))
 
 
 def _held_in_name(name: object, local: object) -> bool:

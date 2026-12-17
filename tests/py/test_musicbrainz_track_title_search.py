@@ -6,7 +6,7 @@ from __future__ import annotations
 import urllib.parse
 
 from music_app.services.musicbrainz_client import MusicBrainzClient
-from music_app.services.musicbrainz_enrichment import _match_by_track_titles
+from music_app.services.musicbrainz_enrichment import _match_by_track_titles, held_names
 
 ARTIST = "5d1b7e2a-0c4f-4a8e-9b1c-0000000000a1"
 WANTED = "5d1b7e2a-0c4f-4a8e-9b1c-0000000000b1"
@@ -104,8 +104,9 @@ def test_an_album_matched_by_its_title_is_never_searched_and_two_albums_a_job_ar
     _match_by_track_titles(candidate, [_album(f"Bootleg {index}") for index in range(4)], mirror, NAMES)
 
     searched = {call[1] for call in mirror.calls}
-    assert len(mirror.calls) == 2 * 3 * 3 and len(searched) == 3, \
-        "albums 1 and 2, three titles each, among the artist's recordings, then by a name holding its own, then by one its own holds"
+    assert len(mirror.calls) == 2 * 3 * 2 and len(searched) == 3, \
+        "albums 1 and 2, three titles each, among the artist's recordings, then by a name holding its own; " \
+        "a two-word name holds no name of two words or more, so nothing is searched by one it holds"
 
 
 def test_a_recording_search_can_be_limited_to_releases_of_one_length():
@@ -223,7 +224,7 @@ class WithinMirror(CreditMirror):
             self.remaining -= 1
             return {"classification": "not_found", "recordings": []}
         if method == "search_recordings":
-            self.calls.append((method, args[0], ("within", kwargs.get("credit_name"))))
+            self.calls.append((method, args[0], ("within", kwargs.get("credit_within"))))
         return super().call(method, *args, **{key: value for key, value in kwargs.items() if key != "credit_within"})
 
 
@@ -238,7 +239,17 @@ def test_a_release_of_an_artist_whose_name_the_local_one_holds_decides_on_strong
     evidence = candidate["albums"][0]
     assert (evidence["release_id"], evidence["level"]) == (WANTED, "strong")
     assert "artist_differs" in evidence["signals"]
-    assert ("within", "Ada North Quartet") in {call[2] for call in mirror.calls if call[0] == "search_recordings"}
+    # Searched by the names the local one can hold, as phrases: a search by its loose words is too broad
+    # for MusicBrainz to answer.
+    assert ("within", ("Ada North", "North Quartet")) in {call[2] for call in mirror.calls
+                                                          if call[0] == "search_recordings"}
+
+
+def test_the_names_a_local_name_can_hold_are_its_participants_or_its_runs_of_two_words_or_more():
+    assert held_names("Ada North & Bella Shore") == ("Ada North", "Bella Shore")
+    assert held_names("Ada North Quartet") == ("Ada North", "North Quartet")
+    assert held_names("Ada North (Quartet)") == ("Ada North", "North Quartet")
+    assert held_names("Ada Quartet") == ()
 
 
 def test_a_name_the_local_one_holds_with_weak_tracks_or_a_name_it_does_not_hold_decides_nothing():
@@ -260,7 +271,8 @@ def test_a_recording_search_by_the_words_of_a_credited_name():
     asked = []
     client.get_json = lambda url, _agent: (asked.append(url) or ({"recordings": []}, {}))
 
-    client.search_recordings("Cold Harbour", [], credit_name="Ada North (Quartet)", credit_within=True, track_count=5)
+    client.search_recordings("Cold Harbour", [], credit_name="Ada North Quartet",
+                             credit_within=("Ada North", "North Quartet"), track_count=5)
 
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(asked[0]).query)["query"][0]
-    assert query == r'recording:"Cold Harbour" AND artist:(Ada North \(Quartet\)) AND tracks:5'
+    assert query == 'recording:"Cold Harbour" AND artist:("Ada North" OR "North Quartet") AND tracks:5'

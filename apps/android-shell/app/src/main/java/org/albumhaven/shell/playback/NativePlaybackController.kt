@@ -46,6 +46,8 @@ data class QueueItem(
     val resumeToken: String? = null,
     /** The album's release year as the web shows it; empty when unknown. */
     val year: String = "",
+    /** The artist as the web's card names it, shown on the media card; empty when it is [artist]. */
+    val displayArtist: String = "",
 ) {
     /** The track to stream; a re-encoded file changes its duration, and with it the key it is kept under. */
     fun pcmTrack() = PcmTrack(playbackRef, durationMs / 1000.0, cacheKey = "$listenKey:$durationMs")

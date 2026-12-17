@@ -189,6 +189,58 @@ test('the album year reaches only an album-details-capable shell', async () => {
   assert.ok(commands(older.bridge, 'playback.loadQueue')[0].payload.items.every(item => !('year' in item)));
 });
 
+// The player's own naming (player-loop-playback.js), run as the page runs it.
+function withPlayerShownArtist(harness) {
+  const source = fs.readFileSync(path.join(runtimeDir, 'player-loop-playback.js'), 'utf8').replaceAll('\r\n', '\n');
+  const start = source.indexOf('function albumTrackShownArtist(');
+  assert.ok(start >= 0, 'player-loop-playback.js names a queue track by its album');
+  vm.runInContext(source.slice(start, source.indexOf('\n}\n', start) + 3), harness.context);
+  return harness;
+}
+
+test('the notification names the artist as the card does, and the tag stays the identity', async () => {
+  const album = {
+    album_artist: 'Android Acceptance', display_artist: 'Quillmere Duo',
+    tracks: [
+      { path: tracks[0].path, artist: 'Android Acceptance' },
+      { path: tracks[1].path, artist: 'A Guest' },
+      { path: tracks[2].path, artist: 'andriod acceptance', display_artist: 'Corrected Artist' },
+    ],
+  };
+  const queued = [tracks[0], { ...tracks[1], artist: 'A Guest' }, { ...tracks[2], artist: 'andriod acceptance' }];
+  const current = withPlayerShownArtist(createHarness());
+  current.context.state.player.playbackQueue = { tracks: queued, currentIndex: 0, albumSnapshot: album };
+  await current.api.start(queued[0]);
+  const [load] = commands(current.bridge, 'playback.loadQueue');
+  assert.deepEqual(load.payload.items.map(item => item.displayArtist), ['Quillmere Duo', undefined, 'Corrected Artist']);
+  assert.deepEqual(load.payload.items.map(item => item.artist), ['Android Acceptance', 'A Guest', 'andriod acceptance'],
+    'claims, scrobbles and listens keep the tag');
+
+  // The album the queue continues into is named by its own card, not the playing album's.
+  const nextTrack = { ...tracks[0], path: 'C:/Music/Next Album/01 Open.flac', title: 'Open', artist: 'Brackenfold Choir' };
+  const nextAlbum = { album_artist: 'Brackenfold Choir', display_artist: 'Ember Choir', tracks: [{ path: nextTrack.path, artist: 'Brackenfold Choir' }] };
+  const continuing = withPlayerShownArtist(createHarness());
+  continuing.context.state.player.playbackQueue = { tracks: queued, currentIndex: 0, albumSnapshot: album, albumRef: 'first' };
+  continuing.context.resolveNextPlaybackContextQueue = queue => (queue.albumRef === 'first'
+    ? { albumRef: 'second', tracks: [nextTrack], albumSnapshot: nextAlbum } : null);
+  await continuing.api.start(queued[0]);
+  const continued = commands(continuing.bridge, 'playback.loadQueue')[0].payload.items;
+  assert.deepEqual(continued.map(item => [item.queueGroup, item.displayArtist ?? item.artist]),
+    [[0, 'Quillmere Duo'], [0, 'A Guest'], [0, 'Corrected Artist'], [1, 'Ember Choir']]);
+
+  const withoutDisplayArtist = {
+    ...handshakePayload,
+    capabilities: handshakePayload.capabilities.filter(name => name !== 'playback.display_artist.v1'),
+  };
+  const older = withPlayerShownArtist(createHarness({
+    respond: message => (message.name === 'bridge.handshake' ? withoutDisplayArtist : null),
+  }));
+  older.context.state.player.playbackQueue = { tracks: queued, currentIndex: 0, albumSnapshot: album };
+  await older.api.start(queued[0]);
+  assert.ok(commands(older.bridge, 'playback.loadQueue')[0].payload.items.every(item => !('displayArtist' in item)),
+    'an older shell refuses an unknown item field, so it never gets one');
+});
+
 test('resume tokens reach only a resumption-capable shell and artwork needs a valid token', async () => {
   const withoutResumption = {
     ...handshakePayload,

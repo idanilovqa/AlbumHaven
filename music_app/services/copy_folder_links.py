@@ -143,13 +143,16 @@ def _classify_ctes(folders_sql: str) -> str:
                           where classes.library_id = %(library_id)s and classes.library_root_id = folders.library_root_id
                             and classes.folder_key = folders.folder_key offset 0) classes
     ), removed as (
-      -- By key (the key arrays bound the primary key scan): a join to the CTE could scan every class.
-      delete from library.local_folder_copy_classes classes using counted
-      where classes.library_id = %(library_id)s
-        and classes.library_root_id = any(array(select library_root_id from counted where file_count = 0))
-        and classes.folder_key = any(array(select folder_key from counted where file_count = 0))
-        and classes.library_root_id = counted.library_root_id
-        and classes.folder_key = counted.folder_key and counted.file_count = 0
+      -- Each emptied folder's row found by its key, then deleted by row id: with statistics, a delete joined
+      -- to the CTE was planned as a hash join over every class of the library.
+      delete from library.local_folder_copy_classes classes
+      where classes.ctid = any(array(
+        select found.ctid from counted
+        cross join lateral (select emptied.ctid from library.local_folder_copy_classes emptied
+                            where emptied.library_id = %(library_id)s
+                              and emptied.library_root_id = counted.library_root_id
+                              and emptied.folder_key = counted.folder_key offset 0) found
+        where counted.file_count = 0))
     ), stored as (
       insert into library.local_folder_copy_classes as classes (
         library_id, library_root_id, folder_key, file_count, album_count, copy_file_count, is_copy_container,

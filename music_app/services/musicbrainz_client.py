@@ -776,6 +776,24 @@ class MusicBrainzClient:
             {"id": _valid_mbid(group.get("id")), "title": _text(group.get("title"))}
             for group in groups if _valid_mbid(group.get("id"))]}
 
+    def list_genres(self, *, offset: int, limit: int = 100) -> JsonDict:
+        """One page of MusicBrainz's official genre list (genre/all), for the explicit genre refresh
+        job. Aliases come only when the mirror includes them."""
+        query = urllib.parse.urlencode({"fmt": "json", "limit": max(1, min(_integer(limit, 100), 100)),
+                                        "offset": max(0, _integer(offset, 0))})
+        payload, transport = self.get_json(f"{self.base_url}/genre/all?{query}", self.user_agent)
+        if not isinstance(payload, dict):
+            return {"classification": _transport_classification(transport), "transport": transport}
+        genres = [
+            {"id": _valid_mbid(genre.get("id")), "name": _text(genre.get("name")),
+             "disambiguation": _text(genre.get("disambiguation")),
+             "aliases": [_text(alias.get("name")) for alias in genre.get("aliases") or []
+                         if isinstance(alias, dict) and _text(alias.get("name"))]}
+            for genre in payload.get("genres") or []
+            if isinstance(genre, dict) and _valid_mbid(genre.get("id")) and _text(genre.get("name"))
+        ]
+        return {"classification": "complete", "count": _integer(payload.get("genre-count")), "genres": genres}
+
     def lookup_series(self, series_mbid: object) -> JsonDict:
         """How many release groups and releases MusicBrainz lists in a series, counted up to
         SERIES_SIZE_CUTOFF: a list or an award names far more albums than a real series.

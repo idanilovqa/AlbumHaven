@@ -748,11 +748,18 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
                 and _in_order(remote_tracks, local_tracks, works):
             # An edition and extra local tracks (bonus songs) between or after its own: that
             # edition, the extras listed as LOCAL EXTRAS. A single of a few songs is never the album.
+            # Extras recognizably extra material decide it (owner, 2026-12-16).
             signals |= {"superset", "track_list", "durations"}
+            if _extras_recognizable(remote_tracks, local_tracks, works):
+                signals.add("bonus_extras")
         elif "incomplete" not in signals and 3 <= len(local_tracks) < len(remote_tracks) \
-                and len(local_tracks) >= _MOST_OF_AN_EDITION * len(remote_tracks) \
                 and _in_order(local_tracks, remote_tracks, works):
-            signals |= {"incomplete", "track_list", "durations"}
+            # Most of an edition in order is an incomplete copy of it; from three files, fewer is a
+            # partial copy, decided and flagged (owner, 2026-12-16), its files in order by their places too.
+            if len(local_tracks) >= _MOST_OF_AN_EDITION * len(remote_tracks):
+                signals |= {"incomplete", "track_list", "durations"}
+            elif _in_order(sorted(local_tracks, key=_place), remote_tracks, works):
+                signals |= {"incomplete", "partial_copy", "track_list", "durations"}
         if "track_list" not in signals and _every_position_fits(local_tracks, remote_tracks):
             if sum(bool(near_title(GUEST.sub("", str(local.get("title") or "")), remote.get("title")))
                    or _same_movement(local.get("title"), remote.get("title"), works)
@@ -764,6 +771,10 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
                 # Names that cannot be compared (placeholders, another script) leave the
                 # lengths to decide: every one in place, from four tracks.
                 signals |= {"track_list", "lengths_only"}
+            elif len(local_tracks) >= _LENGTH_PROVEN_TRACKS:
+                # Every length in place, the titles otherwise: the release once the album's title
+                # agrees (owner); its titles are then ordinary title corrections. Not evidence here.
+                signals.add("lengths_proven")
         if not signals & {"track_list", "durations"}:
             signals.add("tracks_differ")
     return signals
@@ -790,6 +801,8 @@ _MOST_OF_AN_EDITION = 0.8
 _EDITION_SHARE_OF_EXTRAS = 0.5
 # Lengths alone decide (titles unusable) from this many tracks.
 _LENGTHS_ONLY_TRACKS = 4
+# Every length in place proves a release whose album title agrees from this many tracks.
+_LENGTH_PROVEN_TRACKS = 3
 _PLACEHOLDER_TRACK_TITLE = re.compile(
     r"^\s*(?:(?:track|piste|titel|trac|audio\s*track)\s*\d*|untitled|unknown|\d+)?\s*$", re.IGNORECASE)
 # A guest named in a title ("Song (feat. Guest)").
@@ -815,15 +828,47 @@ def _same_song(local: dict[str, object], remote: dict[str, object], works: froze
 
 def _in_order(fewer: list[dict[str, object]], more: list[dict[str, object]], works: frozenset[str]) -> bool:
     """Every track of ``fewer`` is the same song as a track of ``more``, in order."""
-    position = 0
+    return _paired_in_order(fewer, more, works) is not None
+
+
+def _paired_in_order(fewer: list[dict[str, object]], more: list[dict[str, object]],
+                     works: frozenset[str]) -> list[int] | None:
+    """The index in ``more`` of each track of ``fewer``, each the same song, in order; None when one has none."""
+    paired, position = [], 0
     for track in fewer:
         while position < len(more) and not (_same_song(track, more[position], works)
                                             or _same_song(more[position], track, works)):
             position += 1
         if position == len(more):
-            return False
+            return None
+        paired.append(position)
         position += 1
-    return True
+    return paired
+
+
+def _place(track: dict[str, object]) -> tuple[int, int]:
+    return int(track.get("disc_number") or 1), int(track.get("track_number") or 0)
+
+
+# A title naming extra material: another version, a bonus or a recording of another kind.
+_EXTRA_MATERIAL = re.compile(
+    r"\b(?:bonus|live|demo|remaster(?:ed)?|version|mix|remix|edit|acoustic|instrumental|alternate|alt|take|"
+    r"outtake|rehearsal|session|single|radio|extended|unplugged|karaoke|mono|stereo)\b", re.IGNORECASE)
+
+
+def _extras_recognizable(edition: list[dict[str, object]], local_tracks: list[dict[str, object]],
+                         works: frozenset[str]) -> bool:
+    """Whether every local track the edition's own (paired in order) leave over is extra material:
+    after the edition's last track, a second file at a paired track's place, or named as another
+    version or a bonus."""
+    paired = _paired_in_order(edition, local_tracks, works)
+    if not paired:
+        return False
+    paired_set = set(paired)
+    places = {_place(local_tracks[index]) for index in paired}
+    extras = [(index, track) for index, track in enumerate(local_tracks) if index not in paired_set]
+    return all(index > paired[-1] or _EXTRA_MATERIAL.search(fold(track.get("title"))) or _place(track) in places
+               for index, track in extras)
 
 
 def _every_position_fits(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:

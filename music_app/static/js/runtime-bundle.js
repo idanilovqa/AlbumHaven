@@ -38956,7 +38956,7 @@ function isMusicBrainzAlbumProblem(item) {
 // them beneath its detected problems; an album listed only for this has this detail.
 // MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
 const MUSICBRAINZ_ALBUM_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Extra local tracks', 'MBID: No matching edition',
-  'MBID: Remote info update needed'];
+  'MBID: Local album holds fewer tracks than every MusicBrainz edition', 'MBID: Remote info update needed'];
 function buildMusicBrainzLabelRowHtml(album, shown = []) {
   return (Array.isArray(album?.problem_reasons) ? album.problem_reasons : [])
     .filter(reason => MUSICBRAINZ_ALBUM_LABELS.includes(reason) && !shown.includes(reason))

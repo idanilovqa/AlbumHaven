@@ -20,8 +20,10 @@ from music_app.services.musicbrainz_enrichment_postgres import MUSICBRAINZ_HAS_N
 REMOTE_INFO_LABEL = "MBID: Remote info update needed"
 # The release matcher keeps the best-fit release, but the files both lack some of its tracks and hold others.
 NO_MATCHING_EDITION_LABEL = "MBID: No matching edition"
+# The release matcher decided an edition the files hold only part of, in order (a partial copy).
+PARTIAL_ALBUM_LABEL = "MBID: Local album holds fewer tracks than every MusicBrainz edition"
 LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
-                    NO_MATCHING_EDITION_LABEL})
+                    NO_MATCHING_EDITION_LABEL, PARTIAL_ALBUM_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths")
@@ -75,8 +77,8 @@ _REMOTE_LENGTH_ROWS_SQL = """
 # for every other reason (MusicBrainz's own data needs the update: missing track lengths, and the Edits Queue's
 # credit naming one artist twice or suite parts numbered in another style).
 _LABEL_REASONS = ", ".join(f"'{reason}'" for reason in (
-    "missing_from_musicbrainz", "musicbrainz_no_matching_edition", "musicbrainz_track_length_missing",
-    "credit_repeats_artist", "part_number_style"))
+    "missing_from_musicbrainz", "musicbrainz_no_matching_edition", "musicbrainz_incomplete",
+    "musicbrainz_track_length_missing", "credit_repeats_artist", "part_number_style"))
 
 # An album's labels, each read by key (0191's flag index, 0288's and 0196's primary keys).
 _ALBUM_LABELS_ROW_SQL = f"""
@@ -88,9 +90,11 @@ _ALBUM_LABELS_ROW_SQL = f"""
              select found.label from (
                select case flags.reason when 'missing_from_musicbrainz' then %(no_info)s::text
                         when 'musicbrainz_no_matching_edition' then %(edition)s::text
+                        when 'musicbrainz_incomplete' then %(partial)s::text
                         else %(remote)s::text end as label,
                       case flags.reason when 'missing_from_musicbrainz' then 0
-                        when 'musicbrainz_no_matching_edition' then 1 else 2 end as position
+                        when 'musicbrainz_no_matching_edition' then 1
+                        when 'musicbrainz_incomplete' then 1 else 2 end as position
                from library.musicbrainz_contribution_flags flags
                where flags.library_id = albums.library_id and flags.album_key = albums.album_key
                  and flags.target_kind = 'album' and flags.source = 'automatic'
@@ -137,7 +141,7 @@ PAGE_OWNER_FILTER = f"""
 
 # The parameters ``album_labels_column`` reads with.
 LABEL_PARAMETERS = {"no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL,
-                    "remote": REMOTE_INFO_LABEL, "edition": NO_MATCHING_EDITION_LABEL}
+                    "remote": REMOTE_INFO_LABEL, "edition": NO_MATCHING_EDITION_LABEL, "partial": PARTIAL_ALBUM_LABEL}
 
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:

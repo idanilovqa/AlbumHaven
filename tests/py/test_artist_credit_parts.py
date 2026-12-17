@@ -1,4 +1,4 @@
-"""A credit that names the same artist twice is malformed source data (owner, 2026-12-15).
+"""A credit that names the same artist twice is malformed source data.
 
 Every credit reader takes it collapsed: the repeat goes, with the join phrase that led to it. No
 database; every name is invented.

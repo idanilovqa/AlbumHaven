@@ -22,6 +22,7 @@ from tests.py.test_musicbrainz_lookup_asgi import request
 URL = "postgresql://contract/corrections"
 CHANGED = 1
 TRIGGER_BURST = 1000
+KINDS = 11
 
 # Tables that hold a row per album, track or correction of the library.
 _LIBRARY_SIZED = re.compile(
@@ -81,7 +82,8 @@ class _Library:
         paged = isinstance(params.get("limit"), int) and "limit %(limit)s" in sql
         keyset = "> (%(after_title)s, %(after_key)s)" in sql
         if paged and keyset:
-            return params["limit"]
+            # One page per kind of an unnested list, each by the page index.
+            return params["limit"] * (len(params["kinds"]) if "%(kinds)s" in sql else 1)
         tables = set(_LIBRARY_SIZED.findall(sql))
         if (paged and "offset %(offset)s" in sql
                 and tables == {"library.local_album_musicbrainz_correction_groups"}):
@@ -99,13 +101,17 @@ class _Library:
                 found, self.pending = self.pending, 0
                 return _Result([{"id": n + 1, "album_id": n + 1} for n in range(found)])
             return _Result([])
+        if "musicbrainz_correction_group_counts" in sql:
+            # Every kind the Edits Queue groups by holds rows, so it opens with a first page of each.
+            return _Result([{"section": section, "kind": f"kind-{number}", "albums": self.albums, "rows": self.albums}
+                            for section in ("applied", "write") for number in range(KINDS)])
         # One row that answers every read of this repository for one album.
         return _Result([{
             "album_id": 1, "library_id": 1, "album_key": "album-1", "album_title": "Album 1", "title": "Album 1",
             "release_title": "Album 1", "artist_name": None, "year": 1999, "cover_path": None, "sort_title": "album 1",
-            "signature": "new", "stored_signature": "old", "release_mbid": None, "rows": [], "kind": "case",
+            "signature": "new", "stored_signature": "old", "release_mbid": None, "rows": [], "kind": (params.get("kinds") or ["case"])[0],
             "albums": 1, "total": 1, "decided": 1, "album_keys": ["album-1"], "auto_submit_bulks": False, "section": "applied",
-            "changed_at": None,
+            "changed_at": None, "kept": True,
         }])
 
 

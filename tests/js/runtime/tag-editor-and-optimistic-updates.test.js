@@ -546,7 +546,7 @@ test("buildPlayerTrackPayload carries the server's track reference into trackId,
 });
 
 test('a track with its own artist on a Various Artists album plays under its own artist', () => {
-  // Owner, 2026-12-14: "Various Artists" is shown on the album, never scrobbled for a track that has an artist.
+  // "Various Artists" is shown on the album, never scrobbled for a track that has an artist.
   const context = loadHelper([]);
   const album = { name: 'Fixture Sampler', album_artist: 'Various Artists' };
 
@@ -643,7 +643,7 @@ test('track modal hands each track row provider sub-section to the track table, 
       { path: tracks[0].path, track_number: 8 },
       { path: tracks[1].path, track_number: 9, section: 'Where Pale Lanterns Sleep' },
     ],
-    // The album-level list no server sends is not read (owner 2026-12-13: one sub-section look).
+    // The album-level list no server sends is not read (one sub-section look).
     track_sections: [{ first_track_path: tracks[0].path, title: 'Not a heading' }],
   });
 

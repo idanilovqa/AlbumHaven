@@ -3,7 +3,8 @@
 Owner-only, like every MusicBrainz action.
 Problematic Files labels an album "Data Correction Needed" and shows its changes; Settings →
 Edits Queue lists the automatic ones ("Applied automatically", Undo) and those waiting for
-approval, decided row by row, as a selection or all at once. Nothing here writes tags.
+approval, decided row by row, as a selection or all at once. Write to files hands the applied and approved rows
+to the corrections writer (musicbrainz_corrections_writer_asgi), which writes only with its switch on.
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from music_app.routes.musicbrainz_enrichment_asgi import (
     _request_object,
     _require_current_library_owner,
 )
+from music_app.routes.musicbrainz_corrections_writer_asgi import WRITES_OFF, corrections_writer, file_writes_enabled
 from music_app.services.musicbrainz_corrections import (
     DATA_CORRECTION_LABEL,
     ROW_ACTIONS,
@@ -71,35 +73,91 @@ async def list_correction_albums(request: Request, offset: int = 0, limit: int =
 
 
 @router.get("/edits")
-async def get_edits_queue(request: Request, section: str = "applied"):
-    """The Edits Queue's Data Correction tab: each kind with its album and row counts."""
+async def get_edits_queue(request: Request, section: str = "applied", collapsed: str = ""):
+    """The Edits Queue's Data Correction tab in one read: each kind with its album and row counts, and the
+    first page of each kind not ``collapsed`` (comma-separated kinds; those load when opened)."""
     await _require_current_library_owner(request)
-    if section not in SECTIONS:
+    hidden = frozenset(kind for kind in collapsed.split(",") if kind) if len(collapsed) <= 1024 else None
+    if section not in SECTIONS or hidden is None:
         raise HTTPException(400, "Invalid Edits Queue section.")
-    result = await _call(request, "edits_queue", section=section)
+    result = await _call(request, "edits_queue", section=section, collapsed=hidden)
     settings = result.get("settings") or {}
     return {"section": section,
             "kinds": [{field: row.get(field) for field in ("kind", "albums", "rows")} for row in result.get("kinds") or ()],
             "write_count": int(result.get("write_count") or 0),
             "settings": {"auto_submit_bulks": settings.get("auto_submit_bulks") is True,
-                         "next_run_at": settings.get("next_run_at")}}
+                         "next_run_at": settings.get("next_run_at")},
+            "pages": {kind: _queue_page(page) for kind, page in (result.get("pages") or {}).items()},
+            **_write_state(request)}
+
+
+def _write_state(request: Request) -> dict[str, object]:
+    """Whether Write to files can write here, and its latest run (the button's progress and its card)."""
+    writer = corrections_writer(request.app)
+    return {"writes_enabled": writer is not None and file_writes_enabled(request.app.state.config),
+            "write_run": writer.progress() if writer is not None else None}
+
+
+@router.post("/write")
+async def write_to_files(request: Request):
+    """Write to files: every applied and approved row ({"all": true}) or the picked ones ({"rows"}), one album
+    at a time in the background, as this owner. 202 with the run; refused while writing is off or a run goes."""
+    actor = await _require_current_library_owner(request)
+    body = await _request_object(request)
+    rows = _picked_rows(body.get("rows")) if isinstance(body, Mapping) and set(body) == {"rows"} else None
+    if rows is None and not (isinstance(body, Mapping) and body == {"all": True}):
+        raise HTTPException(400, "Invalid Write to files request.")
+    writer = corrections_writer(request.app)
+    if writer is None or not file_writes_enabled(request.app.state.config):
+        raise HTTPException(409, WRITES_OFF)
+    if rows is None:
+        total = await _call(request, "write_count")
+    else:
+        total = len(rows)
+    if not total:
+        raise HTTPException(409, "Nothing is waiting to be written.")
+    run = writer.start_run(actor_account_id=actor.account_id, rows=rows, total_rows=total)
+    if run is None:
+        raise HTTPException(409, "Files are already being written.")
+    return JSONResponse({"run": run}, status_code=202)
+
+
+@router.get("/write")
+async def get_write_run(request: Request):
+    await _require_current_library_owner(request)
+    return _write_state(request)
+
+
+@router.post("/write/{run_id}/dismiss")
+async def dismiss_write_run(run_id: str, request: Request):
+    await _require_current_library_owner(request)
+    writer = corrections_writer(request.app)
+    if writer is None or not writer.dismiss(run_id):
+        raise HTTPException(404, "This run was not found or is still writing.")
+    return {"dismissed": True}
 
 
 @router.get("/edits/{kind}")
 async def get_edits_queue_page(kind: str, request: Request, section: str = "applied", after: str = "",
                                limit: int = 50):
-    """A page of albums of one kind, each with its rows; ``after`` is the previous page's ``next_after``."""
+    """A page of albums of one kind (at most ``limit``, ending at about 50 rows), each with its rows; ``after`` is
+    the previous page's ``next_after``."""
     await _require_current_library_owner(request)
     cursor = _page_cursor(after) if after else None
     if section not in SECTIONS or not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None):
         raise HTTPException(400, "Invalid page.")
-    albums = await _call(request, "edits_queue_page", section=section, kind=kind, after=cursor, limit=limit + 1)
+    return _queue_page(await _call(request, "edits_queue_page", section=section, kind=kind, after=cursor, limit=limit))
+
+
+def _queue_page(page: Mapping[str, object]) -> dict[str, object]:
+    """A kind's page: its albums, each with its rows, and the cursor of the next page (None at the end)."""
+    albums = list(page.get("albums") or ())
     return {"albums": [{**{field: album.get(field) for field in ("album_key", "album_title", "artist_name", "year",
                                                                   "cover_path", "source", "release_mbid",
                                                                   "discogs_release_id", "track_count")},
-                        "rows": _rows(album.get("rows"), _QUEUE_ROW_FIELDS)} for album in albums[:limit]],
-            "next_after": json.dumps([albums[limit - 1]["sort_title"], albums[limit - 1]["album_key"]],
-                                     ensure_ascii=False) if len(albums) > limit else None}
+                        "rows": _rows(album.get("rows"), _QUEUE_ROW_FIELDS)} for album in albums],
+            "next_after": json.dumps([albums[-1]["sort_title"], albums[-1]["album_key"]], ensure_ascii=False)
+            if page.get("more") and albums else None}
 
 
 def _page_cursor(after: str) -> tuple[str, str] | None:
@@ -211,7 +269,7 @@ def _correction_payload(album: Mapping[str, object]) -> dict[str, object]:
     """The correction a row carries: its counts always, its rows once the album is opened."""
     payload = {"album_key": str(album["album_key"]),
                **{field: album.get(field) for field in ("correction_count", "auto_count", "review_count",
-                                                        "review_whole") if field in album}}
+                                                        "review_whole", "writes_automatic") if field in album}}
     if "corrections" in album:
         payload["corrections"] = _rows(album.get("corrections"))
         payload["correction_count"] = len(payload["corrections"])

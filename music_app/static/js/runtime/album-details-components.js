@@ -21,7 +21,7 @@ function albumDisplayArtist(album) {
   return album?.display_artist || album?.musicbrainz_artist?.group_label || albumIdentityArtist(album);
 }
 
-// The shown artist's credit, each credited artist with its library gallery (owner, 2026-12-15): the server
+// The shown artist's credit, each credited artist with its library gallery: the server
 // sends it only while the shown artist is the release's credit.
 function albumDetailsArtistCredit(album) {
   return album?.artist_credit_links || null;
@@ -589,7 +589,7 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     const title = escapeHtml(config.title || '');
     const subtitle = escapeHtml(config.subtitle || '');
     const eyebrowText = String(config.eyebrow || '');
-    // The phone identity's artist is its credit, each credited artist a link (owner, 2026-12-15).
+    // The phone identity's artist is its credit, each credited artist a link.
     const eyebrow = config.artistCredit && config.artist && eyebrowText.startsWith(config.artist)
       ? `${buildArtistCreditHtml(config.artist, config.artistCredit)}${escapeHtml(eyebrowText.slice(config.artist.length))}`
       : escapeHtml(eyebrowText);

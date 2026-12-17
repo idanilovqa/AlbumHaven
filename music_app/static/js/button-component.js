@@ -123,7 +123,7 @@
     wikipedia: { label: 'Wikipedia', href: /^https:\/\/[a-z0-9-]+\.wikipedia\.org\/wiki\/[^\s"<>]+$/ },
   });
 
-  // variant 'icon' (owner, 2026-12-15): the service's icon alone, its name kept as the aria-label and tooltip.
+  // variant 'icon': the service's icon alone, its name kept as the aria-label and tooltip.
   function renderExternalServiceLink(options = {}) {
     const service = externalServices[options.service];
     if (!service) throw new TypeError('Unknown external service.');

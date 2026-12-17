@@ -321,7 +321,7 @@ def test_a_reordered_release_proposes_its_track_order_per_album_until_the_files_
 
 
 def test_a_reordered_album_s_own_extra_track_is_proposed_after_the_whole_edition_as_an_extra(monkeypatch):
-    # Owner, 2026-12-16: local track 1 is not on the two-track edition; tracks 2 and 3 are its 1 and 2.
+    # Local track 1 is not on the two-track edition; tracks 2 and 3 are its 1 and 2.
     setup_url, repository, ids, albums = _seed(monkeypatch)
     from music_app.services import musicbrainz_release_identity as module
     with isolatedPostgres._connect(setup_url) as connection:

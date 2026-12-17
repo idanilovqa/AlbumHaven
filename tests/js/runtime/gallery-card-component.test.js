@@ -234,7 +234,7 @@ test('1D-3: a phone album row shows the album title\'s Latin form under the titl
   const phoneBlock = phone.slice(phone.indexOf('@media (max-width: 900px)'));
   assert.match(phoneBlock, /\.album-card\[data-gallery-display="list"\] \.gallery-card__title-latin \{ display: block; grid-column: 1 \/ -1; font-size: 11px; line-height: 1\.25; margin: 0 0 1px; \}/);
   assert.match(phoneBlock, /\.album-card:not\(\[data-gallery-display="list"\]\) \.gallery-card__title-latin \{ display: none; \}/, 'list rows only');
-  // The row keeps its height: only rows with the line tighten their gaps (the approved mockup's values).
+  // The row keeps its height: only rows with the line tighten their gaps.
   assert.match(phoneBlock, /\.gallery-card-info:has\(\.gallery-card__title-latin\) \{ row-gap: 2px; padding-block: 4px; \}/);
   assert.match(phoneBlock, /\.gallery-card-info:has\(\.gallery-card__title-latin\) \.album-title \{ margin: 0 0 1px; \}/);
   assert.match(phoneBlock, /\.gallery-card-info:has\(\.gallery-card__title-latin\) \.chip-row \{ margin-top: 2px; \}/);
@@ -434,7 +434,7 @@ test('a surface acting on an album card frames that card by key until it closes'
   for (const file of ['runtime/non-album-and-player.css', 'gallery-main.css']) assert.doesNotMatch(css(file), /data-context-menu-open/);
 });
 
-// Owner, 2026-12-15 (mock6): a card credited to several artists links each one in the library to its gallery
+// A card credited to several artists links each one in the library to its gallery
 // with the shared text link; joins and an artist not in the library are text. Phones show the credit as text:
 // a tap anywhere on the card opens the album, and the links are in Album Details.
 const CREDIT = [{ name: 'Ada North', join: ' & ', artist: 'Ada North' }, { name: 'Ben Sol', join: ' with ', artist: 'Ben Sol' },

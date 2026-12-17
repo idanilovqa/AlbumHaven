@@ -281,7 +281,7 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
       { key: 'duration', label: 'Length', action: true },
     ],
     // A provider sub-section ("Bonus EP", S8) is a shaded full-span row where its tracks start, inside
-    // the disc's one table (owner 2026-12-13); only a real disc starts another table.
+    // the disc's one table; only a real disc starts another table.
     rows: group?.loadingRows ? Array.from({ length: Number(group.loadingRows) }, (_, index) => buildAlbumTrackTableSkeletonRow(index)) : tracks.flatMap((track, index) => {
       const row = buildAlbumTrackTableRow(track, rowOffset + index, rowConfig);
       const section = String(track?.section || '').trim();
@@ -318,21 +318,22 @@ function buildAlbumTrackTableSectionRowsHtml(config, groupIndex, group) {
 
 // A collapsible section: its super-header (title and muted count) over its own table. Album Details and the Edits
 // Queue (one section per kind, each a table of its own) draw the same section.
-function buildAlbumTrackCollapsibleSectionHtml({ headingHtml = '', bodyHtml = '', attributes = '' } = {}) {
-  return `<details class="album-track-table__disc album-track-table__disc--collapsible"${attributes} open><summary class="album-track-table__disc-heading" aria-expanded="true">${headingHtml}</summary>${bodyHtml}</details>`;
+function buildAlbumTrackCollapsibleSectionHtml({ headingHtml = '', bodyHtml = '', attributes = '', open = true } = {}) {
+  return `<details class="album-track-table__disc album-track-table__disc--collapsible"${attributes}${open ? ' open' : ''}><summary class="album-track-table__disc-heading" aria-expanded="${open}">${headingHtml}</summary>${bodyHtml}</details>`;
 }
 
 function buildAlbumTrackSectionHeadingHtml(title, count = '') {
   return `<span class="album-track-table__disc-title">${escapeHtml(title)}</span>${count ? `<span class="album-track-table__disc-count">${escapeHtml(count)}</span>` : ''}`;
 }
 
-// Sections that each bring their own table, in the track table's frame: { title, count, bodyHtml, attributes }.
+// Sections that each bring their own table, in the track table's frame: { title, count, bodyHtml, attributes, open }
+// (open unless open is false).
 function buildAlbumTrackSectionsHtml(sections = []) {
   const attributes = (values = {}) => Object.entries(values).map(([name, value]) => (
     /^data-[a-z0-9-]+$/.test(name) ? ` ${name}="${escapeHtml(value)}"` : '')).join('');
   return `<div class="album-track-table" data-density="compact"><div class="album-track-table__frame">${sections.map((section) => (
     buildAlbumTrackCollapsibleSectionHtml({ headingHtml: buildAlbumTrackSectionHeadingHtml(section.title, section.count),
-      bodyHtml: section.bodyHtml, attributes: attributes(section.attributes) }))).join('')}</div></div>`;
+      bodyHtml: section.bodyHtml, attributes: attributes(section.attributes), open: section.open !== false }))).join('')}</div></div>`;
 }
 
 function buildAlbumTrackTableHtml(config = {}) {

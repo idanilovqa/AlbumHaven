@@ -12,7 +12,7 @@ import pytest
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_artist_migration_postgres import leave_setup_database_migrated
-from tests.py.test_musicbrainz_corrections_postgres import _touched_albums
+from tests.py.test_musicbrainz_corrections_postgres import _kind_page, _touched_albums, library_writes_tags
 from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, _seed
 
 pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
@@ -96,15 +96,21 @@ def _refresh_after_one_edit(connection, repository):
 
 def _totals(_connection, repository):
     kinds, write_count = repository.kinds(section="applied")
-    assert {row["kind"] for row in kinds} == {"case"} and write_count > 0
+    assert {row["kind"] for row in kinds} == {"case"} and write_count == 0, "Display only: nothing is approved yet"
 
 
 def _first_page(_connection, repository):
-    assert repository.kind_page(section="applied", kind="case", after=None, limit=5)
+    assert _kind_page(repository, section="applied", kind="case", after=None, limit=5)
+
+
+def _first_pages_of_every_kind(_connection, repository):
+    # The Edits Queue opens with every kind's first page in one read.
+    pages = repository.kind_pages(section="applied", kinds=["case", "spacing"], after=None, limit=50, rows=50)
+    assert pages["case"]["albums"]
 
 
 def _deep_page(_connection, repository):
-    assert repository.kind_page(section="applied", kind="case", after=("album 8", "scale::8"), limit=5)
+    assert _kind_page(repository, section="applied", kind="case", after=("album 8", "scale::8"), limit=5)
 
 
 def _problem_labels(_connection, repository):
@@ -135,7 +141,7 @@ def _approve_all(_connection, repository):
     assert touched == [("scale::1", "scale::2", "scale::3")]
 
 
-INTERACTIONS = (_refresh_after_one_edit, _totals, _first_page, _deep_page, _problem_labels, _problem_first_page,
+INTERACTIONS = (_refresh_after_one_edit, _totals, _first_page, _first_pages_of_every_kind, _deep_page, _problem_labels, _problem_first_page,
                 _approve_rows, _approve_all)
 
 
@@ -167,7 +173,14 @@ def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch)
                 for section in ("applied", "review") for row in repository.kinds(section=section)[0]}
 
     assert totals() == {("applied", "case"): (7, 7), ("review", "edition_suffix"): (3, 3)}
-    assert repository.kinds(section="review")[1] == 7, "Write to files counts the automatic rows"
+    def write_counts():
+        counts = []
+        for on in (True, False):
+            library_writes_tags(setup_url, on)
+            counts.append(repository.kinds(section="review")[1])
+        return counts
+
+    assert write_counts() == [7, 0], "with Write in tags Write to files counts the automatic rows; Display only none"
 
     repository.decide(decision="approved", from_states=("pending",), rows=[_SCALE_ONE],
                       actor_account_id=None, observed_at=NOW)
@@ -176,7 +189,7 @@ def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch)
         actor_account_id=None, observed_at=NOW)
     assert totals() == {("applied", "case"): (7, 7), ("review", "edition_suffix"): (2, 2)}, \
         "an approved row waits until it is written; an undone one leaves the queue"
-    assert repository.kinds(section="review")[1] == 8, "and Write to files counts it"
+    assert write_counts() == [8, 1], "and Write to files counts it, in either setting"
 
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update library.local_albums set title = 'Album 5' where album_key = 'scale::5'")
@@ -188,7 +201,16 @@ def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch)
     assert totals()[("applied", "case")] == (5, 5), "a corrected tag leaves them on the next refresh"
 
     listed, after = [], None
-    while page := repository.kind_page(section="applied", kind="case", after=after, limit=2):
+    while page := _kind_page(repository, section="applied", kind="case", after=after, limit=2):
         listed += [row["album_key"] for row in page]
         after = (page[-1]["sort_title"], page[-1]["album_key"])
     assert listed == ["scale::10", "scale::4", "scale::7", "scale::8", "scale::9"], "title order, each album once"
+
+    capped = repository.kind_pages(section="applied", kinds=["case", "spacing"], after=None, limit=50, rows=2)
+    assert [album["album_key"] for album in capped["case"]["albums"]] == ["scale::10", "scale::4"], \
+        "a page ends at its row cap"
+    assert capped["case"]["more"] is True and capped["spacing"] == {"albums": [], "more": False}
+    single = repository.kind_pages(section="applied", kinds=["case"], after=("album 7", "scale::7"), limit=50, rows=1)
+    assert [album["album_key"] for album in single["case"]["albums"]] == ["scale::8"], "the first album always fits"
+    last = repository.kind_pages(section="applied", kinds=["case"], after=("album 8", "scale::8"), limit=50, rows=50)
+    assert ([album["album_key"] for album in last["case"]["albums"]], last["case"]["more"]) == (["scale::9"], False)

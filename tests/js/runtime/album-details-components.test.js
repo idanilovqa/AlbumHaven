@@ -950,7 +950,7 @@ test('cover arrows never flash a ring when the cursor leaves them', () => {
   assert.match(rule, /transition: none;/);
 });
 
-// Owner, 2026-12-15 (mock6): Album Details links each credited artist on every layout, phones included.
+// Album Details links each credited artist on every layout, phones included.
 test('Album Details names each credited artist as a link to its gallery, on desktop and in the phone identity', () => {
   const context = loadComponents();
   context.ButtonComponent = context.window.ButtonComponent || context.ButtonComponent;

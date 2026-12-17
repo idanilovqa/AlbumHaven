@@ -493,7 +493,7 @@ def test_an_album_whose_files_repeat_a_place_proposes_no_order():
     assert len(track_order_proposals([_pair(0, 1, 1, 2), _pair(1, 1, 1, 1)], one_disc=False)) == 1
 
 
-# Order-differs suggestions (owner, 2026-12-16): every move waits for approval, one album proposal. ``extras``
+# Order-differs suggestions: every move waits for approval, one album proposal. ``extras``
 # are the album's own tracks the edition lacks; ``disc_counts`` the edition's track count per release disc.
 def test_an_edition_plus_local_extras_numbers_the_extras_after_the_edition_in_their_own_order():
     from music_app.services.musicbrainz_track_order import track_order_proposals

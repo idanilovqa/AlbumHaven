@@ -312,7 +312,7 @@ def _plan_nodes(node):
 
 
 def test_an_idle_pass_reads_only_the_indexed_titles_never_the_whole_library(monkeypatch):
-    """Orchestrator 2026-11-17 (the 6.5 freeze-guard pattern): with nothing due, the due checks
+    """With nothing due, the due checks
     read only the partial indexes over titles beyond Latin and Cyrillic and the stored rows,
     with default planner settings, on tables large enough for a scan to be the costlier path."""
     from music_app.services.track_transliteration import _DUE_LATIN_ALBUM_TITLES_SQL, _DUE_LATIN_ALBUMS_SQL

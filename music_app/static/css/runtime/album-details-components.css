@@ -22,7 +22,7 @@
 .album-details-series { display: flex; flex-direction: column; gap: 4px; margin-top: 14px; }
 .album-details-series > .section-split-label { margin: 0; padding: 0; }
 .album-details-series__link { text-align: left; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
-/* Web (X5, owner 2026-12-13): "Series: <name>"; the label keeps its own column and every series
+/* Web (X5): "Series: <name>"; the label keeps its own column and every series
    is its own block in the next column, never comma-separated. A name that wraps continues one
    indent deeper, so it is never read as the next series. Top-aligned: a long wrapped name never
    pulls the label down. */

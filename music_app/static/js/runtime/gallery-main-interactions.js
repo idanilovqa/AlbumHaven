@@ -1862,6 +1862,11 @@ function syncGalleryBarNameFit(bar, name) {
   bar.dataset.galleryNameFitKey = key;
   bar.classList.remove('is-name-wrapping');
   bar.classList.remove('is-controls-below');
+  // A series header is fitted as an artist header is: one name line, and the controls move below before it is cut.
+  if (contextKind === 'series') {
+    if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('is-controls-below');
+    return;
+  }
   if (contextKind === 'artist' || contextKind === 'single-artist') {
     if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('is-controls-below');
     const fittedLabels = '.gallery-bar__summary .gallery-bar__artist-genre, '

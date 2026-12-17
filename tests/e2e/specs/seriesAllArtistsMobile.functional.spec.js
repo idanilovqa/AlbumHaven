@@ -18,10 +18,7 @@ const tag = { tag: '@area:series' };
 function libraryTrees({ page, navigationPanelActions, phone, seeded }) {
   const mobile = new MobileLayoutPage(page);
   const panel = navigationPanelActions.navigationPanel;
-  const galleryBar = page.locator('[data-gallery-bar-instance="gallery"]');
-  const contextName = mobile.galleryContextName;
-  const allArtists = page.locator('#sidebar-list [data-sidebar-all-artists="1"]');
-  const selectedEntries = page.locator('#sidebar-list [data-navigation-tree-item]:is([aria-current], .is-selected, .active)');
+  const { galleryBar, galleryContextName: contextName, allArtistsTreeEntry: allArtists, selectedTreeEntries: selectedEntries } = mobile;
   const series = seeded.largestSeries;
 
   const openTree = async () => {
@@ -108,7 +105,7 @@ function libraryTrees({ page, navigationPanelActions, phone, seeded }) {
     },
     async openArtist() {
       await showTree('artists', panel.artistsViewButton);
-      const row = page.locator('#sidebar-list [data-sidebar-artist]').nth(1);
+      const row = mobile.artistTreeEntries.nth(1);
       const name = await row.getAttribute('title');
       const key = await row.getAttribute('data-sidebar-artist');
       await choose(row);
@@ -117,7 +114,7 @@ function libraryTrees({ page, navigationPanelActions, phone, seeded }) {
       await expect(contextName).toHaveText(name);
       await expect(mobile.galleryCards.first()).toBeVisible({ timeout: 60000 });
       await expectTreeOutOfTheWay();
-      const marked = page.locator('#sidebar-list [data-sidebar-artist][aria-current="true"]');
+      const marked = mobile.markedArtistTreeEntry;
       await expectOnlySelected(marked);
       await expect(marked).toHaveAttribute('data-sidebar-artist', key);
     },
@@ -158,12 +155,11 @@ test.describe('FTC-SERIES-NAV-003 desktop library trees', () => {
 });
 
 // The collapsed rail's view buttons: exactly the expected one is drawn and announced as selected.
-async function expectCollapsedRailMarks(page, navigationPanelActions, mode) {
+async function expectCollapsedRailMarks(mobile, navigationPanelActions, mode) {
   await navigationPanelActions.setArtistTreeFolded(true);
-  const buttons = page.locator('#shell-navigation-compact [data-library-navigation-mode]');
-  await expect(buttons.first()).toBeVisible();
+  await expect(mobile.collapsedRailViewButtons.first()).toBeVisible();
   for (const other of ['artists', 'series', 'custom-collections']) {
-    const button = page.locator(`#shell-navigation-compact [data-library-navigation-mode="${other}"]`);
+    const button = mobile.collapsedRailViewButton(other);
     if (!(await button.count())) continue;
     await expect(button).toHaveAttribute('aria-pressed', other === mode ? 'true' : 'false');
     if (other === mode) await expect(button).toHaveClass(/(?:^|\s)is-active(?:\s|$)/u);
@@ -180,7 +176,8 @@ test.describe('FTC-SERIES-NAV-004 desktop collapsed side bar', () => {
       try {
         const trees = libraryTrees({ page, navigationPanelActions, phone: false, seeded });
         const panel = navigationPanelActions.navigationPanel;
-        const galleryBar = page.locator('[data-gallery-bar-instance="gallery"]');
+        const mobile = new MobileLayoutPage(page);
+        const { galleryBar, looseTracksPage } = mobile;
         const showOnly = async (mode, button) => {
           await navigationPanelActions.revealLibraryViewButton(button);
           await button.click();
@@ -188,41 +185,41 @@ test.describe('FTC-SERIES-NAV-004 desktop collapsed side bar', () => {
         };
         const expectGallery = async () => {
           await expect(galleryBar).toHaveAttribute('data-gallery-context-kind', 'gallery');
-          await expect(page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-name]')).toHaveText('Gallery');
-          await expect(page.locator('#non-album-modal')).toBeHidden();
+          await expect(mobile.galleryContextName).toHaveText('Gallery');
+          await expect(looseTracksPage).toBeHidden();
         };
         await stepLogger.step('Open the library', () => trees.start());
         await stepLogger.step('Artists tree on the gallery: collapsed, the Artists button is the marked one', async () => {
           await navigationPanelActions.setArtistTreeFolded(false);
           await expectGallery();
-          await expectCollapsedRailMarks(page, navigationPanelActions, 'artists');
+          await expectCollapsedRailMarks(mobile, navigationPanelActions, 'artists');
         });
         await stepLogger.step('Series tree opened, no series picked: collapsed, the gallery stays and Artists is marked', async () => {
           await showOnly('series', panel.seriesViewButton);
           await expect(panel.seriesTreeItems.first()).toBeVisible({ timeout: 60000 });
-          await expectCollapsedRailMarks(page, navigationPanelActions, 'artists');
+          await expectCollapsedRailMarks(mobile, navigationPanelActions, 'artists');
           await expectGallery();
           await expect(panel.sidebarList).toHaveAttribute('data-navigation-tree', 'artists');
         });
         await stepLogger.step('Custom Collections opened, nothing picked: collapsed, the gallery stays and Artists is marked', async () => {
           await showOnly('custom-collections', panel.viewRailLooseTracksEntryPoint);
           await expect(panel.allLooseTracksTreeItem).toBeVisible({ timeout: 60000 });
-          await expectCollapsedRailMarks(page, navigationPanelActions, 'artists');
+          await expectCollapsedRailMarks(mobile, navigationPanelActions, 'artists');
           await expectGallery();
         });
         await stepLogger.step('A series picked: collapsed, the series gallery stays and Series is marked', async () => {
           await trees.openSeries();
-          await expectCollapsedRailMarks(page, navigationPanelActions, 'series');
+          await expectCollapsedRailMarks(mobile, navigationPanelActions, 'series');
           await expect(galleryBar).toHaveAttribute('data-gallery-context-kind', 'series');
           await expect(page).toHaveURL(new RegExp(`[?&]series=${seeded.largestSeries.mbid}`));
         });
         await stepLogger.step('All Loose Tracks picked: collapsed, the Loose Tracks page stays and Custom Collections is marked', async () => {
           await showOnly('custom-collections', panel.viewRailLooseTracksEntryPoint);
           await panel.allLooseTracksTreeItem.click();
-          await expect(page.locator('#non-album-modal')).toBeVisible({ timeout: 60000 });
+          await expect(looseTracksPage).toBeVisible({ timeout: 60000 });
           await expect(panel.allLooseTracksTreeItem).toHaveAttribute('aria-current', 'true');
-          await expectCollapsedRailMarks(page, navigationPanelActions, 'custom-collections');
-          await expect(page.locator('#non-album-modal')).toBeVisible();
+          await expectCollapsedRailMarks(mobile, navigationPanelActions, 'custom-collections');
+          await expect(looseTracksPage).toBeVisible();
         });
       } finally {
         await removeSeriesTreeSeries();

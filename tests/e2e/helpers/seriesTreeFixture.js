@@ -58,8 +58,9 @@ export async function removeSeriesTreeSeries() {
 // Decides the first `albums` undecided visible albums by key on a release group each, and links them into
 // `series` series of five and `lists` lists of 100; returns the seeded series, largest first per kind. The
 // defaults are the performance target's library; a functional case seeds a few series on its small library.
+// `longSeriesName` names the second series with that suffix (a series name too long for any header line).
 export async function seedSeriesTreeSeries({ albums = SERIES_TREE_ALBUMS, series: seriesCount = SERIES_TREE_SERIES,
-  lists = SERIES_TREE_LISTS } = {}) {
+  lists = SERIES_TREE_LISTS, longSeriesName = '' } = {}) {
   await removeSeriesTreeSeries();
   const decided = Number(await executeFixtureSql(`
     with picked as (
@@ -102,7 +103,15 @@ export async function seedSeriesTreeSeries({ albums = SERIES_TREE_ALBUMS, series
                       else md5('series-tree-list-' || (1 + (n - ${seriesCount * 5}) / 100))::uuid end,
            (1 + n % 100)::text, 1 + n % 100
     from picked`);
+  const longSeries = longSeriesName && seriesCount > 1
+    ? { mbid: await executeFixtureSql("select md5('series-tree-series-2')::uuid::text"), name: `${PREFIX} ${longSeriesName}`, count: 5 }
+    : null;
+  if (longSeries) {
+    await executeFixtureSql(`update integration.musicbrainz_series set name = '${longSeries.name.replaceAll("'", "''")}'
+      where mbid = '${longSeries.mbid}'::uuid`);
+  }
   return {
+    longSeries,
     // The tree shows series first, then the lists under Featured In.
     firstSeries: `${PREFIX} Series 001`,
     largestList: { mbid: await executeFixtureSql("select md5('series-tree-list-1')::uuid::text"), name: `${PREFIX} List 01`, count: 100 },
@@ -118,4 +127,14 @@ export async function seriesTreeProjectionSettled() {
     select coalesce((select completed_at is not null from library.series_tree_backfill
                      where library_id = (${LIBRARY})), false)
        and not exists (select 1 from library.series_tree_dirty_albums where library_id = (${LIBRARY}))`)) === 't';
+}
+
+// The local library's artists with albums, shortest and longest name first (for header layout cases).
+export async function localArtistNamesByLength() {
+  const rows = await executeFixtureSql(`
+    select string_agg(name, E'\\n' order by length(name), name) from (
+      select distinct artists.name from library.local_artists artists
+      join library.local_albums albums on albums.artist_id = artists.id
+      where artists.library_id = (${LIBRARY}) and artists.name <> '') names`);
+  return String(rows || '').split('\n').filter(Boolean);
 }

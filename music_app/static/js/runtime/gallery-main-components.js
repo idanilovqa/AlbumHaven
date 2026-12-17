@@ -508,7 +508,7 @@ function resolveSeriesGalleryBarContent({ series = null, seriesCount = 0, albumC
   }
   const total = galleryMainPlural(albumCount, 'album');
   return mobile
-    ? { name: series.name || '', inlineTotal: total, metadataHtml: '', summary: '' }
+    ? { name: series.name || '', inlineTotal: '', metadataHtml: '', summary: total }
     : { name: series.name || '', inlineTotal: '', summary: '',
       metadataHtml: `<span class="gallery-bar__summary">${escapeHtml(series.type_label || 'Series')}</span><span class="gallery-bar__artist-total">${escapeHtml(total)}</span>` };
 }

@@ -84,9 +84,9 @@ test('2: the desktop Series header is the name and its i; "Album series • N al
     '<span class="gallery-bar__summary">Album series</span><span class="gallery-bar__artist-total">10 albums</span>');
 });
 
-test('4B: the phone Series header is exactly the band header, with no subheader', () => {
+test('the phone Series header reads like the artist header: the name, with its album count as the sub-line', () => {
   const content = components().resolveSeriesGalleryBarContent({ series: SERIES, albumCount: 1, mobile: true });
-  assert.deepEqual({ ...content }, { name: 'Cendrel Projects', inlineTotal: '1 album', metadataHtml: '', summary: '' });
+  assert.deepEqual({ ...content }, { name: 'Cendrel Projects', inlineTotal: '', metadataHtml: '', summary: '1 album' });
 });
 
 test('All series reads like the artist gallery: "Series" with its series and album totals', () => {

@@ -936,6 +936,42 @@ test('artist GalleryBar moves controls down before allowing the name to ellipsiz
   assert.equal(classes.has('is-name-wrapping'), false, 'artist names never create a third metadata row');
 });
 
+test('a series header fits like an artist header: one name line, controls below when it is long', () => {
+  for (const innerWidth of [390, 1440]) {
+    const classes = new Set();
+    const context = loadRuntime({ window: { innerWidth } });
+    const bar = {
+      dataset: { galleryContextKind: 'series' },
+      classList: { add: value => classes.add(value), remove: value => classes.delete(value) },
+      querySelector: selector => ({ '[data-gallery-context-summary]': { textContent: '2 albums' } }[selector] || null),
+    };
+    const name = { textContent: 'Synthetic Series Of A Thousand Albums You Should Hear', scrollWidth: 420, clientWidth: 200 };
+    context.syncGalleryBarNameFit(bar, name);
+    assert.equal(classes.has('is-controls-below'), true, `${innerWidth}: a long series name moves the controls below`);
+    assert.equal(classes.has('is-name-wrapping'), false, `${innerWidth}: a series name never wraps`);
+    name.textContent = 'Short';
+    name.scrollWidth = 60;
+    context.syncGalleryBarNameFit(bar, name);
+    assert.equal(classes.has('is-controls-below'), false, `${innerWidth}: a short series name keeps the controls on its line`);
+  }
+});
+
+test('a series header puts its album count on the sub-line on every width', () => {
+  const context = loadRuntime({ window: { innerWidth: 390 } });
+  for (const mobile of [true, false]) {
+    const content = context.resolveSeriesGalleryBarContent({ series: { name: 'Synthetic Series', type_label: 'List' }, albumCount: 2, mobile });
+    assert.equal(content.inlineTotal, '', `${mobile ? 'phone' : 'desktop'}: no total on the name line`);
+    assert.match(content.metadataHtml || content.summary, /2 albums/u, `${mobile ? 'phone' : 'desktop'}: the count is the sub-line`);
+  }
+});
+
+test('a hidden header action stays hidden on a phone (the Artist Family button on a series page)', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'mobile-layout.css'), 'utf8');
+  const rule = css.match(/\.gallery-bar :is\(\.action-button, \.gallery-action-button, \.gallery-info-button\)[^{]*\{[^}]*display: inline-grid/u)?.[0] || '';
+  assert.ok(rule, 'the phone header button rule exists');
+  assert.match(rule, /:not\(\[hidden\]\)/u, 'its display must not override [hidden]');
+});
+
 test('a hidden artist GalleryBar keeps its fitted rows for the frame it is shown again', () => {
   // FTC-GALLERY-NAV-033: a mobile page hides the gallery bar; measuring it at zero size dropped
   // the controls row, so on Back the gallery started 42 px higher for a frame.

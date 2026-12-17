@@ -6837,7 +6837,7 @@ function resolveSeriesGalleryBarContent({ series = null, seriesCount = 0, albumC
   }
   const total = galleryMainPlural(albumCount, 'album');
   return mobile
-    ? { name: series.name || '', inlineTotal: total, metadataHtml: '', summary: '' }
+    ? { name: series.name || '', inlineTotal: '', metadataHtml: '', summary: total }
     : { name: series.name || '', inlineTotal: '', summary: '',
       metadataHtml: `<span class="gallery-bar__summary">${escapeHtml(series.type_label || 'Series')}</span><span class="gallery-bar__artist-total">${escapeHtml(total)}</span>` };
 }
@@ -11725,6 +11725,11 @@ function syncGalleryBarNameFit(bar, name) {
   bar.dataset.galleryNameFitKey = key;
   bar.classList.remove('is-name-wrapping');
   bar.classList.remove('is-controls-below');
+  // A series header is fitted as an artist header is: one name line, and the controls move below before it is cut.
+  if (contextKind === 'series') {
+    if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('is-controls-below');
+    return;
+  }
   if (contextKind === 'artist' || contextKind === 'single-artist') {
     if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('is-controls-below');
     const fittedLabels = '.gallery-bar__summary .gallery-bar__artist-genre, '

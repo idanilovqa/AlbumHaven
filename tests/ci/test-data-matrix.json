@@ -109025,7 +109025,7 @@
     "mutationOwnership": {
       "databaseIdentity": "case:genre-pills-desktop"
     },
-    "ownerApproval": "pending",
+    "ownerApproval": "approved",
     "preparationAudit": {
       "auditId": "P9-CI-011",
       "auditedOn": "2026-12-17",
@@ -109139,7 +109139,7 @@
     "mutationOwnership": {
       "databaseIdentity": "case:genre-pills-phone"
     },
-    "ownerApproval": "pending",
+    "ownerApproval": "approved",
     "preparationAudit": {
       "auditId": "P9-CI-011",
       "auditedOn": "2026-12-17",

@@ -1,5 +1,5 @@
 -- depends on: 0404_compare_discogs_only_albums.sql
--- MusicBrainz Delivery 2, comparison rules version 8 (owner, 2026-12-14). Data only: insert-only refresh
+-- MusicBrainz Delivery 2, comparison rules version 8. Data only: insert-only refresh
 -- marks; no row is changed or deleted here. The background refresh compares the marked albums again;
 -- approved decisions and Tag exceptions are kept by the comparison itself (an approved or kept change is
 -- never withheld).

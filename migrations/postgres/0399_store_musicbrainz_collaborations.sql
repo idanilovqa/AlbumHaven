@@ -1,5 +1,5 @@
 -- depends on: 0397_settle_same_name_musicbrainz_album_credit_matches.sql
--- MusicBrainz Delivery 2 (owner, 2026-12-14).
+-- MusicBrainz Delivery 2.
 --
 -- 1. A local collaboration ("A & B", "A feat. B", "A/B") whose albums, matched to releases by
 --    their tracklists, all credit the same MusicBrainz artists, each one a part of the local name

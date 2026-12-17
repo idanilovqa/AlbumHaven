@@ -733,7 +733,7 @@ async function handleUtilityBootstrapClick(event) {
   const tagEditConfirmOpenButton = event.target.closest('[data-open-tag-edit-confirm="1"]');
   if (tagEditConfirmOpenButton) {
     event.preventDefault();
-    openTagEditConfirmModal();
+    void openTagEditConfirmAfterNewAlbumCheck();
     return;
   }
 

@@ -1616,11 +1616,14 @@
     "js/runtime/tag-editor-musicbrainz-hints.js": {
       "requires": [
         "js/button-component.js",
+        "js/navigation-tree.js",
         "js/runtime/alert-components.js",
+        "js/runtime/browser-dialog-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/musicbrainz-corrections.js",
         "js/runtime/musicbrainz-tag-warnings.js",
+        "js/runtime/session-csrf-fetch.js",
         "js/runtime/tag-editor-and-optimistic-updates.js",
         "js/runtime/utility-loaders-and-cover-lookup.js"
       ],

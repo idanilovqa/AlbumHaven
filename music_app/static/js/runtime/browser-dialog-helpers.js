@@ -28,6 +28,9 @@ function showAppFormDialog(options = {}) {
   const controls = { setSubmitEnabled(value) {
     if (activeAppFormDialog !== owner) return;
     submitEnabled = Boolean(value); syncSubmit();
+  }, setSubmitLabel(label) {
+    // One action whose meaning follows a choice in the content (row 11: Save anyway / Save).
+    if (activeAppFormDialog === owner) submit.textContent = String(label || '');
   } };
   const finish = value => {
     if (activeAppFormDialog !== owner) return;

@@ -9361,6 +9361,29 @@
       }
     },
     {
+      "id": "js:runtime/tag-editor-musicbrainz-hints.js#askBeforeNewAlbum",
+      "action": "Apply on a whole-album title change asks the new-album check once; the chooser's clicks select a suggestion",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/tag-editor-musicbrainz-hints.js#askBeforeNewAlbum:event:click",
+        "js:music_app/static/js/runtime/tag-editor-musicbrainz-hints.js#askBeforeNewAlbum:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/tag-editor-musicbrainz-hints.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/albums/new-album-check"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/track-modal-and-gallery.js#attachCoverLookupDeleteConfirmEvents",
       "action": "click listeners installed by attachCoverLookupDeleteConfirmEvents",
       "entrypoints": [
@@ -16065,6 +16088,22 @@
       "rules": [
         "BI-04",
         "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/musicbrainz_new_album_asgi.py#check_new_album",
+      "action": "Check whether an Edit Tags title makes a new album: one keyed read of the band's stored releases, then at most one deadline-bounded mirror browse",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_new_album_asgi.py#check_new_album:route:GET /new-album-check"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_new_album_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
       ],
       "workClass": "affected-set",
       "proof": "static"

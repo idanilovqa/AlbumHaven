@@ -134,3 +134,67 @@ function syncTagEditConfirmMusicBrainz(updates) {
     || window.AlbumHavenCapabilities?.allows?.('library.metadata_matches.review') !== true;
   return asking;
 }
+
+// Row 11 (owner-approved 2026-12-17): Apply on a rename of a matched album, on every track, to a title found
+// in neither the band's MusicBrainz nor its Discogs releases asks first. One action beside No: "Save anyway"
+// keeps the user's title; choosing a suggestion turns it into "Save", which takes that release's title.
+// True to go on to the confirm; false to stay in the editor with the edits kept.
+async function askBeforeNewAlbum() {
+  const release = tagEditorMusicBrainzValues();
+  const updates = buildChangedTagEditorUpdates(state.tagEditor.album, state.tagEditor.tracks || [], state.tagEditor.values || {});
+  const edited = Object.entries(updates);
+  const titles = new Set(edited.map(([, changes]) => changes?.album));
+  const [title] = titles;
+  if (!release?.album_key || !edited.length || titles.size !== 1 || title === undefined
+    || (edited.length === 1 && (state.tagEditor.tracks || []).length > 1)) return true;
+  let answer;
+  try {
+    const query = new URLSearchParams({ album_key: release.album_key, title: String(title) });
+    const response = await fetch(`/api/musicbrainz/albums/new-album-check?${query}`, { headers: { Accept: 'application/json' } });
+    // A check that cannot run never blocks a save.
+    if (!response.ok) return true;
+    answer = await response.json();
+  } catch (_error) {
+    return true;
+  }
+  if (answer?.new_album !== true) return true;
+  const suggestions = Array.isArray(answer.suggestions) ? answer.suggestions : [];
+  const rows = suggestions.map((item, index) => window.NavigationTree.renderItem({
+    variant: 'wide', action: true, key: String(index), label: String(item.title || ''),
+    subtitle: String(answer.artist_name || ''), year: String(item.year || ''),
+    attributes: { 'data-new-album-suggestion': String(index) } })).join('');
+  let chosen = -1;
+  const result = await showAppFormDialog({
+    title: 'Saving makes a new album',
+    contentHtml: `<p class="confirm-modal-text">No MusicBrainz or Discogs release of ${escapeHtml(answer.artist_name)} is titled “${escapeHtml(answer.title)}”. Saving makes a new local album with no MusicBrainz/Discogs match.</p>${rows
+      ? `<p class="confirm-modal-text">Suggested:</p><nav class="navigation-tree navigation-tree--choice" aria-label="Suggested releases">${rows}</nav>` : ''}`,
+    submitLabel: 'Save anyway',
+    cancelLabel: 'No',
+    onMount: (content, dialog) => {
+      content.addEventListener('click', (event) => {
+        const item = event.target.closest('[data-new-album-suggestion]');
+        if (!item) return;
+        event.preventDefault();
+        const index = Number(item.getAttribute('data-new-album-suggestion'));
+        chosen = chosen === index ? -1 : index;
+        content.querySelectorAll('[data-new-album-suggestion]').forEach((node) => (
+          window.NavigationTree.setItemSelected(node, Number(node.getAttribute('data-new-album-suggestion')) === chosen)));
+        dialog?.setSubmitLabel(chosen < 0 ? 'Save anyway' : 'Save');
+      });
+    },
+    onSubmit: () => (chosen < 0 ? 'anyway' : `suggestion:${chosen}`),
+  });
+  if (!result) return false;
+  if (result !== 'anyway') {
+    const picked = String(suggestions[Number(result.slice('suggestion:'.length))]?.title || title);
+    edited.forEach(([path]) => { state.tagEditor.values[path] = { ...(state.tagEditor.values[path] || {}), album: picked }; });
+    const input = document.querySelector('#tag-editor-form [data-tag-field="album"]');
+    if (input) input.value = picked;
+    syncTagEditorMusicBrainzHints();
+  }
+  return true;
+}
+
+async function openTagEditConfirmAfterNewAlbumCheck() {
+  if (await askBeforeNewAlbum()) openTagEditConfirmModal();
+}

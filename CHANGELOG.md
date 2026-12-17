@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.158 - 2026-12-17
+
+- Tests only, no change to the app: the E2E runner now stops its test app cleanly. It asks the app to shut down, so the app's own shutdown and cleanup run, and waits for its process to exit, instead of force-killing the process tree after several PowerShell identity reads. One process snapshot then shows that nothing the app started is still running, and the app and provider ports are checked for reuse at the same time under the same rule. An app that does not stop within the existing 15 seconds is still stopped by the identity-checked forced kill. After a clean stop with exit code 0, the runner no longer starts a separate process to release the database lock, which the app has already released; the test provider server notices its stop within 50 ms instead of up to half a second. Each stop now logs its time, and the app logs each step of its own shutdown.
+
 ## 0.12.157 - 2026-12-17
 
 - Stopping the app now waits, for up to 5 seconds, for a library watcher reconciliation that is already saving, before it closes the shared background pools. Before, such a reconciliation could save its changes after the pools closed, lose its follow-up work (projection invalidation and the Problematic Files maintenance pass), and record a false `reconciliation_failed` watcher problem. That false problem blocked removing missing albums on that library folder until a full rescan. A reconciliation that outlasts the bound is logged, and the stop goes on as before.

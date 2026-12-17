@@ -6496,6 +6496,15 @@ function toggleMetadataPillPopover(button) {
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(popover, () => closeMetadataPillPopover(list), { anchor: button });
 }
 
+// Escape closes an open "…" list and returns focus to its "…"; true when one was open.
+function closeOpenMetadataPillPopover() {
+  const list = document.querySelector('[data-metadata-pill-list] > .ui-metadata-pill-popover')?.parentElement;
+  if (!list) return false;
+  closeMetadataPillPopover(list);
+  list.querySelector(':scope > [data-metadata-pill-more]')?.focus({ preventScroll: true });
+  return true;
+}
+
 // The gallery bar wraps each pill for its header fit.
 function buildGalleryArtistMetadataHtml(artistMusicBrainz = null) {
   const pill = galleryArtistCountryPillHtml(artistMusicBrainz);
@@ -8261,10 +8270,15 @@ function buildAlbumDetailsGenresHtml(album) {
   return list ? `<div class="album-details-genres" data-album-details-genres>${list}</div>` : '';
 }
 
+// A re-render with the same genres keeps the block, so a "…" list the user opened stays open.
 function syncAlbumDetailsGenres(album, { cover, mobile } = {}) {
-  document.querySelectorAll('#track-modal [data-album-details-genres]').forEach((block) => block.remove());
   const html = mobile ? buildAlbumDetailsGenresHtml(album) : '';
-  if (html) cover?.insertAdjacentHTML('beforeend', html);
+  const blocks = [...document.querySelectorAll('#track-modal [data-album-details-genres]')];
+  const values = (block) => block.querySelector('[data-metadata-pill-list]')?.dataset.metadataPillValues;
+  const kept = blocks.find((block) => html && block.parentElement === cover
+    && values(block) === JSON.stringify((album?.musicbrainz_genres || []).map((value) => String(value ?? '').trim()).filter(Boolean)));
+  blocks.filter((block) => block !== kept).forEach((block) => block.remove());
+  if (html && !kept) cover?.insertAdjacentHTML('beforeend', html);
 }
 
 // A Re-scan that found the album says so where the missing alert stood.
@@ -11720,6 +11734,10 @@ function initGalleryMain() {
   }
   document.addEventListener('keydown', (event) => {
     if (handleSplitAlbumsSwitchKeydown(event)) return;
+    if (event.key === 'Escape' && typeof closeOpenMetadataPillPopover === 'function' && closeOpenMetadataPillPopover()) {
+      event.preventDefault();
+      return;
+    }
     if (event.key === 'Escape' && galleryMainSurfaceController?.current?.()) {
       event.preventDefault();
       closeGalleryMainSurface(true);

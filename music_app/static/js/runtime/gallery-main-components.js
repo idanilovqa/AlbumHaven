@@ -166,6 +166,15 @@ function toggleMetadataPillPopover(button) {
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(popover, () => closeMetadataPillPopover(list), { anchor: button });
 }
 
+// Escape closes an open "…" list and returns focus to its "…"; true when one was open.
+function closeOpenMetadataPillPopover() {
+  const list = document.querySelector('[data-metadata-pill-list] > .ui-metadata-pill-popover')?.parentElement;
+  if (!list) return false;
+  closeMetadataPillPopover(list);
+  list.querySelector(':scope > [data-metadata-pill-more]')?.focus({ preventScroll: true });
+  return true;
+}
+
 // The gallery bar wraps each pill for its header fit.
 function buildGalleryArtistMetadataHtml(artistMusicBrainz = null) {
   const pill = galleryArtistCountryPillHtml(artistMusicBrainz);

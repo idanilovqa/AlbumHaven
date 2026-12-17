@@ -12,8 +12,9 @@ export class GenrePills {
     return this.cards.filter({ has: this.page.locator('.album-title-button').getByText(title, { exact: true }) }).first();
   }
 
+  // The scope's pill list: the scope itself (the Album Details header list) or the one inside it.
   list(scope) {
-    return scope.locator('[data-metadata-pill-list]').first();
+    return scope.locator('xpath=self::*[@data-metadata-pill-list] | .//*[@data-metadata-pill-list]').first();
   }
 
   more(scope) {

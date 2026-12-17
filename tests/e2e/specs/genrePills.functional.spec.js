@@ -30,12 +30,20 @@ function expectCompactList(read, genres) {
 }
 
 async function expectRestInPopover(pills, scope, genres) {
-  const before = await pills.readList(scope);
-  await pills.more(scope).click();
-  await expect(pills.popover(scope)).toBeVisible();
-  const open = await pills.readList(scope);
-  expect(open.pills, 'opening the rest moves no pill').toEqual(before.pills);
-  expect(open.box, 'opening the rest moves nothing').toEqual(before.box);
+  let before;
+  let open;
+  // Album Details may still redraw its header and cover block once after it opens, which drops an open list and
+  // fits the new one: read and open it again until a drawn list stays put.
+  await expect(async () => {
+    before = await pills.readList(scope);
+    expect(before.pills.length).toBeGreaterThan(0);
+    if (!(await pills.popover(scope).count())) await pills.more(scope).click();
+    await expect(pills.popover(scope)).toBeVisible({ timeout: 2000 });
+    open = await pills.readList(scope);
+    expect(open.popover).not.toBeNull();
+    expect(open.pills, 'opening the rest moves no pill').toEqual(before.pills);
+    expect(open.box, 'opening the rest moves nothing').toEqual(before.box);
+  }).toPass({ timeout: 20000 });
   expect([...open.pills, ...open.popover.filter((name) => !open.pills.includes(name))]).toEqual(genres);
   for (const hidden of [MOOD_TAG, UNCLASSIFIED_TAG]) expect(open.popover).not.toContain(hidden);
   return open;
@@ -79,6 +87,7 @@ test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
         });
 
         await stepLogger.step('"…" opens the rest over the page: no card moves', async () => {
+          await galleryActions.revealInGalleryByWheel(manyCard);
           const cardBefore = await pills.readCardLayout(manyCard);
           const neighbourBefore = await pills.readCardLayout(oneCard);
           await expectRestInPopover(pills, manyCard, EVERY_GENRE);
@@ -116,7 +125,9 @@ test.describe('FTC-GENRE-PILLS-002 phone genre pills', () => {
         const oneCard = pills.card(one);
 
         await stepLogger.step('Open the artist whose albums carry the seeded genres', async () => {
-          await galleryActions.goto(ARTIST_URL);
+          // The phone's card grid, whose tiles give the genres their own row (a phone list row keeps them on its
+          // tracks line).
+          await galleryActions.goto(`${ARTIST_URL}&gallery_display=cards`);
           await galleryActions.waitForAlbumVisible(many, { timeout: 60000 });
           await galleryActions.waitForAlbumVisible(one, { timeout: 60000 });
         });

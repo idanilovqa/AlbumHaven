@@ -2478,6 +2478,14 @@
               "case": "FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-family search narrow, alphabetical, and selected through full-tree restoration",
               "area": "gallery-search",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/selectableText.functional.spec.js",
+              "case": "FTC-TEXT-SELECT-001 gallery cards, Album Details and Loose Tracks rows highlight and copy their text while clicks, holds and row drags still work",
+              "area": "gallery-search",
+              "suite": "gallery-search-visual"
             }
           ]
         }

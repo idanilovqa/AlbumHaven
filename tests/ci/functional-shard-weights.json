@@ -331,6 +331,7 @@
     "playwright.config.js | functional | searchTreeCorrectness.spec.js | FTC-SEARCH-NAV-026 keeps a cold direct-loaded selected gallery mounted through natural search clear": 2.8,
     "playwright.config.js | functional | searchTreeCorrectness.spec.js | FTC-SEARCH-NAV-027 keeps canonical positive card counts on direct load and reload": 18.7,
     "playwright.config.js | functional | searchTreeCorrectness.spec.js | FTC-SEARCH-NAV-028 limits a content-matched family artist while keeping an artist-name match complete": 17.5,
+    "playwright.config.js | functional | selectableText.functional.spec.js | FTC-TEXT-SELECT-001 gallery cards, Album Details and Loose Tracks rows highlight and copy their text while clicks, holds and row drags still work": 25,
     "playwright.config.js | functional | settingsIntegrations.functional.spec.js | FTC-SETTINGS-I01 real folder picking preserves Cancel and validates saved root membership": 9.8,
     "playwright.config.js | functional | settingsIntegrations.functional.spec.js | FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help retain disabled playlist import": 3.3,
     "playwright.config.js | functional | settingsIntegrationsLayout.functional.spec.js | FTC-SETTINGS-I04 Integrations tabs use PF section headings and golden Library subsections at 1440 px": 3.3,

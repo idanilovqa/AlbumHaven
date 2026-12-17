@@ -152,3 +152,46 @@ test('a selectable-row table still clicks, holds and drags rows from off the tex
   await expect(page.locator('.album-track-table__row--selected')).toHaveCount(4);
   expect(await selectedText(page)).toBe('');
 });
+
+// A gallery card's title, artist and track count highlight; a click on the title still opens the album, and the
+// release of a text drag opens nothing (the library's click owner sits on the document, after the selection guard).
+async function mountGalleryCard(page) {
+  await page.setViewportSize({ width: 960, height: 720 });
+  await page.route(url, (route) => route.fulfill({ contentType: 'text/html; charset=utf-8',
+    body: '<!doctype html><html><body style="margin:32px;background:#080d16;color:#f3f6fa;font:14px Arial,sans-serif"><div id="artist-groups"><div class="album-row" id="cards"></div></div></body></html>' }));
+  await page.goto(url);
+  for (const file of ['runtime/base-layout.css', 'button-component.css', 'runtime/album-artbox-and-gallery-card.css',
+    'runtime/non-album-and-player.css', 'gallery-main.css', 'runtime/trigger-anchor.css']) {
+    await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
+  }
+  await page.addScriptTag({ content: `function escapeHtml(value) { return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'); }` });
+  for (const file of ['button-component.js', 'runtime/alert-components.js', 'runtime/album-artbox.js',
+    'runtime/gallery-main-components.js', 'runtime/gallery-card-component.js', 'runtime/trigger-anchor.js']) {
+    await page.addScriptTag({ path: path.join(root, 'music_app/static/js', file) });
+  }
+  await page.evaluate(() => {
+    installPanelSelectionBoundary();
+    document.getElementById('cards').innerHTML = buildGalleryCardHtml({
+      identity: 'card-0', renderKey: 'card-0', albumKey: 'album-0', albumVersionKey: 'version-0', albumFallback: '{}',
+      title: 'Fixture Harbour Lights', artist: 'Fixture Duo', year: '2009', trackCount: 9, lengthDisplay: '41m',
+      artboxHtml: '<div class="album-artbox">Cover</div>',
+    });
+    window.opened = 0;
+    document.addEventListener('click', (event) => { if (event.target.closest('[data-open-tracklist="1"]')) window.opened += 1; });
+  });
+}
+
+test('a gallery card title and metadata highlight, and only a click opens the album', async ({ page }) => {
+  await mountGalleryCard(page);
+  const card = page.locator('.album-card');
+  await dragAcross(page, card.locator('.album-title'), 'Harbour Lights');
+  expect(await selectedText(page)).toBe('Harbour Lights');
+  await dragAcross(page, card, 'Fixture Duo');
+  expect(await selectedText(page)).toBe('Fixture Duo');
+  await dragAcross(page, card, '9 tracks');
+  expect(await selectedText(page)).toBe('9 tracks');
+  expect(await page.evaluate(() => window.opened)).toBe(0);
+
+  await card.locator('.album-title-button').click();
+  expect(await page.evaluate(() => window.opened)).toBe(1);
+});

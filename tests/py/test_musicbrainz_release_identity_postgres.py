@@ -984,10 +984,12 @@ def test_one_albums_flags_of_two_writers_coexist_and_each_writer_clears_only_its
 
     _record_with_media(monkeypatch, repository, _medium(200000, 200000))
 
+    # A release titled like Harbor Field whose tracks differ: never matched, flagged as no matching edition.
     assert _album_flags(setup_url) == [
         ("rel-cedar", "automatic", "musicbrainz_credit_differs"),
         ("rel-else", "automatic", "missing_from_musicbrainz"),
         ("rel-else", "automatic", "musicbrainz_credit_differs"),
+        ("rel-harbor", "automatic", "musicbrainz_no_matching_edition"),
     ]
 
 
@@ -1615,3 +1617,40 @@ def test_0410_requeues_copy_albums_once_and_a_change_of_copy_marks_its_artist_ag
         connection.commit()
         assert jobs(connection) == [("album", loose, "copy_album"), ("artist", ids["amber"], "copy_album"),
                                     ("artist", ids["unmatched"], "copy_album")], "never a manual choice"
+
+
+def test_a_less_than_certain_decision_stores_its_marker_and_a_certain_one_none(monkeypatch):
+    setup_url, repository, _ids, _albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+
+    def outcome(context, client=None):
+        result = _outcome(context)
+        for album in result["albums"]:
+            if album["local_title"] == "Amber Cedar":
+                album["signals"] = ["track_list", "durations", "incomplete", "partial_copy", "year"]
+        return result
+    monkeypatch.setattr(module, "resolve_album_releases", outcome)
+    repository.enqueue(reason="test", observed_at=NOW)
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    while processor.process_next(worker_id="w").get("processed", True):
+        pass
+    with isolatedPostgres._connect(setup_url) as connection:
+        rows = {row["album_key"]: (row["certainty_tier"], row["uncertain_evidence"]) for row in connection.execute(
+            "select album_key, certainty_tier, uncertain_evidence from library.local_album_musicbrainz_releases")}
+        assert rows["rel-cedar"] == ("cautious", ["incomplete", "partial_copy"])
+        assert rows["rel-harbor"] == (None, None) and rows["rel-else"] == (None, None)
+        # Read by tier through a partial index of only the marked decisions.
+        definition = connection.execute(
+            "select indexdef from pg_indexes where indexname = 'local_album_musicbrainz_releases_uncertain_idx'"
+        ).fetchone()["indexdef"]
+        assert "(library_id, certainty_tier, album_key)" in definition and "certainty_tier IS NOT NULL" in definition
+    # A partial copy is flagged for Problematic Files with its own label, in the summary item and its detail.
+    assert ("rel-cedar", "automatic", "musicbrainz_incomplete") in _album_flags(setup_url)
+    from music_app.services import musicbrainz_problem_labels as labels
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id, album_id = (lambda row: (row["library_id"], row["id"]))(connection.execute(
+            "select library_id, id from library.local_albums where album_key = 'rel-cedar'").fetchone())
+        album = _album_labels(connection, library_id, album_id)
+    item = labels.label_item({"problem_reasons": []}, album)
+    assert labels.PARTIAL_ALBUM_LABEL in item["problem_reasons"]
+    assert labels.PARTIAL_ALBUM_LABEL in labels.carry_labels(item, {"key": "x", "problem_reasons": []})["problem_reasons"]

@@ -34,6 +34,7 @@ from music_app.services.musicbrainz_release_identity import (
     DIAGNOSTICS,
     RELEASE_MATCHER_SCOPES,
     RELEASE_MATCHER_VERSION,
+    certainty_marker,
 )
 from music_app.services.musicbrainz_track_order import track_order_proposals
 from music_app.services.tracklist_sections import local_disc_number, section_retry_at, untagged_disc
@@ -740,6 +741,7 @@ def _album_row(album: dict[str, object], groups: dict[str, object], releases: di
     diagnostic = album.get("diagnostic")
     edition = album.get("edition") if album.get("state") == "release" else None
     decided = album.get("state") in {"release", "release_group"}
+    tier, evidence = certainty_marker(album.get("state"), album.get("signals"))
     original_year, edition_year, edition_kind = album_years(
         groups.get(album.get("release_group_mbid")) if decided else None,
         releases.get(album.get("release_mbid")) if album.get("state") == "release" else None,
@@ -754,6 +756,7 @@ def _album_row(album: dict[str, object], groups: dict[str, object], releases: di
             "track_artists": album.get("track_artists") or [], "track_sections": album.get("track_sections") or [],
             "disc_names": album.get("disc_names") or [],
             "signals": list(album.get("signals") or []),
+            "certainty_tier": tier, "uncertain_evidence": evidence,
             # Discogs did not answer: a fresh retry schedule starts now.
             "discogs_section_first_failed_at": observed.isoformat() if unavailable else None,
             "discogs_section_retry_at": section_retry_at(observed, observed).isoformat() if unavailable else None,
@@ -1425,7 +1428,8 @@ _REPLACE_ALBUMS = _active_library_cte() + """
         discogs_section_first_failed_at timestamptz, discogs_section_retry_at timestamptz,
         match_quality text, track_pairing jsonb, unpaired_release_positions jsonb, track_order_cause text,
         no_matching_edition boolean, track_order_differs boolean,
-        original_year smallint, edition_year smallint, edition_kind text)
+        original_year smallint, edition_year smallint, edition_kind text, certainty_tier text,
+        uncertain_evidence text[])
       join library.local_albums albums
         on albums.library_id = job.library_id and """ + _job_albums_sql("job") + """
        and albums.id = rows.local_album_id
@@ -1436,7 +1440,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
         signals, discogs_section_attempts, discogs_section_first_failed_at, discogs_section_retry_at,
         match_quality, track_pairing, unpaired_release_positions, track_order_cause, no_matching_edition,
         track_order_differs, original_year,
-        edition_year, edition_kind, decision_source, matcher_version, observed_at, created_at, updated_at)
+        edition_year, edition_kind, certainty_tier, uncertain_evidence, decision_source, matcher_version, observed_at, created_at, updated_at)
       select incoming.library_id, incoming.album_key, incoming.state,
              (select mbid from integration.musicbrainz_artists where mbid = incoming.artist_mbid),
              incoming.release_group_mbid, incoming.release_mbid, incoming.original_release_mbid,
@@ -1449,7 +1453,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
              coalesce(incoming.unpaired_release_positions, '[]'::jsonb), incoming.track_order_cause,
              coalesce(incoming.no_matching_edition, false),
              coalesce(incoming.track_order_differs, false), incoming.original_year, incoming.edition_year,
-             incoming.edition_kind, 'automatic',
+             incoming.edition_kind, incoming.certainty_tier, incoming.uncertain_evidence, 'automatic',
              %(matcher_version)s, %(observed_at)s, %(observed_at)s, %(observed_at)s
       from incoming
       on conflict (library_id, album_key) do update
@@ -1471,19 +1475,24 @@ _REPLACE_ALBUMS = _active_library_cte() + """
           track_order_cause = excluded.track_order_cause, no_matching_edition = excluded.no_matching_edition,
           track_order_differs = excluded.track_order_differs, original_year = excluded.original_year,
           edition_year = excluded.edition_year, edition_kind = excluded.edition_kind,
+          certainty_tier = excluded.certainty_tier, uncertain_evidence = excluded.uncertain_evidence,
           signals = excluded.signals, matcher_version = excluded.matcher_version,
           observed_at = excluded.observed_at, updated_at = excluded.updated_at
       where library.local_album_musicbrainz_releases.decision_source <> 'manual'
       returning library_id, album_key, state, release_group_mbid, release_mbid, disc_position, diagnostic,
-                no_matching_edition
+                no_matching_edition, signals
     ), wanted as (
       -- "MusicBrainz has no info" (S5): no release of the artist has this album's title; or its
-      -- release lists a heading as a track; or no edition of its release matches the files. A manual decision is never stored here, so
-      -- it never raises a flag.
+      -- release lists a heading as a track; or no edition of its release matches the files, or a
+      -- release has the album's title but other tracks (never matched). A manual decision is never
+      -- stored here, so it never raises a flag.
       select library_id, album_key, release_group_mbid,
              case when release_group_mbid is null and diagnostic = 'no_title_match' then 'missing_from_musicbrainz'
                   when diagnostic = 'musicbrainz_tracklist_malformed' then diagnostic
-                  when no_matching_edition then 'musicbrainz_no_matching_edition' end as reason
+                  when no_matching_edition or diagnostic = 'tracks_differ' then 'musicbrainz_no_matching_edition'
+                  -- A partial copy: the files hold part of the decided edition, in order.
+                  when state = 'release' and 'partial_copy' = any(signals) then 'musicbrainz_incomplete'
+             end as reason
       from stored
     ), flagged as (
       insert into library.musicbrainz_contribution_flags (
@@ -1501,10 +1510,10 @@ _REPLACE_ALBUMS = _active_library_cte() + """
       where flags.library_id = wanted.library_id and flags.album_key = wanted.album_key
         and flags.target_kind = 'album' and flags.source = 'automatic'
         and flags.reason in ('missing_from_musicbrainz', 'musicbrainz_tracklist_malformed',
-                             'musicbrainz_no_matching_edition')
+                             'musicbrainz_no_matching_edition', 'musicbrainz_incomplete')
         and flags.reason is distinct from wanted.reason
         and (wanted.release_group_mbid is not null or wanted.reason is not null
-             or flags.reason = 'musicbrainz_no_matching_edition')
+             or flags.reason in ('musicbrainz_no_matching_edition', 'musicbrainz_incomplete'))
       returning 1
     ), lengths_missing as (
       -- "MBID: Remote info update needed": the decided release lists a track of the compared

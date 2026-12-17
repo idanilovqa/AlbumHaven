@@ -8025,6 +8025,7 @@ const state = {
     activeViewRequestUrl: '',
     activeViewRequestPush: false,
     activeViewRequestStartupRefresh: false,
+    activeViewRequestBackgroundRefresh: false,
     activeViewRequestStartupHydrationTier: '',
     viewStateRevision: 0,
     pendingViewRequest: null,
@@ -8276,6 +8277,9 @@ const state = {
     selectedTrack: null,
     // What the player shows: the current song once it sounds (resolveShownPlayerTrack).
     shown: null,
+    // A reloaded page's saved place for its restored song, held until that song's stream opens: the engine
+    // knows the place only from then, and a Play before it starts the song there (restoreSavedPlayer).
+    restoredPlace: null,
     streaming: {
       mode: 'stopped',
       generation: 0,
@@ -10013,6 +10017,18 @@ function syncGalleryMainStateFromView(previousView = {}, nextView = {}) {
   state.gallery.mainState = mainState;
 }
 
+// An address naming no source shows the Sources selection the account saved. A page opened from the app's copy
+// applies it again once the saved preferences are read anew (bootstrap-init.js). True when the selection changed.
+function applySavedGallerySources(url = new URL(window.location.href)) {
+  const saved = window.AlbumHavenDevicePreferences?.read('gallerySources', null);
+  if (!saved || url.searchParams.getAll('category').length) return false;
+  const mainState = ensureGalleryMainState();
+  const sources = { main_library: true, new_arrivals: true, hoard: true, ...saved };
+  if (['main_library', 'new_arrivals', 'hoard'].every(source => mainState.sources?.[source] === sources[source])) return false;
+  mainState.sources = sources;
+  return true;
+}
+
 function syncGalleryMainStateFromLocation(viewUrl) {
   const url = new URL(viewUrl || window.location.href, window.location.href);
   const categories = url.searchParams.getAll('category');
@@ -10021,8 +10037,7 @@ function syncGalleryMainStateFromLocation(viewUrl) {
   mainState.sources = { main_library: visible.has('main_library'), new_arrivals: visible.has('new_arrivals'), hoard: visible.has('hoard') };
   mainState.view = normalizeGalleryView(url.searchParams.get('gallery_display')
     || (viewUrl ? 'cards' : state.gallery.displayPreferences?.defaultGalleryDisplayMode) || 'cards');
-  const savedSources = window.AlbumHavenDevicePreferences?.read('gallerySources', null);
-  if (!categories.length && savedSources) mainState.sources = { ...mainState.sources, ...savedSources };
+  if (!categories.length) applySavedGallerySources(url);
   syncGalleryFamilySelection(mainState, {
     selected_artist: url.searchParams.get('artist'),
     related_filter_artists: url.searchParams.getAll('related_artist'),
@@ -16794,6 +16809,13 @@ async function stopBrowserStreaming(reason = 'stopped', options = {}) {
   streamingEngineState().pendingTransportRecovery = null;
   return beginStreamingCleanup(reason, options);
 }
+// Opened: its song has a stream (or a lost socket's restart held for the next Play). A reloaded page's
+// paused restore is not opened until its role opens.
+function browserStreamingOpened() {
+  const engine = streamingEngineState();
+  return Boolean(engine.roles.current || engine.pendingTransportRecovery);
+}
+
 function getBrowserStreamingSnapshot() {
   const engine = streamingEngineState();
   return {
@@ -19333,6 +19355,11 @@ function getAndroidNativePlaybackClientId() {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(clientId) ? clientId : '';
 }
 
+// Opened: Android holds the song's queue, so a play resumes it.
+function androidNativePlaybackOpened() {
+  return androidNativePlayback.items.length > 0;
+}
+
 // The web's side-effect guard for native playback: Android owns, or is acquiring for, this start.
 function isAndroidNativePlaybackOwner() {
   const native = androidNativePlayback;
@@ -20198,6 +20225,7 @@ const BROWSER_PLAYBACK_ENGINE = Object.freeze({
   setLoop: (active, startSeconds, endSeconds) => setBrowserStreamingLoop(active, startSeconds, endSeconds),
   stop: (reason, options) => stopBrowserStreaming(reason, options),
   snapshot: () => getBrowserStreamingSnapshot(),
+  opened: () => browserStreamingOpened(),
   fail: (source, event, reason) => failBrowserStreaming(source, event, reason),
 });
 
@@ -20218,6 +20246,7 @@ const ANDROID_NATIVE_PLAYBACK_ENGINE = Object.freeze({
   setLoop: active => setAndroidNativeLoop(active),
   stop: (reason, options) => stopAndroidNativePlayback(reason, options),
   snapshot: () => getAndroidNativePlaybackSnapshot(),
+  opened: () => androidNativePlaybackOpened(),
   fail: (source, event, reason) => failAndroidNativeEngine(source, event, reason),
 });
 
@@ -20280,6 +20309,11 @@ function setStreamingLoop(active, startSeconds = 0, endSeconds = 0) {
 
 function stopStreamingPlayback(reason = 'stopped', options = {}) {
   return currentPlaybackEngine().stop(reason, options);
+}
+
+// False while the player's song has no stream to resume: a Play then starts it afresh.
+function streamingPlaybackOpened() {
+  return currentPlaybackEngine().opened();
 }
 
 function getStreamingPlaybackSnapshot() {
@@ -29653,7 +29687,16 @@ async function performPendingCoverCompletionViewRefresh() {
   return true;
 }
 
-async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
+// A view request the page sent itself, its start-up hydration or a background refresh, and no click waiting behind it.
+function pageOwnsViewRequestInFlight() {
+  return Boolean(state.ui.activeViewRequestStartupRefresh || state.ui.activeViewRequestBackgroundRefresh)
+    && !state.ui.pendingViewRequest && !hasPendingSidebarNavigation();
+}
+
+// replaceInFlight: the page's own request in flight asks for a view that no longer applies (a page from the app's
+// copy whose saved Sources changed after reconnecting had already started a refresh), so this refresh replaces it.
+// A request the user started is never replaced.
+async function refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight = false, ...options } = {}) {
   for (
     let attempt = 0;
     attempt <= BACKGROUND_COMPLETION_VIEW_OWNERSHIP_RETRY_LIMIT;
@@ -29663,7 +29706,8 @@ async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
       typeof hasPendingTagEditViewMutations === 'function'
       && hasPendingTagEditViewMutations()
     );
-    if (state.busy || hasPendingSidebarNavigation() || tagEditOwnsGalleryResources) {
+    if ((state.busy && !(replaceInFlight && pageOwnsViewRequestInFlight()))
+      || hasPendingSidebarNavigation() || tagEditOwnsGalleryResources) {
       return false;
     }
     const originatingRevision = readViewStateRevision();
@@ -29671,6 +29715,7 @@ async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
       preserveGalleryOptionsMenu: true,
       ...options,
       preserveMountedGalleryChildren: true,
+      backgroundRefresh: true,
     });
     if (refreshApplied) return true;
     if (
@@ -30384,6 +30429,7 @@ async function fetchAndRender(url, push = true, options = {}) {
   state.ui.activeViewRequestUrl = apiUrl;
   state.ui.activeViewRequestPush = Boolean(push);
   state.ui.activeViewRequestStartupRefresh = Boolean(requestOptions.startupRefresh);
+  state.ui.activeViewRequestBackgroundRefresh = Boolean(requestOptions.backgroundRefresh);
   state.ui.activeViewRequestStartupHydrationTier = state.ui.activeViewRequestStartupRefresh
     ? String(requestOptions.startupHydrationTier || 'full')
     : '';
@@ -30832,6 +30878,7 @@ async function fetchAndRender(url, push = true, options = {}) {
       state.ui.activeViewRequestUrl = '';
       state.ui.activeViewRequestPush = false;
       state.ui.activeViewRequestStartupRefresh = false;
+      state.ui.activeViewRequestBackgroundRefresh = false;
       state.ui.activeViewRequestStartupHydrationTier = '';
       state.busy = false;
       state.ui.activeViewPayloadReady = false;
@@ -40746,8 +40793,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   els.count.textContent = String(items.length);
   if (els.search) {
     els.search.disabled = false;
-    els.search.placeholder = 'Filter artist, album, or track';
-    els.search.value = state.utility.searchQuery || '';
+    showUtilitySearchBoxForTab(els.search, 'problematic-files');
   }
   if (els.problemFilterButton) {
     els.problemFilterButton.disabled = false;
@@ -41183,9 +41229,8 @@ function renderUtilityRules() {
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'Rules';
   els.count.textContent = String(rules.length);
   if (els.search) {
-    els.search.value = state.utility.rulesSearchQuery || '';
+    showUtilitySearchBoxForTab(els.search, 'rules');
     els.search.disabled = false;
-    els.search.placeholder = 'Filter album, filename, or reason';
   }
   if (els.problemFilterButton) {
     els.problemFilterButton.disabled = true;
@@ -41466,9 +41511,8 @@ function renderUtilityLoops() {
   const filtered = getFilteredUtilityLoops();
   els.count.textContent = String(filtered.length);
   if (els.search) {
-    els.search.value = state.utility.loopsSearchQuery || '';
+    showUtilitySearchBoxForTab(els.search, 'loops');
     els.search.disabled = false;
-    els.search.placeholder = 'Filter song, artist, album, or loop';
   }
   if (els.problemFilterButton) {
     els.problemFilterButton.disabled = true;
@@ -41542,9 +41586,8 @@ function renderUtilityAppearance() {
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'Appearance';
   els.count.textContent = '5';
   if (els.search) {
-    els.search.value = state.utility.appearanceSearchQuery || '';
+    showUtilitySearchBoxForTab(els.search, 'appearance');
     els.search.disabled = false;
-    els.search.placeholder = 'Search settings';
   }
   if (els.problemFilterButton) {
     els.problemFilterButton.disabled = true;
@@ -41610,9 +41653,8 @@ function renderUtilityIntegrations() {
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'Integrations';
   els.count.textContent = String(integrations.length);
   if (els.search) {
-    els.search.value = state.utility.integrationsSearchQuery || '';
+    showUtilitySearchBoxForTab(els.search, 'integrations');
     els.search.disabled = false;
-    els.search.placeholder = 'Search integrations';
   }
   if (els.problemFilterButton) {
     els.problemFilterButton.disabled = true;
@@ -41702,6 +41744,29 @@ function unmountUtilityPageFooter() {
 
 // The open tab's shell: tab strip, panel roles and the other tabs' disposals. Null after it painted only the
 // loading shell (options.shellOnly).
+// The tabs share one search box; each tab keeps its own query and placeholder.
+const UTILITY_SEARCH_BOX_BY_TAB = {
+  'problematic-files': { queryKey: 'searchQuery', placeholder: 'Filter artist, album, or track' },
+  rules: { queryKey: 'rulesSearchQuery', placeholder: 'Filter album, filename, or reason' },
+  loops: { queryKey: 'loopsSearchQuery', placeholder: 'Filter song, artist, album, or loop' },
+  appearance: { queryKey: 'appearanceSearchQuery', placeholder: 'Search settings' },
+  integrations: { queryKey: 'integrationsSearchQuery', placeholder: 'Search integrations' },
+};
+
+function utilitySearchQueryForTab(tab) {
+  const box = UTILITY_SEARCH_BOX_BY_TAB[tab];
+  return box ? String(state.utility[box.queryKey] || '') : '';
+}
+
+// Writes the value only when it differs: a late render must never replace what is being typed.
+function showUtilitySearchBoxForTab(search, tab) {
+  const box = UTILITY_SEARCH_BOX_BY_TAB[tab];
+  if (!search || !box) return;
+  const query = utilitySearchQueryForTab(tab);
+  if (search.value !== query) search.value = query;
+  search.placeholder = box.placeholder;
+}
+
 function renderUtilityModalShell(options) {
   const els = getUtilityModalElements();
   if (els.search) els.search.readOnly = false;
@@ -41717,6 +41782,8 @@ function renderUtilityModalShell(options) {
   if (utilityPageFooter && utilityPageFooter.tab !== activeTab) unmountUtilityPageFooter();
   els.overlay?.setAttribute('data-active-tab', activeTab);
   els.overlay?.removeAttribute?.('data-utility-tab-pending');
+  // The box shows the selected tab's own query at once, before its content loads.
+  showUtilitySearchBoxForTab(els.search, activeTab);
   if (activeTab === 'problematic-files' && typeof renderedProblematicViewKey === 'function') {
     els.overlay?.setAttribute('data-rendered-problematic-view', renderedProblematicViewKey());
   }
@@ -59607,16 +59674,20 @@ function restoreSavedPlayer(parsed, resumesThisTab, pageShown) {
       }
       return startRestoredStream(allowed);
     };
+    state.player.restoredPlace = { path: track.path, seconds: boundedTime };
     const startRestoredStream = (allowed) => {
       canResumePlayback = Boolean(allowed)
         && (typeof isActivePlaybackOwner !== 'function' || isActivePlaybackOwner());
-      return startStreamingTrack(track, {
+      return Promise.resolve(startStreamingTrack(track, {
       startSeconds: boundedTime,
       autoplay: canResumePlayback,
       ...(canResumePlayback ? {
         allowSuspendedAutoplayFallback: true,
         onAutoplayStarted: completeRestoredAutoplay,
       } : {}),
+      })).then((opened) => {
+        if (opened && state.player.restoredPlace?.path === track.path) state.player.restoredPlace = null;
+        return opened;
       });
     };
     if (typeof restTrackWaveform === 'function') restTrackWaveform(track.path);
@@ -67745,6 +67816,10 @@ function togglePlayerPlayback(options = {}) {
     const track = state.player.current;
     // Focus at the press: a resume that sounds later never takes focus the user has since moved elsewhere.
     const focusedAtPress = typeof document !== 'undefined' ? document.activeElement : null;
+    // A song whose stream never opened (a reloaded page's paused restore still on its way, or given up)
+    // has nothing to resume: it starts afresh at its place as a stopped one does (hosted FTC-PLAYER-031).
+    const startsAfresh = playback.mode === 'stopped'
+      || (typeof streamingPlaybackOpened === 'function' && !streamingPlaybackOpened());
     const selectionToken = ++playerTrackSelectionToken;
     clearSelectedTrack();
     Promise.resolve().then(async () => {
@@ -67752,7 +67827,7 @@ function togglePlayerPlayback(options = {}) {
       const claim = typeof canStartPlaybackInThisTab === 'function' ? canStartPlaybackInThisTab(track) : true;
       // The audio starts inside the press and is held until the grant; a refusal pauses it again.
       const early = claim !== true && mayStartBeforeTheAnswer()
-        && playback.mode !== 'stopped' && !playback.ended
+        && !startsAfresh && !playback.ended
         ? resumeStreamingPlayback()
         : null;
       // The controls follow the sound as soon as it resumes, not after the claim's round trip.
@@ -67774,13 +67849,16 @@ function togglePlayerPlayback(options = {}) {
         // The stream died while it waited for the server: answered, it starts by itself at its place.
         return Boolean(await startStreamingTrack(track, { startSeconds: Number(held.currentTime) || 0 }));
       }
-      if (playback.mode === 'stopped') {
+      if (startsAfresh) {
         if (typeof cueTrackNeedsPlaybackRef === 'function' && cueTrackNeedsPlaybackRef(track)) {
           await attachCuePlaybackRef(track);
           if (track !== state.player.current || selectionToken !== playerTrackSelectionToken) return false;
         }
+        // Before its restored stream opens, the engine does not know the song's place yet: the restore does.
+        const restored = state.player.restoredPlace?.path === track.path ? state.player.restoredPlace : null;
+        state.player.restoredPlace = null;
         return Boolean(await startStreamingTrack(track, {
-          startSeconds: playback.ended ? 0 : (Number(playback.currentTime) || 0),
+          startSeconds: playback.ended ? 0 : (Number(playback.currentTime) || Number(restored?.seconds) || 0),
         }));
       }
       if (playback.ended && typeof seekStreamingPlayback === 'function') await seekStreamingPlayback(0);
@@ -69962,7 +70040,17 @@ async function handleUtilityBootstrapClick(event) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
-    }).finally(() => loadCoverLookupTasks({ toast: false, mergeFirstPage: true }));
+    }).then(async (response) => {
+      if (response.status !== 409) return;
+      const answer = await response.json().catch(() => null);
+      if (answer?.code !== 'cover_lookup_task_finished' || !answer.task) return;
+      // The search ended before the cancel reached it: the row shows how it ended, not "Canceling...".
+      state.coverLookup.tasks = (state.coverLookup.tasks || []).map((task) => (
+        String(task?.id || '') === String(taskId) ? { ...task, ...answer.task } : task
+      ));
+      renderCoverLookupDrawer();
+      showToast('This search had already finished.', 'info', 2800);
+    }).catch(() => {}).finally(() => loadCoverLookupTasks({ toast: false, mergeFirstPage: true }));
     return;
   }
 
@@ -76163,9 +76251,13 @@ if (shouldStartImmediateHydration) {
 }
 
 // A page shown from the Android app's copy brings its view up to date in place once the server
-// answers, keeping its scroll position and open album (app-copy.js).
-window.AlbumHavenAppCopy?.onServerAnswer(() => {
-  void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
+// answers, keeping its scroll position and open album (app-copy.js). It first reads the account's
+// saved preferences again: the kept page holds those of when it was kept, so its Sources could show
+// New Arrivals alone after all three were chosen (owner, 2026-12-15). New Sources replace a request
+// still in flight for the kept ones, which would otherwise keep the refresh from running.
+window.AlbumHavenAppCopy?.onServerAnswer(async () => {
+  const sourcesChanged = Boolean(await window.AlbumHavenDevicePreferences?.refresh?.() && applySavedGallerySources());
+  void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true, replaceInFlight: sourcesChanged });
 });
 // A view whose page was never kept may still have its data on the device (an artist opened
 // online, app-copy-worker.js): asked for once, it replaces the Offline message when the worker

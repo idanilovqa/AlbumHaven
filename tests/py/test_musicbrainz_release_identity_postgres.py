@@ -1654,3 +1654,61 @@ def test_a_less_than_certain_decision_stores_its_marker_and_a_certain_one_none(m
     item = labels.label_item({"problem_reasons": []}, album)
     assert labels.PARTIAL_ALBUM_LABEL in item["problem_reasons"]
     assert labels.PARTIAL_ALBUM_LABEL in labels.carry_labels(item, {"key": "x", "problem_reasons": []})["problem_reasons"]
+
+
+def test_a_flagged_folders_album_titled_as_the_artist_names_its_artist_to_the_matcher(monkeypatch):
+    """G-ROW-20: "Elsewhere" by "Other" shares a flagged folder with Amberline's album "Other";
+    the matcher reads "Amberline" as the folder's artist. An unflagged folder, or the same title
+    in another folder, names nobody."""
+    from psycopg.types.json import Jsonb
+
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    flagged = Jsonb({"scan_cache": {"stale": False, "file_entry": {
+        "local_album_membership_problem": "Mixed album metadata in one folder"}}})
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where id = %s",
+                                        (albums["cedar"],)).fetchone()["library_id"]
+        root_id = _music_root(connection, library_id)
+        named = connection.execute(
+            "insert into library.local_albums (library_id, artist_id, album_key, title, release_year, metadata)"
+            " values (%s, %s, 'rel-named', 'Other', 1993, '{}'::jsonb) returning id",
+            (library_id, ids["amber"])).fetchone()["id"]
+        connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, duration_seconds, metadata) values (%s, %s, %s, 'rel-named-1', 'Song', 1, 1, 200, '{}'::jsonb)",
+            (library_id, named, ids["amber"]))
+
+        def place(folder, *, flag):
+            for track_key, name in (("rel-named-1", "01.flac"), ("rel-else-1", "02.flac")):
+                connection.execute("delete from library.local_track_files where track_id ="
+                                   " (select id from library.local_tracks where track_key = %s)", (track_key,))
+                connection.execute(
+                    "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+                    " select id, %s, %s, %s from library.local_tracks where track_key = %s",
+                    (root_id, f"/music-root/{folder(track_key)}/{name}",
+                     flagged if flag else Jsonb({"scan_cache": {"stale": False}}), track_key))
+            connection.commit()
+
+    def folder_artist():
+        seen = {}
+
+        def outcome(context):
+            seen.update({album["title"]: album.get("folder_artist") for album in context["albums"]})
+            return _outcome(context)
+
+        monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: outcome(context))
+        repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["other"], force=True)
+        MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(),
+                                         now=lambda: NOW).process_next(worker_id="w")
+        return seen["Elsewhere"]
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        place(lambda _key: "Amberline/Other", flag=True)
+    assert folder_artist() == "Amberline"
+    with isolatedPostgres._connect(setup_url) as connection:
+        place(lambda _key: "Amberline/Other", flag=False)
+    assert folder_artist() is None
+    with isolatedPostgres._connect(setup_url) as connection:
+        place(lambda key: "Amberline/Other" if key == "rel-named-1" else "Loose", flag=True)
+    assert folder_artist() is None

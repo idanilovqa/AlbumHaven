@@ -102,11 +102,13 @@ from music_app.services.tracklist_sections import (
 # reverse (a name holding the local one) does, on every kind of track evidence. An album titled as
 # the group whose every length agrees in place with a release of its count, from three tracks, is
 # that release (lengths proven) unless another release of the group fits them under other titles.
+# 9: a file tagged with its flagged folder album's title as artist is decided, even for one song,
+# when MusicBrainz credits that album's artist with every song and length (G-ROW-20).
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
 # "uncertain" every one except a release whose tracks pair in the release's order. A decision of
 # a version before the last "all" one is always re-checked.
-RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain"}
+RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain"}
 RELEASE_MATCHER_VERSION = max(RELEASE_MATCHER_SCOPES)
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
@@ -858,11 +860,21 @@ def _other_artists_release(album: dict[str, object], others: list[tuple[dict[str
                            mirror: _Mirror) -> tuple[dict[str, object], dict[str, object] | None]:
     """Another artist's release found by title alone is this album's only with every song and
     every length the same; the local artist tag is then wrong for this album, so the decision is
-    flagged "artist_differs" and is never evidence of the local artist's own identity."""
+    flagged "artist_differs" and is never evidence of the local artist's own identity.
+    G-ROW-20: a file tagged with its flagged folder album's title as artist ("folder_artist" names
+    that album's artist) is decided even for one song when MusicBrainz credits that artist."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
-    if len(tracks) < 2:
-        # One song with one length is no proof of another artist's release.
-        return _unresolved(album, "artist_differs"), None
+    folder_artist = album.get("folder_artist")
+    by_folder = [hit for hit in others if folder_artist and credit_names_artist(folder_artist, hit[0].get("credits") or [])]
+    folder_ids = {release.get("id") for release, _agreement in by_folder}
+    one_song = len(tracks) < 2
+    if one_song:
+        # One song with one length is no proof of another artist's release, unless the folder names
+        # it; then only one release group of that artist may fit (more than one decides nothing).
+        if not by_folder:
+            return _unresolved(album, "artist_differs"), None
+        others = by_folder
+    fitting = []
     for release, agreement in others[:_MAX_CREDIT_RELEASES]:
         if _names_another_version(album, release):
             continue
@@ -875,10 +887,16 @@ def _other_artists_release(album: dict[str, object], others: list[tuple[dict[str
             continue
         signals = album_signals(album, {"first_release_date": release.get("date"), "tracks": remote})
         result = _decision(album, {"title": agreement, "group": {"id": release["release_group_id"]},
-                                   "signals": signals | {"artist_differs"}, "level": album_level(agreement, signals),
+                                   "signals": signals | {"artist_differs"}
+                                              | ({"folder_artist"} if release.get("id") in folder_ids else set()),
+                                   "level": album_level(agreement, signals),
                                    "release_id": release["id"], "disc": None})
         if result["state"] == "release":
-            return result, full
+            if not one_song:
+                return result, full
+            fitting.append((result, full))
+    if len({result["release_group_mbid"] for result, _full in fitting}) == 1:
+        return fitting[0]
     return _unresolved(album, "artist_differs"), None
 
 

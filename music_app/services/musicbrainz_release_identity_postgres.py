@@ -191,6 +191,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                    json_agg(json_build_object(
                      'id', albums.id, 'title', albums.title, 'year', albums.release_year, 'tracks', album_tracks.tracks,
                      'duplicate_of', nullif(albums.metadata -> 'stray_duplicate_of', 'null'::jsonb),
+                     'folder_artist', folder_album.artist_name,
                      'filename_evidence', case when evidence.id is not null then json_build_object(
                        'state', evidence.state, 'parsed_album', evidence.parsed_album,
                        'parsed_year', evidence.parsed_year, 'tracks', evidence.tracks) end)
@@ -237,6 +238,28 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 and """ + COMPARED_TRACK_SQL + """
               having count(*) > 0
             ) album_tracks on true
+            -- G-ROW-20: in a folder Problematic Files flags (the loose-group index, 0294), the one other
+            -- album titled as this album's artist names the artist this album's files may belong to.
+            left join lateral (
+              select min(sibling_artists.name) as artist_name
+              from library.local_tracks own_tracks
+              join library.local_track_files own_files
+                on own_files.track_id = own_tracks.id and own_files.scan_cache_stale is false
+               and nullif(own_files.metadata #>> '{scan_cache,file_entry,local_album_membership_problem}', '') is not null
+              join library.local_track_files sibling_files
+                on sibling_files.library_root_id = own_files.library_root_id
+               and sibling_files.scan_physical_parent = own_files.scan_physical_parent
+               and sibling_files.scan_cache_stale is false
+               and nullif(sibling_files.metadata #>> '{scan_cache,file_entry,local_album_membership_problem}', '') is not null
+              join library.local_tracks sibling_tracks
+                on sibling_tracks.id = sibling_files.track_id and sibling_tracks.album_id <> albums.id
+              join library.local_albums siblings
+                on siblings.id = sibling_tracks.album_id and siblings.library_id = albums.library_id
+               and lower(btrim(siblings.title)) = lower(btrim(coalesce(artists.name, albums.metadata->>'album_artist')))
+              join library.local_artists sibling_artists on sibling_artists.id = siblings.artist_id
+              where own_tracks.library_id = albums.library_id and own_tracks.album_id = albums.id
+              having count(distinct siblings.id) = 1
+            ) folder_album on true
             left join integration.musicbrainz_artists remote
               on remote.mbid = coalesce(identities.artist_mbid,
                                         case when matches.state = 'matched' then matches.artist_mbid end)

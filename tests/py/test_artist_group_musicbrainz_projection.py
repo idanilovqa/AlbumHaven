@@ -80,7 +80,7 @@ def test_a_release_credit_match_carries_the_credited_name():
 
 
 def test_a_collaboration_projects_each_credited_member_with_its_own_musicbrainz_link():
-    """Owner, 2026-12-14: a settled collaboration has no single MBID; each member links on its own,
+    """A settled collaboration has no single MBID; each member links on its own,
     in credit order with the join phrases."""
     ada, ben = "00000000-0000-4000-8000-0000000000b1", "00000000-0000-4000-8000-0000000000b2"
     row = {**_row("Ada North & Ben South", None), "artist_collaboration": [

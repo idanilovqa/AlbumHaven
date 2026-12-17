@@ -281,7 +281,7 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
       { key: 'duration', label: 'Length', action: true },
     ],
     // A provider sub-section ("Bonus EP", S8) is a shaded full-span row where its tracks start, inside
-    // the disc's one table (owner 2026-12-13); only a real disc starts another table.
+    // the disc's one table; only a real disc starts another table.
     rows: group?.loadingRows ? Array.from({ length: Number(group.loadingRows) }, (_, index) => buildAlbumTrackTableSkeletonRow(index)) : tracks.flatMap((track, index) => {
       const row = buildAlbumTrackTableRow(track, rowOffset + index, rowConfig);
       const section = String(track?.section || '').trim();

@@ -277,7 +277,7 @@ test('the Series view is part of the page and data URLs only without a search or
   }
 });
 
-// Owner 2026-12-14: Series is a library navigation mode, in both rails, never an ad hoc element.
+// Series is a library navigation mode, in both rails, never an ad hoc element.
 function navBlock(template, marker) {
   const at = template.indexOf(marker);
   return template.slice(at, template.indexOf('</nav>', at));
@@ -455,7 +455,7 @@ test('request capture: a Series view address opens its series once, and a shown 
 });
 
 test('request capture: a credited artist link opens that artist\'s gallery once, and the artist already shown stays', async () => {
-  // Owner, 2026-12-15 (mock6): a card's or Album Details' credited name opens that artist's gallery in the Artists tree.
+  // A card's or Album Details' credited name opens that artist's gallery in the Artists tree.
   const shown = seriesPage('http://localhost/albums?artist=Ada%20North', { selected_artist: 'Ada North' });
   shown.context.state.ui.libraryNavigationMode = 'series';
   assert.deepEqual(await seriesPass(shown, () => {

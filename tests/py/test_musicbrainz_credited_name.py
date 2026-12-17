@@ -166,7 +166,7 @@ def test_album_details_keep_untagged_tracks_of_an_album_without_disc_tags_on_dis
 
 
 def test_a_card_credited_to_several_artists_links_each_one_in_the_library_from_the_same_one_read():
-    # Owner, 2026-12-15 (mock6): each credited artist is its own link to that artist's gallery; the join
+    # Each credited artist is its own link to that artist's gallery; the join
     # phrases are text, an artist not in the library is plain text, and a repeated artist is shown once.
     shared = [_credit("Ada North", "Ada North", " & "), _credit("Ben South", "Ben South", " & "),
               _credit("Ada North", "Ada North", " with "), _credit("Cal West", "Cal West")]

@@ -137,7 +137,7 @@ def repeats_track_number(disc: list[dict[str, object]]) -> bool:
 
 def musicbrainz_disc_names(release: dict[str, object] | None) -> list[dict[str, object]]:
     """Each titled medium of a release on several media, by position, the first included: a CD's
-    name ("Verse", "Chorus"), never a sub-section (owner). A bare "CD 2" names nothing."""
+    name ("Verse", "Chorus"), never a sub-section. A bare "CD 2" names nothing."""
     media = [medium for medium in (release or {}).get("media") or [] if isinstance(medium, dict)]
     if len(media) < 2:
         return []

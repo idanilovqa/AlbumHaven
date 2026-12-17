@@ -113,7 +113,7 @@ def _cutlet():
     except ImportError:
         return None
     try:
-        # The defaults the approved mockup was generated with (Hepburn, foreign spellings).
+        # The defaults: Hepburn, foreign spellings.
         katsu = cutlet.Cutlet()
         for word, latin in _LOANWORD_SPELLINGS.items():
             katsu.add_exception(word, latin)

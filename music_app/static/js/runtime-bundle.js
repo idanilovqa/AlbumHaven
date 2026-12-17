@@ -5156,7 +5156,7 @@ function romanizedArtistLabel(name) {
   return latin ? `(${latin})` : '';
 }
 
-// Same-name artists MusicBrainz splits per album (approved D2 batch 3, 3): the server names
+// Same-name artists MusicBrainz splits per album: the server names
 // each group "Twin Name (Poland)" and lists its qualifier here, dimmed like a romanized name.
 let splitArtistQualifiers = new Map();
 
@@ -5226,7 +5226,7 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
   return html;
 }
 
-// The Series tree (approved mockups 2 and 4B, owner 2026-12-14: one "Series" heading): the artist tree's own items,
+// The Series tree (one "Series" heading): the artist tree's own items,
 // the series directly under the panel's heading, then a separator (where NavigationTree draws one) and Featured In
 // under a collapsible heading made from the same item and never selected.
 // The tree is the Series mode's own read for every gallery, a series gallery included (null until it is read).
@@ -6403,7 +6403,7 @@ function galleryArtistCountryPillHtml(artistMusicBrainz) {
 }
 
 // No genre shows no pill: the server's "Genre unavailable" placeholder for a matched
-// artist without genres is not a genre (owner, MusicBrainz Delivery 2).
+// artist without genres is not a genre.
 function galleryArtistGenrePillsHtml(artistMusicBrainz) {
   return (Array.isArray(artistMusicBrainz?.genres) ? artistMusicBrainz.genres : [])
     .map((genre) => String(genre || '').trim())
@@ -6824,7 +6824,7 @@ function buildGalleryRatingHtml(config = {}) {
   return `<div class="${escapeHtml(className)}" data-rating-value="${value}" data-rating-maximum="${maximum}"><div class="stars" role="${ratingRole}" aria-label="${escapeHtml(config.label || `Rated ${value} out of ${maximum}`)}">${points}</div>${value ? `<div class="rating-text">${value}/${maximum}</div>` : ''}</div>`;
 }
 
-// A credit naming several artists (owner, 2026-12-15): each artist in the library is a text link to its
+// A credit naming several artists: each artist in the library is a text link to its
 // gallery, the joins text. Cards on phones pass links: false (a tap opens the album; Album Details has the links).
 // A card's links are no Tab stop (its artbox trigger is the card's only one, like its title button).
 function buildArtistCreditHtml(artist, credit, { links = true, tabStop = true } = {}) {
@@ -6840,7 +6840,7 @@ function buildGalleryCardInfoHtml(config = {}) {
   const count = Math.max(0, Number(config.trackCount || 0));
   // J3: the artist's romanized name is hover text on desktop. On phones
   // it reads "星門 (Seimon) · 2007", dimmed in parentheses right after the artist, so the row
-  // keeps its height (approved D2 batch 3, 1D-3; mobile-layout.css shows it).
+  // keeps its height (mobile-layout.css shows it).
   const romanized = String(config.artistRomanized || '').trim();
   const artist = String(config.artist ?? '').trim();
   const year = String(config.year ?? '').trim();
@@ -7351,7 +7351,7 @@ function albumDisplayArtist(album) {
   return album?.display_artist || album?.musicbrainz_artist?.group_label || albumIdentityArtist(album);
 }
 
-// The shown artist's credit, each credited artist with its library gallery (owner, 2026-12-15): the server
+// The shown artist's credit, each credited artist with its library gallery: the server
 // sends it only while the shown artist is the release's credit.
 function albumDetailsArtistCredit(album) {
   return album?.artist_credit_links || null;
@@ -7919,7 +7919,7 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     const title = escapeHtml(config.title || '');
     const subtitle = escapeHtml(config.subtitle || '');
     const eyebrowText = String(config.eyebrow || '');
-    // The phone identity's artist is its credit, each credited artist a link (owner, 2026-12-15).
+    // The phone identity's artist is its credit, each credited artist a link.
     const eyebrow = config.artistCredit && config.artist && eyebrowText.startsWith(config.artist)
       ? `${buildArtistCreditHtml(config.artist, config.artistCredit)}${escapeHtml(eyebrowText.slice(config.artist.length))}`
       : escapeHtml(eyebrowText);
@@ -8873,7 +8873,7 @@ function holdSearchPendingRail(searching) {
   }
 }
 
-// The Series mode's tree (approved mockup 2: the tree switches, the gallery stays).
+// The Series mode's tree (the tree switches, the gallery stays).
 function renderSeriesSidebar(el, view) {
   const html = buildSeriesSidebarHtml(view);
   if (el.dataset.sidebarStructureSignature !== html) {
@@ -11184,7 +11184,7 @@ function buildGalleryArtistExternalLinksHtml(artistMusicBrainz, artist) {
 
 // A local name whose albums belong to several MusicBrainz artists (Amarok) lists each
 // with its albums and its own MusicBrainz link.
-// A settled collaboration (owner 2026-12-14) lists each credited member, in credit order with
+// A settled collaboration lists each credited member, in credit order with
 // its join phrase, with its own MusicBrainz link.
 function buildGalleryArtistCollaborationHtml(members) {
   const items = members.map((member) => {
@@ -11360,7 +11360,7 @@ function openSeriesGallery(mbid) {
   openLinkedGallery({ tree: 'series', shown: (view) => resolveViewSeries(view) === mbid, request: { selected_series: mbid } });
 }
 
-// A credited artist's name (owner, 2026-12-15) opens that artist's gallery, in the Artists tree.
+// A credited artist's name opens that artist's gallery, in the Artists tree.
 function openArtistGallery(artist) {
   openLinkedGallery({ tree: 'artists',
     shown: (view) => !view.query && String(view.selected_artist || '') === artist,
@@ -33763,7 +33763,7 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
       { key: 'duration', label: 'Length', action: true },
     ],
     // A provider sub-section ("Bonus EP", S8) is a shaded full-span row where its tracks start, inside
-    // the disc's one table (owner 2026-12-13); only a real disc starts another table.
+    // the disc's one table; only a real disc starts another table.
     rows: group?.loadingRows ? Array.from({ length: Number(group.loadingRows) }, (_, index) => buildAlbumTrackTableSkeletonRow(index)) : tracks.flatMap((track, index) => {
       const row = buildAlbumTrackTableRow(track, rowOffset + index, rowConfig);
       const section = String(track?.section || '').trim();
@@ -56615,7 +56615,7 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   album_artist_renamed: 'Album artist: a different name', album_artist_joined: 'Album artist: featured or joined credit',
   leading_the: 'Artist: a leading "The"', placeholder: 'Placeholder filled in', sequence_title: 'Title from the track list',
   disc_split: 'Disc of a split album', bonus_disc: 'Bonus disc of the edition', original_year: 'Original release year',
-  // Approved 2026-11-21; one proposal per album, decided from any of its rows (owner T2, Q2).
+  // One proposal per album, decided from any of its rows.
   track_order: 'MusicBrainz: track order differs',
   part_number: 'Part number named',
   disc_track_number: 'Track number on its disc',
@@ -56742,7 +56742,7 @@ function buildEditsQueueEntryHtml({ key, title, subtitle, album = null, attribut
   </div>`;
 }
 
-// Data Correction (owner, round 4, 2026-12-13): a table per kind under the track table's section headers. Each row
+// Data Correction: a table per kind under the track table's section headers. Each row
 // names its artist, album and track, the Change cell old → new. Rows are decided one by one, as a selection (hold a
 // row, then click others, as in the track tables), or all at once. An approved row waits, its Approve solid, until
 // Write to files writes it.
@@ -56755,7 +56755,7 @@ function editsQueueListedRows() {
   return (editsQueue.kinds || []).flatMap((group) => editsQueue.pages[`${editsQueue.section}:${group.kind}`]?.rows || []);
 }
 
-// One shown row per change (owner review 5, 2026-12-14): the same change on several tracks of an album is one row,
+// One shown row per change: the same change on several tracks of an album is one row,
 // "all 12 tracks" when it is every track, else "tracks 1–6" for a run; its decisions decide every track's row.
 function editsQueueTrackRange(numbers) {
   const runs = [];
@@ -56775,7 +56775,7 @@ function editsQueueShownRows(rows) {
       shown.push({ ...row, members: [row] });
       continue;
     }
-    // An album's track order is one change (owner T2/Q2): all its moves are one row.
+    // An album's track order is one change: all its moves are one row.
     const key = row.kind === 'track_order' ? JSON.stringify([row.album_key, row.kind])
       : JSON.stringify([row.album_key, row.kind, row.field, row.disc_number, row.current_value, row.proposed_value, row.state]);
     if (!groups.has(key)) {
@@ -56839,7 +56839,7 @@ function buildEditsQueueRowActionsHtml(row) {
     attributes: { 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id } })}</span>`;
 }
 
-// The release each row comes from, as its service's icon linking to it (owner, 2026-12-15: no service name).
+// The release each row comes from, as its service's icon linking to it, with no service name.
 function buildEditsQueueSourceHtml(row) {
   const links = [
     row.release_mbid && ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this release',
@@ -57376,7 +57376,7 @@ async function setEditsQueueAutoSubmit(on) {
 // The route takes at most EDITS_QUEUE_PICK_LIMIT rows a request; a larger selection goes in turns.
 const EDITS_QUEUE_PICK_LIMIT = 500;
 
-// A row of an album's track order stands for the whole order (owner Q2): its listed rows go and update together.
+// A row of an album's track order stands for the whole order: its listed rows go and update together.
 function editsQueueWithWholeOrders(rows) {
   const orders = new Set(rows.filter((row) => row.kind === 'track_order').map((row) => row.album_key));
   if (!orders.size) return rows;
@@ -60732,7 +60732,7 @@ function renderTrackModalRelease(album) {
     }
   }
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(album);
-  // Duplicate copies show as the alert and copy tabs only; their review table lives in Problematic Files (owner 2026-12-13).
+  // Duplicate copies show as the alert and copy tabs only; their review table lives in Problematic Files.
   els.list.innerHTML = albumMissing ? '' : buildTrackListHtml(tracks, album, totalLength);
   if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(els.list);
   if (!albumMissing && typeof requestSearchHighlights === 'function') {
@@ -60966,7 +60966,7 @@ function placeLeftoverSets(groups, trackRowByPath) {
 }
 
 // The matched release's CD names, as the server marks each row (release_disc, disc_name): a CD's
-// name, never a sub-section (owner). A disc whose songs sit on one release CD takes that CD's name
+// name, never a sub-section. A disc whose songs sit on one release CD takes that CD's name
 // (a tag's own disc subtitle wins); one folder holding several release CDs is shown as those CDs.
 function nameReleaseDiscs(groups, trackRowByPath) {
   const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));

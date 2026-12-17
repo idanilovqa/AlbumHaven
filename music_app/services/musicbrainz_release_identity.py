@@ -131,7 +131,7 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
     ``artist_mbid``, by each album's release credits."""
     albums = [dict(album) for album in context.get("albums") or [] if isinstance(album, dict) and album.get("title")]
     # A stray copy of another local album's tracks (``stray_duplicate_of``) decides no release
-    # of its own (owner): Tag warnings shows it as a duplicate. Nothing is asked for it.
+    # of its own: Tag warnings shows it as a duplicate. Nothing is asked for it.
     copies = [_unresolved(album, "duplicate") for album in albums if album.get("duplicate_of")]
     albums = [{**album, "tracks": matchable_tracks(album.get("tracks") or [])}
               for album in albums if not album.get("duplicate_of")]
@@ -187,7 +187,7 @@ def _add_leftovers(context: dict[str, object], albums: list[dict[str, object]], 
 
 
 def _resolve(context: dict[str, object], albums: list[dict[str, object]], mirror: _Mirror) -> dict[str, object]:
-    """Albums are matched by their songs, not their folders (owner): each is compared with its
+    """Albums are matched by their songs, not their folders: each is compared with its
     copies folded (``fold_copies``), and its pairing then names every copy's file again."""
     folded = [fold_copies(album) for album in albums]
     outcome = _resolve_folded(context, folded, mirror)
@@ -675,7 +675,7 @@ def _credited_release(album: dict[str, object], local_name: str, mirror: _Mirror
     """A release counts as this artist's only when its credit names the artist, by name, alias,
     family name or as one participant of a local collaboration. MusicBrainz's credit-name search
     also finds unrelated artists, whose release needs every song and length, and more than one
-    song (owner), to decide (``artist_differs``)."""
+    song, to decide (``artist_differs``)."""
     related = {} if related is None else related
     hits, others = [], []
     # A display name ("Various Artists") is printed on every compilation: it names no artist.
@@ -873,7 +873,7 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
         return _unresolved(album, "musicbrainz_tracklist_malformed" if malformed else "tracks_differ")
     near = evidence.get("title") in _NEAR_TITLES
     if near:
-        # A wrong match is worse than none (owner): a title that only contains the album's or is
+        # A wrong match is worse than none: a title that only contains the album's or is
         # spelled near it decides on two signals, never on one; here its tracklist need not be one.
         found = signals & _DECIDING_SIGNALS
         contained_in_collection = evidence.get("title") == "partial" and any(

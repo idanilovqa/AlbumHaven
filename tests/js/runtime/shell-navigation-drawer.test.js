@@ -1613,8 +1613,7 @@ test('a catalog load asks for no artwork; the shown tree draws its rows first, t
   assert.equal(context.state.ui.artistsDrawerOpen, false);
 }
 
-// Series is the third library navigation mode (owner 2026-12-14: "all the logic should follow how artist and
-// loose tracks tree operate"): one mode value drives both rails, the heading, the fold label and the tree.
+// Series is the third library navigation mode, run as the artist and loose-track trees are: one mode value drives both rails, the heading, the fold label and the tree.
 function modeButton(mode, { id = '', fold = false } = {}) {
   const button = createElement();
   button.id = id;

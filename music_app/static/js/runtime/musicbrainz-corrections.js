@@ -109,7 +109,7 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   album_artist_renamed: 'Album artist: a different name', album_artist_joined: 'Album artist: featured or joined credit',
   leading_the: 'Artist: a leading "The"', placeholder: 'Placeholder filled in', sequence_title: 'Title from the track list',
   disc_split: 'Disc of a split album', bonus_disc: 'Bonus disc of the edition', original_year: 'Original release year',
-  // Approved 2026-11-21; one proposal per album, decided from any of its rows (owner T2, Q2).
+  // One proposal per album, decided from any of its rows.
   track_order: 'MusicBrainz: track order differs',
   part_number: 'Part number named',
   disc_track_number: 'Track number on its disc',
@@ -236,7 +236,7 @@ function buildEditsQueueEntryHtml({ key, title, subtitle, album = null, attribut
   </div>`;
 }
 
-// Data Correction (owner, round 4, 2026-12-13): a table per kind under the track table's section headers. Each row
+// Data Correction: a table per kind under the track table's section headers. Each row
 // names its artist, album and track, the Change cell old → new. Rows are decided one by one, as a selection (hold a
 // row, then click others, as in the track tables), or all at once. An approved row waits, its Approve solid, until
 // Write to files writes it.
@@ -249,7 +249,7 @@ function editsQueueListedRows() {
   return (editsQueue.kinds || []).flatMap((group) => editsQueue.pages[`${editsQueue.section}:${group.kind}`]?.rows || []);
 }
 
-// One shown row per change (owner review 5, 2026-12-14): the same change on several tracks of an album is one row,
+// One shown row per change: the same change on several tracks of an album is one row,
 // "all 12 tracks" when it is every track, else "tracks 1–6" for a run; its decisions decide every track's row.
 function editsQueueTrackRange(numbers) {
   const runs = [];
@@ -269,7 +269,7 @@ function editsQueueShownRows(rows) {
       shown.push({ ...row, members: [row] });
       continue;
     }
-    // An album's track order is one change (owner T2/Q2): all its moves are one row.
+    // An album's track order is one change: all its moves are one row.
     const key = row.kind === 'track_order' ? JSON.stringify([row.album_key, row.kind])
       : JSON.stringify([row.album_key, row.kind, row.field, row.disc_number, row.current_value, row.proposed_value, row.state]);
     if (!groups.has(key)) {
@@ -333,7 +333,7 @@ function buildEditsQueueRowActionsHtml(row) {
     attributes: { 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id } })}</span>`;
 }
 
-// The release each row comes from, as its service's icon linking to it (owner, 2026-12-15: no service name).
+// The release each row comes from, as its service's icon linking to it, with no service name.
 function buildEditsQueueSourceHtml(row) {
   const links = [
     row.release_mbid && ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this release',
@@ -870,7 +870,7 @@ async function setEditsQueueAutoSubmit(on) {
 // The route takes at most EDITS_QUEUE_PICK_LIMIT rows a request; a larger selection goes in turns.
 const EDITS_QUEUE_PICK_LIMIT = 500;
 
-// A row of an album's track order stands for the whole order (owner Q2): its listed rows go and update together.
+// A row of an album's track order stands for the whole order: its listed rows go and update together.
 function editsQueueWithWholeOrders(rows) {
   const orders = new Set(rows.filter((row) => row.kind === 'track_order').map((row) => row.album_key));
   if (!orders.size) return rows;

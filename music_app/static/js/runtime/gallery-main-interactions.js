@@ -1386,7 +1386,7 @@ function buildGalleryArtistExternalLinksHtml(artistMusicBrainz, artist) {
 
 // A local name whose albums belong to several MusicBrainz artists (Amarok) lists each
 // with its albums and its own MusicBrainz link.
-// A settled collaboration (owner 2026-12-14) lists each credited member, in credit order with
+// A settled collaboration lists each credited member, in credit order with
 // its join phrase, with its own MusicBrainz link.
 function buildGalleryArtistCollaborationHtml(members) {
   const items = members.map((member) => {
@@ -1562,7 +1562,7 @@ function openSeriesGallery(mbid) {
   openLinkedGallery({ tree: 'series', shown: (view) => resolveViewSeries(view) === mbid, request: { selected_series: mbid } });
 }
 
-// A credited artist's name (owner, 2026-12-15) opens that artist's gallery, in the Artists tree.
+// A credited artist's name opens that artist's gallery, in the Artists tree.
 function openArtistGallery(artist) {
   openLinkedGallery({ tree: 'artists',
     shown: (view) => !view.query && String(view.selected_artist || '') === artist,

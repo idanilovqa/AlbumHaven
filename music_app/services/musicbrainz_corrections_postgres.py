@@ -87,7 +87,7 @@ _STATE_SQL = f"""
 """
 
 # MBID Info's signal on a release whose tracklist is malformed (a heading as track 1, every position 1, no
-# lengths): it proposes nothing, and a Discogs release matched for the album is compared instead (owner, 2026-12-15).
+# lengths): it proposes nothing, and a Discogs release matched for the album is compared instead.
 MALFORMED_TRACKLIST_SIGNAL = "musicbrainz_tracklist_malformed"
 # The albums compared: a certain release, or a release group the matcher proposes an original year
 # for (the year depends on the group alone; every other field needs the release).
@@ -105,7 +105,7 @@ _COMPARED_PROPOSALS = """from library.local_album_musicbrainz_proposals proposal
 _MUSICBRAINZ_DECISION = f"""left join library.local_album_musicbrainz_releases decision
       on decision.library_id = albums.library_id and decision.album_key = albums.album_key and {_COMPARED_DECISION}"""
 # Where MusicBrainz has no release or release group for ``albums``, its Discogs release: the artist
-# fallback's, else a per-album lookup's (owner, 2026-12-14). MusicBrainz wins wherever it has one, except a
+# fallback's, else a per-album lookup's. MusicBrainz wins wherever it has one, except a
 # release with a malformed tracklist. 0404's triggers mark these inputs.
 _DISCOGS_RELEASE = f"""left join lateral (
       select discogs.id, discogs.title, discogs.tracks, discogs.artists
@@ -218,7 +218,7 @@ _ALBUM_KEYS_SQL = _active_library_cte() + """
     where albums.id = any(%(album_ids)s::bigint[]);
 """
 
-# The "Remote info update needed" reasons the comparison finds in a release (owner, 2026-12-15), each its own
+# The "Remote info update needed" reasons the comparison finds in a release, each its own
 # flag row (0415); other owners' reasons are rows of their own, never touched here.
 _COMPARED_FLAG_REASONS = "('credit_repeats_artist', 'part_number_style')"
 # Stored results whose album is no longer compared (within the refreshed albums), and its flag.
@@ -622,7 +622,7 @@ _CHOSEN_ROWS_SQL = _active_library_cte() + f"""
       where named.album_key = any(%(album_keys)s::text[])
     ), chosen as ({_CHOSEN_COLUMNS_SQL}
       from library.local_album_musicbrainz_correction_rows correction
-      -- A row of an album's track order decides the whole order: one proposal for the album (owner Q2).
+      -- A row of an album's track order decides the whole order: one proposal for the album.
       -- The picked albums' keys keep the read to their rows.
       where correction.album_key = any(%(album_keys)s::text[])
         and (correction.id in (select id from named)

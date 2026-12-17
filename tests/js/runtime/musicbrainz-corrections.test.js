@@ -361,7 +361,7 @@ test('a row decision sends the row by its change, updates it in place and reread
 });
 
 test('a row of an album track order decides and updates the whole order, under its kind label', async () => {
-  // Owner T2/Q2: one proposal per album, decided from any of its rows with the existing row buttons.
+  // One proposal per album, decided from any of its rows with the existing row buttons.
   const order = (track, from, to) => ({ field: 'track_number', disc_number: 1, track_number: track, current_value: from,
     proposed_value: to, kind: 'track_order', mode: 'review', state: 'pending', track_title: `Song ${track}` });
   const { context, detail, requests } = queueContext({
@@ -385,7 +385,7 @@ test('a row of an album track order decides and updates the whole order, under i
 });
 
 test('an album track order is one row with one Approve, its summary and an expandable old-to-new list', async () => {
-  // Orchestrator relaying owner T2/Q2 (2026-12-15): the whole order is the one change, so one row per album;
+  // The whole order is the one change, so one row per album;
   // its moves open from the row. Title and credit fixes of those tracks stay their own rows.
   const order = (track, field, from, to, id) => ({ id, field, disc_number: 1, track_number: track, current_value: from,
     proposed_value: to, kind: 'track_order', mode: 'review', state: 'pending', track_title: `Song ${track}`, track_count: 4 });
@@ -832,7 +832,7 @@ test('request capture: Edits Queue changes reach only their own endpoints, once 
   });
 });
 
-// Owner review 5 (approved 2026-12-15): Grouped and Flat views, one row per change shared by several tracks of an
+// Grouped and Flat views, one row per change shared by several tracks of an
 // album ("all 12 tracks", "tracks 1–3"), the release as an icon link in a Source column, and no Show more.
 const RELEASE_MBID = '00000000-0000-4000-8000-0000000000c2';
 const titleRow = (track, from, to) => ({ field: 'title', disc_number: 1, track_number: track, current_value: from,

@@ -374,7 +374,7 @@ def test_a_correctly_credited_album_is_never_offered_the_artists_main_name(credi
 
 
 def test_an_album_tagged_with_the_main_name_shows_the_credited_one_without_a_tag_change():
-    # Owner, 2026-12-14: the credited form is shown on the album; the tag keeps the main name, so
+    # The credited form is shown on the album; the tag keeps the main name, so
     # the artist's albums stay together in the gallery.
     assert _album_artist_rows("Fixture Folk Band", ("Fixture Duo", "Fixture Folk Band", "")) == []
 
@@ -450,7 +450,7 @@ def test_a_year_row_is_labelled_as_the_album_year():
 
 
 def test_a_track_order_row_is_named_by_its_song_title_alone():
-    # Owner T1: the numbers have their own columns, so the Tag cell names the song only.
+    # The numbers have their own columns, so the Tag cell names the song only.
     from music_app.services.musicbrainz_corrections import label_rows
 
     rows = label_rows([

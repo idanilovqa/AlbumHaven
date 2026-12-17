@@ -552,7 +552,7 @@ color: var(--appearance-primary-button-ink, #fff);
   transform: translateY(-70%) rotate(45deg);
   pointer-events: none;
 }
-/* Text link (owner, 2026-12-15): a button that reads as the text around it, in its colour and weight, with no
+/* Text link: a button that reads as the text around it, in its colour and weight, with no
    underline or fill; hover adds only an underline and the pointer; keyboard focus shows a ring. */
 .ui-text-link,
 .ui-text-link:is(:hover, :active, :focus-visible):not(:disabled) {

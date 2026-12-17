@@ -1,4 +1,4 @@
-"""A Discogs release as the Edits Queue comparer reads a release (owner, 2026-12-14).
+"""A Discogs release as the Edits Queue comparer reads a release.
 
 An album MusicBrainz has no release for, matched to a Discogs release, is compared on the same
 path as a MusicBrainz one (``compare_album``): the same kinds, approval modes and guards, with

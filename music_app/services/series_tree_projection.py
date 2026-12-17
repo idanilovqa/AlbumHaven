@@ -1,4 +1,4 @@
-"""The persisted Series tree (migration 0398; owner 2026-12-14, "Series speed").
+"""The persisted Series tree (migration 0398).
 
 The Series tree used to count every series' albums and their tracks on each open. Now each
 visible local album and the series it belongs to is stored once (``series_tree_albums``), a

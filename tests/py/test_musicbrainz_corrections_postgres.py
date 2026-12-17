@@ -248,7 +248,7 @@ def test_an_untagged_track_beside_a_tagged_disc_is_disc_0_compared_with_the_next
 
     assert [(row["field"], row["disc_number"], row["track_number"], row["proposed_value"], row["state"])
             for row in repository.album_rows(album_key="rel-cedar")] == [
-                # The untagged track is on the release's second disc (owner, 2026-12-15: disc numbers applied).
+                # The untagged track is on the release's second disc (disc numbers applied).
                 ("disc_number", 0, 1, "2", "applied"), ("title", 0, 1, "Score One", "applied")]
     with isolatedPostgres._connect(setup_url) as connection:
         shown = {row["track_key"]: row["corrected_title"] for row in connection.execute(
@@ -324,7 +324,7 @@ def test_refresh_stores_each_difference_with_its_kind_and_mode(monkeypatch):
     assert _rows(repository, "rel-cedar") == [
         ("title", "don't wander", "Don’t Wander", "case", "auto", "applied"),
         ("artist", "Amberline", "Amberline & Guest Singer", "track_artist_joined", "review", "pending")]
-    # Disc 2 of the box set takes its disc number on each track (owner, 2026-12-15).
+    # Disc 2 of the box set takes its disc number on each track.
     assert _rows(repository, "rel-harbor") == [
         ("album", "Harbor Field", "Harbor Field Box", "album_title", "review", "pending"),
         ("disc_number", "1", "2", "disc_split", "auto", "applied"), ("disc_number", "1", "2", "disc_split", "auto", "applied")]
@@ -377,7 +377,7 @@ def _decided_albums(setup_url):
 
 
 def test_approve_all_approves_every_waiting_row_and_touches_only_the_albums_it_approves(monkeypatch):
-    # Owner, 12-14: Approve all covers every waiting row, artist changes and albums under review whole
+    # Approve all covers every waiting row, artist changes and albums under review whole
     # included, and reads and writes only the albums it approves, nothing else in the library.
     setup_url, repository, _ids = _corrections(monkeypatch)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
@@ -805,7 +805,7 @@ def _propose(connection, album_key, field, current, proposed, kind, track=0):
 
 
 def test_the_track_order_is_one_proposal_for_the_album_decided_from_any_of_its_rows(monkeypatch):
-    # Owner T2/Q2: a moved order waits for approval, and approving or undoing any of its rows decides the album's
+    # A moved order waits for approval, and approving or undoing any of its rows decides the album's
     # whole order, never its other changes. Rows name the song (T1).
     _setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(_setup_url) as connection:
@@ -1069,8 +1069,8 @@ def test_0286_marks_and_the_refresh_withdraw_what_rules_4_no_longer_propose_and_
 
 
 def test_a_credit_repeating_its_artist_is_read_once_flagged_for_a_remote_update_and_unflagged_once_fixed(monkeypatch):
-    # The release and its tracks credit one artist twice, joined by " > ": MusicBrainz's data error
-    # (owner, 2026-12-15). Nothing is proposed from it, and 0413 marks the album to be compared again.
+    # The release and its tracks credit one artist twice, joined by " > ": MusicBrainz's data error.
+    # Nothing is proposed from it, and 0413 marks the album to be compared again.
     from pathlib import Path
 
     setup_url, repository, _ids = _corrections(monkeypatch)
@@ -1116,7 +1116,7 @@ def test_a_credit_repeating_its_artist_is_read_once_flagged_for_a_remote_update_
 
 def test_a_suite_numbered_bare_flags_its_album_beside_mbid_infos_own_reason(monkeypatch):
     # -- needs Tag warnings' 0415: one flag row per (album, source, reason).
-    # Owner, 2026-12-15: MusicBrainz should name a suite's parts "Part 1", not "(1)".
+    # MusicBrainz should name a suite's parts "Part 1", not "(1)".
     setup_url, repository, _ids = _corrections(monkeypatch)
     suite = [_medium(1, ("Suite (1)", "Amberline"), ("Suite (2)", "Amberline"))]
 
@@ -1151,7 +1151,7 @@ def test_a_suite_numbered_bare_flags_its_album_beside_mbid_infos_own_reason(monk
 
 
 def test_a_suites_parts_numbered_bare_in_the_tags_are_stored_as_named_parts(monkeypatch):
-    # Owner, 2026-12-15 ("Let's do recommended"): "Suite (1)" is proposed as "Suite: Part 1", kind part_number.
+    # "Suite (1)" is proposed as "Suite: Part 1", kind part_number.
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update library.local_tracks set title = 'Suite (' || track_number || ')'"
@@ -1167,7 +1167,7 @@ def test_a_suites_parts_numbered_bare_in_the_tags_are_stored_as_named_parts(monk
 
 
 def test_a_flat_album_of_a_two_disc_release_stores_disc_numbers_track_numbers_and_disc_names(monkeypatch):
-    # Owner, 2026-12-15: CD names, CD2 renumbered from 1, applied automatically; a written disc name is compared again.
+    # CD names, CD2 renumbered from 1, applied automatically; a written disc name is compared again.
     setup_url, repository, _ids = _corrections(monkeypatch)
     media = [{**_medium(1, ("Don't Wander", "Amberline")), "title": "Verse"},
              {**_medium(2, ("Song 2", "Amberline")), "title": "Chorus"}]
@@ -1193,7 +1193,7 @@ def test_a_flat_album_of_a_two_disc_release_stores_disc_numbers_track_numbers_an
 
 
 def test_a_title_and_its_credit_row_are_decided_each_on_its_own(monkeypatch):
-    # Owner, 2026-12-15: each row is a separate change; undoing or approving one never touches the other.
+    # Each row is a separate change; undoing or approving one never touches the other.
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update library.local_tracks set title = 'Song 2 (feat. Guest Singer)' where track_key = 'rel-cedar-2'")

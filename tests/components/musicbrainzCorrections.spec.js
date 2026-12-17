@@ -1,5 +1,5 @@
-// MusicBrainz data corrections and the Edits Queue (Delivery 2, S4): approved mockups D1, D2, E2 and I1, and the
-// Edits Queue tables of round 4 (owner, 2026-12-13: desktop and phone, waiting and with a selection).
+// MusicBrainz data corrections and the Edits Queue (Delivery 2, S4), and the
+// Edits Queue tables (desktop and phone, waiting and with a selection).
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');

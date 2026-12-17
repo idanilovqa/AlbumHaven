@@ -171,7 +171,7 @@ class MusicBrainzArtistEnrichmentProcessor:
         if not artist or str(artist.get("mbid") or "").lower() != found["artist_mbid"]:
             return False
         relation = name_relation(evidence["local_name"], artist)
-        # Owner, 2026-12-14: a credit unrelated to the local name never makes its match (the
+        # A credit unrelated to the local name never makes its match (the
         # release stage's rule for a credit, mirrored here).
         if relation == "different":
             return False
@@ -180,7 +180,7 @@ class MusicBrainzArtistEnrichmentProcessor:
         # Creme"; a sort name "Soule, Jeremy" names one artist), is it.
         if relation == "collaboration" and not same_collaboration(evidence["local_name"], artist.get("canonical_name")):
             return False
-        # Owner, 2026-12-14: credited under the local artist's own name (the matcher's name keys,
+        # Credited under the local artist's own name (the matcher's name keys,
         # aliases included), the match is the matcher's alone; another name stays to confirm.
         same_name = relation == "same"
         row = self._repository.record_automatic_outcome(
@@ -191,7 +191,7 @@ class MusicBrainzArtistEnrichmentProcessor:
         return not (row or {}).get("protected")
 
     def _settle_collaboration(self, local_artist_id: int, evidence: dict[str, object]) -> None:
-        """Owner, 2026-12-14: a local collaboration whose albums credit its parts, each one, is that
+        """A local collaboration whose albums credit its parts, each one, is that
         credit; nothing waits for review. Its albums show their own credit; nothing is compared again."""
         settled = collaboration_credit(evidence["local_name"], evidence["match"], evidence["albums"])
         if "credit" in settled:

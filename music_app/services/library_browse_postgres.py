@@ -11849,7 +11849,7 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
         "type_label": release_type_label(row.get("primary_type"), row.get("secondary_types")),
         "track_artists": [item for item in track_artists or [] if isinstance(item, Mapping) and item.get("artist")],
         "credited_artist": credited_artist_name(row.get("artist_credit")) if row["state"] == "release" else None,
-        # Each credited artist with its library gallery, for a credit of several (owner, 2026-12-15).
+        # Each credited artist with its library gallery, for a credit of several.
         "credit_links": credit_links(row.get("artist_credit"), row.get("credit_artists")) if row["state"] == "release" else None,
         "alternative_titles": _alternative_album_titles(
             row.get("local_title"), (row.get("release_title"), row.get("group_title"))),

@@ -217,7 +217,7 @@ def test_the_edits_queue_lists_kinds_and_pages_albums_without_private_fields():
     assert [album["album_key"] for album in page["albums"]] == ["album-1"]
     assert json.loads(page["next_after"]) == ["lumor ïvel", "album-1"]
     assert "sort_title" not in page["albums"][0]
-    # The Source column links the release; "all 12 tracks" needs the album's track count (owner, 2026-12-14).
+    # The Source column links the release; "all 12 tracks" needs the album's track count.
     assert {field: page["albums"][0][field] for field in ("release_mbid", "discogs_release_id", "track_count")} == {
         "release_mbid": "00000000-0000-4000-8000-0000000000c2", "discogs_release_id": None, "track_count": 12}
     for bad in ("nonsense", '["only one"]', '[1, 2]', '["a", "\\u0000"]'):

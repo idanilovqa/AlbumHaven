@@ -500,8 +500,11 @@ for (const phone of [false, true]) {
     await spacing.scrollIntoViewIfNeeded();
     await spacing.click();
     await expect(page.locator('#edits-queue-applied-spacing [data-edits-queue-row]').first()).toContainText(/spacing album 0.*Song 0/s);
-    expect((await page.evaluate(() => window.pageReads)).filter((url) => url.includes('/spacing?')))
+    // Its first page is read once; a phone's short screens may read a page ahead, as the kind on screen does.
+    const spacingReads = (await page.evaluate(() => window.pageReads)).filter((url) => url.includes('/spacing?'));
+    expect(spacingReads.filter((url) => !url.includes('after=')))
       .toEqual(['/api/musicbrainz/corrections/edits/spacing?section=applied&limit=50']);
+    expect(spacingReads.length, 'a page or two ahead, not to its end').toBeLessThanOrEqual(3);
     const opened = await strideOf('spacing');
     expect(Math.abs(opened.spacer - opened.stride)).toBeLessThan(0.5);
 

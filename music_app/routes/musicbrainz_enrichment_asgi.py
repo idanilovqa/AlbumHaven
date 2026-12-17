@@ -417,23 +417,33 @@ async def _request_object(request: Request) -> dict[str, object] | None:
     return body if isinstance(body, dict) else None
 
 
-# The Look Up tab's reads, answered from the stored queue when the enrichment service is not running (its
-# lookups never start then, so the tab shows what is stored: usually nothing waiting).
-_STORED_LOOKUP_READS = {"list_lookups": "list_lookups", "get_lookup_batch": "get_batch",
-                        "lookup_target": "target_status"}
+class _StoredLookups:
+    """The stored lookup queue while the enrichment service is not running: nothing would run a new lookup, so
+    it only reads the queue and removes a waiting lookup (the Look Up tab and its notifications)."""
 
+    def __init__(self, config: Mapping[str, object]) -> None:
+        self._lookups = MusicBrainzLookupQueuePostgresRepository(config)
 
-def _stored_lookup_read(request: Request, method_name: str):
-    name = _STORED_LOOKUP_READS.get(method_name)
-    return name and getattr(MusicBrainzLookupQueuePostgresRepository(request.app.state.config), name)
+    def list_lookups(self) -> dict[str, object]:
+        return {**self._lookups.list_lookups(), "queue_available": False}
+
+    def get_lookup_batch(self, *, batch_id: int):
+        return self._lookups.get_batch(batch_id=batch_id)
+
+    def lookup_target(self, *, album_key: str):
+        return self._lookups.target_status(album_key=album_key)
+
+    def remove_queued_lookup(self, *, request_id: int) -> dict[str, bool]:
+        return {"removed": self._lookups.remove_queued(request_id=request_id)}
 
 
 async def _call_service(request: Request, method_name: str, **kwargs):
     logger = getattr(request.app.state, "logger", logging.getLogger(__name__))
     service = getattr(request.app.state, "musicbrainz_enrichment_api_service", None)
     try:
-        method = getattr(service, method_name, None) if service is not None else _stored_lookup_read(
-            request, method_name)
+        if service is None and callable(getattr(_StoredLookups, method_name, None)):
+            service = _StoredLookups(request.app.state.config)
+        method = getattr(service, method_name, None)
         if not callable(method):
             logger.warning("MusicBrainz enrichment request is unavailable: the service is not running.")
             raise _unavailable()
@@ -540,6 +550,8 @@ async def list_lookups(request: Request):
         "queued": [_fields(row, _QUEUED_FIELDS) for row in result.get("queued") or ()],
         "queue_starts_at": result.get("queue_starts_at"),
         "batches": [_fields(row, _BATCH_FIELDS) for row in result.get("batches") or ()],
+        # False while no lookup can be queued (the enrichment service is not running): the menus offer none.
+        "queue_available": result.get("queue_available") is not False,
     }
 
 

@@ -56203,10 +56203,15 @@ function settleArtistTreeEdit(id, { failed = false } = {}) {
 // the notification drawer (the cover-lookup card component), and opening it shows the
 // results popup.
 const MUSICBRAINZ_LOOKUP_REFRESH_MS = { running: 10000, queued: 60000, idle: 300000 };
-const musicBrainzLookups = { batches: [], queuedCount: 0, signature: '', loadedAt: 0, promise: null };
+const musicBrainzLookups = { batches: [], queuedCount: 0, signature: '', loadedAt: 0, promise: null, queueAvailable: false };
 
-function canRequestMusicBrainzLookups() {
+function mayRequestMusicBrainzLookups() {
   return state.status?.allowed_actions?.['catalogue.enrichment.request'] === true;
+}
+
+// Queue and search items appear only once the server says a lookup can run (not while enrichment is off).
+function canRequestMusicBrainzLookups() {
+  return mayRequestMusicBrainzLookups() && musicBrainzLookups.queueAvailable;
 }
 
 function getMusicBrainzLookupBatches() {
@@ -56215,7 +56220,7 @@ function getMusicBrainzLookupBatches() {
 
 // Piggybacks on the status poll: soon while a batch runs, every minute while lookups wait.
 function refreshMusicBrainzLookupNotifications({ force = false } = {}) {
-  if (!canRequestMusicBrainzLookups()) return Promise.resolve(false);
+  if (!mayRequestMusicBrainzLookups()) return Promise.resolve(false);
   if (musicBrainzLookups.promise) return musicBrainzLookups.promise;
   const interval = musicBrainzLookups.batches.some((batch) => !batch.finished_at)
     ? MUSICBRAINZ_LOOKUP_REFRESH_MS.running
@@ -56225,6 +56230,7 @@ function refreshMusicBrainzLookupNotifications({ force = false } = {}) {
     .then(async (response) => {
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) return false;
+      musicBrainzLookups.queueAvailable = payload.queue_available !== false;
       const batches = Array.isArray(payload.batches) ? payload.batches : [];
       musicBrainzLookups.queuedCount = Array.isArray(payload.queued) ? payload.queued.length : 0;
       const signature = JSON.stringify(batches);
@@ -56944,9 +56950,11 @@ function buildEditsQueueCorrectionsHtml() {
 function buildEditsQueueLookupsHtml() {
   const items = editsQueue.lookups || [];
   const startsAt = formatEditsQueueTime(editsQueue.queueStartsAt);
-  const intro = items.length
-    ? 'Queued look ups start together an hour after the oldest was added. When you run Library → MusicBrainz sync, they go first.'
-    : 'No MusicBrainz look ups are waiting. Queue one from an album’s menu or from Problematic Files.';
+  const intro = editsQueue.queueAvailable === false
+    ? 'MusicBrainz look ups are not running, so none can be queued.'
+    : items.length
+      ? 'Queued look ups start together an hour after the oldest was added. When you run Library → MusicBrainz sync, they go first.'
+      : 'No MusicBrainz look ups are waiting. Queue one from an album’s menu or from Problematic Files.';
   return `<p class="utility-detail-meta">${escapeHtml(intro)}</p>
     <div class="navigation-tree edits-queue-list">${items.map((item) => {
     const album = item.target_kind === 'album';
@@ -57051,6 +57059,7 @@ async function loadUtilityEditsQueue(force = false) {
       if (!editsQueue.lookupsFailed) {
         editsQueue.lookups = Array.isArray(lookups.value.queued) ? lookups.value.queued : [];
         editsQueue.queueStartsAt = lookups.value.queue_starts_at || null;
+        editsQueue.queueAvailable = lookups.value.queue_available !== false;
       }
     })
     .finally(() => {

@@ -72,7 +72,7 @@ def test_live_an_unbound_sheet_beside_one_image_is_reread_into_its_tracks_and_ne
 
     script = _script()
     assert script.main([], config=fixture.config, connect=lambda: isolatedPostgres._connect(fixture.runtime_url)) == 0
-    assert "never bound to the image or bound twice: 2\n" in capsys.readouterr().out
+    assert "never bound to the image, bound twice or keeps a short hidden track: 2\n" in capsys.readouterr().out
 
     from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
 
@@ -98,7 +98,7 @@ def test_live_an_unbound_sheet_beside_one_image_is_reread_into_its_tracks_and_ne
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         # Never both: each image is its active sheet's media, which the album's track list shows in its place
         # (library_browse_postgres' eligible album tracks).
-        media = [connection.execute(unbound_cue_reread._OUTCOME_SQL, {"path": row["image_path"]}).fetchone()
+        media = [connection.execute(unbound_cue_reread._OUTCOME_SQL, {"path": row["image_path"], "folded": 750}).fetchone()
                  for row in found]
         assert unbound_cue_reread.candidates(connection) == []
     assert [row["cue_tracks"] for row in media] == [2, 2]
@@ -153,7 +153,7 @@ def test_live_an_image_its_folders_sheet_and_its_tagged_sheet_both_played_keeps_
         connection.commit()
     _programs, tracks, _albums = _cue_state(fixture)
     assert [title for _sheet, title, _album in tracks] == [
-        "First", "Second", "Hidden Track One Audio", "Tagged First", "Tagged Second"]
+        "First", "Second", "Tagged First", "Tagged Second"]
 
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         found = unbound_cue_reread.candidates(connection)
@@ -176,9 +176,63 @@ def test_live_an_image_its_folders_sheet_and_its_tagged_sheet_both_played_keeps_
     assert tracks == [("Owner/Symphony/Symphony.cue", "First", "Symphony"),
                       ("Owner/Symphony/Symphony.cue", "Second", "Symphony")]
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        outcome = connection.execute(unbound_cue_reread._OUTCOME_SQL, {"path": found[0]["image_path"]}).fetchone()
+        outcome = connection.execute(unbound_cue_reread._OUTCOME_SQL, {"path": found[0]["image_path"],
+                                                                     "folded": 750}).fetchone()
         assert unbound_cue_reread.candidates(connection) == []
     assert (outcome["cue_tracks"], outcome["programs"]) == (2, 1)
+
+
+def test_live_a_short_pregap_stored_as_hidden_track_zero_is_reread_into_track_one_with_every_track_kept(
+        watcher_repair_inventory, monkeypatch):
+    # A pregap under ten seconds was stored as its own "Hidden Track One Audio" track. The re-read plays it as the
+    # start of track 1: no track 0, the same boundaries, and tracks 1 and up keep their rows.
+    from music_app.services import cue_program, library_indexing, unbound_cue_reread
+
+    fixture = watcher_repair_inventory
+    root = Path(fixture.roots[0]["path"])
+    image = _image(fixture, "Overture", "Overture")
+    sheet = root / "Owner" / "Overture" / "Overture.cue"
+    sheet.write_text(SHEET.replace("INDEX 01 00:00:00", "INDEX 01 00:02:00").format(
+        album="Overture", file="Overture.flac"), encoding="utf-8")
+    fixture.seed(image)
+    files = {image["path"]: image}
+    with monkeypatch.context() as before:
+        before.setattr(cue_program, "HIDDEN_TRACK_MINIMUM_FRAMES", 0)
+        _publish_walked_scan(fixture, files, library_indexing.discover_cue_sources(
+            root, [sheet], metadata_by_path=files, supported_extensions={".flac"}, root_id=fixture.roots[0]["id"]),
+            monkeypatch)
+
+    def segments():
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            return [tuple(row.values()) for row in connection.execute("""
+                select track.id, track.track_number, segment.start_frame, segment.end_frame
+                from library.cue_track_segments segment
+                join library.cue_programs program on program.id = segment.program_id and program.is_active
+                join library.local_tracks track on track.id = segment.track_id
+                order by segment.program_ordinal""").fetchall()]
+
+    stored = segments()
+    assert [row[1:] for row in stored] == [(0, 0, 150), (1, 150, 750), (2, 750, 1_500)]
+    _hidden, (first, *_), (second, *_) = stored
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        found = unbound_cue_reread.candidates(connection)
+    assert [(Path(row["sheet_path"]).name, Path(row["image_path"]).name) for row in found] == [
+        ("Overture.cue", "Overture.flac")]
+
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    reconciler = TargetedLibraryReconciler(
+        fixture.config, repository=fixture.adapter, root_definitions=fixture.roots,
+        metadata_reader=lambda path: {**image, "mtime": path.stat().st_mtime, "size": path.stat().st_size})
+    totals = unbound_cue_reread.reread(
+        found, reconcile=lambda request: reconciler.reconcile(request, require_stable_writes=False),
+        connect=lambda: isolatedPostgres._connect(fixture.runtime_url), report=print)
+
+    assert totals == {"split": 1, "missing": 0, "not_split": 0}
+    assert segments() == [(first, 1, 0, 750), (second, 2, 750, 1_500)], (
+        "track 1 starts at frame 0 and ends where it did; tracks 1 and up keep their rows")
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert unbound_cue_reread.candidates(connection) == []
 
 
 def _script():

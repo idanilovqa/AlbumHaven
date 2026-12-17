@@ -2129,7 +2129,7 @@ def test_an_embedded_sheet_plays_its_image_when_no_external_sheet_does(tmp_path)
         supported_extensions={".wv", ".flac"})
 
     assert (candidate.source_kind, [track.title for track in candidate.program.tracks]) == (
-        "embedded", ["Hidden Track One Audio", "Tagged First", "Tagged Second"])
+        "embedded", ["Tagged First", "Tagged Second"])
 
 
 def test_discover_cue_sources_reports_non_audio_program_without_media_projection(tmp_path):

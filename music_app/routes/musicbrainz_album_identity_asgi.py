@@ -41,6 +41,11 @@ async def assign_album_artist(request: Request):
         raise HTTPException(409, "This album changed, so nothing was saved. Reload Problematic Files.")
     if outcome != "assigned":
         raise HTTPException(404, "Album was not found.")
+    # The album moves to its labelled gallery entry: its journaled marks (0424) are published by key, off the
+    # response path; the gallery is never rebuilt.
+    from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+
+    queue_journaled_relation_drain(request.app.state.config)
     return {"assigned": True}
 
 

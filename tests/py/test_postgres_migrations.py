@@ -478,7 +478,6 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
     assert migration_names[-223:] == [
-        "0044_create_tag_edit_intents.sql",
         "0045_add_non_album_candidate_index.sql",
         "0046_add_local_auth_lifecycle.sql",
         "0047_add_auth_preauth_tokens.sql",
@@ -701,6 +700,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0413_flag_musicbrainz_credits_repeating_an_artist.sql",
         "0414_allow_musicbrainz_part_number_kind.sql",
         "0415_create_copy_container_folders.sql",
+        "0424_mark_split_label_albums_not_the_gallery.sql",
     ]
 
 

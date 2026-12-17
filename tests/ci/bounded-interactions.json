@@ -20164,6 +20164,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/musicbrainz_enrichment_worker.py#_publish_after_pass",
+      "action": "After a busy MusicBrainz pass, queue the keyed drain of journaled albums and the out-of-date gallery check",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_enrichment_worker.py#_publish_after_pass:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_enrichment_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/musicbrainz_release_identity_postgres.py#MusicBrainzReleaseIdentityPostgresRepository.refresh_latin_titles",
       "action": "Run refresh MusicBrainzReleaseIdentityPostgresRepository.refresh_latin_titles",
       "entrypoints": [

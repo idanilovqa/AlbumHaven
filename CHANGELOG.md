@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.141 - 2026-12-16
+
+- Fewer database reads, no visible change. Saving or choosing a single album cover reads the album once instead of twice. A write that records a library change now adds its pending event row only on the transaction's first change; before, every later write in the transaction checked that row again (migration 0382). Saved-loop delete and reorder no longer read extra rows as they write.
+
 ## 0.12.137 - 2026-12-16
 
 - The root page's HTML response budget is now 150 ms with 50 ms grace (200 ms ceiling), down from 1000 ms with 400 ms grace, on both the local and the CI contract: since no request hashes the static asset tree any more, the page answers in about 55 to 140 ms on hosted runners, depending on the runner. No change to the app.

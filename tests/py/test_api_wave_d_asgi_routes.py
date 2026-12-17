@@ -252,6 +252,7 @@ def no_ordered_cover_selection(monkeypatch):
             assert_legacy_cover_mutation_allowed=allowed,
             # Nothing to give way: these albums hold no ordered selection.
             demote_single_ordered_cover_selection=lambda *, track_paths: False,
+            prepare_single_cover_save=lambda *, track_paths: preflights.append({"prepare": track_paths}),
         ),
     )
     return preflights
@@ -7919,10 +7920,16 @@ def _reject_ordered_selection(monkeypatch, no_ordered_cover_selection):
         no_ordered_cover_selection.append({"demote": kwargs["track_paths"]})
         return False
 
+    def refuses_stack(**kwargs):
+        # The single-cover save's guard and demotion in one read: a stack is refused, never demoted.
+        no_ordered_cover_selection.append({"prepare": kwargs["track_paths"]})
+        raise OrderedCoverSelectionConflict("Reload this album and use the full cover selection to change its artwork.")
+
     monkeypatch.setattr(
         asgi_routes, "select_scan_cache_adapter",
         lambda _config: SimpleNamespace(
             assert_legacy_cover_mutation_allowed=ordered, demote_single_ordered_cover_selection=keeps_stack,
+            prepare_single_cover_save=refuses_stack,
         ),
     )
 
@@ -7990,14 +7997,12 @@ def test_asgi_single_cover_saves_refuse_an_album_with_an_ordered_selection(
 
     assert status == 409, body
     assert _decode_json(body)["code"] == "ordered_cover_selection_conflict"
-    # Each single-cover save first lets a saved selection of at most one cover give way (owner, 2026-12-05).
-    demoted = {"demote": {str(track_path)}}
+    # Each single-cover save first lets a saved selection of at most one cover give way (owner, 2026-12-05);
+    # local select and save remote check and demote in one read of the album.
     if pasted:
-        assert refusals == [{str(track_path)}] and no_ordered_cover_selection == [demoted]
+        assert refusals == [{str(track_path)}] and no_ordered_cover_selection == [{"demote": {str(track_path)}}]
     else:
-        assert no_ordered_cover_selection == [
-            demoted, {"track_paths": {str(track_path)}, "deleting_source_path": None},
-        ]
+        assert no_ordered_cover_selection == [{"prepare": {str(track_path)}}]
     assert not (track_path.parent / "cover.jpg").exists()
 
 

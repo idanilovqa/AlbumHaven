@@ -387,6 +387,9 @@ class ScanCacheAdapter(Protocol):
     ) -> dict[str, object]:
         ...
 
+    def prepare_single_cover_save(self, *, track_paths: set[str]) -> None:
+        ...
+
     def demote_single_ordered_cover_selection(self, *, track_paths: set[str]) -> bool:
         ...
 
@@ -691,6 +694,42 @@ class PostgresScanCacheAdapter:
         if selected_source:
             raise OrderedCoverSelectionConflict(conflict)
         return payload
+
+    def prepare_single_cover_save(self, *, track_paths: set[str]) -> None:
+        """A single-cover save's ordered-selection guard and demotion in one locked read of the album.
+
+        A saved selection of at most one cover gives way, as `demote_single_ordered_cover_selection` does; a
+        stack of two or three covers raises OrderedCoverSelectionConflict, and files naming no one album raise
+        ValueError, as `assert_legacy_cover_mutation_allowed` does. When another save changed the selection
+        first, the demotion matches nothing and the guard reads the album again.
+        """
+        paths = sorted({str(path or "").strip() for path in track_paths if str(path or "").strip()})
+        if not paths:
+            raise ValueError("Cover selection requires at least one track path.")
+        conflict = "Reload this album and use the full cover selection to change its artwork."
+        with self._connect_to_database() as connection:
+            row = _first_row(connection.execute(
+                _load_legacy_cover_mutation_scope_sql(lock=True), {"track_paths": paths},
+            ))
+            if row is None:
+                raise ValueError("Album cover selection could not be resolved.")
+            payload = _row_mapping(row)
+            metadata = payload.get("metadata")
+            if not isinstance(metadata, Mapping) or "selected_covers" not in metadata:
+                return
+            try:
+                selection = project_selected_cover_metadata(metadata)
+            except ValueError as exc:
+                raise OrderedCoverSelectionConflict(conflict) from exc
+            if len(selection["selected_covers"]) > 1:
+                raise OrderedCoverSelectionConflict(conflict)
+            updated = _first_row(connection.execute(_demote_single_ordered_cover_selection_sql(), {
+                "album_id": payload["album_id"],
+                "expected_revision": selection["selected_covers_revision"],
+            }))
+            connection.commit()
+        if updated is None:
+            self.assert_legacy_cover_mutation_allowed(track_paths=track_paths)
 
     def demote_single_ordered_cover_selection(self, *, track_paths: set[str]) -> bool:
         """Let a single-cover save replace a saved selection of at most one cover (owner, 2026-12-05).

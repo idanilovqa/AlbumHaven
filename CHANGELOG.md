@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.149 - 2026-12-17
+
+- CI and tests only, no change to the app: the functional E2E golden image is now frozen after one Full Rescan through the app's own route, so a case that scans rewrites only what it changes on disk instead of re-identifying the whole seeded library first. The playback-cache preparation reads a file's folder from its private path, as the app's own readers do. No assertion, budget or timeout changed.
+
 ## 0.12.142 - 2026-12-16
 
 - Gallery: scrolling up from a page the gallery opened at (after a reload, or a jump to an artist) no longer skips or repeats albums. A previous page used to be cut a page length back and rounded to whole artists, so it could end before or after the page below it. Its cursor now carries where that page begins, and the server returns exactly the albums in between. Cursors that do not match their page boundary are refused.

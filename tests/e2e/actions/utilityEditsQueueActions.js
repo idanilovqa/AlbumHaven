@@ -26,16 +26,25 @@ export class UtilityEditsQueueActions {
     await expect(body).not.toContainText('Edits Queue unavailable');
   }
 
+  // Whether this app can run a look up (enrichment on): the tab's first line says which.
+  async lookUpsRun() {
+    return this.utilityEditsQueueTab.page.evaluate(async () => (
+      (await (await fetch('/api/musicbrainz/lookups', { headers: { Accept: 'application/json' } })).json()).queue_available));
+  }
+
   async expectNoLookUpsWaiting() {
     await this.openLookUpTab();
-    await expect(this.utilityEditsQueueTab.body).toContainText('No MusicBrainz look ups are waiting.');
+    await expect(this.utilityEditsQueueTab.body).toContainText(await this.lookUpsRun()
+      ? 'No MusicBrainz look ups are waiting.' : 'MusicBrainz look ups are not running, so none can be queued.');
     await expect(this.utilityEditsQueueTab.lookups).toHaveCount(0);
   }
 
   async expectLookUpWaiting(albumTitle) {
     await this.openLookUpTab();
     const { body, lookups } = this.utilityEditsQueueTab;
-    await expect(body).toContainText('Queued look ups start together an hour after the oldest was added.');
+    await expect(body).toContainText(await this.lookUpsRun()
+      ? 'Queued look ups start together an hour after the oldest was added.'
+      : 'MusicBrainz look ups are not running, so none can be queued.');
     await expect(lookups).toHaveCount(1);
     await expect(lookups.first()).toBeVisible();
     await expect(lookups.first()).toContainText(albumTitle);

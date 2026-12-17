@@ -10,7 +10,7 @@ const ButtonComponent = require(path.join(repoRoot, 'music_app/static/js/button-
 const navigationItemTemplate = read('music_app/templates/components/navigation-tree-item.html');
 const MBID = '6f3c2a1e-1111-4222-8333-444455556b51';
 
-function loadContext({ allowed = true, responses = {} } = {}) {
+function loadContext({ allowed = true, responses = {}, queueAvailable = true } = {}) {
   const requests = [];
   const toasts = [];
   const renders = [];
@@ -59,8 +59,27 @@ function loadContext({ allowed = true, responses = {} } = {}) {
   const drawer = read('music_app/static/js/runtime/cover-lookup-modal-and-drawer.js').replace(/\r\n/g, '\n');
   const start = drawer.indexOf('const NOTIFICATION_CARD_TITLES');
   vm.runInContext(drawer.slice(start, drawer.indexOf('\n}\n', start) + 3), context);
+  // As the server's lookup list said (queue_available).
+  vm.runInContext(`musicBrainzLookups.queueAvailable = ${queueAvailable};`, context);
   return { context, requests, toasts, renders };
 }
+
+test('no menu offers a lookup until the server says one can run, nor while enrichment is not running', async () => {
+  const off = loadContext({ queueAvailable: false, responses: {
+    'GET /api/musicbrainz/lookups': { status: 200, body: { queued: [], batches: [], queue_available: false } } } });
+  assert.deepEqual([...off.context.buildAlbumMenuMusicBrainzItems()], []);
+  const shown = menu();
+  await off.context.appendAlbumMenuMusicBrainzSearchItems(shown, 'k1');
+  assert.deepEqual(shown.inserted, []);
+  assert.equal(off.requests.length, 0, 'no target status is asked for');
+
+  await off.context.refreshMusicBrainzLookupNotifications({ force: true });
+  assert.equal(off.context.canRequestMusicBrainzLookups(), false);
+  const on = loadContext({ queueAvailable: false, responses: {
+    'GET /api/musicbrainz/lookups': { status: 200, body: { queued: [], batches: [], queue_available: true } } } });
+  await on.context.refreshMusicBrainzLookupNotifications({ force: true });
+  assert.equal(on.context.buildAlbumMenuMusicBrainzItems().length, 3);
+});
 
 function menu(albumKey = 'k1') {
   const inserted = [];

@@ -445,9 +445,11 @@ function buildEditsQueueCorrectionsHtml() {
 function buildEditsQueueLookupsHtml() {
   const items = editsQueue.lookups || [];
   const startsAt = formatEditsQueueTime(editsQueue.queueStartsAt);
-  const intro = items.length
-    ? 'Queued look ups start together an hour after the oldest was added. When you run Library → MusicBrainz sync, they go first.'
-    : 'No MusicBrainz look ups are waiting. Queue one from an album’s menu or from Problematic Files.';
+  const intro = editsQueue.queueAvailable === false
+    ? 'MusicBrainz look ups are not running, so none can be queued.'
+    : items.length
+      ? 'Queued look ups start together an hour after the oldest was added. When you run Library → MusicBrainz sync, they go first.'
+      : 'No MusicBrainz look ups are waiting. Queue one from an album’s menu or from Problematic Files.';
   return `<p class="utility-detail-meta">${escapeHtml(intro)}</p>
     <div class="navigation-tree edits-queue-list">${items.map((item) => {
     const album = item.target_kind === 'album';
@@ -552,6 +554,7 @@ async function loadUtilityEditsQueue(force = false) {
       if (!editsQueue.lookupsFailed) {
         editsQueue.lookups = Array.isArray(lookups.value.queued) ? lookups.value.queued : [];
         editsQueue.queueStartsAt = lookups.value.queue_starts_at || null;
+        editsQueue.queueAvailable = lookups.value.queue_available !== false;
       }
     })
     .finally(() => {

@@ -503,3 +503,73 @@ def test_a_cover_stack_or_an_album_without_one_is_never_demoted(metadata):
 
     assert adapter.demote_single_ordered_cover_selection(track_paths={"/music/a/01.mp3"}) is False
     assert connection.demoted() == []
+
+
+def _scope_reads(connection):
+    return [sql for sql, _params in connection.operations
+            if sql in (persistence._load_legacy_cover_mutation_scope_sql(lock=True),
+                       persistence._load_legacy_cover_mutation_scope_sql())]
+
+
+@pytest.mark.parametrize("count", [0, 1])
+def test_a_single_cover_save_demotes_a_selection_of_at_most_one_cover_in_one_album_read(count):
+    # The save's guard and its demotion share one locked read of the album (each read once on its own before).
+    connection = DemoteConnection(_ordered_metadata(count))
+    adapter = persistence.PostgresScanCacheAdapter(DATABASE_CONFIG, connect=lambda _url: connection)
+
+    adapter.prepare_single_cover_save(track_paths={"/music/a/01.mp3"})
+
+    assert _scope_reads(connection) == [persistence._load_legacy_cover_mutation_scope_sql(lock=True)]
+    assert connection.demoted() == [{"album_id": 72, "expected_revision": 4}]
+    assert connection.commits == 1
+
+
+@pytest.mark.parametrize("metadata", [_ordered_metadata(2), _ordered_metadata(3), {"selected_covers": "broken"}])
+def test_a_single_cover_save_refuses_a_cover_stack_in_one_album_read(metadata):
+    connection = DemoteConnection(metadata)
+    adapter = persistence.PostgresScanCacheAdapter(DATABASE_CONFIG, connect=lambda _url: connection)
+
+    with pytest.raises(persistence.OrderedCoverSelectionConflict):
+        adapter.prepare_single_cover_save(track_paths={"/music/a/01.mp3"})
+
+    assert len(_scope_reads(connection)) == 1
+    assert connection.demoted() == []
+
+
+def test_a_single_cover_save_of_an_album_without_a_selection_reads_it_once():
+    connection = DemoteConnection({})
+    adapter = persistence.PostgresScanCacheAdapter(DATABASE_CONFIG, connect=lambda _url: connection)
+
+    adapter.prepare_single_cover_save(track_paths={"/music/a/01.mp3"})
+
+    assert len(_scope_reads(connection)) == 1
+    assert connection.demoted() == []
+
+
+def test_a_single_cover_save_checks_again_when_another_save_changed_the_selection_first():
+    # The demotion's revision no longer matches: the selection is read again, as the separate guard did.
+    connection = DemoteConnection(_ordered_metadata(1), updated=False)
+    answer = connection.execute
+
+    def execute(sql, params=None):
+        # The guard's own read (unlocked) sees the selection the other save left.
+        locked = persistence._load_legacy_cover_mutation_scope_sql(lock=True)
+        return answer(locked if sql == persistence._load_legacy_cover_mutation_scope_sql() else sql, params)
+
+    connection.execute = execute
+    adapter = persistence.PostgresScanCacheAdapter(DATABASE_CONFIG, connect=lambda _url: connection)
+
+    with pytest.raises(persistence.OrderedCoverSelectionConflict):
+        adapter.prepare_single_cover_save(track_paths={"/music/a/01.mp3"})
+
+    assert len(_scope_reads(connection)) == 2  # the locked read, then the guard's own
+
+
+@pytest.mark.parametrize("track_paths", [set(), {"/music/a/01.mp3"}])
+def test_a_single_cover_save_of_files_naming_no_album_is_refused(track_paths):
+    connection = DemoteConnection({})
+    connection.execute = lambda sql, params=None: (connection.operations.append((sql, params)), setattr(connection, "row", None), connection)[2]
+    adapter = persistence.PostgresScanCacheAdapter(DATABASE_CONFIG, connect=lambda _url: connection)
+
+    with pytest.raises(ValueError):
+        adapter.prepare_single_cover_save(track_paths=track_paths)

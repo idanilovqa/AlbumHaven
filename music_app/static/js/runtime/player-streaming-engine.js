@@ -4712,6 +4712,13 @@ async function stopBrowserStreaming(reason = 'stopped', options = {}) {
   streamingEngineState().pendingTransportRecovery = null;
   return beginStreamingCleanup(reason, options);
 }
+// Opened: its song has a stream (or a lost socket's restart held for the next Play). A reloaded page's
+// paused restore is not opened until its role opens.
+function browserStreamingOpened() {
+  const engine = streamingEngineState();
+  return Boolean(engine.roles.current || engine.pendingTransportRecovery);
+}
+
 function getBrowserStreamingSnapshot() {
   const engine = streamingEngineState();
   return {

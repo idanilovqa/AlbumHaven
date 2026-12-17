@@ -4,6 +4,24 @@
 
 - Gallery: scrolling up from a page the gallery opened at (after a reload, or a jump to an artist) no longer skips or repeats albums. A previous page used to be cut a page length back and rounded to whole artists, so it could end before or after the page below it. Its cursor now carries where that page begins, and the server returns exactly the albums in between. Cursors that do not match their page boundary are refused.
 
+## 0.12.141 - 2026-12-16
+
+- Fewer database reads, no visible change. Saving or choosing a single album cover reads the album once instead of twice. A write that records a library change now adds its pending event row only on the transaction's first change; before, every later write in the transaction checked that row again (migration 0382). Saved-loop delete and reorder no longer read extra rows as they write.
+
+## 0.12.137 - 2026-12-16
+
+- The root page's HTML response budget is now 150 ms with 50 ms grace (200 ms ceiling), down from 1000 ms with 400 ms grace, on both the local and the CI contract: since no request hashes the static asset tree any more, the page answers in about 55 to 140 ms on hosted runners, depending on the runner. No change to the app.
+
+## 0.12.136 - 2026-12-16
+
+- Cover search: Stop on a cover search that has just finished no longer marks it "Canceling...". The server now decides each cancel against the search's own state. A search that already ended stays as it ended, and you see "This search had already finished." A cancel that reaches a running search always ends it as Canceled, never as completed. The FTC-COVERS-012 check now keeps its search running until the cancel arrives. New check FTC-COVERS-074 lets the search finish first and confirms the finished answer.
+## 0.12.135 - 2026-12-16
+
+- Playback: pressing Play on a paused song just after the page reloads now plays it from where it was paused. If Play came before the reloaded page had finished reopening that song, the player showed Pause but nothing sounded (hosted FTC-PLAYER-031). The song now starts at its saved place. This also applies inside the Android app, through its web layer, with no change to the app itself. New check FTC-PLAYER-038 delays the reopening on purpose and presses Play during it.
+## 0.12.133 - 2026-12-16
+
+- A Settings tab now shows its own search text as soon as you select it. The tabs share one search box; before, it kept the previous tab's text until the new tab's content loaded, and a render that landed late could put the saved text back while you typed, doubling what you typed (for example "??" instead of "?").
+
 ## 0.12.132 - 2026-12-16
 
 - Tests only, no change to the app: the cover viewer check (FTC-COVERS-030) now reads the recovered full-size cover only after the viewer has swapped it in. After Retry the viewer still shows the preview while it loads the full-size picture, and a read that started on the preview could be cut off by the swap, failing with an image-decode error. No assertion, budget or timeout changed.

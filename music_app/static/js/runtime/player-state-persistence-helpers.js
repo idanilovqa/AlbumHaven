@@ -378,16 +378,20 @@ function restoreSavedPlayer(parsed, resumesThisTab, pageShown) {
       }
       return startRestoredStream(allowed);
     };
+    state.player.restoredPlace = { path: track.path, seconds: boundedTime };
     const startRestoredStream = (allowed) => {
       canResumePlayback = Boolean(allowed)
         && (typeof isActivePlaybackOwner !== 'function' || isActivePlaybackOwner());
-      return startStreamingTrack(track, {
+      return Promise.resolve(startStreamingTrack(track, {
       startSeconds: boundedTime,
       autoplay: canResumePlayback,
       ...(canResumePlayback ? {
         allowSuspendedAutoplayFallback: true,
         onAutoplayStarted: completeRestoredAutoplay,
       } : {}),
+      })).then((opened) => {
+        if (opened && state.player.restoredPlace?.path === track.path) state.player.restoredPlace = null;
+        return opened;
       });
     };
     if (typeof restTrackWaveform === 'function') restTrackWaveform(track.path);

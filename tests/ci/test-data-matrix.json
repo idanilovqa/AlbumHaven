@@ -16588,6 +16588,34 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/coverLookup.spec.js",
+    "case": "FTC-COVERS-074 Cancel on a cover search that has already finished shows how it ended",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "cover-lookup:fake-album-search-ends-before-cancel"
+    ],
+    "filesystemScenarios": [
+      "covers:approved-existing-pool",
+      "media-copy:fake-album-cover-search"
+    ],
+    "expectedContracts": [
+      "cancel-after-search-ended-answers-finished",
+      "finished-search-row-shows-how-it-ended",
+      "search-already-finished-alert",
+      "clear"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:fake-album-search-ends-before-cancel",
+      "filesystemCopy": "media/cases/fake-album-cover-search"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/coverLookup.spec.js",
     "case": "FTC-COVERS-007 lookup-start alert does not reposition the cover modal",
     "profile": "functional-core",
     "setupScope": "isolated",
@@ -106852,6 +106880,34 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:cue-image-boundary-continuity",
+      "filesystemCopy": "media/cases/cue-structure-boundary"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
+    "case": "FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "cue:four-track-image-boundary"
+    ],
+    "filesystemScenarios": [
+      "media-copy:cue-structure-boundary"
+    ],
+    "expectedContracts": [
+      "restored-cue-track-heard-before-it-opened",
+      "restored-cue-track-plays-from-saved-place",
+      "restored-cue-track-time-moves"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:restored-cue-track-play",
       "filesystemCopy": "media/cases/cue-structure-boundary"
     },
     "ownerApproval": "approved"

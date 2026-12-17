@@ -163,8 +163,6 @@
   .album-card[data-gallery-display="list"] .gallery-card-info:has(.gallery-card__title-latin) .album-meta-row { row-gap: 0; line-height: 1.25; }
   .album-card[data-gallery-display="list"] .gallery-card-info:has(.gallery-card__title-latin) .chip-row { margin-top: 2px; }
   .album-details-header .album-details-header__romanized { display: block; }
-  /* S7: track titles' Latin forms are desktop-only until the phone layout (1C/1D) is approved. */
-  .album-track-table__transliteration { display: none; }
   .album-card[data-gallery-display="cards"] :is(.album-subtitle, .album-title-button) { white-space: nowrap; overflow-wrap: normal; }
   .album-card[data-gallery-display="cards"] .chip-row { font-size: 10px; gap: 4px; margin-top: 5px; flex-wrap: wrap; }
   .album-card .gallery-card__status-group {

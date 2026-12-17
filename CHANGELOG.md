@@ -4,6 +4,21 @@
 
 - The sign-in page's stylesheets, scripts and logo now carry the current asset version (`?v=`), so browsers keep them until the next deploy instead of downloading them on every visit. The logo in the app bar carries it too. The logo is now part of the asset version, so replacing it changes the version; an interim or missing version is never cached.
 
+## 0.12.146 - 2026-12-16
+
+- The Android app no longer opens the Gallery with the Sources of an older visit. When the app starts, it shows the page it kept from your last visit at once, and that page held the Sources chosen when it was kept, such as New Arrivals alone, even after you had turned all three back on. Once the server answers, the app now reads your saved choices again and shows the Sources you saved, unless the address names its own. The gallery then loads those Sources at once, even when reconnecting has already started a refresh for the kept ones.
+
+## 0.12.144 - 2026-12-16
+
+- Tests only, no change to the app: the test client's event-loop watchdog no longer charges its own stack sampling to a request. Its sampler used to read source lines for every stack it caught, competing with the request for the interpreter on every pass while the loop was overdue; it now records frames only and reads lines just for a stall it reports. Its garbage-collection self-test now ends the request's own block once the sampler has collected, so a loaded runner no longer stretches it past the limit. The 250 ms limit and every assertion are unchanged.
+## 0.12.142 - 2026-12-16
+
+- Gallery: scrolling up from a page the gallery opened at (after a reload, or a jump to an artist) no longer skips or repeats albums. A previous page used to be cut a page length back and rounded to whole artists, so it could end before or after the page below it. Its cursor now carries where that page begins, and the server returns exactly the albums in between. Cursors that do not match their page boundary are refused.
+
+## 0.12.141 - 2026-12-16
+
+- Fewer database reads, no visible change. Saving or choosing a single album cover reads the album once instead of twice. A write that records a library change now adds its pending event row only on the transaction's first change; before, every later write in the transaction checked that row again (migration 0382). Saved-loop delete and reorder no longer read extra rows as they write.
+
 ## 0.12.137 - 2026-12-16
 
 - The root page's HTML response budget is now 150 ms with 50 ms grace (200 ms ceiling), down from 1000 ms with 400 ms grace, on both the local and the CI contract: since no request hashes the static asset tree any more, the page answers in about 55 to 140 ms on hosted runners, depending on the runner. No change to the app.

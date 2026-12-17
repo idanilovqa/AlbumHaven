@@ -2067,11 +2067,19 @@
               "case": "FTC-GALLERY-030 counts each Mulan soundtrack track once across artist credits",
               "area": "gallery-search",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/instantReturnBrowser.spec.js",
+              "case": "FTC-IAR-W17 a library page kept with New Arrivals alone shows the three Sources saved since, once the server answers",
+              "area": "gallery-search",
+              "suite": "gallery-search-visual"
             }
           ]
         }
       ],
-      "predictedSeconds": 2090.2
+      "predictedSeconds": 2104.9
     },
     {
       "name": "functional-6",

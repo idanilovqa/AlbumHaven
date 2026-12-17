@@ -46,6 +46,7 @@ const state = {
     activeViewRequestUrl: '',
     activeViewRequestPush: false,
     activeViewRequestStartupRefresh: false,
+    activeViewRequestBackgroundRefresh: false,
     activeViewRequestStartupHydrationTier: '',
     viewStateRevision: 0,
     pendingViewRequest: null,

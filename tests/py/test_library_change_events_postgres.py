@@ -265,3 +265,44 @@ def test_deleting_a_library_commits_and_leaves_no_event_naming_it(pg):
         assert connection.execute(
             "select count(*) as n from library.change_events where library_id = %s", (doomed,),
         ).fetchone()["n"] == 0
+
+
+def _pending_reads(connection):
+    row = connection.execute(
+        "select coalesce(idx_scan, 0) + coalesce(seq_scan, 0) as reads from pg_catalog.pg_stat_xact_user_tables "
+        "where schemaname = 'library' and relname = 'change_event_pending'"
+    ).fetchone()
+    return int(row["reads"]) if row else 0
+
+
+def test_only_a_transactions_first_change_writes_its_pending_row(pg):
+    # 0382: each later write statement no longer reads the pending row back through its conflict check
+    # (one row per loop write in the bounded-interaction counts).
+    library = pg.libraries[0]
+    with pg.connect() as writer:
+        _bump_inventory(writer, library)
+        after_first = _pending_reads(writer)
+        _bump_inventory(writer, library)
+        _bump_inventory(writer, library)
+        assert _pending_reads(writer) == after_first
+    with pg.connect() as reader:
+        events = _events(pg, reader)
+    assert [(e["library_id"], e["kinds"], e["refs"]) for e in events] == [
+        (library, ["inventory"], {"inventory_revisions": ["4", "5", "6"]}),
+    ]
+
+
+def test_a_change_rolled_back_to_a_savepoint_leaves_the_next_change_its_event(pg):
+    library = pg.libraries[0]
+    with pg.connect() as writer:
+        with writer.transaction():
+            writer.execute("savepoint attempt")
+            _bump_inventory(writer, library)
+            writer.execute("rollback to savepoint attempt")
+            _bump_inventory(writer, library)
+    with pg.connect(setup=True) as reader:
+        events = _events(pg, reader)
+        assert reader.execute("select count(*) as n from library.change_event_pending").fetchone()["n"] == 0
+    assert [(e["library_id"], e["kinds"], e["refs"]) for e in events] == [
+        (library, ["inventory"], {"inventory_revisions": ["4"]}),
+    ]

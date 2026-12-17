@@ -416,6 +416,25 @@ def test_a_refresh_that_finds_a_new_change_waiting_for_approval_raises_one_notif
         assert connection.execute("select count(*) as n from ops.musicbrainz_correction_notices").fetchone()["n"] == 1
 
 
+def test_0423_raises_no_notification_for_changes_that_were_already_waiting(monkeypatch):
+    # The migration infers nothing from existing data: corrections waiting before it never raise a notification,
+    # also when a later refresh compares their albums again.
+    setup_url, repository = _waiting_and_automatic(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0423_create_musicbrainz_correction_notices.sql").read_text(encoding="utf-8")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("drop table ops.musicbrainz_correction_notices")  # the database before 0423
+        connection.execute(sql)
+        assert connection.execute("select count(*) as n from ops.musicbrainz_correction_notices").fetchone()["n"] == 0
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'stale'")
+        ids = [row["id"] for row in connection.execute(
+            "select id from library.local_albums where album_key in ('rel-harbor', 'rel-cedar')").fetchall()]
+
+    assert repository.refresh(album_ids=ids, observed_at=NOW + timedelta(minutes=1)) == 2
+    assert repository.matcher_notice() is None
+
+
 def test_undo_is_remembered_and_a_refresh_never_reapplies_it(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)

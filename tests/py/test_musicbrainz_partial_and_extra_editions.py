@@ -93,7 +93,7 @@ VELA = "0383dadf-2a4e-4d10-a46a-e9e041da8eb4"
 SONGS = [(f"Scene {number}", 180 + number) for number in range(1, 9)]
 
 
-def _vela_groups(groups):
+def _vela_groups(groups, title="Vela"):
     """Resolve the 1996 album "Vela" against an artist whose release groups are ``groups``:
     (id, title, first-release year, edition songs), browsed in pages of 100. Returns the decided
     album and the browsed offsets."""
@@ -140,7 +140,7 @@ def _vela_groups(groups):
             return {"count": 0, "releases": [], "recordings": []}, OK
         raise AssertionError(f"unexpected request {url}")
 
-    album = {"id": 9, "title": "Vela", "year": 1996,
+    album = {"id": 9, "title": title, "year": 1996,
              "tracks": [{"title": title, "duration_seconds": seconds, "disc_number": 1, "track_number": number}
                         for number, (title, seconds) in enumerate(SONGS, start=1)]}
     outcome = resolve_album_releases({"artist_mbid": VELA, "canonical_name": "Vela", "local_name": "Vela",
@@ -179,6 +179,28 @@ def test_past_two_other_same_titled_groups_and_a_fitting_one_of_another_year_the
     # The negative: with no group of the album's year, the revival holding every song decides.
     decided, _browsed = _vela_groups([STAGE, *casts, revival, *FILLERS])
     assert (decided["state"], decided["release_group_mbid"]) == ("release", revival[0])
+
+
+def test_a_budget_spent_before_the_albums_year_is_reached_decides_no_group_of_another_year():
+    """Many cast recordings, then a revival holding every song, then the film of the album's year: when
+    the job's requests run out among the casts, the revival is not taken for want of the film."""
+    casts = [(_group(20 + number), "Vela", 1976 + number, STAGE[3]) for number in range(40)]
+    revival = (_group(9), "Vela", 2025, SONGS)
+    decided, _browsed = _vela_groups([STAGE, revival, *casts, FILM])
+    assert decided["release_group_mbid"] != revival[0] and decided["release_mbid"] is None
+
+
+def test_a_group_joining_the_albums_title_with_others_never_decides_on_an_edition_of_another_count():
+    """"Cold Harbour / Night Lights" (two albums in one) holds every file in order among its other songs,
+    and "Cold Harbour / Lantern Road" every file but the last two: the files are one of its albums, which
+    shows nothing about which release is the album's own. The group titled as the album stays."""
+    own = (_group(4), "Cold Harbour", 1976, STAGE[3])
+    lights = (_group(5), "Cold Harbour / Night Lights", 1990,
+              SONGS + [("Light One", 200), ("Light Two", 210), ("Light Three", 220)])
+    road = (_group(6), "Cold Harbour / Lantern Road", 1990, SONGS[:6])
+    for joined in (lights, road):
+        decided, _browsed = _vela_groups([own, joined], title="Cold Harbour")
+        assert (decided["release_group_mbid"], decided["release_mbid"]) == (own[0], None), joined[1]
 
 
 # The less than certain marker ---------------------------------------------------------------------

@@ -1365,8 +1365,17 @@ def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror)
         chosen = None
         for trial in groups:
             if mirror.remaining <= _RETRY_RESERVE:
+                if chosen and "year" not in chosen["signals"] and year_of(album.get("year")):
+                    # Spent before the album's year was reached: a group of another year is
+                    # no choice while the album's own may follow.
+                    chosen = None
                 break
             found = _every_edition(album, trial, mirror)
+            if found and _JOINED_TITLES.search(str(trial["group"].get("title") or "")) \
+                    and found["signals"] & {"incomplete", "superset"}:
+                # Several albums in one ("X / Y"): the files being one of them among its other
+                # songs shows nothing about which release is the album's own.
+                found = None
             if found and (chosen is None or album_rank(found) > album_rank(chosen)):
                 chosen = found
             if chosen and ("year" in chosen["signals"] or not year_of(album.get("year"))):
@@ -1404,6 +1413,8 @@ def _every_edition(album: dict[str, object], best: dict[str, object], mirror) ->
     return found
 
 
+# A group titled as several albums in one: "X / Y".
+_JOINED_TITLES = re.compile(r"\s/\s")
 # An edition of another count whose tracks pair with the files in order (a partial copy, or bonus
 # files): certain too, the closest count among them first.
 _EDITION_IN_ORDER = frozenset({"incomplete", "bonus_extras"})

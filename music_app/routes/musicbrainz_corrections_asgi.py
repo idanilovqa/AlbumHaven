@@ -22,7 +22,6 @@ from music_app.routes.musicbrainz_enrichment_asgi import (
     _request_object,
     _require_current_library_owner,
 )
-from music_app.routes.library_data_corrections_asgi import library_writes_tags
 from music_app.routes.musicbrainz_corrections_writer_asgi import WRITES_OFF, corrections_writer, file_writes_enabled
 from music_app.services.musicbrainz_corrections import (
     DATA_CORRECTION_LABEL,
@@ -299,10 +298,7 @@ def _rows(value: object, fields: tuple[str, ...] = _ROW_FIELDS) -> list[dict[str
 
 def _service(request: Request):
     service = getattr(request.app.state, "musicbrainz_correction_service", None)
-    if service is not None:
-        return service
-    config = request.app.state.config
-    return build_musicbrainz_correction_service(config, writes_automatic=lambda: library_writes_tags(config))
+    return service if service is not None else build_musicbrainz_correction_service(request.app.state.config)
 
 
 async def _call(request: Request, method_name: str, **kwargs):

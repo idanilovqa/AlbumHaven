@@ -80,16 +80,15 @@ class Repository:
         self.settings = settings or {}
         self.total = total
         self.refreshed = []
-        self.automatic = []  # Whether each read took the automatic changes ("Write in tags").
+        self.picked = []  # Whether each album's read took every row the user may pick.
 
-    def write_albums(self, *, after, limit, automatic):
-        self.automatic.append(automatic)
+    def write_albums(self, *, after, limit):
         keys = sorted(self.albums)
         start = 0 if after is None else keys.index(after[1]) + 1
         return [{"album_key": key, "sort_title": key, "row_count": 3} for key in keys[start:start + limit]]
 
-    def album_write(self, *, album_key, automatic):
-        self.automatic.append(automatic)
+    def album_write(self, *, album_key, picked=False):
+        self.picked.append(picked)
         return self.albums[album_key]
 
     def refresh(self, *, album_ids):
@@ -98,8 +97,7 @@ class Repository:
     def auto_submit(self):
         return self.settings
 
-    def kinds(self, *, section, automatic):
-        self.automatic.append(automatic)
+    def kinds(self, *, section):
         return [], self.total
 
 
@@ -123,9 +121,8 @@ def saves(monkeypatch):
     return calls
 
 
-def _writer(monkeypatch, repository, *, enabled=True, now=NOW, write_in_tags=True):
+def _writer(monkeypatch, repository, *, enabled=True, now=NOW):
     monkeypatch.setattr(writer_module, "_repository", lambda _config: repository)
-    monkeypatch.setattr(writer_module, "library_writes_tags", lambda _config: write_in_tags)
     return MusicBrainzCorrectionsWriter(_app(enabled=enabled), now=lambda: now)
 
 
@@ -271,11 +268,10 @@ SWITCHED_ON = {"library_id": 1, "auto_submit_bulks": True, "changed_at": NOW - t
                "changed_by_account_id": 7, "changed_by_owner": True}
 
 
-def _hourly(monkeypatch, settings, *, enabled=True, write_in_tags=True):
+def _hourly(monkeypatch, settings, *, enabled=True):
     clock = {"now": NOW}
     repository = Repository(settings=settings)
     monkeypatch.setattr(writer_module, "_repository", lambda _config: repository)
-    monkeypatch.setattr(writer_module, "library_writes_tags", lambda _config: write_in_tags)
     writer = MusicBrainzCorrectionsWriter(_app(enabled=enabled), now=lambda: clock["now"])
     return writer, clock
 
@@ -297,34 +293,14 @@ def test_auto_submit_runs_every_hour_as_whoever_switched_it_on(monkeypatch, save
     assert [scope.account_id for _payload, scope in saves] == [7]
 
 
-@pytest.mark.parametrize("write_in_tags", [False, True])
-def test_the_library_setting_decides_whether_a_run_writes_the_automatic_changes(monkeypatch, saves, write_in_tags):
-    # Display only: Write to files and the hourly run write the approved changes; Write in tags adds the automatic
-    # ones. The setting is read again for each album, so a change takes effect at once.
+def test_picked_rows_are_written_whatever_the_setting_and_a_run_leaves_it_to_the_rows_read(monkeypatch, saves):
+    # Picking rows and pressing Write to files is the user's own choice, as Apply is; otherwise each album's read
+    # takes what the library's Data Corrections setting writes, read with its rows.
     repository = Repository()
-    writer = _writer(monkeypatch, repository, write_in_tags=write_in_tags)
-    _run(writer, actor_account_id=7, total_rows=3)
-    assert repository.automatic and set(repository.automatic) == {write_in_tags}
-
-    hourly, clock = _hourly(monkeypatch, SWITCHED_ON, write_in_tags=write_in_tags)
-    hourly_repository = writer_module._repository(None)
-
-    async def scenario():
-        await hourly.auto_submit_if_due()
-        clock["now"] = NOW + timedelta(hours=1)
-        await hourly.auto_submit_if_due()
-        await _finish(hourly)
-
-    asyncio.run(scenario())
-    assert set(hourly_repository.automatic) == {write_in_tags}
-
-
-def test_picked_rows_are_written_whatever_the_setting(monkeypatch, saves):
-    # Picking rows and pressing Write to files is the user's own choice, as Apply is.
-    repository = Repository()
-    writer = _writer(monkeypatch, repository, write_in_tags=False)
+    writer = _writer(monkeypatch, repository)
     _run(writer, actor_account_id=7, rows=[{**ALBUM["rows"][0], "album_key": "lumor"}], total_rows=1)
-    assert repository.automatic == [True] and len(saves) == 1
+    _run(writer, actor_account_id=7, total_rows=3)
+    assert repository.picked == [True, False] and len(saves) == 2
 
 
 @pytest.mark.parametrize("settings,enabled,logged", [

@@ -359,6 +359,17 @@ def _touched_albums(repository):
     return touched
 
 
+def library_writes_tags(setup_url, on: bool) -> None:
+    """Store the library's Data Corrections setting: "Write in tags" (on) or Display only."""
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.library_root_settings (library_id, settings_payload)"
+            " select id, jsonb_build_object('metadata_corrections', %s::text) from library.libraries"
+            " where library_kind = 'local' and name = 'Local Library'"
+            " on conflict (library_id) do update set settings_payload = library.library_root_settings.settings_payload"
+            "   || excluded.settings_payload", ("write_tags" if on else "display_only",))
+
+
 def _decided_albums(setup_url):
     with isolatedPostgres._connect(setup_url) as connection:
         return {row["album_key"] for row in connection.execute(
@@ -405,8 +416,9 @@ def test_an_approved_row_waits_solid_until_written_counts_toward_write_and_appro
     # Round 4: Approve keeps the row under "Waiting for approval", marked approved, and Write to files counts it
     # with the automatic rows ("Write in tags"); clicking Approve again clears the approval; Undo all of a section
     # undoes its rows.
-    _setup_url, repository, _ids = _corrections(monkeypatch)
-    service = MusicBrainzCorrectionService(repository, now=lambda: NOW, writes_automatic=lambda: True)
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    library_writes_tags(setup_url, True)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
     queue = service.edits_queue(section="review")
     waiting = {group["kind"]: group["rows"] for group in queue["kinds"]}
@@ -1254,21 +1266,29 @@ def test_write_to_files_reads_each_albums_applied_and_approved_rows_with_their_f
     from music_app.services.musicbrainz_corrections_write import album_updates
 
     setup_url, repository, _ids = _corrections(monkeypatch)
-    service = MusicBrainzCorrectionService(repository, now=lambda: NOW, writes_automatic=lambda: True)
-    display_only = MusicBrainzCorrectionService(repository, now=lambda: NOW, writes_automatic=lambda: False)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
+    browsing = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url, "SHARED_LIBRARY_BROWSE_ONLY": True},
+        connect=lambda _url: isolatedPostgres._connect(setup_url))
 
-    # "Write in tags": the automatic changes are written too.
-    listed = repository.write_albums(after=None, limit=1, automatic=True)
-    rest = repository.write_albums(after=(listed[0]["sort_title"], listed[0]["album_key"]), limit=5, automatic=True)
+    # Display only (nothing stored yet): nothing is approved, so nothing is written; the album says so.
+    assert repository.write_albums(after=None, limit=5) == [] and service.write_count() == 0
+    assert repository.album_write(album_key="rel-cedar")["rows"] == []
+    assert service.get_correction(album_key="rel-cedar")["writes_automatic"] is False
+    # Picked rows are the user's own choice: every row the user may pick is read.
+    assert [row["field"] for row in repository.album_write(album_key="rel-cedar", picked=True)["rows"]] == ["title"]
+
+    # "Write in tags": the automatic changes are written too, read with the next statement.
+    library_writes_tags(setup_url, True)
+    assert service.get_correction(album_key="rel-cedar")["writes_automatic"] is True
+    listed = repository.write_albums(after=None, limit=1)
+    rest = repository.write_albums(after=(listed[0]["sort_title"], listed[0]["album_key"]), limit=5)
     assert sorted(album["album_key"] for album in listed + rest) == ["rel-cedar", "rel-harbor"]
     assert sum(album["row_count"] for album in listed + rest) == service.write_count() == 3
-    # Display only: nothing is approved yet, so nothing is written.
-    assert repository.write_albums(after=None, limit=5, automatic=False) == []
-    assert display_only.write_count() == 0
-    assert repository.album_write(album_key="rel-cedar", automatic=False)["rows"] == []
+    assert browsing.kinds(section="applied")[1] == 0, "a process that only browses a shared library writes nothing"
 
-    cedar = repository.album_write(album_key="rel-cedar", automatic=True)
+    cedar = repository.album_write(album_key="rel-cedar")
     assert [(row["field"], row["track_number"]) for row in cedar["rows"]] == [("title", 1)], \
         "the automatic case change; the artist change still waits"
     assert all(track["path"] for track in cedar["tracks"]) and cedar["album_id"] and cedar["library_id"]
@@ -1278,14 +1298,14 @@ def test_write_to_files_reads_each_albums_applied_and_approved_rows_with_their_f
     artist = {"album_key": "rel-cedar", "field": "artist", "disc_number": 1, "track_number": 2,
               "current_value": "Amberline", "proposed_value": "Amberline & Guest Singer"}
     service.decide_rows(action="approve", section="review", rows=[artist], actor_account_id=None)
-    written = lambda automatic: [(row["field"], row["track_number"])  # noqa: E731
-                                 for row in repository.album_write(album_key="rel-cedar", automatic=automatic)["rows"]]
-    assert written(True) == [("title", 1), ("artist", 2)]
-    assert written(False) == [("artist", 2)], "Display only writes the approved change alone"
-    assert [album["album_key"] for album in repository.write_albums(after=None, limit=5, automatic=False)] == [
-        "rel-cedar"]
-    assert (display_only.write_count(), service.write_count()) == (1, 4)
-    assert repository.album_write(album_key="rel-else", automatic=True) == {
+    written = lambda: [(row["field"], row["track_number"])  # noqa: E731
+                       for row in repository.album_write(album_key="rel-cedar")["rows"]]
+    assert written() == [("title", 1), ("artist", 2)] and service.write_count() == 4
+    library_writes_tags(setup_url, False)
+    assert written() == [("artist", 2)], "Display only writes the approved change alone"
+    assert [album["album_key"] for album in repository.write_albums(after=None, limit=5)] == ["rel-cedar"]
+    assert service.write_count() == 1
+    assert repository.album_write(album_key="rel-else") == {
         "library_id": None, "album_id": None, "rows": [], "tracks": []}
 
     with isolatedPostgres._connect(setup_url) as connection:

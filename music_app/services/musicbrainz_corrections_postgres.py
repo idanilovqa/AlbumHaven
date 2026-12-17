@@ -40,6 +40,14 @@ NEEDED_SECTION, NEEDED_GROUP = "needed", "album"
 # The stored groups of each album's rows Write to files writes, whose totals are the button's count (0392): with
 # "Write in tags" the rows applied automatically or approved; with Display only the approved rows alone.
 WRITE_SECTION, WRITE_GROUP, WRITE_CHOSEN_GROUP = "write", "rows", "chosen"
+# The library's Data Corrections setting, read in the statement that needs it: "Write in tags" (true) writes the
+# automatic changes too; Display only (false, also when nothing is stored) writes the approved ones alone. A process
+# that only browses a shared library never writes (%(may_write)s).
+_WRITES_AUTOMATIC_SQL = """(%(may_write)s and coalesce((
+      select settings.settings_payload ->> 'metadata_corrections' = 'write_tags'
+      from library.library_root_settings settings
+      where settings.library_id = (select library_id from active_library)), false))"""
+_WRITE_GROUP_SQL = f"case when {_WRITES_AUTOMATIC_SQL} then '{WRITE_GROUP}' else '{WRITE_CHOSEN_GROUP}' end"
 REFRESH_BATCH_MARKS = 200
 # A change is approved or undone. 0198 still allows "skipped", the old way to clear a
 # waiting change; such a decision reads as undone.
@@ -350,7 +358,8 @@ _ALBUM_ROWS_SQL = _active_library_cte() + f"""
             where stored.library_id = correction.library_id and stored.album_key = correction.album_key) as source,
            (select min(album_tracks.title) from album_tracks
             where correction.track_number > 0 and album_tracks.disc_number = correction.disc_number
-              and album_tracks.track_number = correction.track_number) as track_title
+              and album_tracks.track_number = correction.track_number) as track_title,
+           {_WRITES_AUTOMATIC_SQL} as writes_automatic
     from library.local_album_musicbrainz_correction_rows correction
     join active_library on active_library.library_id = correction.library_id
     where correction.album_key = %(album_key)s
@@ -443,35 +452,35 @@ _COMPACT_COUNTS_SQL = """
     group by library_id, section, grouping
     having sum(album_count) <> 0 or sum(row_count) <> 0;
 """
-# One section's groups, and the rows Write to files writes (the 'write' section's %(write_group)s).
+# One section's groups, and the rows Write to files writes (the 'write' group the setting names).
 _KIND_COUNTS_SQL = _active_library_cte() + f"""
     select counts.section, counts.grouping as kind, sum(counts.album_count)::integer as albums,
            sum(counts.row_count)::integer as rows
     from library.musicbrainz_correction_group_counts counts
     join active_library on active_library.library_id = counts.library_id
-    where counts.section = %(section)s or (counts.section = '{WRITE_SECTION}' and counts.grouping = %(write_group)s)
+    where counts.section = %(section)s or (counts.section = '{WRITE_SECTION}' and counts.grouping = {_WRITE_GROUP_SQL})
     group by counts.section, counts.grouping
     having sum(counts.album_count) > 0
     order by counts.section, counts.grouping;
 """
-# Write to files: the next albums holding rows to write, from the page index of the 'write' %(write_group)s.
+# Write to files: the next albums holding rows to write, from the page index of the 'write' group the setting names.
 _WRITE_ALBUMS_SQL = _active_library_cte() + f"""
     select groups.album_key, groups.sort_title, groups.row_count
     from library.local_album_musicbrainz_correction_groups groups
     where groups.library_id = (select library_id from active_library)
-      and groups.section = '{WRITE_SECTION}' and groups.grouping = %(write_group)s
+      and groups.section = '{WRITE_SECTION}' and groups.grouping = {_WRITE_GROUP_SQL}
       and (groups.sort_title, groups.album_key) > (%(after_title)s, %(after_key)s)
     order by groups.sort_title, groups.album_key
     limit %(limit)s;
 """
-# One album's rows to write (approved, and with %(automatic)s those applied automatically) with its library and
-# album ids.
-_ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + """
+# One album's rows to write (approved, and with "Write in tags" or %(picked)s rows those applied automatically) with
+# its library and album ids.
+_ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + f"""
     select listed.library_id, local.id as album_id, listed.field, listed.disc_number, listed.track_number,
            listed.current_value, listed.proposed_value
     from listed
     join library.local_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
-    where listed.state in ('applied', 'approved') and (%(automatic)s or listed.chosen)
+    where listed.state in ('applied', 'approved') and (listed.chosen or %(picked)s or {_WRITES_AUTOMATIC_SQL})
     order by listed.disc_number, listed.track_number, listed.field;
 """
 # The album's compared tracks at the places its rows name them (an untagged disc as _ALBUM_ROWS_SQL places it),
@@ -723,10 +732,6 @@ _SAVE_SETTINGS_SQL = _active_library_cte() + """
 """
 
 
-def _write_group(automatic: bool) -> str:
-    return WRITE_GROUP if automatic else WRITE_CHOSEN_GROUP
-
-
 def _json(value: object) -> object:
     return json.loads(value) if isinstance(value, str) else value
 
@@ -796,6 +801,7 @@ class MusicBrainzCorrectionsPostgresRepository:
             raise RuntimeError("Database configuration is required for MusicBrainz corrections.")
         self._connect = connect or _connect
         self._on_change = on_change
+        self._may_write = config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True
 
     def _store_derived(self, connection: Any, album_keys: list[str]) -> tuple[str, ...]:
         """Store the given albums' groups, totals and corrected values. Returns the albums whose
@@ -828,14 +834,14 @@ class MusicBrainzCorrectionsPostgresRepository:
     def album_rows(self, *, album_key: str) -> list[dict[str, object]]:
         with self._connect(self._database_url) as connection:
             return [_row_mapping(row) for row in connection.execute(
-                _ALBUM_ROWS_SQL, {"album_key": str(album_key)}).fetchall()]
+                _ALBUM_ROWS_SQL, {"album_key": str(album_key), "may_write": self._may_write}).fetchall()]
 
-    def kinds(self, *, section: str, automatic: bool) -> tuple[list[dict[str, object]], int]:
+    def kinds(self, *, section: str) -> tuple[list[dict[str, object]], int]:
         """One section's groups with their album and row counts, and how many rows Write to files writes: the
-        approved ones, and with ``automatic`` ("Write in tags") those applied automatically."""
+        approved ones, and with "Write in tags" those applied automatically."""
         with self._connect(self._database_url) as connection:
             counted = [_row_mapping(row) for row in connection.execute(
-                _KIND_COUNTS_SQL, {"section": section, "write_group": _write_group(automatic)}).fetchall()]
+                _KIND_COUNTS_SQL, {"section": section, "may_write": self._may_write}).fetchall()]
         return ([{field: row[field] for field in ("kind", "albums", "rows")} for row in counted
                  if row["section"] == section],
                 sum(int(row["rows"]) for row in counted if row["section"] == WRITE_SECTION))
@@ -865,20 +871,22 @@ class MusicBrainzCorrectionsPostgresRepository:
                 page["albums"].append({**album, "rows": _json(album["rows"]), "sort_title": entry["sort_title"]})
         return pages
 
-    def write_albums(self, *, after: tuple[str, str] | None, limit: int, automatic: bool) -> list[dict[str, object]]:
+    def write_albums(self, *, after: tuple[str, str] | None, limit: int) -> list[dict[str, object]]:
         """The next albums with rows Write to files writes (see ``kinds``), in title order, after ``after``
         (sort_title, key)."""
         after_title, after_key = after or ("", "")
         with self._connect(self._database_url) as connection:
             return [_row_mapping(row) for row in connection.execute(_WRITE_ALBUMS_SQL, {
                 "after_title": after_title, "after_key": after_key, "limit": max(1, int(limit)),
-                "write_group": _write_group(automatic)}).fetchall()]
+                "may_write": self._may_write}).fetchall()]
 
-    def album_write(self, *, album_key: str, automatic: bool) -> dict[str, object]:
-        """One album's rows to write (see ``kinds``) and its compared tracks with their files, read together."""
+    def album_write(self, *, album_key: str, picked: bool = False) -> dict[str, object]:
+        """One album's rows to write (see ``kinds``; with ``picked`` every row the user may pick) and its compared
+        tracks with their files, read together."""
         with self._connect(self._database_url) as connection:
             rows = [_row_mapping(row) for row in connection.execute(
-                _ALBUM_WRITE_ROWS_SQL, {"album_keys": [str(album_key)], "automatic": bool(automatic)}).fetchall()]
+                _ALBUM_WRITE_ROWS_SQL, {"album_keys": [str(album_key)], "picked": bool(picked),
+                                        "may_write": self._may_write}).fetchall()]
             files = [_row_mapping(row) for row in connection.execute(
                 _ALBUM_WRITE_FILES_SQL, {"album_key": str(album_key)}).fetchall()] if rows else []
         return {"library_id": rows[0]["library_id"] if rows else None,

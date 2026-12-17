@@ -51,10 +51,9 @@ _COPY_OF = """
 """
 
 # The folders whose class a change to the given albums can move: those of their files (stale ones too: a
-# file that left its folder changes that folder's counts) and those of their songs' copies elsewhere.
-_AFFECTED_FOLDERS_SQL = f"""
-    with mine as materialized ({_GIVEN_TRACKS}
-    )
+# file that left its folder changes that folder's counts) and those of their songs' copies elsewhere. Reads the
+# given albums' tracks as ``mine``.
+_AFFECTED_FOLDERS = f"""
     select files.library_root_id, {_FOLDER} as folder_key
     from library.local_tracks tracks
     join library.local_track_files files on files.track_id = tracks.id
@@ -68,11 +67,12 @@ _AFFECTED_FOLDERS_SQL = f"""
       on other_files.track_id = other.id and other_files.scan_cache_stale is false
 """
 
-# Counts each given folder from its live files (0088's physical-parent index) and stores its class; returns
-# the folders whose class changed. A folder without live files loses its row.
-_CLASSIFY_SQL = f"""
-    with folders as materialized (
-      select * from unnest(%(root_ids)s::bigint[], %(folder_keys)s::text[]) as given(library_root_id, folder_key)
+# Counts each folder ``folders_sql`` names (library_root_id, folder_key) from its live files (0088's
+# physical-parent index) into ``counted`` and stores its class (``previous`` is the stored one). A folder
+# without live files loses its row.
+def _classify_ctes(folders_sql: str) -> str:
+    return f"""
+    folders as materialized ({folders_sql}
     ), folder_files as materialized (
       select folders.library_root_id, folders.folder_key, files.id as file_id, tracks.id, tracks.album_id,
         library.duplicate_identity_text(tracks.title) as title_identity, tracks.track_number,
@@ -126,44 +126,26 @@ _CLASSIFY_SQL = f"""
       where (classes.file_count, classes.album_count, classes.copy_file_count, classes.is_copy_container)
         is distinct from (excluded.file_count, excluded.album_count, excluded.copy_file_count,
                           excluded.is_copy_container)
-    )
-    select counted.library_root_id, counted.folder_key from counted
-    left join previous using (library_root_id, folder_key)
-    where coalesce(previous.is_copy_container, false) <> counted.is_copy_container
-"""
+    )"""
 
-_FOLDER_ALBUMS_SQL = f"""
-    select distinct tracks.album_id
-    from unnest(%(root_ids)s::bigint[], %(folder_keys)s::text[]) as given(library_root_id, folder_key)
-    join library.local_track_files files
-      on files.library_root_id = given.library_root_id and files.scan_cache_stale is false
-     and {_FOLDER} = given.folder_key
-    join library.local_tracks tracks on tracks.id = files.track_id
-    where tracks.library_id = %(library_id)s and tracks.album_id is not null
-"""
 
-# The albums a change to the given albums can link or unlink: themselves, the albums holding copies of their
-# songs (a copy of a fuller album holds copies of its songs, and so does the fuller album of a copy), and the
-# copies linked to them.
-_CANDIDATES_SQL = f"""
-    with mine as materialized ({_GIVEN_TRACKS}
-    )
-    select unnest(%(album_ids)s::bigint[]) as album_id
-    union
-    select other.album_id from mine
-    join library.local_tracks other on other.id <> mine.id and mine.track_number is not null
-      and mine.title_identity <> '' and {_COPY_OF.format(mine='mine')}
-    where other.album_id is not null
-    union
-    select linked.id from library.local_albums linked
-    where linked.library_id = %(library_id)s
-      and linked.metadata #>> '{{incomplete_copy_of,album_id}}' = any(%(album_id_texts)s::text[])
-"""
+_CLASSIFY_SQL = "with " + _classify_ctes(
+    "select * from unnest(%(root_ids)s::bigint[], %(folder_keys)s::text[]) as given(library_root_id, folder_key)"
+) + "\n    select count(*) from counted"
 
-# Each candidate's desired link, written where it changed. Returns the albums whose link changed with the
+# A live file's folder is a container of loose copies, as stored.
+_STORED_CONTAINER = f"""exists (
+          select 1 from library.local_folder_copy_classes classes
+          where classes.library_id = %(library_id)s and classes.library_root_id = files.library_root_id
+            and classes.folder_key = {_FOLDER} and classes.is_copy_container)"""
+
+
+# Each candidate (the albums ``album_ids_sql`` names) gets its desired link, written where it changed; a live
+# file's folder is a container where ``container_sql`` holds. Returns the albums whose link changed with the
 # albums they linked to before and after, whose duplicates changed too.
-_LINKS_SQL = f"""
-    with candidates as materialized (
+def _links_ctes(album_ids_sql: str, container_sql: str) -> str:
+    return f"""
+    candidates as materialized (
       select albums.id, albums.album_key, albums.release_year,
         library.duplicate_identity_text(albums.title) as title_identity,
         library.duplicate_identity_text(coalesce(nullif(albums.metadata ->> 'album_artist', ''), artists.name))
@@ -171,7 +153,7 @@ _LINKS_SQL = f"""
         albums.metadata ? 'stray_duplicate_of' as folded
       from library.local_albums albums
       left join library.local_artists artists on artists.id = albums.artist_id
-      where albums.library_id = %(library_id)s and albums.id = any(%(album_ids)s::bigint[])
+      where albums.library_id = %(library_id)s and albums.id = any({album_ids_sql})
         and {STRAY_NAMED_ALBUM_SQL}
     ), copy_tracks as materialized ({_LIVE_TRACKS.replace('%(album_ids)s::bigint[]', 'array(select id from candidates)')}
     ), copy_sizes as materialized (
@@ -184,10 +166,7 @@ _LINKS_SQL = f"""
       where copy_sizes.track_count <= 2 and not exists (
         select 1 from copy_tracks
         join library.local_track_files files on files.track_id = copy_tracks.id and files.scan_cache_stale is false
-        where copy_tracks.album_id = copy_sizes.album_id and not exists (
-          select 1 from library.local_folder_copy_classes classes
-          where classes.library_id = %(library_id)s and classes.library_root_id = files.library_root_id
-            and classes.folder_key = {_FOLDER} and classes.is_copy_container))
+        where copy_tracks.album_id = copy_sizes.album_id and not {container_sql})
     ), matched as materialized (
       -- Per candidate and fuller album, how many of the candidate's songs it holds at their place.
       select copy_tracks.album_id as copy_id, other.album_id as source_id, count(distinct copy_tracks.id) as songs
@@ -240,7 +219,7 @@ _LINKS_SQL = f"""
           else jsonb_build_object('album_id', chosen.source_id, 'album_key', chosen.source_key) end as link
       from library.local_albums albums
       left join chosen on chosen.copy_id = albums.id
-      where albums.library_id = %(library_id)s and albums.id = any(%(album_ids)s::bigint[])
+      where albums.library_id = %(library_id)s and albums.id = any({album_ids_sql})
     ), changed as (
       update library.local_albums albums
       set metadata = case when desired.link is null
@@ -259,44 +238,60 @@ _LINKS_SQL = f"""
 """
 
 
+_LINKS_SQL = "with " + _links_ctes("%(album_ids)s::bigint[]", _STORED_CONTAINER)
+
+# The relation pass's step in one statement: the given albums' folders and their songs' copies' folders are
+# counted and stored, then the given albums, the albums of folders whose class flipped, the albums holding
+# copies of their songs and the copies linked to them are relinked. The relink reads the classes counted here
+# for those folders (this statement's own write is not visible to it) and the stored ones elsewhere.
+_REFRESH_SQL = f"""
+    with mine as materialized ({_GIVEN_TRACKS}
+    ), affected as materialized ({_AFFECTED_FOLDERS}
+    ), {_classify_ctes("select library_root_id, folder_key from affected")},
+    relinked as materialized (
+      select unnest(%(album_ids)s::bigint[]) as album_id
+      union
+      select tracks.album_id from counted
+      left join previous using (library_root_id, folder_key)
+      join library.local_track_files files
+        on files.library_root_id = counted.library_root_id and files.scan_cache_stale is false
+       and {_FOLDER} = counted.folder_key
+      join library.local_tracks tracks on tracks.id = files.track_id
+      where coalesce(previous.is_copy_container, false) <> counted.is_copy_container
+        and tracks.library_id = %(library_id)s and tracks.album_id is not null
+    ), relinked_tracks as materialized ({_GIVEN_TRACKS.replace('%(album_ids)s::bigint[]', 'array(select album_id from relinked)')}
+    ), link_candidates as materialized (
+      -- Themselves, the albums holding copies of their songs (a copy of a fuller album holds copies of its
+      -- songs, and so does the fuller album of a copy), and the copies linked to them.
+      select album_id from relinked
+      union
+      select other.album_id from relinked_tracks
+      join library.local_tracks other on other.id <> relinked_tracks.id and relinked_tracks.track_number is not null
+        and relinked_tracks.title_identity <> '' and {_COPY_OF.format(mine='relinked_tracks')}
+      where other.album_id is not null
+      union
+      select linked.id from library.local_albums linked
+      where linked.library_id = %(library_id)s
+        and linked.metadata #>> '{{incomplete_copy_of,album_id}}' = any(array(select album_id::text from relinked))
+    ), {_links_ctes("array(select album_id from link_candidates)", f'''coalesce((
+          select counted.is_copy_container from counted
+          where counted.library_root_id = files.library_root_id and counted.folder_key = {_FOLDER}),
+          {_STORED_CONTAINER})''')}
+"""
+
+
 def _ids(values: Iterable[object]) -> list[int]:
     return sorted({int(value) for value in values if value and int(value) > 0})
 
 
-def _classify(connection, library_id: int, folders: list[tuple[int, str]]) -> set[int]:
-    """Store the given folders' classes; the albums of those whose class changed."""
-    if not folders:
-        return set()
-    params = {"library_id": library_id, "root_ids": [root for root, _key in folders],
-              "folder_keys": [key for _root, key in folders]}
-    flipped = connection.execute(_CLASSIFY_SQL, params).fetchall()
-    if not flipped:
-        return set()
-    params.update(root_ids=[row["library_root_id"] for row in flipped],
-                  folder_keys=[row["folder_key"] for row in flipped])
-    return {int(row["album_id"]) for row in connection.execute(_FOLDER_ALBUMS_SQL, params).fetchall()}
-
-
-def _relink(connection, library_id: int, album_ids: list[int]) -> set[int]:
-    if not album_ids:
-        return set()
-    params = {"library_id": library_id, "album_ids": album_ids, "album_id_texts": [str(value) for value in album_ids]}
-    candidates = _ids(row["album_id"] for row in connection.execute(_CANDIDATES_SQL, params).fetchall())
-    params.update(album_ids=candidates)
-    return {int(row["id"]) for row in connection.execute(_LINKS_SQL, params).fetchall()}
-
-
 def refresh_copy_folders_and_links(connection, library_id: int, album_ids: Iterable[object]) -> set[int]:
-    """The relation pass's step for the albums it publishes (after the stray rule): classifies the folders their
-    songs and the songs' copies sit in, then relinks them, the albums of folders whose class changed and the
-    albums holding copies of their songs. Returns the albums whose links changed and the albums linked."""
+    """The relation pass's step for the albums it publishes (after the stray rule), in one statement
+    (``_REFRESH_SQL``). Returns the albums whose links changed and the albums linked."""
     album_ids = _ids(album_ids)
     if not album_ids:
         return set()
-    folders = [(int(row["library_root_id"]), str(row["folder_key"])) for row in connection.execute(
-        _AFFECTED_FOLDERS_SQL, {"library_id": library_id, "album_ids": album_ids}).fetchall()]
-    flipped_albums = _classify(connection, library_id, folders)
-    return _relink(connection, library_id, _ids([*album_ids, *flipped_albums]))
+    return {int(row["id"]) for row in connection.execute(
+        _REFRESH_SQL, {"library_id": library_id, "album_ids": album_ids}).fetchall()}
 
 
 def refresh_all_copy_folders_and_links(
@@ -313,7 +308,9 @@ def refresh_all_copy_folders_and_links(
             select library_root_id, folder_key from library.local_folder_copy_classes where library_id = %(library_id)s
             order by 1, 2""", {"library_id": library_id}).fetchall()]
     for start in range(0, len(folders), BATCH):
-        _classify(connection, library_id, folders[start:start + BATCH])
+        batch = folders[start:start + BATCH]
+        connection.execute(_CLASSIFY_SQL, {"library_id": library_id, "root_ids": [root for root, _key in batch],
+                                           "folder_keys": [key for _root, key in batch]})
         if report:
             report("Copy folders", min(start + BATCH, len(folders)), len(folders))
     album_ids = _ids(row["id"] for row in connection.execute(

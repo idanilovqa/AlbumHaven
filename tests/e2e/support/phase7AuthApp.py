@@ -432,7 +432,12 @@ def _database_state(setup_database_url: str) -> dict[str, object]:
             from app.mail_outbox order by id
             """
         ).fetchall()
+        # Albums the widest gallery scope lists; a fixture whose tracks lose their albums publishes 0.
+        gallery = connection.execute(
+            "select coalesce(max(album_count), 0) as albums from library.gallery_membership_headers"
+        ).fetchone()
     return {
+        "gallery_album_count": int(gallery["albums"]),
         "owner": dict(owner or {}),
         "owner_membership_role": (
             owner_membership["membership_role"] if owner_membership else None

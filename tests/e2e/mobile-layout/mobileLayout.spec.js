@@ -22,6 +22,9 @@ async function login(app) {
 test.beforeEach(async () => {
   const response = await fetch(`${process.env.MOBILE_LAYOUT_CONTROL_URL}/reset`, { method: 'POST' });
   expect(response.ok).toBeTruthy();
+  // The fixture's gallery must never be silently empty: wait for the start-up publication to list its albums.
+  await expect.poll(async () => (await (await fetch(`${process.env.MOBILE_LAYOUT_CONTROL_URL}/state`)).json()).gallery_album_count,
+    { timeout: 60000, message: 'the reset fixture publishes a gallery with albums' }).toBeGreaterThan(0);
 });
 
 test('mobile Home and empty Search restore the unfiltered artist tree', async ({ page }) => {

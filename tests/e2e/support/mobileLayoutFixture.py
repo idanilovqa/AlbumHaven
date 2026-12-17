@@ -92,6 +92,8 @@ def add_virtualized_artist_tree_media(
             "library_root_id": "isolated-e2e-root",
             "library_root_category": "main_library",
             "metadata_schema_version": metadata_schema_version,
+            "release_date": None,
+            "compilation_tag": None,
         }
 
 
@@ -108,7 +110,7 @@ def mobile_layout_albums(extended: bool = False):
 
 def prepare_mobile_layout_media(root: Path, *, extended: bool = False) -> dict[str, dict[str, object]]:
     from PIL import Image, ImageDraw
-    from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+    from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION, file_metadata_schema_is_current
 
     inventory = {}
     for album_index, (artist, album, year, color) in enumerate(mobile_layout_albums(extended)):
@@ -144,6 +146,9 @@ def prepare_mobile_layout_media(root: Path, *, extended: bool = False) -> dict[s
                 "cover_path": str(cover.resolve()), "library_root_id": "isolated-e2e-root",
                 "library_root_category": SOURCE_BY_ALBUM.get(album, "main_library"),
                 "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION,
+                # A current entry has every key the reader writes; without these the app reads the
+                # generated files again, finds no tags and detaches every track from its album.
+                "release_date": None, "compilation_tag": None,
             }
     if extended:
         # Real metadata defects on generated, non-loop albums exercise the normal
@@ -161,6 +166,10 @@ def prepare_mobile_layout_media(root: Path, *, extended: bool = False) -> dict[s
             inventory,
             metadata_schema_version=FILE_METADATA_SCHEMA_VERSION,
         )
+    # The generated MP3s carry no tags: an entry the app would read again empties the gallery.
+    stale = [path for path, item in inventory.items() if not file_metadata_schema_is_current(item)]
+    if stale:
+        raise RuntimeError(f"Mobile layout inventory entries are not current and would be read again: {stale[:3]}")
     return inventory
 
 

@@ -95,7 +95,11 @@ from music_app.services.tracklist_sections import (
 # decides on its title and year; a searched track title drops its own leading track number; an
 # artist whose name holds the local one whole (a mistaken local credit) decides on strong tracks.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
-RELEASE_MATCHER_VERSION = 7
+# A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
+# "uncertain" every one except a release whose tracks pair in the release's order. A decision of
+# a version before the last "all" one is always re-checked.
+RELEASE_MATCHER_SCOPES = {7: "all"}
+RELEASE_MATCHER_VERSION = max(RELEASE_MATCHER_SCOPES)
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
 _BASE_REQUESTS = 40

@@ -30,7 +30,11 @@ from music_app.services.filename_evidence import overlay_filename_evidence
 from music_app.services.filename_evidence_postgres import refresh_artist_filename_evidence, refresh_filename_evidence
 from music_app.services.musicbrainz_evidence import has_non_latin_letters
 from music_app.services.musicbrainz_original_year import album_years
-from music_app.services.musicbrainz_release_identity import DIAGNOSTICS, RELEASE_MATCHER_VERSION
+from music_app.services.musicbrainz_release_identity import (
+    DIAGNOSTICS,
+    RELEASE_MATCHER_SCOPES,
+    RELEASE_MATCHER_VERSION,
+)
 from music_app.services.musicbrainz_track_order import track_order_proposals
 from music_app.services.tracklist_sections import local_disc_number, section_retry_at, untagged_disc
 
@@ -1107,7 +1111,14 @@ _MANUAL_YEAR_SOURCES = """
     where albums.id = any(%(album_ids)s::bigint[]) and decision.decision_source = 'manual'
 """
 
-# Album comparison for artists with an identity: those with albums due, or ``force``.
+# A decision an older matcher made that the versions since can change: any made before the last
+# version that re-checks everything, else any but a release whose tracks pair in order.
+_OLDER_MATCHER_SQL = """(releases.matcher_version < %(recheck_all_before)s
+         or (releases.matcher_version < %(matcher_version)s
+             and not (releases.state = 'release' and releases.match_quality is not distinct from 'order_exact')))"""
+
+# Album comparison for artists with an identity: those with albums due, or ``force`` (every
+# artist, and every album without one when no artist is named).
 _ENQUEUE_ALBUMS = _active_library_cte() + """
     , eligible as (
       select artists.library_id, artists.id as local_artist_id
@@ -1126,7 +1137,7 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
                         where tracks.library_id = albums.library_id and tracks.album_id = albums.id)
             and (releases.album_key is null
                  or (releases.decision_source = 'automatic'
-                     and (releases.matcher_version < %(matcher_version)s
+                     and (""" + _OLDER_MATCHER_SQL + """
                           or releases.diagnostic = 'budget_exhausted'
                           or releases.observed_at < %(observed_at)s - interval '""" + _STALE_AFTER + """')))))
     ), inserted as (
@@ -1148,9 +1159,9 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
         on releases.library_id = albums.library_id and releases.album_key = albums.album_key
       where %(local_artist_ids)s::bigint[] is null
         and """ + _TWO_SONGS_SQL + """
-        and (releases.album_key is null
+        and (%(force)s or releases.album_key is null
              or (releases.decision_source = 'automatic'
-                 and (releases.matcher_version < %(matcher_version)s
+                 and (""" + _OLDER_MATCHER_SQL + """
                       or releases.diagnostic = 'budget_exhausted'
                       or releases.observed_at < %(observed_at)s - interval '""" + _STALE_AFTER + """')))
     ), albums_inserted as (
@@ -1225,6 +1236,7 @@ def _enqueue_params(*, reason: str, observed_at: datetime, force: bool,
                     local_artist_ids: list[int] | None) -> dict[str, object]:
     return {"reason": _bounded_text(reason, 128, required=True), "observed_at": _aware_utc(observed_at),
             "job_kind": JOB_KIND, "matcher_version": RELEASE_MATCHER_VERSION, "force": bool(force),
+            "recheck_all_before": max(version for version, scope in RELEASE_MATCHER_SCOPES.items() if scope == "all"),
             "local_artist_ids": None if local_artist_ids is None else [_positive_id(i) for i in local_artist_ids]}
 
 

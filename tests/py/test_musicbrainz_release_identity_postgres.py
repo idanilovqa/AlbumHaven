@@ -174,6 +174,57 @@ def test_matched_artists_albums_get_a_release_or_a_stated_reason_and_nothing_els
                                   " and state = 'queued'", (JOB_KIND,)).fetchone()["n"] == 1
 
 
+
+def test_a_version_scoped_to_uncertain_decisions_re_checks_only_them_unless_forced(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity_postgres as stored
+    # A bump to 8 that can change only uncertain decisions; 7 re-checked everything.
+    monkeypatch.setattr(stored, "RELEASE_MATCHER_SCOPES", {7: "all", 8: "uncertain"})
+    monkeypatch.setattr(stored, "RELEASE_MATCHER_VERSION", 8)
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
+        loose = connection.execute(
+            "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+            " values (%s, null, 'rel-loose', 'Loose Leaf', '{}'::jsonb) returning id", (library_id,)).fetchone()["id"]
+        for number in (1, 2):
+            connection.execute(
+                "insert into library.local_tracks (library_id, album_id, track_key, title, disc_number, track_number,"
+                " duration_seconds, metadata) values (%s, %s, %s, 'Leaf', 1, %s, 200, '{}'::jsonb)",
+                (library_id, loose, f"rel-loose-{number}", number))
+        # Every decision is current for 7: Amberline's and the loose album's are releases whose tracks
+        # pair in order; Other's pairs them out of order.
+        connection.execute(
+            "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, signals,"
+            " decision_source, matcher_version, observed_at, match_quality)"
+            " select library_id, album_key, 'release', '{track_list}', 'automatic', 7, %s,"
+            " case when album_key = 'rel-else' then 'reordered' else 'order_exact' end"
+            " from library.local_albums where album_key in ('rel-cedar', 'rel-harbor', 'rel-else', 'rel-loose')",
+            (NOW,))
+
+    def queued():
+        with isolatedPostgres._connect(setup_url) as connection:
+            rows = connection.execute(
+                "select local_artist_id, local_album_id from ops.metadata_enrichment_jobs"
+                " where job_kind = %s and state = 'queued'", (JOB_KIND,)).fetchall()
+            connection.execute("delete from ops.metadata_enrichment_jobs where job_kind = %s", (JOB_KIND,))
+        return {row["local_artist_id"] or ("album", row["local_album_id"]) for row in rows}
+
+    # Only the uncertain decision is due.
+    assert repository.enqueue(reason="test", observed_at=NOW) == 1
+    assert queued() == {ids["other"]}
+    # A decision older than the last version that re-checks everything is due however certain.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_releases set matcher_version = 6"
+                           " where album_key = 'rel-harbor'")
+    assert repository.enqueue(reason="test", observed_at=NOW) == 2
+    assert queued() == {ids["other"], ids["amber"]}
+    # A forced re-check queues every artist with an identity and every album without an artist.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_releases set matcher_version = 8")
+    assert repository.enqueue(reason="test", observed_at=NOW) == 0
+    assert repository.enqueue(reason="test", observed_at=NOW, force=True) == 3
+    assert queued() == {ids["other"], ids["amber"], ("album", loose)}
+
 def test_an_owners_manual_release_choice_is_never_replaced(monkeypatch):
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     from music_app.services import musicbrainz_release_identity as module

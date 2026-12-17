@@ -168,7 +168,7 @@ test('R4: Waiting for approval is a table per kind with full album context, the 
   await expect(detail.locator('.album-track-table__disc-heading').getByRole('button')).toHaveCount(0);
 
   await expect(detail.getByRole('table').first().getByRole('columnheader').filter({ visible: true }))
-    .toHaveText(['Artist', 'Album', 'Track', 'Field', 'Change']);
+    .toHaveText(['Artist', 'Album', 'Track', 'Field', 'Change', 'Source']);
   const lantern = queueRow(detail, 'Lantern Sng');
   await expect(lantern.getByRole('cell').filter({ visible: true }).first()).toHaveText('Harbor Lights');
   for (const [column, value] of [['album', 'Night Ferry'], ['track', '3 · Lantern Sng'], ['field', 'Title']]) {

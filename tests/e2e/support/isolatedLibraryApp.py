@@ -4651,6 +4651,8 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
         # Owner (round 13): holds the real Cover Look Up gallery answer, so a test can prove the lookup opens first.
         self.cover_lookup_gallery_gate = threading.Event()
         self.cover_lookup_gallery_gate.set()
+        self.cover_lookup_cancel_gate = threading.Event()
+        self.cover_lookup_cancel_gate.set()
         # Library-wide Loose Tracks answers still to come back as the store's "preparing" answer, so a test can
         # prove a page recovers once the real projection is ready.
         self.deferred_library_loose_tracks_answers = 0
@@ -4842,6 +4844,9 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
 
     def wait_for_cover_lookup_gallery(self) -> None:
         self.cover_lookup_gallery_gate.wait()
+
+    def wait_for_cover_lookup_cancel(self) -> None:
+        self.cover_lookup_cancel_gate.wait()
 
     def take_deferred_library_loose_tracks_answer(self) -> bool:
         with self.deferred_library_loose_tracks_lock:
@@ -5188,6 +5193,10 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
             self.server.cover_lookup_gallery_gate.clear()
         elif action == "release-cover-lookup-gallery":
             self.server.cover_lookup_gallery_gate.set()
+        elif action == "hold-cover-lookup-cancel":
+            self.server.cover_lookup_cancel_gate.clear()
+        elif action == "release-cover-lookup-cancel":
+            self.server.cover_lookup_cancel_gate.set()
         elif action == "defer-next-library-loose-tracks":
             self.server.set_deferred_library_loose_tracks_answers(1)
         elif action == "reset-library-loose-tracks-deferral":
@@ -6029,6 +6038,19 @@ class ProviderFixtureService:
 
         api_wave_d_asgi_routes.read_cover_lookup_task = gated_read_task
 
+    def gate_cover_lookup_cancel(self) -> None:
+        # The real cancel still runs and answers; it only starts once the test releases it, so a test can let the
+        # search end while a Cancel the user already pressed is on its way.
+        from music_app.routes import api_wave_d_asgi_routes
+
+        cancel = api_wave_d_asgi_routes.cancel_cover_lookup_task_payload
+
+        def gated_cancel(*args, **kwargs):
+            self._server.wait_for_cover_lookup_cancel()
+            return cancel(*args, **kwargs)
+
+        api_wave_d_asgi_routes.cancel_cover_lookup_task_payload = gated_cancel
+
     def defer_library_loose_tracks_answers(self) -> None:
         # An armed answer is exactly the store's "preparing" answer (library_browse_postgres: not ready and no rows
         # stored yet); every other answer is the real read. Artist and availability reads are never deferred.
@@ -6059,6 +6081,7 @@ class ProviderFixtureService:
         self._server.pasted_cover_save_gate.set()
         self._server.problematic_complete_list_gate.set()
         self._server.cover_lookup_gallery_gate.set()
+        self._server.cover_lookup_cancel_gate.set()
         self._server.release_musicbrainz_hydration()
         self._server.shutdown()
         self._server.server_close()
@@ -6355,6 +6378,7 @@ def main() -> None:
         _prepare_timing("deploy-step")
         provider_service.gate_problematic_complete_list()
         provider_service.gate_cover_lookup_gallery()
+        provider_service.gate_cover_lookup_cancel()
         provider_service.defer_library_loose_tracks_answers()
         print(
             f"Album Haven production E2E app listening on http://127.0.0.1:{args.port} "

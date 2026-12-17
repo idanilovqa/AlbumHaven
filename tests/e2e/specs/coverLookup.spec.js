@@ -1281,25 +1281,85 @@ test('FTC-COVERS-012 fake-album fast cover search appears in the drawer and can 
     expect(taskTitle).not.toEqual('');
   });
 
-  await stepLogger.step('Close the gallery and trigger the fast cover search from the track modal', async () => {
-    await coverLookupActions.closeModal();
-    await trackModalActions.startFastCoverFetch();
-    await trackModalActions.close();
-  });
+  // The later provider (MusicBrainz) is held, so the search is still running when Cancel reaches it. Unheld, the
+  // fake providers answer in about 0.4 s and the search could end first (hosted 2026-12-16: "No covers found").
+  await coverLookupActions.holdLaterProviderFixture();
+  try {
+    await stepLogger.step('Close the gallery and trigger the fast cover search from the track modal', async () => {
+      await coverLookupActions.closeModal();
+      await trackModalActions.startFastCoverFetch();
+      await trackModalActions.close();
+    });
 
-  await stepLogger.step('Confirm the notification badge and drawer row appear for the fake search', async () => {
-    await coverLookupActions.waitForDrawerBadgeCountAtLeast(1);
-    await coverLookupActions.openDrawer();
-    await coverLookupActions.waitForDrawerOpen();
-    await coverLookupActions.waitForTaskVisible(taskTitle);
-  });
+    await stepLogger.step('Confirm the notification badge and drawer row appear for the fake search', async () => {
+      await coverLookupActions.waitForDrawerBadgeCountAtLeast(1);
+      await coverLookupActions.openDrawer();
+      await coverLookupActions.waitForDrawerOpen();
+      await coverLookupActions.waitForTaskVisible(taskTitle);
+    });
 
-  await stepLogger.step('Cancel the search through the drawer UI and confirm the task becomes canceled', async () => {
-    await coverLookupActions.cancelTask(taskTitle);
-    await coverLookupActions.waitForTaskStatus(taskTitle, 'Canceled');
-  });
+    await stepLogger.step('Cancel the search through the drawer UI and confirm the task becomes canceled', async () => {
+      await coverLookupActions.cancelTask(taskTitle);
+      await coverLookupActions.releaseLaterProviderFixture();
+      await coverLookupActions.waitForTaskStatus(taskTitle, 'Canceled');
+    });
+  } finally {
+    await coverLookupActions.releaseLaterProviderFixture();
+  }
 
   await stepLogger.step('Clear the canceled task from the drawer and confirm no tasks remain', async () => {
+    await coverLookupActions.clearTask(taskTitle);
+    await coverLookupActions.waitForDrawerEmpty();
+    expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
+  });
+});
+
+// A Cancel that reaches a search after it ended changes nothing: the row shows how the search ended and the user
+// is told "This search had already finished.", never "Canceling..." left on a finished search.
+test('FTC-COVERS-074 Cancel on a cover search that has already finished shows how it ended', { tag: '@area:cover-providers' }, async ({
+  galleryActions,
+  coverLookupActions,
+  stepLogger,
+  thirdPartyRequestEvidence,
+  trackModalActions,
+}) => {
+  const taskTitle = CANCEL_CLEAR_TARGET.album;
+
+  await stepLogger.step('Start the fast cover search for the fake album and see it running in the drawer', async () => {
+    await galleryActions.goto();
+    await galleryActions.waitForGalleryReady();
+    expect(await galleryActions.selectAlbumDetailsByIdentity(CANCEL_CLEAR_TARGET)).toEqual(CANCEL_CLEAR_TARGET);
+    await trackModalActions.waitForLoadedSummary();
+    await coverLookupActions.holdLaterProviderFixture();
+    await trackModalActions.startFastCoverFetch();
+    await trackModalActions.close();
+    await coverLookupActions.openDrawer();
+    await coverLookupActions.waitForDrawerOpen();
+    await coverLookupActions.waitForTaskStatus(taskTitle, 'Searching');
+  });
+
+  let answer = null;
+  try {
+    await stepLogger.step('Press Stop lookup; the search ends before the cancel reaches it', async () => {
+      answer = await coverLookupActions.cancelTaskThatEndsFirst(taskTitle, async (taskId) => {
+        await coverLookupActions.releaseLaterProviderFixture();
+        await coverLookupActions.waitForTaskEndedOnServer(taskId, 'completed');
+      });
+    });
+  } finally {
+    await coverLookupActions.releaseLaterProviderFixture();
+  }
+
+  await stepLogger.step('The row shows how the search ended, and the user is told it had already finished', async () => {
+    expect(answer.status).toBe(409);
+    expect(answer.payload).toMatchObject({ ok: false, code: 'cover_lookup_task_finished' });
+    await expect(coverLookupActions.coverLookup.searchAlreadyFinishedToast).toBeVisible();
+    await coverLookupActions.waitForTaskStatus(taskTitle, 'No covers found');
+    await expect(coverLookupActions.coverLookup.taskCardByTitle(taskTitle)).not.toContainText('Canceling...');
+    await expect(coverLookupActions.coverLookup.taskCancelButtonByTitle(taskTitle)).toHaveCount(0);
+  });
+
+  await stepLogger.step('Clear the finished task from the drawer', async () => {
     await coverLookupActions.clearTask(taskTitle);
     await coverLookupActions.waitForDrawerEmpty();
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);

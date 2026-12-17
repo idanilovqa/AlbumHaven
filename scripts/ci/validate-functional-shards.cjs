@@ -795,8 +795,8 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     return childEnv;
   };
   // One settle-only start (run-playwright.cjs ALBUM_HAVEN_E2E_SETTLE_ONLY): the default functional
-  // start of a test invocation, with no tests.
-  const settleStart = (label) => {
+  // start of a test invocation, with no tests. With `fullRescan`, one Full Rescan follows once it is idle.
+  const settleStart = (label, { fullRescan = false } = {}) => {
     const startedAt = performance.now();
     const result = spawnSyncFn(
       process.execPath,
@@ -806,7 +806,10 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       ],
       {
         cwd: repoRoot,
-        env: appChildEnv('started', { ALBUM_HAVEN_E2E_SETTLE_ONLY: '1' }),
+        env: appChildEnv('started', {
+          ALBUM_HAVEN_E2E_SETTLE_ONLY: '1',
+          ...(fullRescan ? { ALBUM_HAVEN_E2E_SETTLE_FULL_RESCAN: '1' } : {}),
+        }),
         stdio: 'inherit',
         windowsHide: true,
       },
@@ -831,12 +834,14 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     })}\n`);
     return { ok: true, report };
   };
-  // Freezes ready after one settled start, with the shared albums' playback caches, as the started image,
+  // Freezes ready after one settled start and one Full Rescan through the app's own route (P9-CI-033 fix b:
+  // the image holds the library a scan leaves, so a case that scans rewrites only what it changes on disk),
+  // with the shared albums' playback caches, as the started image,
   // its rows and the media it wrote together. On the proving shard only, a second start then shows it writes nothing new (reported; a
   // write there is startup work that never settles). Leaves the job database dirty and the media
   // equal to the started image's.
   const settleStartedImage = () => {
-    const first = settleStart('settle-start-1');
+    const first = settleStart('settle-start-1', { fullRescan: true });
     if (first.signal) return { signal: first.signal };
     if (first.error || first.status !== 0) return { ok: false };
     const firstWrites = reportStartWrites(1, 'ready');

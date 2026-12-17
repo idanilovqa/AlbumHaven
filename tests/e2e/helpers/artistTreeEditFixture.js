@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
-import { resolveWritableFixtureMediaRoot } from './fixtureMediaRoot.js';
+import { FIRST_AUDIBLE_MP3_PY, resolveWritableFixtureMediaRoot } from './fixtureMediaRoot.js';
 
 const require = createRequire(import.meta.url);
 const { resolvePlaywrightPython } = require('../../../scripts/playwright-python.cjs');
@@ -15,12 +15,13 @@ const OWNER_PATTERN = /^E2E Artist Tree [a-z0-9]+$/u;
 const GENERATE = `
 import json, shutil, sys
 from pathlib import Path
+${FIRST_AUDIBLE_MP3_PY}
 from mutagen.id3 import ID3, TALB, TPE1, TPE2, TIT2, TRCK, TDRC, TPOS, TSST
 root = Path(sys.argv[1]).resolve(strict=True)
 owner = root / sys.argv[2]
 if owner.exists():
     raise RuntimeError("Owned artist tree fixture already exists")
-source = next(root.rglob("*.mp3"), None)
+source = first_audible_mp3(root)
 if source is None:
     raise RuntimeError("Artist tree fixture requires one generated MP3 source")
 for track in json.loads(sys.argv[3]):

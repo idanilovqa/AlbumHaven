@@ -37,8 +37,8 @@ const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.lastfm-auto-timezone.config.js',
   'playwright.non-album-rescan.config.js',
 ];
-const FIXTURE_RELEASE = 'fixtures-v1.0.30';
-const FIXTURE_MANIFEST_SHA256 = '0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752';
+const FIXTURE_RELEASE = 'fixtures-v1.0.35';
+const FIXTURE_MANIFEST_SHA256 = '0FD16F4445D748B994623032E2FC03B554399DC5ECF88467A9B68B0473E33FDD';
 
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -1345,6 +1345,8 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
       caseMatrix: matrix,
       // Grouping alone: the committed known-polluter list isolates its own cases (tested apart).
       knownPolluters: { schemaVersion: 1, enforced: false, entries: [] },
+      // Likewise the committed first-start list, which starts its cases on their own image (tested apart).
+      firstStartCases: new Set(),
       provesSettledStart: false,
       env: {
         RUNNER_TEMP: runnerTemp,
@@ -1502,7 +1504,10 @@ validatorTest('a settle-only start runs the default functional start with no cas
     assert.ok(!settle.args.some((arg) => arg.startsWith('tests/')), 'a settle-only start selects no spec');
     assert.equal(settle.options.env.DATABASE_IMAGE_CLONER_URL, undefined);
   }
-  assert.ok(calls.filter(isTestInvocation).every((call) => call.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY === undefined));
+  // Only the start the started image freezes after runs a Full Rescan; the proving start and cases never do.
+  assert.deepEqual(settles.map((settle) => settle.options.env.ALBUM_HAVEN_E2E_SETTLE_FULL_RESCAN), ['1', undefined]);
+  assert.ok(calls.filter(isTestInvocation).every((call) => call.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY === undefined
+    && call.options.env.ALBUM_HAVEN_E2E_SETTLE_FULL_RESCAN === undefined));
   // The two start reports come first; the invocations' own reports (with detail too) follow.
   const detailed = writesCalls.filter((args) => args.includes('--detail'));
   assert.deepEqual(detailed.slice(0, 2).map((args) => args.find((arg) => arg.startsWith('--variant='))),
@@ -1729,6 +1734,14 @@ test('PR gates run for pull requests and the merged head only and never expose h
   );
 });
 
+test('focused heavy gates fetch functional-core from the release PR Gates pins', () => {
+  const heavyGates = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'heavy-gates.yml'), 'utf8');
+  const pin = heavyGates.match(/if \(\$profile -eq 'functional-core'\) \{\s*\$release = @\{([^}]*)\}/)?.[1] || '';
+  assert.match(pin, new RegExp(`Release = '${FIXTURE_RELEASE.replaceAll('.', '\\.')}'`));
+  assert.match(pin, /Profile = \$profile/);
+  assert.match(pin, new RegExp(`ManifestSha256 = '${FIXTURE_MANIFEST_SHA256}'`));
+});
+
 test('functional workflow pins fixture and toolchain safety before one-worker execution', () => {
   const { workflow, job } = functionalJobSource();
   assert.match(job, new RegExp(FIXTURE_RELEASE.replaceAll('.', '\\.')));
@@ -1773,7 +1786,10 @@ test('functional workflow prepares one writable shared fixture before PostgreSQL
   assert.match(prepareStep, /ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT/);
   assert.match(prepareStep, /ALBUM_HAVEN_FUNCTIONAL_SOURCE_FIXTURE_ROOT=\$sourceRoot/);
   assert.match(prepareStep, /Join-Path\s+\$workRoot\s+["']shared["']/);
-  assert.match(prepareStep, /Copy-Item[\s\S]*?-Recurse/);
+  // Robocopy's exit codes below 8 report a copy, 8 and above a failure (P9-CI-033).
+  assert.match(prepareStep, /robocopy \$sourceRoot \$sharedRoot \/E \/MT:16\b/);
+  assert.match(prepareStep, /if \(\$LASTEXITCODE -ge 8\) \{ throw /);
+  assert.match(prepareStep, /\$global:LASTEXITCODE = 0/);
   assert.match(prepareStep, /manifest\.json/);
   assert.match(prepareStep, /Join-Path\s+\$(?:sourceRoot|sharedRoot)\s+["']database["']/);
   assert.match(prepareStep, /Join-Path\s+\$(?:sourceRoot|sharedRoot)\s+["']media["']/);

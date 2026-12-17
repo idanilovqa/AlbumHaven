@@ -10,8 +10,9 @@ then freezes it as two template databases next to it:
   load-fixture-profile.prepare_relation_projection). Cases that assert a first start (its sign-in,
   start-up repairs or rebuilds) and invocations that start the app differently start on it.
 * ``<database>_img_started``: ``ready`` after one settled default start of the test app (``freeze``,
-  after the runner's settle-only start: harness seeding, sign-in, prewarm, background idle). Every other
-  case starts on it, so its own start rewrites nothing a previous start already wrote.
+  after the runner's settle-only start: harness seeding, sign-in, prewarm, background idle, then one Full
+  Rescan through the app's own route and idle again). Every other case starts on it, so its own start
+  rewrites nothing a previous start already wrote, and its own scan nothing a previous scan did.
 
 ``restore`` replaces the job database with a fresh clone of one image (CREATE DATABASE ... TEMPLATE)
 instead of replaying every table. It refuses while any session still uses the job database: state
@@ -27,6 +28,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -340,7 +342,7 @@ def prepare_playback_caches(database_url: str, folders: tuple[str, ...] = PLAYBA
     with psycopg.connect(database_url, autocommit=True) as connection:
         loader.validate_connected_identity(connection, database_url)
         rows = connection.execute(
-            """select f.private_path, r.root_path, replace(f.relative_path, chr(92), '/') as relative_path
+            """select f.private_path, r.root_path, f.relative_path
                from library.local_track_files f
                join library.library_roots r on r.id = f.library_root_id
                where r.is_active is true and f.scan_cache_stale is false
@@ -349,7 +351,9 @@ def prepare_playback_caches(database_url: str, folders: tuple[str, ...] = PLAYBA
     paths: list[Path] = []
     found: set[str] = set()
     for private_path, root_path, relative_path in rows:
-        folder = next((folder for folder in folders if str(relative_path).startswith(f"{folder}/")), None)
+        # The loader stores a relative path; a scan leaves it empty, on the root it registers for the media.
+        relative_path = (relative_path or os.path.relpath(private_path, root_path)).replace("\\", "/")
+        folder = next((folder for folder in folders if relative_path.startswith(f"{folder}/")), None)
         if folder is None:
             continue
         resolved = resolve_configured_media_path({}, private_path, configured_root_paths=[Path(root_path)])

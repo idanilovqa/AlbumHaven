@@ -1273,9 +1273,9 @@ jobs:
           ALBUM_HAVEN_FIXTURES_TOKEN: ${{ secrets.ALBUM_HAVEN_FIXTURES_TOKEN }}
         run: |
           & ".trusted-ci\scripts\ci\fetch-test-fixtures.ps1" `
-            -Release fixtures-v1.0.30 `
+            -Release fixtures-v1.0.35 `
             -Profile functional-core `
-            -ManifestSha256 0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752
+            -ManifestSha256 0FD16F4445D748B994623032E2FC03B554399DC5ECF88467A9B68B0473E33FDD
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -1339,7 +1339,11 @@ jobs:
             throw "Functional fixture work root must not already exist."
           }
           New-Item -ItemType Directory -Path $workRoot | Out-Null
-          Copy-Item -LiteralPath $sourceRoot -Destination $sharedRoot -Recurse
+          # Robocopy's threads copy the fixture's 7,600 small files in a few seconds (P9-CI-033); its exit
+          # codes 0-7 report what it copied and 8 or higher a failure.
+          robocopy $sourceRoot $sharedRoot /E /MT:16 /NFL /NDL /NJH /NJS /NP
+          if ($LASTEXITCODE -ge 8) { throw "Copying the functional fixture failed: robocopy exit $LASTEXITCODE." }
+          $global:LASTEXITCODE = 0
           if (-not (Test-Path -LiteralPath (Join-Path $sharedRoot "manifest.json") -PathType Leaf) -or
               -not (Test-Path -LiteralPath (Join-Path $sharedRoot "database") -PathType Container) -or
               -not (Test-Path -LiteralPath (Join-Path $sharedRoot "media") -PathType Container)) {

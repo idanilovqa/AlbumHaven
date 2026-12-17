@@ -90,6 +90,45 @@ print(json.dumps([str(track.relative_to(root)) for track in sorted(root.rglob('*
   ));
 });
 
+test('functional-core restores tracks 1-4 to its own 1999 tags unless a case asks for the mixed years', async () => {
+  const profileRoot = path.join(TEMP_ROOT, 'functional-core');
+  const mediaRoot = path.join(profileRoot, 'media');
+  fs.mkdirSync(path.join(mediaRoot, 'ДДТ', 'Студийные записи'), { recursive: true });
+  const writtenYears = [];
+  const restore = (options) => restoreDdtStudioRecordsFixture({
+    env: {
+      ALBUM_HAVEN_FIXTURE_PROFILE: 'functional-core',
+      ALBUM_HAVEN_FIXTURE_ROOT: profileRoot,
+      ALBUM_HAVEN_MEDIA_ROOT: mediaRoot,
+      ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL:
+        'postgresql://album_haven_migrator@127.0.0.1:54329/album_haven_fake_e2e',
+    },
+    execFileAsync: async (command, args) => {
+      if (args[0] === '-c') {
+        writtenYears.push(JSON.parse(args[3]).map((row) => row.year));
+        return { stdout: JSON.stringify(Array.from({ length: 16 }, () => ({}))) };
+      }
+      return {
+        stdout: JSON.stringify({
+          album_rows: 1, track_rows: 16, track_file_rows: 16, fixture_root_rows: 1,
+          track_file_root_rows: 16, album_edition_rows: 0, file_edition_rows: 0,
+        }),
+      };
+    },
+    platform: 'linux',
+    pythonCommand: 'fixture-python',
+    ...options,
+  });
+
+  await restore();
+  await restore({ touchedTrackYear: 1990 });
+
+  const yearsOf = (touched) => Array.from({ length: 16 }, (_, index) => (
+    index < 4 ? touched : [9, 10, 11, 16].includes(index + 1) ? null : 1999
+  ));
+  assert.deepEqual(writtenYears, [yearsOf(1999), yearsOf(1990)]);
+});
+
 test('uses the nested writable media tree for the synthetic large-library profile', async () => {
   const profileRoot = path.join(TEMP_ROOT, 'synthetic-large-library');
   const mediaRoot = path.join(profileRoot, 'media');
@@ -364,11 +403,11 @@ test('isolates the Studio Records scenario before and after its mutations', () =
     assert.ok(
       body.indexOf('await managedAppLifecycle.stop();') >= 0
         && body.indexOf('await managedAppLifecycle.stop();')
-          < body.indexOf('await restoreDdtStudioRecordsFixture();'),
+          < body.indexOf('await restoreDdtStudioRecordsFixture('),
       `${hook} must stop pending application writes before restoring fixture tags`,
     );
     assert.ok(
-      body.indexOf('await restoreDdtStudioRecordsFixture();')
+      body.indexOf('await restoreDdtStudioRecordsFixture(')
         < body.indexOf('await managedAppLifecycle.restart();'),
       `${hook} must restore the authoritative fixture before restarting the app`,
     );

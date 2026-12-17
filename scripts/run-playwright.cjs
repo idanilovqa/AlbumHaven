@@ -87,6 +87,10 @@ const MANAGED_ISOLATED_APP_ENV = 'PLAYWRIGHT_MANAGED_APP';
 // Set by the functional shard runner only: start the managed app exactly as a test run would (sign-in,
 // prewarm, background idle), run no tests, then stop it. The golden image freezes the settled result.
 const SETTLE_ONLY_ENV = 'ALBUM_HAVEN_E2E_SETTLE_ONLY';
+// Set with it for the start the started image freezes after (P9-CI-033 fix b): once background work is
+// idle, one Full Rescan through the app's own route, so the image holds the library a scan leaves.
+const SETTLE_FULL_RESCAN_ENV = 'ALBUM_HAVEN_E2E_SETTLE_FULL_RESCAN';
+const MANAGED_FULL_RESCAN_TIMEOUT_MS = 10 * 60 * 1000;
 const MANAGED_ISOLATED_RESTART_CONTROL_DIR_ENV = 'ALBUM_HAVEN_E2E_RESTART_CONTROL_DIR';
 const MANAGED_ISOLATED_PRESERVE_ON_SHUTDOWN_ENV = 'ALBUM_HAVEN_E2E_PRESERVE_ON_SHUTDOWN';
 const MANAGED_ISOLATED_REUSE_STATE_ENV = 'ALBUM_HAVEN_E2E_REUSE_STATE';
@@ -1380,6 +1384,73 @@ async function prewarmFunctionalFixture(port, options = {}) {
   return true;
 }
 
+// Starts one Full Rescan as the app bar does (POST /refresh-api, the session's CSRF token from a read) and
+// waits until that scan has finished and every background owner is idle again.
+async function fullRescanFunctionalFixture(child, port, options = {}) {
+  const fetchHttpResponseCompleteFn = options.fetchHttpResponseCompleteFn || fetchHttpResponseComplete;
+  const sleepFn = options.sleepFn || sleep;
+  const nowFn = options.nowFn || Date.now;
+  const timeoutMs = Number(options.timeoutMs || MANAGED_FULL_RESCAN_TIMEOUT_MS);
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const requestHeaders = options.requestHeaders || {};
+  const readStatus = async () => {
+    const response = await fetchHttpResponseCompleteFn(`${baseUrl}/status`, {
+      requestTimeoutMs: 5000, headers: requestHeaders,
+    });
+    let status = null;
+    try {
+      status = response?.ok ? JSON.parse(String(response.body || '')) : null;
+    } catch {
+      status = null;
+    }
+    return { response, status };
+  };
+  const before = await readStatus();
+  const csrfPair = cookiePair(before.response?.setCookieHeaders, '__Host-album_haven_csrf');
+  if (!before.status || !csrfPair) {
+    throw new Error('Managed functional fixture could not read its status and CSRF token before the Full Rescan.');
+  }
+  const startedGeneration = Number(before.status.scan_generation || 0);
+  const refresh = await fetchHttpResponseCompleteFn(`${baseUrl}/refresh-api`, {
+    method: 'POST',
+    requestTimeoutMs: 30000,
+    headers: {
+      ...requestHeaders,
+      Cookie: [requestHeaders.Cookie, csrfPair].filter(Boolean).join('; '),
+      'Content-Type': 'application/json',
+      Origin: baseUrl,
+      'x-album-haven-csrf': csrfPair.slice(csrfPair.indexOf('=') + 1),
+    },
+    body: JSON.stringify({ full_rescan: true }),
+  });
+  if (!refresh?.ok) {
+    throw new Error(`Managed functional fixture Full Rescan was refused with HTTP ${Number(refresh?.statusCode || 0)}.`);
+  }
+  const deadline = nowFn() + timeoutMs;
+  let last = before.status;
+  while (nowFn() <= deadline) {
+    if (child.exitCode !== null && child.exitCode !== undefined) {
+      throw new Error(`Managed functional fixture app exited during its Full Rescan with code ${String(child.exitCode)}.`);
+    }
+    last = (await readStatus()).status || last;
+    if (Number(last?.scan_generation || 0) > startedGeneration && last?.scan_in_progress === false) {
+      if (last.scan_outcome !== 'completed') {
+        throw new Error(`Managed functional fixture Full Rescan ended ${String(last.scan_outcome)}.`);
+      }
+      return (options.waitForFunctionalFixtureBackgroundIdleFn || waitForFunctionalFixtureBackgroundIdle)(child, port, {
+        fetchHttpResponseCompleteFn,
+        requestHeaders,
+        sleepFn,
+        nowFn,
+        timeoutMs,
+      });
+    }
+    await sleepFn(500);
+  }
+  throw new Error(`Timed out after ${timeoutMs} ms waiting for the managed functional fixture Full Rescan. `
+    + `Last status: ${JSON.stringify(last)}`);
+}
+
 async function waitForFunctionalFixtureBackgroundIdle(child, port, options = {}) {
   const timeoutMs = Number(options.timeoutMs || MANAGED_FUNCTIONAL_FIXTURE_WARMUP_TIMEOUT_MS);
   const pollIntervalMs = Number(options.pollIntervalMs || 250);
@@ -1416,6 +1487,9 @@ async function waitForFunctionalFixtureBackgroundIdle(child, port, options = {})
       && lastStatus.pending_cover_refresh_after_scan === false
       // Absent on an app without the Problematic Files index (older fixtures).
       && lastStatus.problematic_index_in_progress !== true
+      // The one-time file identity backfill (migration 0358) stats every file after start-up; the started
+      // image keeps its completion, so no case pays for it. Absent on an app without it.
+      && lastStatus.file_identity_backfill_in_progress !== true
     );
     consecutiveIdlePolls = idle ? consecutiveIdlePolls + 1 : 0;
     if (consecutiveIdlePolls >= stablePollCount) return;
@@ -1607,6 +1681,14 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
         fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
         requestHeaders,
       });
+      if (String(childEnv[SETTLE_ONLY_ENV] || '').trim() === '1'
+        && String(childEnv[SETTLE_FULL_RESCAN_ENV] || '').trim() === '1') {
+        await (options.fullRescanFunctionalFixtureFn || fullRescanFunctionalFixture)(child, port, {
+          fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
+          waitForFunctionalFixtureBackgroundIdleFn,
+          requestHeaders,
+        });
+      }
     } else if (options.waitForProblematicIndex !== false && childEnv.ALBUM_HAVEN_FIXTURE_PROFILE) {
       // Every fixture profile provisions the fixture login (isolatedLibraryApp.py) and has a Problematic Files
       // index, so a failed sign-in fails startup instead of skipping the wait.
@@ -4125,6 +4207,7 @@ module.exports = {
     collectLocalCoverPreviewUrls,
     prewarmFunctionalFixture,
     waitForFunctionalFixtureBackgroundIdle,
+    fullRescanFunctionalFixture,
     MANAGED_FUNCTIONAL_FIXTURE_WARMUP_TIMEOUT_MS,
     waitForManagedIsolatedAppReady,
     waitForDirectChildExit,

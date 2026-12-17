@@ -432,6 +432,8 @@ def test_playback_caches_are_built_for_the_listed_folders_by_the_app_writers(tmp
         (root / relative).parent.mkdir(parents=True, exist_ok=True)
         (root / relative).write_bytes(b"audio")
     rows = [(str(root / relative), str(root), relative) for relative in [*listed, "Other/Album/01.mp3"]]
+    # A scanned file (the started image after its Full Rescan) has no relative path: it is the private path's.
+    rows[1] = (rows[1][0], rows[1][1], None)
     monkeypatch.setattr(image.psycopg, "connect", lambda *args, **kwargs: _PlaybackConnection(rows))
     monkeypatch.setattr(image.loader, "validate_connected_identity", lambda *args: None)
     stream_maps, peaks, shut = [], [], []

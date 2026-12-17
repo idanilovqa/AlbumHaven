@@ -11709,7 +11709,9 @@ _ALBUM_RELEASE_COLUMN = """(
                'original_year', decision.original_year, 'edition_year', decision.edition_year,
                'primary_type', release_group.primary_type, 'secondary_types', release_group.secondary_types,
                'artist_credit', release.artist_credit, 'local_title', album.title, 'release_title', release.title,
-               'group_title', release_group.title,
+               'group_title', release_group.title, 'media', release.media, 'track_pairing', decision.track_pairing,
+               'match_quality', decision.match_quality, 'track_order_differs', decision.track_order_differs,
+               'disc_position', decision.disc_position,
                'credit_artists', """ + credit_artists_sql("release.artist_credit", "album.library_id") + """)
       from library.local_album_musicbrainz_releases decision
       join integration.musicbrainz_release_groups release_group
@@ -11826,6 +11828,7 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
     tags that lost them. Display only; tags never change here."""
     from music_app.services.musicbrainz_correction_display import credit_links, credited_artist_name
     from music_app.services.musicbrainz_release_identity import release_type_label
+    from music_app.services.musicbrainz_tag_warnings import editor_values
 
     if not album_id:
         return None
@@ -11855,6 +11858,8 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
             row.get("local_title"), (row.get("release_title"), row.get("group_title"))),
         # A remaster or remix year, shown beside the original year (musicbrainz_correction_display).
         "original_year": row.get("original_year"), "edition_year": row.get("edition_year"),
+        # What Edit Tags warns against as you type (Delivery 2 tag warnings).
+        "tag_values": editor_values(row, [track for track in tracks if isinstance(track, Mapping)]),
     }
 
 

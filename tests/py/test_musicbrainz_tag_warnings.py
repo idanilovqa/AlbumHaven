@@ -66,3 +66,39 @@ def test_keeping_the_name_the_release_credits_is_no_difference():
            "artist_credit": [{"name": "Lumo Duo", "artist_name": "Vardakivi", "join_phrase": ""}],
            "media": [], "tracks": [], "match_quality": None, "track_pairing": None}
     assert compare_stored_album(row)["rows"] == []
+
+
+def _release_row(**extra):
+    return {"state": "release", "release_title": "Signal Atlas", "group_title": "Signal Atlas",
+            "artist_credit": [{"name": "Brackenfold Choir", "artist_name": "Brackenfold Choir", "joinphrase": ""}],
+            "media": [{"position": 1, "tracks": [{"position": 1, "title": "First Light"},
+                                                 {"position": 2, "title": "Harbor Song"}]}],
+            "match_quality": "exact", "track_pairing": [], "track_order_differs": False, "disc_position": 1,
+            "original_year": 2003, **extra}
+
+
+def test_edit_tags_compares_each_field_against_the_matched_release():
+    from music_app.services.musicbrainz_tag_warnings import editor_values
+
+    tracks = [{"path": "Signal Atlas/01.flac", "disc_number": 1, "track_number": 1, "title": "First Lite"},
+              {"path": "Signal Atlas/02.flac", "disc_number": 1, "track_number": 2, "title": "Harbor Song"}]
+
+    values = editor_values(_release_row(), tracks)
+
+    assert values == {"release": "Brackenfold Choir – Signal Atlas (2003)", "album": "Signal Atlas",
+                      "album_artist": "Brackenfold Choir", "tracks": {"Signal Atlas/01.flac": "First Light", "Signal Atlas/02.flac": "Harbor Song"}}
+
+
+def test_a_release_group_match_compares_only_the_album_title():
+    from music_app.services.musicbrainz_tag_warnings import editor_values
+
+    values = editor_values(_release_row(state="release_group", release_title=None, artist_credit=None, media=None),
+                           [{"path": "Signal Atlas/01.flac", "disc_number": 1, "track_number": 1, "title": "First Light"}])
+
+    assert values == {"release": "Signal Atlas (2003)", "album": "Signal Atlas", "album_artist": "", "tracks": {}}
+
+
+def test_an_album_without_a_match_has_nothing_to_compare():
+    from music_app.services.musicbrainz_tag_warnings import editor_values
+
+    assert editor_values({}, []) is None

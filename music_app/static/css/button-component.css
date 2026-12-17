@@ -392,6 +392,8 @@ outline: none;
 .ui-external-link--icon-only:focus-visible { background-size: 100% 2px; }
 /* Each service's own full-colour favicon, as MusicBrainz shows them (see images/icons/SERVICE-FAVICONS-NOTICE.txt). */
 .ui-external-link__icon { flex: 0 0 auto; width: 16px; height: 16px; background: var(--ui-external-link-icon) center / 16px 16px no-repeat; }
+/* Small: beside 0.74rem text, such as Edit Tags' MusicBrainz hints. */
+.ui-external-link__icon--small { width: 14px; height: 14px; background-size: 14px 14px; }
 .ui-external-link--musicbrainz { --ui-external-link-icon: url("/static/images/icons/musicbrainz-favicon-32.png"); }
 .ui-external-link--discogs { --ui-external-link-icon: url("/static/images/icons/discogs-favicon-32.png"); }
 .ui-external-link--wikipedia { --ui-external-link-icon: url("/static/images/icons/wikipedia-favicon-32.png"); }
@@ -572,6 +574,8 @@ color: var(--appearance-ink, var(--text));
   text-decoration-line: underline;
   cursor: pointer;
 }
+/* Underlined (Delivery 2 tag warnings, approved 2026-11-22): a link inside running text, such as "Use this". */
+.ui-text-link--underlined { text-decoration-line: underline; text-underline-offset: .18em; }
 .ui-text-link:focus-visible:not(:disabled) {
   outline: 2px solid var(--appearance-interaction-outline, var(--appearance-accent, #72baff));
   outline-offset: 2px;

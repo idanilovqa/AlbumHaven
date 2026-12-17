@@ -9,14 +9,19 @@ word added, removed or replaced, or anything more, is a big difference (panel, a
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping
 
+from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.musicbrainz_correction_kinds import (
     AUTO_KINDS,
     classify,
     comparable,
+    credited_album_artist,
     edit_distance,
+    paired_tracks,
     plain_letters,
 )
+from music_app.services.musicbrainz_release_identity_postgres import parse_track_pairing
 
 _MAX_LETTERS = 3
 
@@ -42,6 +47,33 @@ def asks_first(field: str, value: object, musicbrainz: object) -> bool:
     if field == "album":
         return level == "panel" and classify(field, value, musicbrainz) != "edition_suffix"
     return level == "panel" or (_artist_letters(value, musicbrainz) or 0) > 1
+
+
+def editor_values(release: Mapping[str, object], tracks: Iterable[Mapping[str, object]]) -> dict[str, object] | None:
+    """What Edit Tags compares each tag against, from album details' release row: the release (as the
+    confirm dialog names it), its title, its album artist as credited, and each local track's title on the
+    release, as Edit Tags knows the track, paired as Data Correction pairs them. A release group match has no tracklist or
+    credit: only its title. None without a match."""
+    state = release.get("state")
+    if state not in ("release", "release_group"):
+        return None
+    title = str(release.get("release_title") or release.get("group_title") or "").strip()
+    if not title:
+        return None
+    collapsed = collapsed_release(release.get("artist_credit"), release.get("media"))
+    artist = credited_album_artist(collapsed["release_credit_parts"]) if state == "release" else ""
+    pairs = paired_tracks({"media": collapsed["media"], "disc_position": release.get("disc_position"),
+                           "pairing": parse_track_pairing(release), "tracks": list(tracks)}) if state == "release" else []
+    year = release.get("original_year")
+    named = f"{artist} – {title}" if artist else title
+    return {"release": f"{named} ({year})" if year else named, "album": title, "album_artist": artist,
+            "tracks": {_editor_identity(local): str(remote.get("title") or "")
+                       for _disc, _number, local, remote in pairs if _editor_identity(local) and remote.get("title")}}
+
+
+def _editor_identity(track: Mapping[str, object]) -> str:
+    """How Edit Tags knows a track (getTagEditorTrackIdentity): its path, else its CUE segment."""
+    return str(track.get("path") or track.get("cue_segment_ref") or "")
 
 
 def _artist_letters(value: object, musicbrainz: object) -> int | None:

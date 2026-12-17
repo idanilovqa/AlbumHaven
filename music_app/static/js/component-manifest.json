@@ -84,6 +84,7 @@
       "js/runtime/musicbrainz-lookups.js",
       "js/runtime/musicbrainz-corrections.js",
       "js/runtime/musicbrainz-tag-warnings.js",
+      "js/runtime/tag-editor-musicbrainz-hints.js",
       "js/runtime/tag-editor-and-optimistic-updates.js",
       "js/runtime/player-saved-tokens.js",
       "js/runtime/player-state-persistence-helpers.js",
@@ -1607,6 +1608,14 @@
     },
     "js/runtime/musicbrainz-tag-warnings.js": {
       "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/tag-editor-musicbrainz-hints.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/musicbrainz-tag-warnings.js"
+      ],
       "hostReads": []
     },
     "js/runtime/tag-editor-and-optimistic-updates.js": {

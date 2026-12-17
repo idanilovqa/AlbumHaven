@@ -70933,7 +70933,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/seriesView.spec.js",
-    "case": "1B: web album details show \"Series: <name>\" on one line under the cover; the name links to its gallery",
+    "case": "web album details show the Series label on its own line and the name under it, indented, under the cover",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -70948,7 +70948,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/seriesView.spec.js",
-    "case": "web album details put each series in its own block right of the label, and indent a wrapped name further",
+    "case": "web album details put each series on its own line under its label, and indent a wrapped name further",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -71031,6 +71031,157 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-series-tree-switch"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a card shows whole compact genre pills on its tracks line, at most four, then \"…\", keeping its height",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-compact-four-then-more",
+      "genre-row-keeps-card-height"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "cards in a row line their genre lines up at the bottom, a taller card beside them or not",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-rows-aligned"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "\"…\" opens the rest over the card in its own colour, and no card moves or grows",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-overlay-moves-nothing"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "the Album Details header keeps its genres on one line; \"…\" opens the rest below without moving it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-genres-one-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "the \"…\" pill keeps its own colours on hover in a palette",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-more-colours"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a 112 px phone card keeps its no-genre height with its genres on its bottom line",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-row-keeps-card-height"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a 170 px phone card keeps its no-genre height with its genres on its bottom line",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-row-keeps-card-height"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "phone cards in a row keep their genres at the same level (row 32)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-phone-rows-aligned"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "on a phone card taller than its card, \"…\" keeps the rest inside the card and lets it scroll to the last genre",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-overlay-inside-card"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a genre wider than its card ellipsizes inside its pill, and \"…\" lists its full name",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pill-ellipsis"
     ],
     "ownerApproval": "approved"
   },

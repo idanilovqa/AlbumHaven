@@ -14,12 +14,15 @@ const CHROME_LOG_TAIL_LINES = 200;
 // Application Error (1000), Windows Error Reporting (1001), Application Hang (1002), low memory (2004).
 const WINDOWS_EVENT_IDS = '1000,1001,1002,2004';
 
+// A query that finds nothing still sets $? to false under -ErrorAction SilentlyContinue, and
+// powershell -Command then exits 1; `exit 0` keeps "none found" apart from a query that failed.
 function runPowerShell(script) {
   try {
-    return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `${script}; exit 0`], {
       encoding: 'utf8',
       timeout: 60000,
     });
+    return output.trim() ? output : 'none found';
   } catch (error) {
     return `unavailable: ${String(error?.message || error).slice(0, 300)}`;
   }
